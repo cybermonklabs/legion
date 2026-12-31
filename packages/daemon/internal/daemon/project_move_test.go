@@ -355,6 +355,9 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 	switch {
 	case turn.pending == "":
 		t.Errorf("the claim in a turn held no task when the %s release cut its turn", rd.name)
+	case !strings.Contains(turn.pendingTask, m.turnWork):
+		t.Errorf("the claim in a turn held the task %q when the %s release cut its turn, want one carrying its task's work %q",
+			turn.pendingTask, rd.name, m.turnWork)
 	case rd.turnAttempt == "":
 		t.Errorf("the claim in a turn held no open task launch when the %s release cut its turn", rd.name)
 	default:
@@ -364,12 +367,22 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 				t.Logf("the claim whose turn the %s release cut holds %s", rd.name, holds)
 			}
 		}()
-		moveEventually(t, "the claim whose turn the release cut in a turn on its task's new attempt", func() bool {
+		moveEventually(t, "the claim whose turn the release cut in a turn on its task's new attempt, prompted with the work the release cut", func() bool {
 			taken := m.rig.tasks.currentAttempt(m.turn.key, m.turn.role)
-			holds = fmt.Sprintf("%s, prompted %d times since the release; its task holds the attempt %q after the release's open cleared %q, read %d times",
-				m.taskLaunchRows(t, turnToken), len(r.agents.prompts(m.turn.key, string(m.turn.role)))-turn.prompts,
-				taken, rd.turnAttempt, m.rig.tasks.foldsOf(m.turn.key, taken))
-			return taken != "" && taken != rd.turnAttempt && m.inTurnOnTaskAttempt(t, turnToken, taken)
+			delivery := ""
+			if taken != "" && taken != rd.turnAttempt {
+				delivery = m.turnDeliveryOn(t, turnToken, taken)
+			}
+			since := r.agents.prompts(m.turn.key, string(m.turn.role))[turn.prompts:]
+			prompted := make([]string, 0, len(since))
+			for _, p := range since {
+				prompted = append(prompted, p.Delivery)
+			}
+			holds = fmt.Sprintf("%s, prompted on the deliveries %v since the release; its task holds the attempt %q after the release's open cleared %q, read %d times, and its process confirmed the delivery %q of that attempt",
+				m.taskLaunchRows(t, turnToken), prompted, taken, rd.turnAttempt, m.rig.tasks.foldsOf(m.turn.key, taken), delivery)
+			return delivery != "" && slices.ContainsFunc(since, func(p idleRigMessage) bool {
+				return p.Delivery == delivery && strings.Contains(p.Text, m.turnWork)
+			})
 		})
 	}
 	if asks := m.askCounts(); !maps.Equal(asks, rd.asksAfter) {
