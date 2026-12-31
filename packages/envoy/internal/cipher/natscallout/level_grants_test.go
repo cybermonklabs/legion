@@ -97,7 +97,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	consumers, err := natsgrant.DaemonConsumers(project)
 	require.NoError(t, err)
 	for _, consumer := range consumers {
-		if consumer.FixedName {
+		if consumer.NoGenerations {
 			continue
 		}
 		heldDaemon("DaemonGenerationGrant("+consumer.Name+")", consumer.Name+"/"+strings.Repeat("0", consumernames.FreshSuffixLength))

@@ -180,7 +180,7 @@ func (p *rolePass) request() (*http.Request, *requestRecord) {
 		Header:     http.Header{listenerwire.ReadsHeader: {listenerwire.ReadsKeyTaken}},
 		RemoteAddr: native.RolePassSubject,
 	}
-	record := &requestRecord{credential: credentialRolePass}
+	record := &requestRecord{credential: credentialRolePass, finishedBodyRefused: p.deps.finishedBodyRefused}
 	record.start(r, p.logger, native.RolePassSubject)
 	return r, record
 }

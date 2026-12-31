@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -245,7 +245,7 @@ func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
 	if err != nil {
 		return nil, err
 	}
-	if frame, err := roleframe.Read(stored.Data); err == nil && bus.MsgIDKey(frame.Envelope()) == bus.MsgIDKey(s.item) {
+	if checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data); refusal == "" && bus.MsgIDKey(checked.Envelope()) == bus.MsgIDKey(s.item) {
 		return nil, nil
 	}
 	return &olderKept{stored: stored}, nil
@@ -281,8 +281,8 @@ func (s *roleSend) reportOlderKept() {
 			append(attrs, slog.String("error", s.older.err.Error()))...)
 		return
 	}
-	if frame, err := roleframe.Read(s.older.stored.Data); err == nil {
-		attrs = append(attrs, slog.String("older_event_id", frame.Envelope().EventID))
+	if checked, refusal := copyrules.ReadStoredFrame(s.older.stored.Subject, s.older.stored.Data); refusal == "" {
+		attrs = append(attrs, slog.String("older_event_id", checked.Envelope().EventID))
 	}
 	logger.LogEvent(slog.LevelWarn, "listener role send ended behind an older message that is kept for its role",
 		append(attrs, slog.Uint64("older_sequence", s.older.stored.Sequence),

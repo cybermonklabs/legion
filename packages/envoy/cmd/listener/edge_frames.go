@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -28,8 +29,6 @@ const withheldDispatchProjectUnread = "dispatch_project_unread"
 const withheldAnotherSessionForm = "another_session_form"
 
 const withheldSessionList = "session_list"
-
-const withheldProgramTopicMismatch = "program_topic_mismatch"
 
 const withheldShownFormSubject = "shown_form_subject"
 
@@ -107,6 +106,9 @@ func frameAnswerUnknownVerdict() frameVerdict {
 func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
 func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope copyScope) frameVerdict {
+	if scope.refusal != "" {
+		return frameDrops(scope.refusal)
+	}
 	if verdict, record := privateRecordVerdict(scope, projects); record {
 		switch {
 		case verdict.action == framePass:
@@ -178,14 +180,13 @@ func (s copyScope) readableText() frameprojects.Text {
 }
 
 func cutFrame(text frameprojects.Text, reader frameprojects.Reader) frameVerdict {
-	shown, err := text.Cut(reader)
-	if err != nil {
+	projected, err := copyrules.Cut(text, reader)
+	switch {
+	case err != nil:
 		return frameUnread(err)
-	}
-	if bytes.Equal(shown, text.Data) {
+	case projected == nil:
 		return framePasses()
 	}
-	projected := json.RawMessage(shown)
 	return frameVerdict{action: framePass, projected: &projected}
 }
 
