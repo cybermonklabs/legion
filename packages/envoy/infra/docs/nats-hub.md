@@ -658,8 +658,10 @@ It needs two settings of the broker, and the broker refuses to start with one of
 
 The broker also needs its own pod's token for the audience of `BROKER_NATS_K8S_AUDIENCE` in the file that `NATS_SERVICE_TOKEN_FILE` names.
 
-While the writer hold is held the auth service refuses this login, so nothing is cut and an end that is stored then stays open: `broker_nats_cut_overdue_total` counts it as `server_silent`.
-The brokers sign in again within half a minute after the release.
+While the writer hold is held the auth service refuses each new login of this kind.
+A connection that a broker already has goes on cutting until its login ends, 15 minutes later at most.
+After that nothing is cut, and an end stays open: `broker_nats_cut_overdue_total` counts it as `server_silent`.
+The brokers sign in again within a few seconds after the release, also where they had no connection left.
 
 The hub's `authorization` timeout has to stay at 2 seconds or less, the server's default and what the render leaves.
 A sign-in can take twice that time, and the cut waits 5 seconds after it finds an end for a sign-in that was judged just before it.
@@ -942,6 +944,8 @@ labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record b
 are a keyed hash of the record's id, for a `person` the address in lower case. The key belongs to
 the login's database (`connection_label_key`), so a label tells an outsider nothing and differs from
 stack to stack. An operator that signs in before the broker has read that key carries no label.
+A connection of the operator, a session or a service without a label is cut with the first right that ends, whoever's it is, since nothing tells whose the connection is.
+Its program signs in again at once, but a running `envoy-infra` command stops with an error: start it again.
 
 The `path` label is made from the path's `link`. So after a new link a connection from before carries the
 old label until it ends: within 10 seconds where the cut is on, and else with its login, 10 minutes at most. Find the connections of a session after a move by the
@@ -1522,11 +1526,25 @@ the rendered users of every hub with a `listener`, a `machineId`, a `listenerMac
 `dispatchMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
 and a hub with none of them keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The waiting-items grants affect only dedicated cluster listener users: the hub's `listener` and
+`listenerMachineId` users, including one with `githubWebhook: true`.
+Changing their rendered permissions changes a VM hub's cloud-config and replaces that VM.
+A host's `machineId`, an edge user and a `dispatchMachineId` user gain no grant on the waiting items ([Envoy's invariants](../../ARCHITECTURE.md#invariants) say who can reach an item all the same).
+A `dispatchMachineId` user alone gains the key write and the replies of `session_use_floor`, which changes its rendered permissions and so replaces that VM too.
+On a clustered hub the permission additions reload, while adding or changing the metadata collector rolls the pods.
 The release that lets Dispatch publish the private form of a project's Legion records adds the
 publish `private.*.notifications.dispatch.record.>` to `DispatchPermissions` alone; it changes the
 rendered user of every hub with a `dispatchMachineId` user and replaces such a hub's VM once, with
 the outage below, and a hub without one keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)).
+
+The release that grants the listeners their account replies adds the subscribe
+`_INBOX_envoy.listener.<machine id>.<word>.>` (`natsgrant.ListenerAccountReplyPrefix`) for each
+store account's word to `ListenerPermissions`, and so to `ListenerHostPermissions` and
+`WebhookListenerHostPermissions`, and to `DispatchPermissions`; it changes the rendered users of
+every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user and replaces such a
+hub's VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub
+reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -2113,7 +2131,7 @@ nats-server could reload, rolls them as well. Each pod the roll restarts starts 
 `nats.conf`, by the same depends-on order as the session user's roll: a pod restarted on the old
 file would keep the old limit, and the reload that later lowers it would be refused, with every
 reload after it. A disk growth whose limit follows `diskSizeGb` therefore rolls the pods too,
-unless `maxFileStoreGb` holds the limit the hub runs with (the README's disk-growth steps).
+unless `maxFileStoreGb` holds the limit the hub runs with (see [Waiting-items store](../../deploy/README.md#waiting-items-store) for the disk-growth order).
 
 The callout is the third exception. nats-server 2.15.4 refuses a whole reload that adds, removes or
 changes `auth_callout`, logging `config reload not supported for AuthCallout` (`server/reload.go:2680-2689`)
@@ -2212,7 +2230,16 @@ So before the first hold, a `permissions` user that publishes `>` needs a deny o
 
 Every store sits in `JETSTREAM` at the first hold, and the containment cut moves each into its store account; `envoy_merge_state` and `envoy_private_projects` move into `CISTATE` beside `envoy_ci_state`, and `envoy_consumer_repairs`, the claims of a session consumer's repair, into `STORE` beside `envoy_session_consumers`, where `CLIENTS` imports its key writes and calls but no create of its stream.
 From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, the `STREAM.INFO` and `STREAM.MSG.GET` calls of each listing of it, and the create and delete of the consumer that a listing makes where the stream's leader cannot read a key.
-From `STORE`, where the containment cut puts `envoy_privacy_answer`, `CLIENTS` imports that bucket's key write, which Dispatch makes, and its leader reads, which Dispatch and every listener make.
+From `STORE`, where the containment cut puts `envoy_privacy_answer`, `CLIENTS` imports that bucket's key writes, which Dispatch makes, and its leader reads, which Dispatch and every listener make.
+The containment cut also puts `envoy_waiting_items` in `STORE`.
+`STORE` exports `$KV.envoy_waiting_items.>` as a service to `CLIENTS`, which imports that same wildcard subject without an alias.
+Keep the wildcard: it keeps the server from storing its answer to a host's direct get under a key of the store, and an import of a literal key would let that answer through.
+The stream's info, leader-get and message-delete subjects are same-name service imports from `STORE` into `CLIENTS`.
+Replies to these requests return through their service responses, so the dedicated `_INBOX_envoy._waiting_items.` prefix needs no plain stream export.
+No create or update of the stream crosses, so `envoy-infra topology apply` and `check`, whose user stands in `CLIENTS`, reach the store only before this cut.
+After it, a user in `CLIENTS` reads the store's live configuration with `$JS.API.STREAM.INFO.KV_envoy_waiting_items`: `Measure`, or the cluster listener itself.
+An edge listener hands waiting items to cluster listeners through `CLIENTS`-local core requests on `envoy.waiting.edge.<machine id>.v1` (queue `envoy-waiting-edge`) and replies under `_INBOX_envoy._waiting_edge.<machine id>.>`, with no account import or export and no waiting-store grant on the edge user.
+[Waiting-items store](../../deploy/README.md#waiting-items-store) lists the steps and checks before a listener that uses the store is deployed.
 The intake receiver sits in `INTAKE`, an account of its own with no JetStream: the account that holds its stores, `ENVOY_INTAKE_DELIVERIES` and `OBJ_envoy_intake_bodies` as `internal/intake/stores` declares them, `JETSTREAM` at the first hold and `STORE` at the containment cut, exports its GitHub and Slack delivery publishes, its body store's chunks and metadata, and its JetStream API calls to `INTAKE` alone, each under its own name.
 `CATCHUP_STORE`, catch-up's storage identity's account, has no JetStream either: each of catch-up's storage calls is a same-name service import into it from the account that holds the call's target, and its own stores, `ENVOY_CATCHUP_REQUESTS`, `KV_envoy_transfers` and `KV_envoy_sender_budget`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, crossing into no account but `CATCHUP_STORE`, none into `CLIENTS`.
 The calls and the subjects of catch-up's streams are the declaration's inputs; production gives none, so no catch-up import renders.
@@ -2227,7 +2254,7 @@ The deliveries cross through the inbox prefixes that the account holding the con
 At the first hold `JETSTREAM` exports each inbox root whole: `_INBOX.>`, the reply root's `_INBOX_envoy.>`, and `_INBOX_envoy_edge_<machine id>.>` for each edge listener.
 At the containment cut each inbox export carries the exporting account's word: `notifications` for `JETSTREAM`, and the account's name in lower case for every other.
 `JETSTREAM` exports `_INBOX.notifications.>`, `_INBOX_envoy.notifications.>` and `_INBOX_envoy_edge_<machine id>.notifications.>`.
-Every store account exports the listeners' prefix under its word, `_INBOX_envoy.listener.<listener id>.<word>.>`.
+Every store account exports the listeners' prefix under its word, `_INBOX_envoy.listener.<listener id>.<word>.>`, which a listener's, the webhook listener's and Dispatch's own user each subscribe for their own machine id alone.
 Each store account that holds a stream an edge listener creates consumers on exports that listener's inbox prefix under its word, `_INBOX_envoy_edge_<machine id>.<word>.>`: `JETSTREAM` for the notification stream, and `LEGACY`, `ROLECLAIMS` and `CISTATE` for the buckets the edge listener watches.
 `CISTATE` and `REDELIVERY` also export nats.go's root under their word, `_INBOX.<word>.>`, for the clients of that root that watch their buckets, each through an ordered push consumer: envoy-dispatch's watches of the CI state, merge-state and webhook redelivery buckets, and the watch of `envoy_private_projects` that a listing of Dispatch's writer or of a listener other than an edge listener makes where the stream's leader cannot read a key.
 `LEGACY` and `ROLECLAIMS` export no default-root prefix: their buckets' only watchers are the listeners and edge listeners, which at the cut watch under their own prefixes.
@@ -3188,4 +3215,68 @@ A pod that is down, a hub pod (`<n>-0` to `<n>-2`, container `nats`), a tailnet 
 `container_name`: for example `kubernetes.io/container/uptime` absent, or
 `kubernetes.io/container/restart_count` rising. GKE reports them itself, so they hold for a pod
 whose exporter is gone with it.
+
+### Waiting-items monitoring
+
+Set `gcp:ClusteredNatsHub.waitingItemsMetricsImage` to a digest-pinned Envoy image containing `envoy-infra waiting-items-metrics`.
+The component adds a metadata-only collector beside each NATS server, at `25m` CPU and `64Mi` memory, which count in the hub pod's size.
+It reads the local `/jsz?streams=true&config=true&stream-leader-only=true&limit=-1`, never a message or direct-get endpoint.
+It counts only the store in the account that `--account` names, which the component takes from the declaration of the layout step it renders.
+It reads no NATS credential, requests no consumer details and exports no key, subject, account, project or message text.
+The existing PodMonitoring scrapes port `waiting-metrics` (`7778`) every 30 seconds.
+Only `metricsNamespaces` can reach that port through the hub's NetworkPolicy.
+Keep raw monitoring port `8222` closed to general readers.
+
+The stream leader reports these gauges:
+
+| Gauge | Meaning |
+| --- | --- |
+| `envoy_waiting_items_messages` | Items waiting now |
+| `envoy_waiting_items_bytes` | Stored bytes, including message overhead |
+| `envoy_waiting_items_limit_bytes` | The live stream's byte limit |
+| `envoy_waiting_items_oldest_age_seconds` | The server's current time minus its oldest message timestamp; zero for an empty store |
+
+Every collector reports `envoy_waiting_items_metadata_read_ok` and `envoy_waiting_items_metadata_present`.
+A healthy nonleader reports `1` and `0`, and so does the leader of a copy that stands in another account.
+An empty stream's leader reports `1` and `1`, with zero count, bytes and age.
+A failed or malformed metadata read reports `0` and `0`, with no capacity or item gauges, and writes one line with its reason to the collector's stderr.
+Use `max`, not `sum`, across hub pods because scrape transitions can briefly retain the former leader's sample.
+Scope each policy to one hub's scrape targets before aggregating.
+
+`packages/envoy/alerts/delivery.rules.yaml` provides three parameterized rules:
+
+| Rule | Default condition | Wait |
+| --- | --- | --- |
+| `envoy_waiting_items_near_full` | Stored bytes / live byte limit is greater than `0.7` | None |
+| `envoy_waiting_items_old` | Oldest age is greater than `3600` seconds | None |
+| `envoy_waiting_items_unreadable` | No collector reports a readable stream leader, or all collector series are absent | `5m` |
+
+The deployment creates the alert policies and supplies their notification destinations.
+It may override `fraction`, `seconds` and `copies` through `alertrules.Values`.
+Deploy the collector and create the stream before enabling these policies.
+The absent-series rule deliberately fires when no collector runs.
+No policy resource or notification destination is embedded in this component.
+
+An item's age starts when it enters this store, not when its access answer went missing, so `envoy_waiting_items_old` is no alert on the missing answer itself.
+
+For a full or old store, restore the session-access answer service and let the listener drain stored items.
+Do not increase the age limit: there is none.
+Do not delete messages or purge the stream as a diagnostic step.
+For an unreadable store, check NATS quorum, stream placement, the reason in the collector's log and its scrape.
+Use the aggregate gauges first.
+A `Measure` credential can inspect `STREAM.INFO` without reading bodies.
+A `JSRead` credential can do so only while its account reaches the store: at `containment` the auth service places it in `READER_JETSTREAM`, which sees the streams of `JETSTREAM` alone.
+Ask only for counts, bytes and timestamps, without `subjects_filter`, unless opaque keys are needed.
+Do not use a listener's credential, `nats stream get`, `nats kv get`, a snapshot or a raw monitoring response in shared logs.
+Do not use the held operator's credential either: it can delete the stream, and where a hold moves the store it can take a snapshot, which holds every item's text.
+An investigation that needs message bodies requires the same project access as the hidden text.
+
+For a non-clustered deployment, run the same command next to each server with its monitoring URL and the account that holds the store, and scrape `/metrics` privately.
+On a hub with no accounts of its own that account is `$G`:
+
+```sh
+envoy-infra waiting-items-metrics --monitor http://127.0.0.1:8222 --account '$G' --listen 127.0.0.1:7778
+```
+
+The three-replica waiting store still requires at least three NATS servers.
 

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"strings"
 	"sync"
@@ -65,8 +66,9 @@ func IsServiceUser(user string) bool {
 	})
 }
 
-// ServiceRenewBefore is how long before its token expires a service's keeper starts to log in again
-// on a later token.
+// ServiceRenewBefore is what a service's token must have left, and more, for its keeper to use it for
+// another login. With less left each login would end sooner than the one before, so the keeper waits
+// for a later token. What writes the token replaces it at least this long before it expires.
 const ServiceRenewBefore = 10 * time.Minute
 
 // LoginLife is the longest the hub's auth callout keeps a user it admits, whatever its credential
@@ -88,10 +90,12 @@ func ShortestCalloutLife(left time.Duration) time.Duration {
 }
 
 // ServiceLoginRenewBefore is how long before the shortest login the hub can give ends
-// (ShortestCalloutLife) a service's keeper starts to log in again, on the same token or a later one:
-// the hub ends each login at most LoginLife after it began however long the token lives, and NATS
-// renews no login on a live connection. From then the keeper probes once a second until the hub
-// admits a token or the connection logs in again.
+// (ShortestCalloutLife) a service's keeper starts to log in again at the latest, on the same token or
+// a later one: the hub ends each login at most LoginLife after it began however long the token lives,
+// and NATS renews no login on a live connection. The keeper draws the moment anew for each login, from
+// the last two fifths of the wait until then, so that two copies of a service whose tokens end
+// together do not stay in step and lose their connections together. From the drawn moment the keeper
+// probes once a second until the hub admits a token or the connection logs in again.
 const ServiceLoginRenewBefore = 2 * time.Minute
 
 const servicePoll = time.Second
@@ -113,7 +117,7 @@ func ConnectionCut(reader TokenReader) (nats.Option, Keeper) {
 }
 
 func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
-	credential := &serviceCredential{user: user, reader: reader}
+	credential := &serviceCredential{user: user, reader: reader, draw: rand.Int64N}
 	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
 }
 
@@ -122,6 +126,7 @@ type serviceCredential struct {
 	reader            TokenReader
 	clock             clock.Clock
 	life, renewBefore time.Duration
+	draw              func(n int64) int64
 
 	mu        sync.Mutex
 	presented map[string]presentation
@@ -187,20 +192,21 @@ func (c *serviceCredential) loginEnd(loggedIn, expiry time.Time) time.Time {
 }
 
 func (c *serviceCredential) renewal(loggedIn, expiry time.Time) time.Time {
-	token, login := expiry.Add(-ServiceRenewBefore), c.loginEnd(loggedIn, expiry).Add(-cmp.Or(c.renewBefore, ServiceLoginRenewBefore))
-	if login.Before(token) {
-		return login
+	longest := c.loginEnd(loggedIn, expiry).Sub(loggedIn) - cmp.Or(c.renewBefore, ServiceLoginRenewBefore)
+	if longest <= 0 {
+		return loggedIn
 	}
-	return token
+	shortest := longest * 3 / 5
+	return loggedIn.Add(shortest + time.Duration(c.draw(int64(longest-shortest)+1)))
 }
 
 // Failed does nothing: each login reads the token again.
 func (c *serviceCredential) Failed(error) {}
 
-// Keep logs nc in again before the hub ends its login: at the renewal of the token nc last logged
-// in with, it probes the token the reader holds, and moves nc onto it with a reconnect once the hub
-// admits the probe. It counts each login from the moment nc reads itself connected, so a reconnect
-// nats.go makes by itself starts the count again.
+// Keep logs nc in again before the hub ends its login: at the moment it drew for the login, it probes
+// the token the reader holds, and moves nc onto it with a reconnect once the hub admits the probe. It
+// counts each login from the moment nc reads itself connected, so a reconnect nats.go makes by itself
+// starts the count again.
 func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
 	defer stop()
