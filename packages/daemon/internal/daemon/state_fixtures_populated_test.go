@@ -521,8 +521,6 @@ func populatedOutbox(s *seeding) populatedRows {
 	s.in("the wait of LEGION-220's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.RetryOutbox(ctx, tx, tried220.ID, tried220.LeaseToken, at(22, 9, 18, 41), waits220.Error(), &waited220)
 	})
-	// LEGION-220's implementer runs on an older plugin contract and owes this task, which its
-	// process has not taken, so the stale-plugin lane still has that claim to refresh.
 	owed := s.enqueue("LEGION-220", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleImplementer,
 		Generation: 1, Phase: phase.Implementing, Entry: 1, Task: populatedTask}, at(22, 9, 17, 20))
 	sent := s.lease(owed, at(22, 9, 17, 21), time.Minute)
@@ -655,9 +653,6 @@ func populatedPodHolds(s *seeding) {
 	}
 }
 
-// populatedIntake gives up three intake messages. A give-up of an event of an issue in a Legion
-// tree tells that issue's architect, and the seed publishes that notice; any other give-up keeps
-// its record for an operator and tells nobody.
 func populatedIntake(s *seeding) {
 	publish := func(given record.IntakeFailure, at time.Time) {
 		s.t.Helper()
