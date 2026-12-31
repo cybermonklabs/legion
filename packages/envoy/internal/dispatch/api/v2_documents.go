@@ -493,10 +493,15 @@ func (s *server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) 
 }
 
 type artifactSubscribersV2Query struct {
-	core.PageQuery `dispatch:"private"`
+	core.SessionListQuery `dispatch:"private"`
 }
 
 func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
+	query := core.V2Query[artifactSubscribersV2Query](r)
+	if err := query.CheckPosition(); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	artifact, ok := s.PathDocument(w, r)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
@@ -505,7 +510,7 @@ func (s *server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(subscribers, core.V2Query[artifactSubscribersV2Query](r).PageQuery))
+	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, query.SessionListQuery, func(row core.Subscriber) string { return row.SessionID }))
 }
 
 func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {

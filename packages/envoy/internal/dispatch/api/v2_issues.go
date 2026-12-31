@@ -396,7 +396,7 @@ type issueChecksV2 struct {
 }
 
 type issueSubscribersV2Query struct {
-	core.PageQuery `dispatch:"private"`
+	core.SessionListQuery `dispatch:"private"`
 }
 
 type issueStepsV2Query struct {
@@ -836,6 +836,11 @@ func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
+	query := core.V2Query[issueSubscribersV2Query](r)
+	if err := query.CheckPosition(); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	key := r.PathValue("key")
 	project, ok := s.RequireSeenIssue(w, r, key)
 	if !ok {
@@ -845,7 +850,7 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(subscribers, core.V2Query[issueSubscribersV2Query](r).PageQuery))
+	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, query.SessionListQuery, func(row core.Subscriber) string { return row.SessionID }))
 }
 
 func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
