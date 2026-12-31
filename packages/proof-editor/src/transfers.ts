@@ -1,4 +1,4 @@
-import { DOMSerializer, Fragment } from "@milkdown/kit/prose/model";
+import { DOMSerializer, Fragment, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";
 import {
@@ -17,6 +17,10 @@ export interface OwnCopy {
   readonly copy: Fragment;
 }
 
+export interface OwnCut extends OwnCopy {
+  readonly left: ProseMirrorNode;
+}
+
 export interface Arrival {
   readonly kind: "paste" | "drop";
   readonly local: boolean;
@@ -24,18 +28,18 @@ export interface Arrival {
   readonly plain: boolean;
   readonly grid: boolean;
   readonly handle: boolean;
-  readonly cut: OwnCopy | null;
+  readonly cut: OwnCut | null;
   readonly own: OwnCopy | null;
 }
 
 export interface Cut {
   readonly kind: "cut";
-  readonly cut: OwnCopy;
+  readonly cut: OwnCut;
 }
 
 export type Transfer = Arrival | Cut;
 
-const transferKey = new PluginKey<OwnCopy | null>("proof-transfers");
+const transferKey = new PluginKey<OwnCut | null>("proof-transfers");
 
 const transfers = new WeakMap<Transaction, Transfer>();
 
@@ -77,12 +81,12 @@ export function pasteEventOf(
   return new page.ClipboardEvent("paste", { cancelable: true, clipboardData });
 }
 
-function namedIn(copy: OwnCopy | null, html: string): OwnCopy | null {
+function namedIn<T extends OwnCopy>(copy: T | null, html: string): T | null {
   return copy !== null && html !== "" && carriesCopyToken(html, copy.token) ? copy : null;
 }
 
 interface Kept {
-  readonly spent: OwnCopy | null;
+  readonly spent: OwnCut | null;
   readonly last: OwnCopy | null;
 }
 
@@ -184,18 +188,18 @@ export function handleDrop(view: EditorView): Arrival {
   return channels.get(view)?.handleDrop() ?? HANDLE_DROP;
 }
 
-export function createTransfersPlugin(): Plugin<OwnCopy | null> {
+export function createTransfersPlugin(): Plugin<OwnCut | null> {
   let editorView: EditorView | null = null;
   let serialized: OwnCopy | null = null;
   let last: OwnCopy | null = null;
   let copying = Fragment.empty;
-  const spentCuts = new WeakSet<OwnCopy>();
+  const spentCuts = new WeakSet<OwnCut>();
   let open: Open | null = null;
   let handling = false;
-  const handoffs = new WeakMap<Event, OwnCopy>();
+  const handoffs = new WeakMap<Event, OwnCut>();
   let taking: "copy" | "cut" | null = null;
 
-  const spend = (state: EditorState): OwnCopy | null => {
+  const spend = (state: EditorState): OwnCut | null => {
     const cut = transferKey.getState(state) ?? null;
     if (cut === null || spentCuts.has(cut)) return null;
     spentCuts.add(cut);
@@ -288,7 +292,7 @@ export function createTransfersPlugin(): Plugin<OwnCopy | null> {
     },
   } as unknown as DOMSerializer;
 
-  return new Plugin<OwnCopy | null>({
+  return new Plugin<OwnCut | null>({
     key: transferKey,
     state: {
       init: () => null,
@@ -313,7 +317,9 @@ export function createTransfersPlugin(): Plugin<OwnCopy | null> {
       }
       if (isTheDocumentsOwn(tr)) return true;
       if (tr.getMeta("uiEvent") === "cut") {
-        if (serialized !== null) withTransfer(tr, { kind: "cut", cut: serialized });
+        if (serialized !== null) {
+          withTransfer(tr, { kind: "cut", cut: { ...serialized, left: tr.doc } });
+        }
       } else if (open !== null && tr.docChanged) {
         withTransfer(tr, open.arrival);
         if (open.event === null) open = null;

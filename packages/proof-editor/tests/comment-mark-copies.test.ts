@@ -13,7 +13,7 @@ import { retypeMark } from "../src/record-mark-retype";
 import { blockOf, childElement, peerUpdate, selectRange } from "./block-id-paste-fixture";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { markedText } from "./mark-text";
-import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
+import { type MarksEditor, pressKey, typeText, withMarksEditor } from "./marks-editor";
 import {
   type Clipboard,
   cellHolding,
@@ -35,12 +35,23 @@ import {
   selectCells,
   withHTMLElementGlobal,
 } from "./paste";
+import { BLOCKS, buildInBatches, paragraphs } from "./progressive-build-fixture";
+import { SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 const BY = "alice";
 const DOCUMENT = "Alpha beta gamma.\n\nOther text.\n";
 const BETA_GAMMA = { from: 7, to: 17 };
 const TABLE = "| Left | Right words |\n| --- | --- |\n| a | b |\n";
 const ASK = "Intro\n\n:::ask{#a1}\nWhich one?\n\n- Option A\n- After\n:::\n";
+
+interface AfterACut {
+  act: (view: EditorView, press: MarksEditor["press"]) => void;
+  cut: { from: number; to: number };
+  marked: string;
+  name: string;
+  paste: number;
+  text: string;
+}
 
 function withEditor(
   markdown: string,
@@ -557,79 +568,141 @@ describe("marked words put back", () => {
   test.each(
     [
       {
-        act: ["Mod-z"],
+        act: (_view, press) => press("Mod-z"),
         cut: BETA_GAMMA,
         marked: "beta gamma",
-        name: "the words cut, the cut undone, and pasted directly behind them",
+        name: "the words cut, the cut undone, and pasted directly behind them: the pasted words carry no mark",
         paste: 17,
         text: "Alpha beta gammabeta gamma.",
       },
       {
-        act: ["Mod-z"],
-        cut: BETA_GAMMA,
-        marked: "beta gamma",
-        name: "the words cut, the cut undone, and pasted directly before them",
-        paste: 7,
-        text: "Alpha beta gammabeta gamma.",
-      },
-      {
-        act: ["Mod-z"],
+        act: (_view, press) => press("Mod-z"),
         cut: GAMMA,
         marked: "beta gamma",
-        name: "a part cut, the cut undone, and pasted directly behind the words",
+        name: "a part cut, the cut undone, and pasted directly behind the words: the pasted part carries no mark",
         paste: 17,
         text: "Alpha beta gammagamma.",
       },
       {
-        act: ["Mod-z"],
-        cut: GAMMA,
-        marked: "beta gamma",
-        name: "a part cut, the cut undone, and pasted directly before the words",
-        paste: 7,
-        text: "Alpha gammabeta gamma.",
-      },
-      {
-        act: ["Mod-z", "delete the first marked letter"],
+        act: (view, press) => {
+          press("Mod-z");
+          view.dispatch(view.state.tr.delete(BETA_GAMMA.from, BETA_GAMMA.from + 1));
+        },
         cut: BETA_GAMMA,
         marked: "eta gamma",
-        name: "the words cut, the cut undone, one marked letter deleted, and pasted directly behind them",
+        name: "the words cut, the cut undone, one marked letter deleted, and pasted directly behind them: the pasted words carry no mark",
         paste: 16,
         text: "Alpha eta gammabeta gamma.",
       },
       {
-        act: ["Mod-z", "delete the first marked letter"],
+        act: (view, press) => {
+          press("Mod-z");
+          view.dispatch(view.state.tr.delete(BETA_GAMMA.from, BETA_GAMMA.from + 1));
+        },
         cut: GAMMA,
         marked: "eta gamma",
-        name: "a part cut, the cut undone, one marked letter deleted, and pasted directly behind the words",
+        name: "a part cut, the cut undone, one marked letter deleted, and pasted directly behind the words: the pasted part carries no mark",
         paste: 16,
         text: "Alpha eta gammagamma.",
       },
       {
-        act: ["Mod-z", "Mod-Shift-z"],
+        act: (_view, press) => {
+          press("Mod-z");
+          press("Mod-Shift-z");
+        },
         cut: GAMMA,
-        marked: "beta ",
-        name: "a part cut, the cut undone and redone, and pasted back in place",
+        marked: "beta gamma",
+        name: "a part cut, the cut undone and redone, and pasted back in place: the pasted part carries the mark",
         paste: 12,
         text: "Alpha beta gamma.",
       },
-    ].flatMap((row) => RECORDS.map((kind) => ({ ...row, kind, record: NAMED[kind] })))
-  )(
-    "$record: $name: the pasted text carries no mark",
-    async ({ act, cut, kind, marked, paste, text }) => {
-      await withEditor(DOCUMENT, ({ press, view }) => {
-        const id = KINDS[kind](view, BETA_GAMMA);
-        selectRange(view, cut.from, cut.to);
-        const clipboard = cutSelection(view);
-        for (const step of act) {
-          if (step.startsWith("Mod-")) press(step);
-          else view.dispatch(view.state.tr.delete(BETA_GAMMA.from, BETA_GAMMA.from + 1));
-        }
-        placeCaret(view, paste);
-        pasteEvent(view, clipboard);
+      {
+        act: (view, press) => {
+          placeCaret(view, endOfText(view.state.doc, "Other text."));
+          typeText(view, "!");
+          press("Mod-z");
+        },
+        cut: GAMMA,
+        marked: "beta gamma",
+        name: "a part cut, another edit undone, and pasted back in place: the pasted part carries the mark",
+        paste: 12,
+        text: "Alpha beta gamma.",
+      },
+    ].flatMap((row: AfterACut) => RECORDS.map((kind) => ({ ...row, kind, record: NAMED[kind] })))
+  )("$record: $name", async ({ act, cut, kind, marked, paste, text }) => {
+    await withEditor(DOCUMENT, ({ press, view }) => {
+      const id = KINDS[kind](view, BETA_GAMMA);
+      selectRange(view, cut.from, cut.to);
+      const clipboard = cutSelection(view);
+      act(view, press);
+      placeCaret(view, paste);
+      pasteEvent(view, clipboard);
 
-        expect(view.state.doc.child(0).textContent).toBe(text);
-        expect(spansOf(view.state.doc, id)).toEqual([marked]);
-      });
+      expect(view.state.doc.child(0).textContent).toBe(text);
+      expect(view.state.doc.child(1).textContent).toBe("Other text.");
+      expect(spansOf(view.state.doc, id)).toEqual([marked]);
+    });
+  });
+
+  test("a part of the words cut and the cut undone while a long document still loads, and pasted directly behind them: the pasted part carries no mark", async () => {
+    let id = "";
+    await buildInBatches(
+      `${DOCUMENT}\n${paragraphs(BLOCKS)}`,
+      {
+        heldAfterTheFirstBatch: ({ view }) => {
+          id = commentOn(view, BETA_GAMMA);
+          selectRange(view, GAMMA.from, GAMMA.to);
+          const clipboard = cutSelection(view);
+          expect(view.state.doc.child(0).textContent).toBe("Alpha beta .");
+          pressKey(view, "Mod-z");
+          expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+          placeCaret(view, GAMMA.to);
+          pasteEvent(view, clipboard);
+        },
+        undo: "shared",
+      },
+      ({ view }) => {
+        expect(view.state.doc.child(0).textContent).toBe("Alpha beta gammagamma.");
+        expect(spansOf(view.state.doc, id)).toEqual(["beta gamma"]);
+      }
+    );
+  });
+
+  test.each([
+    { behind: "Other text.", name: "the words", words: BETA_GAMMA },
+    { behind: "beta ", name: "a part of the words", words: GAMMA },
+  ])(
+    "two people cut $name, one pastes them, and the other pastes directly behind that paste: the second paste carries no mark",
+    async ({ behind, words }) => {
+      await withTwoEditors(
+        DOCUMENT,
+        ({ alice, bob, sync }) => {
+          const id = commentOn(alice, BETA_GAMMA);
+          sync();
+          const cuts = [alice, bob].map((view) => {
+            selectRange(view, words.from, words.to);
+            return cutSelection(view);
+          });
+          sync();
+          selectText(alice, behind);
+          placeCaret(alice, alice.state.selection.to);
+          pasteEvent(alice, cuts[0]);
+          sync();
+          expect(spansOf(bob.state.doc, id)).toEqual(["beta gamma"]);
+          selectText(bob, "gamma");
+          placeCaret(bob, bob.state.selection.to);
+          pasteEvent(bob, cuts[1]);
+          sync();
+
+          expect(bob.state.doc.textContent).toContain(
+            words === GAMMA ? "gammagamma" : "gammabeta gamma"
+          );
+          for (const { state } of [alice, bob]) {
+            expect(spansOf(state.doc, id)).toEqual(["beta gamma"]);
+          }
+        },
+        SHARED_UNDO
+      );
     }
   );
 

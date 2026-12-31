@@ -5,16 +5,13 @@ import {
   type Schema,
   Slice,
 } from "@milkdown/kit/prose/model";
-import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
+import { Plugin } from "@milkdown/kit/prose/state";
 import { type __Area, TableMap } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { RECORD_MARK_TYPES } from "./record-mark-retype";
-import { isAnUndoOrRedo } from "./table-editing";
-import { arrivingIn, type OwnCopy, transferOf } from "./transfers";
+import { arrivingIn } from "./transfers";
 import { type UndrawnNode, undrawnOf } from "./undrawn-blocks";
-
-const cutWithoutUndoKey = new PluginKey<OwnCopy | null>("proof-cut-without-undo");
 
 export interface PastedCells {
   tableStart: number;
@@ -83,8 +80,13 @@ function identitiesAround(
   return { inside, outside };
 }
 
-function identitiesOnText(content: Fragment): Set<string> {
-  return identitiesAround(content, []).outside;
+function textUnder(content: Fragment, identity: string): string {
+  let text = "";
+  content.descendants((node) => {
+    if (node.marks.some((mark) => identityOf(mark) === identity)) text += node.text ?? "";
+    return true;
+  });
+  return text;
 }
 
 function undrawnIdentities(view: EditorView): Set<string> {
@@ -103,7 +105,7 @@ function undrawnIdentities(view: EditorView): Set<string> {
 
 function identitiesOfOwnCopy(view: EditorView): Set<string> {
   const own = arrivingIn(view)?.own ?? null;
-  return own === null ? new Set() : identitiesOnText(own.copy);
+  return own === null ? new Set() : identitiesAround(own.copy, []).outside;
 }
 
 function joinsTextUnder(view: EditorView, slice: Slice, identity: string): boolean {
@@ -134,15 +136,16 @@ export function withoutCopiedMarks(view: EditorView, slice: Slice, asText: boole
   const { inside, outside } = identitiesAround(state.doc.content, leaving);
   const undrawn = undrawnIdentities(view);
   const own = identitiesOfOwnCopy(view);
-  const mayRejoin =
-    arrival?.kind === "paste" &&
-    arrival.cut !== null &&
-    cutWithoutUndoKey.getState(state) === arrival.cut;
+  const left = arrival?.kind === "paste" ? arrival.cut?.left.content : undefined;
   const removed: Mark[] = [];
   for (const [identity, marks] of arrived) {
     const elsewhere = outside.has(identity) || undrawn.has(identity);
     const putBack = asText || inside.has(identity) || own.has(identity);
-    const rejoins = mayRejoin && own.has(identity) && joinsTextUnder(view, slice, identity);
+    const rejoins =
+      left !== undefined &&
+      own.has(identity) &&
+      joinsTextUnder(view, slice, identity) &&
+      textUnder(state.doc.content, identity) === textUnder(left, identity);
     if ((elsewhere && !rejoins) || !putBack) removed.push(...marks);
   }
   if (removed.length === 0) return slice;
@@ -245,16 +248,7 @@ export function cellsWithoutCopiedMarks(
 
 export const recordMarkCopiesPlugin = $prose(
   () =>
-    new Plugin<OwnCopy | null>({
-      key: cutWithoutUndoKey,
-      state: {
-        init: () => null,
-        apply(tr, cut) {
-          const transfer = transferOf(tr);
-          if (transfer?.kind === "cut") return transfer.cut;
-          return isAnUndoOrRedo(tr) ? null : cut;
-        },
-      },
+    new Plugin({
       props: {
         transformPasted: (slice, view) =>
           withoutCopiedMarks(view, slice, arrivingIn(view)?.plain === true),

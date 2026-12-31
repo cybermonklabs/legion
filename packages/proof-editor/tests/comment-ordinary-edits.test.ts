@@ -179,7 +179,7 @@ const ROWS: readonly Row[] = [
       typeText(view, "x");
       pasteAfter(view, "bex", cut);
     },
-    after: "Alpha [bexgammata ]. / Other text. / Last.",
+    after: "Alpha [bex]gamma[ta ]. / Other text. / Last.",
     name: "cut a part of the words, type a letter inside the rest and paste behind the letter",
   },
   {
