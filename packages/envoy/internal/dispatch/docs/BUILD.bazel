@@ -686,6 +686,7 @@ go_test(
         "room_change_hooks_test.go",
         "room_change_test.go",
         "room_commit_failure_test.go",
+        "room_commit_order_hooks_test.go",
         "room_commit_window_test.go",
         "room_door_hooks_test.go",
         "room_door_test.go",
