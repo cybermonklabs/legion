@@ -26,6 +26,7 @@ import (
 func TestTheCopyOfTheLeasesLeavesNoneOut(t *testing.T) {
 	r := start(t)
 	r.serve(t, roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}})
+	t.Run("in a process that has just opened its stores", func(t *testing.T) { openedIsWhole(t, r) })
 	t.Run("of a bucket whose last lease was deleted", func(t *testing.T) { emptiedIsWhole(t, r) })
 	t.Run("while the leader does not find the newest one", func(t *testing.T) { newestIsNotFound(t, r) })
 	t.Run("while the leader cannot open the block of two", func(t *testing.T) { blockDoesNotOpen(t, r) })
@@ -41,6 +42,15 @@ func awaitCopy(t *testing.T, stores roleservice.Stores, want ...string) {
 		held := slices.Sorted(maps.Keys(all))
 		return held, slices.Equal(held, want)
 	})
+}
+
+func openedIsWhole(t *testing.T, r *rig) {
+	client := r.client(t, r.cluster.URL())
+	for i := range 40 {
+		if all, err := r.open(t, client).Held.All(testwait.Context(t)); err != nil || len(all) != 0 {
+			t.Fatalf("open %d of an empty bucket: the copy has %d leases (%v)", i, len(all), err)
+		}
+	}
 }
 
 func emptiedIsWhole(t *testing.T, r *rig) {
@@ -134,7 +144,23 @@ func blockDoesNotOpen(t *testing.T, r *rig) {
 		t.Fatalf("the leader finds messages down to %d of %d, want some of them", newest, last)
 	}
 
-	engine := opens()
+	served := func() map[string]string {
+		servers := map[string]string{}
+		for consumer := range r.js.Consumers(leasesStream) {
+			servers[consumer.Name] = consumer.Cluster.Leader
+		}
+		return servers
+	}
+	engine := testwait.Until(t, "a copy whose watch the broken server serves", func() (*roleservice.Engine, bool) {
+		others := served()
+		engine := opens()
+		for consumer, server := range served() {
+			if _, other := others[consumer]; !other && server == r.cluster.Name(broken) {
+				return engine, true
+			}
+		}
+		return engine, false
+	})
 	holders := func() ([]string, bool) {
 		answer := engine.Holders(testwait.Context(t), rolelease.Caller{Kind: rolelease.CallerDispatch, SeesAll: true}, native.RoleHoldersRequest{})
 		held := []string{string(answer.Result)}
