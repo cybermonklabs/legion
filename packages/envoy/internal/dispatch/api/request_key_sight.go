@@ -182,7 +182,7 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 		if err := s.refuseOtherWriter(r, held); err != nil || names != keptRun || held.StoredSuccess() == nil {
 			return err
 		}
-		return s.refuseUnseenRun(r, held)
+		return (&apigoing.Server{Server: s.Server}).RequireStartedRun(r, held.Response)
 	}
 	ctx := r.Context()
 	if !core.ViewerHidesRows(ctx) {
@@ -243,15 +243,6 @@ func (s *server) refuseUnplacedCheck(r *http.Request) error {
 		return errKeptUnjudged
 	}
 	return err
-}
-
-// A caller's own rows carry no viewer (HoldToSightClass), so this asks for one.
-func (s *server) refuseUnseenRun(r *http.Request, held core.HeldRequestKey) error {
-	_, hides, err := s.ViewerHidingRows(r, s.RequestReader(r))
-	if err != nil || !hides {
-		return err
-	}
-	return (&apigoing.Server{Server: s.Server}).RequireStartedRun(r, held.Response)
 }
 
 // Nobody can tell from a kept refusal which of the sessions that it names by title its caller still sees. A refusal wrote
