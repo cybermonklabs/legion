@@ -57,6 +57,7 @@ go_test(
         "send_test.go",
         "sender_test.go",
         "server_test.go",
+        "sign_in_again_test.go",
     ],
     args = [
         "-test.skip",
