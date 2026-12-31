@@ -6,7 +6,8 @@
 //! program. It says nothing of `hidden`, which the step reads too.
 //!
 //! The program outside writes its number to `outside.pids`. Where `leaves` is there, it starts a child that goes on for ten minutes, and
-//! writes that one's too. Where `dies` is there, it ends in the middle of a step. It adds a line to `steps` for each step, and so does the
+//! writes that one's too; the child does not hear Ctrl-C. Where `waits` is there, it stays in the middle of a step, whatever becomes of
+//! the plug-in. Where `dies` is there, it ends in the middle of a step. It adds a line to `steps` for each step, and so does the
 //! plug-in, with who did it.
 
 use serde_json::{Value, json};
@@ -48,8 +49,8 @@ fn step(unit: &str, who: &str) {
 fn is_outside(socket: &str) {
     let mut pids = std::process::id().to_string();
     if Path::new("leaves").exists() {
-        let mut child = Command::new("sleep");
-        child.arg("600").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut child = Command::new("sh");
+        child.args(["-c", "trap '' INT; exec sleep 600"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         pids += &format!(" {}", child.spawn().expect("a child").id());
     }
     fs::write("outside.pids", pids).expect("a file");
@@ -59,6 +60,9 @@ fn is_outside(socket: &str) {
         if Path::new("dies").exists() {
             fs::write("made/half", "half").expect("a file");
             std::process::exit(7);
+        }
+        while Path::new("waits").exists() {
+            std::thread::sleep(Duration::from_millis(5));
         }
         step(&unit.expect("a unit"), "outside");
         writeln!(to, "done").expect("the plug-in reads");

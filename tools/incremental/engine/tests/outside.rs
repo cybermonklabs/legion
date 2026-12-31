@@ -8,8 +8,10 @@ use common::{Scratch, engine_program};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Output, Stdio};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const WATCHED: [&str; 3] = ["--watch", "--accept", "plug-in"];
 const OUTSIDE: &str = "was to do a part of the work where nobody records it, and was not started: ";
@@ -38,10 +40,15 @@ impl Project {
     }
 
     fn engine(&self, command: &str, store: &Path, words: &[&str]) -> Output {
+        self.command(command, store, words).output().unwrap()
+    }
+
+    fn command(&self, command: &str, store: &Path, words: &[&str]) -> Command {
         let mut engine = engine_program();
         engine.arg(command).arg("--store").arg(store).arg("--root").arg(self.scratch.path(""));
         engine.args(words).args(&self.options).args(["--", env!("CARGO_BIN_EXE_outside-plugin")]);
-        engine.arg(self.scratch.path("step")).args(["a", "b"]).stdin(Stdio::null()).output().unwrap()
+        engine.arg(self.scratch.path("step")).args(["a", "b"]).stdin(Stdio::null());
+        engine
     }
 
     fn run(&self) -> Said {
@@ -179,6 +186,59 @@ fn where_the_program_outside_ends_too_early_the_units_that_need_it_fail_and_noth
     fs::remove_file(project.scratch.path("dies")).unwrap();
     assert_eq!(project.run().ends, ends("ran", "ran"));
     assert_eq!(project.scratch.read("made/a"), "A ONE HIDDEN ONE");
+}
+
+/// Starts a run, ends it with this signal while the program outside is in the middle of a step, and says which of that program and its child
+/// still live ten seconds later. A signal of the keyboard goes to all processes of the terminal's group, `kill -9` to the engine alone.
+fn left_after(signal: i32, goes_to_the_group: bool) -> Vec<i32> {
+    let project = Project::new(&WATCHED);
+    project.scratch.write("leaves", "");
+    project.scratch.write("waits", "");
+    let mut engine = project.command("run", &project.scratch.store_dir(), &[]);
+    let mut engine = engine.process_group(0).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let until = |what: &str, is: &mut dyn FnMut() -> bool| {
+        let begin = Instant::now();
+        while !is() {
+            assert!(begin.elapsed() < Duration::from_secs(60), "not within a minute: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let mut pids: Vec<i32> = Vec::new();
+    until("the program outside and its child began", &mut || {
+        let text = fs::read_to_string(project.scratch.path("outside.pids")).unwrap_or_default();
+        pids = text.split(' ').filter_map(|pid| pid.parse().ok()).collect();
+        pids.len() == 2
+    });
+    // One that has ended and that nobody has asked for yet is a `Z`.
+    let lives = |pid: &i32| {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        stat.rsplit_once(") ").is_some_and(|(_, state)| !state.starts_with('Z'))
+    };
+    assert!(pids.iter().all(lives), "UNKNOWN: one ended before the engine did, so this shows nothing");
+    let engine_pid = i32::try_from(engine.id()).unwrap();
+    // SAFETY: `kill` takes two numbers, and the engine is a child of this process that nobody has waited for.
+    assert_eq!(unsafe { libc::kill(if goes_to_the_group { -engine_pid } else { engine_pid }, signal) }, 0);
+    assert!(!engine.wait().unwrap().success());
+    let begin = Instant::now();
+    while pids.iter().any(lives) && begin.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    pids.retain(lives);
+    for pid in &pids {
+        // SAFETY: as above; it lived a moment ago, and this test started it.
+        unsafe { libc::kill(*pid, libc::SIGKILL) };
+    }
+    pids
+}
+
+#[test]
+fn a_program_outside_ends_with_all_that_it_started_where_the_engine_is_killed() {
+    assert_eq!(left_after(libc::SIGKILL, false), Vec::<i32>::new());
+}
+
+#[test]
+fn a_program_outside_ends_with_all_that_it_started_where_somebody_presses_ctrl_c() {
+    assert_eq!(left_after(libc::SIGINT, true), Vec::<i32>::new());
 }
 
 /// The plug-in does not say that the step reads `hidden`. The program outside reads it unseen, so an edit of it changes nothing. In the check
