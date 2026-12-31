@@ -623,7 +623,8 @@ pass, or a failure that no member can have caused, they merge and the landing sk
 members; a member that a failed test proves as its only possible cause leaves as `own_failure`;
 any other red run splits the others in two. The staging ends `not_ready`, without a split or
 failure blame, when the others are one unit and the red run proves no cause, when the run gave no
-result, or when no member is left.
+result, or when no member is left. With no member left, neither tester reads the run's cause, so
+a failed read of a failed-target file or of a member's changes cannot keep the staging open.
 
 For any departure, including an unknown or stalled ending, the bot uses the evaluated issue
 claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.

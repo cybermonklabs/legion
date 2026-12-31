@@ -222,9 +222,9 @@ type CauseTarget struct {
 // which name no pull request but members of the run. It is false where Unknown copies the name of
 // a job, the label of a target or the text of a file, since these can name any pull request.
 // UnknownJobsOnly is whether each unknown part of the run is a failed job that shows no member as
-// the only possible cause of a failure: a job with no file it can read, or a fault in a file whose
-// failed targets name no member alone. A failed target of another job that names one member alone
-// still makes that member leave.
+// the only possible cause of a failure: a job with no file it can read, a job past its execution
+// time limit, or a fault in a file whose failed targets name no member alone. A failed target of
+// another job that names one member alone still makes that member leave.
 // NoResult names the failed jobs whose Bazel ended for a fault of the build service, where no
 // member's change can have caused that end: they gave no result, so the run goes again.
 type Cause struct {
@@ -241,14 +241,22 @@ type Cause struct {
 }
 
 func FindCause(jobs []FailedJob, members []MemberChange) Cause {
-	return findCause(jobs, members, false, nil)
+	return findCause(jobs, members, false, nil, "")
 }
 
 func FindStagingCause(jobs []FailedJob, members []MemberChange, base []BaseFile) Cause {
-	return findCause(jobs, members, true, validBaseFiles(base))
+	return findCause(jobs, members, true, validBaseFiles(base), "")
 }
 
-func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []BaseFile) Cause {
+func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []BaseFile, timedOut string) Cause {
+	c := causeOfFiles(jobs, members, staging, base)
+	if timedOut != "" {
+		c.Unknown, c.UnknownNamesOnlyMembers, c.UnknownJobsOnly = fmt.Sprintf("job %q exceeded its execution time limit", timedOut), false, c.Unknown == "" || c.UnknownJobsOnly
+	}
+	return c
+}
+
+func causeOfFiles(jobs []FailedJob, members []MemberChange, staging bool, base []BaseFile) Cause {
 	c := Cause{Complete: true}
 	for _, member := range members {
 		if member.Truncated {
