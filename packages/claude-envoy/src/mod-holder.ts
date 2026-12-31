@@ -53,7 +53,7 @@ export function createModSeat(givenUp: () => void): ModSeat {
 
   const compare = (): void => {
     const { apartSince, session } = holder
-    const isApart = isShared && served !== undefined && session !== undefined && session !== served
+    const isApart = served !== undefined && session !== undefined && session !== served
     holder.apartSince = isApart ? (apartSince ?? Date.now()) : undefined
   }
 
