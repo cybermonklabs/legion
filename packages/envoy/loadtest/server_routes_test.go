@@ -219,6 +219,27 @@ func TestEveryReadOfTheServerSendsTheQueryItDeclares(t *testing.T) {
 	mix := serverRoutesMix(reads, mixRefuseAbove)
 	mix.Sessions.Day.AnswersPollsPerSecond = mixRefuseAbove / mixDay.Seconds()
 	s := planServerMix(t, mix)
+	for name, doc := range map[string]mixDocument{"old": serverRoutesMix(reads, mixRefuseAbove), "new": mix} {
+		plan := planServerMix(t, doc)
+		drawer := newMixDrawer(plan, plan.sessionIDs(), 1, func() int64 { return 1 })
+		missed, least := 0, 1<<30
+		for seed := range uint64(1000) {
+			rng := rand.New(rand.NewPCG(11, seed))
+			got := map[*mixEntry]int{}
+			for range 40 * len(plan.entries) {
+				got[drawer.pick(rng.Float64())]++
+			}
+			low := 1 << 30
+			for _, e := range drawer.entries {
+				low = min(low, got[e])
+			}
+			least = min(least, low)
+			if low == 0 {
+				missed++
+			}
+		}
+		t.Errorf("TRIAL %s: %d entries, %d of 1000 seeds miss an entry, least draws of one %d", name, len(drawer.entries), missed, least)
+	}
 	sent := map[string]int{}
 	d := newMixDrawer(s, s.sessionIDs(), 1, func() int64 { return 1 })
 	r := rand.New(rand.NewPCG(11, 13))

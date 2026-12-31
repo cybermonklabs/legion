@@ -210,6 +210,7 @@ func TestProbeCountsATotalAboveItsReadersCount(t *testing.T) {
 	_, srv, pr := newProbeServer(t)
 	p := newTestProbe(t, probeModeOne, srv, pr)
 	p.readFamilies(context.Background())
+	t.Errorf("TRIAL: %+v", *p.results.get(familyOther))
 	if other := p.results.get(familyOther); other.Leaks == 0 {
 		t.Errorf("probe-a counted no leak on the other family; the head leaks PROBEB's labelled issues and priority faults")
 	}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -212,6 +213,7 @@ func (p *probe) readFamilies(ctx context.Context) {
 				continue
 			}
 			if got > want {
+				fmt.Fprintf(os.Stderr, "TRIAL leak %s [%s] reader %s got %d want %d\n", path, field, reader, got, want)
 				res.Leaks += int(got - want)
 			}
 		}
