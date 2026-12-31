@@ -65,7 +65,7 @@ func newPublicRig(t *testing.T, tracer pgx.QueryTracer, noticeLost bool) *privac
 	for _, login := range []string{bob, carol, dave} {
 		testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), login, "full", "OPEN")
 	}
-	for agent, placed := range map[string][2]string{vaultAgent: {"VAULT", bob}, openAgent: {"OPEN", carol}} {
+	for agent, placed := range map[string][2]string{vaultAgent: {"VAULT", bob}, openAgent: {"OPEN", bob}} {
 		apitest.SeedSession(t, rig.Database, agent, placed[0])
 		apitest.SeedExec(t, rig.Database, "tie the agent to "+placed[1], `insert into session_owners (session_id, login) values ($1, $2)`, agent, placed[1])
 		rig.source.SetReplay(agent, agentstream.Frame(vaultFrame))
@@ -477,12 +477,13 @@ func TestAPersonalTokenReadsItsPersonsAgentOnlyWhereItListsTheProject(t *testing
 		opens    bool
 	}{
 		{"lists VAULT", []string{"VAULT"}, true},
+		{"lists OPEN", []string{"OPEN"}, false},
 		{"lists no project", []string{}, false},
 	} {
 		token := apitest.MintListingToken(t, rig.Handler, bob, tc.name, tc.projects)
-		client := rig.DialBuild(t, "dev", apitest.WithBearer(token))
 		answers := map[string][]string{}
-		for _, agent := range []string{absentAgent, vaultAgent} {
+		for _, agent := range []string{absentAgent, vaultAgent, openAgent} {
+			client := rig.DialBuild(t, "dev", apitest.WithBearer(token))
 			client.SubscribeAgent(t, agent, agent)
 			got := []string{client.AgentFrame(t, agent, api.AgentEventResponderForTest)}
 			for _, version := range []string{"/api/v1", "/api/v2"} {
@@ -494,8 +495,11 @@ func TestAPersonalTokenReadsItsPersonsAgentOnlyWhereItListsTheProject(t *testing
 			answers[agent] = got
 		}
 		seen, absent := answers[vaultAgent], answers[absentAgent]
-		if opens := seen[0] == responding && strings.Count(strings.Join(seen, "\n"), vaultWords) == 2; opens != tc.opens {
-			t.Errorf("bob's agent opened for his token that %s: %t, want %t:\n%s", tc.name, opens, tc.opens, strings.Join(seen, "\n"))
+		for agent, want := range map[string]bool{vaultAgent: tc.opens, openAgent: true} {
+			got := answers[agent]
+			if opens := got[0] == responding && strings.Count(strings.Join(got, "\n"), vaultWords) == 2; opens != want {
+				t.Errorf("bob's agent %s opened for his token that %s: %t, want %t:\n%s", agent, tc.name, opens, want, strings.Join(got, "\n"))
+			}
 		}
 		if !tc.opens && !slices.Equal(seen, absent) {
 			t.Errorf("bob's token that %s got\n%s\nwant what an absent agent answers\n%s", tc.name, strings.Join(seen, "\n"), strings.Join(absent, "\n"))
