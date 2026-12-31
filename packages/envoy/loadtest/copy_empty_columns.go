@@ -151,7 +151,7 @@ func copyFilledColumns(ctx context.Context, pool *store.Pool, except []string) (
 
 // copyKeyFillPausedSQL keeps a server from filling keys on the copy by itself, and takes away what the
 // row says of production's fill, some of it in an operator's words.
-const copyKeyFillPausedSQL = `update key_fill_control set paused = true, go_on = 0, stopped_because = null, last_repair = null, watched_until = null,
+const copyKeyFillPausedSQL = `update key_fill_control set go_on = 0, stopped_because = null, last_repair = null, watched_until = null,
 	first_started_at = null, size_at_first_start = null, graph_tuples_paused_at = null, waits_for = null, rest_until = null, rest_by = null`
 
 // emptyStoredKeys empties the columns of copyEmptyColumns in each table that has a key trigger and
