@@ -122,7 +122,7 @@ func TestMergeWindowLabelWriteRequestsPerPath(t *testing.T) {
 			labels.set(path.refusing, path.grantRefused)
 			r.pass(true)
 			r.requireHeld(t, "the first pass", 2, 1)
-			landed := time.Duration(-1)
+			landed, passes := time.Duration(-1), 1
 			for at := time.Duration(0); at <= 10*time.Minute; at += 30 * time.Second {
 				if at > 0 {
 					r.h.Clock.Advance(30 * time.Second)
@@ -130,6 +130,7 @@ func TestMergeWindowLabelWriteRequestsPerPath(t *testing.T) {
 						labels.set(false, false)
 					}
 					r.pass(false)
+					passes++
 				}
 				var outcome string
 				if err := r.h.Store.Pool.QueryRow(t.Context(), `select coalesce((select outcome from merge_window_label_writes
@@ -153,8 +154,11 @@ func TestMergeWindowLabelWriteRequestsPerPath(t *testing.T) {
 			}
 			receipts := labels.received()
 			if out := os.Getenv("REQUEST_CENSUS_OUT"); out != "" {
-				appendCensus(t, out, "35", path.name, receipts, receipts, fmt.Sprintf("journalled=%d\tlanded_at=%s", journalled, landed))
+				appendCensus(t, out, "35", path.name, receipts, receipts, fmt.Sprintf("journalled=%d\tlanded_at=%s\trefreshes=%d", journalled, landed, passes))
 				return
+			}
+			if passes != 21 {
+				t.Fatalf("the path made %d passes; want 21", passes)
 			}
 			if receipts != path.receipts || journalled != path.journalled || landed < 0 || landed > path.landedBy {
 				t.Fatalf("GitHub received %d requests, the journal holds %d writes and the label landed at %s; want %d, %d and by %s",

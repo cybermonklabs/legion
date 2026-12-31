@@ -732,3 +732,70 @@ func TestAFailedMergeabilityAliasWaitsLongerAfterEachAttempt(t *testing.T) {
 	}
 	requireAsked("a new head", true)
 }
+
+// TestAnAnswerStartsTheMergeabilityWaitsOver: after GitHub answers an alias it failed three times
+// in a row, the next failure waits 30 s again, not the 4 min a fourth failure in a row would.
+func TestAnAnswerStartsTheMergeabilityWaitsOver(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, mergeable_read_at)
+		values ('acme/widgets', 8, 'head-8', clock_timestamp() - interval '1 hour')
+		on conflict (repo, number) do update set head_sha = excluded.head_sha, mergeable_read_at = excluded.mergeable_read_at`); err != nil {
+		t.Fatal(err)
+	}
+	r.WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
+	pull := windowTestPull(8, "main")
+	pull["mergeable"] = "MERGEABLE"
+	fail := func(on bool) {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		fake.direct[8], fake.nodeRefused = pull, map[int]string{}
+		if on {
+			fake.nodeRefused[8] = "."
+		}
+	}
+	elapse := func(by time.Duration) {
+		t.Helper()
+		ageMergeableAttempts(t, r, by, 8)
+		if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set mergeable_read_at = mergeable_read_at - make_interval(secs => $1)
+			where repo = 'acme/widgets' and number = 8`, by.Seconds()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	asked := 0
+	requireAsked := func(step string, want bool) {
+		t.Helper()
+		_ = r.readStaleMergeability(ctx, &windowPassCost{})
+		fake.mu.Lock()
+		reads := fake.initialReads[8]
+		fake.mu.Unlock()
+		if got := reads > asked; got != want {
+			t.Fatalf("%s: #8 asked %t (%d reads); want asked %t", step, got, reads, want)
+		}
+		asked = reads
+	}
+	fail(true)
+	requireAsked("the first refresh", true)
+	for _, wait := range []time.Duration{30 * time.Second, time.Minute} {
+		elapse(wait)
+		requireAsked(fmt.Sprintf("%s after the last failure", wait), true)
+	}
+	fail(false)
+	elapse(2 * time.Minute)
+	requireAsked("2 min after the third failure, answered", true)
+	var answered bool
+	if err := r.pool.QueryRow(ctx, `select f.mergeable_read_at > a.attempted_at from pull_request_window_facts f
+		join merge_window_mergeable_attempts a on a.repo = f.repo and a.number = f.number
+		where f.repo = 'acme/widgets' and f.number = 8`).Scan(&answered); err != nil || !answered {
+		t.Fatalf("the answered attempt stamped no read after it (%v); want the answer stored", err)
+	}
+	fail(true)
+	elapse(time.Second)
+	requireAsked("the refresh after the answer, failed again", true)
+	elapse(25 * time.Second)
+	requireAsked("25 s after the first failure since the answer", false)
+	elapse(5 * time.Second)
+	requireAsked("30 s after the first failure since the answer", true)
+}

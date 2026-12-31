@@ -84,10 +84,14 @@ func TestStaleMergeabilityReadRequestsPerPath(t *testing.T) {
 			}
 			charged, total := fake.directReads, fake.requests.Load()
 			fake.mu.Unlock()
-			refreshes := path.refreshes
-			for at := time.Duration(0); refreshes == nil && at <= 10*time.Minute; at += 2 * time.Second {
-				refreshes = append(refreshes, at)
+			refreshes, wantRefreshes := path.refreshes, len(path.refreshes)
+			if refreshes == nil {
+				for at := time.Duration(0); at <= 10*time.Minute; at += 2 * time.Second {
+					refreshes = append(refreshes, at)
+				}
+				wantRefreshes = 301
 			}
+			made := 0
 			numbers := []int{8}
 			answered := time.Duration(-1)
 			for i, at := range refreshes {
@@ -101,6 +105,7 @@ func TestStaleMergeabilityReadRequestsPerPath(t *testing.T) {
 					fake.mu.Unlock()
 				}
 				_ = r.readStaleMergeability(ctx, &windowPassCost{})
+				made++
 				var stamped bool
 				if err := r.pool.QueryRow(ctx, `select count(*) = cardinality($2::integer[]) from pull_request_window_facts
 					where repo = 'acme/widgets' and number = any($2) and mergeable_read_at >= $1`, started, numbers).Scan(&stamped); err != nil {
@@ -124,8 +129,11 @@ func TestStaleMergeabilityReadRequestsPerPath(t *testing.T) {
 			charged, total = fake.directReads-charged, fake.requests.Load()-total
 			fake.mu.Unlock()
 			if out := os.Getenv("REQUEST_CENSUS_OUT"); out != "" {
-				appendMergeabilityCensus(t, out, path.name, charged, int(total), answered)
+				appendMergeabilityCensus(t, out, path.name, charged, int(total), answered, made)
 				return
+			}
+			if made != wantRefreshes {
+				t.Fatalf("the path made %d refreshes; want %d", made, wantRefreshes)
 			}
 			if charged != path.charged || answered < 0 && path.answeredFrom < never || path.answeredByLimit && answered > path.answeredBy {
 				t.Fatalf("GitHub received %d mergeability queries (%d requests in all) and the aliases were answered at %s; want %d queries, answered by %s",
@@ -158,13 +166,13 @@ func ageMergeableAttempts(t *testing.T, r *WindowReconcile, by time.Duration, nu
 	}
 }
 
-func appendMergeabilityCensus(t *testing.T, out, path string, charged, total int, answered time.Duration) {
+func appendMergeabilityCensus(t *testing.T, out, path string, charged, total int, answered time.Duration, refreshes int) {
 	t.Helper()
 	f, err := os.OpenFile(out, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fmt.Fprintf(f, "row=31\tpath=%s\tcharged=%d\ttotal=%d\tanswered_at=%s\n", path, charged, total, answered); err != nil {
+	if _, err := fmt.Fprintf(f, "row=31\tpath=%s\tcharged=%d\ttotal=%d\tanswered_at=%s\trefreshes=%d\n", path, charged, total, answered, refreshes); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {
