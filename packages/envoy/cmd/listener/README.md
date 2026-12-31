@@ -536,9 +536,7 @@ An echo that reaches the other pod, after a take-over say, finds no forward reco
 it forwards nothing, as an echo never does, and is answered 200 with its own envelope, whose event id no stored message carries, so it gives no session a second copy.
 The control of `TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward`, a holder's first publish to its own role, shows that answer.
 
-An agent wake's id is shared instead: it names the session and the message, so another pod's report stores no second wake of that message.
-
-The failed renewals of role claims are shared across the machine's pods as well.
+The failed renewals of role claims are shared across the machine's pods.
 Each pod that records one also writes it to `envoy_listener` under the machine's key of that role and session (`renewal.<durable>.<digest>`, `bus.ListenerRenewalFailurePrefix` and `store.RenewalFailureDigest`), from a writer beside the requests, so no request waits on that bucket.
 A write that fails is logged at WARN (`listener renewal failure record not shared with the machine's other pods`) and is not sent again; the pod's next failed renewal of that role and session writes the key again.
 The guard that refuses a role to a second process of its live holder's session (`roleOwnSessionVerdict`) reads the pod's own record and then that key (`store.Registry.RenewalFailedFor`), so once the recording pod's write lands, a second process gets the same answer from each pod, whichever pod's renewals failed.
@@ -549,7 +547,6 @@ A pod that cannot read the key, and a key whose record it cannot decode, refuse 
 A pod whose grant refuses the read (`bus.ErrPublishDenied`) answers from its own record alone and logs `listener renewal failure records are not granted` at WARN once; the grant that refuses the read refuses every pod's write too, so no pod's answer rests on a shared failure then.
 A refused read is known only when its wait ends, and a claim's request budget (3.5 s) ends before the registry's request wait (10 s), so each claim that reaches the read before a refused read ends waits out its budget and answers the bus-unavailable 503 with `Retry-After: 1`; then, for a minute from the start of that refused read, the pod answers from its own record without reading the key, and after that minute the next claim reads the key again.
 A listener without the delivery lease's bucket, an edge listener among them, keeps the record in its own memory alone.
-
 ### When a session can see a message twice
 
 The listener delivers a stored message to a session through that session's own consumer, relayed as a frame, and the consumer's ack floor is what says the session has it.
