@@ -33,7 +33,8 @@ const (
 	limitByLabel = "what was deleted with an option stays deleted where the line of another option has its label"
 	pastedAfter  = " again "
 
-	limitByTwins  = "a comment in doubt between two copies with the old block id does not go back to the decided line that comes back under a new one"
+	limitByTwins  = "a comment in doubt between two texts with the old block id does not go back to the decided line that comes back"
+	limitByChange = "a comment whose own option was changed goes with the change, though a copy of its words stands elsewhere"
 	limitBySwap   = "what stands under two options that swap their labels in an upload goes with the label"
 	limitByEither = "what stands under a line with a new id, the label of one option and the description of another goes with either"
 )
@@ -961,7 +962,11 @@ func (r *changedAskRig) change(t *testing.T, document string, peer *roomPeer, ch
 	if change.way == "typing" || err != nil {
 		tried = options.copied()
 		peer.sync()
-		peer.editTree(func(tree *pmdoc.Node) *pmdoc.Node {
+		typed := peer.editTree
+		if change.kind == "twin" || len(options.twinned) > 0 {
+			typed = peer.editTreeAsAnOldPage
+		}
+		typed(func(tree *pmdoc.Node) *pmdoc.Node {
 			change.on(t, tree, tried)
 			return tree
 		})
@@ -1479,7 +1484,8 @@ func (j *judgedChange) judgeWhatCameBack() {
 				j.limits[limitByLabel] = was.String()
 				continue
 			}
-			if j.options.swapped && j.options.relabeled[was.option] {
+			_, description := j.decided.lines[was.option.String()].option()
+			if j.options.swapped && j.options.relabeled[was.option] && description == "" && j.labelStandsOnTheLineOfAnother(was.option) {
 				j.limits[limitBySwap] = was.String()
 				continue
 			}
@@ -1591,8 +1597,12 @@ func (j *judgedChange) judgeCopiedComment(id string) {
 	j.reached["a comment on several texts"]++
 	if own, found := j.ownPlace(id); found {
 		place := own.place
-		if (place.line == "" || j.left.lines[place.line].text == j.settled.lines[place.line].text) && !j.standsAt(id, place) {
+		switch {
+		case j.standsAt(id, place):
+		case place.line == "" || j.left.lines[place.line].text == j.settled.lines[place.line].text:
 			j.fault("comment lost: one stood on %s, the block its row names, and stands on %v", place, j.settled.comments[id])
+		case !j.before[id].resolved && len(j.settled.marked[id]) == 0:
+			j.limits[limitByChange] = place.String()
 		}
 		return
 	}
@@ -1601,9 +1611,9 @@ func (j *judgedChange) judgeCopiedComment(id string) {
 		return
 	}
 	for _, place := range j.decided.comments[id] {
-		_, left := j.left.lines[place.line]
-		_, stands := j.settled.lines[place.line]
-		back := !left && stands
+		changed, left := j.left.lines[place.line]
+		settled, stands := j.settled.lines[place.line]
+		back := stands && (!left || changed.text != settled.text && settled.text == j.decided.lines[place.line].text)
 		if place.line == "" {
 			back = j.left.copies[place.tag] == 0 && j.settled.copies[place.tag] == 1
 		}
@@ -1782,7 +1792,7 @@ func TestGeneratedChangesOfADecidedAskLoseNothingAndAskNobodyTwice(t *testing.T)
 	t.Cleanup(func() {
 		t.Logf("COUNTS %d documents, %d settled past a busy copy lock, broken by kind %v, limits %v", len(seeds), lockWaited, broken, limited)
 		t.Logf("COUNTS documents with %v", reached)
-		for _, limit := range []string{limitByLabel, limitByEither, limitByTwins} {
+		for _, limit := range []string{limitByLabel, limitByEither, limitByTwins, limitByChange, limitBySwap} {
 			slices.Sort(letPass[limit])
 			t.Logf("COUNTS seeds %v: %s", letPass[limit], limit)
 		}
