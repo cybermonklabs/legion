@@ -66,6 +66,7 @@ type liveDispatch struct {
 	parkedListing     bool
 	fed               map[string]int64
 	keptLogs          map[string]bool
+	numberedHistory   bool
 	reviewLists       map[string]string
 	blocks            []dispatch.DocumentBlock
 	documentBlocks    map[string][]dispatch.DocumentBlock
@@ -467,7 +468,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v1/issues/"+key+"/events" &&
 		req.URL.Query().Has("after") && !req.URL.Query().Has("ids") {
-		if b.feeds(key) {
+		if b.servesNumberedIssueHistory(key) {
 			w.Header().Set("Content-Type", "application/json")
 			b.logAfter(key, req, w)
 			return
@@ -519,7 +520,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.readLog(req, w)
 	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && req.URL.Query().Has("ids"):
 		b.readEvent(key, req, w)
-	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && b.feeds(key):
+	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events") && b.servesNumberedIssueHistory(key):
 		b.logAfter(key, req, w)
 	case req.Method == http.MethodGet && strings.HasSuffix(path, "/events"):
 		b.serveEvents(key, req, w)
@@ -1330,11 +1331,11 @@ func (b *liveDispatch) putEvent(key string, id int64, event json.RawMessage) {
 	if b.events[key] == nil {
 		b.events[key] = map[int64]json.RawMessage{}
 	}
-	if _, fed := b.fed[key]; fed {
+	if b.numberedIssueHistoryLocked(key) {
 		seq := liveEventSeq(b.t, key, event)
 		for held, stored := range b.events[key] {
 			if held != id && liveEventSeq(b.t, key, stored) == seq {
-				b.t.Errorf("the fed log of %s would hold events %d and %d at sequence %d: Dispatch numbers each event of an issue once", key, held, id, seq)
+				b.t.Errorf("the numbered log of %s would hold events %d and %d at sequence %d: Dispatch numbers each event of an issue once", key, held, id, seq)
 			}
 		}
 	}
@@ -1364,12 +1365,18 @@ const liveEventIDs = 1_000_001
 
 func (b *liveDispatch) storeNext(event map[string]any) (stored json.RawMessage, eventID string) {
 	b.t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	stored, id := b.storeNextLocked(event)
+	return stored, fmt.Sprintf("dispatch-%d", id)
+}
+
+func (b *liveDispatch) storeNextLocked(event map[string]any) (json.RawMessage, int64) {
+	b.t.Helper()
 	key, _ := event["issue_key"].(string)
 	if project, _ := event["project"].(string); key == "" && project == "" {
 		b.t.Fatalf("store a Dispatch event that names neither an issue nor a project: %v", event)
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	id := b.nextEventIDLocked()
 	numbered := maps.Clone(event)
 	numbered["id"] = id
@@ -1378,7 +1385,7 @@ func (b *liveDispatch) storeNext(event map[string]any) (stored json.RawMessage, 
 		b.t.Fatalf("encode the Dispatch event of %s: %v", key, err)
 	}
 	b.putEvent(key, id, stored)
-	return stored, fmt.Sprintf("dispatch-%d", id)
+	return stored, id
 }
 
 func (b *liveDispatch) storeNextOf(key string, build func(seq int64) map[string]any) (seq int64, stored json.RawMessage, eventID string) {
@@ -1634,6 +1641,17 @@ func (b *liveDispatch) keepLogOf(key string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.keptLogs[key] = true
+}
+
+func (b *liveDispatch) servesNumberedIssueHistory(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.numberedIssueHistoryLocked(key)
+}
+
+func (b *liveDispatch) numberedIssueHistoryLocked(key string) bool {
+	_, fed := b.fed[key]
+	return key != "" && (fed || b.numberedHistory)
 }
 
 func (b *liveDispatch) logAfter(key string, req *http.Request, w http.ResponseWriter) {
