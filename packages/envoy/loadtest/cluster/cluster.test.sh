@@ -6438,6 +6438,10 @@ for cmd in replay-mix tenfold; do
   done
 done
 [ -z "$problems" ] || fail "${problems%$'\n'}"
+reset_fake
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${mix_args[@]}" --db-reading "near-copy:end:10s=$one"
+{ ((RC != 0)) && grep -qF 'tenfold: --db-reading puts up to 1000 rows' "$tmp/out" && [ ! -s "$fake/kubectl.log" ] && [ ! -e "$LOADTEST_CLUSTER_ROOT" ]; } ||
+  fail "tenfold on a dump took --db-reading, or made something before refusing it: exit $RC: $(tail -n 3 "$tmp/out")"
 replay_mix_setup "$tmp/root-db-readings"
 run_cluster replay-mix --namespace "$ns" db "${mix_args[@]}" --db-reading "near-copy:end:10s=$one" --db-reading "key-fills:start,end:5s=$two"
 ((RC == 0)) || fail "replay-mix with two --db-reading exited $RC: $(tail -n 5 "$tmp/out")"
@@ -6450,6 +6454,11 @@ pgstop=$(rline2 pg-db 'kill -TERM'); waited=$(rline 'cat /work/logs/pg-db.rc'); 
 { [ -n "$pgstop" ] && [ -n "$waited" ] && [ -n "$jobfiles" ] && ((pgstop < waited && waited < jobfiles)); } ||
   fail "replay-mix did not wait for pg-statements to end between its SIGTERM and job-files (kubectl.log lines: SIGTERM ${pgstop:-none}, wait ${waited:-none}, job-files ${jobfiles:-none})"
 grep -qE 'job-files .* db-readings\.json ' "$fake/kubectl.log" || fail "job-files did not ship db-readings.json"
+jq '.from_snapshot = "copy-1"' "$run_dir/state.json" >"$run_dir/state.json.new" && mv -- "$run_dir/state.json.new" "$run_dir/state.json"
+base=$(wc -l <"$fake/kubectl.log")
+run_cluster replay-mix --namespace "$ns" dumped "${mix_args[@]}" --db-reading "near-copy:end:10s=$one"
+{ ((RC != 0)) && grep -qF 'replay-mix: --db-reading puts up to 1000 rows' "$tmp/out" && ! grep -q '^[a-z-]*-dumped ' "$fake/runner-starts" && [ -z "$(rline ' exec ')" ]; } ||
+  fail "replay-mix on a dump's database took --db-reading, or reached the copy before refusing it: exit $RC: $(tail -n 3 "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --db-reading exited $RC: $(cat "$tmp/out")"
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
@@ -6608,7 +6617,13 @@ pass "replay-mix --fleet: two build Deployments behind the one dispatch Service,
 
 part_replay_mix_rollback_after_ddl() {
 local commit_roll=dddddddddddddddddddddddddddddddddddddddd commit_step=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
-local image jobfiles probe job done_ apply scale ready dep
+local image jobfiles probe job done_ apply scale ready dep source_ commit_down filter judge said log
+# shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
+local never_ready='eval "real_$(declare -f scale_to)"; eval "real_$(declare -f kube)"
+scale_to() { real_scale_to "$@"; [ "$1 $2 $(state .dispatch_commit)" != "dispatch 1 $COMMIT_DOWN" ]; }
+kube() {
+  if [ "$1 $2" = "logs deployment/dispatch" ]; then echo "level=ERROR msg=\"dispatch: start\" error=\"read the title PRIVATE-7159: ERROR: no such column (SQLSTATE 42703)\""; else real_kube "$@"; fi
+}'
 replay_mix_setup "$tmp/root-replay-mix-rollback-after-ddl"
 run_cluster replay-mix --namespace "$ns" rb --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --rollback-after-ddl "$commit_roll"
@@ -6634,6 +6649,31 @@ jq -e --arg c "$commit_roll" --arg i "$image" '.dispatch_commit == $c and .image
   fail "--rollback-after-ddl did not record the older build and its probe's answer: $(jq -c '{dispatch_commit, images: .images.dispatch, migrate_step}' "$run_dir/state.json")"
 grep -qF "the server of $commit_roll serves the head-migrated copy (/healthz " "$tmp/out" ||
   fail "--rollback-after-ddl did not report that the older server serves, with its /healthz answer: $(cat "$tmp/out")"
+
+for source_ in seed dump; do
+  commit_down=$(printf '%.0sb' {1..39})1 filter='del(.from_snapshot)'
+  [ "$source_" = seed ] || commit_down=$(printf '%.0sb' {1..39})2 filter='.from_snapshot = "copy-1"'
+  jq "$filter" "$run_dir/state.json" >"$run_dir/state.json.new" && mv -- "$run_dir/state.json.new" "$run_dir/state.json"
+  base=$(wc -l <"$fake/kubectl.log")
+  COMMIT_DOWN=$commit_down run_cluster_override "$never_ready" replay-mix --namespace "$ns" "down-$source_" --mix "$replay_mix_file" "${embed_args[@]}" \
+    --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --rollback-after-ddl "$commit_down"
+  ((RC == 0)) || fail "replay-mix --rollback-after-ddl of a server that is never ready exited $RC: $(tail -n 5 "$tmp/out")"
+  jobfiles=$(sed -n "$(rline 'job-files')p" "$fake/kubectl.log") judge=$(sed -n "$(rline 'loadgen judge-input')p" "$fake/kubectl.log")
+  said=$(grep -F "the server of $commit_down does NOT serve the head-migrated copy" "$tmp/out") || fail "--rollback-after-ddl did not say that its server is not ready: $(tail -n 5 "$tmp/out")"
+  if [ "$source_" = seed ]; then
+    { [[ $said == *'PRIVATE-7159'* && $jobfiles == *' outbox-dump.json goroutines-*.log '* ]] && [[ $judge != *-no-statement-text* ]]; } ||
+      fail "on a database from no dump, replay-mix lost the server's own lines, the goroutines logs or the statements' text: $said: $jobfiles: $judge"
+  else
+    log=$run_dir/logs/rollback-$commit_down.log
+    { ! grep -qF PRIVATE-7159 "$tmp/out" && [[ $said == *"the refusal it logged: class schema-or-permission, stage replay-mix, image "*"; its private log is $log"* ]] &&
+      grep -qF PRIVATE-7159 "$log" && [ "$(stat -c %a "$log")" = 600 ]; } ||
+      fail "on a dump's database, --rollback-after-ddl printed its server's lines, or did not keep them in $log: $said: $(ls -l "$log" 2>&1)"
+    { [[ $jobfiles == *' outbox-dump.json '* && $jobfiles != *goroutines* ]] && [[ $judge == *' -no-statement-text'* ]]; } ||
+      fail "on a dump's database, job-files ships the Dispatch containers' logs, or judge-input keeps the statements' text: $jobfiles: $judge"
+  fi
+done
+jq 'del(.from_snapshot)' "$run_dir/state.json" >"$run_dir/state.json.new" && mv -- "$run_dir/state.json.new" "$run_dir/state.json"
+pass "after a replay-mix whose --rollback-after-ddl server is never ready, a run on a dump's database prints the class of what that server logged and its private log, and ships neither the Dispatch containers' logs nor a statement's text; a run on a database from no dump prints and ships them"
 
 base=$(wc -l <"$fake/kubectl.log")
 image=ghcr.io/cybermonklabs/legion/envoy@sha256:$(image_digest_of "$commit_step")
@@ -8607,7 +8647,7 @@ job_creates() { awk -v n="$1" -v a="$2" '$1 == "create" && $2 == n && $3 > a { p
 
 part_replay_prepare_migrate() {
 
-local refusal='20261111210103 refuses: ' mark restore creates create complete scale prepare err problems
+local refusal='20261111210103 refuses: ' mark restore creates create complete scale prepare err problems log
 local other='migrate: migrate database: apply migration 20261219120000: ERROR: relation "server_processes" does not exist (SQLSTATE 42P01)'
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-replay-prepare-migrate
@@ -8643,6 +8683,12 @@ for err in "$refusal" "$other"; do
   [ -z "$problems" ] || fail "replay-prepare's stop on a failed migrate step: $problems: $(cat "$tmp/out")"
   [ -z "$(kube_after "$mark" 'scale deployment dispatch --replicas 1')" ] || fail "replay-prepare scaled Dispatch after a failed migration"
 done
+rm -f -- "$fake/replay-template"
+FAKE_QUIET=1 FAKE_EXEC_RAW='pg_restore --no-owner' run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
+log=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")/logs/replay-restore.log
+{ ((RC != 0)) && grep -qF 'pg_restore of the replay seed failed (class constraint, stage replay-prepare, image ' "$tmp/out" && grep -qF "its private log is $log" "$tmp/out" &&
+  ! grep -qF PRIVATE-5be1 "$tmp/out" && grep -qF '(title)=(PRIVATE-5be1)' "$log"; } ||
+  fail "replay-prepare prints what a failed pg_restore said, or does not name its class and log: exit $RC: $(tail -n 5 "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-prepare exited $RC: $(cat "$tmp/out")"
 unset FAKE_MIGRATE
@@ -8836,12 +8882,15 @@ run_cluster down --namespace "$ns"
 pass "copy refuses an image whose settings table lists no DISPATCH_ROLES before it makes the ranking copy"
 }
 
-part_before_scrub() {
+part_private_log() {
 
 local raw log args why
 local mark=PRIVATE-5be1
-pod_up "$tmp/root-before-scrub" --source-size-gib 10 --claim-multiple 7
-log=$run_dir/logs/before-scrub.log
+pod_up "$tmp/root-private-log" --source-size-gib 10 --claim-multiple 7
+log=$run_dir/logs/private.log
+FAKE_EXEC_RAW='copy -probe-visibility' run_cluster probe-visibility --namespace "$ns" private
+{ ((RC != 0)) && grep -qF "$mark row" "$tmp/out" && grep -qF "(title)=($mark)" "$tmp/out" && grep -qF '; its message is above' "$tmp/out" && [ ! -e "$log" ]; } ||
+  fail "a command on a database that no dump was loaded into does not print what loadgen said: exit $RC: $(tail -n 4 "$tmp/out")"
 # kept_private WHAT WHY COMMAND...: COMMAND fails where its exec that holds WHAT does, says WHY and the
 # failure's facts, and leaves what the exec said in the run's private log alone.
 kept_private() {
@@ -8850,9 +8899,9 @@ kept_private() {
   rm -f -- "$log"
   FAKE_EXEC_RAW=$what run_cluster "$@"
   ((RC != 0)) || fail "$1 passed though '$what' failed: $(tail -n 3 "$tmp/out")"
-  { grep -qF -- "$why" "$tmp/out" && grep -qE "failed before the scrub: class constraint, exit 3, stage $1, at [-0-9T:]+Z; its private log is $log\$" "$tmp/out"; } ||
+  { grep -qF -- "$why" "$tmp/out" && grep -qE "failed, and what it said is private: class constraint, exit 3, stage $1, at [-0-9T:]+Z; its private log is $log\$" "$tmp/out"; } ||
     fail "$1 does not name the failure '$why' with its class, exit status, stage, time and private log: $(tail -n 5 "$tmp/out")"
-  ! grep -qF -- "$mark" "$tmp/out" || fail "$1 prints what '$what' said before the scrub: $(grep -F -- "$mark" "$tmp/out")"
+  ! grep -qF -- "$mark" "$tmp/out" || fail "$1 prints what '$what' said: $(grep -F -- "$mark" "$tmp/out")"
   { grep -qF "$mark row" "$log" && grep -qF "(title)=($mark)" "$log"; } || fail "the private log does not hold both streams of '$what': $(cat "$log" 2>&1)"
   [ "$(stat -c %a "$log")" = 600 ] || fail "others than its owner may read the private log of '$what': $(stat -c %a "$log")"
 }
@@ -8865,10 +8914,10 @@ run_cluster "${args[@]}"
 args=(copy --namespace "$ns" --private-projects none --baseline-documents 130089 --baseline-comments 268870 --baseline-asks 13293)
 kept_private 'alter role dispatch set log_parameter_max_length' "copy: keeping statement parameters out of Postgres's log for role dispatch failed" "${args[@]}"
 kept_private 'copy -check-target' 'copy: the copy target guard refused the database dispatch' "${args[@]}"
-rm -f -- "$log"
-FAKE_EXEC_RAW='-c checkpoint' run_cluster "${args[@]}"
-{ ((RC != 0)) && grep -qF "copy: the checkpoint of the copy's Postgres failed" "$tmp/out" && grep -qF "(title)=($mark)" "$tmp/out" && ! grep -qF "$mark" "$log" 2>/dev/null; } ||
-  fail "a statement that fails once the copy is scrubbed does not say why in the output: exit $RC: $(tail -n 4 "$tmp/out")"
+kept_private '-c checkpoint' "copy: the checkpoint of the copy's Postgres failed" "${args[@]}"
+kept_private 'copy -check-complete' 'copy --resume: copy' "${args[@]}" --resume
+kept_private 'copy -probe-visibility' 'probe-visibility: loadgen copy -probe-visibility private did not make PROBEA and PROBEB private (exit 3); its message is in the private log named above' \
+  probe-visibility --namespace "$ns" private
 
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
@@ -8884,12 +8933,11 @@ FAKE_EXEC_RAW='-c checkpoint' run_cluster "${args[@]}"
     rm -f -- "$log"
     "$@" >"$tmp/said" 2>"$tmp/out" || rc=$?
     { ((rc == want)) && [ "$(cat "$tmp/said")" = "$out" ]; } || fail "'$*' ended with $rc, not $want, and gave '$(cat "$tmp/said")', not '$out'"
-    ! grep -qF -- "$mark" "$tmp/out" || fail "'$*' prints what it said before the scrub: $(cat "$tmp/out")"
+    ! grep -qF -- "$mark" "$tmp/out" || fail "'$*' prints what it said: $(cat "$tmp/out")"
     grep -qF -- "$mark" "$log" || fail "the private log does not hold what '$*' said"
     if ((want == 0)); then [ ! -s "$tmp/out" ]; else grep -qF ", exit $want, stage copy, at " "$tmp/out"; fi || fail "'$*' ended with $want and said: $(cat "$tmp/out")"
   }
-  # shellcheck disable=SC2034 # source_private reads it
-  SOURCE_DATA=1
+  [ "$SOURCE_DATA" = 1 ] || fail "a later command of a run whose database came from a dump prints what its statements say"
   says 0 42 source_private "a notice" sh -c 'echo 42; echo "NOTICE: $0" >&2' "$mark"
   for raw in psql_at psql_write psql_maintenance; do
     FAKE_EXEC_RAW='select 1' says 3 "" "$raw" dispatch 'select 1'
@@ -8914,11 +8962,35 @@ FAKE_EXEC_RAW='-c checkpoint' run_cluster "${args[@]}"
     look_says=${why% *}
     says "${why#* }" "" postgres_exec -t 1 true
   done
-  # shellcheck disable=SC2034 # source_private reads it
-  SOURCE_DATA=""
   look_says=gone
+  SOURCE_DATA=""
   ! postgres_exec -t 1 true >"$tmp/said" 2>"$tmp/out" || fail "a step with no exit status passed"
-  { grep -qxF -- "$mark" "$tmp/said" && grep -qxF -- "$mark" "$tmp/out"; } || fail "what a step said is withheld from its caller where the database holds no source data: $(cat "$tmp/said" "$tmp/out")"
+  { grep -qxF -- "$mark" "$tmp/said" && grep -qxF -- "$mark" "$tmp/out"; } || fail "what a step said is withheld from its caller where the database came from no dump: $(cat "$tmp/said" "$tmp/out")"
+)
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  # shellcheck disable=SC2034 # the sourced cluster.sh reads them
+  CMD=replay-mix NS=$ns
+  mkdir -p "$CLUSTER_ROOT/lt-source"
+  for why in '1|{"restore": {"started_at": "2026-12-19T10:00:00Z"}}' '1|{"from_snapshot": "copy-1"}' '|{"copy": {"multiple": 1}, "copy_stages": {"copy-multiply": "t"}}'; do
+    printf '%s\n' "${why#*|}" >"$CLUSTER_ROOT/lt-source/state.json"
+    set_run lt-source
+    [ "$SOURCE_DATA" = "${why%%|*}" ] || fail "a command on the state ${why#*|} runs with SOURCE_DATA '$SOURCE_DATA', not '${why%%|*}'"
+  done
+  rm -rf -- "$CLUSTER_ROOT/lt-source"
+  set_run "$run"
+  # shellcheck disable=SC2034 # delivery_settings_give reads them
+  OPT[merges-per-day]=100 REPLAY_CREDENTIAL_DIR=/work/secrets/replay
+  rm -f -- "$log"
+  delivery_settings_give given 2>"$tmp/out" || fail "loadgen delivery-settings failed: $(cat "$tmp/out")"
+  { grep -qF 'gave those of' "$log" && grep -qF "replay-mix given: loadgen delivery-settings ended with 0, and what it said is in the private log $log" "$tmp/out"; } ||
+    fail "what loadgen delivery-settings said on a dump's database is lost: $(cat "$log" "$tmp/out" 2>&1)"
+  for SOURCE_DATA in "" 1; do
+    said=$(FAKE_EXEC_RAW=pg_stat_get_tuples_updated outbox_age_row 1)
+    if [ -z "$SOURCE_DATA" ]; then [[ $said == *"$mark"* ]]; else [ "$(jq -r .error <<<"$said")" = "class constraint" ]; fi ||
+      fail "with SOURCE_DATA '$SOURCE_DATA' outbox-watch.jsonl, which job-files ships, records a failed read of the outbox's age as $said"
+  done
 )
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
@@ -8958,7 +9030,7 @@ EOF
 )
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
-pass "what psql and a pod's commands say from the restore's start to the scrub's end goes to the run's private log alone, on a failure, a refused start, a lost step and a deadline alike, with the class, exit status, stage and time in the output and the values of a command that passed given to its caller; after the scrub a failure is printed as before"
+pass "what psql, loadgen and a pod's commands say on a database that came from a dump goes to the run's private log alone, from the restore's start, through the copy, its resume and each later command, on a failure, a refused start, a lost step and a deadline alike, with the class, exit status, stage and time in the output and the values of a command that passed given to its caller; on a database from no dump a failure prints what it said"
 }
 
 # container_script: the script that the first container with one holds, of the document on stdin.

@@ -130,7 +130,7 @@ replay_phase_count() {
   rc=$(runner_wait "$job" "$wait" "$RUN_DIR/steps/$name")
   [ "$rc" = 0 ] || {
     replay_settler_log "$name"
-    die "replay-mix $name: the pre-window phase stopped at its count at $phase: loadgen background -phase $phase ended with $rc: $(tail -n 5 "$RUN_DIR/steps/$name/$job.log" 2>/dev/null | tr '\n' ' ')(see $RUN_DIR/steps/$name/$job.log)"
+    die "replay-mix $name: the pre-window phase stopped at its count at $phase: loadgen background -phase $phase ended with $rc: $(log_said 5 "$RUN_DIR/steps/$name/$job.log")(see $RUN_DIR/steps/$name/$job.log)"
   }
 }
 
@@ -153,6 +153,10 @@ replay_settler_log() {
   n_reads=$(grep -c . <<<"$reads") || true
   n_others=$(grep -c . <<<"$others") || true
   note "replay-mix $name: the check states settler's failures in the Dispatch pods' logs since the pre-window phase began at $PREWINDOW_SINCE: $n_reads failed reads of a head's CI record and $n_others other lines"
+  if [ -n "$SOURCE_DATA" ]; then
+    note "replay-mix $name: those lines can quote the database's text, so they stay in those pods' logs: the last that names a database error is of class $(failure_class <<<"$others"$'\n'"$reads")"
+    return 0
+  fi
   if ((n_reads > 0)); then
     note "replay-mix $name: those failed reads by the first 120 characters of their error, the 10 most common:"
     while read -r n err; do

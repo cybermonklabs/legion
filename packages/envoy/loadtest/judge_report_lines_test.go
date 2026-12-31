@@ -334,6 +334,28 @@ func TestTheReportSharesTheWindowsDatabaseTimeByStatement(t *testing.T) {
 			t.Errorf("%s's reason does not give the start of its query, about 80 characters on one line, %q:\n%s", id, text, m.Reason)
 		}
 	}
+	bareText := t.TempDir()
+	step := judgeInputFixture(t)
+	writeJudgeStepJSON(t, step, pgStatementsFileName, pgStatementsOut{Statements: top, StatementsStart: start, StatementsEnd: end, LockWaits: []pgLockWaitGroup{}})
+	if err := runJudgeInput([]string{"-step", step, "-out", bareText, "-no-statement-text"}); err != nil {
+		t.Fatalf("judge-input -no-statement-text: %v", err)
+	}
+	shipped, err := os.ReadFile(filepath.Join(bareText, judgeInputFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, _, err := readJudgeInput(bareText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.Statements) != len(top) || bytes.Contains(shipped, []byte("where id = $1")) || bytes.Contains(shipped, []byte("from issues i")) {
+		t.Errorf("judge-input -no-statement-text kept %d of %d statements, or the text of one:\n%s", len(in.Statements), len(top), shipped)
+	}
+	for i, s := range in.Statements {
+		if s.QueryID != top[i].QueryID || s.TotalExecTimeIncrease != top[i].TotalExecTimeIncrease {
+			t.Errorf("judge-input -no-statement-text gives statement %d as %+v, want queryid %d and its times", i, s, top[i].QueryID)
+		}
+	}
 	for _, id := range []string{"db.statement.111.time_share", "db.statement.112.time_share", "db.statement.201.time_share"} {
 		if hasMeasure(whole, id) {
 			t.Errorf("%s is reported beside the window's 10 statements of most time", id)

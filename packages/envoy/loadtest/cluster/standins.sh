@@ -650,7 +650,7 @@ delivery_settings_give() {
   said=$(runner_exec /work/loadgen delivery-settings -url "http://dispatch.$NS.svc:8766" \
     -token-file "$REPLAY_CREDENTIAL_DIR/personal-token" -out "$COPY_DIR/delivery-settings.json" 2>&1) ||
     die "replay-mix $name: loadgen delivery-settings gave the copy no delivery settings: $said"
-  note "replay-mix $name: $said"
+  note "replay-mix $name: ${said:-loadgen delivery-settings ended with 0, and what it said is in the private log $RUN_DIR/logs/private.log}"
 }
 
 REPLAY_SESSION_FLAGS=()

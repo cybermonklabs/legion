@@ -388,6 +388,17 @@ first=$(awk '/dispatch-worker-w1 time=2026-12-20T10:00:01.500Z/ { print NR; exit
 second=$(awk '/dispatch-a1 time=2026-12-20T10:00:02.000Z/ { print NR; exit }' "$tmp/out")
 { [ -n "$first" ] && [ -n "$second" ] && ((first < second)); } || fail "the failed CI reads are not in kubectl's time order across the pods: $(cat "$tmp/out")"
 ! grep -qE 'check states settled|refresh the term statistics' "$tmp/out" || fail "the failed count printed a log line that is no failure of the check states settler: $(cat "$tmp/out")"
+grep -qF 'ended with 1: fake runner log (see ' "$tmp/out" || fail "the failed count did not print the end of its own log: $(tail -n 3 "$tmp/out")"
+identity_state '.from_snapshot = "copy-1"'
+printf '%s\n' '2026-12-20T10:00:03.000000000Z time=2026-12-20T10:00:03.000Z level=WARN msg="dispatch: settle the check states of an issue" issue=BGW-7 error="settle PRIVATE-7159: ERROR: canceling statement (SQLSTATE 57014)"' >>"$fake/podlog.dispatch-a1"
+FAKE_RC_FAIL_JOB=background-drain-pz run_cluster replay-mix --namespace "$ns" pz --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-no-record "the test's day holds no delivery"
+{ ((RC != 0)) && grep -qF 'loadgen background -phase drain ended with 1: class unclassified, stage replay-mix, image ' "$tmp/out" &&
+  grep -qF ": 3 failed reads of a head's CI record and 2 other lines" "$tmp/out" && grep -qF 'the last that names a database error is of class statement-timeout' "$tmp/out"; } ||
+  fail "on a dump's database the failed count does not give the counts and classes of what it read: exit $RC: $(tail -n 5 "$tmp/out")"
+! grep -qE 'fake runner log|PRIVATE-7159|acme/app|issue=BGW|the watch of the keys|NATS is not connected' "$tmp/out" ||
+  fail "on a dump's database the failed count prints its own log or the Dispatch pods': $(cat "$tmp/out")"
+identity_state 'del(.from_snapshot)'
 FAKE_RC_FAIL_JOB=webhooks-phase-ps run_cluster replay-mix --namespace "$ns" ps --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour peak --duration 2m --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500
 { ((RC != 0)) && grep -qF 'replay-mix ps: the pre-window phase stopped at step 3: its webhook sender ended with 1' "$tmp/out"; } ||
@@ -411,7 +422,7 @@ FAKE_LEGION_PUBLISHING_FAIL=phase run_cluster replay-mix --namespace "$ns" pl --
 ! grep -qE '^(phase-pl|replay-mix-pl) ' "$fake/runner-starts" || fail "the run went on to step 3's writes past the Legion stand-in's refusal"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window phase's failure runs exited $RC: $(cat "$tmp/out")"
-pass "the pre-window phase stops the run naming why at a failed step 1 count (printing the check states settler's failures in the Dispatch pods' logs since the phase began, in time order), a failed step 3 sender, a failed step 3 loadgen run (whose webhook sender is then stopped), subscribers that registered no session and a Legion stand-in that refused the phase's copies"
+pass "the pre-window phase stops the run naming why at a failed step 1 count (printing the check states settler's failures in the Dispatch pods' logs since the phase began, in time order, and on a dump's database their counts and class alone), a failed step 3 sender, a failed step 3 loadgen run (whose webhook sender is then stopped), subscribers that registered no session and a Legion stand-in that refused the phase's copies"
 }
 
 part_prewindow_copies() {

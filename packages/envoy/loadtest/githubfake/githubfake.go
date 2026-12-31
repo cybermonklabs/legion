@@ -381,12 +381,34 @@ func (f *Fake) refuse(w http.ResponseWriter, r *http.Request, why string) {
 	f.mu.Lock()
 	f.unhandled++
 	f.mu.Unlock()
-	line := "githubfake: no handler for " + r.Method + " " + r.URL.EscapedPath()
+	line := "githubfake: no handler for " + r.Method + " " + pathShape(r.URL.EscapedPath())
+	if kind, _, detailed := strings.Cut(why, ": "); detailed && kind != "a query it cannot answer" {
+		why = kind
+	}
 	if why != "" {
 		line += ": " + why
 	}
 	_, _ = fmt.Fprintln(f.log, line)
 	writeAnswer(w, jsonAnswer(http.StatusNotImplemented, map[string]string{"message": "githubfake: no handler"}))
+}
+
+// pathShape names the segments of path that a route has at their place, and writes {} for each other
+// one, which can be an owner, a repository or a branch of the copy, and the log's readers are many.
+func pathShape(path string) string {
+	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	shape := slices.Repeat([]string{"{}"}, len(segments))
+	for _, known := range routes {
+		for i, want := range known.segments[:min(len(known.segments), len(segments))] {
+			if strings.HasPrefix(want, "{") {
+				continue
+			}
+			if want != segments[i] {
+				break
+			}
+			shape[i] = want
+		}
+	}
+	return "/" + strings.Join(shape, "/")
 }
 
 func (f *Fake) switchLimits(r *http.Request) answer {

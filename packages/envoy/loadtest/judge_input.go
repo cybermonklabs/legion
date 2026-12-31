@@ -22,6 +22,8 @@ const (
 	probeFile          = "probe.json"
 	fleetFile          = "fleet.json"
 	summaryFileName    = "summary.json"
+
+	statementTextLeftOut = "(text left out)"
 )
 
 type judgeProcessRecord struct {
@@ -51,10 +53,11 @@ func runJudgeInput(args []string) error {
 	step := fs.String("step", "", "the step directory holding the run's files (required)")
 	mix := fs.String("mix", "", "the mix document the run drove (default the step's mix-<day>.json)")
 	out := fs.String("out", "", "where judge-input.json is written (default <step>)")
+	noStatementText := fs.Bool("no-statement-text", false, "leave the text of Postgres's slowest statements out of judge-input.json, where queryid still names each: a utility statement's text holds the values it was given")
 	var notes reportNotes
 	fs.Var(&notes, "report-note", "a note the run's report states as a line under REPORT.md's header and in report.json's notes, in the order given; repeatable, and it decides nothing")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-report-note <text>]...")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-no-statement-text] [-report-note <text>]...")
 		_, _ = fmt.Fprintln(fs.Output(), "Assembles the step's files (the per-process scrapes and final metrics logs, summary.json,")
 		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json with its WAL fsyncs of each minute, the Postgres pod's postgres.log,")
 		_, _ = fmt.Fprintln(fs.Output(), "the restarts, the disturbed pods and the probe lines) into judge-input.json, the one file")
@@ -76,6 +79,11 @@ func runJudgeInput(args []string) error {
 	j, err := assembleJudgeInput(*step, *mix)
 	if err != nil {
 		return err
+	}
+	if *noStatementText {
+		for i := range j.Statements {
+			j.Statements[i].Query = statementTextLeftOut
+		}
 	}
 	j.Notes = notes
 	dst := filepath.Join(*out, judgeInputFile)

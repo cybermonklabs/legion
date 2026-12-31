@@ -46,7 +46,7 @@ CLUSTER_TEST_PARTS = [
     "copy-rank-contained",
     "copy-private-logs",
     "native-logs",
-    "before-scrub",
+    "private-log",
     "migrate-deadline",
     "rolling-updates",
     "errexit-gaps",

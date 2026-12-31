@@ -25,6 +25,7 @@ import (
 	"github.com/google/pprof/profile"
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -1970,8 +1971,8 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		sum.Sessions.Delivery = &d
 	}
 	if commitsErr != nil {
-		sum.Events.CommitsError = commitsErr.Error()
-		st.lg.Printf("commits: %v", commitsErr)
+		sum.Events.CommitsError = recordedError(commitsErr)
+		st.lg.Printf("commits: %s", sum.Events.CommitsError)
 	}
 	xh := pr.xs.tr.summary(pr.xs.errors, sum.Events.Committed)
 	sum.XIDHolds = &xh
@@ -2125,6 +2126,15 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 		})
 	}
 	return out
+}
+
+// A step's files go to the Job's log, and the message of a Postgres error can quote a stored value.
+func recordedError(err error) string {
+	var refused *pgconn.PgError
+	if errors.As(err, &refused) {
+		return "SQLSTATE " + refused.Code
+	}
+	return err.Error()
 }
 
 func stepFailure(sum summary) error {

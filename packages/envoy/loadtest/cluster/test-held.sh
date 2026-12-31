@@ -410,7 +410,7 @@ run_dir=$LOADTEST_CLUSTER_ROOT/$run
   FAKE_PG_SESSIONS=2 refuses "2 other sessions are connected to the copy's Postgres" held_postgres_private
   [ "$(stops)" = 0 ] || fail "Postgres was stopped under two connected sessions"
   FAKE_EXEC_RAW='-c checkpoint' refuses "the checkpoint before Postgres's stop failed" held_postgres_private
-  { ! grep -qF PRIVATE-5be1 "$tmp/out" && grep -qF 'PRIVATE-5be1' "$RUN_DIR/logs/before-scrub.log" && [ "$(stops)" = 0 ]; } ||
+  { ! grep -qF PRIVATE-5be1 "$tmp/out" && grep -qF 'PRIVATE-5be1' "$RUN_DIR/logs/private.log" && [ "$(stops)" = 0 ]; } ||
     fail "the take-over prints what its failed checkpoint said, or stopped Postgres after it: $(cat "$tmp/out")"
   FAKE_PG_UNCLEAN_ONCE=1 refuses 'did not say that Postgres shut down cleanly' held_postgres_private
   [ "$(stops)" = 1 ] || fail "Postgres was not stopped once for the unclean stop: $(stops)"
@@ -544,7 +544,7 @@ holds_mark() {
   done
   statement='LOG:  duration: 1500.000 ms  statement: update issues set title = '"'PRIVATE-c0de'"
   gzip -c <<<"$statement" >"$work/stage-logs/postgres-copy.log"
-  for file in stage-logs/copy-migrate-dispatch.log stage-logs/copy-rank-clone.log stage-logs/before-scrub.log copy/rank-clone.log copy/exec.out copy/copy.json.partial; do
+  for file in stage-logs/copy-migrate-dispatch.log stage-logs/copy-rank-clone.log stage-logs/private.log copy/rank-clone.log copy/exec.out copy/copy.json.partial; do
     echo "$statement" >"$work/$file"
   done
   snapshot_records_put
@@ -598,7 +598,7 @@ identity_refused() {
   shift 2
   mark=$(wc -l <"$fake/kubectl.log" 2>/dev/null) || mark=0
   run_cluster "$@"
-  { ((RC == 1)) && grep -qF -- "$words" "$tmp/out"; } || fail "$what exited $RC, not 1 with '$words'"
+  { ((RC == 1)) && grep -qsF -- "$words" "$tmp/out" "$LOADTEST_CLUSTER_ROOT"/*/logs/private.log; } || fail "$what exited $RC, not 1 with '$words' in its output or its private log"
   scaled=$(awk -v b="$mark" 'NR > b && / scale deployment /' "$fake/kubectl.log" 2>/dev/null) || scaled=""
   [ -z "$scaled" ] || fail "$what scaled a server of the copy: $scaled"
   ! grep -qE 'ACME|BETA|ZULU' "$tmp/out" || fail "$what names a private project"
@@ -736,6 +736,7 @@ tar -C "$records" -cf "$fake/pgdisk/run-records.tar" stage-logs
 identity_refused "tenfold --from-snapshot with no list of private projects" 'tenfold: --private-projects <keys|none> is required' "${from[@]}"
 { no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --from-snapshot with no list of private projects created something or took the lock"
 identity_controls "tenfold --from-snapshot" "${from[@]}" --private-projects ACME,BETA
+! grep -qF 'loadgen copy: copy was scrubbed' "$tmp/out" || fail "tenfold --from-snapshot prints what loadgen said of a copy that came from a dump: $(grep -F 'loadgen copy:' "$tmp/out")"
 grep -qF 'HOLD: step start failed with status 1' "$tmp/out" || fail "tenfold --from-snapshot does not name the step that refused the copy: $(grep -F HOLD: "$tmp/out")"
 run_cluster "${from[@]}" --private-projects BETA,ACME,BETA --hold-before-window
 { grep -qF 'HOLD: the copy is ready' "$tmp/out" && grep -q ' ACME,BETA$' "$fake/reuse-checks"; } || fail "tenfold --from-snapshot with the same projects in another order was not held before its window: $(tail -n 4 "$tmp/out")"

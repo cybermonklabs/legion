@@ -604,6 +604,9 @@ held_run() {
     replay_mix_hooks_check
     run_state_keep
   fi
+  # A child process restores the dump, so state.json did not name it when this process read the run.
+  # shellcheck disable=SC2034 # cluster.sh's source_private reads it
+  SOURCE_DATA=1
   [ -z "${OPT[snapshot-class]:-}" ] || steps+=(snapshot)
   steps+=(start)
   for step in "${steps[@]}"; do held_step "$step"; done

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -78,6 +79,13 @@ func TestMixTargetRecordingFailureKeepsTheHTTPOutcome(t *testing.T) {
 	}
 	if err := stepFailure(summary{Mix: rec}); err == nil || !strings.Contains(err.Error(), "target family persistence failed") {
 		t.Errorf("step error %v, want the target persistence failure separate from HTTP", err)
+	}
+	mr.targetRecordError = ""
+	mr.send(ctx, a, mixRequest{entry: entry, method: http.MethodPost, path: "/ok", landed: func(context.Context) error {
+		return fmt.Errorf("record the target's family: %w", &pgconn.PgError{Severity: "ERROR", Code: "22P02", Message: `invalid input syntax for type json: "a private title"`})
+	}}, true, load)
+	if got, want := mr.record(load.recs.snapshot(), nil, nil, mixSocketCounts{}).TargetRecordError, entry.Name+": SQLSTATE 22P02"; got != want {
+		t.Errorf("the target recorder's Postgres error is recorded as %q, want %q, without the message, which can quote a stored value", got, want)
 	}
 	rec.TargetRecordFailures, rec.TargetRecordError = 0, ""
 	if err := stepFailure(summary{Mix: rec}); err != nil {

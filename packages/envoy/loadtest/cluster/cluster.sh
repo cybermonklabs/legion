@@ -139,7 +139,7 @@
 #       --reuse-copy keep their Jobs as the copy's stage times (copy.migrate_jobs, the logs in
 #       stage-logs/copy-migrate-<deployment>.log; a Job that an earlier holder of the run ran has
 #       log_lost, since its log went with that pod). replay-mix puts each Job's times and pass in its
-#       step, and neither its log nor its error, which may quote the source's data before the scrub.
+#       step, and neither its log nor its error, which may quote the database's text.
 #       For an image without it, no migrate command runs and Dispatch starts as before, migrating at
 #       boot and waited for on /healthz. replay-mix probes the image of each --fleet build and of the
 #       --rollback-after-ddl build for itself, and starts each so too. --no-migrate-job runs no Job
@@ -494,11 +494,17 @@
 #       /work/stage-logs where its /work has room (as replay-mix's postgres.log); replay-mix links
 #       them into its step in the runner, where judge-input counts each stage's statements of 1 s or
 #       more, or finds them unmeasured with the span's reason. postgres-copy.log, which may quote the
-#       source's data before the scrub, stays in the runner when the step's files leave it.
+#       database's text, stays in the runner when the step's files leave it.
+#       On a database that came from a dump, from the restore's start and in each later command of
+#       that run (copy, next, replay-mix, tenfold --take-over, tenfold --from-snapshot), a statement
+#       or a pod's command that fails prints its class, exit status, stage and time and the path of
+#       its private log, since what it said can quote the database. On the made-up seed it prints
+#       what it said.
 #   cluster.sh probe-visibility --namespace NS [--run ID] private|public
 #       Makes PROBEA and PROBEB of the run's copy, which copy leaves public, private or public, on
 #       either database, behind the target guard (loadgen copy -probe-visibility), and prints what
-#       each is. Dispatch reads it on every request, so its servers go on without a restart. A copy
+#       each is, in the private log on a database from a dump. Dispatch reads it on every request, so
+#       its servers go on without a restart. A copy
 #       that lacks either project is refused, no other project changes, and the command can be
 #       repeated. While any project is private Dispatch takes other branches for every statement that
 #       asks what a caller may see, and production has no private project, so the two are private for a
@@ -585,7 +591,8 @@
 #       passes -probe to loadgen run (the access probe). Before it starts anything it holds the copy to
 #       the window (loadgen copy -check-visibility, on either database): with --probe, a copy whose
 #       PROBEA and PROBEB are not both private is refused; without it, one that holds any private
-#       project, which it names, or any limited member (people.member_kind restricted), whom it counts.
+#       project or any limited member (people.member_kind restricted). loadgen names the projects and
+#       counts the members: in the output, or in the private log on a database from a dump.
 #       Each refusal names the probe-visibility command. --merges-per-day N runs loadgen run's
 #       merges driver, merging the copy's open heads that the GitHub fake's run seeded
 #       (/work/copy/seeded-heads.json) at N a day, with --merge-views N delivery views open while
@@ -641,8 +648,9 @@
 #       start at the start edge) and $3 to the start edge's pg_current_snapshot() xmax. It keeps
 #       each edge's columns and rows, or not_run, timed_out or failed with the reason, in
 #       <step>/db-readings.json, which job-files ships, and the judge reports each as a line
-#       deciding nothing. A malformed value, a missing or empty file and a name given twice are
-#       refused before anything starts; after the drain the run waits for pg-statements to end.
+#       deciding nothing. A malformed value, a missing or empty file, a name given twice and a
+#       database that came from a dump, whose rows must not reach the Job's log, are refused before
+#       anything starts; after the drain the run waits for pg-statements to end.
 #       --pod-clocks on starts a holder-local observer before load, brackets every Dispatch
 #       container's date with Postgres clock_timestamp reads and verifies its UID/container identity
 #       after each exec. Its watch samples replacement instances; after the drain it samples the
@@ -664,7 +672,8 @@
 #       Dispatch pod's goroutines, a read whose cost to that pod grows with their number.
 #       --rollback-after-ddl starts SHA's server on the head-migrated copy after the run, with its own
 #       probe, migrate step, setting and readiness (a failed step stops the run), and reports
-#       whether it serves (its /readyz or /healthz answer, or the refusal it logged). images.json
+#       whether it serves (its /readyz or /healthz answer, or the refusal it logged: on a database
+#       from a dump, that refusal's class and private log). images.json
 #       and loadgen fleet-peers run for every run, a --fleet run's two builds or the one build. Each
 #       build's image comes from image_for_commit, the route up uses, which reads GitHub (gh api) to
 #       walk to an image; in in-cluster mode, which has no GitHub credential, each build's image
@@ -1442,7 +1451,9 @@
 # artifact_refs and events.
 # logs/ holds heartbeat.log, sampler.log, seed.log, seed-finish.log, replay-restore.log
 # (pg_restore output), the reset records redeploy-<commit>-reset.json and tenfold --seed's
-# seed-reset.json, and each migrate Job's whole log, migrate-<deployment>.log.
+# seed-reset.json, each migrate Job's whole log, migrate-<deployment>.log, the last lines of a
+# --rollback-after-ddl server that was not ready, rollback-<commit>.log, and private.log, what psql,
+# loadgen and a pod's commands said on a database from a dump (source_private).
 # rollout-<commit>.json is cluster.sh rollout's record, as replay-mix's rollout.json below.
 # cgroup.jsonl holds each container's samples every 5 s, and every second from the envoy-dispatch
 # container of an api pod, every Dispatch pod's of every replica: at, role, deployment (a Dispatch
@@ -1504,8 +1515,9 @@
 # for 60 s (a change in those pods counts as a send): replay-mix then sends SIGQUIT to each Dispatch
 # pod's envoy-dispatch, standbys first and last the holder, the pod whose newest "dispatch outbox:
 # took|released|lost the publisher hold" line is the latest took, and saves each dumped container's
-# log (kubectl logs --previous once it restarts) as goroutines-<pod>.log, naming each pod, its role
-# and the time in outbox-dump.json, the report's outbox.dump line and the run's log;
+# log (kubectl logs --previous once it restarts) as goroutines-<pod>.log, which job-files ships unless
+# the database came from a dump, naming each pod, its role and the time in outbox-dump.json, the
+# report's outbox.dump line and the run's log;
 # ci-lane.json, the CI lane as the run read it (The CI lane, replay-mix above): copied (the latest
 # control as restored, {generation, op, serving}, null for a build with no ci_lane_serving),
 # switched and why, suspended and activated (the generations the run recorded), backfill
@@ -1762,6 +1774,16 @@ failure_facts() {
   fi
   [ ! -f "${STATE:-}" ] || image=$(jq -r '.images.dispatch // ""' "$STATE" 2>/dev/null) || image=""
   printf 'class %s, stage %s, image %s, at %s' "$class" "${LOADTEST_TENFOLD_STEP:-${CMD:-none}}" "${image:-unread}" "$(utc_now)"
+}
+
+# log_said LINES FILE: FILE's last LINES on one line, or, on a database that came from a dump, whose
+# text an error can quote, only its failure_facts and its path.
+log_said() {
+  if [ -n "$SOURCE_DATA" ]; then
+    printf '%s; its private log is %s ' "$(failure_facts "$2")" "$2"
+  else
+    tail -n "$1" -- "$2" 2>/dev/null | tr '\n' ' '
+  fi
 }
 
 if [ -n "$IN_CLUSTER" ]; then
@@ -2766,8 +2788,10 @@ set_run() {
   FIXTUREBUCKETS=$RUN_DIR/fixturebuckets
   STORED_ORDER_BIN=$RUN_DIR/envoy-dispatch
   BROWSERTYPE_BIN=$RUN_DIR/browsertype
-  RUNNER_POD=""
-  [ ! -f "$STATE" ] || RUNNER_POD=$(jq -r '.runner_pod // ""' "$STATE")
+  RUNNER_POD="" SOURCE_DATA=""
+  [ -f "$STATE" ] || return 0
+  RUNNER_POD=$(jq -r '.runner_pod // ""' "$STATE")
+  SOURCE_DATA=$(jq -r 'if .restore or .from_snapshot then "1" else "" end' "$STATE")
 }
 
 state() { jq -r "$1" "$STATE"; }
@@ -3242,9 +3266,10 @@ sampler_wait() {
 }
 
 
-# source_private WHAT COMMAND...: runs COMMAND. While SOURCE_DATA is set, from a restore's start to the
-# scrub's end, an error can quote the source's data. So COMMAND's output reaches the caller only where
-# it ends with 0, and what else it says goes to the run's private log.
+# source_private WHAT COMMAND...: runs COMMAND. SOURCE_DATA is set on a database that came from a dump,
+# from the restore's start and in each later command of that run (set_run): the scrub leaves the text of
+# every project that is not private, and an error can quote it. So COMMAND's output reaches the caller
+# only where it ends with 0, and what else it says goes to the run's private log.
 source_private() {
   local what=$1 log said_in rc=0
   shift
@@ -3252,7 +3277,7 @@ source_private() {
     "$@"
     return
   fi
-  log=$RUN_DIR/logs/before-scrub.log
+  log=$RUN_DIR/logs/private.log
   said_in=$(mktemp -d "${TMPDIR:-/tmp}/cluster-private.XXXXXX") || return 1
   "$@" >"$said_in/out" 2>"$said_in/err" || rc=$?
   if ((rc == 0)); then
@@ -3266,9 +3291,13 @@ source_private() {
     } >>"$log") || note "what $what said could not be written to $log"
   fi
   ((rc == 0)) ||
-    note "$what failed before the scrub: class $(failure_class <"$said_in/err"), exit $rc, stage ${LOADTEST_TENFOLD_STEP:-${CMD:-none}}, at $(utc_now); its private log is $log"
+    note "$what failed, and what it said is private: class $(failure_class <"$said_in/err"), exit $rc, stage ${LOADTEST_TENFOLD_STEP:-${CMD:-none}}, at $(utc_now); its private log is $log"
   rm -rf -- "$said_in"
   return "$rc"
+}
+
+message_place() {
+  if [ -n "$SOURCE_DATA" ]; then echo "in the private log named above"; else echo above; fi
 }
 
 psql_at() {
@@ -4329,7 +4358,7 @@ runner_check() {
   shift 4
   note "$note"
   if [ -n "$SOURCE_DATA" ]; then
-    (umask 077 && runner_exec -i sh -c "$script" sh "$@" >>"$RUN_DIR/logs/before-scrub.log") || rc=$?
+    (umask 077 && runner_exec -i sh -c "$script" sh "$@" >>"$RUN_DIR/logs/private.log") || rc=$?
   else
     out=$(runner_exec -i sh -c "$script" sh "$@" 2>&1) || rc=$?
     [ -z "$out" ] || note "$out"
@@ -4349,7 +4378,7 @@ probe_visibility_set() {
   local what=$1 visibility=$2
   copy_load_state
   runner_check "$what: making PROBEA and PROBEB $visibility on the copy (loadgen copy -probe-visibility $visibility, $COPY_TARGET_NOTE)" \
-    "$what: loadgen copy -probe-visibility $visibility did not make PROBEA and PROBEB $visibility" "; its message is above" \
+    "$what: loadgen copy -probe-visibility $visibility did not make PROBEA and PROBEB $visibility" "; its message is $(message_place)" \
     "$(copy_script "" dispatch "-probe-visibility $visibility" "")"
 }
 
@@ -4359,7 +4388,7 @@ copy_visibility_check() {
   copy_load_state
   runner_check "$what: checking the copy's private projects and limited members (loadgen copy -check-visibility $visibility): $need" \
     "$what: loadgen copy -check-visibility $visibility refused the copy: $need" \
-    "; its message is above, and $stopped. cluster.sh probe-visibility --namespace $NS $visibility makes PROBEA and PROBEB $visibility" \
+    "; its message is $(message_place), and $stopped. cluster.sh probe-visibility --namespace $NS $visibility makes PROBEA and PROBEB $visibility" \
     "$(copy_script "" dispatch "-check-visibility $visibility" "")"
 }
 
@@ -4428,7 +4457,7 @@ restore_recorded() {
 }
 
 restore_load() {
-  local bucket=$1 prefix=$2 sa=$3 jobs=$4 stage=$5 claim=${6:-} values=() text job pod log rc=0 recorded from SOURCE_DATA=1
+  local bucket=$1 prefix=$2 sa=$3 jobs=$4 stage=$5 claim=${6:-} values=() text job pod log rc=0 recorded from
   from=${claim:+the claim $claim} from=${from:-gs://$bucket/$prefix}
   log=$RUN_DIR/logs/restore.log
   text=$(manifest_values) || die "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed"
@@ -4438,6 +4467,7 @@ restore_load() {
     die "restore: rendering manifests/restore.yaml failed, so nothing was changed"
   note "restore: stopping Dispatch and the listeners, and making database dispatch empty"
   stop_copy
+  SOURCE_DATA=1
   # shellcheck disable=SC2016 # $t, $b, $c, $a and $r are jq's variables
   state_set '.restore = {started_at: $t} + (if $c != "" then {claim: $c} else {bucket: $b} end) + (if $a == "" then {} else {accept: {snapshot: $a, reason: $r}} end)' \
     --arg t "$(utc_now)" --arg b "$bucket" --arg c "$claim" --arg a "${OPT[accept-dump]:-}" --arg r "${OPT[accept-dump-reason]:-}"
@@ -4481,7 +4511,7 @@ cat >"$f" || exit 1
 }
 
 restore_finish() {
-  local recorded record size gib need claim volume SOURCE_DATA=1
+  local recorded record size gib need claim volume
   recorded=$(restore_recorded) || die "restore: reading what the restore recorded in the database failed"
   case $recorded in
     finished) ;;
@@ -4709,7 +4739,7 @@ copy_multiple_flags() {
 
 copy_run() {
   local private=$3 resume=$4 snapshot=$5 build_start=$6 replay_seconds=$9 rc=0 script tail write_targets="" source_flags="" key private_count=0 pg_since finished
-  local end_at end_by multiply_limit=86400 migrate reserve parts SOURCE_DATA=1
+  local end_at end_by multiply_limit=86400 migrate reserve parts from_dump=$SOURCE_DATA SOURCE_DATA=1
   COPY_MULTIPLE=$1 COPY_BASELINES=$2 COPY_RESUME=$resume
   pg_parameters_unlog
   pg_since=$(utc_now)
@@ -4728,7 +4758,7 @@ copy_run() {
 
   copy_guard copy ", so no Dispatch was scaled above 0; its message is in the private log named above"
   finished=$(state '.copy_stages["copy-multiply"] // empty') || die "copy: reading from state.json whether the multiply has ended failed"
-  [ -z "$finished" ] || SOURCE_DATA="" reuse_check_complete "$RUN" "copy --resume"
+  [ -z "$finished" ] || SOURCE_DATA=$from_dump reuse_check_complete "$RUN" "copy --resume"
   dispatch_stop
   listener_start
 
@@ -4782,7 +4812,7 @@ copy_run() {
   fi
   pg_wal_for_load
   copy_once copy-multiply "$multiply_limit" "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
-  SOURCE_DATA=""
+  SOURCE_DATA=$from_dump
   [ -n "$finished" ] || ! "$resume" || reuse_check_complete "$RUN" "copy --resume"
   pg_as_production
 
@@ -6606,8 +6636,7 @@ replay_prepare_run() {
   if ! postgres_exec -t 7200 env PGOPTIONS='-c max_parallel_maintenance_workers=0' pg_restore --no-owner --no-privileges -j 8 -U dispatch -d dispatch "$REPLAY_POD_DUMP" >"$log" 2>&1; then
     postgres_exec rm -f "$REPLAY_POD_DUMP" >/dev/null ||
       note "removing $REPLAY_POD_DUMP from the Postgres pod failed too; it stays there"
-    tail -n 20 -- "$log" >&2 || true
-    die "pg_restore of the replay seed failed; see $log"
+    die "pg_restore of the replay seed failed ($(failure_facts "$log")); its private log is $log"
   fi
   postgres_exec rm -f "$REPLAY_POD_DUMP" ||
     die "removing $REPLAY_POD_DUMP from the Postgres pod failed"
@@ -7373,6 +7402,7 @@ up_run() {
 
   # shellcheck disable=SC2016 # $n is jq's variable
   [ -z "${OPT[from-snapshot]:-}" ] || state_set '.from_snapshot = $n' --arg n "${OPT[from-snapshot]}"
+  SOURCE_DATA=${OPT[from-snapshot]:+1}
   note "installing the copy in $NS"
   apply_manifest secrets.yaml.tmpl
   migrate_probe_start "$dispatch_image"
@@ -7794,6 +7824,11 @@ db_readings_check() {
   done
 }
 
+db_readings_seed_only() {
+  ((${#DB_READINGS[@]} == 0)) ||
+    die "$1: --db-reading puts up to 1000 rows of its statement's answer into the Job's log, and this run's database comes from a dump, whose text must stay out of that log; a run on the made-up seed takes it. Nothing was started"
+}
+
 db_readings_put() {
   local name=$1 v reading
   DB_READING_ARGS=()
@@ -8051,6 +8086,7 @@ cmd_replay_mix() {
   replay_mix_check_opts replay-mix
   replay_mix_validate_arms
   use_run
+  [ -z "$SOURCE_DATA" ] || db_readings_seed_only replay-mix
   require_own_issuer
   ci_lane_builds_check replay-mix "$(state .dispatch_commit)"
   trap 'replay_sender_cancel; replay_pod_clocks_cancel; outbox_watch_end; replay_deleted_watch_cancel' EXIT
@@ -8643,14 +8679,16 @@ replay_collect() {
 }
 
 replay_judge() {
-  local name=$1 mix=$2 step=/work/steps/$1 notes=() note_text
+  local name=$1 mix=$2 step=/work/steps/$1 notes=() note_text goroutines='goroutines-*.log'
+  # Each of these logs is a Dispatch container's whole log.
+  [ -z "$SOURCE_DATA" ] || goroutines=""
   for note_text in ${REPORT_NOTES[@]+"${REPORT_NOTES[@]}"}; do notes+=(-report-note "$note_text"); done
   note "replay-mix $name: assembling the judge's input in the runner (loadgen judge-input)"
-  runner_exec -t "$STEP_FILES_SECONDS" /work/loadgen judge-input -step "$step" -mix "$mix" ${notes[@]+"${notes[@]}"} ||
+  runner_exec -t "$STEP_FILES_SECONDS" /work/loadgen judge-input -step "$step" -mix "$mix" ${SOURCE_DATA:+-no-statement-text} ${notes[@]+"${notes[@]}"} ||
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1, $2 and $3 are the runner's sh variables
-  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json "$3" $(ls copy.json copy-steps.json census-*.md rank-*.json migrate-jobs.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json cgroup-step.jsonl.gz cgroup.json db-readings.json pod-clocks.json envoy-processes-window.jsonl.gz 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" "${mix##*/}" ||
+  runner_exec -t "$STEP_FILES_SECONDS" sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json "$3" $(ls copy.json copy-steps.json census-*.md rank-*.json migrate-jobs.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json '"$goroutines"' replay-prepared.json pods-window-deleted.json effects-faults.json cgroup-step.jsonl.gz cgroup.json db-readings.json pod-clocks.json envoy-processes-window.jsonl.gz 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" "${mix##*/}" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -8958,10 +8996,11 @@ outbox_watch_round() {
 
 outbox_age_row() {
   local out
-  if out=$(kube_read exec postgres-0 -c postgres -- "${PG_POD_PSQL[@]}" -d dispatch -v ON_ERROR_STOP=1 -qAt \
+  if out=$(kube_read exec postgres-0 -c postgres -- "${PG_POD_PSQL[@]}" -d dispatch -v ON_ERROR_STOP=1 ${SOURCE_DATA:+-v VERBOSITY=verbose} -qAt \
     -c "set statement_timeout = '${OUTBOX_AGE_SECONDS}s'" -c "$OUTBOX_AGE_SQL" 2>&1) && [[ $out =~ ^([0-9]+)\|([0-9]+)$ ]]; then
     printf '{"at":%s,"pod":"postgres-0","oldest_unsent_seconds":%s,"sent":null,"events_updated":%s,"windows":{}}\n' "$1" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
   else
+    [ -z "$SOURCE_DATA" ] || out="class $(failure_class <<<"$out")"
     jq -cn --argjson at "$1" --arg e "$out" '{at: $at, pod: "postgres-0", error: ($e | .[-300:])}'
   fi
 }
@@ -9473,7 +9512,7 @@ replay_mix_run() {
 }
 
 replay_rollback_after_ddl() {
-  local name=$1 commit=${OPT[rollback-after-ddl]} image ready=/healthz pod body="" logs
+  local name=$1 commit=${OPT[rollback-after-ddl]} image ready=/healthz pod body="" log logs
   image=$(image_for_commit "$commit")
   migrate_probe_start "$image"
   migrate_probe_result "$image"
@@ -9505,7 +9544,9 @@ replay_rollback_after_ddl() {
     [ -z "$pod" ] || body=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 5 "http://127.0.0.1:8766$ready" 2>/dev/null || true)
     note "replay-mix $name: --rollback-after-ddl: the server of $commit serves the head-migrated copy ($ready ${body:-unavailable})"
   else
-    logs=$(kube logs deployment/dispatch -c envoy-dispatch --tail=20 2>/dev/null | tr '\n' ' ' || true)
+    log=$RUN_DIR/logs/rollback-$commit.log
+    (umask 077 && kube logs deployment/dispatch -c envoy-dispatch --tail=20 >"$log" 2>/dev/null) || true
+    logs=$(log_said 20 "$log")
     note "replay-mix $name: --rollback-after-ddl: the server of $commit does NOT serve the head-migrated copy (it was not ready on $ready, exit $ISOLATED_RC); the refusal it logged: ${logs:-none}"
   fi
 }
@@ -9981,7 +10022,7 @@ reuse_copy_run() {
   file_copy_id=${file_copy_id%.}
   ensure_daemons
   put_loadgen
-  copy_guard "start --reuse-copy" ", so no Dispatch was scaled up; its message is above"
+  copy_guard "start --reuse-copy" ", so no Dispatch was scaled up; its message is $(message_place)"
   reuse_check_complete "$file_copy_id"
   runner_exec mkdir -p "$COPY_DIR" || die "start --reuse-copy: mkdir $COPY_DIR in the runner failed"
   runner_put "$file" "$COPY_DIR/copy.json"
@@ -10001,7 +10042,7 @@ reuse_check_complete() {
   script=$(copy_script "" dispatch -check-complete '-private-projects "$2" -copy-id "$1"')
   runner_check "$who: checking copy $copy_id is complete on the run's database (loadgen copy -check-complete)" \
     "$who: copy $copy_id is not a complete copy on the run's database" \
-    ": a foreign or unfinished copy, or one that other privacy rules or other private projects scrubbed, is refused and no Dispatch is scaled up; its message is above" \
+    ": a foreign or unfinished copy, or one that other privacy rules or other private projects scrubbed, is refused and no Dispatch is scaled up; its message is $(message_place)" \
     "$script" "$copy_id" "${OPT[private-projects]}"
 }
 
@@ -10054,6 +10095,7 @@ cmd_tenfold() {
       die "tenfold: --dump-claim, --from-snapshot, --snapshot-class, --take-over and --hold-before-window are of a copy in the Postgres pod, not of --database $database"
     case $database in
       incluster)
+        db_readings_seed_only tenfold
         [ -z "$reuse" ] || die "tenfold: --reuse-copy reuses a finished copy on a database outside the pod; the copy's Postgres pod is new in every run"
         [ -z "$recovery" ] || die "tenfold: --recovery-point is for a source no restore loaded; on the copy's Postgres pod the copy reads the restored dump's snapshot"
         [ -z "$build" ] || die "tenfold: --build-start is for a source no restore loaded; on the copy's Postgres pod the restore's start is the start of the copy's build"
