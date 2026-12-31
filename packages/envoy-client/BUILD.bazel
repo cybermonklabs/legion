@@ -581,8 +581,8 @@ envoy_bun_test(
         name = "bun_test_" + lane,
         size = "small",
         srcs = [test],
-        # The ask reference and conversation node hooks boot and stop Dispatch. Each ask reference
-        # case sets its own five-second limit.
+        # The ask reference and conversation node hooks boot and stop Dispatch. Their rows set no
+        # guard of their own, so each row and hook takes this one.
         bun_args = ([
             "--timeout",
             "60000",

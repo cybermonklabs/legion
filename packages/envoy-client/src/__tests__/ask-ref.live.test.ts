@@ -26,7 +26,7 @@ describe.skipIf(!dispatchStackEnabled)("ask reference edits through Dispatch", (
     await editQuestionFile(key, id, REWORDED);
 
     await expectAsk(key, id, `${REWORDED}\n\nRef: ${ref}`, [ref]);
-  }, 5_000);
+  });
 
   test("--ref replaces the stored Ref line and its artifact edge", async () => {
     const { key } = await createIssue(PROJECT, "Change a route reference");
@@ -39,7 +39,7 @@ describe.skipIf(!dispatchStackEnabled)("ask reference edits through Dispatch", (
     await cli("edit-ask", "--ask", id, "--ref", second);
 
     await expectAsk(key, id, `${QUESTION}\n\nRef: ${second}`, [second]);
-  }, 5_000);
+  });
 
   test("an explicit reword and replacement still leave the Ref line removable", async () => {
     const { key } = await createIssue(PROJECT, "Reword and change a route reference");
@@ -52,7 +52,7 @@ describe.skipIf(!dispatchStackEnabled)("ask reference edits through Dispatch", (
 
     await cli("edit-ask", "--ask", id, "--clear-ref");
     await expectAsk(key, id, REWORDED, []);
-  }, 5_000);
+  });
 
   test("changing choices and a reference together updates both", async () => {
     const { key } = await createIssue(PROJECT, "Update choices and a reference in one edit");
@@ -71,7 +71,7 @@ describe.skipIf(!dispatchStackEnabled)("ask reference edits through Dispatch", (
     expect((await asPerson<AskRead>("GET", `/api/v1/asks/${id}`)).ask.options).toMatchObject([
       { label: "Trail" },
     ]);
-  }, 5_000);
+  });
 
   test("--clear-ref removes the attached reference and keeps an authored Ref line", async () => {
     const { key } = await createIssue(PROJECT, "Clear a route reference");
@@ -84,7 +84,7 @@ describe.skipIf(!dispatchStackEnabled)("ask reference edits through Dispatch", (
     await cli("edit-ask", "--ask", id, "--clear-ref");
 
     await expectAsk(key, id, authored, [manual]);
-  }, 5_000);
+  });
 
   test("clearing an attached reference preserves the same Ref line written by the author", async () => {
     const { key } = await createIssue(PROJECT, "Clear a reference already present in the text");
@@ -104,7 +104,7 @@ describe.skipIf(!dispatchStackEnabled)("ask reference edits through Dispatch", (
 
     await editQuestionFile(key, id, REWORDED);
     await expectAsk(key, id, REWORDED, []);
-  }, 5_000);
+  });
 
   test("edit-ask refuses --ref together with --clear-ref", async () => {
     const { key } = await createIssue(PROJECT, "Reject two ways to edit the reference");
@@ -117,7 +117,7 @@ describe.skipIf(!dispatchStackEnabled)("ask reference edits through Dispatch", (
     const output = run.stdout + run.stderr;
     expect(run.code, output).not.toBe(0);
     await expectAsk(key, id, `${QUESTION}\n\nRef: ${ref}`, [ref]);
-  }, 5_000);
+  });
 
   test("--image replaces the pictures, --clear-images removes them, and a later --ref leaves them removed", async () => {
     const { key } = await createIssue(PROJECT, "Replace and clear route pictures");
@@ -150,5 +150,5 @@ describe.skipIf(!dispatchStackEnabled)("ask reference edits through Dispatch", (
 
     await cli("edit-ask", "--ask", id, "--ref", other);
     await expectAsk(key, id, `${REWORDED}\n\nRef: ${other}`, [other]);
-  }, 5_000);
+  });
 });

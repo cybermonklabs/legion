@@ -53,8 +53,7 @@ describe.skipIf(!dispatchStackEnabled)(
         await editQuestionFile(key, id, REWORDED);
 
         await expectAsk(key, id, REWORDED + suffix, retained);
-      },
-      5_000
+      }
     );
 
     test("a first reword removes an authored footer and keeps the pictured ask's upload", async () => {
@@ -69,7 +68,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
       await editQuestionFile(key, id, REWORDED);
       await expectAsk(key, id, REWORDED + suffix, [pictureRef]);
-    }, 5_000);
+    });
 
     test.each([
       ["replacing the question", false],
@@ -92,8 +91,7 @@ describe.skipIf(!dispatchStackEnabled)(
           await editQuestionFile(key, id, REWORDED);
           await expectAsk(key, id, REWORDED, []);
         }
-      },
-      5_000
+      }
     );
 
     test.each([
@@ -141,8 +139,7 @@ describe.skipIf(!dispatchStackEnabled)(
         expect(after.artifacts, `artifact inventory after refusal: ${output}`).toEqual(
           before.artifacts
         );
-      },
-      5_000
+      }
     );
   }
 );

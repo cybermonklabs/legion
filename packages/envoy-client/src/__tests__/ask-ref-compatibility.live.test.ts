@@ -50,7 +50,7 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
     const rows = await asPerson<AskRead["ask"][]>("GET", `/api/v1/issues/${key}/asks`);
     expect(rows.map((row) => row.id)).toEqual([id]);
     await expectAsk(key, id, `${QUESTION}\n\nRef: ${ref}`, [ref]);
-  }, 5_000);
+  });
 
   test("Dispatch refuses an attached block reference that cannot be indexed", async () => {
     const { key } = await createIssue(PROJECT, "Refuse an unindexable attachment");
@@ -59,7 +59,7 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
       asPerson("POST", `/api/v1/issues/${key}/asks`, { question: QUESTION, ref })
     ).rejects.toThrow("400");
     expect(await asPerson<AskRead["ask"][]>("GET", `/api/v1/issues/${key}/asks`)).toEqual([]);
-  }, 5_000);
+  });
 
   test("edit-ask points reference and picture edits at the document for a block-backed ask", async () => {
     const { key } = await createIssue(PROJECT, "Keep the block as the source of its question");
@@ -101,7 +101,7 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
 
     await cli("edit-ask", "--ask", row.id, "--question", REWORDED);
     await expectAsk(key, row.id, REWORDED, []);
-  }, 5_000);
+  });
 
   test("question-file reword preserves a document-anchored ask and its reference edge", async () => {
     const { key, primary_artifact_id } = await createIssue(PROJECT, "Ask about a route passage");
@@ -125,7 +125,7 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
     expect(after.ask.anchor).toEqual(before.ask.anchor);
     expect(after.ask.block_id ?? null).toBeNull();
     expect(after.mentions).toEqual(before.mentions);
-  }, 5_000);
+  });
 
   test("an older HTTP editor can reword an ask and keep its attached reference", async () => {
     const { key } = await createIssue(PROJECT, "Keep a reference through an older editor");
@@ -136,7 +136,7 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
     await asPerson("PATCH", `/api/v1/asks/${id}`, { question: REWORDED });
 
     await expectAsk(key, id, `${REWORDED}\n\nRef: ${ref}`, [ref]);
-  }, 5_000);
+  });
 
   test("question-file reword preserves a legacy Ref footer and its exact artifact edge", async () => {
     const { key } = await createIssue(PROJECT, "Keep an older ask's route reference");
@@ -149,7 +149,7 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
 
     const after = await expectAsk(key, id, `${REWORDED}\n\nRef: ${ref}`, [ref]);
     expect(after.mentions).toEqual(before.mentions);
-  }, 5_000);
+  });
 
   test("question-file reword replaces a nonterminal authored Ref line", async () => {
     const { key } = await createIssue(PROJECT, "Edit a reference written into an older ask");
@@ -161,7 +161,7 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
     await editQuestionFile(key, id, REWORDED);
 
     await expectAsk(key, id, REWORDED, []);
-  }, 5_000);
+  });
 
   test("question-file reword preserves a structured Ref and two pinned pictures", async () => {
     const { key } = await createIssue(PROJECT, "Keep a route reference and its two photos");
@@ -186,5 +186,5 @@ describe.skipIf(!dispatchStackEnabled)("ask attachment compatibility through Dis
     const authored = `${withCitation}\n\n![north.png](${northRef}@v1)`;
     await editQuestionFile(key, id, authored);
     await expectAsk(key, id, `${authored}\n\nRef: ${ref}\n\n![south.png](${southRef}@v1)`, refs);
-  }, 5_000);
+  });
 });

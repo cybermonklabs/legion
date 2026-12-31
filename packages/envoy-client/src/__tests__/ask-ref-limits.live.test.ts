@@ -36,7 +36,7 @@ describe.skipIf(!dispatchStackEnabled)("ask length and picture addresses through
     const id = await ask(key, question, "--ref", ref);
 
     await expectAsk(key, id, stored, [ref]);
-  }, 5_000);
+  });
 
   test("967 authored UTF-16 units fit with two uploaded pictures", async () => {
     const { key } = await createIssue(PROJECT, "Fit a question with two route pictures");
@@ -58,7 +58,7 @@ describe.skipIf(!dispatchStackEnabled)("ask length and picture addresses through
       { name: "northern-ridge-at-sunset.png", versions: [{ number: 1, mime: "image/png" }] },
       { name: "southern-ridge-at-sunrise.png", versions: [{ number: 1, mime: "image/png" }] },
     ]);
-  }, 5_000);
+  });
 
   test("the API accepts a 1000-unit raw question with a ref and refuses 1001 units", async () => {
     const { key } = await createIssue(PROJECT, "Measure a raw API question with a ref");
@@ -76,7 +76,7 @@ describe.skipIf(!dispatchStackEnabled)("ask length and picture addresses through
         ref,
       })
     ).rejects.toThrow("CAP_EXCEEDED");
-  }, 5_000);
+  });
 
   test("the API applies the UTF-16 cap to authored_question when question is shorter", async () => {
     const { key } = await createIssue(
@@ -92,7 +92,7 @@ describe.skipIf(!dispatchStackEnabled)("ask length and picture addresses through
         ref,
       })
     ).rejects.toThrow("CAP_EXCEEDED");
-  }, 5_000);
+  });
 
   test("1000 authored UTF-16 units fit and a refused 1001-unit ask stores no picture or version", async () => {
     const { key } = await createIssue(PROJECT, "Refuse a question before uploading pictures");
@@ -132,7 +132,7 @@ describe.skipIf(!dispatchStackEnabled)("ask length and picture addresses through
       expect(await listAsks()).toEqual(asksBefore);
       expect(await readArtifacts(key)).toEqual(before);
     }
-  }, 5_000);
+  });
 
   test.each([
     ["live", []],
@@ -219,8 +219,7 @@ describe.skipIf(!dispatchStackEnabled)("ask length and picture addresses through
       expect(await listAsks(), nearOutput).toEqual(asksBefore);
       expect(near.code, nearOutput).not.toBe(0);
       expect(nearOutput).toMatch(/CAP_EXCEEDED.*32001/s);
-    },
-    5_000
+    }
   );
 
   test("a question at the combined limit that shows the address its picture's upload gets is taken, and one that shows an earlier version is refused before any upload", async () => {
@@ -262,7 +261,7 @@ describe.skipIf(!dispatchStackEnabled)("ask length and picture addresses through
     expect((await readArtifacts(key)).filter((row) => row.name.endsWith(".png"))).toMatchObject([
       { name: "ridge.png", versions: [{ number: 1 }, { number: 2 }] },
     ]);
-  }, 10_000);
+  });
 
   test("an ask's picture gets the address Dispatch assigns when a retired document holds its slug", async () => {
     const { key } = await createIssue(
@@ -293,5 +292,5 @@ describe.skipIf(!dispatchStackEnabled)("ask length and picture addresses through
 
     const address = `dispatch://${key}/artifact/ridge-png-2`;
     await expectAsk(key, id, `${QUESTION}\n\n![ridge.png](${address}@v1)`, [address]);
-  }, 5_000);
+  });
 });

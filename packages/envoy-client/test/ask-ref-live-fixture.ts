@@ -2,7 +2,6 @@ import { afterAll, beforeAll, expect } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { AskRead } from "@legion/contracts";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { dispatchCliLive, type useDispatchCliDirectories } from "./dispatch-cli-live";
 import { type DispatchStack, startDispatchStack } from "./dispatch-stack";
 
@@ -25,9 +24,8 @@ export function useAskRefStack(directories: ReturnType<typeof useDispatchCliDire
   });
 
   beforeAll(async () => {
-    useRowGuard(600_000);
-    // A document's ask block opens once the document settles. The server's 2 s default took 2 s of
-    // each block-backed case's 5 s; the Dispatch e2e harness settles in 250 ms.
+    // A document's ask block opens once the document settles. The server's 2 s default added 2 s
+    // to each block-backed case; the Dispatch e2e harness settles in 250 ms.
     stack = await startDispatchStack({
       work: directories.stack,
       env: { DISPATCH_TEST_SETTLE_DELAY: "250ms" },
