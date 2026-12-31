@@ -201,8 +201,8 @@ var (
 		    or exists (select 1 from comments c where c.id = $1 and c.ask_id is null and c.reply_to is null
 		         and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + `)
 		    or exists (select 1 from messages m where m.id = $1 and m.in_reply_to is null
-		         and ` + access.MessageClause("m", "$2") + `)`
-	messageSeenSQL = `select exists (select 1 from messages m where m.id = $1 and ` + access.MessageClause("m", "$2") + `)`
+		         and ` + access.ConversationClause("m", "$2") + `)`
+	messageSeenSQL = `select exists (select 1 from messages m where m.id = $1 and ` + core.MarkedMessageSeen("m", "$2") + `)`
 )
 
 func (s *Server) requireThreadV2(w http.ResponseWriter, r *http.Request, id string) bool {
@@ -757,7 +757,7 @@ func (s *Server) planAskMark(w http.ResponseWriter, r *http.Request, actor model
 	}
 	if string(input.SnoozedUntil) == "null" {
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-			_, event, err := s.AskUses().SnoozeIn(ctx, tx, id, nil, actor)
+			event, err := s.AskUses().SnoozeIn(ctx, tx, id, nil, actor)
 			changed, events := markEvents(event)
 			return changed, events, err
 		}, true
@@ -773,7 +773,7 @@ func (s *Server) planAskMark(w http.ResponseWriter, r *http.Request, actor model
 		return nil, false
 	}
 	return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {
-		_, event, err := s.AskUses().SnoozeIn(ctx, tx, id, &until, actor)
+		event, err := s.AskUses().SnoozeIn(ctx, tx, id, &until, actor)
 		changed, events := markEvents(event)
 		return changed, events, err
 	}, true

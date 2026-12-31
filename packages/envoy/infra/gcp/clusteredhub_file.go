@@ -32,6 +32,13 @@ const (
 	maxConfigMapBytes = 1 << 20
 )
 
+func (s clusteredHubSettings) fileHolder() string {
+	if s.fileConfigMap != "" {
+		return s.fileConfigMap
+	}
+	return hubfile.SharedConfigMapName(s.name)
+}
+
 func refuseClusteredHubFile(s clusteredHubSettings, rule natsversion.HubRule) error {
 	if s.fileConfigMap == "" {
 		if s.dropSharedAuthConf {

@@ -42,7 +42,7 @@ type ControllerP0Case struct {
 
 func (c ControllerP0Case) Request() (method, path string) {
 	if c.Key == "" {
-		return http.MethodPost, "/api/v1/issues"
+		return http.MethodPost, "/api/v2/issues"
 	}
-	return http.MethodPatch, "/api/v1/issues/" + c.Key
+	return http.MethodPatch, "/api/v2/issues/" + c.Key
 }

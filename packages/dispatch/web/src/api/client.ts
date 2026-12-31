@@ -1,4 +1,4 @@
-import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream-constants";
 import type {
   AgentInterruptNoAnswerCause,
   AskThreadPage,
@@ -512,6 +512,10 @@ export function isReadRefusal(error: unknown): boolean {
     error.status !== 408 &&
     error.status !== 429
   );
+}
+
+export function isMissingOrForbidden(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 403 || error.status === 404);
 }
 
 export function isRetryableQueryError(error: unknown): boolean {
@@ -1692,16 +1696,21 @@ export class DispatchApiClient {
     );
   }
 
-  getAsksWaitingCount() {
-    return this.read("/api/v2/me/asks/waiting-count", {});
-  }
-
   getProjectAsksWaitingCount(key: string) {
     return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
   }
 
   getProjectLabels(key: string) {
     return this.read("/api/v2/projects/{key}/labels", { key });
+  }
+
+  listProjectPlans(key: string, offset: number, signal?: AbortSignal) {
+    return this.read(
+      "/api/v2/projects/{key}/plans",
+      { key },
+      { offset },
+      { signal, cache: "no-store" }
+    );
   }
 
   getSessionAskCounts() {
