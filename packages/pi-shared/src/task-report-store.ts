@@ -136,6 +136,7 @@ export function taskReportWaits(session: string, work: string | undefined): bool
 function withStore<T>(file: string, use: (store: Database) => T): T {
   const store = new Database(file, { create: false });
   try {
+    store.run("PRAGMA busy_timeout = 5000");
     store.run(`CREATE TABLE IF NOT EXISTS pending_reports (
       identity TEXT PRIMARY KEY, submission TEXT NOT NULL
     )`);

@@ -475,6 +475,7 @@ Date.now = () => now() + (existsSync(${JSON.stringify(advanceClock)}) ? 11 * 60_
     const reportFile = join(sessionDirectory(stateEnv, threadId), "legion-task-reports.sqlite")
     const withReports = <T>(read: (db: Database) => T): T => {
       using db = new Database(reportFile, { create: false })
+      db.run("PRAGMA busy_timeout = 5000")
       return read(db)
     }
     const pullRequest = { repository: "acme/widgets", number: 16 }
