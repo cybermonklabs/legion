@@ -45,7 +45,6 @@ func TestTwoOwnersKeepEachReportedWrite(t *testing.T) {
 	})
 }
 
-// landed is one stored write. until counts the case's landings up to the one that replaced it.
 type landed struct {
 	key, value string
 	until      int
@@ -156,7 +155,6 @@ func (c *ownersCase) turn(n int) {
 	}
 }
 
-// start begins a process that takes the slice from whoever has it.
 func (c *ownersCase) start(n int) *sliceProcess {
 	kv, err := bus.OpenKeyValueWaiting(c.ctx, c.conn, c.js, c.bucket, time.Minute)
 	if err != nil {
@@ -205,8 +203,6 @@ func (c *ownersCase) takeOwner(p *sliceProcess, revision uint64) Outcome {
 	return answer.Outcome
 }
 
-// underClaim repeats one write until it is stored: after a write without an answer once the owner key is
-// written again, and after a refusal once the owner key is read again.
 func (c *ownersCase) underClaim(p *sliceProcess, what, key, value string, write func() (Answer, error)) {
 	for !p.ended && c.fault == "" {
 		began := c.landings
@@ -294,8 +290,6 @@ func shown(answer Answer, err error) string {
 	return fmt.Sprintf("no answer (%v)", err)
 }
 
-// reported checks a write that is reported as stored: the entry that the answer names holds its value, and
-// was the key's newest at some time since the call began, after so many landings.
 func (c *ownersCase) reported(key string, answer Answer, value string, began int) {
 	if e := c.stored[answer.Seq]; e == nil || e.key != key || e.value != value || e.until != 0 && e.until <= began {
 		c.fail("%s is reported as stored and does not hold the value", strings.SplitN(key, ".", 2)[0])
