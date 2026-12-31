@@ -55,7 +55,7 @@ type StreamValue struct {
 // of another, so each read here refuses an answer that names a subject outside the one it asked for.
 func LastValue(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (StreamValue, error) {
 	stored, err := lastStored(ctx, api, stream, subject)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	if LeaderReturnedNoMessage(err) {
 		return listedValue(ctx, api, stream, subject, writer)
 	}
 	return stored, err
@@ -86,7 +86,7 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 	if err == nil && stored.Seq < seq {
 		err = fmt.Errorf("the stream's answer is message %d", stored.Seq)
 	}
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	if LeaderReturnedNoMessage(err) {
 		return StreamValue{}, fmt.Errorf("%w: stream %s, %s from sequence %d", ErrNoMessage, stream, filter, seq)
 	}
 	if err != nil {
