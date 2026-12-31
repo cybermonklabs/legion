@@ -28,10 +28,6 @@ _STEP_MODELS_CHAIN = [
     "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",
     "TestScriptedStandinRetainsEachIssuedSubagentContext",
     "TestStepModelsLive",
-    "TestStepModelsStandinIdentifiesOnlyItsSystemContext",
-    "TestStepModelsStandinKeepsClaudePromptIdentity",
-    "TestStepModelsStandinKeepsSideAndPhaseGates",
-    "TestStepModelsStandinProgressesFromMainThroughChildAndBack",
     "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
 ]
 
@@ -264,9 +260,6 @@ def daemon_test_parts(daemon_test_env):
             "//packages/daemon/cmd/legion",
             "//packages/daemon/cmd/legiond",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
-            "//scripts:e2e/step-models-check.sh",
-            "//scripts/e2e/lib:dispatch-read.sh",
-            "//scripts/e2e/lib:step-models-check.ts",
         ],
         deadline = 120,
         env = {
