@@ -17,8 +17,8 @@ index b9af8d3753..e0d0a561d2 100644
 +	"github.com/google/uuid"
 +
  	"github.com/sjawhar/envoy/dispatchbody/lineending"
+ 	"github.com/sjawhar/envoy/internal/contracts"
  	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
- 	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 @@ -109,6 +111,17 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
  	if ask.Compared, err = h.compared(r, input); err != nil {
  		return refused(err)
