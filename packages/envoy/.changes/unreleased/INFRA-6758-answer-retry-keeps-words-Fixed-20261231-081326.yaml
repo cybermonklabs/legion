@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Retry of a refused answer or request for changes keeps the words a reader wrote in the box after the refusal; it empties the box only where the box still holds the words that went out. Before, the words written after the refusal were lost when the retried answer landed.
+time: 2026-12-31T08:13:26Z
+custom:
+  Issue: INFRA-6758

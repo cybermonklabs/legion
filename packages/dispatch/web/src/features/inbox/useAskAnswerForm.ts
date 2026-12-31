@@ -481,9 +481,12 @@ export function useAskAnswerForm({
         setJustAnswered(updatedAsk);
         if (!changed) setLandedOn(press.ask.id);
       }
-      resetLandedAnswer(press.ask.id);
-      setAnswerTextOf(press.ask.id, "");
-      if (!drawnFor(press) && !changed) dropAnswerDraft(press.ask.id);
+      const held = (drawnFor(press) ? words.read() : answerDraft(press.ask.id)).trim();
+      if (held === "" || held === (press.input.text ?? "").trim()) {
+        resetLandedAnswer(press.ask.id);
+        setAnswerTextOf(press.ask.id, "");
+        if (!drawnFor(press) && !changed) dropAnswerDraft(press.ask.id);
+      }
       if (changed || updatedAsk === null) {
         if (updatedAsk?.answer != null) {
           const changedAnswer = updatedAsk.answer;
