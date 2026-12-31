@@ -197,6 +197,7 @@ func (m *sessionRelays) judgeAfterAnswer(sessionID string) {
 		return
 	}
 	m.lines.Go(func() {
+		time.Sleep(2 * time.Second)
 		for again := true; again; again = m.judgesAnswerAgain(sessionID) {
 			m.judgeAnswered(sessionID)
 		}
