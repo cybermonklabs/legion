@@ -207,7 +207,7 @@ func TestConversationShowsAMessage(t *testing.T) {
 	if found, err := program.Shows(conversation, agentrun.Sought{Blocks: text("What is the role word?")}); found || err != nil {
 		t.Fatalf("a conversation without a file: %t, %v", found, err)
 	}
-	keep(t, settings, first, surroundings, question, everything, compacted)
+	keep(t, settings, first, surroundings, question, everything, requested, compacted)
 	keep(t, settings, second, steered, requested, noted)
 	all := []acp.ContentBlock{
 		acp.TextBlock("Say PICTURE only."), acp.ImageBlock("iVBORw0K", "image/png"), acp.ResourceLinkBlock("plan.md", "file:///work/plan.md"),
@@ -235,7 +235,8 @@ func TestConversationShowsAMessage(t *testing.T) {
 		"a message after the launcher's note":       {agentrun.Sought{Blocks: text("Does it run?")}, true, agentrun.Place{Row: "msg_4"}},
 		"the launcher's note itself": {agentrun.Sought{Blocks: text("The stop ended your background subagent 01a2c651-0368-7912-9598-5511a953b97f, so it does not run any more and gives no result."),
 			More: true}, true, agentrun.Place{Row: "msg_4"}},
-		"nothing to look for": {agentrun.Sought{}, false, none},
+		"one with only the request of a compaction after it": {agentrun.Sought{Blocks: text("What is the role word?"), Seen: true}, false, none},
+		"nothing to look for":                                {agentrun.Sought{}, false, none},
 	} {
 		if found, err := program.Shows(conversation, tc.sought); found != tc.want || err != nil {
 			t.Errorf("%s: shown %t (%v), want %t", name, found, err, tc.want)

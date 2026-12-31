@@ -14,4 +14,6 @@
   The daemon sees each such turn while the agent works in it.
   They need `LEGION_TEST_CODEX_ACP`, the directory of an install of `@agentclientprotocol/codex-acp`, or `LEGION_TEST_CLAUDE_ACP`, one of `@agentclientprotocol/claude-agent-acp`; `LEGION_TEST_MODEL_URL`, a model gateway that speaks the APIs of OpenAI and Anthropic under `/v1`; and `LEGION_TEST_MODEL_TOKEN_FILE`, the file of its bearer token.
   `LEGION_TEST_MODEL_ROUTE` is what the gateway puts before the name of a model of OpenAI, `openai` when it is empty.
+  `LEGION_TEST_CODEX` is the program of Codex, the one of that install when it is empty.
+  Our image has the version of `.codex-pin`, which can differ from the one of the install, so run the case with both; `packages/daemon/docker/install-codex.sh` installs the version of the pin.
   A skip or a test that did not run is a failure.

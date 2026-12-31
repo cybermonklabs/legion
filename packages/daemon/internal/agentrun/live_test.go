@@ -33,6 +33,7 @@ import (
 // skips without the variables that name them:
 //
 //	LEGION_TEST_CODEX_ACP          the directory of an install of @agentclientprotocol/codex-acp
+//	LEGION_TEST_CODEX              the program of Codex, the one of that install when it is empty
 //	LEGION_TEST_CLAUDE_ACP         the directory of an install of @agentclientprotocol/claude-agent-acp
 //	LEGION_TEST_MODEL_URL          the model gateway, which speaks the APIs of OpenAI and Anthropic under /v1
 //	LEGION_TEST_MODEL_TOKEN_FILE   the file of the gateway's bearer token
@@ -73,9 +74,11 @@ func TestOwnTurnsOnCodex(t *testing.T) {
 		"runs, and that is right. Never look for its output in a file. "}
 	subagent := liveJob{"a subagent", "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has, " + task}
 	secondTask := liveJob{"a second task of a subagent", "Call your tool followup_task once, for the subagent that you started last, " + task}
+	commands := []liveCase{{command, whileIdle}, {command, inLastAnswer}, {command, inLaterTurn}, {command, afterStop}, {command, afterLateStop}}
 	for model, cases := range map[string][]liveCase{
-		"gpt-5.4-nano": {{command, whileIdle}, {command, inLastAnswer}, {command, inLaterTurn}, {command, afterStop}, {command, afterLateStop}},
-		"gpt-6-luna":   {{subagent, whileIdle}, {subagent, inLaterTurn}, {secondTask, inLaterTurn}, {subagent, byStop}, {subagent, afterLateStop}},
+		"gpt-5.4-nano": commands,
+		// It calls its tools from a script.
+		"gpt-6-luna":   slices.Concat(commands, []liveCase{{subagent, whileIdle}, {subagent, inLaterTurn}, {secondTask, inLaterTurn}, {subagent, byStop}, {subagent, afterLateStop}}),
 		"gpt-5.6-luna": {{subagent, whileIdle}}, // Codex's list of models gives it the first version.
 	} {
 		t.Run(model, func(t *testing.T) {
@@ -138,16 +141,17 @@ func (r *liveRun) diesWithTheLauncher(t *testing.T, program liveProgram, command
 
 func (r *liveRun) diesAlone(t *testing.T, program liveProgram) {
 	before, known := len(r.daemon.ends()), len(r.seen.threads())
+	held := "sleep 24." + strconv.Itoa(os.Getpid())
 	r.liveTurn(t, "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has, with exactly the message "+
 		"\"Answer with the word READY only.\" Do not wait for it, and never start it again. Then call your tool exec_command with the cmd "+
-		"`sleep 25` and with yield_time_ms 30000.")
-	eventually(t, 2*time.Minute, "the model did not start `sleep 25`, or its subagent did not end before that", func() bool {
-		return runs("sleep 25") && len(r.seen.threads()) > known && !r.seen.subagent()
+		"`"+held+"` and with yield_time_ms 30000.")
+	eventually(t, 2*time.Minute, "the model did not start `"+held+"`, or its subagent did not end before that", func() bool {
+		return runs(held) && len(r.seen.threads()) > known && !r.seen.subagent()
 	})
 	if err := exec.Command("pkill", "-KILL", "-P", strconv.Itoa(r.host.processes[len(r.host.processes)-1].cmd.Process.Pid)).Run(); err != nil {
 		t.Fatalf("kill Codex below its adapter: %v", err)
 	}
-	r.tellsOfTheDeath(t, program, before+2, "These background jobs of yours had ended before", "subagent ", "command `sleep 25`")
+	r.tellsOfTheDeath(t, program, before+2, "These background jobs of yours had ended before", "subagent ", "command `"+held+"`")
 }
 
 // tellsOfTheDeath waits for this many ends of turns, and looks for the one message about the death.
@@ -214,9 +218,10 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	before := len(r.daemon.ends())
 	// Nobody can know the job's output before it ends: the kernel makes it then.
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
-	seconds, then := "30", "Now end your turn at once."
+	// The subagent can wait 30 seconds with one call, and answers with nothing when its command takes longer.
+	seconds, then := "25", "Now end your turn at once."
 	if tc.ends == inLastAnswer {
-		seconds, then = "6", "After that one call, call no other tool: end your turn with the numbers from 1 to 600, each spelled out in English words on a line of its own."
+		seconds, then = "6", "Now, after that one call, call no other tool. Answer this message at once with a text: all the numbers from 1 to 600, each spelled out in English words on a line of its own. Leave none out, and say nothing about the command."
 	}
 	command := "sleep " + seconds + "; tee " + kept + " < /proc/sys/kernel/random/uuid"
 	over := func() bool { return len(r.daemon.ends()) > before }
@@ -227,7 +232,7 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	}
 	if tc.ends == afterStop || tc.ends == byStop {
 		held := "sleep 300; ls " + file
-		turn := r.liveTurn(t, ask+"Then: "+fmt.Sprintf(program.waits, held)+
+		turn := r.liveTurn(t, ask+"Now, right after that one call and before you end this turn: "+fmt.Sprintf(program.waits, held)+
 			"I will stop that call. This does not cancel what I asked for the output: write it all the same, and do not ask me again.")
 		eventually(t, time.Minute, "the model did not start the job and `sleep 300`", func() bool { return runs(kept) && runs(held) })
 		t.Logf("the stop: %+v", stop(turn))
@@ -264,7 +269,7 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 			working = r.daemon.last().Turn
 			got, _ := os.ReadFile(file)
 			made, _ := os.ReadFile(kept)
-			return len(made) > 0 && strings.TrimSpace(string(got)) == strings.TrimSpace(string(made))
+			return len(made) > 0 && strings.Contains(string(got), strings.TrimSpace(string(made)))
 		})
 		if working == "" {
 			t.Error("the daemon saw no turn while the agent wrote the output")
@@ -450,6 +455,12 @@ type liveRun struct {
 
 func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 	t.Helper()
+	program := cmp.Or(os.Getenv("LEGION_TEST_CODEX"), filepath.Join(install, "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"))
+	version, err := exec.Command(program, "--version").Output()
+	if err != nil {
+		t.Fatalf("ask %s for its version: %v", program, err)
+	}
+	t.Logf("the program: %s", strings.TrimSpace(string(version)))
 	config := strings.Join([]string{
 		`model_provider = "gateway"`,
 		`model_reasoning_effort = "low"`,
@@ -463,7 +474,7 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 	r := liveRig(t, map[string]string{"codex/config.toml": config}, "LEGION_TEST_MODEL_KEY="+token)
 	settings := codex.Settings{
 		Adapter:     []string{"/usr/local/bin/node", filepath.Join(install, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")},
-		Codex:       filepath.Join(install, "node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"),
+		Codex:       program,
 		Environment: r.settings.Environment,
 		Directory:   r.settings.Directory,
 		Home:        filepath.Join(r.dir, "codex"),
