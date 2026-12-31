@@ -3198,7 +3198,8 @@ which the script builds from this checkout. Dispatch has a database of its own a
 broker, and tells it of each loss. The listener asks the second broker. The brokers ask that Dispatch
 who sees a project. The NATS server runs in the probe.
 The full check has 21,700 tokens, each validated once every 6 s. `REVOCATION_CHECK_TOKENS=200` takes
-the same way in minutes, and `tenfold.report` then holds the run to 200 tokens and to their part of the rate.
+the same way in minutes, and `tenfold.report` then holds the run to 200 tokens and to their part of the
+validations, 2,133.3 in a phase, which 2,133 and 2,134 both meet.
 
 ```sh
 CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" REVOCATION_CHECK_TOKENS=200 \

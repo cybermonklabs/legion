@@ -7,7 +7,7 @@
  	if err != nil {
  		return err
  	}
-+	delete(counts, accesscount.Person(person))
++	delete(counts, accesscount.Person(claims.Person))
  	if accesscount.From(ctx).Moved(counts) {
  		return accesscount.ErrMoved
  	}
