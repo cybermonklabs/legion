@@ -2054,6 +2054,7 @@ func TestCase_E5_TheAnswerToTheClaimIsLost(t *testing.T) {
 									tenureClaim(t, r, reviewer, false)
 									after(3 * time.Second)
 								}
+								claims := len(r.svc.sent(native.RoleCallVerbClaim, reviewer))
 								r.svc.with(func() { silent = true })
 								if first {
 									tenureClaim(t, r, reviewer, false)
@@ -2061,7 +2062,7 @@ func TestCase_E5_TheAnswerToTheClaimIsLost(t *testing.T) {
 									r.svc.with(func() { delete(r.svc.leases, reviewer) })
 									r.svc.lose(nil)
 								}
-								r.svc.await(native.RoleCallVerbClaim, reviewer, len(r.svc.sent(native.RoleCallVerbClaim, reviewer))+1, 10*time.Millisecond)
+								r.svc.await(native.RoleCallVerbClaim, reviewer, claims+1, 10*time.Millisecond)
 								after(500 * time.Millisecond)
 								if handsBack {
 									r.HandBack(reviewer)

@@ -1098,8 +1098,14 @@ func TestCase_K10_APendingRoleIsRefusedInTheOwnNameThen(t *testing.T) {
 		after(10 * time.Minute)
 		wantHeard(t, r, reviewer, nativeclient.WordPending)
 
-		asked := slices.Concat(r.svc.sent(native.RoleCallVerbClaim, reviewer), r.svc.sent(native.RoleCallVerbRead, reviewer))
-		last := slices.MaxFunc(asked, func(a, b request) int { return a.At.Compare(b.At) }).At.Add(2 * lag)
+		answered := func() time.Time {
+			asked := slices.Concat(r.svc.sent(native.RoleCallVerbClaim, reviewer), r.svc.sent(native.RoleCallVerbRead, reviewer))
+			return slices.MaxFunc(asked, func(a, b request) int { return a.At.Compare(b.At) }).At.Add(2 * lag)
+		}
+		for !time.Now().After(answered()) {
+			after(lag)
+		}
+		last := answered()
 		r.svc.with(func() {
 			refuses = true
 			delete(r.svc.leases, reviewer)
