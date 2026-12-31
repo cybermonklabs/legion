@@ -320,6 +320,146 @@ func TestAReleaseRestartThatFindsNativeCustodyQueuesTheClaimForTheRoster(t *test
 	}
 }
 
+// A paced release restart records its start row only when the try its turn runs passes the custody read: a restart
+// that native custody took during the wait started nothing, so its row lifts no stop and moves no start.
+func TestAPacedReleaseRestartRecordsItsStartRowOnlyWhenItsTurnStartsTheProcess(t *testing.T) {
+	t.Parallel()
+	for _, taken := range []bool{false, true} {
+		name := "the turn starts the process"
+		if taken {
+			name = "native custody took the claim during the wait"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessOf(t, rootClaim())
+			h.pace = pacedDeps(wakeRate)
+			h.pace(&h.deps)
+			var held atomic.Bool
+			h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
+				return token == h.token && held.Load(), nil
+			}
+			var due atomic.Int32
+			h.deps.TaskStartDue = func(c Claim) {
+				if c.Token == h.token && c.ProjectReleased() {
+					due.Add(1)
+				}
+			}
+			h.restart()
+			h.reach(StateIdle)
+			h.must(RequestEnd{Claim: h.token, ProjectRelease: true})
+			released := h.claim()
+			start := ReleaseStart{Generation: released.Generation, Row: released.LastStartRow + 12}
+			h.must(RequestSpawn{Claim: h.token, ReleaseStart: &start})
+			h.wantWaitingWake(WakeLaunch)
+			h.wantStarts(h.token, 1)
+			if taken {
+				if err := h.m.ReserveTaskClaim(func(Claim) error {
+					held.Store(true)
+					return nil
+				}); err != nil {
+					t.Fatalf("reserve the native launch while the release restart waits: %v", err)
+				}
+			}
+			h.advance(h.deps.WakePace.Interval + wakePart)
+			stored := h.store.load(h.token)
+			if !taken {
+				h.wantStarts(h.token, 2)
+				if stored.LastStartRow != start.Row || stored.Generation != released.Generation+1 || stored.ProjectReleaseStopped {
+					t.Fatalf("the turn that started the released architect did not record its restart's row %d: %+v", start.Row, stored)
+				}
+				return
+			}
+			h.wantStarts(h.token, 1)
+			if !stored.ProjectReleased() || stored.Generation != released.Generation ||
+				stored.LastStartRow != released.LastStartRow || due.Load() != 1 {
+				t.Fatalf("the restart native custody refused at its turn moved the start row from %d: %+v, task wakes=%d",
+					released.LastStartRow, stored, due.Load())
+			}
+		})
+	}
+}
+
+// A release restart's later try decides custody as its first try does: the relaunch at the probe that finds native
+// custody holds the claim queues it, released and with nothing started, for the task roster.
+func TestAReleaseRestartRetriedAtItsProbeYieldsToNativeCustodyAsItsFirstTryDoes(t *testing.T) {
+	t.Parallel()
+	h := newHarnessOf(t, rootClaim())
+	var held, unread atomic.Bool
+	h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
+		return token == h.token && held.Load(), nil
+	}
+	h.deps.PendingTaskImport = func(context.Context, Claim) (bool, error) {
+		if unread.Load() {
+			return false, errors.New("the store did not answer")
+		}
+		return false, nil
+	}
+	var due atomic.Int32
+	h.deps.TaskStartDue = func(c Claim) {
+		if c.Token == h.token && c.ProjectReleased() {
+			due.Add(1)
+		}
+	}
+	h.restart()
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token, ProjectRelease: true})
+	released := h.claim()
+
+	unread.Store(true)
+	if err := h.handle(RequestSpawn{Claim: h.token}); !errors.Is(err, ErrLaunchWaits) {
+		t.Fatalf("start the released architect while its task import cannot be read: %v, want a launch that waits", err)
+	}
+	unread.Store(false)
+	held.Store(true)
+	h.advance(h.deps.Timeouts.Probe)
+	h.wantStarts(h.token, 1)
+	if stored := h.store.load(h.token); !stored.ProjectReleased() || stored.Generation != released.Generation ||
+		stored.Session != released.Session || stored.Start != (StartWork{}) || stored.BootRelaunchOwed || due.Load() != 1 {
+		t.Fatalf("the retried release restart did not hand the kept architect native custody holds to the task roster: %+v, task wakes=%d",
+			stored, due.Load())
+	}
+}
+
+// A release restart's later try that cannot read custody waits for the probe again, as its first try does, and then
+// starts the released architect.
+func TestAReleaseRestartRetriedAtItsProbeWaitsAgainWhenCustodyCannotBeRead(t *testing.T) {
+	t.Parallel()
+	h := newHarnessOf(t, rootClaim())
+	var taskUnread, importUnread atomic.Bool
+	h.deps.TaskClaim = func(context.Context, claim.Token) (bool, error) {
+		if taskUnread.Load() {
+			return false, errors.New("the store did not answer")
+		}
+		return false, nil
+	}
+	h.deps.PendingTaskImport = func(context.Context, Claim) (bool, error) {
+		if importUnread.Load() {
+			return false, errors.New("the store did not answer")
+		}
+		return false, nil
+	}
+	h.restart()
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token, ProjectRelease: true})
+	released := h.claim()
+
+	importUnread.Store(true)
+	if err := h.handle(RequestSpawn{Claim: h.token}); !errors.Is(err, ErrLaunchWaits) {
+		t.Fatalf("start the released architect while its task import cannot be read: %v, want a launch that waits", err)
+	}
+	importUnread.Store(false)
+	taskUnread.Store(true)
+	h.advance(h.deps.Timeouts.Probe)
+	h.wantStarts(h.token, 1)
+	taskUnread.Store(false)
+	h.advance(h.deps.Timeouts.Probe)
+	h.wantStarts(h.token, 2)
+	if stored := h.store.load(h.token); stored.Generation != released.Generation+1 || stored.Session != released.Session ||
+		stored.ProjectReleaseStopped || stored.Locator == nil {
+		t.Fatalf("the release restart did not start the released architect once custody could be read again: %+v", stored)
+	}
+}
+
 func TestAReleaseRestartKeepsItsMarkUntilTheProcessCheck(t *testing.T) {
 	t.Parallel()
 	h := newHarnessOf(t, rootClaim())
