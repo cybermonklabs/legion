@@ -105,7 +105,7 @@ go_test(
     deadline = 300,  # keep
     embed = [":api"],
     services = ["postgres"],
-    shards = 12,  # keep
+    shards = 11,  # keep
     tags = [
         "cpu:8",
         "resources:memory:1280",
@@ -236,6 +236,7 @@ go_test_part(
     ],
     deadline = 60,
     services = [],
+    shared = True,
     tags = ["x86_64"],
     tools = ["jj"],
 )

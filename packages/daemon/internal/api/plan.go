@@ -259,9 +259,10 @@ type TaskStopRequest struct {
 
 func (s *server) removedTaskStopRoute(w http.ResponseWriter, r *http.Request) {
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "The stop_task operation is removed. "+
-		"To cancel a task, remove it from the next plan version while keeping at least one authored task in that version. "+
+		"To cancel a task in a task-form plan, remove it from the next plan version while keeping at least one authored task in that version. "+
 		"Call register_plan with the new version and the removed task's ID and reason in cancellations. "+
-		"To stop all work by the issue's local team, ask an authorized person to move the issue to Backlog in Dispatch. The tasks stay in the plan.")
+		"A plan with ordered steps takes no cancellations. "+
+		"To stop work in a plan with ordered steps, or all work by the issue's local team, ask an authorized person to move the issue to Backlog in Dispatch. The tasks stay in the plan.")
 }
 
 func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, reference string, version int, issue string) (plan.Plan, []dispatch.DocumentBlock, bool) {
