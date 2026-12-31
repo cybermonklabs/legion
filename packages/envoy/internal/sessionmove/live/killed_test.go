@@ -196,6 +196,7 @@ func TestAKilledMoveGoesOn(t *testing.T) {
 			unread := m.owesOneToItsClient(t).below
 			stood := m.consumer(t)
 			m.killedAtRequest(t, 1, true)
+			m.hasTheListenerAsk(t)
 			m.mail(t, m.Follows, "while the move was open")
 			m.stores(t, m.Follows, "notifications.github.example.app.ci.>")
 			result, code := m.start(t).end(t)
@@ -257,9 +258,7 @@ func TestAMoveGoesOnThoughTheFirstDeleteFails(t *testing.T) {
 	relay.Arm(1)
 	run := m.start(t)
 	m.awaitPermission(t)
-	if answer := m.registers(t, m.Follows, m.Follows+".too"); !answer.elsewhere() {
-		t.Errorf("the registration that has the listener ask at once answered %d %s", answer.status, answer.body)
-	}
+	m.hasTheListenerAsk(t)
 	if result, code := run.end(t); code != sessionmove.ExitDone {
 		t.Fatalf("the move ended with %d and\n%s", code, result)
 	}

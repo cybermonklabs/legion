@@ -360,6 +360,13 @@ func (m *mover) isRefused(t testing.TB, when string) {
 	}
 }
 
+func (m *mover) hasTheListenerAsk(t testing.TB) {
+	t.Helper()
+	if answer := m.registers(t, m.Follows, m.Follows+".too"); !answer.elsewhere() {
+		t.Errorf("the registration that has the listener ask who serves %s answered %d %s, want 503 path_elsewhere", m.ID, answer.status, answer.body)
+	}
+}
+
 func (m *mover) mail(t testing.TB, topic, text string) uint64 {
 	t.Helper()
 	eventID := "evt-" + id.New()

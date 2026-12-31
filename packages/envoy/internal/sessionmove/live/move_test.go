@@ -164,7 +164,7 @@ func TestAMoveOnThreeServers(t *testing.T) {
 func TestAMoveSkipsNoMessageThatAServersCopyLacks(t *testing.T) {
 	t.Parallel()
 	cluster, s := standOnThreeServers(t)
-	const tries = 3
+	const tries = 4
 	for try := 1; !movesPastACopyHeldBack(t, s, cluster, try); try++ {
 		if try == tries {
 			t.Fatalf("in %d tries the server that leads the consumer never lacked the message while the place was read", tries)
@@ -185,10 +185,13 @@ func movesPastACopyHeldBack(t *testing.T, s *stand, cluster *testnats.Cluster, t
 	there := livetest.Open(t, cluster.Servers[between].URL())
 	m.servers = cluster.Servers[between].URL()
 
+	const shorterThanAnElection = 3 * time.Second
 	var missed uint64
 	var thaw func()
+	var frozen *time.Timer
 	m.atFirst = func() {
 		thaw = cluster.FreezeRoutesBetween(t, stores, leads)
+		frozen = time.AfterFunc(shorterThanAnElection, thaw)
 		ack, err := there.JS.Publish(m.Follows, []byte(livetest.Words))
 		if err != nil {
 			t.Error(err)
@@ -199,7 +202,7 @@ func movesPastACopyHeldBack(t *testing.T, s *stand, cluster *testnats.Cluster, t
 	run := m.start(t)
 	m.awaitPermission(t)
 	info, err := there.JS.ConsumerInfo(bus.Stream, stood.Name)
-	held = err == nil && info.Cluster.Leader == stood.Cluster.Leader && info.NumPending == 0 && info.Delivered.Stream < missed
+	held = err == nil && info.Cluster.Leader == stood.Cluster.Leader && info.NumPending == 0 && info.Delivered.Stream < missed && frozen.Stop()
 	thaw()
 	if !held {
 		m.kill()
