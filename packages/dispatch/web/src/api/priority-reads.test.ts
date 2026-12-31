@@ -9,7 +9,12 @@ import { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
 
 import { answerRequests } from "../__tests__/network";
-import { prioritiesQuery, priorityHistoryQuery, prioritySummaryQuery } from "./queries";
+import {
+  listAllProjectDocuments,
+  prioritiesQuery,
+  priorityHistoryQuery,
+  prioritySummaryQuery,
+} from "./queries";
 
 const queryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -269,4 +274,21 @@ test("a priority's history fails when an earlier act lands in each of its three 
   await expect(queryClient().fetchQuery(priorityHistoryQuery("p1"))).rejects.toThrow(
     "The history kept changing while it was read. Try again."
   );
+});
+
+test("a project's documents hold every one that stays when one is deleted between two pages", async () => {
+  const stood = Array.from({ length: 205 }, (_, index) => ({ id: `d${index + 1}` }));
+  const left = stood.filter(({ id }) => id !== "d3");
+  let documents = stood;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/artifacts", ({ request }) => {
+      const answer = pageOf(documents, new URL(request.url).searchParams);
+      documents = left;
+      return Response.json(answer);
+    })
+  );
+
+  const read = await listAllProjectDocuments("CORE");
+
+  expect(read.map(({ id }) => id)).toEqual(left.map(({ id }) => id));
 });
