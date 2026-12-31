@@ -166,18 +166,21 @@ func awaitHeldViews(ctx context.Context, admin *telemetry.Client) error {
 	defer cancel()
 	again := time.NewTicker(10 * time.Millisecond)
 	defer again.Stop()
+	last := "none"
 	for {
 		running, err := admin.Query(within, "SELECT view, status FROM system.view_refreshes WHERE database = 'events' AND status != 'Disabled' FORMAT TabSeparated")
-		if err != nil {
-			return fmt.Errorf("read whether the restored store's refreshable views are held, for at most %s: %w", heldViewsWithin, err)
+		if err == nil {
+			if running = strings.TrimSpace(running); running == "" {
+				return nil
+			}
+			last = running
+			select {
+			case <-again.C:
+				continue
+			case <-within.Done():
+				err = within.Err()
+			}
 		}
-		if running = strings.TrimSpace(running); running == "" {
-			return nil
-		}
-		select {
-		case <-again.C:
-		case <-within.Done():
-			return fmt.Errorf("%s after their stop the restored store's refreshable views are not held, so the server does not hold them from its start (stop_refreshable_materialized_views_on_startup): %q", heldViewsWithin, running)
-		}
+		return fmt.Errorf("wait at most %s after their stop for the restored store's refreshable views to be held, as a server that holds them from its start (stop_refreshable_materialized_views_on_startup) has them: views not held at the last answer: %q: %w", heldViewsWithin, last, err)
 	}
 }
