@@ -39,6 +39,7 @@ func TestATaskStartStandsOnlyForADownClaimThatHoldsItsOwnTaskOrNone(t *testing.T
 			c.Pending = &Delivery{ID: "outbox:9", Task: "the look's task"}
 		}), want: true},
 		{name: "a failed claim (State)", claim: queued(func(c *Claim) { c.State = StateFailed })},
+		{name: "an exhausted claim, whose budget ran out (State)", claim: queued(func(c *Claim) { c.State = StateExhausted })},
 		{name: "a claim that is over (ClaimOver)", claim: queued(func(c *Claim) { c.Over = true })},
 		{name: "a claim whose stop holds (StopHolds)", claim: queued(func(c *Claim) { c.StoppedStartRow = 9 })},
 		{name: "a launch made and not finished (UnfinishedLaunch)", claim: queued(func(c *Claim) { c.State = StateLaunching })},

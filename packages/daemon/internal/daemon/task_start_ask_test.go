@@ -379,20 +379,23 @@ func checkLookTask(rig *readyWorkerRig, row int64) supervise.RequestDeliver {
 		Row: row, CheckLook: supervise.CheckLook{Look: 2, OpenedAt: time.Now().UTC().Truncate(time.Microsecond)}}
 }
 
-// A reported native task worker whose launches failed until its claim failed, and which holds no task, starts
-// exactly once when a start row asks it to run a production check's look (INFRA-10393). The outbox runs that row for
-// a failed claim as a retry with the row and one attempt left of each budget the failure spent, then gives it the
-// row's task (outbox.go). The retry clears the claim's failure, and the start it asks of the roster must then start
-// the worker: no slot of the roster serves a reported worker, so its machine starts it. The control is the failed
-// worker with no start row: it stays failed, and nothing starts it.
+// A reported native task worker whose launches failed until its claim ended, and which holds no task, starts
+// exactly once when a start row asks it to run a production check's look (INFRA-10393). Its claim ends exhausted when
+// its launch failures ran out, and failed when a launch was refused without a charge (a system prompt too large,
+// say). The outbox runs that row for either claim as a retry with the row and one attempt left of each budget the
+// end spent, then gives it the row's task (outbox.go). The retry clears the claim's end, and the start it asks of the
+// roster must then start the worker: no slot of the roster serves a reported worker, so its machine starts it. The
+// control is the exhausted worker with no start row: it stays exhausted, and nothing starts it.
 func TestAFailedReportedTaskWorkerStartsOnceForAStartRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		row  int64
+		name  string
+		state supervise.ClaimState
+		row   int64
 	}{
-		{name: "a production check look's start row", row: 9300},
-		{name: "control: no start row, so the failed worker stays down"},
+		{name: "an exhausted tester: a production check look's start row", state: supervise.StateExhausted, row: 9300},
+		{name: "a failed tester: a production check look's start row", state: supervise.StateFailed, row: 9300},
+		{name: "control: no start row, so the exhausted tester stays down", state: supervise.StateExhausted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -401,19 +404,19 @@ func TestAFailedReportedTaskWorkerStartsOnceForAStartRow(t *testing.T) {
 			rig.reportTheLaunch()
 			rig.handle(supervise.RequestEnd{Claim: rig.token, Reason: "the daemon ends the idle session"})
 			asks.answer(rig, "after the end")
-			restoreFailedTester(t, rig, asks)
-			if c := rig.claim(); c.State != supervise.StateFailed || c.Session == "" || c.Locator != nil || c.Pending != nil || c.StopHolds() {
+			restoreFailedTester(t, rig, asks, tc.state)
+			if c := rig.claim(); c.State != tc.state || c.Session == "" || c.Locator != nil || c.Pending != nil || c.StopHolds() {
 				t.Fatalf("the premise: the restored tester is %s in session %q with process %+v, holding %+v, its stop holding %t; "+
-					"want it failed with its session, no process, no task and no stop", c.State, c.Session, c.Locator, c.Pending, c.StopHolds())
+					"want it %s with its session, no process, no task and no stop", c.State, c.Session, c.Locator, c.Pending, c.StopHolds(), tc.state)
 			}
-			rig.rosterPass("a roster pass over the failed tester")
+			rig.rosterPass("a roster pass over the ended tester")
 			before, asked := rig.starts(), asks.count()
 			if tc.row == 0 {
 				asks.answer(rig, "with no start row")
 				rig.rosterPass("another roster pass with no start row")
-				if starts, c := rig.starts(), rig.claim(); starts != before || c.State != supervise.StateFailed {
-					t.Fatalf("with no start row the failed tester made %d process starts and is %s; want no start and the tester failed",
-						starts-before, c.State)
+				if starts, c := rig.starts(), rig.claim(); starts != before || c.State != tc.state {
+					t.Fatalf("with no start row the %s tester made %d process starts and is %s; want no start and the tester %s",
+						tc.state, starts-before, c.State, tc.state)
 				}
 				return
 			}
@@ -423,10 +426,10 @@ func TestAFailedReportedTaskWorkerStartsOnceForAStartRow(t *testing.T) {
 			t.Logf("after the start row: %d asks of the roster, %d passes; starts %d -> %d; claim %s generation %d, budgets %+v, process %+v, pending %+v; the task's delivery: %v",
 				asks.count()-asked, ran, before, rig.starts(), c.State, c.Generation, c.Budgets, c.Locator, c.Pending, delivered)
 			if rig.starts() != before+1 || delivered != nil {
-				t.Fatalf("after start row %d the failed tester made %d process starts (its machine asked the roster %d times, %d roster passes ran) "+
+				t.Fatalf("after start row %d the %s tester made %d process starts (its machine asked the roster %d times, %d roster passes ran) "+
 					"and is %s, and the delivery of the look's task returned %v; want exactly one start and the task delivered: "+
-					"a failed reported task worker's start row started no process\n%s",
-					tc.row, rig.starts()-before, asks.count()-asked, ran, c.State, delivered, asks.log())
+					"an ended reported task worker's start row started no process\n%s",
+					tc.row, tc.state, rig.starts()-before, asks.count()-asked, ran, c.State, delivered, asks.log())
 			}
 			// Duplicates: the started tester boots and is sent the look's task, and a later roster pass starts nothing more.
 			rig.boot()
@@ -441,9 +444,9 @@ func TestAFailedReportedTaskWorkerStartsOnceForAStartRow(t *testing.T) {
 	}
 }
 
-// runFailedCheckLookStartRow runs the start row of a production check's look for the failed tester, as the outbox runs
-// a start row for a failed claim: StartedBy, the retry with the row and one attempt left of each budget the failure
-// spent, then the row's task. It returns the task and the error of its delivery, which a failed claim refuses.
+// runFailedCheckLookStartRow runs the start row of a production check's look for the ended tester, as the outbox runs
+// a start row for a failed or exhausted claim: StartedBy, the retry with the row and one attempt left of each budget
+// the end spent, then the row's task. It returns the task and the error of its delivery, which an ended claim refuses.
 func runFailedCheckLookStartRow(t *testing.T, rig *readyWorkerRig, row int64) (supervise.RequestDeliver, error) {
 	t.Helper()
 	ctx := context.Background()
@@ -457,17 +460,22 @@ func runFailedCheckLookStartRow(t *testing.T, rig *readyWorkerRig, row int64) (s
 	return task, err
 }
 
-// restoreFailedTester stops the tester's supervisor and records the tester's claim as failed, with its launch
-// failures spent and no process, as a daemon whose launches of it failed leaves it (supervise.Machine.fail). It then
-// restores the tester's machine from that record in a new supervisor, which asks the roster through asks and logs to
-// it, as a daemon start restores it.
-func restoreFailedTester(t *testing.T, rig *readyWorkerRig, asks *rosterAsks) {
+// restoreFailedTester stops the tester's supervisor and records the tester's claim as ended in state, with no
+// process, as a daemon whose launches of it failed leaves it (supervise.Machine.exhaust and fail): an exhausted claim
+// has its launch failures spent, and a failed claim was refused a launch that charged none. It then restores the
+// tester's machine from that record in a new supervisor, which asks the roster through asks and logs to it, as a
+// daemon start restores it.
+func restoreFailedTester(t *testing.T, rig *readyWorkerRig, asks *rosterAsks, state supervise.ClaimState) {
 	t.Helper()
 	limit := rig.sup.deps.Limits.LaunchFailures
-	restoreTester(t, rig, asks, func(failed *supervise.Claim) {
-		failed.State, failed.Failure, failed.FailureCause = supervise.StateFailed, "launch failures ran out", supervise.CauseLaunchRefused
-		failed.FailedAt, failed.Budgets.LaunchFailures = time.Now().UTC().Truncate(time.Microsecond), limit
-		failed.Locator, failed.ProcessEnded, failed.DeathCharged = nil, supervise.EndedProcess{}, false
+	restoreTester(t, rig, asks, func(ended *supervise.Claim) {
+		ended.State, ended.FailureCause = state, supervise.CauseLaunchRefused
+		ended.Failure, ended.Budgets.LaunchFailures = "launch failures ran out", limit
+		if state == supervise.StateFailed {
+			ended.Failure, ended.Budgets.LaunchFailures = "launch refused, charged no launch failure: the system prompt is too large", 0
+		}
+		ended.FailedAt = time.Now().UTC().Truncate(time.Microsecond)
+		ended.Locator, ended.ProcessEnded, ended.DeathCharged = nil, supervise.EndedProcess{}, false
 	})
 }
 
