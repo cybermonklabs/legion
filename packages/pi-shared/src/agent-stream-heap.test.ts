@@ -12,6 +12,7 @@ import { AGENT_STREAM_RING_BYTES } from "./agent-stream";
 
 const PROBE = fileURLToPath(new URL("../test/agent-stream-heap-probe.ts", import.meta.url));
 const MAP_STEP_ROWS = 16_385;
+const BASELINE_PROBES = 5;
 const PUBLISHER_SAMPLES = 7;
 
 function runProbe(...args: string[]): string {
@@ -40,56 +41,86 @@ function measureReplies(mode: HeapProbeMode): HeapMeasurement {
   return sample;
 }
 
-let matched: { baseline: number[]; spread: number } | undefined;
-
-function matchedBaseline(): { baseline: number[]; spread: number } {
-  if (matched === undefined) {
-    const baseline = Array.from({ length: 5 }, () => measureReplies("baseline").heapChange);
-    matched = { baseline, spread: Math.max(...baseline) - Math.min(...baseline) };
-  }
-  return matched;
+interface ReplyReadings {
+  baseline: number[];
+  spread: number;
+  samples: HeapMeasurement[];
+  lowest: HeapMeasurement;
 }
 
-function heapThreshold(retainedBytes: number) {
-  const { baseline, spread } = matchedBaseline();
-  if (spread > retainedBytes * 0.05) {
+const baselineReadings: (number | undefined)[] = Array(BASELINE_PROBES).fill(undefined);
+const publisherReadings: (HeapMeasurement | undefined)[] = Array(PUBLISHER_SAMPLES).fill(undefined);
+
+function unread(readings: readonly unknown[], name: string): string | undefined {
+  const missing = readings.flatMap((reading, index) =>
+    reading === undefined ? [String(index + 1)] : []
+  );
+  return missing.length === 0 ? undefined : `${name} ${missing.join(", ")} of ${readings.length}`;
+}
+
+function readReplies(): ReplyReadings {
+  const baseline = baselineReadings.filter((reading) => reading !== undefined);
+  const samples = publisherReadings.filter((reading) => reading !== undefined);
+  const gaps = [
+    unread(baselineReadings, "baseline probes"),
+    unread(publisherReadings, "publisher samples"),
+  ].filter((gap) => gap !== undefined);
+  if (gaps.length > 0) {
     throw new Error(
-      `instrument too noisy: matched baseline spread ${spread} bytes, charged ${retainedBytes}`
+      `T6 has no reading of ${gaps.join(" and ")}: the rows "T6 reads matched baseline probe N" and "T6 reads publisher sample N" take them, and this row reads them, so run those rows first (bun test -t "T6 ")`
     );
   }
-  return { baseline, spread, threshold: retainedBytes + spread };
+  const lowest = samples.reduce((low, sample) =>
+    sample.heapChange < low.heapChange ? sample : low
+  );
+  return { baseline, spread: Math.max(...baseline) - Math.min(...baseline), samples, lowest };
+}
+
+function heapThreshold({ spread, lowest }: ReplyReadings): number {
+  if (spread > lowest.retainedBytes * 0.05) {
+    throw new Error(
+      `instrument too noisy: matched baseline spread ${spread} bytes, charged ${lowest.retainedBytes}`
+    );
+  }
+  return lowest.retainedBytes + spread;
 }
 
 function covers(measured: number, charged: number, slack = 1.25): boolean {
   return measured > 0 && measured <= charged && charged <= slack * measured;
 }
 
-test("T6 reads each control that keeps a reply above the charge plus the baseline spread", () => {
-  const { retainedBytes } = measureReplies("publisher");
-  const { baseline, spread, threshold } = heapThreshold(retainedBytes);
-  const controls = (["raw", "substring", "bytes"] as const).map((mode) => ({
-    mode,
-    ...measureReplies(mode),
-  }));
-  console.log("T6 controls", { baseline, controls, retainedBytes, spread, threshold });
-  for (const control of controls) {
-    expect(control.retainedBytes, `${control.mode} control changed the charge`).toBe(retainedBytes);
-    expect(
-      control.heapChange,
-      `${control.mode} retention stayed below the heap threshold`
-    ).toBeGreaterThan(threshold);
-  }
-}, 60_000);
+test.each(Array.from({ length: BASELINE_PROBES }, (_, index) => index + 1))(
+  `T6 reads matched baseline probe %d of ${BASELINE_PROBES}`,
+  (probe) => {
+    baselineReadings[probe - 1] = undefined;
+    const heapChange = measureReplies("baseline").heapChange;
+    baselineReadings[probe - 1] = heapChange;
+    console.log("T6 baseline", { probe, heapChange });
+    expect(heapChange, "a baseline probe kept no heap").toBeGreaterThan(0);
+  },
+  60_000
+);
+
+test.each(Array.from({ length: PUBLISHER_SAMPLES }, (_, index) => index + 1))(
+  `T6 reads publisher sample %d of ${PUBLISHER_SAMPLES}`,
+  (sample) => {
+    publisherReadings[sample - 1] = undefined;
+    const reading = measureReplies("publisher");
+    publisherReadings[sample - 1] = reading;
+    console.log("T6 publisher", { sample, ...reading });
+    expect(reading.retainedBytes, "a publisher sample charged nothing").toBeGreaterThan(0);
+  },
+  60_000
+);
 
 test("T6 charges the heap kept after committing cold replies, pictures and tool calls", () => {
-  const publisher = Array.from({ length: PUBLISHER_SAMPLES }, () => measureReplies("publisher"));
-  const { heapChange, retainedBytes, owners } = publisher.reduce((low, sample) =>
-    sample.heapChange < low.heapChange ? sample : low
-  );
-  const { baseline, spread, threshold } = heapThreshold(retainedBytes);
+  const readings = readReplies();
+  const { baseline, spread, samples, lowest } = readings;
+  const { heapChange, retainedBytes, owners } = lowest;
+  const threshold = heapThreshold(readings);
   console.log("T6", {
     baseline,
-    publisher: publisher.map((sample) => sample.heapChange),
+    publisher: samples.map((sample) => sample.heapChange),
     heapChange,
     retainedBytes,
     owners,
@@ -98,7 +129,7 @@ test("T6 charges the heap kept after committing cold replies, pictures and tool 
   });
   expect(owners.pictures.entries).toBeGreaterThan(0);
   expect(owners.toolIds.count).toBeGreaterThan(0);
-  for (const sample of publisher) {
+  for (const sample of samples) {
     expect(sample.retainedBytes, "a publisher sample changed the charge").toBe(retainedBytes);
   }
   expect(retainedBytes).toBeGreaterThan(0);
@@ -110,6 +141,23 @@ test("T6 charges the heap kept after committing cold replies, pictures and tool 
     `charged ${retainedBytes} bytes, matched baseline spread ${spread} bytes`
   ).toBeLessThanOrEqual(threshold);
 }, 60_000);
+
+test.each(["raw", "substring", "bytes"] as const)(
+  "T6 reads the %s control above the charge plus the baseline spread",
+  (mode) => {
+    const readings = readReplies();
+    const control = measureReplies(mode);
+    const { baseline, spread, lowest } = readings;
+    const threshold = heapThreshold(readings);
+    const { retainedBytes } = lowest;
+    console.log("T6 control", { mode, baseline, control, retainedBytes, spread, threshold });
+    expect(control.retainedBytes, `${mode} control changed the charge`).toBe(retainedBytes);
+    expect(control.heapChange, `${mode} retention stayed below the heap threshold`).toBeGreaterThan(
+      threshold
+    );
+  },
+  60_000
+);
 
 test.each(ROW_LAYOUTS)(
   "T7 charges a %s row between one and 1.25 times its measured fixed bytes",

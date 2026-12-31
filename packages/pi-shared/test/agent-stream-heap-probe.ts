@@ -6,7 +6,7 @@ import { AgentStreamPublisher, storedAgentStreamRow } from "../src/agent-stream"
 import type { AgentStreamToolDescriber } from "../src/agent-stream-tools";
 
 const REPLIES = 200;
-const REPLY_CHARS = 200_000;
+const REPLY_CHARS = 2 * AGENT_STREAM_LIMITS.partChars;
 const SLICE_CHARS = 16;
 const CONTROL_BUFFER_BYTES = 8 * 1024 * 1024;
 const SESSION = "s1";
