@@ -135,7 +135,7 @@ func FamilyDeny(p Permissions, grant FamilyGrant) Permissions {
 		if family.unheard && subscribes(p, family.deny) && !slices.Contains(p.SubscribeDeny, family.deny) {
 			p.SubscribeDeny = append(p.SubscribeDeny, family.deny)
 		}
-		if family.hostOnly && grant != FamilyGrantHost || PassesFamily(p, family.deny) {
+		if family.hostOnly && grant != FamilyGrantHost || slices.Contains(p.PublishDeny, family.deny) || PassesFamily(p, family.deny) {
 			continue
 		}
 		p.PublishDeny = append(p.PublishDeny, family.deny)
