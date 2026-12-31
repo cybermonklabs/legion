@@ -55,11 +55,31 @@ func AgentOf(s *api.ServerForTest, ctx context.Context) (*goingagent.Agent, *cor
 		Slots: make(chan struct{}, core.GoingCallSlots), Plans: true, DecisionTime: api.GoingPlannerDecisionTimeForTest})
 	core.AgentListenerLeaseSlotsForTest(listener).Store(goingagent.RunSlots)
 	agent := &goingagent.Agent{Wire: listenerWire{a: listener}, Log: api.ServerLogForTest(s), Instance: "planner"}
-	agent.Writer = api.ServerDepsForTest(s).ChangeWriter
-	if proser, streams := api.ServerDepsForTest(s).Answerer.(goingagent.Proser); streams {
-		agent.Proser = proser
-	}
+	agent.Writer, agent.Proser = depsWriter{s}, depsProser{s}
 	return agent, listener
+}
+
+// depsWriter writes with the server's writer as it is at the call, so that a test may set the
+// writer after it made the agent.
+type depsWriter struct{ s *api.ServerForTest }
+
+func (d depsWriter) Write(ctx context.Context, system, input string) (string, int, error) {
+	writer := api.ServerDepsForTest(d.s).ChangeWriter
+	if writer == nil {
+		return "", 0, &agentwire.Error{Code: agentwire.CodeCallRefused, Message: "no writing model is configured"}
+	}
+	return writer.Write(ctx, system, input)
+}
+
+// depsProser streams an answer with the server's answerer as it is at the call, and writes it with
+// the server's writer where the answerer does not stream.
+type depsProser struct{ s *api.ServerForTest }
+
+func (d depsProser) Prose(ctx context.Context, system, input string, onText func(string) error) (string, int, error) {
+	if proser, streams := api.ServerDepsForTest(d.s).Answerer.(goingagent.Proser); streams {
+		return proser.Prose(ctx, system, input, onText)
+	}
+	return depsWriter(d).Write(ctx, system, input)
 }
 
 func stopInTest(a *core.AgentListener) {

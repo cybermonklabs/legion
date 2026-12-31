@@ -16,13 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type claimedQuestion struct {
+// ClaimedQuestion is a question run that a planner claimed: the run's work in the agent, as an
+// answer sees it and as the planner does, and the listener it reaches the server by.
+type ClaimedQuestion struct {
 	question.Run
 	RunField agentwire.ClaimedRun
-	a        *core.AgentListener
+	Work     *goingagent.Work
+	Listener *core.AgentListener
 }
 
-func (w CommandWitness) Claimed(t *testing.T, as http.Handler, words string) claimedQuestion {
+func (w CommandWitness) Claimed(t *testing.T, as http.Handler, words string) ClaimedQuestion {
 	t.Helper()
 	StartBarRun(t, as, api.GoingRunInputForTest{Words: words, Line: "ask"})
 	agent, listener := AgentOf(w.Server, t.Context())
@@ -30,7 +33,8 @@ func (w CommandWitness) Claimed(t *testing.T, as http.Handler, words string) cla
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("claim the run: %+v, %v", claim, refusal)
 	}
-	return claimedQuestion{Run: goingagent.NewWork(agent, *claim.Run).Question(), RunField: *claim.Run, a: listener}
+	work := goingagent.NewWork(agent, *claim.Run)
+	return ClaimedQuestion{Run: work.Question(), RunField: *claim.Run, Work: work, Listener: listener}
 }
 
 func (w CommandWitness) Follow(t *testing.T, as http.Handler, run string) <-chan *httptest.ResponseRecorder {

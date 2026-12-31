@@ -46,13 +46,21 @@ func (w CommandWitness) ApproveTokenClose(t *testing.T, issue string) string {
 
 func (w CommandWitness) PlannerClaims(t *testing.T, rowTime time.Duration) (*goingagent.Agent, agentwire.ClaimedRun) {
 	t.Helper()
+	agent, _, run := w.PlannerClaimsOn(t, rowTime)
+	return agent, run
+}
+
+// PlannerClaimsOn claims the approved run as PlannerClaims does, and also gives the listener the
+// agent reaches the server by.
+func (w CommandWitness) PlannerClaimsOn(t *testing.T, rowTime time.Duration) (*goingagent.Agent, *core.AgentListener, agentwire.ClaimedRun) {
+	t.Helper()
 	agent, listener := AgentOf(w.Server, t.Context())
 	agent.Instance, agent.RowTime = apitest.PlannerWitness, rowTime
 	claim, refusal := core.AgentListenerClaimForTest(listener, t.Context(), agentwire.ClaimRequest{Instance: agent.Instance})
 	if refusal != nil || claim.Run == nil {
 		t.Fatalf("the planner claims the approved run: %+v, %v", claim.Run, refusal)
 	}
-	return agent, *claim.Run
+	return agent, listener, *claim.Run
 }
 
 func (w CommandWitness) PlannerCarriesOut(t *testing.T, rowTime time.Duration) {

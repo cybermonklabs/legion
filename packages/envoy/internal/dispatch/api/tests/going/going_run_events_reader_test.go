@@ -789,8 +789,8 @@ func TestWhatThePlannerWroteFromAReadReachesOnlyAReaderWhoStillSeesIt(t *testing
 	issue, private := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.VaultIssue(t)
 	const title = "Unannounced moon launch"
 	apitest.SeedExec(t, w.Db, "title the private issue", `update issues set title = $2 where key = $1`, private, title)
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
-	readsVault := func(says string) (string, agentwire.ClaimedRun, *core.ChangeWorkForTest) {
+	planner := plannerOf(w.Server, ctx)
+	readsVault := func(says string) (string, agentwire.ClaimedRun, *plannedWork) {
 		path, run, work := claimPlanned(t, w, planner, says, "planner-reads")
 		if read, found, err := work.Issue(ctx, private); err != nil || !found || read.Title != title {
 			t.Fatalf("control: the planner reads %s as %+v (found %t, %v), want the title %q", private, read, found, err, title)
@@ -798,7 +798,7 @@ func TestWhatThePlannerWroteFromAReadReachesOnlyAReaderWhoStillSeesIt(t *testing
 		return path, run, work
 	}
 	replied, run, replier := readsVault("what is the vault work")
-	if err := core.ChangeWorkReplyForTest(replier, ctx, "Read "+title); err != nil {
+	if err := replier.Reply(ctx, "Read "+title); err != nil {
 		t.Fatal(err)
 	}
 	endPlanned(t, planner, run, agentwire.StateDone)

@@ -244,7 +244,9 @@ func TestAQuestionThatAsksForNoChangeEndsOnItsAnswer(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
 	writer := &apitest.RecordedWriter{Answer: "[" + issue + "](1) waits for a spare part."}
 	script := testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks"}}, "",
-		func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+		func(_ *goingagent.Agent, a *core.AgentListener) {
+			api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer
+		})
 	answered := w.Ask(t, api.GoingRunInputForTest{Words: "why is " + issue + " still open", Line: "do"})
 	if run := w.Reaches(t, answered, "done"); run.Plan != nil {
 		t.Fatalf("a question that asks for no change made a plan: %+v", run.Plan)
@@ -288,7 +290,9 @@ func TestAStreamedDraftTheCheckRefusesIsReplacedByTheNextDraft(t *testing.T) {
 	second := "[" + issue + "](1) waits for a spare part."
 	writer := &streamedDrafts{drafts: []string{"[" + issue + "](1) waits for 9 spare parts.", second}}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks"}}, "",
-		func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).Answerer = writer })
+		func(_ *goingagent.Agent, a *core.AgentListener) {
+			api.ServerDepsForTest(api.AgentListenerSForTest(a)).Answerer = writer
+		})
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "why is " + issue + " still open", Line: "ask"})
 	w.Reaches(t, path, "done")
 	if got, want := w.Replies(t, path), "["+issue+"](dispatch://"+issue+") waits for a spare part."; got != want {
@@ -313,7 +317,9 @@ func TestAQuestionAndAnUnclearChangeKeepTheAnswerAndThenThePlannersQuestion(t *t
 	answer := "Dispatch holds no answer to this."
 	writer := &apitest.RecordedWriter{Answer: answer}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status", "key:" + unknown}}, "",
-		func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+		func(_ *goingagent.Agent, a *core.AgentListener) {
+			api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer
+		})
 	path := w.Ask(t, api.GoingRunInputForTest{Words: "is " + unknown + " still open, and close it", Line: "do"})
 	run := w.Reaches(t, path, "done")
 	rows, err := w.Db.Pool.Query(t.Context(), `select coalesce(data->>'then', '') || ': ' || (data->>'text') from going_run_events

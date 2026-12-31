@@ -517,29 +517,25 @@ func endPlanned(t *testing.T, planner *core.AgentListener, run agentwire.Claimed
 	}
 }
 
-func proposeFrom(t *testing.T, planner *core.AgentListener, run agentwire.ClaimedRun, work *core.ChangeWorkForTest, change agentwire.PlanChange) {
+func proposeFrom(t *testing.T, planner *core.AgentListener, run agentwire.ClaimedRun, work *plannedWork, change agentwire.PlanChange) {
 	t.Helper()
-	request := core.ChangeWorkRequestForTest(work, agentwire.KindPlan)
-	request.Proposal = &agentwire.PlanProposal{Summary: "rename it", Changes: []agentwire.PlanChange{change}}
-	if _, refusal := core.ChangeWorkRetriedForTest(work, t.Context(), request); refusal != nil {
-		t.Fatal(refusal)
-	}
+	work.propose(t, &agentwire.PlanProposal{Summary: "rename it", Changes: []agentwire.PlanChange{change}})
 	endPlanned(t, planner, run, agentwire.StateWaiting)
 }
 
-func claimPlanned(t *testing.T, w testserver.CommandWitness, planner *core.AgentListener, says, instance string) (string, agentwire.ClaimedRun, *core.ChangeWorkForTest) {
+func claimPlanned(t *testing.T, w testserver.CommandWitness, planner *core.AgentListener, says, instance string) (string, agentwire.ClaimedRun, *plannedWork) {
 	t.Helper()
 	return claimAsked(t, w, planner, api.GoingRunInputForTest{Words: says, Line: "do"}, instance)
 }
 
-func claimAsked(t *testing.T, w testserver.CommandWitness, planner *core.AgentListener, input api.GoingRunInputForTest, instance string) (string, agentwire.ClaimedRun, *core.ChangeWorkForTest) {
+func claimAsked(t *testing.T, w testserver.CommandWitness, planner *core.AgentListener, input api.GoingRunInputForTest, instance string) (string, agentwire.ClaimedRun, *plannedWork) {
 	t.Helper()
 	path := w.Ask(t, input)
 	claim, refusal := core.AgentListenerClaimForTest(planner, t.Context(), agentwire.ClaimRequest{Instance: instance})
 	if refusal != nil || claim.Run == nil || apitest.CommandBarRuns+"/"+claim.Run.ID != path {
 		t.Fatalf("claim %s: %+v, %v", path, claim, refusal)
 	}
-	return path, *claim.Run, core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: *claim.Run})
+	return path, *claim.Run, workOf(planner, *claim.Run)
 }
 
 func workerReplied(t *testing.T, w testserver.CommandWitness, says, words string, steps ...agentwire.StepRequest) string {
@@ -578,8 +574,8 @@ func TestARunThatReadANameItsReaderNeverSawStillTellsHerItsWords(t *testing.T) {
 	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues", map[string]string{"project": apitest.CommandWitnessProject, "title": "Ferry work"}, "")
 	apitest.RequireCommandStatus(t, "create the issue to rename", created, http.StatusCreated)
 	renamed := apitest.DecodeBody[struct{ Key string }](t, created).Key
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
-	planned := func(says string, keys ...string) (string, agentwire.ClaimedRun, *core.ChangeWorkForTest) {
+	planner := plannerOf(w.Server, ctx)
+	planned := func(says string, keys ...string) (string, agentwire.ClaimedRun, *plannedWork) {
 		path, run, work := claimPlanned(t, w, planner, says, "planner-names")
 		for _, key := range keys {
 			if _, found, err := work.Issue(ctx, key); err != nil || !found {
@@ -590,7 +586,7 @@ func TestARunThatReadANameItsReaderNeverSawStillTellsHerItsWords(t *testing.T) {
 	}
 	replied := func(says, words string, keys ...string) string {
 		path, run, work := planned(says, keys...)
-		if err := core.ChangeWorkReplyForTest(work, ctx, words); err != nil {
+		if err := work.Reply(ctx, words); err != nil {
 			t.Fatal(err)
 		}
 		endPlanned(t, planner, run, agentwire.StateDone)
@@ -643,7 +639,7 @@ func TestThePlannerKeepsWhatItReadOfFiveThousandIssues(t *testing.T) {
 		from generate_series(2, 5000) as n`, apitest.CommandWitnessProject)
 	unseenIssue(t, w)
 	moved, kept := apitest.CommandWitnessProject+"-7", apitest.CommandWitnessProject+"-8"
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	planner := plannerOf(w.Server, ctx)
 	path, run, work := claimPlanned(t, w, planner, "close every ferry task", "planner-five-thousand")
 	started := time.Now()
 	issues, total, err := work.Issues(ctx, changeplan.Filter{Project: apitest.CommandWitnessProject})
@@ -653,7 +649,7 @@ func TestThePlannerKeepsWhatItReadOfFiveThousandIssues(t *testing.T) {
 	}
 	words := "Read every ferry task and " + moved
 	started = time.Now()
-	if err := core.ChangeWorkReplyForTest(work, ctx, words); err != nil {
+	if err := work.Reply(ctx, words); err != nil {
 		t.Fatal(err)
 	}
 	keptIn := time.Since(started)
@@ -680,7 +676,7 @@ func TestThePlannerKeepsWhatItReadOfFiveThousandIssues(t *testing.T) {
 		t.Fatalf("control: after the move the planner reads %d of %d issues, %v; want 4999", len(issues), total, err)
 	}
 	after := "Read every ferry task and " + kept
-	if err := core.ChangeWorkReplyForTest(work, ctx, after); err != nil {
+	if err := work.Reply(ctx, after); err != nil {
 		t.Fatal(err)
 	}
 	endPlanned(t, planner, run, agentwire.StateDone)
@@ -696,12 +692,12 @@ func TestWhatThePlannerWroteFromAProjectsLabelsReachesOnlyAReaderWhoStillSeesIt(
 	private := w.VaultIssue(t)
 	const label = "quartz lantern signal"
 	apitest.SeedExec(t, w.Db, "label the private issue", `update issues set labels = array[$2] where key = $1`, private, label)
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	planner := plannerOf(w.Server, ctx)
 	path, run, work := claimPlanned(t, w, planner, "what labels does the vault use", "planner-labels")
 	if labels, err := work.Labels(ctx, "VAULT"); err != nil || !slices.Contains(labels, label) {
 		t.Fatalf("control: the planner reads the labels of VAULT as %q, %v; want %q", labels, err, label)
 	}
-	if err := core.ChangeWorkReplyForTest(work, ctx, "Read "+label); err != nil {
+	if err := work.Reply(ctx, "Read "+label); err != nil {
 		t.Fatal(err)
 	}
 	endPlanned(t, planner, run, agentwire.StateDone)
@@ -728,8 +724,8 @@ func TestARunMayRepeatANameThatStoodInTextItsReaderMayRead(t *testing.T) {
 	if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), title) {
 		t.Fatalf("control: alice reads %s as HTTP %d %s, want %q", source, read.Code, read.Body, title)
 	}
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
-	planned := func(says string) (string, agentwire.ClaimedRun, *core.ChangeWorkForTest) {
+	planner := plannerOf(w.Server, ctx)
+	planned := func(says string) (string, agentwire.ClaimedRun, *plannedWork) {
 		path, run, work := claimPlanned(t, w, planner, says, "planner-mentions")
 		if got, found, err := work.Issue(ctx, source); err != nil || !found || got.Title != title {
 			t.Fatalf("control: the planner reads %s as %+v (found %t, %v), want %q", source, got, found, err, title)
@@ -738,7 +734,7 @@ func TestARunMayRepeatANameThatStoodInTextItsReaderMayRead(t *testing.T) {
 	}
 	replied := func(words string) string {
 		path, run, work := planned("what does the report say")
-		if err := core.ChangeWorkReplyForTest(work, ctx, words); err != nil {
+		if err := work.Reply(ctx, words); err != nil {
 			t.Fatal(err)
 		}
 		endPlanned(t, planner, run, agentwire.StateDone)
@@ -814,14 +810,14 @@ func TestAWorkersStepReleasesNoNameItsReaderCannotSee(t *testing.T) {
 			var path string
 			switch {
 			case row.planner:
-				planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+				planner := plannerOf(w.Server, ctx)
 				var run agentwire.ClaimedRun
-				var work *core.ChangeWorkForTest
+				var work *plannedWork
 				path, run, work = claimPlanned(t, w, planner, "inspect public work", "planner-report")
 				if got, found, err := work.Issue(ctx, report); err != nil || !found || !strings.Contains(got.Title, unseen) {
 					t.Fatalf("control: the planner reads %s as %+v (found %t, %v), want a title that names %s", report, got, found, err, unseen)
 				}
-				if err := core.ChangeWorkReplyForTest(work, ctx, words); err != nil {
+				if err := work.Reply(ctx, words); err != nil {
 					t.Fatal(err)
 				}
 				endPlanned(t, planner, run, agentwire.StateDone)
@@ -866,14 +862,14 @@ func TestANameThePlannerOnlyAskedWithIsNoNameItRead(t *testing.T) {
 			if labelled {
 				apitest.SeedExec(t, w.Db, "label the ferry work with the hidden key", `update issues set labels = array[$2] where key = $1`, issue, unseen)
 			}
-			planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+			planner := plannerOf(w.Server, ctx)
 			path, run, work := claimPlanned(t, w, planner, "list the ferry work labelled "+unseen, "planner-asked")
 			issues, _, err := work.Issues(ctx, changeplan.Filter{Project: apitest.CommandWitnessProject, Labels: []string{unseen}})
 			if err != nil || (len(issues) == 1) != labelled {
 				t.Fatalf("control: the planner lists %+v, %v; want the labelled issue listed %t", issues, err, labelled)
 			}
 			words := "Read the ferry work labelled " + unseen
-			if err := core.ChangeWorkReplyForTest(work, ctx, words); err != nil {
+			if err := work.Reply(ctx, words); err != nil {
 				t.Fatal(err)
 			}
 			endPlanned(t, planner, run, agentwire.StateDone)
@@ -937,7 +933,7 @@ func TestANameThePlannerReadIsReadByWhereItStoodAndWhenItsReaderSawIt(t *testing
 				apitest.RequireCommandStatus(t, "comment the name alone", apitest.DispatchRequest(t, w.Alice, http.MethodPost,
 					"/api/v1/issues/"+naming+"/comments", map[string]string{"body": private}, ""), http.StatusCreated)
 			}
-			planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+			planner := plannerOf(w.Server, ctx)
 			path, run, work := claimPlanned(t, w, planner, "what comes before the ferry work", "planner-race")
 			grant := func() {
 				testserver.SeedMember(t, w.Db, *api.ServerDepsForTest(w.Server), apitest.CommandWitnessAlice, "full", "VAULT")
@@ -984,7 +980,7 @@ func TestANameThePlannerReadIsReadByWhereItStoodAndWhenItsReaderSawIt(t *testing
 			if row.read == "list" && row.seenDuring {
 				words = "Read " + secret
 			}
-			if err := core.ChangeWorkReplyForTest(work, ctx, words); err != nil {
+			if err := work.Reply(ctx, words); err != nil {
 				t.Fatal(err)
 			}
 			endPlanned(t, planner, run, agentwire.StateDone)
@@ -1020,7 +1016,7 @@ func TestABlockerOrAListedProjectItsReaderCouldSeeNeitherBeforeNorAfterTheReadIs
 			if !seen {
 				w.LeaveVault(t, private)
 			}
-			planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+			planner := plannerOf(w.Server, ctx)
 			path, run, work := claimPlanned(t, w, planner, "what waits on the vault", "planner-blocked")
 			limit := url.Values{"limit": {"200"}}
 			for _, read := range []struct {
@@ -1034,7 +1030,7 @@ func TestABlockerOrAListedProjectItsReaderCouldSeeNeitherBeforeNorAfterTheReadIs
 				{"/api/v2/projects", limit},
 			} {
 				var answer json.RawMessage
-				if found, err := core.ChangeWorkReadForTest(work, ctx, read.path, read.query, &answer); err != nil || !found {
+				if found, err := work.read(ctx, read.path, read.query, &answer); err != nil || !found {
 					t.Fatalf("the planner reads %s: found %t, %v", read.path, found, err)
 				}
 				if seen || read.path == "/api/v2/projects" {
@@ -1054,7 +1050,7 @@ func TestABlockerOrAListedProjectItsReaderCouldSeeNeitherBeforeNorAfterTheReadIs
 				})
 			}
 			words := waiting + " waits on " + private
-			if err := core.ChangeWorkReplyForTest(work, ctx, words); err != nil {
+			if err := work.Reply(ctx, words); err != nil {
 				t.Fatal(err)
 			}
 			endPlanned(t, planner, run, agentwire.StateDone)
@@ -1074,13 +1070,13 @@ func TestASearchOfAProjectItsReaderNeverSawOnlyMentionsIt(t *testing.T) {
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
 	w.LeaveVault(t, w.VaultIssue(t))
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	planner := plannerOf(w.Server, ctx)
 	path, run, work := claimPlanned(t, w, planner, "find the moon work", "planner-search-unseen")
 	if keys, err := work.Closest(ctx, "VAULT", "moon launch"); err != nil || len(keys) != 0 {
 		t.Fatalf("the planner searches VAULT, which alice cannot see, and finds %v, %v; want nothing", keys, err)
 	}
 	words := "I found nothing you can read about the moon launch"
-	if err := core.ChangeWorkReplyForTest(work, ctx, words); err != nil {
+	if err := work.Reply(ctx, words); err != nil {
 		t.Fatal(err)
 	}
 	endPlanned(t, planner, run, agentwire.StateDone)
@@ -1144,7 +1140,7 @@ func TestThePlannersAnswersHoldTextOnlyInTextFields(t *testing.T) {
 		"/api/v1/issues/"+issue.Key+"/comments", map[string]string{"body": unseen}, ""), http.StatusCreated)
 	apitest.SeedExec(t, w.Db, "label the issue MOAT", `update issues set labels = array['MOAT'] where key = $1`, issue.Key)
 	apitest.SeedExec(t, w.Db, "name the project MOAT-1", `update projects set name = $2 where key = $1`, apitest.CommandWitnessProject, unseen)
-	planner := core.ServerChangePlannerForTest(w.Server.Server, ctx)
+	planner := plannerOf(w.Server, ctx)
 	_, _, work := claimPlanned(t, w, planner, "what is the moat work", "planner-fields")
 	reads := api.ServerAgentReadsForTest(w.Server)
 	served := *reads

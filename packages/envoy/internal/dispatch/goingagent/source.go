@@ -352,7 +352,7 @@ func (w *Work) checked(ctx context.Context, input string, write func(context.Con
 	if err := check.run(ctx); err != nil {
 		return "", err
 	}
-	written, tokens, err := write(context.WithValue(ctx, grantKey{}, check))
+	written, tokens, err := write(agentloop.WithGate(context.WithValue(ctx, grantKey{}, check), check.run))
 	w.tokens += tokens
 	if refusal := check.refused(); refusal != nil {
 		return "", refusal
