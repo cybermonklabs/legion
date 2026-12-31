@@ -310,7 +310,10 @@ function navigationCases() {
     ]);
     const made = reads.flatMap((read) => eachRead(new URL(read, page.url())));
     const plannerAgain = width < 1280 ? [`/api/v1/agents/states?id=${sessionIds.planner}`] : [];
-    expect(made.sort()).toEqual([...INBOX_WITH_COLUMN_READS, ...plannerAgain].sort());
+    const openQuestion = width < 1024 ? [] : ["/api/v1/issues/WEB-1/subscribers"];
+    expect(made.sort()).toEqual(
+      [...INBOX_WITH_COLUMN_READS, ...plannerAgain, ...openQuestion].sort()
+    );
   });
 }
 
