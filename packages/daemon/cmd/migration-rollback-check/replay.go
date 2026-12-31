@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -298,6 +299,14 @@ func prepareReplayOverlay(base, previousTree string) (string, error) {
 	if err := os.WriteFile(replacements[names], []byte(body), 0o600); err != nil {
 		return "", err
 	}
+	hook := filepath.Join(previousTree, daemon, "internal/testpg/testdb", replayCloneHook)
+	if _, err := os.Lstat(hook); !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("the previous daemon's PostgreSQL test package already has %s: %v", replayCloneHook, err)
+	}
+	replacements[hook] = filepath.Join(base, replayCloneHook)
+	if err := os.WriteFile(replacements[hook], []byte(replayCloneSource), 0o600); err != nil {
+		return "", err
+	}
 	historical := filepath.Join(previousTree, daemon, "internal/store/migration_20261225235305_test.go")
 	switch fixture, err := os.ReadFile(historical); {
 	case err == nil:
@@ -360,7 +369,7 @@ func injectReplay(source string) (string, error) {
 	source = strings.Replace(source, imports, imports+"\t\"os/exec\"\n", 1)
 	source = strings.Replace(source, clone, `
 	if borrowed == "" && os.Getenv("LEGION_ROLLBACK_MIGRATIONS") != "" {
-		t.Log("`+replayClone+`")
+		rollbackReplayClone(t)
 	}
 `+clone, 1)
 	return strings.Replace(source, migrate, migrate+`
@@ -386,18 +395,46 @@ func injectReplayDatabases(source string) (string, error) {
 `, 1), nil
 }
 
+const replayCloneHook = "rollback_replay.go"
+
+const replayCloneSource = `package testdb
+
+import "testing"
+
+func rollbackReplayClone(t testing.TB) {
+	t.Log("` + replayClone + `")
+}
+`
+
+var replayCloneLine = "    " + replayCloneHook + ":" +
+	strconv.Itoa(strings.Count(replayCloneSource[:strings.Index(replayCloneSource, "t.Log(")], "\n")+1) + ": " + replayClone
+
 var replayPackages = []string{
 	"github.com/sjawhar/legion/daemon/internal/store",
 	"github.com/sjawhar/legion/daemon/internal/record",
 }
 
+type replayReport struct {
+	result string
+	name   string
+	line   string
+}
+
+type replayPiece struct {
+	text     string
+	database bool
+}
+
 type replayCase struct {
+	name    string
 	pkg     string
 	result  string
 	lines   []string
-	reports []string
+	reports []replayReport
 	clone   bool
 	partial string
+	pending bool
+	kind    string
 }
 
 type replaySuite struct {
@@ -418,54 +455,78 @@ func (suite replaySuite) hasTestFailures() bool {
 var replayTraceCount = regexp.MustCompile(`^sqlcheck: [0-9]+ statements sent under a tree scope; `)
 
 var (
-	replayDatabaseLine = regexp.MustCompile(`^` + regexp.QuoteMeta(replayDatabase) + `(\S+)$`)
-	replayCloneLine    = regexp.MustCompile(`^\s*\S+\.go:\d+: ` + regexp.QuoteMeta(replayClone) + `$`)
-	replayReport       = regexp.MustCompile(`^\s*--- (FAIL|PASS|SKIP): (\S+) \(\d+\.\d+s\)$`)
-	replayNoise        = regexp.MustCompile(strings.ReplaceAll(`^(?:`+
-		`=== (?:RUN|PAUSE|CONT|NAME)(?: .*)?`+
-		`|`+regexp.QuoteMeta(replayMarker)+`\d+`+
-		`|testdb: migrated template \S+ in \S+`+
-		`|sqlcheck: no statement was sent under a tree scope, so this binary's tests checked none`+
-		`|sqlcheck: \d+ statements sent under a tree scope; \d+ of them the daemon's reads of tree state across the project, or not classed`+
-		`|\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} (?:`+
-		`INFO outbox notice queued row=-?\d+ (?:kind=<value> issue=<value>|issue=<value> error=<value>)`+
+	replayDatabaseLine = regexp.MustCompile(`^` + regexp.QuoteMeta(replayDatabase) + `([A-Za-z0-9_]+_[0-9a-f]{16})$`)
+	replayFrameReport  = regexp.MustCompile(`^(?:    )*--- (PASS|FAIL|SKIP): (\S+) \(\d+\.\d+s\)$`)
+	replayApplied      = regexp.MustCompile(`^` + regexp.QuoteMeta(replayMarker) + `[1-9][0-9]*$`)
+	replayTemplate     = regexp.MustCompile(`^testdb: migrated template legion_(?:store|record)_test in (?:(?:[0-9]+h)?(?:[0-9]+m)?[0-9]+(?:\.[0-9]{1,3})?s|[0-9]+ms)$`)
+	replayNotice       = regexp.MustCompile(strings.ReplaceAll(`^([0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}) (?:`+
+		`INFO outbox notice queued row=-?[0-9]+ (?:kind=<value> issue=<value>|issue=<value> error=<value>)`+
 		`|ERROR outbox notice queued outside a commit scope: its line was written at once, before its transaction committed or rolled back callers=<value>`+
-		`))$`, "<value>", `(?:"(?:[^"\\]|\\.)*"|[^\s"=]+)`))
+		`)$`, "<value>", `(?:"(?:[^"\\]|\\.)*"|[^\s"=]+)`))
+	replayIdentifier = regexp.MustCompile(`[A-Za-z0-9_$]+`)
 )
 
-func (test *replayCase) read(output string, databases map[string]bool) {
-	test.partial += output
+func (test *replayCase) read(output, kind string, databases map[string]bool) {
 	for {
-		line, rest, found := strings.Cut(test.partial, "\n")
+		piece, rest, found := strings.Cut(output, "\n")
+		if piece != "" || found {
+			switch {
+			case !test.pending:
+				test.pending, test.kind = true, kind
+			case test.kind != kind:
+				test.kind = "mixed"
+			}
+			test.partial += piece
+		}
 		if !found {
 			return
 		}
-		test.partial = rest
-		test.classify(line, databases)
+		test.classify(test.partial, test.kind, databases)
+		test.partial, test.pending = "", false
+		output = rest
 	}
 }
 
 func (test *replayCase) finish(databases map[string]bool) {
-	if line := test.partial; line != "" {
-		test.partial = ""
-		test.classify(line, databases)
+	if test.pending {
+		test.classify(test.partial, test.kind, databases)
+		test.partial, test.pending = "", false
 	}
 }
 
-func (test *replayCase) classify(physical string, databases map[string]bool) {
-	line := strings.TrimSuffix(physical, "\r")
-	database := replayDatabaseLine.FindStringSubmatch(line)
-	report := replayReport.FindStringSubmatch(line)
-	switch {
-	case database != nil:
-		databases[database[1]] = true
-	case replayCloneLine.MatchString(line):
-		test.clone = true
-	case report != nil:
-		test.reports = append(test.reports, "--- "+report[1]+": "+report[2]+" (<duration>)")
-	case !replayNoise.MatchString(line):
-		test.lines = append(test.lines, line)
+func (test *replayCase) classify(line, kind string, databases map[string]bool) {
+	switch kind {
+	case "frame":
+		if report := replayFrameReport.FindStringSubmatch(line); report != nil && report[2] == test.name {
+			test.reports = append(test.reports, replayReport{result: strings.ToLower(report[1]), name: report[2], line: line})
+			return
+		}
+		if strings.HasPrefix(line, "=== ") {
+			return
+		}
+	case "":
+		if database := replayDatabaseLine.FindStringSubmatch(line); database != nil {
+			databases[database[1]] = true
+			return
+		}
+		if line == replayCloneLine {
+			test.clone = true
+			return
+		}
+		if replayApplied.MatchString(line) || replayTemplate.MatchString(line) || replayNoticeRecord(line) {
+			return
+		}
 	}
+	test.lines = append(test.lines, line)
+}
+
+func replayNoticeRecord(line string) bool {
+	notice := replayNotice.FindStringSubmatch(line)
+	if notice == nil {
+		return false
+	}
+	_, err := time.Parse("2006/01/02 15:04:05", notice[1])
+	return err == nil
 }
 
 func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
@@ -479,6 +540,7 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 			Package     string
 			Test        string
 			Output      string
+			OutputType  string
 			FailedBuild string
 		}
 		if err := json.Unmarshal(scan.Bytes(), &event); err != nil {
@@ -495,7 +557,7 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 		}
 		test := cases[key]
 		if test == nil {
-			test = &replayCase{pkg: event.Package}
+			test = &replayCase{name: event.Test, pkg: event.Package}
 			cases[key] = test
 		}
 		switch event.Action {
@@ -505,18 +567,16 @@ func readReplayOutput(out io.Writer, stream io.Reader) (replaySuite, error) {
 		}
 		if event.Test != "" {
 			if event.Action == "output" {
-				test.read(event.Output, suite.databases)
+				test.read(event.Output, event.OutputType, suite.databases)
 			}
 			continue
 		}
-		line := strings.TrimSpace(event.Output)
-		database := replayDatabaseLine.FindStringSubmatch(line)
+		line, written := strings.TrimSpace(event.Output), strings.TrimSuffix(event.Output, "\n")
+		database := replayDatabaseLine.FindStringSubmatch(written)
 		switch {
-		case database != nil:
+		case database != nil && event.OutputType == "":
 			suite.databases[database[1]] = true
-		case strings.Contains(line, replayClone):
-			test.clone = true
-		case strings.HasPrefix(line, replayMarker), strings.HasPrefix(line, "testdb: migrated template "):
+		case event.OutputType == "" && (replayApplied.MatchString(written) || replayTemplate.MatchString(written)):
 		case replayTraceCount.MatchString(line), strings.HasPrefix(line, "sqlcheck: no statement was sent under a tree scope,"):
 		case line == "PASS", line == "FAIL", strings.HasPrefix(line, "ok\t"), strings.HasPrefix(line, "FAIL\t"):
 		case line != "" && !strings.HasPrefix(line, "===") && !strings.HasPrefix(line, "---"):
@@ -554,11 +614,17 @@ func replayDiagnostic(lines []string) string {
 	return message
 }
 
-func (suite replaySuite) diagnostic(name string) string {
+func (suite replaySuite) diagnostic(name string) (string, []replayPiece) {
 	var reports []string
 	for key, test := range suite.cases {
 		if key == name || strings.HasPrefix(key, name+"/") {
-			reports = append(reports, test.reports...)
+			for _, report := range test.reports {
+				if report.result == test.result {
+					reports = append(reports, "--- "+strings.ToUpper(report.result)+": "+report.name+" (<duration>)")
+				} else {
+					reports = append(reports, report.line)
+				}
+			}
 		}
 	}
 	slices.SortFunc(reports, func(a, b string) int {
@@ -568,27 +634,18 @@ func (suite replaySuite) diagnostic(name string) string {
 	})
 	message := strings.Join(append(slices.Clone(suite.cases[name].lines), reports...), "\n")
 	if message == "" {
-		return "no direct diagnostic (see any failing subtests)"
+		message = "no direct diagnostic (see any failing subtests)"
 	}
-	names := make([]string, 0, len(suite.databases))
-	for database := range suite.databases {
-		names = append(names, database)
-	}
-	slices.SortFunc(names, func(a, b string) int {
-		if len(a) != len(b) {
-			return len(b) - len(a)
+	var pieces []replayPiece
+	start := 0
+	for _, span := range replayIdentifier.FindAllStringIndex(message, -1) {
+		if token := message[span[0]:span[1]]; suite.databases[token] {
+			prefix := token[:strings.LastIndexByte(token, '_')]
+			pieces = append(pieces, replayPiece{text: message[start:span[0]]}, replayPiece{text: prefix, database: true})
+			start = span[1]
 		}
-		return strings.Compare(a, b)
-	})
-	pairs := make([]string, 0, 2*len(names))
-	for _, database := range names {
-		id := "<database>"
-		if end := strings.LastIndexByte(database, '_'); end >= 0 {
-			id = database[:end] + "_<database-id>"
-		}
-		pairs = append(pairs, database, id)
 	}
-	return strings.NewReplacer(pairs...).Replace(message)
+	return message, append(pieces, replayPiece{text: message[start:]})
 }
 
 func (suite replaySuite) validate(schema string) error {
@@ -642,12 +699,17 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 			problems = append(problems, fmt.Errorf("UNKNOWN: %s has no untouched result", name))
 		case next.result == "skip" && old.result != "skip":
 			problems = append(problems, fmt.Errorf("%s skipped on the candidate-migrated schema", name))
-		case next.result == "fail" && old.result != "fail":
-			problems = append(problems, fmt.Errorf("previous daemon test failed after the candidate migrations: %s\n%s", name, migrated.diagnostic(name)))
-		case next.result == "fail" && baseline.diagnostic(name) != migrated.diagnostic(name):
-			problems = append(problems, fmt.Errorf("%s failure changed after the candidate migrations\nuntouched: %s\nmigrated: %s", name, baseline.diagnostic(name), migrated.diagnostic(name)))
 		case next.result == "fail":
-			fmt.Fprintf(out, "%s not covered: fails on the untouched %s schema\n%s\n", name, release, migrated.diagnostic(name))
+			untouched, untouchedPieces := baseline.diagnostic(name)
+			candidate, candidatePieces := migrated.diagnostic(name)
+			switch {
+			case old.result != "fail":
+				problems = append(problems, fmt.Errorf("previous daemon test failed after the candidate migrations: %s\n%s", name, candidate))
+			case !slices.Equal(untouchedPieces, candidatePieces):
+				problems = append(problems, fmt.Errorf("%s failure changed after the candidate migrations\nuntouched: %s\nmigrated: %s", name, untouched, candidate))
+			default:
+				fmt.Fprintf(out, "%s not covered: fails on the untouched %s schema\n%s\n", name, release, candidate)
+			}
 		case old.result == "pass" && next.result == "pass" && next.clone:
 			covered[next.pkg] = true
 			withClone++
