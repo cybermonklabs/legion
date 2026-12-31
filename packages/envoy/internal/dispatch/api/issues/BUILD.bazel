@@ -181,6 +181,7 @@ go_library(
         "route_api_v2_issues_{key}_events+get.go",
         "route_api_v2_issues_{key}_handoffs+get.go",
         "route_api_v2_issues_{key}_handoffs+post.go",
+        "route_api_v2_issues_{key}_handoffs_bodies+get.go",
         "route_api_v2_issues_{key}_lenses+post.go",
         "route_api_v2_issues_{key}_map+get.go",
         "route_api_v2_issues_{key}_notice-comments+post.go",

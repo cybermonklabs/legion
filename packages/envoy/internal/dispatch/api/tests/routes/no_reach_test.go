@@ -546,6 +546,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/agents/states":                url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v1/agents/pods":                  url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
+		"GET /api/v2/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
 
 		"GET /api/v2/search-results":        url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v2/references":            url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
@@ -574,6 +575,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		}.Encode(),
 		"GET /api/v2/merge-window/decisions": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/merge-window/labels":    url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
+		"GET /api/v2/merge-window/tail":      url.Values{"repo": {"acme/widgets"}}.Encode(),
 		"GET /api/v2/design-gate-changes":    url.Values{"day": {"2026-12-07"}}.Encode(),
 
 		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),

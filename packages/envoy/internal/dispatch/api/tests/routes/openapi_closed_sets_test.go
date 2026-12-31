@@ -60,6 +60,7 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"SearchRecordRead.status":         "how a search ended",
 	"StopGoingRunStateInput.state":    "the state that a write asks for a Going run",
 	"Subscriber.state":                "an agent session's state",
+	"TailEntry.state":                 "a merge queue entry's state",
 	"TaskCheck.state":                 "a check's state",
 	"TaskPull.state":                  "a pull request's state",
 	"TextRewrite.state":               "a rewrite's state",

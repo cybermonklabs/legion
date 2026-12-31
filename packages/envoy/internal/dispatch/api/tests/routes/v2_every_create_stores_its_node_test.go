@@ -188,6 +188,7 @@ var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/projects/{key}/architecture-syncs":                   {postCall: noObject},
 	"POST /api/v2/projects/{key}/delivery-rank":                        {postCall: noObject},
 	"POST /api/v2/projects/{key}/related-searches":                     {postCall: noObject},
+	"POST /api/v2/projects/{key}/spec-check-results":                   {postCall: noObject},
 	"POST /api/v2/session-moves":                                       {postCall: noObject},
 	"POST /api/v2/session-moves/assign":                                {postCall: noObject},
 	"POST /api/v2/session-moves/consume":                               {postCall: noObject},

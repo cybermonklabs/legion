@@ -339,13 +339,18 @@ func callerWrites() map[string]callerRequest {
 		}
 		return callerSend{target: "/api/v1/projects/" + key + "/spec-sources/" + repo}
 	})
-	add("POST /api/v1/projects/{key}/results", project("/results", func(t *testing.T, tour *testserver.RouteTour, key string) any {
+	passingResult := func(t *testing.T, tour *testserver.RouteTour, key string) any {
 		if set := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/default-repository",
 			map[string]any{"repo": callerResultsRepo}, "alice"); set.Code != http.StatusOK {
 			t.Fatalf("set %s's default repository to %s: status=%d body=%s", key, callerResultsRepo, set.Code, apitest.CutBody(set.Body.String()))
 		}
 		return apitest.PassOf(apitest.ProbeCheck)
-	}))
+	}
+	add("POST /api/v1/projects/{key}/results", project("/results", passingResult))
+	add("POST /api/v2/projects/{key}/spec-check-results", func(t *testing.T, tour *testserver.RouteTour) callerSend {
+		key := tour.ProjectOf(t, tour.Issue(t))
+		return callerSend{target: "/api/v2/projects/" + key + "/spec-check-results", body: passingResult(t, tour, key)}
+	})
 
 	broker := func(path, action string, body any, answer func(record string) any) callerWrite {
 		return func(t *testing.T, tour *testserver.RouteTour) callerSend {

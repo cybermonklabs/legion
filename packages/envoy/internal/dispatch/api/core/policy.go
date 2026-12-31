@@ -135,7 +135,7 @@ func (row RouteRow) policy() Policy {
 		StatusChangeForm: row.StatusChangeForm,
 		RefusesCut:       row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
 		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
-		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
+		Judge: row.Judge, PublisherReads: row.PublisherReads, ResultsScope: row.ResultsScope, DeploysScope: row.DeploysScope,
 		TargetsPathIssue: row.TargetsPathIssue, SendsOnLaterPost: row.SendsOnLaterPost, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 	}
 }

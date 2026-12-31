@@ -878,7 +878,6 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 		if !p.ApproveOnly || len(facts.ApproveStates) > 0 {
 			codes = append(codes, apicode.ApproveOnlyToken)
 		}
-		// ResultsScope (which no /api/v2 row states) nor CallerIntrospection (refuseLimitedToken).
 		if !p.ResultsScope {
 			codes = append(codes, apicode.ResultsOnlyToken)
 		}

@@ -36,6 +36,10 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 			"/api/v2/me/marks/document/" + notes.ID},
 		{"a refusal of a route of its own", http.MethodGet, "/api/v1/issues/LINK-404", "/api/v2/issues/LINK-404"},
 		{"a row the INFRA-979 tree serves in both versions", http.MethodGet, "/api/v1/settings/delivery", "/api/v2/settings/delivery"},
+		{"the bodies of its handoffs", http.MethodGet, "/api/v1/issues/" + key + "/handoffs/bodies", "/api/v2/issues/" + key + "/handoffs/bodies"},
+		{"a project's spec check results", http.MethodGet, "/api/v1/projects/LINK/results", "/api/v2/projects/LINK/spec-check-results"},
+		{"the write of a spec check result", http.MethodPost, "/api/v1/projects/LINK/results", "/api/v2/projects/LINK/spec-check-results"},
+		{"a path that became a query", http.MethodGet, "/api/v1/merge-window/repos/acme/window/tail", "/api/v2/merge-window/tail?repo=acme/window"},
 		{"the index", http.MethodGet, "/api/v1", "/api/v2"},
 	} {
 		response := apitest.DispatchRequest(t, handler, test.method, test.target, nil, "alice")
@@ -62,19 +66,15 @@ func TestARouteAwaitingItsV2RouteLinksV2(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	testserver.CreateTestIssue(t, handler, "AWAIT", "Awaiting")
-	const commit = "0123456789abcdef0123456789abcdef01234567"
 	for _, test := range []struct {
 		what, method, target string
-		body                 any
 		status               int
 		code                 string
 	}{
-		{"the read", http.MethodGet, "/api/v1/projects/AWAIT/results?commit=" + commit, nil, http.StatusOK, ""},
-		{"the read with no commit", http.MethodGet, "/api/v1/projects/AWAIT/results", nil, http.StatusBadRequest, "INVALID_QUERY"},
-		{"the write by a person", http.MethodPost, "/api/v1/projects/AWAIT/results",
-			map[string]string{"commit": commit, "check": "p-1", "verdict": "pass"}, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED"},
+		{"the read", http.MethodGet, "/api/v1/projects/AWAIT/spec-sources", http.StatusOK, ""},
+		{"the read of no project", http.MethodGet, "/api/v1/projects/NOPE/spec-sources", http.StatusNotFound, "NOT_FOUND"},
 	} {
-		response := apitest.DispatchRequest(t, handler, test.method, test.target, test.body, "alice")
+		response := apitest.DispatchRequest(t, handler, test.method, test.target, nil, "alice")
 		if refusal := apitest.GateRefusalOf(response); response.Code != test.status || refusal.Code != test.code {
 			t.Errorf("%s: %s %s answered %d %s, want %d %s", test.what, test.method, test.target, response.Code, response.Body.String(), test.status, test.code)
 		}

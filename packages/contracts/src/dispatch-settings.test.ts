@@ -56,6 +56,8 @@ const OMITTED_V2: Record<string, string> = {
     "Computes a delivery order without writing a setting.",
   "POST /api/v2/projects/{key}/related-searches":
     "Searches related issues without writing a setting.",
+  "POST /api/v2/projects/{key}/spec-check-results":
+    "Records a CI job's result of a spec file's check, not a configuration setting.",
   "POST /api/v2/projects/{key}/legion-outages":
     "The daemon's outage report, an operational publication rather than a setting.",
   "PUT /api/v2/projects/{key}/legion/fence":

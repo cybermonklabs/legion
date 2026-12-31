@@ -88,6 +88,7 @@ go_test(
         "merge_bot_unknown_tell_test.go",
         "merge_window_decisions_test.go",
         "merge_window_labels_test.go",
+        "merge_window_tail_test.go",
         "pull_request_attestations_test.go",
         "relay_clock_test.go",
         "release1_senders_test.go",
@@ -127,6 +128,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",

@@ -21,6 +21,7 @@ go_test(
         "delegation_replay_test.go",
         "design_gate_changes_test.go",
         "handoff_bodies_test.go",
+        "handoff_bodies_v2_test.go",
         "handoffs_test.go",
         "issue_plan_needs_sight_test.go",
         "legion_admission_blocks_test.go",
