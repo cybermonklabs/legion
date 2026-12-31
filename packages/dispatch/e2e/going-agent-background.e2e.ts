@@ -176,7 +176,7 @@ test("a plan closed at once ends with a chip that says it waits, and Approve in 
   await expect(bar(page), "the bar after Close").toBeHidden();
   const chip = page.getByTestId("going-chip");
   await expect(chip, "the chip once the plan waits").toHaveAttribute("data-state", "approval");
-  await expect(chip, "the chip's words once the plan waits").toContainText("Needs approval");
+  await expect(chip, "the chip's words once the plan waits").toContainText("Needs you");
   expect(await priorityOf(rigging), "the priority before the approval").toBeNull();
 
   await page.goto("/");
