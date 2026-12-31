@@ -123,6 +123,9 @@ The reasons are `repairs_past_bound` when more repairs were owed than `windowRep
 The window keys its own `mergeable` answers by head and base branch name, not by the base commit, so after a push to the base each of them is GitHub's at the old base.
 GitHub can answer `mergeable` with `UNKNOWN` while it computes the merges after such a push, so a complete read after a push to the default branch that leaves a pull request outside draft with no stored answer at its head owes more, up to `windowUnknownReads` at that base.
 Only a pull request that the complete read itself wrote counts as unanswered (`mergeable_read_at`): the read can pass over one with no approval, and counting that one would add reads that answer nothing.
+A complete read reads whole a pull request that the list answers with no approval and with all its reviews on one page, where it owes a repair for more than its mergeable answer.
+It passes over such a pull request where Dispatch holds an approval, a review that no writers-only read has confirmed, a queue place, unread reviews or an approval check to read for it, which the same pass then reads directly.
+It also passes over such a pull request where its `event_at`, the latest GitHub update time that an event or a read gave, is later than the list's update time or the list gives none, so that the list's older answer replaces nothing that an event wrote.
 Where many are unanswered, a complete read takes fewer queries than owed direct reads, because the open list answers 100 pull requests in a query and a direct read answers 20.
 If another bounded pass could finish after the last observation expires, the reconciler reads the repository completely before trying another bounded pass, unless the CODEOWNERS file is already owed and can be retried by a partial pass.
 One measurement found 87 of 100 open pull requests `UNKNOWN` 12 seconds after a push to the base, and none 78 seconds after it.
@@ -130,6 +133,7 @@ GitHub computes the answer once it is asked: in another measurement 59 of 60 app
 So a complete read asks again for each pull request outside draft that it wrote with an `UNKNOWN` answer, at once and then up to two more times 5 seconds apart (`windowUncomputedReads`).
 It spends at most 30 seconds on that and keeps the last 30 seconds of the pass for the stages after it.
 A default branch that moves more often than the passes run would otherwise leave the same answers missing in pass after pass.
+A definite answer to a question asked again ends a repair of the pull request as a definite answer of the list would have, since the same read wrote the rest of its facts, and an event that owes its read again in the meantime keeps the repair owed.
 On the `dispatch: merge window reconcile pass` line, `mergeable_asked_again` counts the pull requests that a pass asked for again, and `mergeable_uncomputed` those that its complete reads leave without an answer, whether or not it asked again.
 
 A first delivery lowers the delivery durable's `NumPending` by one, and a newly stored message that the durable takes raises it.
