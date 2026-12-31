@@ -371,6 +371,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"server_process_keyword_spec_vectors",
 		"server_process_fence_protocols",
 		"server_process_rank_lock_order",
+		"server_process_session_recording",
 		"events",
 		"event_horizon",
 		"event_recipients",
@@ -918,10 +919,30 @@ func TestMigrateSkipsVersionRecordedOutsideTheRunner(t *testing.T) {
 		t.Fatalf("read hand-recorded version 8: %v", err)
 	}
 
-	if err := store.Migrate(ctx); err != nil {
+	set, err := store.migrationSet()
+	if err != nil {
+		t.Fatalf("the store's migration set: %v", err)
+	}
+	store.migrations = slices.Clone(set)
+	marked := 0
+	for i := range store.migrations {
+		if store.migrations[i].Version == 8 {
+			store.migrations[i].SQL = "create table version_8_applied_again (id integer)"
+			marked++
+		}
+	}
+	if marked != 1 {
+		t.Fatalf("the store's set holds %d migrations of version 8, want 1", marked)
+	}
+	if err := store.MigrateThrough(ctx, 9); err != nil {
 		t.Fatalf("migrate past a hand-recorded version: %v", err)
 	}
-	assertRecordsEveryVersion(t, store)
+	if created := existingTables(t, store, "version_8_applied_again"); len(created) != 0 {
+		t.Errorf("the run applied hand-recorded version 8 again: it created %v", created)
+	}
+	if recorded, want := recordedVersions(t, store), []int{1, 2, 3, 4, 5, 6, 7, 8, 9}; !reflect.DeepEqual(recorded, want) {
+		t.Errorf("recorded versions = %v, want %v", recorded, want)
+	}
 	var appliedAt time.Time
 	if err := store.Pool.QueryRow(ctx, `select applied_at from schema_migrations where version = 8`).Scan(&appliedAt); err != nil {
 		t.Fatalf("read version 8 after migrate: %v", err)

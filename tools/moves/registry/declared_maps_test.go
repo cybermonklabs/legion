@@ -3,10 +3,10 @@ package registry_test
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -462,22 +462,44 @@ func fixtureModules(t *testing.T) string {
 	if os.Getenv("TEST_SRCDIR") != "" {
 		return runfile(t, "LEGION_REGISTRY_FIXTURE_MODULES")
 	}
-	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	if err != nil {
-		t.Fatal(err)
+	var sums string
+	for _, name := range []string{foldHeadSum, foldBaseSum, foldPatchesBaseSum, foldBaseWorkSum, foldPatchesBaseWorkSum} {
+		sums += foldSum(t, name)
 	}
-	tree, err := filepath.Abs(foldTestdata)
-	if err != nil {
-		t.Fatal(err)
+	zips, mods := []string{"mod", "download", "--"}, []string{"list", "-mod=mod", "-m", "--"}
+	for line := range strings.Lines(sums) {
+		f := strings.Fields(line)
+		if len(f) != 3 || !strings.HasPrefix(f[2], "h1:") {
+			t.Fatalf("%q is no line of a go.sum", line)
+		}
+		if version, isMod := strings.CutSuffix(f[1], "/go.mod"); isMod {
+			mods = append(mods, f[0]+"@"+version)
+		} else {
+			zips = append(zips, f[0]+"@"+version)
+		}
 	}
-	out := filepath.Join(t.TempDir(), "modules")
-	cmd := exec.CommandContext(t.Context(), "bash", filepath.Join(root, "bazel", "go", "module-proxy.sh"),
-		filepath.Join(runtime.GOROOT(), "bin", "go"), filepath.Join(root, "bazel", "tools", "go-module-pinned.sh"),
-		tree, out, "registry_test", "sums")
-	if log, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("bazel/go/module-proxy.sh in sums mode: %v\n%s", err, log)
+	dir := t.TempDir()
+	for name, text := range map[string]string{"go.mod": "module sums\n", "go.sum": sums} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return out
+	run := func(env []string, args ...string) string {
+		cmd := exec.CommandContext(t.Context(), "go", args...)
+		cmd.Dir, cmd.Env = dir, append(append(os.Environ(), "GOWORK=off", "GOTOOLCHAIN=local"), env...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	users := url.URL{Scheme: "file", Path: filepath.Join(run(nil, "env", "GOMODCACHE"), "cache", "download")}
+	pinned := t.TempDir()
+	for _, env := range [][]string{nil, {"GOMODCACHE=" + pinned, "GOPROXY=" + users.String(), "GONOPROXY=none", "GOFLAGS=-modcacherw"}} {
+		run(env, zips...)
+		run(env, mods...)
+	}
+	return filepath.Join(pinned, "cache", "download")
 }
 
 func fixtureGo(t *testing.T, modules string) {
