@@ -33,7 +33,7 @@ func TestATestModelNamedWithAnEffortAsksForIt(t *testing.T) {
 	off := plain
 	off.Effort = "off"
 	high := modelGroup{Kind: "anthropic", Endpoint: gatewayEndpoint, Deployment: "claude-haiku-5-5",
-		KeyFile: "/var/run/model-gateway-key/key", TokensPerMinute: 40000, Effort: "high"}
+		KeyFile: "/var/run/model-gateway-key/key", TokensPerMinute: 40000, modelGroupTestSettings: modelGroupTestSettings{Effort: "high"}}
 	if want := map[string]modelGroup{"Kimi-K3.1-Pro": plain, "Kimi-K3.1-Pro:off": off, "claude-haiku-5-5:high": high}; !maps.Equal(models, want) {
 		t.Errorf("TestModels = %+v, want %+v", models, want)
 	}
