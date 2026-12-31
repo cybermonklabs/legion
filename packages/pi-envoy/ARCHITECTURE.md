@@ -42,7 +42,8 @@ claude-envoy is the same design for Claude Code.
   A change of session saves the list without the topics that are still tagged, so returning to a session restores only a topic that the tool's answer named.
   When another extension cancels that change, the list gets the topic back at the end of its tag, also where the registration failed, since the session goes on following it.
   An unfollow that the agent makes while the session opens is saved as a change of the saved list before its call, since the session does not follow those topics yet.
-  A change that the agent makes to its followed topics counts in the session and at the listener without its save: the wait for the save ends at `FOLLOW_SAVE_WAIT_MS` or at a Stop (`src/follow-saves.ts`), the save goes on in the order of the changes, and the tool's answer says that a restart can undo what is not saved.
+
+- A change that the agent makes to its followed topics counts in the session and at the listener without its save: the wait for the save ends at `FOLLOW_SAVE_WAIT_MS` or at a Stop (`src/follow-saves.ts`), the save goes on in the order of the changes, and the tool's answer says that a restart can undo what is not saved.
   Oh My Pi writes only into the session that it has open, so a change that waits for an earlier save is handed over before a switch, before a branch and at the end of the process (`leave` of the delivery ledger), and each of the three waits at most `SHUTDOWN_SETTLE_MS` for it.
   Where the records of the session never opened, nothing is saved, and the answer says the same.
   A person's unsubscribe counts only once it is saved.
@@ -53,6 +54,8 @@ claude-envoy is the same design for Claude Code.
   A person's unsubscribe and the registrations wait for each other at the listener, since a registration that was sent first can still name the topic.
   A task subagent whose follow it ends gets a notice in its own conversation, since only the process knows that follow.
   What it ends there is decided by the names that the subagent asked for, not by those of the session.
+  The time of that follow also decides: one that the subagent asked for after the request stays, and so does one that it asked for again.
+  A topic that the session itself asked for after the request stays out of the saved removal, since the saved unfollow would end that follow too.
   A task subagent's topics and private address and the topics that a resume or Dispatch takes away wait under the same limit, since each wait keeps the next change of its topic waiting.
   What a tool takes back after a failed registration has only what is left of that tool's limit.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.

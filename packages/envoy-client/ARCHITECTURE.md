@@ -190,6 +190,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A request is known by its event id, so it ends a follow once, and a follow made later stays, also when the same request comes again after a crash.
   A follow counts as later where the host made it after Dispatch's `created_at` of the request, with `FOLLOW_CLOCK_ALLOWANCE_MS` for the difference of the two clocks.
   Where the event names no time that can be read, the time at which its frame was stored counts.
+  The two spellings of a topic have one time, the later of the two, since a start can take over the second spelling without a time.
+  Where a session and its task subagents follow one topic, the host judges each follow by its own time (`takeOut`).
   A removal event without an id ends no follow, and the log names its topics.
   It ends only follows of topics under `notifications.dispatch.`, and `X.>` also ends `X`, unless the agent asked for `X` by its own name.
   The topic of an issue has two spellings, with its project and without it, and the listener holds them as one interest.

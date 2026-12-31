@@ -1,4 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { DEFAULT_HEARTBEAT_MS } from "@legion/envoy-client/envoy-settings";
 import { relayPosition } from "@legion/envoy-client/host/saved-follows";
 import {
@@ -13,6 +15,7 @@ import {
   type ListenerModel,
 } from "@legion/envoy-client/test/listener-model";
 import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { EnvoyModule } from "../test/envoy-module";
 import { useExtensionHarness } from "../test/extension-harness";
 import {
@@ -36,6 +39,8 @@ mockScheduledTimers();
 const entry: EnvoyModule = await import("./envoy.ts?harness-rows");
 
 useExtensionHarness();
+
+const scratch = temporaryDirectories("harness-rows");
 
 const removes =
   (topic: string) =>
@@ -129,6 +134,45 @@ describe("what a Pi session follows, at the listener and across a restart", () =
         followed: [BASE, WILDCARD].map((topic) => followed.includes(topic)),
         registered: [BASE, WILDCARD].map((topic) => registered(listener, sessionID, topic)),
       }).toEqual({ followed: [true, false], registered: [true, false] });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
+  test("a person's removal that is older than a restored follow leaves it, where the listener's row holds the topic in both spellings", async () => {
+    const sessionID = "ses_rows_restored_in_both_spellings";
+    const legacy = "notifications.dispatch.issue.INFRA-77";
+    const qualified = "notifications.dispatch.issue.INFRA.INFRA-77";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 301 });
+    const { scheduler } = processes;
+    const followedAt = VIRTUAL_EPOCH - 10 * 60_000;
+    listener.seedRow(sessionID, [`notifications.agent.${sessionID}`, legacy, qualified]);
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries: [
+        savedFollowing(sessionID, [legacy]),
+        recordEntry(
+          sessionID,
+          "relay-position",
+          relayPosition({ follows: { [legacy]: followedAt } })
+        ),
+      ],
+    });
+    try {
+      await scheduler.inject("p1:removal", () =>
+        dispatchRemoval(host, "rows-older-removal", 9, followedAt - 60_000, [legacy])
+      );
+      await takeFrame(scheduler, host);
+      await scheduler.settle();
+      const followed = await scheduler.settled("p1's followed topics", host.followed());
+      const held = (topics: readonly string[] = []) =>
+        topics.some((topic) => topic === legacy || topic === qualified);
+
+      expect({ followed: held(followed), row: held(listener.row(sessionID)?.topics) }).toEqual({
+        followed: true,
+        row: true,
+      });
     } finally {
       await scheduler.settled("p1's shutdown", host.shutdown());
     }
@@ -1384,6 +1428,88 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       });
     } finally {
       await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+});
+
+describe("a topic that a session and its task subagent both follow", () => {
+  test.each([
+    [
+      "a removal ends the parent's follow from before it, not the subagent's later one",
+      "parent",
+      1,
+    ],
+    ["a removal ends the subagent's follow from before it, not the parent's later one", "child", 1],
+    ["a second removal of the same minute leaves the subagent's later follow", "parent", 2],
+    ["a second removal of the same minute leaves the parent's later follow", "child", 2],
+    ["a removal leaves a topic that the subagent asked for again after it", "again", 1],
+  ] as const)("%s", async (_, earlier, removals) => {
+    const sessionID = `ses_rows_${earlier}_first_${removals}`;
+    const topic = "notifications.dispatch.issue.INFRA-93";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 83 });
+    const { scheduler } = processes;
+    const process = processes.start("p1", { offset: 1_000 });
+    const sessionFile = join(scratch(), `2026-09-23T00-00-00-000Z_${sessionID}.jsonl`);
+    const childDirectory = sessionFile.slice(0, -".jsonl".length);
+    const childFile = join(childDirectory, "Scout.jsonl");
+    mkdirSync(childDirectory);
+    writeFileSync(sessionFile, "");
+    writeFileSync(childFile, "");
+    const entries: unknown[] = [];
+    const parent = await processes.boot(process, { sessionID, sessionFile, entries });
+    const child = await processes.boot(process, {
+      sessionID: `${sessionID}_child`,
+      sessionFile: childFile,
+      entries: [],
+    });
+    const did = async (host: PiHost, what: string, work: () => Promise<unknown>) => {
+      const { pending } = await act(scheduler, host, what, work);
+      await onItsClock(scheduler, host, what, pending);
+    };
+    const first = earlier === "parent" ? parent : child;
+    const second = earlier === "child" ? parent : child;
+    const follow = (host: PiHost) => host.tool("envoy_subscribe", { topics: [topic] });
+    const shownTo = ({ fixture }: PiHost, label: string) =>
+      fixture.deliveries.some((delivery) => JSON.stringify(delivery).includes(label));
+    try {
+      await did(parent, "start", () => parent.handle("session_start"));
+      await did(child, "child-start", () => child.handle("session_start"));
+      await did(first, "follow", () => follow(first));
+      expect(
+        registered(listener, sessionID, topic),
+        "setup: the first follow is on the row"
+      ).toBeTrue();
+      await scheduler.advance(60_000);
+      const askedAt = process.now();
+      await scheduler.advance(60_000);
+      await did(second, "second-follow", () => follow(second));
+      for (let removal = 1; removal <= removals; removal += 1) {
+        await scheduler.inject(`p1:removal-${removal}`, () =>
+          dispatchRemoval(parent, `rows-removal-${removal}`, 8 + removal, askedAt, [topic])
+        );
+        await takeFrame(scheduler, parent);
+      }
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p1");
+      mail(parent, "rows-mail-after", 20, process.now(), topic);
+      await takeFrame(scheduler, parent);
+      await scheduler.settle();
+
+      expect({
+        parentSaved: savedIn(entries).state?.topics.includes(topic),
+        parentShown: shownTo(parent, "rows-mail-after"),
+        childShown: shownTo(child, "rows-mail-after"),
+        registered: registered(listener, sessionID, topic),
+      }).toEqual({
+        parentSaved: earlier === "child",
+        parentShown: earlier === "child",
+        childShown: earlier !== "child",
+        registered: true,
+      });
+    } finally {
+      await scheduler.settled("the child's shutdown", child.shutdown());
+      await scheduler.settled("the parent's shutdown", parent.shutdown());
     }
   });
 });

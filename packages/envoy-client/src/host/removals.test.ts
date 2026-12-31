@@ -10,6 +10,7 @@ import {
   type UnsubscribeInput,
 } from "../transport";
 import { FollowedTopics } from "./followed-topics";
+import { FOLLOW_CLOCK_ALLOWANCE_MS } from "./follows";
 import { type HostRecord, hostRecord, projectRecords, type RecordView } from "./records";
 import { BINDING, T0 } from "./records-test-fixtures";
 import {
@@ -422,6 +423,16 @@ describe("an unsubscribe request", () => {
       "report dispatch-7",
       "dispatch-7 reported",
     ]);
+  });
+
+  test("that is newer than the follow still takes it, after a start adopted the topic's other spelling with no time", async () => {
+    const f = removalHost();
+    f.follow(TOPIC, ASKED - 10 * MINUTE_MS);
+    f.follow(OTHER_TOPIC, 0);
+    await createRemovals(f.host).carryOut({ ...REQUEST, askedAt: ASKED });
+    await settled();
+    expect([...f.followed]).toEqual([]);
+    expect(f.steps.filter((step) => step.startsWith("unfollow"))).toEqual([UNFOLLOW]);
   });
 
   test("leaves a follow that was made while its save waited", async () => {
@@ -1146,5 +1157,33 @@ describe("a follow that waits for its answer", () => {
     expect(turns.isFollowedAfter(topic, 50_000)).toBe(false);
     turns.wait([topic], 100_000);
     expect(turns.isFollowedAfter(topic, 50_000)).toBe(true);
+  });
+});
+
+describe("the time of a follow", () => {
+  const TOPIC = "notifications.team.tester-allowance";
+  const FOLLOWED_AT = 1_000_000;
+
+  test("a removal counts as older than a follow only beyond the difference that two clocks may have", () => {
+    const turns = createTopicTurns(() => FOLLOWED_AT);
+    turns.follow([TOPIC]);
+
+    expect({
+      within: turns.isFollowedAfter(TOPIC, FOLLOWED_AT - FOLLOW_CLOCK_ALLOWANCE_MS),
+      beyond: turns.isFollowedAfter(TOPIC, FOLLOWED_AT - FOLLOW_CLOCK_ALLOWANCE_MS - 1),
+    }).toEqual({ within: false, beyond: true });
+  });
+
+  test("a follow that takes a restored topic's other spelling without a time keeps the restored time", () => {
+    const turns = createTopicTurns(() => FOLLOWED_AT);
+    turns.follow(["notifications.dispatch.issue.CORE-2"], FOLLOWED_AT);
+    turns.follow(["notifications.dispatch.issue.CORE.CORE-2"], 0);
+
+    expect(
+      turns.isFollowedAfter(
+        "notifications.dispatch.issue.CORE-2",
+        FOLLOWED_AT - FOLLOW_CLOCK_ALLOWANCE_MS - 1
+      )
+    ).toBe(true);
   });
 });

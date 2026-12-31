@@ -462,6 +462,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A topic that the row holds and the session does not have is owed nowhere, since each start and each heartbeat compares the two and takes it out.
   Only the first start whose saved list has no mark `rowTaken` follows such a topic instead (`packages/envoy-client/ARCHITECTURE.md`).
   The fallback server saves nothing: a new process begins with an empty list.
+  It changes that list one tool call at a time (`inTurn` in `src/fallback-server.ts`), since each subscribe sends the whole list and a refused one takes its topics back.
   The session takes over the topics of its registry row before it opens the relay, since its consumer can deliver at once and a post on a topic that the session does not know is answered `done` and never shown.
   It also saves them, since a topic that only the row still named would be gone once the listener drops the row.
   The opening does not wait for that save: until it lands, the next start finds the topic in the row again.
