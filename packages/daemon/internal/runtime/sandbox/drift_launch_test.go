@@ -412,3 +412,41 @@ func TestARoleStartedInAKeptPodWhoseSandboxMovedIsStartedAsItsPodWasBuilt(t *tes
 		})
 	}
 }
+
+func TestARoleStartedInAKeptMicroVMPodWhoseSandboxMovedKeepsTheNativeCheckoutView(t *testing.T) {
+	t.Parallel()
+	spec := workerSpec(t)
+	resumed := func(move func(*Options)) (drifted []string, shim []string) {
+		t.Helper()
+		g := newRig(t, nil, withOptions(sandboxBlock(SandboxGVisor, testTree)))
+		loc := g.spawn(spec)
+		r2 := restartedOver(t, g, loc, move)
+		drifted = driftOf(t, g, r2, loc)
+		next := spec
+		next.Generation, next.BootToken, next.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
+		kept, err := r2.Resume(g.ctx, &loc, next)
+		if err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+			t.Fatalf("Resume replaced the tester's pod %s with %s, want it kept", loc.Sandbox.PodUID, kept.Sandbox.PodUID)
+		}
+		start := startSent(t, g, 2)
+		dash := slices.Index(start.Argv, "--")
+		if dash < 0 {
+			t.Fatalf("the start delimits no shim arguments: %q", start.Argv)
+		}
+		return drifted, start.Argv[:dash]
+	}
+	_, unmoved := resumed(sandboxBlock(SandboxGVisor, testTree))
+	if !slices.Contains(unmoved, "--native-codegraph-retirement") {
+		t.Fatalf("the start into a kept microVM pod under its own configuration has shim arguments %q, want the native checkout view, or this case proves nothing", unmoved)
+	}
+	drifted, moved := resumed(func(*Options) {})
+	if want := "sandbox " + testMicroVMSandboxShape + ", now null"; !slices.Equal(drifted, []string{want}) {
+		t.Fatalf("PodDrift = %q, want %q alone, or this case proves nothing", drifted, want)
+	}
+	if !slices.Equal(moved, unmoved) {
+		t.Errorf("the start into the kept microVM pod after its configuration moved to gVisor has shim arguments\n%q\nwant the ones the pod was built for\n%q", moved, unmoved)
+	}
+}
