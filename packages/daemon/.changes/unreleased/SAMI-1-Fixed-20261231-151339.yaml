@@ -1,17 +1,21 @@
 kind: Fixed
 body: >-
-  The owning architect can now withdraw an `unmerged_head` reason when Dispatch or the
-  daemon records at least one pull request for the reason's commit and each one was closed
-  without a merge. Dispatch's state of a pull request comes first; the daemon's own row is
-  read only where Dispatch shows none. Before, the daemon refused every such withdrawal with
-  `DEFECT_HEAD_NOT_MERGED`, so an issue whose commit belonged to a pull request closed on
-  purpose stayed in verifying: each session's done of it was set back. The reason stays on
-  record, withdrawn with the architect's words. The daemon still refuses while such a pull
-  request is open or merged, when a run named one at the commit and no record shows its
-  state, or when no pull request is recorded for the commit, and the refusal now says which.
-  A reason whose commit a merge was proved to hold is refused `DEFECT_IN_MERGED_CHANGE`. When
-  Dispatch cannot be read, the withdrawal of an `unmerged_head` reason answers
-  `502 DISPATCH_READ_FAILED` and changes nothing.
+  The owning architect can now withdraw an `unmerged_head` reason when Dispatch shows each
+  pull request of the reason's commit closed without a merge, under each name it has had, and
+  shows the commit of each other open pull request of the issue. A pull request of the commit
+  is one whose head is the commit, one an attempt of the reason's task reported with it, or one
+  a run of that task named at it. The state comes from Dispatch alone: the daemon's own pull
+  request rows only tie a pull request to the commit. Before, the daemon refused every such
+  withdrawal with `DEFECT_HEAD_NOT_MERGED`, so an issue whose commit belonged to a pull request
+  closed on purpose stayed in verifying: each session's done of it was set back. The reason
+  stays on record, withdrawn with the architect's words. The daemon still refuses while such a
+  pull request is open or merged, when Dispatch shows no state for one, when no record names
+  one, or while another open pull request of the issue may hold the commit, and the refusal
+  says which. A reason whose commit a merge was proved to hold is refused
+  `DEFECT_IN_MERGED_CHANGE`. When Dispatch cannot be read, the withdrawal answers
+  `502 DISPATCH_READ_FAILED` and changes nothing. `DEFECT_NOT_FOUND` now names the ID and kind
+  of each open defect of the issue, with the task and commit of a live `unmerged_head` reason,
+  instead of pointing to `closeWait` and close-wait.md, which the daemon no longer fills.
 time: 2026-12-31T15:13:39Z
 custom:
     Issue: SAMI-1

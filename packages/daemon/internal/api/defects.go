@@ -142,7 +142,7 @@ func (s *server) withdrawDefect(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := strconv.ParseInt(strings.TrimSpace(req.Defect), 10, 64)
 	if err != nil || id <= 0 {
-		s.writeRefusal(w, r, intake.DefectNotFound(req.Issue, req.Defect))
+		s.refuseUnheldDefect(w, r, req.Issue, req.Defect)
 		return
 	}
 	fact := intake.DefectWithdrawal{Issue: req.Issue, Defect: id, Reason: req.Reason, By: grant.Claim}
@@ -175,21 +175,42 @@ func (s *server) readUnmergedHeadWork(w http.ResponseWriter, r *http.Request, fa
 	}
 	reader, ok := s.dispatch.(interface {
 		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
+		IssuePullRequests(context.Context, string) ([]dispatch.IssuePullRequest, error)
 	})
 	if !ok {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
 		return false
 	}
 	snapshot, err := reader.WorkflowSnapshot(r.Context(), fact.Issue)
+	var credited []dispatch.IssuePullRequest
+	if err == nil {
+		credited, err = reader.IssuePullRequests(r.Context(), fact.Issue)
+	}
 	if err != nil {
-		s.logRequestFailure(r, err, "api: read Dispatch's workflow of an issue to withdraw an unmerged_head reason", "issue", fact.Issue)
+		s.logRequestFailure(r, err, "api: read Dispatch's pull requests of an issue to withdraw an unmerged_head reason", "issue", fact.Issue)
 		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_READ_FAILED", fmt.Sprintf(
 			"the withdrawal of an unmerged_head reason reads Dispatch's record of the pull requests of %s, and that read failed: %v; nothing was withdrawn, so withdraw it again",
 			fact.Issue, err))
 		return false
 	}
-	fact.Work = &snapshot
+	fact.Work, fact.Credited = &snapshot, credited
 	return true
+}
+
+func (s *server) refuseUnheldDefect(w http.ResponseWriter, r *http.Request, issue, id string) {
+	var open []record.Defect
+	if s.pool != nil && s.records != nil {
+		var err error
+		if open, err = store.ReadOnly(r.Context(), s.pool, "read the open defects of an issue to name them",
+			func(ctx context.Context, tx pgx.Tx) ([]record.Defect, error) {
+				return s.records.OpenDefects(ctx, tx, issue)
+			}); err != nil {
+			s.logRequestFailure(r, err, "api: read the open defects of an issue", "issue", issue)
+			s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not read the open defects of the issue; nothing was withdrawn")
+			return
+		}
+	}
+	s.writeRefusal(w, r, intake.DefectNotFound(issue, id, open))
 }
 
 func (s *server) applyDefectFact(w http.ResponseWriter, r *http.Request, route string, fact intake.Fact) (intake.DefectAnswer, bool) {

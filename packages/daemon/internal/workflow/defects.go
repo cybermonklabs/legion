@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -117,7 +116,11 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 		return intake.Result{}, err
 	}
 	if defect == nil {
-		return intake.Result{Refusal: intake.DefectNotFound(issue.Key, fmt.Sprint(fact.Defect))}, nil
+		open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{Refusal: intake.DefectNotFound(issue.Key, fmt.Sprint(fact.Defect), open)}, nil
 	}
 	switch {
 	case defect.Kind == record.DefectKindCheck || defect.Kind == record.DefectKindProduction:
@@ -167,76 +170,120 @@ func (e *Engine) unmergedHeadWithdrawal(ctx context.Context, tx pgx.Tx, issue re
 			return intake.Result{}, err
 		}
 	}
-	if refusal := unmergedHeadKept(issue, reason, commitPulls(reason, fact.Work, recorded)); refusal != nil {
+	pulls, unshown := commitPulls(reason, fact, recorded)
+	if refusal := unmergedHeadKept(issue, reason, pulls, unshown); refusal != nil {
 		return intake.Result{Refusal: refusal}, nil
 	}
 	return e.withdrawDefect(ctx, tx, issue, reason, fact.Reason)
 }
 
-type commitPull struct {
+type pullSight struct {
 	repo   string
 	number int
+	ids    [2]int64
+	head   string
 	state  record.PullRequestState
+	listed bool
 }
 
-func commitPulls(reason record.Defect, work *dispatch.WorkflowSnapshot, recorded []record.CommitPullRequest) []commitPull {
-	if reason.Head == "" {
-		return nil
-	}
-	var pulls []commitPull
-	tie := func(repo string, number int) {
-		if number > 0 && !slices.ContainsFunc(pulls, func(pull commitPull) bool { return pull.number == number && strings.EqualFold(pull.repo, repo) }) {
-			pulls = append(pulls, commitPull{repo: repo, number: number})
+func (p pullSight) name() string { return fmt.Sprintf("%s#%d", p.repo, p.number) }
+
+func (p pullSight) samePull(other pullSight) bool {
+	return p.number == other.number && strings.EqualFold(p.repo, other.repo) ||
+		p.ids[0] > 0 && p.ids[1] > 0 && p.ids == other.ids
+}
+
+type commitPull struct {
+	name  string
+	state record.PullRequestState
+}
+
+func dispatchSights(fact intake.DefectWithdrawal) []pullSight {
+	var sights []pullSight
+	if fact.Work != nil {
+		for _, pull := range fact.Work.PullRequests {
+			sights = append(sights, pullSight{repo: pull.Repository, number: pull.Number, ids: [2]int64{pull.RepositoryID, pull.PullID},
+				head: pull.Head, state: pullStateOf(record.PullRequestState(pull.State), pull.Merge != "")})
 		}
 	}
-	if work != nil {
-		for _, attempt := range work.Attempts {
+	for _, pull := range fact.Credited {
+		sights = append(sights, pullSight{repo: pull.Repo, number: pull.Number, state: pullStateOf(record.PullRequestState(pull.State), false), listed: true})
+	}
+	return sights
+}
+
+func sightsOfPull(seed pullSight, sights []pullSight) []pullSight {
+	var group []pullSight
+	for grown := true; grown; {
+		grown = false
+		for _, sight := range sights {
+			if !slices.Contains(group, sight) && (seed.samePull(sight) || slices.ContainsFunc(group, sight.samePull)) {
+				group, grown = append(group, sight), true
+			}
+		}
+	}
+	return group
+}
+
+func commitPulls(reason record.Defect, fact intake.DefectWithdrawal, recorded []record.CommitPullRequest) (pulls []commitPull, unshown []string) {
+	if reason.Head == "" {
+		return nil, nil
+	}
+	sights := dispatchSights(fact)
+	var seeds []pullSight
+	if fact.Work != nil {
+		for _, attempt := range fact.Work.Attempts {
 			if attempt.Task == reason.UnmergedTask && attempt.Report != nil && attempt.Report.PullRequest != nil &&
 				strings.EqualFold(attempt.Report.Commit, reason.Head) {
-				tie(attempt.Report.PullRequest.Repository, attempt.Report.PullRequest.Number)
+				pull := attempt.Report.PullRequest
+				seeds = append(seeds, pullSight{repo: pull.Repository, number: pull.Number, ids: [2]int64{pull.RepositoryID, pull.PullID}})
 			}
 		}
-		for _, pull := range work.PullRequests {
-			if strings.EqualFold(pull.Head, reason.Head) {
-				tie(pull.Repository, pull.Number)
-			}
+	}
+	for _, sight := range sights {
+		if !sight.listed && strings.EqualFold(sight.head, reason.Head) {
+			seeds = append(seeds, sight)
 		}
 	}
 	for _, pull := range recorded {
-		tie(pull.Repo, pull.Number)
+		seeds = append(seeds, pullSight{repo: pull.Repo, number: pull.Number})
 	}
-	for i := range pulls {
-		pulls[i].state = commitPullState(pulls[i], work, recorded)
+	var held []pullSight
+	for _, seed := range seeds {
+		if seed.number <= 0 {
+			continue
+		}
+		group := sightsOfPull(seed, sights)
+		held = append(held, group...)
+		pulls = append(pulls, pullOfSights(seed, group))
 	}
-	return pulls
+	for _, sight := range sights {
+		if sight.state == record.PullRequestOpen && !slices.Contains(held, sight) && !headShown(sight, sights) && !slices.Contains(unshown, sight.name()) {
+			unshown = append(unshown, sight.name())
+		}
+	}
+	return pulls, unshown
 }
 
-func commitPullState(pull commitPull, work *dispatch.WorkflowSnapshot, recorded []record.CommitPullRequest) record.PullRequestState {
-	same := func(repo string, number int) bool { return number == pull.number && strings.EqualFold(repo, pull.repo) }
-	var seen []record.PullRequestState
-	if work != nil {
-		for _, shown := range work.PullRequests {
-			if same(shown.Repository, shown.Number) {
-				seen = append(seen, pullStateOf(record.PullRequestState(shown.State), shown.Merge != ""))
-			}
-		}
-	}
-	if len(seen) == 0 {
-		for _, row := range recorded {
-			if row.Row != nil && same(row.Repo, row.Number) {
-				seen = append(seen, pullStateOf(row.Row.State, row.Row.MergeSHA != "" || !row.Row.MergedAt.IsZero()))
-			}
-		}
+func pullOfSights(seed pullSight, group []pullSight) commitPull {
+	if len(group) == 0 {
+		return commitPull{name: seed.name()}
 	}
 	for _, state := range []record.PullRequestState{record.PullRequestOpen, record.PullRequestMerged, ""} {
-		if slices.Contains(seen, state) {
-			return state
+		if at := slices.IndexFunc(group, func(sight pullSight) bool { return sight.state == state }); at >= 0 {
+			return commitPull{name: group[at].name(), state: state}
 		}
 	}
-	if len(seen) == 0 {
-		return ""
+	return commitPull{name: seed.name(), state: record.PullRequestClosed}
+}
+
+func headShown(open pullSight, sights []pullSight) bool {
+	if !open.listed {
+		return open.head != ""
 	}
-	return record.PullRequestClosed
+	return slices.ContainsFunc(sights, func(sight pullSight) bool {
+		return !sight.listed && sight.repo == open.repo && sight.number == open.number && sight.head != ""
+	})
 }
 
 func pullStateOf(state record.PullRequestState, merged bool) record.PullRequestState {
@@ -249,7 +296,7 @@ func pullStateOf(state record.PullRequestState, merged bool) record.PullRequestS
 	return ""
 }
 
-func unmergedHeadKept(issue record.Issue, reason record.Defect, pulls []commitPull) *intake.Refusal {
+func unmergedHeadKept(issue record.Issue, reason record.Defect, pulls []commitPull, unshown []string) *intake.Refusal {
 	kept := func(found string) *intake.Refusal {
 		return refused("DEFECT_HEAD_NOT_MERGED", fmt.Sprintf("Reason %d of %s records task commit %s, which no merge contains. %s This withdrawal changed nothing.",
 			reason.ID, issue.Key, reason.Head, found)).Refusal
@@ -261,16 +308,19 @@ func unmergedHeadKept(issue record.Issue, reason record.Defect, pulls []commitPu
 		return slices.IndexFunc(pulls, func(pull commitPull) bool { return pull.state == state })
 	}
 	if at := stands(record.PullRequestOpen); at >= 0 {
-		return kept(fmt.Sprintf("Pull request %s#%d holds it and is open. Merge the pull request, or close it without a merge and withdraw the reason again.",
-			pulls[at].repo, pulls[at].number))
+		return kept(fmt.Sprintf("Pull request %s holds it and is open. Merge the pull request, or close it without a merge and withdraw the reason again.",
+			pulls[at].name))
 	}
 	if at := stands(record.PullRequestMerged); at >= 0 {
-		return kept(fmt.Sprintf("Pull request %s#%d merged other commits in its place. Merge the commit itself to answer the reason.",
-			pulls[at].repo, pulls[at].number))
+		return kept(fmt.Sprintf("Pull request %s merged other commits in its place. Merge the commit itself to answer the reason.", pulls[at].name))
 	}
 	if at := stands(""); at >= 0 {
-		return kept(fmt.Sprintf("A run named pull request %s#%d at the commit, and neither Dispatch nor Legion records its state, so nothing shows that it will not merge. Merge the commit to answer the reason.",
-			pulls[at].repo, pulls[at].number))
+		return kept(fmt.Sprintf("Pull request %s holds it, and Dispatch records no state for it, so nothing shows that it will not merge. Merge the commit to answer the reason.",
+			pulls[at].name))
+	}
+	if len(unshown) > 0 {
+		return kept(fmt.Sprintf("Pull request %s of %s is open, and Dispatch shows no commit for it, so it may hold the commit. Merge it, or close it without a merge, and withdraw the reason again.",
+			unshown[0], issue.Key))
 	}
 	return nil
 }

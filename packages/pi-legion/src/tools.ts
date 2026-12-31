@@ -765,11 +765,12 @@ export function createLegionTool(deps: {
         PHASE_OP_SENTENCES.readBuild +
         "### Architect operations\n\n" +
         "- `withdraw_defect (issue, defect, reason)`: Withdraw a defect on an issue you own. " +
-        "Copy the ID from `report_defect`, or from the issue's close-wait.md for a reason that Legion recorded. " +
+        "Copy the ID from `report_defect`. Legion records some reasons itself, such as one for an unmerged task commit, and gives no ID for them: " +
+        "call `withdraw_defect` with an ID the issue does not hold, such as `list`. The `DEFECT_NOT_FOUND` refusal names the ID and kind of each open defect, and changes nothing. " +
         "Give a brief reason without a decision block. On `DEFECT_REASON_TOO_LONG`, shorten the reason and retry. " +
         "For a failed check, change the Verification document and obtain approval instead. " +
-        "If the defect records an unmerged task commit, you can withdraw it only when Dispatch or Legion records at least one pull request for that commit and each one was closed without a merge. " +
-        "Otherwise merge that commit. " +
+        "If the defect records an unmerged task commit, you can withdraw it only when Dispatch shows each pull request of that commit closed without a merge, " +
+        "and shows the commit of each other open pull request of the issue. Otherwise merge that commit. " +
         "An ordinary defect already carried by a merged change cannot be withdrawn. " +
         "Ask the person who requested new work to mark the issue done if that request should end without a pull request. " +
         "A successful withdrawal returns the defect ID and `withdrawn` state.\n" +
