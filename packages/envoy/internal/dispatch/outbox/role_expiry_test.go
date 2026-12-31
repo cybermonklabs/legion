@@ -55,12 +55,16 @@ func envelopeOf(t *testing.T, stored envoybustest.StoredMessage) contracts.Envel
 func expiryNoticeOf(t *testing.T, role string, stored envoybustest.StoredMessage) envoybustest.KeptCopyExpiry {
 	t.Helper()
 	item := envelopeOf(t, stored)
-	return envoybustest.KeptCopyExpiry{
+	notice := envoybustest.KeptCopyExpiry{
 		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
 		Attempt:   envoybustest.KeptCopyAttempt(stored.MsgID, item.DedupeKey, role),
 		DedupeKey: item.DedupeKey, Sequence: stored.Sequence,
 		KeptAt: stored.Time.UnixMilli(), DroppedAt: stored.Time.Add(time.Hour).UnixMilli(),
 	}
+	if stored.Keep.For > 0 {
+		notice.DedupeKey, notice.KeepFor = stored.Keep.Key, stored.Keep.For.String()
+	}
+	return notice
 }
 
 func expire(t *testing.T, client *envoybustest.Client, role string, stored envoybustest.StoredMessage) envoybustest.KeptCopyExpiry {

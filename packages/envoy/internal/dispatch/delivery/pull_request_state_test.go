@@ -352,6 +352,33 @@ func TestAnOlderHeadInTheRowsOwnSecondLeavesTheRowUnread(t *testing.T) {
 	}
 }
 
+func TestAnIssueThatTwoEventsOfOneSecondDisputeIsSettledByAReadOfGitHub(t *testing.T) {
+	t.Parallel()
+	intake := newStateIntake(t)
+	const number = 6476
+	const at = "2026-11-23T21:10:00Z"
+	first, last := seedHeadIssue(t, intake.ctx, intake.pool, number), seedHeadIssue(t, intake.ctx, intake.pool, number+1)
+	want := func(step, issue string, read bool) {
+		t.Helper()
+		row := readHead(t, intake.ctx, intake.pool, "acme/widgets", number)
+		if creditedTo(row.IssueKey) != issue || (row.CheckedAt != nil) != read {
+			t.Errorf("after %s #%d is credited to %q, read %t; want %q, read %t", step, number, creditedTo(row.IssueKey), row.CheckedAt != nil, issue, read)
+		}
+	}
+	intake.deliver(number, pullRequestStateEvent(last, "edited", "open", number, at))
+	want("the last edit of the second", last, true)
+	intake.deliver(number, pullRequestStateEvent(last, "labeled", "open", number, at))
+	want("another event of that second with the same title", last, true)
+	intake.deliver(number, pullRequestStateEvent(first, "edited", "open", number, at))
+	want("the first edit of the second, which arrives late", first, false)
+	for _, reads := range []int32{1, 0} {
+		if got := intake.reconcileAnswering(last, "open", at); got != reads {
+			t.Errorf("a pass read #%d %d times, want %d", number, got, reads)
+		}
+		want("the pass", last, true)
+	}
+}
+
 func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 	t.Parallel()
 	intake := newStateIntake(t)
