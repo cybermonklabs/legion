@@ -922,8 +922,10 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner Owne
 		s.StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	}
 	comment.Deliveries = attempts
+	answered := comment
+	answered.Resolved = !answered.Resolved
 	WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(CommentWriteResponse{
-		ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r)), AskWaitingOn: waitingOn, People: people,
+		ShapedComment: texttrees.NewShapedComment(answered, texttrees.Wanted(r)), AskWaitingOn: waitingOn, People: people,
 		JoinedThread: joinedThread, Under: threadTarget.Under.address(),
 	}, advice))
 }
