@@ -465,6 +465,13 @@ func TestBuildShadowJudgesTheRecordsGroups(t *testing.T) {
 			stackSet(r, 301, "session", "planted", "member")
 			stackSet(r, "Planted fault: #301 fails //c:c_test on purpose, so the bot must fail its group with the cause leaves #301.", "planted_comment", "body")
 		}, code: 1, lines: []string{"FAIL: the bot gave the planted fault's group " + planted + " the cause leaves #302, not leaves #301"}},
+		{name: "planted-group-failed-for-the-member-and-another", edit: func(r map[string]any) {
+			s := shadowAt(r, "id", planted, "stagings")
+			left := maps.Clone(stackValue(s, "left", 0).(map[string]any))
+			left["number"], left["head"] = float64(301), shadowAt(s, "number", 301, "members")["head"]
+			s["left"] = append(slices.Clone(s["left"].([]any)), left)
+			stackSet(shadowGroup(r, planted), []any{float64(301), float64(302)}, "stagings", 0, "cause_members")
+		}, code: 1, lines: []string{"FAIL: the bot gave the planted fault's group " + planted + " the cause leaves #301, #302, not leaves #302"}},
 		{name: "planted-group-failed-with-another-verdict", edit: func(r map[string]any) {
 			stackSet(r, "splits", "session", "planted", "cause")
 			stackSet(r, "Planted fault: #302 fails //c:c_test on purpose, so the bot must fail its group with the cause splits #302.", "planted_comment", "body")
