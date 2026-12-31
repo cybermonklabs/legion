@@ -403,11 +403,11 @@ func (s *runServer) launch(t *testing.T, env ...string) {
 			return true
 		default:
 		}
-		listening := pprofListening.FindStringSubmatch(server.output.String())
-		if listening != nil {
-			s.profiler = listening[1]
+		addr, listening := pprofListeningAddress(server.output.String())
+		if listening {
+			s.profiler = addr
 		}
-		return listening != nil
+		return listening
 	})
 	if s.profiler == "" {
 		t.Fatalf("the server logged no line naming its profiler's address:\n%s", server.outputTail())
