@@ -2122,10 +2122,16 @@
     {
       "file": "check_in.reminded-writer.json",
       "event_type": "check_in.reminded",
-      "construction": "manually_constructed_from_struct",
-      "source_path": "packages/envoy/internal/dispatch/model/check_ins_model.go",
-      "source_symbol": "CheckInRemindedPayload",
-      "notes": "The struct came after base_commit, with this fixture. No production writer exists yet. Values are manually constructed serialization states, not observed writer output."
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/check_ins.go",
+      "source_symbol": "server.recordCheckInReminder",
+      "notes": "The writer and its struct came after base_commit, with this fixture. Values are manually constructed from the writer, not observed writer output.",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/check_ins_model.go",
+          "symbol": "CheckInRemindedPayload"
+        }
+      ]
     },
     {
       "file": "child.added-writer.json",
@@ -6138,8 +6144,8 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 166,
+    "manually_constructed_from_writer": 167,
     "retired_shape": 5,
-    "manually_constructed_from_struct": 12
+    "manually_constructed_from_struct": 11
   }
 }
