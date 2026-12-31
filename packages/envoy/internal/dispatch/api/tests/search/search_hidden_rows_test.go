@@ -357,8 +357,12 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	var sql *hiddenRowsSQLProfile
 	if t.Name() == "TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers" {
 		sql = &hiddenRowsSQLProfile{statements: make(map[string]hiddenRowsSQLStat)}
-		database.Pool = storetest.Traced(t, database.Pool, hiddenRowsSQLTracer{}, nil)
-		t.Cleanup(func() { sql.report(t, side) })
+		database.Pool = storetest.Traced(t, database.Pool, hiddenRowsSQLTracer{}, map[string]string{"pg_stat_statements.track_planning": "on"})
+		enableHiddenRowsSQLPlanning(t, database)
+		t.Cleanup(func() {
+			sql.report(t, side)
+			reportHiddenRowsSQLPlanning(t, database, side)
+		})
 		t.Logf("HIDDEN SQL %s open-filled wall=%s", side, time.Since(started))
 	}
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
@@ -699,6 +703,75 @@ func (routes hiddenRowsRoutes) of(reads []hiddenRowsRead) []hiddenRowsRead {
 	return slices.DeleteFunc(reads, func(read hiddenRowsRead) bool {
 		return (read.route == "/api/v1/search/results") != (routes == hiddenRowsResultsRoute)
 	})
+}
+
+func enableHiddenRowsSQLPlanning(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), "create extension if not exists pg_stat_statements"); err != nil {
+		t.Fatalf("enable statement planning statistics: %v", err)
+	}
+	const check = "select /* hidden rows planning control */ count(*) from generate_series(1, 2003)"
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin statement planning control: %v", err)
+	}
+	defer tx.Rollback(t.Context())
+	for _, track := range []string{"off", "on"} {
+		if _, err := tx.Exec(t.Context(), "set local pg_stat_statements.track_planning = "+track); err != nil {
+			t.Fatalf("set planning control to %s: %v", track, err)
+		}
+		var count int
+		if err := tx.QueryRow(t.Context(), check, pgx.QueryExecModeExec).Scan(&count); err != nil || count != 2003 {
+			t.Fatalf("run statement planning control with planning tracking %s: count=%d, err=%v", track, count, err)
+		}
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit statement planning control: %v", err)
+	}
+}
+
+func reportHiddenRowsSQLPlanning(t *testing.T, database *store.Store, side string) {
+	t.Helper()
+	const stats = `with groups as (
+		select case
+			when ltrim(query) like 'with q as not materialized (%p.passage_score is null%' then 'present-result-page'
+			when ltrim(query) like 'with bm25_probe as materialized (%' then 'keyword-bm25'
+			when ltrim(query) like 'with author_issue as materialized (%' then 'keyword-author'
+			when query like 'select /* hidden rows planning control */ %' then 'control'
+		end as name, calls, plans, total_plan_time, total_exec_time, rows
+		from pg_stat_statements
+		where dbid = (select oid from pg_database where datname = current_database()) and toplevel
+	)
+	select name, sum(calls)::bigint, sum(plans)::bigint, sum(total_plan_time), sum(total_exec_time), sum(rows)::bigint
+	from groups where name is not null group by name order by name`
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	rows, err := database.Pool.Query(ctx, stats)
+	if err != nil {
+		t.Errorf("%s: read statement planning statistics: %v", side, err)
+		return
+	}
+	defer rows.Close()
+	control := false
+	seen := 0
+	for rows.Next() {
+		var name string
+		var calls, plans, count int64
+		var planMS, runMS float64
+		if err := rows.Scan(&name, &calls, &plans, &planMS, &runMS, &count); err != nil {
+			t.Errorf("%s: scan statement planning statistics: %v", side, err)
+			return
+		}
+		if name == "control" {
+			control = calls == 2 && plans == 1 && count == 2 && planMS > 0 && runMS > 0
+		} else {
+			seen++
+		}
+		t.Logf("HIDDEN SQL PLAN %s %s calls=%d plans=%d plan_ms=%.3f exec_ms=%.3f rows=%d", side, name, calls, plans, planMS, runMS, count)
+	}
+	if err := rows.Err(); err != nil || !control || seen != 3 {
+		t.Errorf("%s: incomplete statement planning statistics (control=%t, groups=%d): %v", side, control, seen, err)
+	}
 }
 
 type hiddenRowsSQLProfile struct {
