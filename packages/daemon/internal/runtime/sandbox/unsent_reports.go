@@ -113,5 +113,5 @@ func (r *Runtime) awaitsReports(spec runtime.SpawnSpec, pod *corev1.Pod) error {
 	if why == "" {
 		return nil
 	}
-	return &runtime.AwaitingPodRound{Pod: r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation), Reason: why}
+	return &runtime.AwaitingPodRound{Pod: r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation), Reason: why, ForReports: true}
 }

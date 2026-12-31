@@ -1872,6 +1872,11 @@ func (m *Machine) AwaitsPod() (*runtime.Locator, time.Time) {
 	return cloneLocator(view.AwaitsPod), view.AwaitsPodSince
 }
 
+// AwaitsReports says that the pod AwaitsPod names refused the start only for the unsent reports it keeps.
+func (m *Machine) AwaitsReports() bool {
+	return m.view.Load().awaitsReports
+}
+
 func (m *Machine) RegisteredPods() RegisteredPods {
 	return m.view.Load().RegisteredPods.clone()
 }
@@ -1907,7 +1912,8 @@ func StoredClaim(c Claim) Claim {
 }
 
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping}}
+	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
+		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -1933,6 +1939,8 @@ type publishedView struct {
 	until        time.Time
 	registration RegistrationWatch
 	watching     bool
+
+	awaitsReports bool
 }
 
 func (p *publishedView) due() time.Time {
@@ -2983,7 +2991,7 @@ func (m *Machine) recordAwaitedPod(cause error) bool {
 	if kept {
 		since = prior.since
 	}
-	m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since, reason: refusal.Reason}
+	m.awaitsPod = &podRoundWait{pod: refusal.Pod, since: since, reason: refusal.Reason, forReports: refusal.ForReports}
 	return !kept
 }
 
@@ -2996,9 +3004,10 @@ func (m *Machine) wantPodRound() {
 }
 
 type podRoundWait struct {
-	pod    runtime.Locator
-	since  time.Time
-	reason string
+	pod        runtime.Locator
+	since      time.Time
+	reason     string
+	forReports bool
 }
 
 const credentialHoldRetry = time.Minute

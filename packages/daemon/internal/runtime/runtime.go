@@ -87,6 +87,9 @@ var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update roun
 type AwaitingPodRound struct {
 	Pod    Locator
 	Reason string
+	// ForReports says that the pod only keeps unsent reports: once they have an answer, the next start replaces
+	// the pod itself, without an update round.
+	ForReports bool
 }
 
 func (e *AwaitingPodRound) Error() string { return ErrAwaitingPodRound.Error() + ": " + e.Reason }

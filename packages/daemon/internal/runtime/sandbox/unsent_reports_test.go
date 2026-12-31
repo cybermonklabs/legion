@@ -193,7 +193,7 @@ func TestALaunchReplacesNoLivePodWhoseDiskHoldsReports(t *testing.T) {
 				t.Helper()
 				_, err := g.r.Spawn(g.ctx, spec)
 				var held *runtime.AwaitingPodRound
-				if !errors.As(err, &held) || !strings.Contains(held.Reason, old.Sandbox.PodUID) || !strings.Contains(held.Reason, tc.says) {
+				if !errors.As(err, &held) || !held.ForReports || !strings.Contains(held.Reason, old.Sandbox.PodUID) || !strings.Contains(held.Reason, tc.says) {
 					t.Fatalf("the launch ended with %v, want it to wait for the pod %s because of %q", err, old.Sandbox.PodUID, tc.says)
 				}
 				if pod := g.pod(old.Sandbox.Name); pod == nil || string(pod.UID) != old.Sandbox.PodUID {
