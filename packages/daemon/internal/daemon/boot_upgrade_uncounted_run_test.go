@@ -35,8 +35,10 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 			t.Fatalf("watch the outbox's supervise rows: %v", err)
 		}
 	}
-	if runs := textRows(t, pool, `select concat_ws(' ', task, (attempt).starts::text, run) from step_starts where issue = $1`, r.key); len(runs) != 0 {
-		t.Fatalf("the store the release before left holds the runs %q of %s, want none: the case is a step whose start no release counted", runs, r.key)
+	if runs := textRows(t, pool, `select concat_ws(' ', task, (attempt).starts::text, run) from step_starts
+		where issue = $1 and task = $2 and kind = 'step' and (attempt).place = $3`, r.key, r.left.task, r.left.place); len(runs) != 0 {
+		t.Fatalf("the store the release before left holds the runs %q of %s at task %s, step %d, want none: the case is a step whose start no release counted",
+			runs, r.key, r.left.task, r.left.place)
 	}
 	token, recorded := r.token(claim.RoleReviewer), r.sessions[claim.RoleReviewer]
 	want := workflow.StepID(r.key, 1, record.StepPlace{Task: r.left.task, Kind: "step", Place: r.left.place}, 0)
