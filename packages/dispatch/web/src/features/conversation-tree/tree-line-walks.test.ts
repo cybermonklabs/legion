@@ -573,8 +573,9 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     if (step !== "leave") lookForLoss(line);
     if (sent.length - count > 2) faults.push("one step sent more than two writes");
     const fresh = keys.slice(count).some((each) => !known.has(each));
-    if (start === "opened" && step === "wait" && page.current.live === key && fresh) {
-      faults.push("an edit of a saved row went out at a pause in the typing");
+    const isWritten = kind !== "post" && start === "opened" && page.current.live === key;
+    if (isWritten && step === "wait" && fresh) {
+      faults.push(`an edit of a saved ${kind} went out at a pause in the typing`);
     }
   };
 
@@ -1194,10 +1195,10 @@ const CASES: readonly {
   {
     kind: "post",
     row: { text: "T2" },
-    sent: [{ body: "T2" }],
+    sent: [{ body: "T1" }, { body: "T2" }],
     start: "opened",
-    steps: ["type:T1", "wait", "type:T2", "wait", "leave", "wait", "answer"],
-    what: "an edit of a saved post opened in its row goes out when the row is left, not at a pause in the typing",
+    steps: ["type:T1", "wait", "answer", "type:T2", "wait", "answer", "leave", "wait"],
+    what: "an edit of a saved post opened in its row goes out at each pause in the typing, and leaving the row sends nothing more",
   },
   {
     kind: "check",

@@ -122,17 +122,20 @@ function applyAnswer(
     new Map(
       results.map((result) => {
         const text = texts.get(result.address);
-        const patch: NodePatch = (node) => ({
-          ...node,
-          revision: result.revision,
-          state:
-            result.state === "gone"
-              ? isRemoved(node.state)
-                ? node.state
-                : "rejected"
-              : result.state,
-          ...(text === undefined ? {} : { text, text_tree: undefined }),
-        });
+        const patch: NodePatch = (node) =>
+          Number(node.revision) > Number(result.revision)
+            ? node
+            : {
+                ...node,
+                revision: result.revision,
+                state:
+                  result.state === "gone"
+                    ? isRemoved(node.state)
+                      ? node.state
+                      : "rejected"
+                    : result.state,
+                ...(text === undefined ? {} : { text, text_tree: undefined }),
+              };
         return [result.address, patch];
       })
     )
@@ -396,12 +399,15 @@ export function useNodeActs({
       const results = resultsOf(answer);
       if (results.length > 0) applyAnswer(client, issueKey, results, new Map([[address, text]]));
       else {
-        const written: NodePatch = (node) => ({ ...node, text, text_tree: undefined });
+        const replaced = new Set([...edit.over.map((words) => words.text.trim()), text]);
+        const written: NodePatch = (node) =>
+          replaced.has(node.text.trim()) ? { ...node, text, text_tree: undefined } : node;
         patchRead(client, issueKey, new Map([[address, written]]));
       }
       note(rows, undefined);
-      if (!remember) return;
-      const was = edit.over[0]?.text ?? "";
+      const [over] = edit.over;
+      if (!remember || (over !== undefined && sameWords(edit, over))) return;
+      const was = over?.text ?? "";
       setUndoSteps((before) => [
         stamp({
           addresses: [storedAddress(issueKey, stored)],

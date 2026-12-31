@@ -193,7 +193,7 @@ function needsRevision({ stored }: Line): boolean {
 }
 
 function savesAtPause(line: Line): boolean {
-  return line.kind === "post" && editedRow(line) === undefined;
+  return line.kind === "post";
 }
 
 const NO_TREE = assembleTree([]);

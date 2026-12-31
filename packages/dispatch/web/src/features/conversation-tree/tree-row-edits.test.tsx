@@ -759,6 +759,61 @@ for (const { kind, row: id } of EDITS) {
     }));
 }
 
+for (const { kind, row: id } of EDITS.slice(0, 2)) {
+  test(`the words of a saved ${kind} put back after an edit that got no answer add no Ctrl+Z of their own: one Ctrl+Z takes back the edit before that`, () =>
+    withServer(async (server) => {
+      const before = textOf(server, id);
+      const tree = await openTree();
+      await tree.user.type(await editRow(tree, id), " Mine.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      server.reply = () => Promise.reject(new SendStoppedError());
+      await tree.user.type(await editRow(tree, id), " Not this.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(noteOf(tree.row(id))).not.toBe(""));
+      const field = await editRow(tree, id);
+      await tree.user.clear(field);
+      await tree.user.paste(`${before} Mine.`);
+      server.reply = stores;
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      expect(textOf(server, id)).toBe(`${before} Mine.`);
+      act(() => tree.row(id).focus());
+      await tree.user.keyboard("{Control>}z{/Control}");
+      await waitFor(() => expect(textOf(server, id)).toBe(before), { timeout: 1_000 });
+    }));
+}
+
+for (const { kind, row: id } of EDITS) {
+  test(`the late answer of an edit of a saved ${kind} does not take newer words of the row away until the next read`, () =>
+    withServer(async (server) => {
+      const before = textOf(server, id);
+      const answer = Promise.withResolvers<unknown>();
+      server.reply = () => answer.promise;
+      const tree = await openTree();
+      await tree.user.type(await editRow(tree, id), " Mine.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(server.sent).toHaveLength(1));
+      const request = server.sent[0]?.request as WriteRequest;
+      const mine = await stores(server, request);
+      expect(textOf(server, id)).toBe(`${before} Mine.`);
+      changed(server, id, "Somebody's newer words.");
+      await act(() => tree.client.invalidateQueries());
+
+      const reads = Promise.withResolvers<void>();
+      server.reads = reads.promise;
+      answer.resolve(mine);
+      await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+      await rest(20);
+      expect(tree.row(id).textContent).toContain("Somebody's newer words.");
+      expect(tree.row(id).textContent).not.toContain("Mine.");
+      reads.resolve();
+      await rest(20);
+      expect(tree.row(id).textContent).toContain("Somebody's newer words.");
+      expect(server.sent).toHaveLength(1);
+    }));
+}
+
 test("Reject of a requirement whose only check shows refused words keeps those words, and Ctrl+Z brings the check back with them and their note", () =>
   withServer(async (server) => {
     const before = textOf(server, C1);
