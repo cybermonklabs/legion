@@ -168,8 +168,26 @@ func lagInBucket(ctx context.Context, store codegraphbases.Store, client *lag.Cl
 	}
 	entry, err := store.NewestUsable(ctx, bucket, repo, selected.RepositoryID, known)
 	if err != nil {
-		return codegraphbases.Entry{}, 0, err
+		return codegraphbases.Entry{}, 0, withheldIndexText(bucket, err)
 	}
 	behind, err := client.Behind(ctx, repo, selected.RepositoryID, selected.DefaultBranch, entry.Commit, now)
 	return entry, behind, err
+}
+
+type withheldText struct {
+	text string
+	err  error
+}
+
+func (e *withheldText) Error() string { return e.text }
+func (e *withheldText) Unwrap() error { return e.err }
+
+func withheldIndexText(bucket string, err error) error {
+	switch {
+	case errors.Is(err, codegraphbases.ErrIndexPartial):
+		return &withheldText{text: "read index in gs://" + bucket + ": read only partly", err: err}
+	case errors.Is(err, codegraphbases.ErrObjectIntegrity):
+		return &withheldText{text: "read index in gs://" + bucket + ": the index or an object it lists failed verification", err: err}
+	}
+	return err
 }
