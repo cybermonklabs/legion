@@ -305,6 +305,15 @@ func TestAHistoryStoppedRootKeepsItsCurrentApprovalForThePersonsTodo(t *testing.
 				r.setStatus(root.Key, "todo")
 				parked = r.setStatus(root.Key, "icebox")
 			}
+			r.onTheBus(root.Key, approved)
+			if tc.newerStop {
+				stop := r.newestEvent(root.Key, "issue.updated", func(event scratchEvent) bool { return event.Seq == parked.LastSeq })
+				r.onTheBus(root.Key, stop)
+			}
+			var recorded bool
+			if err := r.pool.QueryRow(t.Context(), `select exists (select from issues where key = $1)`, root.Key).Scan(&recorded); err != nil || recorded {
+				t.Fatalf("the fixture has a local issue before the daemon starts: recorded=%t err=%v", recorded, err)
+			}
 
 			starts := make(chan record.SuperviseRequest, 2)
 			r.tune = func(o *overrides) {
@@ -319,9 +328,10 @@ func TestAHistoryStoppedRootKeepsItsCurrentApprovalForThePersonsTodo(t *testing.
 			}
 			r.boot()
 			if !tc.approvalAfterTodo {
-				r.applied(approved)
+				if status := r.mirrored(root.Key, parked.LastSeq); status != parked.Status {
+					t.Fatalf("the daemon mirrored %s before the person's Todo, want %s", status, parked.Status)
+				}
 				r.notQueued(root.Key, parked.Status, 0)
-				var recorded bool
 				if err := r.pool.QueryRow(t.Context(), `select exists (select from issues where key = $1)`, root.Key).Scan(&recorded); err != nil || recorded {
 					t.Fatalf("the history-stopped root has a local row before the person's Todo: recorded=%t err=%v", recorded, err)
 				}
@@ -339,12 +349,14 @@ func TestAHistoryStoppedRootKeepsItsCurrentApprovalForThePersonsTodo(t *testing.
 			if tc.approvalAfterTodo && approved.Seq <= resume.Seq {
 				t.Fatalf("premise: approval %d should follow the person's Todo %d", approved.Seq, resume.Seq)
 			}
-			r.applied(resume)
+			if !tc.approvalAfterTodo {
+				r.applied(resume)
+			}
 			var start record.SuperviseRequest
 			select {
 			case start = <-starts:
 			case <-testwait.Context(t).Done():
-				t.Fatal("the person's Todo never starts the root's architect")
+				t.Fatalf("the person's Todo never starts the root's architect; daemon log:\n%s", r.logs.String())
 			}
 			var decisions []record.DecisionMark
 			if start.Kept != nil {
