@@ -49,7 +49,10 @@ func coverageOnRequests(t *testing.T, f testserver.AccessFixture, served *api.Se
 		if route.Method != http.MethodGet || !slices.Contains(coveragePaths, route.Pattern) {
 			continue
 		}
-		request := routes[route.Method+" "+route.Pattern]
+		request, ok := routes[route.Method+" "+route.Pattern]
+		if !ok {
+			continue
+		}
 		route.Handler = func(w http.ResponseWriter, r *http.Request) {
 			viewer, err := served.CallerViewer(r)
 			if err != nil {

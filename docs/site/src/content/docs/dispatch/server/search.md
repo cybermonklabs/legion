@@ -181,7 +181,7 @@ The coverage report and the window recount disable sort, parallel workers and JI
 Index scans remain enabled because oldest-wait probes need the first matching index entry.
 
 One `worker` process at a time writes the coverage report to its log, every 15 minutes, for an operator's alerts.
-A prober outside Dispatch cannot take its place: the routes that answer the report refuse it to a credential that may not read every project, so a prober with an ordinary credential is refused once one project is private.
+A prober outside Dispatch cannot take its place: the routes that answer the report answer only the server's credential and an open member's that may read every project, so a restricted member's credential is always refused, and an ordinary member's once one project is private.
 The worker reads as the owner of the tables, so its report counts the items of every project.
 More people can read the log than the report, so its lines hold sums over all projects and name no item and no project.
 A round that could not read the report writes one error and no counts.
@@ -394,6 +394,9 @@ The related-item check prefers open-issue owners in its own project's list becau
 Near the edge of a time window, or after the write of an offer row failed, `other_project_offers` can differ from what the window's checks show, because offer rows and check rows are written separately and only check rows are retried.
 The related-item and near-copy checks build the text whose terms they score with `search_document_text`, as the stored document vectors are now built, so that the two compare like with like.
 Both weigh a word by the counts kept on `search_items` (`search_word_counts`), which follow a write when the search items worker takes it; a project that the counts' walk has not filled yet is counted live, which costs far more.
+Both read those counts as the server, under the owner rule `OwnerWeighsRelatedTerms` that each route which picks related terms declares, because a request's role may not read them.
+For a reader who does not see every project, each status line about an issue that the reader may not see is taken off its kept count, and only the words of its counting form (`refs.StatusCommentCountedSQL`) are added back: that form leaves out the words that stand in for hidden parts, so a count shows nothing of the hidden text.
+A live count of a listed project counts that same form, so a hidden line counts alike whether its project's counts are kept or counted live.
 Send the match of the chosen words and the read of the counts unnamed, so that no run takes a generic plan: one does not know the project, and the other makes the vector of the chosen words again for each row of the checked item.
 A term-statistics pass applies the queued changes where it can, because a count of every item again costs far more, so both must give the same counts.
 Count every queued change that a term-statistics pass's snapshot sees before the pass moves `refreshed_at`, because the related-item check of a release before the kept word counts takes each older item of its own issue or document as counted and subtracts it.

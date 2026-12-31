@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -176,33 +175,14 @@ func TestAnIssueCreateGoesInUncheckedWhenItsRepeatedDuplicateGateRunsPastItsBoun
 			_ = held.Rollback(context.Background())
 		}
 	})
-	mark := len(trace.Recorded())
 	answered := apitest.CreateIssueOnTheSide(t, handler, map[string]any{
 		"project": "SCHEMA", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": apitest.DuplicateSpecAstrolabe + "\n\n:::callout{#c1}\nRecord each offset.\n:::\n",
 	})
 	ctx := testwait.Context(t)
-	start := termSetStart(t)
-	waiting := testwait.UntilBeforeAnswer(t, "a statement of the repeated gate to wait for search_items", "the create", answered, func() (waitingStatement, bool) {
-		return statementWaitingForSearchItems(t, ctx, database, trace.Recorded()[mark:])
-	})
-	if !strings.HasPrefix(waiting.SQL, start) {
-		t.Fatalf("the repeated gate first waits for search_items in a statement that is not a set statement of the terms step: %s", waiting)
-	}
+	waiting := termSetWaitingForSearchItems(t, ctx, database, trace, "the repeated gate", answered)
 	fake.Set(fake.Now().Add(bound))
-	ended := testwait.Until(t, "the repeated gate's set statement to end at its bound", func() (apitest.StatementTraceEvent, bool) {
-		events := trace.Recorded()[mark:]
-		index := slices.IndexFunc(events, func(event apitest.StatementTraceEvent) bool {
-			return event.Ended && int(event.Pid) == waiting.Pid && event.Sql == waiting.SQL
-		})
-		if index < 0 {
-			return apitest.StatementTraceEvent{}, false
-		}
-		return events[index], true
-	})
-	if ended.Err == nil {
-		t.Fatalf("the set statement that %s ended with no error at its bound", waiting)
-	}
+	requireTermSetEndedInError(t, trace, waiting, "at its bound")
 	if err := held.Rollback(context.Background()); err != nil {
 		t.Fatalf("release search_items: %v", err)
 	}

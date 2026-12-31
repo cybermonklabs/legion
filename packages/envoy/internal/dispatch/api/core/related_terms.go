@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -347,10 +348,11 @@ func relatedUnreadRowsOf(viewer, seen string) string {
     from search_items s
     join comments c on c.id = ` + store.CastableUUID("s.id") + `
    where s.project_key = $2 and s.kind = 'comment' and ` + relatedTermRowWorded + `
+     and s.author->>'id' = ` + store.QuoteLiteral(contracts.DispatchStatusCommentActor) + `
      and ` + refs.StatusCommentAuthorSQL("s.author") + ` and ` + refs.ViewerHidesProjectsSQL(viewer) + `
      and ` + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, seen) + `
      and ` + notHeld
-	picked := `s.search @@ (select string_agg(quote_literal(l.lexeme), ' | ')::tsquery from unnest($1::text[]) l (lexeme))`
+	picked := `cardinality(` + relatedTermPickedOf("tsvector_to_array(s.search)") + `) > 0`
 	return `unread as materialized (
   ` + status + `
      and s.search @@ (select h.query from hidden_keys h)
@@ -373,13 +375,13 @@ func relatedTermPickedOf(lexemes string) string {
 var relatedTermSetSQL = relatedTermSetOf("", "")
 
 var relatedTermShownSetSQL = relatedTermSetOf(`,
-`+relatedHiddenKeysOf("$5")+`,
-`+relatedUnreadRowsOf("$5", "$6"), `
+`+relatedHiddenKeysOf("$6")+`,
+`+relatedUnreadRowsOf("$6", "$5"), `
   union all
   select u.lexeme, -1 from unread r cross join lateral unnest(`+relatedTermPickedOf("r.stored")+`) u (lexeme)
   union all
   select u.lexeme, 1 from unread r
-   cross join lateral unnest(`+relatedTermPickedOf("tsvector_to_array("+searchStatusCommentVectorSQL(refs.StatusCommentCountedSQL("r.body", "$5"))+")")+`) u (lexeme)
+   cross join lateral unnest(`+relatedTermPickedOf("tsvector_to_array("+searchStatusCommentVectorSQL(refs.StatusCommentCountedSQL("r.body", "$6"))+")")+`) u (lexeme)
    where r.body is not null`)
 
 func relatedTermSetOf(unread, changes string) string {
@@ -521,16 +523,16 @@ func queryRelatedTermSet(
 	who model.Actor, viewer model.Viewer,
 ) (*int, map[string]int, error) {
 	arguments := []any{lexemes, project, exclude.issueKey, exclude.artifact()}
+	withViewer := append(slices.Clone(arguments), refs.VisibilityArg(who), access.VisibilityArgument(viewer))
 	set, counts, read := relatedTermSetSQL, relatedTermCountsSQL, arguments
 	if !viewer.All {
-		set, counts = relatedTermShownSetSQL, relatedTermShownCountsSQL
-		read = append(slices.Clone(arguments), access.VisibilityArgument(viewer), refs.VisibilityArg(who))
+		set, counts, read = relatedTermShownSetSQL, relatedTermShownCountsSQL, withViewer
 	}
 	items, df, err := queryRelatedTermCounts(ctx, q, set, append([]any{pgx.QueryExecModeCacheDescribe}, read...)...)
 	if err != nil || items != nil {
 		return items, df, err
 	}
-	return queryRelatedTermCounts(ctx, q, counts, append(arguments, refs.VisibilityArg(who), access.VisibilityArgument(viewer))...)
+	return queryRelatedTermCounts(ctx, q, counts, withViewer...)
 }
 
 func queryRelatedTermCounts(ctx context.Context, q store.Queryer, statement string, arguments ...any) (*int, map[string]int, error) {

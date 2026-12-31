@@ -504,7 +504,7 @@ const OwnerReadsSearchCoverage store.OwnerRule = "read the search coverage count
 
 var ErrCoverageNotForCaller = errors.New("the search coverage report counts the items of every project, and this caller is not an open member who may read every project")
 
-var callerReadsEveryRow = `select coalesce(current_setting('dispatch.request_role', true), '') not in ('` + store.RequestRole + `', '` + store.OpenRole + `')
+const callerReadsEveryRow = `select coalesce(current_setting('dispatch.request_role', true), '') not in ('` + store.RequestRole + `', '` + store.OpenRole + `')
 	or (public.dispatch_viewer_open() and public.dispatch_search_sees_every_project())`
 
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {

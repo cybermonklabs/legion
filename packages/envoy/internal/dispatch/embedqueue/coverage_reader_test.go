@@ -127,12 +127,12 @@ func requireRefused(t *testing.T, stage string, sent *storetest.SentStatements, 
 	}
 }
 
-func requireStillReport(t *testing.T, stage string, want, got func() []string) {
+func requireStillReport(t *testing.T, stage string, database, requests *store.Store, viewer store.Viewer, identity string) {
 	t.Helper()
 	for range 5 {
-		before := want()
-		read := got()
-		if after := want(); !slices.Equal(before, after) {
+		before := ownerReport(t, database, identity)
+		read := renderedReport(callerCoverage(t, requests, viewer, identity))
+		if after := ownerReport(t, database, identity); !slices.Equal(before, after) {
 			continue
 		}
 		if !slices.Equal(read, before) {
@@ -140,7 +140,7 @@ func requireStillReport(t *testing.T, stage string, want, got func() []string) {
 		}
 		return
 	}
-	t.Fatalf("%s: the wanted report changed between its two reads in each of 5 tries, so no try compared the caller's report with one that held still", stage)
+	t.Fatalf("%s: the owner's report changed between its two reads in each of 5 tries, so no try compared the caller's report with one that held still", stage)
 }
 
 func readWithTheRequestsRights(t *testing.T, requests *store.Store, viewer store.Viewer, statement string, extra ...any) error {
@@ -194,9 +194,7 @@ func TestTheReportIsTheOwnersForAReaderOfEveryRow(t *testing.T) {
 	closeReportFunctions(t, database)
 	requirePermissionDenied(t, "the kept counts' read", readWithTheRequestsRights(t, requests, viewer, coverageReadStatement), keptReportTables...)
 	for _, identity := range []string{configuredIdentity, ""} {
-		requireStillReport(t, fmt.Sprintf("identity %q, the kept counts closed to requests", identity),
-			func() []string { return ownerReport(t, database, identity) },
-			func() []string { return renderedReport(callerCoverage(t, requests, viewer, identity)) })
+		requireStillReport(t, fmt.Sprintf("identity %q, the kept counts closed to requests", identity), database, requests, viewer, identity)
 	}
 }
 
@@ -224,9 +222,7 @@ func TestTheReportReadsTheClosedMarksAsTheOwner(t *testing.T) {
 	requirePermissionDenied(t, "the head's read with the marks closed",
 		readWithTheRequestsRights(t, requests, viewer, upkeepCoverageReadStatement, upkeep.OwnSources), markTables...)
 	for _, identity := range []string{configuredIdentity, foreignIdentity, ""} {
-		requireStillReport(t, fmt.Sprintf("identity %q, the marks closed to requests", identity),
-			func() []string { return ownerReport(t, database, identity) },
-			func() []string { return renderedReport(callerCoverage(t, requests, viewer, identity)) })
+		requireStillReport(t, fmt.Sprintf("identity %q, the marks closed to requests", identity), database, requests, viewer, identity)
 	}
 
 	closeToRequests(t, database, upkeepReportTables...)
@@ -234,9 +230,7 @@ func TestTheReportReadsTheClosedMarksAsTheOwner(t *testing.T) {
 	requirePermissionDenied(t, "the head's read with every source closed",
 		readWithTheRequestsRights(t, requests, viewer, upkeepCoverageReadStatement, upkeep.OwnSources), slices.Concat(markTables, upkeepReportTables)...)
 	for _, identity := range []string{configuredIdentity, ""} {
-		requireStillReport(t, fmt.Sprintf("identity %q, every source closed to requests", identity),
-			func() []string { return ownerReport(t, database, identity) },
-			func() []string { return renderedReport(callerCoverage(t, requests, viewer, identity)) })
+		requireStillReport(t, fmt.Sprintf("identity %q, every source closed to requests", identity), database, requests, viewer, identity)
 	}
 }
 
@@ -394,9 +388,7 @@ func requireTheCallersRowsIn(t *testing.T, world coverageWorld) {
 	}
 	requireTheOwnersReportFor := func(stage string, viewer store.Viewer) {
 		t.Helper()
-		requireStillReport(t, fmt.Sprintf("%s: the report as %s for %+v", stage, store.RequestRole, viewer),
-			func() []string { return ownerReport(t, database, configuredIdentity) },
-			func() []string { return renderedReport(callerCoverage(t, requests, viewer, configuredIdentity)) })
+		requireStillReport(t, fmt.Sprintf("%s: the report as %s for %+v", stage, store.RequestRole, viewer), database, requests, viewer, configuredIdentity)
 		requireOwnersRead(t, sent, requests, viewer, world.ownerRead)
 	}
 	requireOneAnswerEach := func(stage string) {

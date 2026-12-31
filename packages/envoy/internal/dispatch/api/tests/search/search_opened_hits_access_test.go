@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -189,16 +190,15 @@ func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne
 
 	const off = "every project public, the policies off, on the owner's pool"
 	policiesOff := answers(off, handler)
+	makerOf := map[string]string{}
+	for _, search := range searches {
+		makerOf[search.name] = search.maker
+	}
 	for key, answer := range policiesOff {
-		want := apicode.SearchRecordNotYours
-		for _, search := range searches {
-			if search.name == key.search && search.maker == key.reader {
-				want = apicode.Code{}
-			}
-		}
-		if want.IsZero() && answer.Status != http.StatusCreated || !want.IsZero() && (answer.Status != want.Status() || !strings.Contains(answer.Body, want.Name())) {
+		own, refused := makerOf[key.search] == key.reader, apicode.SearchRecordNotYours
+		if own && answer.Status != http.StatusCreated || !own && (answer.Status != refused.Status() || !strings.Contains(answer.Body, refused.Name())) {
 			t.Errorf("%s: %s %s opens a hit of %s and gets %d %s, want 201 for the maker and %s for everybody else",
-				off, key.version, key.reader, key.search, answer.Status, answer.Body, apicode.SearchRecordNotYours.Name())
+				off, key.version, key.reader, key.search, answer.Status, answer.Body, refused.Name())
 		}
 	}
 	requests := servedOnRequestRole(t, database, served, openedHitRoutes...)
@@ -498,12 +498,8 @@ func TestAnAskHitsSnippetOriginKeepsItsIndexUnderTheRequestRole(t *testing.T) {
 	bobs := searchAnswerOf(t, requests, searchesJudgedByTheSearchTests, "bob")
 	requests.require(t, "HIDDEN private", store.RequestRole)
 	withoutRank := func(hit map[string]json.RawMessage) string {
-		kept := map[string]json.RawMessage{}
-		for name, value := range hit {
-			if name != "rank" {
-				kept[name] = value
-			}
-		}
+		kept := maps.Clone(hit)
+		delete(kept, "rank")
 		return encodedJSON(t, kept)
 	}
 	var wantHits []string

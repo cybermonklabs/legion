@@ -1317,21 +1317,19 @@ const seededReader = "reader@example.com"
 const missingItemID = "00000000-0000-4000-8000-000000000000"
 
 var placedTables = []struct{ name, projects string }{
-	{"comments", `
-		select t.id::text, coalesce(i.project_key, a.project_key, ai.project_key)
-		  from comments t
-		  left join issues i on i.key = t.issue_key
-		  left join artifacts a on a.id = t.artifact_id
-		  left join issues ai on ai.key = a.issue_key
-		 where coalesce(i.project_key, a.project_key, ai.project_key) is not null`},
-	{"asks", `
-		select t.id::text, coalesce(i.project_key, a.project_key, ai.project_key)
-		  from asks t
-		  left join issues i on i.key = t.issue_key
-		  left join artifacts a on a.id = t.artifact_id
-		  left join issues ai on ai.key = a.issue_key
-		 where coalesce(i.project_key, a.project_key, ai.project_key) is not null`},
+	{"comments", placedByIssueOrArtifact("comments")},
+	{"asks", placedByIssueOrArtifact("asks")},
 	{"messages", `select t.id::text, i.project_key from messages t join issues i on i.key = t.issue_key`},
+}
+
+func placedByIssueOrArtifact(table string) string {
+	return `
+		select t.id::text, coalesce(i.project_key, a.project_key, ai.project_key)
+		  from ` + table + ` t
+		  left join issues i on i.key = t.issue_key
+		  left join artifacts a on a.id = t.artifact_id
+		  left join issues ai on ai.key = a.issue_key
+		 where coalesce(i.project_key, a.project_key, ai.project_key) is not null`
 }
 
 type placedRows struct {
