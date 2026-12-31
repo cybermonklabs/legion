@@ -38,6 +38,7 @@ import {
 import { KeptPanel } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
 import { ShortcutHelp } from "./ShortcutHelp";
+import { DOCUMENT_PLACE, holdKeysOfALostText } from "./typing-hold";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -153,6 +154,39 @@ test("a stored value that does not parse as a list of times reads as no reloads 
     { reloads: true, value: '"3"', after: [now] },
     { reloads: true, value: `[null, "x", ${now}]`, after: [now, now] },
   ]);
+});
+
+test("a chunk failure's reload keeps the hold of a person who had the cursor in a document", () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const stop = holdKeysOfALostText();
+  const place = document.createElement("section");
+  place.setAttribute(DOCUMENT_PLACE, "artifact-1");
+  const text = document.createElement("div");
+  text.className = "ProseMirror";
+  text.contentEditable = "true";
+  text.tabIndex = 0;
+  place.append(text);
+  document.body.append(place);
+  try {
+    text.focus();
+    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    expect(reload).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new Event("pagehide"));
+    place.remove();
+    stop();
+    const stopAfterTheLoad = holdKeysOfALostText();
+    const key = new KeyboardEvent("keydown", { cancelable: true, key: "a" });
+    window.dispatchEvent(key);
+    stopAfterTheLoad();
+    expect(key.defaultPrevented).toBe(true);
+  } finally {
+    stop();
+    place.remove();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
 });
 
 test("a chunk that fails while the page is being left does not reload over the navigation", () => {
