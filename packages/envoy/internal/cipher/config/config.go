@@ -170,7 +170,8 @@ type Config struct {
 	// BROKER_API_ACCOUNTS: the accounts that call the broker's named-caller routes — the approval
 	// routes Dispatch's server calls on a person's behalf, the introspection route a resource server
 	// reads one of the broker's access tokens back through, the grant-log route a quarterly access
-	// review reads the broker's audit trail through, and the GitHub App operations route —
+	// review reads the broker's audit trail through, the GitHub App operations route, and the group
+	// members route a sync tells the broker every group's members through —
 	// whitespace-separated <caller>=<account> entries.
 	// An account is a Kubernetes service account, written as the subject a projected token carries
 	// and, where the entry names the issuers its token is taken from, =<issuer name>[,<issuer
@@ -196,17 +197,21 @@ type Config struct {
 	// Either token is refused if it lives longer than an hour from its issue, as a service's login
 	// token is. A project's default Google accounts and Google-managed service agents are refused here
 	// as they are in BROKER_VM_SERVICES, since a token from one proves nothing about which machine is
-	// asking. The caller's name decides what the account may do, and the broker knows five: dispatch
-	// reaches every one of those routes but the grant log, the ten Dispatch's server relays a
-	// person's decisions and reads through as well as introspection and every App operation;
+	// asking. The caller's name decides what the account may do, and the broker knows six: dispatch
+	// reaches every one of those routes but the grant log and the group members route, the ten
+	// Dispatch's server relays a person's decisions and reads through as well as introspection and
+	// every App operation;
 	// listener reaches introspection alone, since the Envoy listener reads a token back and relays
 	// no decision, and may say there which session it is about to serve; token-reader reaches
 	// introspection alone too, for every other service that reads a token back; access-review reaches
 	// GET /v1/grant-log alone, which answers every audit row of a closed period, so whoever runs the
 	// quarterly review reads the whole trail and can decide nothing, release no secret value and write
-	// no row; and legion-daemond, the Legion daemons'
+	// no row; legion-daemond, the Legion daemons'
 	// service, reaches the App operations that read the App and its installations alone
-	// (BROKER_GITHUB_APP_OPERATIONS binds it to its App). Dispatch's server is deliberately not
+	// (BROKER_GITHUB_APP_OPERATIONS binds it to its App); and group-sync, the sync that tells the
+	// broker every group's members, reaches PUT /v1/groups alone, where it replaces the set the
+	// broker keeps in its store (no admission check reads that set yet; BROKER_DIRECTORY_ACCOUNT's
+	// reader still decides who is a member). Dispatch's server is deliberately not
 	// given the grant log: it already holds approval authority over every person's secrets, and the
 	// review is a reader, so the two stay
 	// separate names and separate accounts. A name the broker does not know refuses the boot naming
@@ -273,8 +278,9 @@ type Config struct {
 	// The broker's edge (BROKER_EDGE_LISTEN_ADDR) refuses a machine login naming an address on any
 	// of them or on a subdomain of one, as it refuses one on BROKER_SIGNIN_DOMAIN, and serves no
 	// token of a machine login whose person is on one, so nobody on the internet can name or use a
-	// person of the Workspace there; nothing else reads it. Unset, the Workspace is
-	// BROKER_SIGNIN_DOMAIN alone. An empty entry, or one that is no lowercase domain name, refuses
+	// person of the Workspace there. projectaccess.Members takes a person for a colleague by an address
+	// on one of these domains, as on BROKER_SIGNIN_DOMAIN, where Dispatch names no kind for them. Unset, the
+	// Workspace is BROKER_SIGNIN_DOMAIN alone. An empty entry, or one that is no lowercase domain name, refuses
 	// the start naming its position, and BROKER_SIGNIN=off refuses it, since that broker names no
 	// Workspace.
 	SignInWorkspaceDomains []string
@@ -1130,8 +1136,8 @@ type Config struct {
 	EnvoyWakeTokenFile string
 	// BROKER_ENVOY_WAKE_NATS_URLS: comma-separated NATS URLs of the hub that the wake lane is
 	// published on, for a broker whose NATS auth service is off or answers another hub. It turns
-	// that service neither on nor off. A URL that carries user info, a query or a fragment refuses
-	// the start. Unset, the lane uses BROKER_NATS_URLS. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
+	// that service neither on nor off. An entry is refused at start as one of BROKER_NATS_URLS is.
+	// Unset, the lane uses BROKER_NATS_URLS. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
 	EnvoyWakeURLs []string
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
@@ -1167,7 +1173,7 @@ type Config struct {
 	// entries by its list, never with its text.
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
-	// listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
+	// dispatch-listener, listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
 	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
 	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
 	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
@@ -1207,9 +1213,25 @@ type Config struct {
 	// takes no machine id and refuses -;
 	// consumer-drill, the one job that manages the drill durable and reads the notification
 	// stream (natsgrant.ConsumerDrill); its entry takes no machine id and requires *;
+	// catchup-store and catchup-answer, the two logins of the read service, whose one account has an
+	// entry of each: the first writes the presences (natsgrant.CatchupStore) and the second answers the
+	// sessions' heartbeats (natsgrant.CatchupAnswer), each asked for by the CONNECT user of its kind's
+	// name (natscred.CatchupStoreUser, natscred.CatchupAnswerUser). They take no machine id and require
+	// * and a Kubernetes ServiceAccount, and a release from before them refuses to start on either;
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
+	// role-service, the role service, which takes each role send and hands it to a listener or
+	// webhook-listener entry of scope * (natsgrant.RoleService, natsgrant.RolePassListener): it
+	// takes no machine id, requires * and uses the CONNECT user role-service
+	// (natscred.RoleServiceUser). A release from before this kind refuses to start on it, so take
+	// the entry out before the auth service goes back to one. A dispatch entry sends to a role
+	// and asks who holds one under its machine id (natsgrant.RoleDispatch), which two accounts of
+	// one Dispatch may both name. Each listener entry calls the role service under its machine id
+	// and the projects of its entry (natsgrant.RoleListener);
+	// role-storage, the role service's storage identity (natsgrant.RoleStorage): it takes no
+	// machine id, requires * and uses the CONNECT user role-storage (natscred.RoleStorageUser), so
+	// its account may also hold the entry of the role service's other sign-in;
 	// audit-read, the reader of the hub's JetStream audit events, whose grant subscribes to those
 	// alone (natsgrant.AuditRead), and audit-drill and audit-drill-control, whose grants delete one
 	// stream that cannot exist (natsgrant.AuditDrill, natsgrant.AuditDrillControl): each takes no
@@ -1219,9 +1241,11 @@ type Config struct {
 	// grant lists the hub's connections and ends them (natsgrant.ConnectionCut): it takes no machine id
 	// and requires * and a Kubernetes ServiceAccount, uses the CONNECT user connection-cut, and is refused
 	// while the writer hold is held;
-	// session-move, the tool that moves a session's mail to its other path, which calls
-	// /v1/nats/sessions with its platform token as the operator does: its entry takes no machine id
-	// and requires *, and has no grant, so the hub refuses its connection;
+	// session-move, the tool that moves a session's mail to its other path, which also calls
+	// /v1/nats/sessions with its platform token as the operator does, and whose grant writes the
+	// records of moves, reads the stores that a move is decided on and subscribes its own inbox
+	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
+	// account can write any session's record, so only an administrator may be able to start it;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which

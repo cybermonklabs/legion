@@ -90,6 +90,42 @@ func TestALateFullIsNotRemembered(t *testing.T) {
 	}
 }
 
+func TestALateYesKeepsOnlyThatTheProjectExists(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		later time.Duration
+	}{
+		{"asked after there was no such project", projectaccess.CacheTTL},
+		{"asked at the same moment", 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			st := storetest.Open(t)
+			dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+			r, other := keepingClientOf(dispatch, st), keepingClientOf(dispatch, st)
+			r.readAll(t, map[string][]string{keptBob: {"NEWP"}})
+			r.clock.advance(row.later)
+			dispatch.SetRow("NEWP", projectaccesstest.Row{Visibility: "private", Owner: keptCarol, Listed: []string{keptAda}})
+			dispatch.WhileOnItsWay("NEWP", func() {
+				loses(context.WithoutCancel(t.Context()), t, st, wire.AccessLoss{Person: keptAda, Project: "PRIV"})
+			})
+			if answer, err := r.client.Access(t.Context(), "NEWP", keptAda); err != nil || !answer.Visible {
+				t.Fatalf("Access(NEWP, ada), whose answer the loss overtook, = %+v, %v; want Dispatch's yes", answer, err)
+			}
+			if lines := r.warned("broker: Dispatch's answer of whether a person may see a project could not be kept", keptAda); len(lines) != 0 {
+				t.Errorf("the answer that the loss overtook is logged as a failed write: %v", lines)
+			}
+			dispatch.SetDown(true)
+			r.clock.advance(projectaccess.CacheTTL)
+			for _, person := range []string{keptAda, keptBob} {
+				r.hidden(t, "NEWP", person, "while Dispatch is down, after a yes that the loss overtook")
+				other.hidden(t, "NEWP", person, "at another copy, after a yes that the loss overtook")
+			}
+		})
+	}
+}
+
 // keeperWithoutNone fails to keep that a person is no member.
 type keeperWithoutNone struct{ projectaccess.Keeper }
 

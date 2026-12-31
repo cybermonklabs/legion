@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -11,59 +13,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func openSessionTuplesStore(t *testing.T) (*Store, RowSecurityList) {
-	t.Helper()
-	database := openTestStore(t)
-	classes := graphPropagationClasses()
-	installPropagation(t, database, classes, graphRowSecurityTables...)
-	setSessionHistory(t, database, "-infinity")
-	for _, project := range []string{"ALPHA", "BETA"} {
-		plant(t, database, "projects", map[string]any{"key": project})
-	}
-	applySessionTuplesControl(t, database, classes)
-	return database, classes
-}
-
 func sessionTupleNode(t *testing.T, database *Store, kind, id string) {
 	t.Helper()
 	changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		values ($1::text, $2::text, $1::text, 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`, kind, id)
-}
-
-func sessionTupleSeed(t *testing.T, database *Store, session string, incoming, outgoing, values int) {
-	t.Helper()
-	changeRow(t, database, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select 'person', 'carol', 'mentions', 'session', $1::text, '2026-12-27'::timestamptz + n * interval '1 microsecond', '{"kind":"user","id":"carol"}', 0
-		from generate_series(1, $2::integer) n`, session, incoming)
-	changeRow(t, database, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select 'session', $1::text, 'mentions', 'person', 'carol', '2026-12-27'::timestamptz + n * interval '1 microsecond', '{"kind":"user","id":"carol"}', 0
-		from generate_series(1, $2::integer) n`, session, outgoing)
-	changeRow(t, database, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select 'session', $1::text, 'attribute', 'value', n::text, now(), '{"kind":"user","id":"carol"}', 0
-		from generate_series(1, $2::integer) n`, session, values)
-}
-
-func sessionTupleUse(t *testing.T, database *Store, session, project string) {
-	t.Helper()
-	settled, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: session, Person: "carol", Project: project, Projects: []string{project}, Broker: true})
-	if err != nil || !settled {
-		t.Fatalf("record session %s: settled=%t error=%v", session, settled, err)
-	}
-}
-
-func sessionTupleMarked(t *testing.T, database *Store, session string) bool {
-	t.Helper()
-	var marked bool
-	if err := database.Pool.QueryRow(t.Context(), "select "+SessionTuplesMarkedSQL("$1"), session).Scan(&marked); err != nil {
-		t.Fatal(err)
-	}
-	return marked
 }
 
 func drainSessionTupleTest(t *testing.T, database *Store, session string, rows int) int {
@@ -376,7 +336,7 @@ func TestSessionTuplesMarksAreServerOnly(t *testing.T) {
 	}
 	ctx := WithViewer(t.Context(), Viewer{Person: "carol", Open: true})
 	for _, query := range []string{`select * from session_tuple_marks`, `update session_tuple_marks set done=1`, `delete from session_tuple_marks`, `insert into session_tuple_marks(session_id) values('request')`} {
-		if _, err := request.Exec(ctx, query); !ReadSQLState(err).Is("42501") {
+		if _, err := request.Exec(ctx, query); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			t.Fatalf("request %s: %v, want 42501", query, err)
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
@@ -31,7 +32,7 @@ const (
 	otherPreparationName    = "other_preparation"
 	otherPreparationSQL     = "select $1::int * 2 /* other preparation */"
 	unpreparedStatementSQL  = "select $1::int + 1 /* prepared for the first time */"
-	missingPreparationState = "26000"
+	missingPreparationState = pgerrcode.InvalidSQLStatementName
 )
 
 type preparationFaults struct {
@@ -165,8 +166,8 @@ func requireOneBackend(t *testing.T, pool *pgxpool.Pool) func(when string) {
 func requireFailedDescribe(t *testing.T, err error, code, message string) {
 	t.Helper()
 	failed, preparing := errors.AsType[*pgconn.PrepareError](err)
-	refused, answered := errors.AsType[*pgconn.PgError](err)
-	if !preparing || !failed.ParseComplete || !answered || refused.Code != code || !strings.Contains(refused.Message, message) {
+	refused := ReadSQLState(err)
+	if !preparing || !failed.ParseComplete || !refused.Is(code) || !strings.Contains(refused.PgError().Message, message) {
 		t.Fatalf("the statement answered %v, want its preparation to fail after its Parse with SQLSTATE %s %q", err, code, message)
 	}
 }
@@ -238,8 +239,8 @@ func TestAFailedDescribeLeavesItsBackendUsable(t *testing.T) {
 	}{
 		{name: "the server refuses the Describe", pool: "requests", answer: missingPreparation(), code: missingPreparationState, message: "does not exist"},
 		{name: "the server refuses the Describe on a separate pool", pool: "rooms", answer: missingPreparation(), code: missingPreparationState, message: "does not exist"},
-		{name: "the server's cancel ends the Describe", pool: "requests", answer: sleepingPreparation(), leaves: true, code: "57014", message: "due to user request"},
-		{name: "a live client's statement timeout ends the Describe", pool: "requests", answer: sleepingPreparation(), timeout: "500ms", code: "57014", message: "due to statement timeout"},
+		{name: "the server's cancel ends the Describe", pool: "requests", answer: sleepingPreparation(), leaves: true, code: pgerrcode.QueryCanceled, message: "due to user request"},
+		{name: "a live client's statement timeout ends the Describe", pool: "requests", answer: sleepingPreparation(), timeout: "500ms", code: pgerrcode.QueryCanceled, message: "due to statement timeout"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			opened, faults, wire := failedPreparationPool(t, database)
@@ -485,7 +486,7 @@ func TestADescribeThatTimesOutAsItsClientLeavesKeepsItsBackend(t *testing.T) {
 	held := testwait.Receive(t, "the server's cancel at the proxy", proxy.Held)
 	awaitIdle(t, database.Pool, held.PID)
 	proxy.Forward(t, held)
-	requireFailedDescribe(t, request.Answer(t, "the statement whose Describe timed out"), "57014", "due to statement timeout")
+	requireFailedDescribe(t, request.Answer(t, "the statement whose Describe timed out"), pgerrcode.QueryCanceled, "due to statement timeout")
 	requirePreparationsUsable(t, pool.pool, wire, sameBackend)
 }
 

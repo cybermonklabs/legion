@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,7 +46,7 @@ func TestACookieDocumentSocketClosesThoughABearerRidesBesideIt(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	rig := testserver.NewDocumentSocketTokenRig(t, heartbeat, fake, withBrokerTokenServer)
 	rig.CreateSpec(t)
-	read := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+rig.ArtifactID+"/text", nil)
+	read := httptest.NewRequest(http.MethodGet, "/api/v2/artifacts/"+rig.ArtifactID+"?include=text", nil)
 	read.AddCookie(rig.Cookie)
 	response := httptest.NewRecorder()
 	rig.Api.ServeHTTP(response, read)
@@ -137,7 +138,7 @@ func TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller(t *testi
 	if err := api.ServerCallerStillResolvesForTest(rig.Served, request); err != nil {
 		t.Fatalf("the broker's answer for the token alone refused it (%v), want it live", err)
 	}
-	if err := api.ServerDocumentSocketStillResolvesForTest(rig.Served, request); !errors.Is(err, api.ErrSocketNotAdmittedForTest) {
+	if err := api.ServerDocumentSocketStillResolvesForTest(rig.Served, request); !errors.Is(err, documents.ErrSocketNotAdmittedForTest) {
 		t.Fatalf("a broker token's heartbeat with no caller decided answered %v, want errSocketNotAdmitted", err)
 	}
 }

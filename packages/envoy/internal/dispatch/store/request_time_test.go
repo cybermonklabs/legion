@@ -97,8 +97,7 @@ func TestARequestsLineCountsEveryStatementItRanAndTheirTime(t *testing.T) {
 			if !errors.As(err, &preprocessing) || preprocessing.SQL() != invalidSQL {
 				t.Errorf("failed batch error = %v, want preparation failure for %q", err, invalidSQL)
 			}
-			var postgres *pgconn.PgError
-			if !errors.As(err, &postgres) || postgres.Code != pgerrcode.UndefinedColumn {
+			if !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
 				t.Errorf("failed batch error = %v, want the raw undefined-column PgError", err)
 			}
 			must("roll back the failed batch's transaction", tx.Rollback(ctx))
