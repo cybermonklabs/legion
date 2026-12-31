@@ -133,6 +133,10 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
 		inserted: make(map[string]bool),
+		messages: make(map[string]*message),
+		writers:  make(map[part]written),
+		claims:   make(map[string][]written),
+		saved:    make(map[string]bool),
 		passed:   make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
 		poked:    make(chan struct{}, 1),
@@ -163,6 +167,10 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	}
 	r := newRunner(settings, kept)
 	r.program, r.host, r.daemon = program, host, daemon
+	r.readWriters()
+	if err := r.completeProofs(); err != nil {
+		return err
+	}
 	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
 		r.items = r.heldItems()
 	}
@@ -206,9 +214,15 @@ type runner struct {
 	failed       *turn
 	ended        []journal.End
 	unshown      map[string]*turn
+	writers      map[part]written
+	claims       map[string][]written
+	saved        map[string]bool
+	played       part
 	untaken      map[string]bool
 	items        []*item
 	inserted     map[string]bool
+	commands     map[string]bool
+	messages     map[string]*message
 	running      []journal.Held
 	cut          []journal.Held
 	dead         bool
@@ -240,6 +254,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.serve(life, listener) })
 	work.Go(func() { r.tryAgain(life) })
 	work.Go(func() { r.insert(life) })
+	work.Go(func() { r.readUnread(life) })
 	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
 
@@ -396,7 +411,9 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
 	}
 	opened := journal.Conversation{ID: string(session.ID()), Directory: r.settings.Directory}
-	if known, _ := r.journal.Conversation(); opened != known {
+	known, _ := r.journal.Conversation()
+	opened.New = r.settings.Conversation == "" || known.New && known.ID == opened.ID
+	if opened != known {
 		if err := r.failure(r.journal.SetConversation(opened)); err != nil {
 			return err
 		}
@@ -405,7 +422,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID
 	r.daemon.Opened(r)
-	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions())
+	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions(), sourcesOf(opened))
 	if !r.owes() {
 		r.calls = nil
 	}
