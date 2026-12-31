@@ -14,6 +14,7 @@ type SearchTestOptions struct {
 	SearchItemsWorkerRuns     bool
 	Embedder                  embed.Embedder
 	HedgeEmbedder             embed.Embedder
+	Reranking                 core.SearchReranking
 	SearchHedgeAfter          time.Duration
 	SearchAddedIssues         bool
 	SlotWait                  time.Duration
