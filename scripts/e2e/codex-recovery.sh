@@ -576,10 +576,10 @@ def closed_recovery_workflow(workflow, scope, authorization):
     return attempts if closed else None
 
 
-def verify_final_stop(workflow, events, authorization):
-    status = None
+def verify_stopped_events(page, authorization, statuses):
+    status = statuses[-1] if statuses else None
     reopened = f"owned issue {authorization['issue']} reopened after its confirmed stop"
-    for event in events:
+    for event in page:
         if event["type"] == "issue.reopened":
             raise CleanupReopened(reopened)
         change = event_status_change(event, "stopped")
@@ -589,7 +589,7 @@ def verify_final_stop(workflow, events, authorization):
             status = change
         if event["seq"] == authorization["last_seq"]:
             require(status == authorization["status"], "final census history contradicts its cleanup authorization")
-    require(status == workflow["status"], "final census workflow contradicts its stop history")
+        statuses.append(status)
 
 
 def census_after_stop(read, work, scope, captures, accepted, authorization, settle):
@@ -598,38 +598,57 @@ def census_after_stop(read, work, scope, captures, accepted, authorization, sett
     evidence_dir = work / "stopped"
     evidence_dir.mkdir(mode=0o700)
     deadline = time.monotonic() + settle
+    observed_history = captures[-1][-1]
+    workflow_statuses = {}
+
+    def read_workflow(label):
+        workflow = read(workflow_path)
+        (evidence_dir / f"workflow-{label}.json").write_text(json.dumps(workflow), encoding="utf-8")
+        attempts = closed_recovery_workflow(workflow, scope, authorization)
+        revision, status = workflow["revision"], workflow["status"]
+        if revision >= authorization["last_seq"]:
+            require(workflow_statuses.setdefault(revision, status) == status,
+                    "stopped workflow status changed at the same revision")
+        return workflow, attempts
+
     while True:
-        first = read(workflow_path)
-        (evidence_dir / "workflow-before.json").write_text(json.dumps(first), encoding="utf-8")
-        attempts = closed_recovery_workflow(first, scope, authorization)
+        first, attempts = read_workflow("before")
         reason = "recovery task slots are still open after issue stop"
         if first["revision"] < authorization["last_seq"]:
             reason = "final census read an older workflow revision than its cleanup authorization"
         elif attempts is not None:
-            events = []
-            while len(events) < first["revision"]:
-                page = read(f"/api/v1/issues/{issue}/events?after={len(events)}&limit=200")
-                verify_event_page(page, issue, "stopped", len(events))
-                events.extend(page)
-                if len(page) < 200:
-                    break
-            (evidence_dir / "events.json").write_text(json.dumps(events), encoding="utf-8")
-            second = read(workflow_path)
-            (evidence_dir / "workflow-after.json").write_text(json.dumps(second), encoding="utf-8")
-            closed = closed_recovery_workflow(second, scope, authorization)
-            if closed is not None and len(events) == first["revision"] == second["revision"]:
-                require(first["status"] == second["status"], "stopped workflow status changed at the same revision")
-                verify_final_stop(second, events, authorization)
+            events, statuses = [], []
+            try:
+                while len(events) < first["revision"]:
+                    page = read(f"/api/v1/issues/{issue}/events?after={len(events)}&limit=200")
+                    verify_event_page(page, issue, "stopped", len(events))
+                    events.extend(page)
+                    verify_stopped_events(page, authorization, statuses)
+                    if len(page) < 200:
+                        break
+            finally:
+                if len(events) >= len(observed_history):
+                    (evidence_dir / "events.json").write_text(json.dumps(events), encoding="utf-8")
+            overlap = min(len(events), len(observed_history))
+            require(events[:overlap] == observed_history[:overlap], "stopped event history changed the observed prefix")
+            if len(events) > len(observed_history):
+                observed_history = events
+            second, closed = read_workflow("after")
+            for revision, status in workflow_statuses.items():
+                if revision <= len(statuses):
+                    require(statuses[revision - 1] == status, "final census workflow contradicts its stop history")
+            newest = max(len(observed_history), max(workflow_statuses))
+            if closed is not None and len(events) == first["revision"] == second["revision"] == newest:
                 require(run_identities(first) == run_identities(second), "stopped workflow identity changed during census")
                 attempts = closed
                 break
             reason = "stopped workflow and dense event history did not reach one stable revision"
+            if min(first["revision"], second["revision"]) < newest:
+                reason = "final census did not confirm the newest observed issue revision"
         remaining = deadline - time.monotonic()
         require(remaining > 0, reason)
         time.sleep(min(remaining, 1))
     attribute_acceptances(second, events, "stopped")
-    earlier_events = captures[-1][-1]
-    require(events[:len(earlier_events)] == earlier_events, "stopped event history lost or changed the observed prefix")
     identities = run_identities(second)
     require(all(identities.get(run) == identity for capture in captures
                 for run, identity in run_identities(capture[0]["workflow"]).items()),
@@ -1492,6 +1511,9 @@ if program == "dispatch":
             events = state["native_events"]
             if state["state"] == "cleaned" and state.get("census"):
                 events = json.loads((stopped_capture() / "events.json").read_text())
+                if fault in ("reopen-during-census", "stopped-history-regressed"):
+                    if int((root / "workflow-reads").read_text()) > 2:
+                        events = events[:3]
             output(events[cursor:cursor + limit])
         sys.exit(0)
 
@@ -1511,6 +1533,12 @@ if program == "dispatch":
             else:
                 assert path.path == f'/api/v2/issues/{state["issue"]}/workflow' and not path.query
                 data = json.loads((stopped_capture() / "controller-receipts.json").read_text())["workflow"]
+                if fault in ("reopen-during-census", "stopped-history-regressed"):
+                    reads = root / "workflow-reads"
+                    count = int(reads.read_text()) + 1 if reads.exists() else 1
+                    reads.write_text(str(count))
+                    if count != 2:
+                        data.update(revision=3, status="backlog")
             body = json.dumps(data).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -1662,6 +1690,7 @@ elif command == "cleanup":
         "newer-stopped-history", "earlier-reopen", "receipt-without-authorization",
         "late-reopen", "late-close", "stale-stopped-workflow", "conflicting-stop-authorization",
         "conflicting-stopped-workflow",
+        "reopen-during-census", "stopped-history-regressed",
     )
     assert ("--abort" in args) != clean
     if clean:
@@ -1706,7 +1735,7 @@ elif command == "capture" and option("--label") == "stopped":
     if fault == "stop-duplicate":
         events.append(dict(seq=len(events) + 1, issue_key=issue, type="workflow.report.accepted",
                            payload=dict(run="attempt-a", receipt="receipt-after-later")))
-    if fault == "late-reopen":
+    if fault in ("late-reopen", "reopen-during-census"):
         for change in ("todo", "backlog"):
             events.append(dict(seq=len(events) + 1, issue_key=issue, type="issue.updated",
                                payload=dict(status=change, changed=["status"])))
@@ -1714,6 +1743,8 @@ elif command == "capture" and option("--label") == "stopped":
         events.append(dict(seq=len(events) + 1, issue_key=issue, type="issue.closed", payload=dict(status="done")))
         if fault == "late-close":
             status = "done"
+    if fault == "stopped-history-regressed":
+        events.append(dict(seq=len(events) + 1, issue_key=issue, type="comment.created", payload={}))
     if fault == "stale-stopped-workflow":
         events.pop()
     if fault == "conflicting-stop-authorization":
@@ -2000,7 +2031,7 @@ def self_test(part=None):
                 check(proof["event"]["actor"]["id"] == env["DISPATCH_SESSION_ID"] and proof["issue"]["last_seq"] == 1,
                       "self-test lost-create did not reconcile the untouched issue")
             if fault in ("late-reopen", "late-close", "stale-stopped-workflow", "conflicting-stop-authorization",
-                         "conflicting-stopped-workflow"):
+                         "conflicting-stopped-workflow", "reopen-during-census", "stopped-history-regressed"):
                 receipt = read_json(work / "staging" / "cleanup.json")
                 expected_receipt = ("EXAMPLE-1", "backlog", 3, [], [])
                 check(tuple(receipt[field] for field in ("issue", "status", "last_seq", "pulls", "branches"))
@@ -2125,6 +2156,8 @@ def self_test(part=None):
         probe("agent", "stale-stopped-workflow", 2, "final census read an older workflow revision")
         probe("agent", "conflicting-stop-authorization", 2, "final census history contradicts its cleanup authorization")
         probe("agent", "conflicting-stopped-workflow", 2, "final census workflow contradicts its stop history")
+        probe("agent", "reopen-during-census", 2, "reopened after its confirmed stop")
+        probe("agent", "stopped-history-regressed", 2, "final census did not confirm the newest observed issue revision")
         probe(None, "none", 0, "ok replacement EXAMPLE-4")
         report_probes()
 
