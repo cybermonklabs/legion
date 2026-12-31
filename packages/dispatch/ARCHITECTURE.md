@@ -120,6 +120,7 @@ Each concern goes through one module (paths under `web/src/`):
   A Control+M that the hold has heard still leads out where the cursor is back before the Tab, because the line asked for both keys.
   The page scrolls to the returned cursor only where the cursor was in view as it left, so that somebody who had scrolled away to read, then or since, stays at what they read.
   A reload that the page starts by itself, or that the line's own Reload starts, keeps the hold and the place in `sessionStorage` for the next load of the same address; that load takes them out, so no later one finds them.
+  The reload for another person who signed in keeps neither.
   They are written as the page goes and not as the reload is asked for, because the person types on in the old page until the server answers; `features/shell/save-before-reload.ts` says that a reload is the page's own.
   The value goes from an older build to a newer one each time, so the load checks its shape and takes one that does not fit for none.
   The page that loaded may draw no document, as with a row of an issue's page that nobody edits yet, so `features/shell/hear-keys-first.ts` brings the line at the head of the page along where a hold came over a reload, and imports it after the listeners stand, because a module that it named would run before them.
@@ -172,12 +173,11 @@ Each concern goes through one module (paths under `web/src/`):
   Where the pane itself says that the text is loading or could not be loaded, the reason beside the Inbox's Approve is for a screen reader alone.
   Beside an open comparison with the current text, a failed or refused read of that text, but not its first load, holds Approve, Request changes and their Retry, whichever chip shows it.
   The request comes with the Inbox's list, which can be read again without the document, so a request that names a newer version asks for its document once.
-  Until the document's read names that version, Request changes sends nothing either, because Dispatch records it at the version of the request.
   Where the document's first read fails, the pane draws the request's card, which sends no answer and still asks back.
   Once Dispatch refuses the document, none of them sends anything until it can be read again, and once it refuses any document of an approval request, the Inbox's Approve does not.
   An approval request that is drawn as a question's card (`AskCard` or `DashboardAskBody`), as on the Dashboard, in the Conversation, in the margin or in the Inbox drawer, does not read its document, so it still sends; Dispatch refuses a reader who lost access.
   Request changes in the Inbox also waits for the visible text, and sends nothing while a read of any document of its request is old, failed or refused.
-  That holds its first press, Send request for changes in the card's foot, and the Retry of a request for changes that has stopped; none of the three waits for the first read of another document of the request.
+  In the card, that holds its first press, Send request for changes in the foot, and the Retry of a request for changes that has stopped; none of the three waits for the first read of another document of the request.
   A kept versionless review keeps its document read, other covered documents and shown text with it, so Retry in the corner notice is held while one of those reads is old or refused, also after the document's controls have gone or the page has loaded again.
   It does not compare the version that the reader saw with the newest one, so it can send a request for changes that was made on an earlier version.
   Retry of a stopped review waits until those reads are loaded; the corner notice tells the reader to open its page, and Discard stays available.
