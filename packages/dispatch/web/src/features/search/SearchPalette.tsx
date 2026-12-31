@@ -62,8 +62,8 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
+import { KeyHints } from "../shell/KeyHints";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
-import { KeyHints } from "../shell/ShortcutHelp";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
 import { useAnswerCardPreview } from "./AnswerCardPreference";
@@ -886,9 +886,7 @@ function PaletteDialog({
             <div className="shrink-0 p-3">
               <QueryError
                 message="Search failed."
-                onRetry={() => {
-                  void search.refetch();
-                }}
+                onRetry={() => search.refetch()}
                 retrying={search.isFetching}
               />
             </div>
@@ -906,9 +904,7 @@ function PaletteDialog({
             <div className="shrink-0 p-3">
               <QueryError
                 message="Could not load projects."
-                onRetry={() => {
-                  void projects.refetch();
-                }}
+                onRetry={() => projects.refetch()}
                 retrying={projects.isFetching}
               />
             </div>

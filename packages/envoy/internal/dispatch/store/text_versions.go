@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -285,7 +285,7 @@ var WritingClientBackend = ClientBackend + `
                and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
                and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
             or a.application_name = '` + SearchIndexStepApplicationName + `' and k.objsubid = 2
-               and k.classid = ` + strconv.Itoa(int(duty.LeaseNamespace)) + `::oid
+               and k.classid = ` + strconv.Itoa(int(advisorystore.LeaseNamespace)) + `::oid
                and k.objid = hashtext('` + searchIndexCompactionLease + `')::oid))`
 
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
