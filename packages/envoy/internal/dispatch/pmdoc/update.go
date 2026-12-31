@@ -194,6 +194,7 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 	blank := firstHeld(ychildren, 0, len(ychildren)) == len(ychildren)
 	inserted := 0 // the texts that frag holds in front of ychildren[y] and ychildren does not
 	leftFactor, comparedLeft := 0, -1
+	rightFactor, comparedRight := 0, -1
 
 	for y < yEnd && p < pEnd {
 		leftY := ychildren[y]
@@ -231,13 +232,14 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 			if comparedLeft != y {
 				leftFactor, comparedLeft = computeChildEqualityFactor(leftElement, leftP.element, buffers.unchanged), y
 			}
-			leftUnchanged := buffers.unchanged[leftP.element] == leftElement
-			if leftUnchanged && len(rightP.element.Children) <= leftFactor ||
-				computeChildEqualityFactor(rightElement, rightP.element, buffers.unchanged) <= leftFactor {
-				rightMatches = false
-			} else {
-				leftMatches = false
+			leftWins := buffers.unchanged[leftP.element] == leftElement && len(rightP.element.Children) <= leftFactor
+			if !leftWins {
+				if comparedRight != yEnd {
+					rightFactor, comparedRight = computeChildEqualityFactor(rightElement, rightP.element, buffers.unchanged), yEnd
+				}
+				leftWins = rightFactor <= leftFactor
 			}
+			leftMatches, rightMatches = leftWins, !leftWins
 		}
 
 		switch {
