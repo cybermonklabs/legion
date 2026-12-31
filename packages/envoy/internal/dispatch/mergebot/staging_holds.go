@@ -1,6 +1,9 @@
 package mergebot
 
-import "context"
+import (
+	"context"
+	"slices"
+)
 
 type StagingHoldReader interface {
 	StagingHold(context.Context, string, []Member) (StagingHold, error)
@@ -109,15 +112,13 @@ func splitByStagingHolds(members []Member, base string, holds []StagingMemberHol
 		if _, held := blocked[m.Number]; held {
 			continue
 		}
-		if h, held := blocked[m.Lower]; held {
+		i := slices.IndexFunc(holds, func(h StagingMemberHold) bool {
+			return h.OneMember && h.blocks(base, cooldowns) && sameStagingMembers(h.Members, []Member{m})
+		})
+		if i >= 0 {
+			blocked[m.Number] = holds[i]
+		} else if h, held := blocked[m.Lower]; held {
 			blocked[m.Number] = h
-			continue
-		}
-		for _, h := range holds {
-			if h.OneMember && h.blocks(base, cooldowns) && sameStagingMembers(h.Members, []Member{m}) {
-				blocked[m.Number] = h
-				break
-			}
 		}
 	}
 	if len(blocked) == 0 {
