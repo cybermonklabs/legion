@@ -53,7 +53,7 @@ const claimColumnsBeforeBootRelaunch = `select c.token, c.project, c.tree, c.iss
 	c.step_at, c.turn_started_at, c.step_tool, c.step_call_id, c.step_args_bytes,
 	c.step_args_hash, c.step_started_at, c.step_ended_at,
 	c.activity_at, c.activity_background, c.activity_background_since, c.activity_kinds, c.activity_next_reminder_at,
-	c.start_phase, c.start_generation, c.start_plan_task, c.session_agent, c.launch_failure_times, c.readmissions,
+	c.start_phase, c.start_generation, c.start_plan_task, c.session_agent, c.launch_failure_times, c.child_architect_retry_times, c.readmissions,
 	c.completed_phase_session, c.completed_phase_generation, c.completed_phase_name, c.completed_phase_task, c.completed_phase_entry,
 	c.work_revision, c.work_revision_op, c.completed_phase_revision,
 	c.process_ended_at, c.process_ended_generation, c.process_turn_start, c.process_turn_closed_at,
@@ -377,6 +377,10 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 	if launchFailureTimes == nil {
 		launchFailureTimes = []time.Time{}
 	}
+	childArchitectRetryTimes := c.ChildArchitectRetryTimes
+	if childArchitectRetryTimes == nil {
+		childArchitectRetryTimes = []time.Time{}
+	}
 	readmissions := []byte("{}")
 	if len(c.Readmissions) > 0 {
 		if readmissions, err = json.Marshal(c.Readmissions); err != nil {
@@ -437,12 +441,13 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		starting_since,
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
-		release_stopped, terminal_capability_hash, terminal_capability_generation, stopped_start_row, native_task_start_binding, boot_relaunch_owed)
+		release_stopped, terminal_capability_hash, terminal_capability_generation, stopped_start_row, native_task_start_binding, boot_relaunch_owed,
+		child_architect_retry_times)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -539,6 +544,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		session_agent = excluded.session_agent,
 		role_entries = excluded.role_entries,
 		launch_failure_times = excluded.launch_failure_times,
+		child_architect_retry_times = excluded.child_architect_retry_times,
 		readmissions = excluded.readmissions,
 		wake_place = excluded.wake_place,
 		answered_model = excluded.answered_model,
@@ -624,7 +630,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
 		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
-		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled,
+		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled, childArchitectRetryTimes,
 	).Scan(&over)
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1503,7 +1509,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&stepAt, &turnStarted, &c.Step.Tool, &c.Step.CallID, &c.Step.ArgsBytes,
 		&c.Step.ArgsHash, &stepStarted, &stepEnded,
 		&reportedAt, &c.ActivityBackground, &backgroundSince, &kinds, &reminderAt,
-		&startPhase, &startGeneration, &startPlanTask, &sessionAgent, &c.LaunchFailureTimes, &readmissions,
+		&startPhase, &startGeneration, &startPlanTask, &sessionAgent, &c.LaunchFailureTimes, &c.ChildArchitectRetryTimes, &readmissions,
 		&c.CompletedPhase.Session, &completedGeneration, &completedPhase, &c.CompletedPhase.PlanTask, &c.CompletedPhase.Entry,
 		&workRevision, &c.WorkRevisionOp, &completionRevision,
 		&processEnded, &endedGeneration, &endedTurn, &endedTurnClosed, &turnBefore, &startOwed,
@@ -1547,6 +1553,9 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	}
 	if len(c.LaunchFailureTimes) == 0 {
 		c.LaunchFailureTimes = nil
+	}
+	if len(c.ChildArchitectRetryTimes) == 0 {
+		c.ChildArchitectRetryTimes = nil
 	}
 	if err := json.Unmarshal(readmissions, &c.Readmissions); err != nil {
 		return supervise.Claim{}, fmt.Errorf("read the re-admissions of claim %s: %w", token, err)

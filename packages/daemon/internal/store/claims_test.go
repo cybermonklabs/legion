@@ -950,6 +950,35 @@ func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
 	sameClaim(t, got, want)
 }
 
+func TestAChildArchitectsRetryTimesRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-architect")
+	want.State, want.Locator = supervise.StateLaunching, nil
+	want.ChildArchitectRetryTimes = []time.Time{at(4), at(17)}
+	if _, err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	got := onlyClaim(t, store)
+	if !slices.EqualFunc(got.ChildArchitectRetryTimes, want.ChildArchitectRetryTimes, time.Time.Equal) {
+		t.Fatalf("the claim read back the retries %v, want %v", got.ChildArchitectRetryTimes, want.ChildArchitectRetryTimes)
+	}
+	got.ChildArchitectRetryTimes, want.ChildArchitectRetryTimes = nil, nil
+	sameClaim(t, got, want)
+
+	if _, err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim with no retries: %v", err)
+	}
+	if stored := rowsAsText(t, store, `select child_architect_retry_times::text from claims where token = $1`,
+		string(want.Token)); !slices.Equal(stored, []string{"{}"}) {
+		t.Fatalf("the column holds %q for a claim that counts no retry, want the empty array", stored)
+	}
+	if got = onlyClaim(t, store); got.ChildArchitectRetryTimes != nil {
+		t.Fatalf("a claim that counts no retry read back %#v, want no slice", got.ChildArchitectRetryTimes)
+	}
+}
+
 func TestAReviewersLaunchHeadRoundTrips(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

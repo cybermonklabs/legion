@@ -115,6 +115,7 @@ type Claim struct {
 	Over                         bool `json:"-"`
 	Budgets                      Budgets
 	LaunchFailureTimes           []time.Time
+	ChildArchitectRetryTimes     []time.Time
 	Readmissions                 Readmissions
 	Failure                      string
 	PodEnd                       string

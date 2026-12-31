@@ -1,0 +1,21 @@
+-- 20261231055516_claims_child_architect_retry_times.up.sql — when the automatic retries of a failed
+-- child architect launched within the last hour.
+--
+-- claims.child_architect_retry_times is supervise.Claim.ChildArchitectRetryTimes: the moment each
+-- automatic retry of a failed child architect launched, oldest first, kept for an hour. The delay of
+-- the claim's next automatic retry is the launch backoff doubled once for each retry in the hour
+-- before its failure, up to the backoff's cap (supervise.ChildArchitectRetryAt). The agent's ready
+-- leaves the column, so an architect that comes up and fails again waits longer each time. The
+-- column keeps that count across a daemon restart. Every row the table already holds takes the
+-- empty array, which counts no retry.
+--
+-- An older daemon names each claims column it reads and writes, so it neither reads nor writes this
+-- one and runs on as before. Run the way back with every daemon of the database stopped, before the
+-- older image starts. What it costs: after a roll forward, a child architect that keeps failing
+-- starts again from the first retry's delay.
+--
+-- begin;
+-- alter table claims drop column if exists child_architect_retry_times;
+-- delete from schema_version where version = 20261231055516;
+-- commit;
+alter table claims add column child_architect_retry_times timestamptz[] not null default '{}';

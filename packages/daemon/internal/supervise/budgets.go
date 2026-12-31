@@ -200,20 +200,35 @@ func LaunchRetryAt(deps *Deps, c Claim) (time.Time, bool) {
 }
 
 // ChildArchitectRetryAt reports when the automatic retry of a failed child architect becomes due. The delay
-// is the launch backoff, doubled until it covers the time the claim spent failing since it was last ready,
-// and capped where the launch backoff stops doubling.
+// is the launch backoff, doubled for each automatic retry of the claim in the hour before its failure, and
+// capped where the launch backoff stops doubling.
 func ChildArchitectRetryAt(deps *Deps, c Claim) (time.Time, bool) {
 	base := deps.Timeouts.LaunchBackoff
 	if base <= 0 || c.FailedAt.IsZero() {
 		return time.Time{}, false
 	}
-	down := c.FailedAt.Sub(c.LastReady)
 	failures := 1
-	for backoff.Step(base, failures) < down && backoff.Step(base, failures+1) > backoff.Step(base, failures) {
-		failures++
+	for _, at := range c.ChildArchitectRetryTimes {
+		if !at.After(c.FailedAt) && c.FailedAt.Sub(at) < launchFailureWindow {
+			failures++
+		}
 	}
 	due := c.FailedAt.Add(backoff.Step(base, failures))
 	return due, deps.Clock.Now().Before(due)
+}
+
+func (m *Machine) noteChildArchitectRetry() {
+	now, failed := m.deps.Clock.Now(), m.claim.FailedAt
+	var kept []time.Time
+	for _, at := range m.claim.ChildArchitectRetryTimes {
+		if !failed.IsZero() && at.After(failed) {
+			return
+		}
+		if now.Sub(at) < launchFailureWindow {
+			kept = append(kept, at)
+		}
+	}
+	m.claim.ChildArchitectRetryTimes = append(kept, now)
 }
 
 func LaunchHeldForFailures(deps *Deps, c *Claim, charging bool) bool {

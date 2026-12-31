@@ -87,6 +87,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the four counts a failed claim failed with, read against the limits in `settings`, served inside the failure record, which is where a reader acts on them; the launch-failure count also stands beside the registration deadline while a machine watches the claim's process"},
 	{Field: "LaunchFailureTimes", Column: ColumnWithheld,
 		Reason: "the supervisor's own record of when the claim's launches failed within the hour, which its hold reads; the claim's `wake` names a held launch as `launch-held` with the moment the hold ends, which is where a reader acts on it"},
+	{Field: "ChildArchitectRetryTimes", Column: ColumnWithheld,
+		Reason: "the supervisor's own record of when the automatic retries of a failed child architect launched within the hour, which sizes the delay of its next retry; the child architect's failure notice to its parent is where a reader acts on a failure"},
 	{Field: "Readmissions", Column: ColumnWithheld,
 		Reason: "the supervisor's own record of the newest person's re-admission of each issue whose reset of the claim's hour of failed launches it took, so a replay of one, or an older one of its issue, resets nothing; a reader acts on the claim's `wake` and on the issue's `status`, never on this fence"},
 	{Field: "Failure", Column: ColumnAgents, Keys: []string{"failure.detail"},

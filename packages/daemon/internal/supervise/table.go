@@ -2216,6 +2216,9 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 				"failed", m.claim.Budgets, "budgets", budgets, "cause", m.claim.FailureCause)
 		}
 		m.claim.Budgets, m.claim.PendingCause = budgets, ""
+		if isRetry && retried.FailedLaunch != nil {
+			m.noteChildArchitectRetry()
+		}
 		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
 		m.claim.LeakCheckCause = ""
 		switch ev := ev.(type) {

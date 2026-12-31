@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -844,19 +845,26 @@ func TestAStartThatCarriesWorkRelaunchesAFailedChildArchitectWithTaskLaunchHisto
 
 func TestAFailedChildArchitectWhoseFailureChargedNoLaunchFailureIsRetriedAfterAnIncreasingDelay(t *testing.T) {
 	t.Parallel()
+	const tooLarge = "launch refused, charged no launch failure: the architect's system prompt is too large"
+	const provider = "a provider error that cannot clear ended the turn: invalid_api_key"
 	for _, tc := range []struct {
 		name      string
 		cause     supervise.FailureCause
 		failure   string
-		readyFor  time.Duration
+		retriedAt []time.Duration
 		wantDelay time.Duration
 	}{
-		{name: "a system prompt too large to launch, never ready", cause: supervise.CauseLaunchRefused,
-			failure: "launch refused, charged no launch failure: the architect's system prompt is too large", wantDelay: 64 * time.Second},
-		{name: "a permanent provider error, ready a second before it", cause: supervise.CauseProviderError,
-			failure: "a provider error that cannot clear ended the turn: invalid_api_key", readyFor: time.Second, wantDelay: 2 * time.Second},
-		{name: "a permanent provider error, ready five seconds before it", cause: supervise.CauseProviderError,
-			failure: "a provider error that cannot clear ended the turn: invalid_api_key", readyFor: 5 * time.Second, wantDelay: 8 * time.Second},
+		{name: "a system prompt too large to launch, no retry before it", cause: supervise.CauseLaunchRefused,
+			failure: tooLarge, wantDelay: 2 * time.Second},
+		{name: "a permanent provider error, one retry in the hour before it", cause: supervise.CauseProviderError,
+			failure: provider, retriedAt: []time.Duration{-time.Minute}, wantDelay: 4 * time.Second},
+		{name: "a permanent provider error, three retries in the hour before it", cause: supervise.CauseProviderError,
+			failure: provider, retriedAt: []time.Duration{-50 * time.Minute, -10 * time.Minute, -time.Second}, wantDelay: 16 * time.Second},
+		{name: "a system prompt too large to launch, seven retries in the hour before it", cause: supervise.CauseLaunchRefused,
+			failure: tooLarge, retriedAt: []time.Duration{-7 * time.Minute, -6 * time.Minute, -5 * time.Minute, -4 * time.Minute,
+				-3 * time.Minute, -2 * time.Minute, -time.Minute}, wantDelay: 64 * time.Second},
+		{name: "a permanent provider error, its retries more than an hour before it", cause: supervise.CauseProviderError,
+			failure: provider, retriedAt: []time.Duration{-2 * time.Hour, -time.Hour}, wantDelay: 2 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -873,8 +881,8 @@ func TestAFailedChildArchitectWhoseFailureChargedNoLaunchFailureIsRetriedAfterAn
 			failed := supervise.Claim{Token: mustClaimToken(t, child.Key, claim.RoleArchitect), Project: "legion", Tree: root.Key,
 				Issue: child.Key, Role: claim.RoleArchitect, State: supervise.StateFailed, Generation: 2,
 				Failure: tc.failure, FailureCause: tc.cause, FailedAt: failedAt}
-			if tc.readyFor != 0 {
-				failed.LastReady = failedAt.Add(-tc.readyFor)
+			for _, ago := range tc.retriedAt {
+				failed.ChildArchitectRetryTimes = append(failed.ChildArchitectRetryTimes, failedAt.Add(ago))
 			}
 			machine, _, err := createPinnedForTest(t, rig.sup, rig.ctx, failed)
 			if err != nil {
@@ -902,6 +910,17 @@ func TestAFailedChildArchitectWhoseFailureChargedNoLaunchFailureIsRetriedAfterAn
 				len(launchesSince(rig.rt, failed.Token, 0)) != 1 {
 				t.Fatalf("%s after its failure the architect is %+v with launches %+v, want one launch in generation %d",
 					tc.wantDelay, got, launchesSince(rig.rt, failed.Token, 0), failed.Generation+1)
+			}
+			retriedAt := failedAt.Add(tc.wantDelay)
+			var wantRetries []time.Time
+			for _, at := range failed.ChildArchitectRetryTimes {
+				if retriedAt.Sub(at) < time.Hour {
+					wantRetries = append(wantRetries, at)
+				}
+			}
+			wantRetries = append(wantRetries, retriedAt)
+			if got := machine.Claim().ChildArchitectRetryTimes; !slices.EqualFunc(got, wantRetries, time.Time.Equal) {
+				t.Fatalf("the retried architect records the retries %v, want %v: those of the last hour and this one", got, wantRetries)
 			}
 		})
 	}
