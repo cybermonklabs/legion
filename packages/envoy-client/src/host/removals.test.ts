@@ -307,6 +307,48 @@ describe("an unsubscribe request", () => {
     expect(savedFollows(viewOf(first.records)).state?.topics).toEqual([ISSUE]);
   });
 
+  test("waits for its save while an unsubscribe of its topic is answered: that call's debt is cleared, and only an older follow is overtaken", async () => {
+    const f = removalHost();
+    f.owed.add(TOPIC);
+    const answer = Promise.withResolvers<UnfollowAnswer>();
+    const saved = Promise.withResolvers<void>();
+    const { claim } = f.host;
+    const removals = createRemovals({
+      ...f.host,
+      claim: async (...asked) => {
+        await saved.promise;
+        return await claim(...asked);
+      },
+    });
+    const unsubscribing = removeTopics(f.turns, {
+      topics: [TOPIC],
+      turn: f.turns.remove([TOPIC]),
+      isFollowed: (topic) => f.followed.has(topic),
+      send: () => answer.promise,
+      cleared: f.host.cleared,
+    });
+    const older = f.turns.wait([TOPIC], ASKED);
+    const carried = removals.carryOut(REQUEST);
+    await settled();
+    const newer = f.turns.wait([TOPIC], ASKED);
+    const overtaken = () => [older, newer].map(({ isOvertaken }) => isOvertaken(TOPIC));
+
+    answer.resolve("committed");
+    await unsubscribing;
+    expect({ owed: [...f.owed], overtaken: overtaken() }).toEqual({
+      owed: [],
+      overtaken: [true, false],
+    });
+    f.follow(TOPIC);
+    newer.end();
+    saved.resolve();
+    await carried;
+    expect({ followed: [...f.followed], overtaken: overtaken() }).toEqual({
+      followed: [TOPIC],
+      overtaken: [false, false],
+    });
+  });
+
   test("whose save failed leaves the time of a follow, and a follow that waits", async () => {
     const f = removalHost();
     f.follow(TOPIC, ASKED);
@@ -924,6 +966,29 @@ describe("a session's own removal", () => {
     newer(turns);
     f.answer.resolve("committed");
     await removing;
+    expect(f.cleared).toEqual([[TEAM]]);
+  });
+
+  test("clears the debt of a topic for which a newer follow only waits, also where that follow is given up", async () => {
+    for (const givesUp of [false, true]) {
+      const turns = createTopicTurns();
+      const f = ownRemoval(turns, [ISSUE, TEAM]);
+      const removing = f.ask();
+      const waiting = turns.wait([OTHER_ISSUE], ASKED);
+      if (givesUp) waiting.end();
+      f.answer.resolve("committed");
+      await removing;
+      expect(f.cleared).toEqual([[ISSUE, TEAM]]);
+    }
+  });
+
+  test("keeps the debt of a topic that the call left out for a follow that waits", async () => {
+    const turns = createTopicTurns();
+    const f = ownRemoval(turns, [ISSUE, TEAM]);
+    turns.wait([ISSUE], ASKED);
+    f.followed.add(ISSUE);
+    f.answer.resolve("committed");
+    expect(await f.ask()).toMatchObject({ went: [TEAM], stayed: [ISSUE] });
     expect(f.cleared).toEqual([[TEAM]]);
   });
 

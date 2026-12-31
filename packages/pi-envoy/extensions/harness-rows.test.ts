@@ -1214,6 +1214,53 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
     }
   });
 
+  test("a removal that the listener confirmed leaves no debt, though a newer follow waited then and was unfollowed before its turn", async () => {
+    const sessionID = "ses_rows_paid_debt";
+    const issue = "notifications.dispatch.issue.INFRA.INFRA-79";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 151 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      await acted(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [issue] })
+      );
+      const held = listener.holdNext(
+        ({ op, topics }) => op === "subscribe" && topics.includes(issue),
+        "before-apply"
+      );
+      const { pending: repeated } = await subscribe(scheduler, host, "repeated", [issue]);
+      await held.reached;
+      await scheduler.inject("p1:removal", () =>
+        dispatchRemoval(host, "rows-paid-debt", 1, host.process.now(), [issue])
+      );
+      await takeFrame(scheduler, host);
+      const { pending: newer } = await subscribe(scheduler, host, "newer", [issue]);
+      const { pending: removing } = await act(scheduler, host, "unfollow", () =>
+        host.tool("envoy_unsubscribe", { topics: [issue] })
+      );
+      held.release();
+      const [, late] = await scheduler.settled(
+        "p1's calls",
+        Promise.all([repeated, newer, removing])
+      );
+      await scheduler.settle();
+
+      expect({
+        added: late.details.added,
+        confirmed: listener.log().filter(removes(issue)).length,
+        owed: savedIn(entries).state?.unfollowed,
+        registered: registered(listener, sessionID, issue),
+      }).toEqual({ added: [], confirmed: 1, owed: undefined, registered: false });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
   test("an unfollow of everything also ends a follow that still waits behind another one", async () => {
     const sessionID = "ses_rows_all_waiting";
     const listener = createListenerModel();

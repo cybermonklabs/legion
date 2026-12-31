@@ -181,6 +181,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   `removalTopics` makes the list of an unsubscribe once, with the base of a wildcard and both spellings, and `removeTopics` leaves out what is followed again and sends nothing where nothing is left.
   A list that the client widened would take off a base that is still followed beside its wildcard, or bring one back that was unfollowed.
   A removal that the listener has not confirmed is a debt, and each host says for each kind of removal where that debt is saved or why it has none.
+  The listener's answer ends the debt of each topic that the call named, unless the topic was followed again since (`isFollowedAgain`).
+  A follow that only waits does not keep that debt, since it saves its own state when it is carried out.
+  A topic that the call left out keeps its debt.
   The saved list of owed unfollows also names the topics that only a running task subagent follows, since a crash would leave them at the listener.
   In memory the delivery ledger keeps the two apart (`relayedSubjects`), so the end of a subagent clears no unfollow that the session still owes.
   A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
