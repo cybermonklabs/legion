@@ -10,6 +10,6 @@
 --
 -- begin;
 -- alter table task_agent_launches drop column design_versions, drop column design_versions_at;
--- delete from schema_version where version = 20261231141008;
+-- delete from schema_version where version = 20261231152846;
 -- commit;
 alter table task_agent_launches add column design_versions jsonb, add column design_versions_at timestamptz;
