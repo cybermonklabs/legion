@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (map[string]int, error) {
@@ -182,22 +185,53 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	return roster.Sessions, true
 }
 
+func projectsNamedByRole(claim string) []string {
+	project, role := contracts.ParseRoleClaimKey(claim)
+	named := []string{project, contracts.RoleProject(role)}
+	if _, issue, _, ok := legionclaim.CutClaimToken(role); ok {
+		if project, ok := contracts.IssueProject(issue); ok {
+			named = append(named, project)
+		}
+	}
+	return slices.DeleteFunc(named, func(project string) bool { return project == contracts.NoProject })
+}
+
 func (s *server) withoutHiddenRoles(ctx context.Context, sessions []envoy.Session) ([]envoy.Session, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil || viewer.All || !viewer.AnyPrivate {
 		return sessions, err
 	}
-	var roles []string
+	var projects []string
 	for _, session := range sessions {
-		roles = append(roles, session.Roles...)
+		for _, role := range session.Roles {
+			for _, project := range projectsNamedByRole(role) {
+				if !slices.Contains(projects, project) {
+					projects = append(projects, project)
+				}
+			}
+		}
 	}
-	hidden, err := core.HiddenRoles(ctx, s.Database(), viewer, roles)
-	if err != nil || len(hidden) == 0 {
-		return sessions, err
+	if len(projects) == 0 {
+		return sessions, nil
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select named.key from unnest($1::text[]) named(key) where not `+
+		access.RoleProjectClause("named.key", "$2"), projects, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)
+	}
+	hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)
+	}
+	if len(hidden) == 0 {
+		return sessions, nil
 	}
 	shown := slices.Clone(sessions)
 	for index := range shown {
-		shown[index].Roles = slices.DeleteFunc(slices.Clone(shown[index].Roles), func(role string) bool { return hidden[role] })
+		shown[index].Roles = slices.DeleteFunc(slices.Clone(shown[index].Roles), func(role string) bool {
+			return slices.ContainsFunc(projectsNamedByRole(role), func(project string) bool { return slices.Contains(hidden, project) })
+		})
 	}
 	return shown, nil
 }
@@ -218,7 +252,7 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	if err != nil {
 		return rosterVisibility{}, err
 	}
-	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), ids, viewer)
+	seen, err := s.projectVisibleSessions(ctx, ids, viewer)
 	if err != nil {
 		return rosterVisibility{}, err
 	}
@@ -248,6 +282,33 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 		}
 	}
 	return result, nil
+}
+
+func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
+	seen := make(map[string]bool, len(ids))
+	if access.SeesEveryRow(viewer) || len(ids) == 0 {
+		for _, id := range ids {
+			seen[id] = true
+		}
+		return seen, nil
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	rows, err := s.Deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan a session the caller sees: %w", err)
+		}
+		seen[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate the sessions the caller sees: %w", err)
+	}
+	return seen, nil
 }
 
 const ownedPodSessionsStatement = `select listed.id
