@@ -603,7 +603,7 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		return bootForecast{}, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
 	}
 	for token, root := range roots {
-		unknown, err := r.taskImportHoldsStart(ctx, token)
+		unknown, err := r.taskImportHoldsStart(ctx, root.issue, token)
 		starts := false
 		if err == nil && unknown == "" {
 			starts, unknown, err = r.releasedArchitectStarts(ctx, root.issue, token, root.released, root.route)
@@ -622,7 +622,7 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 	return forecast, nil
 }
 
-func (r *outbox) taskImportHoldsStart(ctx context.Context, token claim.Token) (string, error) {
+func (r *outbox) taskImportHoldsStart(ctx context.Context, issue record.Issue, token claim.Token) (string, error) {
 	if r.taskStore == nil {
 		return "", nil
 	}
@@ -630,7 +630,7 @@ func (r *outbox) taskImportHoldsStart(ctx context.Context, token claim.Token) (s
 	if err != nil || !found {
 		return "", err
 	}
-	c.State, c.ProjectReleaseStopped, c.Locator = supervise.StateQueued, true, nil
+	c.State, c.ProjectReleaseStopped, c.Locator, c.Tree = supervise.StateQueued, true, nil, issue.Tree
 	pending, err := pendingArchitectTaskImport(ctx, r.taskStore, c)
 	if err != nil {
 		return "", fmt.Errorf("read whether a task import holds the start of %s: %w", token, err)
