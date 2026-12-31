@@ -2,13 +2,15 @@
 -- 20261231143500_session_projects_session_bytes.up.sql
 --
 -- The index behind the read of which agents of a list a caller sees (access.RosterSessionsSQL):
--- the projects that each of the sessions wrote in.
--- It holds the ids by their bytes. The database's collation makes each comparison slower, and that
+-- the projects that each of the sessions wrote in. 20261231143501 and 20261231143502 build its two
+-- others.
+-- They hold the ids by their bytes. The database's collation makes each comparison slower, and that
 -- read makes several for each id of a list that can hold tens of thousands.
 --
--- It goes out one release before the form of that read that compares by bytes, which needs it:
--- without it that form compares each row of the table with each id of the list. On a database whose
--- table is larger than the run builds in place, the run records the build as owed, and the
+-- They go out one release before the form of that read that compares by bytes, which needs them:
+-- without them that form compares each row of a table with each id of the list. No read uses them
+-- yet. On a database whose table is larger than the run builds in place, or where the small builds
+-- have used up the time that the step gives them, the run records the build as owed, and the
 -- background job of a process whose roles include `worker` builds it once the process serves
 -- (store/background-index-builds.md).
 --
