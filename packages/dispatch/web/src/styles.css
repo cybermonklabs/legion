@@ -1282,3 +1282,6 @@ html[data-issue-page-drawn]
 .dispatch-doc code::after {
   content: none;
 }
+
+/* INFRA-9347 plant p11-foot-after-status-audit: a fault the stub rows must catch. */
+[id$="-panel"].max-h-72 { max-height: none !important; overflow: visible !important; }
