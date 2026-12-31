@@ -81,7 +81,8 @@ The job knows an index by its schema and its name held apart (`store.IndexName`)
 `platform.RunIndexBuildOverdueCheck`, the `index build overdue check` job of every role, reads `Store.OwedIndexes` and `Store.DeclaredIndexes` as the process starts and then once an hour (`platform.IndexBuildOverdueEvery`), in every process, whether or not it runs the job.
 At each read it writes `dispatch: an index build is overdue` at ERROR (`index`, `table`, `owed_since`, `building`) once for each index owed for more than six hours (`platform.IndexBuildOverdueAfter`), one line where both reads hold the index.
 A read that fails logs `dispatch: reading the owed index builds failed` at ERROR, and the other read's lines are still written.
-A clean-up of the first-try rows (below) that fails is logged by that line too, and the lines of the declarations are still written: one can then name an index whose row the clean-up would have deleted.
+Before each read it settles the first-try rows (`Store.SettleFirstTries`, below).
+Where that fails it logs `dispatch: clearing the first tries of settled index builds failed` at ERROR and reads all the same, so a line can then name an index whose row it would have deleted.
 The failed and overdue lines are the contract with the deployment's two alert policies, which select a line by its level and its message alone, so their words, fields and rate change only with those policies.
 
 **The declarations outlive a roll back.**
@@ -90,7 +91,7 @@ The step writes a marked build's row, built in the step or owed, in the transact
 It writes none for an index that the set it runs retires.
 A row records what a build declared and no state of the build: the catalog decides at each read whether the index is built, so a hand build, a restore or a clone cannot leave the table wrong.
 Each read of the declarations (`Store.DeclaredIndexes`) answers each row of whose index the catalog reads no index on the row's own table as built, by the row's `unique_build`, except a row whose index the reading build retires.
-The read deletes version-zero first-try rows once their index is built, never a migration's declaration.
+It writes nothing: `Store.SettleFirstTries` deletes the version-zero first-try rows of built indexes, and neither deletes a migration's declaration.
 Where the table does not stand, as on a database no migration run of this build has reached yet, which a step-on process reads while it waits for its release prerequisites, the read answers no row and creates nothing, so the process's own owed set still writes its lines.
 A migration declaration goes only when a release retires its index: the retirement (`Store.RetireIndexes`) deletes the rows of the indexes its build retires, by schema and name, before its drops.
 So the overdue check of an earlier build reports an index that only a later build declared and that is not valid, after a roll back onto it, beside a migrating operator command from a newer image, or while a release's new pods never become ready, while only a build whose set declares the index builds it.
@@ -123,6 +124,9 @@ So where that line goes on after a rollback, delete the row by hand:
 ```sql
 delete from public.index_build_declarations where version = 0 and schema = 'public' and index_name = 'meaning_vectors_*_hnsw';
 ```
+
+Such a release writes that line for every other row of version zero too whose index it does not find valid, such as the `<name>_next` of a changed definition or a graph whose partition it dropped.
+Where the line names one after a rollback, delete that row by the same statement, with its `index_name`.
 
 **The other tasks give way, except each BM25 scan.**
 Search, meaning-vector and retirement sessions carry `dispatch-index-build`, keep their own advisory keys and close rather than return those named connections to a pool.
