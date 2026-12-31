@@ -214,6 +214,9 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 	if builds == acrossBuilds && problemOfARefusal(read.route, base, other) {
 		otherHeader.Set("Content-Type", base.header.Get("Content-Type"))
 	}
+	if values := otherHeader.Values("Vary"); builds == acrossBuilds && len(values) != 0 {
+		otherHeader["Vary"] = withoutGainedVary(read.route, baseHeader.Values("Vary"), values)
+	}
 	_, baseNames := baseHeader[addedCallerHeader]
 	_, otherNames := otherHeader[addedCallerHeader]
 	if builds == acrossBuilds && !baseNames && (otherNames || other.status >= http.StatusBadRequest) {
@@ -264,9 +267,6 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 		case !carried:
 			return fmt.Sprintf("it carries no header %s, where the manifest's answer carries %q", name, baseHeader[name]), nil
 		case !slices.Equal(values, baseHeader[name]):
-			if builds == acrossBuilds && name == "Vary" && addsCheckApplicabilityVary(read.route, baseHeader[name], values) {
-				continue
-			}
 			if builds == acrossBuilds && name == "Link" && namesTheSpecFormSuccessor(read.route, baseHeader[name], values) {
 				continue
 			}
@@ -894,25 +894,28 @@ func TestPastVersionTreesDifferAcrossBuildsOnlyByTheOrdinaryBlocksIDsAndTheCompr
 	}
 }
 
-func addsCheckApplicabilityVary(route string, previous, current []string) bool {
-	const member = "Dispatch-Check-Applicability"
-	switch route {
-	case "GET /api/v1/issues/{key}/results", "GET /api/v2/issues/{key}/checks":
-		// The opt-in changes the comparison inventory. Keep the previous
-		// cache keys and require one new member on this representation.
-		return !slices.Contains(previous, member) &&
-			len(current) == len(previous)+1 &&
-			current[len(previous)] == member &&
-			slices.Equal(current[:len(previous)], previous)
-	default:
-		return false
-	}
+// Each route's answers vary on a request header that the previous release does not name.
+var gainedVary = map[string]string{
+	"GET /api/v1/issues/{key}/results": "Dispatch-Check-Applicability",
+	"GET /api/v2/issues/{key}/checks":  "Dispatch-Check-Applicability",
+	"GET /api/v1/reference-reads":      "Dispatch-Asks",
+	"GET /api/v2/reference-reads":      "Dispatch-Asks",
 }
 
-func TestPreviousChecksComparisonAllowsOnlyApplicabilityVary(t *testing.T) {
+func withoutGainedVary(route string, previous, current []string) []string {
+	member, listed := gainedVary[route]
+	at := slices.Index(current, member)
+	if !listed || at < 0 || slices.Contains(previous, member) {
+		return current
+	}
+	return slices.Delete(slices.Clone(current), at, at+1)
+}
+
+func TestPreviousComparisonAllowsOnlyTheVaryMemberThatARouteGained(t *testing.T) {
 	const v1 = "GET /api/v1/issues/{key}/results"
 	const v2 = "GET /api/v2/issues/{key}/checks"
 	const member = "Dispatch-Check-Applicability"
+	const reads, asks = "GET /api/v2/reference-reads", "Dispatch-Asks"
 	const body = `{"checks":[{"block_id":"build"}]}`
 	base := versionAnswer{status: http.StatusOK, body: []byte(body), header: http.Header{
 		"Content-Type": {"application/json"},
@@ -928,6 +931,8 @@ func TestPreviousChecksComparisonAllowsOnlyApplicabilityVary(t *testing.T) {
 	}{
 		{"v1 gains one member", v1, acrossBuilds, more, body, true},
 		{"v2 gains one member", v2, acrossBuilds, more, body, true},
+		{"the read of several records gains the asks", reads, acrossBuilds, []string{"Accept-Encoding", "Dispatch-Trees", asks}, body, true},
+		{"the read of several records gains another route's member", reads, acrossBuilds, more, body, false},
 		{"same build changes", v2, oneBuild, more, body, false},
 		{"different route", "GET /api/v2/issues/{key}", acrossBuilds, more, body, false},
 		{"known member missing", v1, acrossBuilds, []string{"Accept-Encoding", member}, body, false},
