@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -134,11 +135,32 @@ func readRetirementsFromWire(t *testing.T, fake *publicationStorage, engine code
 	return index.Retired
 }
 
+// Verification case c-r7-retention: a fake bucket applies the lifecycle rules that the CodeGraph
+// base buckets are declared with (testdata/codegraph-bases-lifecycle.json), for the production
+// and for the test buckets, over a span of days past the age of every rule. Bucket gc must keep
+// the quiet newest base while the rules expire run results. The last arm adds one rule that
+// deletes under the generations prefix and must lose the quiet base: it shows that the fake
+// applies the rule set it is given.
 func TestBucketGCKeepsQuietNewestAndHonorsBothGraces(t *testing.T) {
 	active := publicationEngine()
 	generationPrefix := publicationEnginePrefix + active.Hash + "/generations/"
-	for _, lifecyclePrefix := range []string{"runs/", generationPrefix} {
-		t.Run(lifecyclePrefix, func(t *testing.T) {
+	production := loadLifecycleRules(t, "production")
+	for _, tc := range []struct {
+		name      string
+		rules     []publicationLifecycleRule
+		quietLost bool
+	}{
+		{name: "production", rules: production},
+		{name: "test", rules: loadLifecycleRules(t, "test")},
+		{name: "production and a generations rule", quietLost: true, rules: append(slices.Clone(production),
+			publicationLifecycleRule{ageDays: lifecycleRunAge(t, production), prefixes: []string{generationPrefix}})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runAge := lifecycleRunAge(t, tc.rules)
+			var span int64
+			for _, rule := range tc.rules {
+				span = max(span, rule.ageDays+10)
+			}
 			fake, store := newPublicationStore(t)
 			now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
 			retired := codegraphbases.Engine{Hash: strings.Repeat("d", 64), Release: active.Release, Settings: active.Settings}
@@ -166,10 +188,10 @@ func TestBucketGCKeepsQuietNewestAndHonorsBothGraces(t *testing.T) {
 			for _, name := range []string{orphan, preparingOrphan, run} {
 				fake.put(publicationWest, name, []byte("fixture"), now)
 			}
-			fake.lifecycle.Rules[0].Condition.MatchesPrefix = []string{lifecyclePrefix}
+			fake.setLifecycle(tc.rules)
 			quietLost := false
-			for day := 0; day <= 100; day++ {
-				passAt := now.AddDate(0, 0, day)
+			for day := int64(0); day <= span; day++ {
+				passAt := now.AddDate(0, 0, int(day))
 				fake.advance(passAt)
 				for _, engine := range []codegraphbases.Engine{active, retired, preparing} {
 					if _, err := BucketGC(t.Context(), store, publicationWest, publicationRepo, publicationRepositoryID, engine, passAt); err != nil {
@@ -191,12 +213,12 @@ func TestBucketGCKeepsQuietNewestAndHonorsBothGraces(t *testing.T) {
 					quietLost = true
 					break
 				}
-				if _, exists := fake.object(publicationWest, run); exists != (lifecyclePrefix != "runs/" || day < 90) {
-					t.Fatalf("day %d: run result exists = %v", day, exists)
+				if _, exists := fake.object(publicationWest, run); exists != (day < runAge) {
+					t.Fatalf("day %d: run result exists = %v, want it until day %d, the age of the rule for runs/", day, exists, runAge)
 				}
 			}
-			if quietLost != (lifecyclePrefix == generationPrefix) {
-				t.Fatalf("lifecycle prefix %q: quiet base lost = %v", lifecyclePrefix, quietLost)
+			if quietLost != tc.quietLost {
+				t.Fatalf("%s lifecycle rules over %d days: quiet base lost = %v", tc.name, span, quietLost)
 			}
 			currentIndex, exists := fake.object(publicationWest, preparingKey)
 			if !exists || currentIndex.generation != originalIndex.generation || !bytes.Equal(currentIndex.body, originalBytes) {
@@ -204,6 +226,18 @@ func TestBucketGCKeepsQuietNewestAndHonorsBothGraces(t *testing.T) {
 			}
 		})
 	}
+}
+
+// lifecycleRunAge is the age in days of the rule in rules that names the run results' prefix.
+func lifecycleRunAge(t *testing.T, rules []publicationLifecycleRule) int64 {
+	t.Helper()
+	for _, rule := range rules {
+		if slices.Contains(rule.prefixes, "runs/") {
+			return rule.ageDays
+		}
+	}
+	t.Fatalf("no lifecycle rule names the prefix runs/ in %+v", rules)
+	return 0
 }
 
 func TestBucketGCScopesConditionalDeleteToListedObjectVersion(t *testing.T) {
