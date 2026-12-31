@@ -68,7 +68,7 @@ why() { cat "$work"/out/"$1".* 2>/dev/null | awk '/^ +[0-9]+ (passing|failed)/{n
 # a version of the model that has none.
 export OLD_AT=${OLD_AT:-young-start}
 case $OLD_AT in free|young-start|stored-start|stored-sum|own-place|served-start|own-copy|by-start) ;; *) echo "no position $OLD_AT"; exit 2 ;; esac
-PART=${PART:-2/3}
+PART=${PART:-3/3}
 [[ $PART =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] || { echo "no part $PART, it is k/n"; exit 2; }
 copy() { local dir="$work/v/$6" s='Set("s1", "s2")' at=${7:-by-start} x; [ "$5" = one ] && s='Set("s1")'
   mkdir -p "$dir" && cp "$near" "$dir/" && sed "s/^  pure val FAULT = \"none\"\$/  pure val FAULT = \"$1\"/
