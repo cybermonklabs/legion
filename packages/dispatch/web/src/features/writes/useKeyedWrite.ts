@@ -35,6 +35,7 @@ import {
 } from "../../api/query-client";
 import { pressOfSave, pressSaveStarts, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
+import { sendMade } from "../shell/typing-hold";
 import {
   refusedByDispatch,
   retriesUnderItsKey,
@@ -185,14 +186,17 @@ function endHold(context: MutationFunctionContext, refused = false): void {
   pressHolds.delete(context);
 }
 
-const madeUnder = new WeakMap<
-  object,
-  { readonly press: WritePress; readonly out: (landed: boolean) => void }
->();
+interface MadeUnder {
+  readonly out: (landed: boolean) => void;
+  readonly press: WritePress;
+  readonly refused: () => void;
+}
+
+const madeUnder = new WeakMap<object, MadeUnder>();
 
 function madeNow(made: object): void {
   const press = pressOfSave();
-  madeUnder.set(made, { out: pressSaveStarts(press), press });
+  madeUnder.set(made, { out: pressSaveStarts(press), press, refused: sendMade() });
 }
 
 const landingReads = new WeakMap<MutationFunctionContext, Promise<void>[]>();
@@ -400,6 +404,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         presentation: "indicator",
         press: madeUnder.get(press)?.press,
         refreshesUnanswered: refreshesUnanswered?.(variables),
+        refused: madeUnder.get(press)?.refused,
         rereads: rereads?.(variables),
         stored,
         subject: subject?.(variables),

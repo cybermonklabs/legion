@@ -7,6 +7,7 @@ import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
 import { placeInView } from "../doc/readers-place";
 import { takesText } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
+import { holdThroughOwnBack } from "../shell/typing-hold";
 import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
@@ -214,7 +215,7 @@ export function usePaneSelection({
     });
   };
 
-  const leaveView = (): void => {
+  const leaveView = (by: "page" | "reader" = "reader"): void => {
     if (!onPage.current) return;
     if (entry.inboxOverList !== true) {
       select(undefined);
@@ -222,6 +223,7 @@ export function usePaneSelection({
     }
     if (leaving.current !== historyEntry.key) {
       leaving.current = historyEntry.key;
+      if (by === "page") holdThroughOwnBack();
       historyEntry.back();
     }
   };
@@ -546,7 +548,7 @@ export function usePaneSelection({
       return;
     }
     if (entry.inboxDefaultPick === true) {
-      leaveView();
+      leaveView("page");
       return;
     }
     if (listedRows.current.length === 0) {
@@ -555,7 +557,7 @@ export function usePaneSelection({
           dropStrandedCaret();
           onOpenRowLeft(selectedId);
         }
-        leaveView();
+        leaveView("page");
       }
       return;
     }
@@ -582,7 +584,7 @@ export function usePaneSelection({
     if (selectedId !== undefined && !leftByReader(selectedId) && !readerTook(selectedId)) {
       dropStrandedCaret();
       onOpenRowLeft(selectedId);
-      leaveView();
+      leaveView("page");
       return;
     }
     const next = handedTo() ?? nextAfterSelected();
@@ -590,7 +592,7 @@ export function usePaneSelection({
       select(next);
       return;
     }
-    leaveView();
+    leaveView("page");
   };
 
   useLayoutEffect(() => {
@@ -654,7 +656,7 @@ export function usePaneSelection({
   useEffect(() => () => landedWatch.current?.abort(), []);
 
   return {
-    close: leaveView,
+    close: () => leaveView(),
     dismissFromBar,
     id: openId,
     paneId,
