@@ -61,10 +61,16 @@ func documentBlockNode(ctx context.Context, q store.Queryer, who model.Actor, ke
 
 const BlockIndexOwedRetryAfter = int(docs.BlockIndexReconcileInterval / time.Second)
 
-func BlockIndexOwed(document, block string, version int) error {
+// BlockIndexOwed refuses a read of block, whose document's newest version is not indexed. Its words
+// say what a request sent again under the same Idempotency-Key gets on the route that ctx mounts.
+func BlockIndexOwed(ctx context.Context, document, block string, version int) error {
+	retry := "as a new request: a write sent again under the same Idempotency-Key gets this answer again"
+	if route, mounted := MountedRoute(ctx); mounted && !route.KeepsRefusals() {
+		retry = "under the same Idempotency-Key or a new one: this answer is not kept, so the request runs again"
+	}
 	refusal := Errorf(apicode.BlockIndexOwed,
-		"the block index of %s is owed: version %d of it is not indexed, so %s cannot answer now. Nothing was written. Retry after %d seconds as a new request: a write sent again under the same Idempotency-Key gets this answer again. While the index stays owed, the server can refuse the new request too",
-		document, version, block, BlockIndexOwedRetryAfter)
+		"the block index of %s is owed: version %d of it is not indexed, so %s cannot answer now. Nothing was written. Retry after %d seconds %s. While the index stays owed, the server can refuse that request too",
+		document, version, block, BlockIndexOwedRetryAfter, retry)
 	refusal.RetryAfter = BlockIndexOwedRetryAfter
 	return refusal
 }
@@ -80,7 +86,7 @@ func OwedBlock(ctx context.Context, q store.Queryer, who model.Actor, key, addre
 	}
 	if !block.Stated {
 		refKey, _, _ := strings.Cut(address, "#")
-		return model.GraphNode{}, false, true, BlockIndexOwed(cmp.Or(node.Document, refKey), cmp.Or(node.Ref, address), block.Version)
+		return model.GraphNode{}, false, true, BlockIndexOwed(ctx, cmp.Or(node.Document, refKey), cmp.Or(node.Ref, address), block.Version)
 	}
 	return node, true, true, nil
 }

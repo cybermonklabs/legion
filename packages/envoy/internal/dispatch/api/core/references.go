@@ -217,7 +217,7 @@ func (s *Server) blockWithText(ctx context.Context, who model.Actor, address str
 		return model.GraphNode{}, false, err
 	}
 	if !held {
-		return model.GraphNode{}, false, BlockIndexOwed(node.Document, node.Ref, node.ChangedVersion)
+		return model.GraphNode{}, false, BlockIndexOwed(ctx, node.Document, node.Ref, node.ChangedVersion)
 	}
 	node.Text = text
 	err = refs.KeepUnchangedVersion(ctx, pool, &node)

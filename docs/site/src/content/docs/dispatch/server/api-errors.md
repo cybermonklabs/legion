@@ -16,7 +16,8 @@ It shares the names as constants but not the statuses, so a changed status break
 
 A `410 ARTIFACT_DELETED` answer carries `Cache-Control: no-store`, because HTTP lets a browser cache a `410` that carries no cache header.
 
-For `BLOCK_INDEX_OWED`, wait for `Retry-After` and start a new request under a new key: the old key replays its refusal.
+For `BLOCK_INDEX_OWED`, wait for `Retry-After` and start a new request under a new key, since the old key replays its refusal.
+On the graph writes, whose key keeps no 4xx (see the [keyed-write layer](/legion/dispatch/server/keyed-writes/)), the same key runs the request again.
 The wait is the reconciliation period, not a promise that the index finishes by then.
 For `ID_AMBIGUOUS`, supply more of the ID before retrying.
 After a comment-body `PRECONDITION_FAILED`, read `GET /api/v2/comments/{id}/body` again and edit that body so a stale editor does not overwrite another save.

@@ -69,7 +69,7 @@ func keyedAnswerPost(stored []byte) string {
 func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := core.PatternWildcards(pattern)
-	keepsAnswer, keepsRefusals := !mounted.AnswerHoldsSecret, mounted.WithholdsStoredSuccess == nil
+	keepsAnswer, keepsRefusals := !mounted.AnswerHoldsSecret, mounted.KeepsRefusals()
 	run := s.slowed(handler)
 	base := mounted.Keyed()
 	if missing := mounted.HidesRow; missing != nil {
@@ -760,6 +760,21 @@ func (s *server) claimRequestKey(
 		if !found {
 			lost = core.HeldRequestKey{}
 			continue
+		}
+		if !mounted.KeepsRefusals() && held.Status != nil && *held.Status/100 == 4 {
+			released, err := pool.Exec(ctx, `
+				delete from request_keys
+				where login = $1 and idempotency_key = $2 and created_at = $3
+				  and status between 400 and 499 and recovery is null and committed_at is null
+			`, login, claim.Key, held.CreatedAt)
+			if err != nil {
+				s.RefuseKeyed(w, r, route, fmt.Errorf("release a refusal an idempotency key keeps: %w", err), nil)
+				return claim, true
+			}
+			if released.RowsAffected() == 1 {
+				lost = core.HeldRequestKey{}
+				continue
+			}
 		}
 		state := held.State(digest, route)
 		if s.answerHeldKey(w, r, key, held, state, mounted, route) {
