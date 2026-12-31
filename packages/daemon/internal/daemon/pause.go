@@ -120,7 +120,7 @@ func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseI
 		if err := write(ctx); err != nil || !held.Ended() {
 			return err
 		}
-		late, err := store.QueueLatePauseLaunchTx(ctx, tx, held, c.Token, pause.OwedStartRow)
+		late, err := store.QueueLatePauseLaunchTx(ctx, tx, held, c.Token, pause.OwedStartRow, p.now().UTC())
 		if err != nil || late == nil {
 			return err
 		}

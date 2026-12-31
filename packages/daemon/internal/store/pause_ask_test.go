@@ -79,7 +79,7 @@ func askPauseStopsTx(ctx context.Context, tx pgx.Tx, held Pause, claims []PauseS
 		if !opened {
 			continue
 		}
-		if err := queuePauseStopRow(ctx, tx, held, stop, stopRow); err != nil {
+		if err := queuePauseStopRow(ctx, tx, held, stop, stopRow, at); err != nil {
 			return nil, err
 		}
 		asked = append(asked, stop)

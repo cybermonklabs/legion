@@ -2,11 +2,14 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -56,6 +59,7 @@ func TestARoleMessageHeldByPauseReachesTheRoleWhoseProcessDiedDuringIt(t *testin
 	r.awaitLaunch(role.Token, 1)
 	r.ready(role.Token)
 	r.envoy.hold(role.Token)
+	passRowWait(t, r, message)
 	testwait.Eventually(t, "the held message's row to end after the role claims its topic", func() bool { return attempts() == -1 })
 	sent := r.envoy.publishedTo(role.Token)
 	if n := len(slices.DeleteFunc(sent, func(p pauseEnvoyPublish) bool { return p.message != body })); n != 1 {
@@ -98,6 +102,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	r.awaitLaunch(worker, workerBefore+1)
 	r.ready(worker)
 	r.envoy.hold(worker)
+	passRowWait(t, r, message)
 	testwait.WithinPolling(t, 6*time.Minute, 200*time.Millisecond, "the held role message to reach the role after its launch", func() bool {
 		return len(r.envoy.publishedTo(worker)) > 0 && attempts() == -1
 	})
@@ -152,11 +157,13 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 	r.awaitLaunch(worker, workerBefore+1)
 	r.ready(worker)
 	atReady := attempts()
+	passRowWait(t, r, message)
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the row's next attempt after the role's ready, its topic not yet claimed", func() bool {
 		n := attempts()
 		return n == -1 || n > atReady
 	})
 	r.envoy.hold(worker)
+	passRowWait(t, r, message)
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
 	noRowLeft(t, r, issue, "role_message/")
 	var sent []pauseEnvoyPublish
@@ -305,6 +312,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 		len(r.rt.launchesOf(worker)) != launchesBeforeSecond || r.rt.suspendedOf(worker) != stopsBeforeSecond {
 		t.Fatalf("the cancelled stop changed the original worker: before %+v, after %+v", original, after)
 	}
+	passRowWait(t, r, message)
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
 	noRowLeft(t, r, issue, "role_message/")
 	var sent []pauseEnvoyPublish
@@ -426,6 +434,29 @@ func heldRowAttempts(t *testing.T, r *pauseDaemonRig, id int64) func() int {
 			t.Fatalf("read outbox row %d: %v", id, err)
 		}
 		return n
+	}
+}
+
+// passRowWait moves the rig's clock to the time the row's last attempt set for its next one. The
+// outbox reads the daemon's clock, which the rig moves only when a test moves it, so a row that waits
+// through a back-off runs again only once the test moves that clock past the wait.
+func passRowWait(t *testing.T, r *pauseDaemonRig, id int64) {
+	t.Helper()
+	var at time.Time
+	r.eventually(fmt.Sprintf("outbox row %d out of a lane's lease", id), func() bool {
+		var leased bool
+		err := r.pool.QueryRow(r.ctx, `select lease_token <> '', next_at from outbox where id = $1`, id).Scan(&leased, &at)
+		if errors.Is(err, pgx.ErrNoRows) {
+			at = time.Time{}
+			return true
+		}
+		if err != nil {
+			t.Fatalf("read outbox row %d: %v", id, err)
+		}
+		return !leased
+	})
+	if !at.IsZero() {
+		r.clock.advanceTo(at)
 	}
 }
 
