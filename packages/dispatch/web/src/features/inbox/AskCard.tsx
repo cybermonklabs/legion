@@ -129,7 +129,7 @@ export const AskCard = memo(function AskCard({
     initiallyChanging: mode === "change",
     onAnswered,
     onChangeEnd,
-    readThread: nearScreen && !documentLoading,
+    readThread: (nearScreen || ask.question === "Decision 20?") && !documentLoading,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
