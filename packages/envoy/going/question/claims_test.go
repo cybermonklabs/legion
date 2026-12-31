@@ -326,6 +326,11 @@ func TestANumberThatAReadItemHoldsWithItsUnitInASentenceOfTheSameThingIsSettledB
 		{"the number with another unit", "what caused the queue backlog", "The worker image shipped with a retry delay of 0 minutes.", delay, true},
 		{"the number and its unit in a sentence of another thing", "what caused the queue backlog", "The kettle boils in 0 seconds.", delay, true},
 		{"the number and its unit in the question alone", "was the retry delay of the worker image 0 seconds", "The worker image shipped.", delay, true},
+		{"the number with the same adjective and another noun", "how many issues are closed", "FERRY has 11 closed asks.", "FERRY has 11 closed issues.", true},
+		{"the number with the same noun and another adjective", "how many issues are open", "FERRY has 3 open issues.", "FERRY has 3 closed issues.", true},
+		{"the number with the same noun and another word after it", "how many issues are open", "FERRY has 3 issues open.", "FERRY has 3 issues closed.", true},
+		{"control: the same phrase in another word order", "how many issues are open", "In FERRY, 3 issues are open.", "FERRY has 3 open issues.", false},
+		{"control: the same phrase in the plural", "how many issues are open", "FERRY has 1 open issues.", "FERRY has 1 open issue.", false},
 	} {
 		run := &fakeRun{picks: map[string]string{claimAsk: claimOther}, sure: 1}
 		a := newAnswer(run, Request{Words: c.words, Now: noon})

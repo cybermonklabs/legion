@@ -46,7 +46,7 @@ func OriginOf(ctx context.Context, q store.Queryer, id string) (searchorigin.Ori
 	return searchorigin.ForStoredRun(kind, caller, client), err
 }
 
-const landingStands = `l.effect is not null and (l.reversal is null or jsonb_path_exists(l.reversal, '$.fields[*] ? (@.ok != true)'))`
+const landingStands = `l.effect is not null and (l.reversal is null or jsonb_path_exists(l.reversal, '$.fields[*] ? (@.ok != true && !(@.beside == true))'))`
 
 // EarlierTurns answers the runs that run id continues, the oldest first, at most limit of them.
 func EarlierTurns(ctx context.Context, q store.Queryer, id, login string, limit int) ([]EarlierTurn, error) {

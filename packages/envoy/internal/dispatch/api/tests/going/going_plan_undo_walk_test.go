@@ -19,12 +19,13 @@ import (
 )
 
 type undoWalkSeed struct {
-	item     string
-	issues   []string
-	artifact string
-	names    map[string]string
-	change   agentwire.PlanChange
-	says     string
+	item             string
+	issues           []string
+	artifact         string
+	documentComments bool
+	names            map[string]string
+	change           agentwire.PlanChange
+	says             string
 }
 
 type undoWalkCase struct {
@@ -138,6 +139,9 @@ func readUndoWalk(t *testing.T, w testserver.CommandWitness, seed undoWalkSeed) 
 			t.Fatalf("read the document %s: %v", seed.artifact, err)
 		}
 		read["document"] = *document.Markdown
+		if seed.documentComments {
+			walkItems(read, seed.artifact+" comments", walkRead(t, w, "/api/v2/artifacts/"+seed.artifact+"/comments?limit=50"))
+		}
 	}
 	return read
 }
@@ -219,6 +223,19 @@ func walkComment(t *testing.T, w testserver.CommandWitness, issue string, body m
 	t.Helper()
 	posted := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues/"+issue+"/comments", body, "")
 	apitest.RequireCommandStatus(t, "seed a comment on "+issue, posted, http.StatusCreated)
+	return apitest.DecodeBody[struct{ ID string }](t, posted).ID
+}
+
+func walkProjectDocument(t *testing.T, w testserver.CommandWitness) string {
+	t.Helper()
+	walkIssues(t, w, "Ferry timetable")
+	return testserver.CreateProjectDocument(t, w.Alice, apitest.CommandWitnessProject, "harbour-access.md", testserver.CommandDocumentBefore).ID
+}
+
+func walkDocumentComment(t *testing.T, w testserver.CommandWitness, document string, body map[string]any) string {
+	t.Helper()
+	posted := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/artifacts/"+document+"/comments", body, "")
+	apitest.RequireCommandStatus(t, "seed a comment on the document "+document, posted, http.StatusCreated)
 	return apitest.DecodeBody[struct{ ID string }](t, posted).ID
 }
 
@@ -336,6 +353,29 @@ func undoWalkCases() []undoWalkCase {
 		{name: "suggestion_its_undo_rejects", operation: "POST /api/v2/issues/{key}/comments", seed: func(t *testing.T, w testserver.CommandWitness) undoWalkSeed {
 			f := testserver.SeedCommandDocument(t, w)
 			return undoWalkSeed{item: f.Issue, issues: []string{f.Issue}, artifact: f.Artifact, change: f.SuggestChange(t)}
+		}},
+		{name: "project_document_comment", operation: "POST /api/v2/artifacts/{id}/comments", seed: func(t *testing.T, w testserver.CommandWitness) undoWalkSeed {
+			document := walkProjectDocument(t, w)
+			return undoWalkSeed{item: document, artifact: document, documentComments: true,
+				change: walkCall(t, http.MethodPost, "/api/v2/artifacts/"+document+"/comments", map[string]any{"body": "The ferry is late."})}
+		}},
+		{name: "project_document_reply_to_a_resolved_thread", operation: "POST /api/v2/artifacts/{id}/comments", seed: func(t *testing.T, w testserver.CommandWitness) undoWalkSeed {
+			document := walkProjectDocument(t, w)
+			root := walkDocumentComment(t, w, document, map[string]any{"body": "Is the ferry late?"})
+			apitest.RequireCommandStatus(t, "resolve the thread", apitest.DispatchRequest(t, w.Alice, http.MethodPut, "/api/v2/comments/"+root+"/state",
+				map[string]string{"state": "resolved"}, ""), http.StatusOK)
+			return undoWalkSeed{item: document, artifact: document, documentComments: true, names: map[string]string{document + " comments " + root: "thread"},
+				change: walkCall(t, http.MethodPost, "/api/v2/artifacts/"+document+"/comments", map[string]any{"body": "It is late again.", "reply_to": root}),
+				says:   "Also opens the resolved thread again."}
+		}},
+		{name: "project_document_suggestion_its_undo_rejects", operation: "POST /api/v2/artifacts/{id}/comments", seed: func(t *testing.T, w testserver.CommandWitness) undoWalkSeed {
+			document := walkProjectDocument(t, w)
+			return undoWalkSeed{item: document, artifact: document, documentComments: true,
+				change: walkCall(t, http.MethodPost, "/api/v2/artifacts/"+document+"/comments", map[string]any{
+					"body":       "Give the updated time.",
+					"anchor":     map[string]string{"artifact": document, "quote": "North gate opens at eight."},
+					"suggestion": map[string]string{"replace_with": "North gate opens at nine."},
+				})}
 		}},
 		{name: "comment_body", operation: "PUT /api/v2/comments/{id}/body", seed: func(t *testing.T, w testserver.CommandWitness) undoWalkSeed {
 			issue := walkIssues(t, w, "Ferry timetable")[0]

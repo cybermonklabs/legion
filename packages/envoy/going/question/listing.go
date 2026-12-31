@@ -27,10 +27,12 @@ const (
 	pickGroup     = "group"
 	pickShape     = "shape"
 	pickItems     = "items"
+	pickAlsoOpen  = "also_open"
 	pickAgent     = "agent"
 	pickWaitingOn = "waiting_on"
 	priorityAsk   = "priority:"
 	listedMax     = 50
+	othersNamed   = 8
 	childrenRead  = 250
 	everSince     = "1970-01-01T00:00:00Z"
 	countColumn   = "issues"
@@ -128,7 +130,7 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 		shapeTable:  "a table of counts or of items",
 		shapeChart:  "a chart, a graph or a plot",
 	}
-	questions[pickShape] = choice(shapes, "Which shape of answer does `request` ask for? Choose chart only when it says chart, graph or plot, and table when it says table or breakdown.")
+	questions[pickShape] = choice(shapes, "Which shape of answer does `request` ask for? Choose chart when it says chart, graph or plot, and when it counts items per day, per week or per month, a series over time, and does not say table. Choose table when it says table or breakdown.")
 	groups := map[string]string{"none": "no grouping: one list or one number"}
 	allowed := []string{"status", "priority", "assignee", "label", "project", "parent", "claim", "closed_week", "created_week", "closed_month", "created_month", "closed_day", "created_day"}
 	if asks {
@@ -161,6 +163,7 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 		}
 	}
 	questions[pickStatus] = choice(states, "Which issues does `request` limit to by status? Choose any when it limits none, as in all statuses or every issue, and when it asks whether they are closed or done.")
+	questions[pickAlsoOpen] = noul("Does `request` also ask how many issues are open now, as a question of its own beside the items it limits by time, status or label? Answer no when open only limits the items it asks about.")
 	for priority := range 4 {
 		questions[fmt.Sprintf("%sP%d", priorityAsk, priority)] = noul("Does `request` limit the issues to some priorities, and is P%d one of them?", priority)
 	}
@@ -207,6 +210,7 @@ type listing struct {
 	unmatched    []string
 	query        url.Values
 	countable    bool
+	alsoOpen     bool
 	source       listed
 }
 
@@ -272,7 +276,7 @@ func (a *answer) sayUnmatched(l listing, source listed) {
 	limit := strings.Join(l.unmatched, " and ")
 	part := ""
 	if !source.whole {
-		part = fmt.Sprintf(" These are not all %d of them, so say that others may fit.", source.total)
+		part = fmt.Sprintf(" These are not all%s of them, so say that others may fit.", ofAll(source.counted, source.total))
 	}
 	a.facts = append(a.facts, fmt.Sprintf("The question limits the %s to %s it names, and none of the %d %s that Dispatch read fits that name.%s Say so in a few words, give no number for it, and never answer for the %s without that limit.",
 		noun, limit, len(source.rows), source.of, part, noun))
@@ -390,13 +394,14 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 			noun += " that wait on " + person
 		}
 	} else {
+		l.alsoOpen = found.yes(pickAlsoOpen) && found.pick(pickStatus) != "open"
 		switch status := found.pick(pickStatus); status {
 		case "any", "":
 		case "open":
 			filter(going.Transform{Op: going.TransformFilter, Field: "closed_at", Present: new(false)}, "open")
 			l.query.Set("open", "true")
 		case "done":
-			filter(going.Transform{Op: going.TransformFilter, Field: "closed_at", Present: new(true)}, "closed")
+			filter(going.Transform{Op: going.TransformFilter, Field: "closed_at", Present: new(true)}, statusWords("done"))
 			l.query.Set("closed_from", everSince)
 		default:
 			filter(going.Transform{Op: going.TransformFilter, Field: "status", Is: new(going.Operand(status))}, statusWords(status))
@@ -468,7 +473,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		verb := "made"
 		if timeField == "closed_at" {
 			verb = "closed"
-			words = slices.DeleteFunc(words, func(said string) bool { return said == "closed" })
+			words = slices.DeleteFunc(words, func(said string) bool { return said == "closed" || said == statusWords("done") })
 			l.query.Set("closed_from", s.since.Format(time.RFC3339))
 			l.query.Set("closed_to", s.before.Format(time.RFC3339))
 		} else {
@@ -488,7 +493,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		subject += " of " + scope
 		titled += " of " + scope
 	}
-	saysClosed := group.field == "closed_at" && (slices.Contains(words, "closed") || strings.Contains(noun, " closed "))
+	saysClosed := group.field == "closed_at" && (slices.Contains(words, "closed") || slices.Contains(words, statusWords("done")) || strings.Contains(noun, " closed "))
 	if group.held != "" && !saysClosed {
 		subject += " " + group.held
 		l.countable = false
@@ -573,11 +578,28 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		}
 	}
 	noun := l.noun()
-	if err := a.countFact(ctx, l, len(matched)); err != nil {
+	if err := a.countFact(ctx, l, matched); err != nil {
 		return err
+	}
+	if l.alsoOpen {
+		if err := a.openCount(ctx, l); err != nil {
+			return err
+		}
 	}
 	if !l.asks && labelsAsked.MatchString(a.request.Words) {
 		a.facts = append(a.facts, labelsOf(matched, l.source.whole))
+	}
+	if !l.asks {
+		var issues []issueRead
+		for _, row := range matched[:min(len(matched), listedMax)] {
+			var issue issueRead
+			if remarshal(row, &issue) == nil {
+				issues = append(issues, issue)
+			}
+		}
+		if err := a.readRouteTitles(ctx, issues...); err != nil {
+			return err
+		}
 	}
 	a.citeRows(matched, l.asks)
 	switch {
@@ -645,11 +667,28 @@ func askColumns(rows []map[string]any) []string {
 }
 
 // countFact says how many items the answer is about. It gives a number only when the server
-// counted it: the list read was whole, or a count read of the same filters answers it.
-func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
+// counted it: the list read was whole, or a count read of the same filters answers it. Where the
+// question's filters keep some of a whole read, it gives the whole too, or says that they keep all.
+func (a *answer) countFact(ctx context.Context, l listing, rows []map[string]any) error {
+	matched := len(rows)
 	if l.source.whole && (matched > 0 || !l.countable) {
 		a.keepCount(l.described[0], matched)
-		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d.", l.described[0], matched))
+		fact := fmt.Sprintf("Number of %s: %d.", l.described[0], matched)
+		if whole := len(l.rows); len(l.filters()) > 0 && l.source.of != "" {
+			switch others, keys := otherIssues(l.rows, rows); {
+			case matched < whole && matched > 0 && !l.asks && len(others) == 1:
+				fact += fmt.Sprintf(" Of all %d %s, the other is %s: give both numbers, and name it.", whole, l.source.of, others[0])
+				a.others = keys
+			case matched < whole && matched > 0 && !l.asks && len(others) <= othersNamed:
+				fact += fmt.Sprintf(" Of all %d %s, the other %d are %s: give both numbers, and name them.", whole, l.source.of, len(others), strings.Join(others, ", "))
+				a.others = keys
+			case matched < whole:
+				fact += fmt.Sprintf(" That is %d of all %d %s: give both numbers.", matched, whole, l.source.of)
+			case matched == whole:
+				fact += fmt.Sprintf(" That is every one of the %d %s: say so.", whole, l.source.of)
+			}
+		}
+		a.facts = append(a.facts, fact)
 		return nil
 	}
 	if l.countable {
@@ -685,6 +724,56 @@ func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
 	a.facts = append(a.facts, fmt.Sprintf("Dispatch read %d %s, which is not all of them, and it could not count them all. Say that the answer is of these %d, and give no number for all of them.",
 		matched, l.described[0], matched))
 	return nil
+}
+
+// openCount says how many issues of the listing's project or parent are open, for a question that
+// asks that beside the items it limits. The number is the server's count, or the count of a whole read.
+func (a *answer) openCount(ctx context.Context, l listing) error {
+	of, values := "open issues", url.Values{"open": {"true"}}
+	switch {
+	case l.parent != "":
+		of += " under " + l.parent
+		values.Set("parent", l.parent)
+	case l.scope != "":
+		of += " of " + l.scope
+		values.Set("project", l.scope)
+	}
+	if l.source.whole {
+		open := 0
+		for _, row := range l.rows {
+			if row["closed_at"] == nil {
+				open++
+			}
+		}
+		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d.", of, open))
+		return nil
+	}
+	total, counted, err := a.count(ctx, "/api/v2/issues", "Count the "+of, values)
+	switch {
+	case err != nil:
+		return err
+	case counted:
+		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d. This number is the server's count.", of, total))
+	default:
+		a.facts = append(a.facts, fmt.Sprintf("Dispatch could not count the %s. Say so, and give no number for them.", of))
+	}
+	return nil
+}
+
+// otherIssues are the issues of a whole read that the question's filters left out, each with its
+// status.
+func otherIssues(read, kept []map[string]any) (others, keys []string) {
+	held := map[string]bool{}
+	for _, row := range kept {
+		held[fmt.Sprint(row["key"])] = true
+	}
+	for _, row := range read {
+		if key := fmt.Sprint(row["key"]); !held[key] {
+			others = append(others, fmt.Sprintf("%s (%s)", key, statusWords(fmt.Sprint(row["status"]))))
+			keys = append(keys, strings.ToUpper(key))
+		}
+	}
+	return others, keys
 }
 
 func (a *answer) keepCount(described string, count int) {
@@ -812,7 +901,7 @@ func (a *answer) citeRows(rows []map[string]any, asks bool) {
 				line += " · claim held by " + issue.Claim.Actor.named()
 			}
 			if issue.Route != nil && *issue.Route != "" {
-				line += " · events route to " + a.sessionNamed(strings.TrimPrefix(*issue.Route, sessionRoute))
+				line += " · updates go to " + a.sessionNamed(strings.TrimPrefix(*issue.Route, sessionRoute))
 			}
 			if issue.ClosedAt != nil {
 				line += " · closed " + when(*issue.ClosedAt, a.request.Now)

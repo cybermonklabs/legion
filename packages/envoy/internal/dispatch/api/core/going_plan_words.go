@@ -32,6 +32,7 @@ const (
 	goingRowUntriedWords   = "This change was not tried: the run's last try ran out of time before it reached this change."
 	goingRowMovedWords     = "It changed after you approved this change, so Dispatch did not make it."
 	GoingKeptRefusedWords  = "kept; Dispatch refused to reverse it"
+	GoingUncheckedWords    = "not undone; Dispatch could not read it to check it, so Undo can try it again"
 )
 
 var (

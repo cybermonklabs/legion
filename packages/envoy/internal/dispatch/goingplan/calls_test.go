@@ -472,3 +472,33 @@ func TestAReviewEditsTheQueryValueOfACallRow(t *testing.T) {
 		t.Errorf("an edit of the body member title sends body %v and query %v (%v), want the body changed and the query kept", call.Body, call.Query, err)
 	}
 }
+
+func TestTheUndoOfARecordMadeUnderARecordOfTheSameNameTakesBackTheMadeRecord(t *testing.T) {
+	t.Parallel()
+	post := goingapi.Operation{
+		Name: "POST /api/v2/artifacts/{id}/comments", Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/comments", Group: "artifacts",
+		Body: json.RawMessage(`{"type":"object","required":["body"],"properties":{"body":{"type":"string"}}}`),
+		Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/api/v2/comments/{id}", Compare: []string{"body"}},
+	}
+	reads := []goingapi.Operation{
+		{Name: "GET /api/v2/comments/{id}", Method: http.MethodGet, Pattern: "/api/v2/comments/{id}", Group: "comments"},
+		{Name: "GET /api/v2/artifacts/{id}/comments", Method: http.MethodGet, Pattern: "/api/v2/artifacts/{id}/comments", Group: "artifacts"},
+	}
+	catalogue, err := goingapi.New(append([]goingapi.Operation{post}, reads...), nil, nil)
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	lookups := Lookups{Person: Holder{Kind: "user", ID: "alice@d.example"}, Catalogue: &catalogue,
+		Get: func(context.Context, string) (int, json.RawMessage, string, error) {
+			return http.StatusNotFound, nil, "", nil
+		}}
+	row := callRow(t, 0, `{"method":"POST","path":"/api/v2/artifacts/a1/comments","body":{"body":"The ferry is late."}}`)
+	effect, err := CallEffect(lookups, row, http.StatusCreated, json.RawMessage(`{"id":"c9","body":"The ferry is late."}`))
+	if err != nil || effect.Undo == nil {
+		t.Fatalf("the landing records %+v (%v), want the call that takes the comment back", effect, err)
+	}
+	if effect.Item != "c9" || effect.Undo.Path != "/api/v2/comments/c9" || effect.Read != "/api/v2/comments/c9" {
+		t.Errorf("the landing names %q, takes it back with %s %s and reads %q, want the comment c9 it made, not the document a1 it was made under",
+			effect.Item, effect.Undo.Method, effect.Undo.Path, effect.Read)
+	}
+}

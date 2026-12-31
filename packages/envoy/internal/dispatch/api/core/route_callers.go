@@ -160,7 +160,7 @@ func CallerKindFactsOf(kind CallerKind) CallerKindFacts {
 			Message: "only a verified service-account token, or the broker token of an account entry that names no person and no project, reads the covered repositories",
 			Refuses: func(_ *Server, _ *http.Request, actor model.Actor, _ bool) bool { return !provesServiceAlone(actor) }}
 	case CallerSubscriptionRemoverForAPI:
-		return CallerKindFacts{Name: "callerSubscriptionRemover", Auth: "any", code: apicode.OAuthScopeRequired, Path: "session_id",
+		return CallerKindFacts{PersonsOwnSignIn: true, Name: "callerSubscriptionRemover", Auth: "any", code: apicode.OAuthScopeRequired, Path: "session_id",
 			refuse: refuseRemovalOfAnotherSession, LateGate: (*Server).gateSubscriptionRemover}
 	case CallerUnscopedForAPI:
 		return CallerKindFacts{PersonsOwnSignIn: true, Name: "callerUnscoped", Auth: "any", code: apicode.ProjectScope,

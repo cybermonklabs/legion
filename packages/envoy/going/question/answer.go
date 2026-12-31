@@ -25,6 +25,9 @@ const (
 	searchLimit          = 10
 	hitsKept             = 6
 	targetsKept          = 3
+	childThreadsRead     = 4
+	hitThreadsRead       = 2
+	namedIssuesRead      = 10
 	subjectsOffered      = 8
 	listPage             = 200
 	listPages            = 4
@@ -41,6 +44,7 @@ const (
 	itemChars            = 3000
 	documentChars        = 12000
 	workIssuesKept       = 12
+	sessionWordsChars    = 600
 	peoplePage           = 200
 	peoplePages          = 5
 	rosterPage           = 200
@@ -140,8 +144,8 @@ type answer struct {
 	page         *issueRead
 	pageDocument *artifactRead
 	projects     []projectRead
-	projectsAll  int
 	projectsRead paged[projectRead]
+	namedFile    bool
 	hits         []hit
 	look         firstLook
 	issues       map[string]issueRead
@@ -152,6 +156,13 @@ type answer struct {
 	shaped       bool
 	lists        map[string]listed
 	roster       []rosterRow
+	rosterRead   *paged[rosterRow]
+	others       []string
+	withs        map[string]issueRead
+	said         map[string]spoken
+	judged       map[string]string
+	workWhole    bool
+	about        []string
 	listed       bool
 	missed       bool
 	missedReads  []string
@@ -171,7 +182,7 @@ type answer struct {
 
 func newAnswer(run Run, request Request) *answer {
 	return &answer{run: run, request: request, issues: map[string]issueRead{}, cited: map[string]int{}, lists: map[string]listed{}, claimTitles: map[string]string{},
-		made: map[string]Read{}}
+		made: map[string]Read{}, said: map[string]spoken{}, judged: map[string]string{}}
 }
 
 func (a *answer) get(ctx context.Context, label, path string, into any) (Read, bool, error) {
@@ -240,6 +251,12 @@ func (a *answer) cite(item Item, body string) string {
 }
 
 func (a *answer) citeIssue(issue issueRead, body string) string {
+	if a.withs == nil {
+		a.withs = map[string]issueRead{}
+	}
+	if _, held := a.withs[strings.ToUpper(issue.Key)]; !held {
+		a.withs[strings.ToUpper(issue.Key)] = issue
+	}
 	return a.cite(Item{Kind: "issue", ID: issue.Key, Title: issue.Title, Href: issueHref(issue.Key)}, body)
 }
 
@@ -283,10 +300,15 @@ func (a *answer) gather(ctx context.Context) error {
 		return err
 	}
 	targets := a.targets()
-	for _, key := range targets {
-		if err := a.readIssue(ctx, key, len(targets) == 1); err != nil {
+	a.about = targets
+	for at, key := range targets {
+		if err := a.readIssue(ctx, key, len(targets) == 1, at < targetsKept); err != nil {
 			return err
 		}
+	}
+	if len(targets) > targetsKept {
+		a.facts = append(a.facts, fmt.Sprintf("Of %s, Dispatch read the record alone, with its status, owner and claim, and none of its comments, asks, messages or documents.",
+			strings.Join(targets[targetsKept:], ", ")))
 	}
 	if len(targets) > 0 || !a.wantsListing(targets) {
 		if err := a.readHits(ctx, targets); err != nil {
@@ -318,6 +340,9 @@ func (a *answer) gather(ctx context.Context) error {
 		return err
 	}
 	a.citeSessions()
+	if a.look.work && len(targets) == 0 {
+		a.sayAgentsWork()
+	}
 	return a.readOutside(ctx)
 }
 
@@ -394,7 +419,7 @@ func (a *answer) readProjects(ctx context.Context, pages int) error {
 	if err != nil {
 		return err
 	}
-	a.projectsRead, a.projects, a.projectsAll = read, read.rows, max(read.total, len(read.rows))
+	a.projectsRead, a.projects = read, read.rows
 	return nil
 }
 
@@ -417,9 +442,138 @@ func (a *answer) citeSessions() {
 		if strings.TrimSpace(title) == "" || strings.ContainsAny(title, "[]()\n") {
 			continue
 		}
-		a.cite(Item{Kind: "session", ID: id, Title: title, Href: "/agents/" + url.PathEscape(id) + "/live"},
-			fmt.Sprintf("agent session %q (%s)", title, id))
+		named := fmt.Sprintf("agent session %q (%s)", title, id)
+		if !a.rosterLists(id) {
+			named = fmt.Sprintf("agent session %s, titled %q", id, title)
+		}
+		a.cite(Item{Kind: "session", ID: id, Title: title, Href: "/agents/" + url.PathEscape(id) + "/live"}, named+a.sessionWhole(id))
 	}
+}
+
+// spoken is what a session wrote last among the comments and messages the answer read.
+type spoken struct {
+	kind  string
+	owner string
+	at    string
+	body  string
+}
+
+func (a *answer) heard(author actorRead, words spoken) {
+	at, err := time.Parse(time.RFC3339Nano, words.at)
+	if author.Kind != "session" || err != nil {
+		return
+	}
+	if kept, held := a.said[author.ID]; held {
+		if before, err := time.Parse(time.RFC3339Nano, kept.at); err == nil && !at.After(before) {
+			return
+		}
+	}
+	a.said[author.ID] = words
+}
+
+// hearSessions reads the comments of an issue an agent session works on for what the sessions
+// wrote last, which the Agents page shows as each one's newest activity; it cites no comment.
+func (a *answer) hearSessions(ctx context.Context, issue issueRead, path string) error {
+	comments, err := newestOf[commentRead](ctx, a, "Read the comments of "+issue.Key, path+"/comments", "comments", issue.Key, commentsRead)
+	if err != nil {
+		return err
+	}
+	for _, comment := range comments {
+		if comment.DeletedAt == nil {
+			a.heard(comment.Author, spoken{kind: "comment", owner: issue.Key, at: comment.CreatedAt, body: comment.Body})
+		}
+	}
+	return nil
+}
+
+// rosterLists says whether the roster the answer read lists the session; one it does not list, which
+// may no longer run, is named by its id, as its claims name it.
+func (a *answer) rosterLists(id string) bool {
+	return a.rosterRead == nil || slices.ContainsFunc(a.roster, func(row rosterRow) bool { return row.SessionID == id })
+}
+
+// sessionWork gives the open issues read whose claim the session holds and those whose route sends
+// their updates to it.
+func (a *answer) sessionWork(id string) (held, routed []string) {
+	for _, key := range slices.Sorted(maps.Keys(a.issues)) {
+		issue := a.issues[key]
+		if issue.ClosedAt != nil {
+			continue
+		}
+		if issue.Claim != nil && issue.Claim.Actor.Kind == "session" && issue.Claim.Actor.ID == id {
+			held = append(held, key)
+		}
+		if issue.Route != nil && strings.TrimPrefix(*issue.Route, sessionRoute) == id {
+			routed = append(routed, key)
+		}
+	}
+	return held, routed
+}
+
+// sayAgentsWork gives, for a question about what agents work on, which session holds which claim
+// and where each route sends updates, in one fact the answer cannot leave in the items.
+func (a *answer) sayAgentsWork() {
+	var said []string
+	for _, cited := range a.cites {
+		item := cited.Item
+		if item.Kind != "session" {
+			continue
+		}
+		held, routed := a.sessionWork(item.ID)
+		if len(held) == 0 && len(routed) == 0 {
+			continue
+		}
+		line := fmt.Sprintf("%q (%s)", item.Title, item.ID)
+		if !a.rosterLists(item.ID) {
+			line = fmt.Sprintf("%s (titled %q)", item.ID, item.Title)
+		}
+		switch {
+		case len(held) > 0:
+			line += " holds " + claimsOf(held)
+		case a.workWhole:
+			line += " holds no claim"
+		}
+		if len(routed) > 0 {
+			if len(held) > 0 || a.workWhole {
+				line += ", and"
+			}
+			line += " the updates of " + joinWords(routed) + " go to it"
+		}
+		said = append(said, line)
+	}
+	if len(said) > 0 {
+		a.facts = append(a.facts, "The claims and routes of the agent sessions: "+strings.Join(said, "; ")+": say for each session the claims it holds and the issues whose updates go to it.")
+	}
+}
+
+// sessionWhole gives, on the line of a session, what the Agents page shows of it: its state, the
+// claims it holds, the issues whose updates go to it, and its newest words.
+func (a *answer) sessionWhole(id string) string {
+	var parts []string
+	if at := slices.IndexFunc(a.roster, func(row rosterRow) bool { return row.SessionID == id }); at >= 0 {
+		row := a.roster[at]
+		state := row.State + ", last seen " + seenAt(row.LastSeen, a.request.Now)
+		if row.LastActivity != nil && *row.LastActivity != "" {
+			state += ", last active " + when(*row.LastActivity, a.request.Now)
+		}
+		parts = append(parts, state)
+	} else if judged, held := a.judged[id]; held {
+		parts = append(parts, judged)
+	}
+	held, routed := a.sessionWork(id)
+	if len(held) > 0 {
+		parts = append(parts, "holds "+claimsOf(held))
+	}
+	if len(routed) > 0 {
+		parts = append(parts, "updates of "+joinWords(routed)+" go to it")
+	}
+	if words, held := a.said[id]; held {
+		parts = append(parts, fmt.Sprintf("its newest words, a %s on %s at %s: %q", words.kind, words.owner, when(words.at, a.request.Now), cut(strings.Join(strings.Fields(words.body), " "), sessionWordsChars)))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " · " + strings.Join(parts, " · ")
 }
 
 type rosterRow struct {
@@ -436,8 +590,45 @@ func rosterList() pageList[rosterRow] {
 		key: func(row rosterRow) string { return row.SessionID }}
 }
 
-func (a *answer) readRoster(ctx context.Context) error {
+// rosterPages reads the agent roster once, for the sessions an answer names and for their titles.
+func (a *answer) rosterPages(ctx context.Context) (paged[rosterRow], error) {
+	if a.rosterRead != nil {
+		return *a.rosterRead, nil
+	}
 	read, err := readPages(ctx, a, rosterList(), paged[rosterRow]{})
+	if err != nil {
+		return read, err
+	}
+	a.rosterRead, a.roster = &read, read.rows
+	return read, nil
+}
+
+// routeWords says where an issue's route sends its updates, by the title of the session when the
+// roster gives it.
+func (a *answer) routeWords(issue issueRead) string {
+	if issue.Route == nil || *issue.Route == "" {
+		return "none, so updates go to no agent session"
+	}
+	return "updates go to " + a.sessionNamed(strings.TrimPrefix(*issue.Route, sessionRoute))
+}
+
+// readRouteTitles reads the roster when a route of the issues names a session whose title the
+// answer does not know yet.
+func (a *answer) readRouteTitles(ctx context.Context, issues ...issueRead) error {
+	for _, issue := range issues {
+		if issue.Route == nil || *issue.Route == "" || a.rosterRead != nil {
+			continue
+		}
+		if session := strings.TrimPrefix(*issue.Route, sessionRoute); a.sessionTitle(session) == "the agent session "+session {
+			_, err := a.rosterPages(ctx)
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *answer) readRoster(ctx context.Context) error {
+	read, err := a.rosterPages(ctx)
 	if err != nil {
 		return err
 	}
@@ -464,10 +655,19 @@ func (a *answer) readClaimants(ctx context.Context) error {
 	for _, row := range a.roster {
 		listed[row.SessionID] = true
 	}
-	held := map[string][]string{}
+	held, holders := map[string][]string{}, map[string][]string{}
 	for _, key := range slices.Sorted(maps.Keys(a.issues)) {
-		if claim := a.issues[key].Claim; claim != nil && claim.Actor.Kind == "session" && !listed[claim.Actor.ID] {
+		switch claim := a.issues[key].Claim; {
+		case claim == nil || claim.Actor.Kind != "session":
+		case listed[claim.Actor.ID]:
+			holders[claim.Actor.ID] = append(holders[claim.Actor.ID], key)
+		default:
 			held[claim.Actor.ID] = append(held[claim.Actor.ID], key)
+		}
+	}
+	for _, row := range a.roster {
+		if keys := holders[row.SessionID]; len(keys) > 0 {
+			a.facts = append(a.facts, fmt.Sprintf("The agent session %q (%s) holds %s.", row.Title, row.SessionID, claimsOf(keys)))
 		}
 	}
 	for batch := range slices.Chunk(slices.Sorted(maps.Keys(held)), contracts.KnownSessionsMax) {
@@ -513,14 +713,17 @@ func (a *answer) judgeClaimant(ctx context.Context, session string, keys []strin
 	}
 	switch state {
 	case "gone":
+		a.judged[session] = "gone, so it no longer runs"
 		a.facts = append(a.facts, fmt.Sprintf("The agent session %s holds %s, but Dispatch judges it gone: it is not in Dispatch's own copy of the Envoy listener's sessions, so it no longer runs.", session, claimsOf(keys)))
 	case "live", "unresponsive":
-		line := fmt.Sprintf("The agent session %s, which holds %s, is %s as Dispatch judged it when it read %s", session, claimsOf(keys), state, key)
+		judged := fmt.Sprintf("%s as Dispatch judged it when it read %s", state, key)
 		if issue.Reach.LastSeen != nil {
-			line += ", last seen " + when(*issue.Reach.LastSeen, a.request.Now)
+			judged += ", last seen " + when(*issue.Reach.LastSeen, a.request.Now)
 		}
-		a.facts = append(a.facts, line+".")
+		a.judged[session] = judged
+		a.facts = append(a.facts, fmt.Sprintf("The agent session %s, which holds %s, is %s.", session, claimsOf(keys), judged))
 	default:
+		a.judged[session] = "whether it still runs is not confirmed"
 		a.facts = append(a.facts, fmt.Sprintf("Dispatch could not confirm whether the agent session %s, which holds %s, still runs: never say that it is gone or that it still runs.", session, claimsOf(keys)))
 	}
 	return nil
@@ -670,11 +873,11 @@ func (a *answer) targets() []string {
 	if a.look.listing && len(a.named()) == 0 && !a.look.children && !a.look.blockers {
 		return nil
 	}
-	if len(targets) > targetsKept {
-		a.facts = append(a.facts, fmt.Sprintf("The question names %d issues, and Dispatch read %s. It did not read %s: say so.",
-			len(targets), strings.Join(targets[:targetsKept], ", "), strings.Join(targets[targetsKept:], ", ")))
+	if len(targets) > namedIssuesRead {
+		a.facts = append(a.facts, fmt.Sprintf("The question names %d issues. Dispatch looked at %s, and it did not look at %s: say that it did not look at them, and never that they could not be read.",
+			len(targets), strings.Join(targets[:namedIssuesRead], ", "), strings.Join(targets[namedIssuesRead:], ", ")))
 	}
-	return targets[:min(len(targets), targetsKept)]
+	return targets[:min(len(targets), namedIssuesRead)]
 }
 
 func (a *answer) issue(ctx context.Context, key string) (issueRead, bool, error) {
@@ -689,12 +892,21 @@ func (a *answer) issue(ctx context.Context, key string) (issueRead, bool, error)
 	return issue, found, err
 }
 
-func (a *answer) readIssue(ctx context.Context, key string, deep bool) error {
+func (a *answer) readIssue(ctx context.Context, key string, deep, whole bool) error {
 	issue, found, err := a.issue(ctx, key)
 	if err != nil || !found {
 		return err
 	}
-	a.citeIssue(issue, issue.whole(a.request.Now))
+	if err := a.readRouteTitles(ctx, issue); err != nil {
+		return err
+	}
+	a.citeIssue(issue, issue.whole(a.request.Now, a.routeWords(issue)))
+	if deep && issue.Route != nil && *issue.Route != "" {
+		a.facts = append(a.facts, fmt.Sprintf("The updates of %s go to %s, by its route: say so.", issue.Key, a.sessionNamed(strings.TrimPrefix(*issue.Route, sessionRoute))))
+	}
+	if !whole {
+		return nil
+	}
 	path := "/api/v2/issues/" + escapedPath(key)
 	look := a.look
 	general := !look.children && !look.discussion && !look.document && !look.asks && !look.history && !look.blockers && !look.work
@@ -725,7 +937,7 @@ func (a *answer) readIssue(ctx context.Context, key string, deep bool) error {
 		}
 	}
 	if deep || look.children || general {
-		if err := a.readChildren(ctx, issue); err != nil {
+		if err := a.readChildren(ctx, issue, deep); err != nil {
 			return err
 		}
 	}
@@ -774,6 +986,17 @@ func newestOf[T any](ctx context.Context, a *answer, label, path, noun, owner st
 	return last.Items, nil
 }
 
+func (a *answer) readThread(ctx context.Context, kind string, issue issueRead) error {
+	path := "/api/v2/issues/" + escapedPath(issue.Key)
+	switch kind {
+	case "comment":
+		return a.readComments(ctx, issue, path)
+	case "ask":
+		return a.readAsks(ctx, issue, path)
+	}
+	return a.readMessages(ctx, issue, path)
+}
+
 func (a *answer) readComments(ctx context.Context, issue issueRead, path string) error {
 	comments, err := newestOf[commentRead](ctx, a, "Read the comments of "+issue.Key, path+"/comments", "comments", issue.Key, commentsRead)
 	if err != nil {
@@ -783,6 +1006,7 @@ func (a *answer) readComments(ctx context.Context, issue issueRead, path string)
 		if comment.DeletedAt != nil {
 			continue
 		}
+		a.heard(comment.Author, spoken{kind: "comment", owner: issue.Key, at: comment.CreatedAt, body: comment.Body})
 		a.cite(Item{Kind: "comment", ID: comment.ID, Title: "a comment on " + issue.Key,
 			Href: "dispatch://" + issue.Key + "/comment/" + comment.ID}, cut(comment.whole(issue.Key, a.request.Now), itemChars))
 	}
@@ -813,6 +1037,7 @@ func (a *answer) readMessages(ctx context.Context, issue issueRead, path string)
 }
 
 func (a *answer) citeMessage(key string, message messageRead) {
+	a.heard(message.Author, spoken{kind: "message", owner: key, at: message.CreatedAt, body: message.Body})
 	a.cite(Item{Kind: "message", ID: message.ID, Title: "a message on " + key,
 		Href: "dispatch://" + key + "/message/" + message.ID}, cut(message.whole(key, a.request.Now), itemChars))
 	for _, reply := range message.Replies {
@@ -820,7 +1045,7 @@ func (a *answer) citeMessage(key string, message messageRead) {
 	}
 }
 
-func (a *answer) readChildren(ctx context.Context, issue issueRead) error {
+func (a *answer) readChildren(ctx context.Context, issue issueRead, deep bool) error {
 	var children struct {
 		Items []issueRead `json:"items"`
 		Total int         `json:"total"`
@@ -829,20 +1054,64 @@ func (a *answer) readChildren(ctx context.Context, issue issueRead) error {
 	if err != nil || !found || len(children.Items) == 0 {
 		return err
 	}
-	done := 0
+	done, open := 0, []issueRead{}
 	for _, child := range children.Items {
 		if child.ClosedAt != nil {
 			done++
+		} else {
+			open = append(open, child)
 		}
-		a.citeIssue(child, "sub-issue of "+issue.Key+": "+child.line())
+		line := child.line()
+		if child.Claim != nil {
+			line += " · claim held by " + child.Claim.Actor.named()
+			if _, held := a.issues[child.Key]; !held && child.Claim.Actor.Kind == "session" {
+				a.issues[child.Key] = child
+			}
+		}
+		a.citeIssue(child, "sub-issue of "+issue.Key+": "+line)
 	}
 	if len(children.Items) < children.Total {
 		a.facts = append(a.facts, fmt.Sprintf("%s has %d sub-issues. Dispatch read the first %d of them, of which %d are closed and %d open.",
 			issue.Key, children.Total, len(children.Items), done, len(children.Items)-done))
+	} else {
+		a.facts = append(a.facts, a.childrenFact(issue.Key, max(children.Total, len(children.Items)), children.Items))
+	}
+	if !deep || !a.look.work && !a.look.blockers {
 		return nil
 	}
-	a.facts = append(a.facts, fmt.Sprintf("%s has %d sub-issues; %d of them are closed and %d open.", issue.Key, max(children.Total, len(children.Items)), done, len(children.Items)-done))
+	for _, child := range open[:min(len(open), childThreadsRead)] {
+		path := "/api/v2/issues/" + escapedPath(child.Key)
+		if err := a.readComments(ctx, child, path); err != nil {
+			return err
+		}
+		if err := a.readMessages(ctx, child, path); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// childrenFact counts the sub-issues of a parent that are done and open, and names those of a kind
+// that are few. When the question is about the sub-issues, the check of the draft asks for them.
+func (a *answer) childrenFact(parent string, total int, children []issueRead) string {
+	var done, open, doneKeys, openKeys []string
+	for _, child := range children {
+		if child.ClosedAt != nil {
+			done, doneKeys = append(done, child.Key), append(doneKeys, strings.ToUpper(child.Key))
+		} else {
+			open, openKeys = append(open, fmt.Sprintf("%s (%s)", child.Key, statusWords(child.Status))), append(openKeys, strings.ToUpper(child.Key))
+		}
+	}
+	part := func(word string, named, keys []string) string {
+		if len(named) == 0 || len(named) > othersNamed {
+			return fmt.Sprintf("%d %s", len(named), word)
+		}
+		if a.look.children {
+			a.others = append(a.others, keys...)
+		}
+		return fmt.Sprintf("%d %s, %s", len(named), word, strings.Join(named, ", "))
+	}
+	return fmt.Sprintf("%s has %d sub-issues: %s, and %s.", parent, total, part(statusWords("done"), done, doneKeys), part("open", open, openKeys))
 }
 
 func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string) error {
@@ -854,7 +1123,9 @@ func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string
 	if len(artifacts.Items) == 0 && artifacts.Total == 0 {
 		a.citeIssue(issue, issue.Key+" holds no spec and no file.")
 	}
+	asked := contentWords(a.request.Words)
 	for _, artifact := range artifacts.Items {
+		a.namedFile = a.namedFile || heldCount(asked, contentWords(artifact.Name)) > 0
 		if err := a.readArtifact(ctx, artifact); err != nil {
 			return err
 		}
@@ -865,7 +1136,7 @@ func (a *answer) readDocuments(ctx context.Context, issue issueRead, path string
 
 func (a *answer) readProjectDocuments(ctx context.Context) error {
 	project := cmp.Or(a.scope(), a.pageProject())
-	if !a.look.document || project == "" || a.pageDocument != nil {
+	if !a.look.document || project == "" || a.pageDocument != nil || a.namedFile {
 		return nil
 	}
 	var artifacts list[artifactRead]
@@ -1030,7 +1301,11 @@ func remarshal(from any, into any) error {
 }
 
 func (a *answer) readHits(ctx context.Context, targets []string) error {
-	kept := 0
+	issues, err := a.hitIssues(ctx, targets)
+	if err != nil {
+		return err
+	}
+	kept, threads := 0, map[string]bool{}
 	for _, found := range a.hits {
 		if kept == hitsKept {
 			break
@@ -1042,13 +1317,24 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 		}
 		kept++
 		switch {
+		case found.Kind == "issue" && issues[owner].Key != "":
+			a.citeIssue(issues[owner], "issue "+issues[owner].line())
 		case found.Kind == "issue":
 			a.cite(Item{Kind: "issue", ID: owner, Title: found.Owner.Title, Href: issueHref(owner)},
 				fmt.Sprintf("issue %s · %s · %s", owner, statusWords(found.Owner.Status), found.Owner.Title))
 		case found.Kind == "comment" || found.Kind == "ask" || found.Kind == "message":
-			a.cite(Item{Kind: found.Kind, ID: found.ID, Title: "a " + found.Kind + " on " + owner,
-				Href: "dispatch://" + owner + "/" + found.Kind + "/" + found.ID},
-				fmt.Sprintf("%s on %s (%s), in part: %s", found.Kind, owner, found.Owner.Title, cut(snippet, itemChars)))
+			thread := owner + " " + found.Kind
+			if owner != "" && !slices.Contains(targets, owner) && !threads[thread] && len(threads) < hitThreadsRead {
+				threads[thread] = true
+				if err := a.readThread(ctx, found.Kind, issueRead{Key: owner, Title: found.Owner.Title}); err != nil {
+					return err
+				}
+			}
+			href := "dispatch://" + owner + "/" + found.Kind + "/" + found.ID
+			if _, read := a.cited[href]; !read {
+				a.cite(Item{Kind: found.Kind, ID: found.ID, Title: "a " + found.Kind + " on " + owner, Href: href},
+					fmt.Sprintf("%s on %s (%s), in part: %s", found.Kind, owner, found.Owner.Title, cut(snippet, itemChars)))
+			}
 		case found.Kind == "document":
 			if err := a.readHitDocument(ctx, found, snippet, kept <= 2 || a.hitAnswers(found)); err != nil {
 				return err
@@ -1056,6 +1342,32 @@ func (a *answer) readHits(ctx context.Context, targets []string) error {
 		}
 	}
 	return nil
+}
+
+// hitIssues reads in one call the issues that search found, so that their items say who each is
+// with, as the items of every other read do.
+func (a *answer) hitIssues(ctx context.Context, targets []string) (map[string]issueRead, error) {
+	var keys []string
+	for _, found := range a.hits {
+		if owner := found.issue(); found.Kind == "issue" && owner != "" && !slices.Contains(targets, owner) && !slices.Contains(keys, owner) && len(keys) < hitsKept {
+			keys = append(keys, owner)
+		}
+	}
+	issues := map[string]issueRead{}
+	if len(keys) == 0 {
+		return issues, nil
+	}
+	var read struct {
+		Items []issueRead `json:"items"`
+	}
+	values := url.Values{"key": keys, "limit": {strconv.Itoa(len(keys))}}
+	if _, found, err := a.get(ctx, "Read the issues search found", "/api/v2/issues?"+values.Encode(), &read); err != nil || !found {
+		return issues, err
+	}
+	for _, issue := range read.Items {
+		issues[issue.Key] = issue
+	}
+	return issues, nil
 }
 
 func snippetWords(snippet string) string {
@@ -1103,6 +1415,7 @@ func (a *answer) readWork(ctx context.Context) error {
 		return err
 	}
 	a.sayPart(read)
+	a.workWhole = read.whole
 	work := map[string]bool{}
 	for _, row := range read.rows {
 		var issue issueRead
@@ -1115,9 +1428,16 @@ func (a *answer) readWork(ctx context.Context) error {
 		if _, held := a.issues[issue.Key]; !held {
 			a.issues[issue.Key] = issue
 		}
-		a.citeIssue(issue, issue.whole(a.request.Now))
+		if err := a.readRouteTitles(ctx, issue); err != nil {
+			return err
+		}
+		a.citeIssue(issue, issue.whole(a.request.Now, a.routeWords(issue)))
 		if work[issue.Key] = true; len(work) <= workIssuesKept {
-			if err := a.readMessages(ctx, issue, "/api/v2/issues/"+escapedPath(issue.Key)); err != nil {
+			path := "/api/v2/issues/" + escapedPath(issue.Key)
+			if err := a.readMessages(ctx, issue, path); err != nil {
+				return err
+			}
+			if err := a.hearSessions(ctx, issue, path); err != nil {
 				return err
 			}
 		}
@@ -1126,8 +1446,8 @@ func (a *answer) readWork(ctx context.Context) error {
 		return a.sayNoWork(ctx, scope)
 	}
 	if len(work) == 0 {
-		a.facts = append(a.facts, fmt.Sprintf("Of the %d issues %s that Dispatch read, which are not all %d of them, none that is open has a claim or a route to an agent session.",
-			len(read.rows), scopeWords(scope), read.total))
+		a.facts = append(a.facts, fmt.Sprintf("Of the %d issues %s that Dispatch read, which are not all%s of them, none that is open has a claim or a route to an agent session.",
+			len(read.rows), scopeWords(scope), ofAll(read.counted, read.total)))
 		return nil
 	}
 	asks, err := a.listAll(ctx, "asks", scope)
@@ -1230,7 +1550,7 @@ func (a *answer) sayScope(ctx context.Context) (bool, error) {
 	if a.look.scope == pickOther {
 		a.look.scope = a.projectOfWords()
 	}
-	if a.look.scope == pickOther && !grouped && a.projectsAll > len(a.projects) {
+	if a.look.scope == pickOther && !grouped && a.projectsPart() {
 		if err := a.readProjects(ctx, projectPagesAll); err != nil {
 			return false, err
 		}
@@ -1243,9 +1563,9 @@ func (a *answer) sayScope(ctx context.Context) (bool, error) {
 		}
 		return true, nil
 	}
-	looked, part := "", a.projectsAll > len(a.projects)
+	looked, part := "", a.projectsPart()
 	if part {
-		looked = fmt.Sprintf(" (it looked at %d of their %d projects)", len(a.projects), a.projectsAll)
+		looked = fmt.Sprintf(" (it looked at %d of their%s projects)", len(a.projects), ofAll(a.projectsRead.counted, max(a.projectsRead.total, len(a.projects))))
 	}
 	if projectNamed.MatchString(a.request.Words) || part && !grouped {
 		a.facts = append(a.facts, "Dispatch found no project by a name in the question among those the person can see"+looked+". Say so in a few words, and never answer for other projects instead.")
@@ -1255,6 +1575,10 @@ func (a *answer) sayScope(ctx context.Context) (bool, error) {
 		a.facts = append(a.facts, "The question may name a project that Dispatch did not find among those the person can see, so the items and the numbers are those of every project: say so.")
 	}
 	return true, nil
+}
+
+func (a *answer) projectsPart() bool {
+	return len(a.projectsRead.steps) > 0 && !a.projectsRead.whole
 }
 
 func (a *answer) projectOfWords() string {
@@ -1297,15 +1621,16 @@ func namesProject(words string, project projectRead) bool {
 }
 
 type listed struct {
-	of    string
-	rows  []map[string]any
-	steps []int
-	total int
-	whole bool
+	of      string
+	rows    []map[string]any
+	steps   []int
+	total   int
+	counted bool
+	whole   bool
 }
 
 func (a *answer) sayPart(read listed) {
-	said := fmt.Sprintf("Dispatch read the first %d of the %d %s: the rows below are these, and no count of them all.", len(read.rows), read.total, read.of)
+	said := fmt.Sprintf("Dispatch read the first %d of the%s %s: the rows below are these, and no count of them all.", len(read.rows), ofAll(read.counted, read.total), read.of)
 	if !read.whole && len(read.steps) > 0 && !slices.Contains(a.facts, said) {
 		a.facts = append(a.facts, said)
 	}
@@ -1341,7 +1666,7 @@ func (a *answer) readList(ctx context.Context, what, project string) (listed, er
 	if err != nil || len(read.steps) == 0 {
 		return out, err
 	}
-	out.rows, out.steps, out.total, out.whole = read.rows, read.steps, max(read.total, len(read.rows)), read.whole
+	out.rows, out.steps, out.total, out.counted, out.whole = read.rows, read.steps, max(read.total, len(read.rows)), read.counted, read.whole
 	return out, nil
 }
 
@@ -1365,11 +1690,11 @@ func (a *answer) count(ctx context.Context, base, label string, values url.Value
 	values.Set("limit", "1")
 	values.Set("offset", "0")
 	var body struct {
-		Total int `json:"total"`
+		Total *int `json:"total"`
 	}
 	_, found, err := a.get(ctx, label, base+"?"+values.Encode(), &body)
-	if err != nil || !found {
+	if err != nil || !found || body.Total == nil {
 		return 0, false, err
 	}
-	return body.Total, true, nil
+	return *body.Total, true, nil
 }

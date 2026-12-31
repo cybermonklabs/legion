@@ -360,15 +360,26 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 			if tc.plans && !tc.replies && slices.ContainsFunc(wire.seen(), func(e event) bool { return e.frames != nil }) {
 				t.Errorf("a run whose words ask only for a change showed frames:\n%s", strings.Join(said, "\n"))
 			}
-			first := slices.IndexFunc(wire.seen(), func(e event) bool { return e.call != nil && e.call.Kind == agentwire.KindDecision })
-			if first < 0 {
+			var decisions []map[string]agentloop.Question
+			for _, e := range wire.seen() {
+				if e.call != nil && e.call.Kind == agentwire.KindDecision {
+					decisions = append(decisions, e.call.Decision.Questions)
+				}
+			}
+			if len(decisions) == 0 {
 				t.Fatalf("the run made no typed decision:\n%s", strings.Join(said, "\n"))
 			}
-			asked := wire.seen()[first].call.Decision.Questions
-			for _, id := range []string{"wants", "acts", "op:create", "beyond", "records", "general"} {
-				if _, held := asked[id]; !held {
-					t.Errorf("the run's first typed decision asked %v, want %q among the questions of the line, the writes and the answer", slices.Sorted(maps.Keys(asked)), id)
+			for _, id := range []string{"wants", "acts", "op:create", "beyond"} {
+				if _, held := decisions[0][id]; !held {
+					t.Errorf("the run's first typed decision asked %v, want %q among the questions of the line and the writes", slices.Sorted(maps.Keys(decisions[0])), id)
 				}
+			}
+			holding := func(id string) int {
+				return slices.IndexFunc(decisions, func(questions map[string]agentloop.Question) bool { _, held := questions[id]; return held })
+			}
+			if answer, change := holding("records"), holding("add:DEMO-1:wontfix"); tc.replies != (answer > 0) || tc.plans != (change > 0) || tc.plans && tc.replies && answer < change {
+				t.Errorf("the answer's first decision is decision %d and the change's %d, want an answer %t and a change %t, the change's first:\n%s",
+					answer, change, tc.replies, tc.plans, strings.Join(said, "\n"))
 			}
 		})
 	}
@@ -404,7 +415,7 @@ func TestAQuestionKnowsTheCallsItsLevelLeaves(t *testing.T) {
 		t.Fatal(err)
 	}
 	left("after a decision the server counts as the fourth call", 2)
-	if _, err := asked.Decide(t.Context(), state, questions); err != nil {
+	if _, err := asked.Decide(t.Context(), state, map[string]agentloop.Question{"drafts": {Type: "noul", Instructions: "Does it ask for a draft?"}}); err != nil {
 		t.Fatal(err)
 	}
 	left("after one more decision", 1)

@@ -16,14 +16,23 @@ import (
 // route, makes every write of it wait for the person, and gives it no Undo. Own names the person's
 // own act the route makes, which waits for them whatever Auto says. Records names the body members
 // that name a record, each with the read that lists the records it may name, as its method and
-// pattern ("GET /issues/{key}/comments"); People names the body members that name a person, where
+// pattern ("GET /issues/{key}/comments"), and Prefix the text the write puts before the record it
+// names there ("target": "session:"); Fills names the body members that the bar fills for every
+// write of the route though its schema does not require them, so the bar asks the person for one it
+// cannot find, while a call may still leave them out;
+// Choices names the body members whose schema lists no values, each with the values a write of the
+// route gives it; People names the body members that name a person, where
 // the schema's format does not say so. Label, on a read that lists records, names the member of each
 // record that the bar shows a person choosing among them; Of is the pattern of the path that names
 // one of those records ("/artifacts/{id}"), whose last placeholder a record fills from its member of
 // that name, or else from its id or its key, and Noun what such a record is called in a person's
 // words ("document"). The bar reads such a list as the person to find the record a write's path
 // names. Row, on a write, is what the write does in a person's words, with the record its path names
-// left for the row to name after it ("Comment on"); Words names, in a person's words, what a member
+// left for the row to name after it ("Comment on"); Heading, on a write, is instead the whole head of
+// its row, with each value it names as that value's name in braces ("Message to {target} on {key}"),
+// so the row names those values there and not again after it; Count, on a write, is the verb and the
+// noun by which a plan's title counts its rows ("Send message", for "Send 2 messages"); Words names,
+// in a person's words, what a member
 // or a path value of the write holds ("body": "comment") where its name is not that word; Example,
 // on a write, is words a person might type to ask for it ("comment that it shipped on Monday"); Same,
 // on a write, names another write of the catalogue, as its method and pattern, that makes the change
@@ -42,16 +51,29 @@ type Declared struct {
 	QueryDefaults map[string]string
 	Arms          []Arm
 	Records       map[string]string
+	Prefix        map[string]string
+	Fills         []string
+	Choices       map[string]Choice
 	People        []string
 	Label         string
 	Of            string
 	Noun          string
 	Row           string
+	Heading       string
+	Count         string
 	Words         map[string]string
 	Example       string
 	Same          string
 	Beyond        []string
 	Edits         Edits
+}
+
+// Choice is the values one body member takes where its schema lists none. Values holds each with
+// the words a row shows for it ("steer": "now"), and Default the value a write carries where the
+// person's words choose none.
+type Choice struct {
+	Values  map[string]string
+	Default string
 }
 
 // Edits is how a write changes a document's text by a batch the bar builds: EditOps names quote-,
@@ -191,9 +213,9 @@ type Parameter struct {
 // catalogue, and Answer that of a read's answer. Keyed says the route keeps its answer under an
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
-// Records, People, Label, Of, Noun, Row, Words, Example, Same, Beyond and Edits are as the route
-// declares them, Records naming each read and Same a write by the name of its operation in the
-// catalogue, and Of a served pattern.
+// Records, Prefix, Fills, Choices, People, Label, Of, Noun, Row, Heading, Count, Words, Example,
+// Same, Beyond and Edits are as the route declares them, Records naming each read and Same a write by the name of
+// its operation in the catalogue, and Of a served pattern; Needs holds the arm's.
 type Operation struct {
 	Name          string
 	Method        string
@@ -214,11 +236,16 @@ type Operation struct {
 	Undo          Undo
 	Since         Since
 	Records       map[string]string
+	Prefix        map[string]string
+	Fills         []string
+	Choices       map[string]Choice
 	People        []string
 	Label         string
 	Of            string
 	Noun          string
 	Row           string
+	Heading       string
+	Count         string
 	Words         map[string]string
 	Example       string
 	Same          string
@@ -301,6 +328,12 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return Catalogue{}, fmt.Errorf("%s names the records it lists by %q and %q: a read that lists records names both a path that ends in a placeholder and a noun", operation.Name, operation.Of, operation.Noun)
 		case operation.Edits != "" && (!operation.Writes() || !slices.Contains([]Edits{EditOps, EditBlocks}, operation.Edits)):
 			return Catalogue{}, fmt.Errorf("%s says it edits a document's text by %q, which is no batch of a write the bar builds", operation.Name, operation.Edits)
+		case slices.ContainsFunc(slices.Collect(maps.Keys(operation.Prefix)), func(member string) bool { return operation.Records[member] == "" }):
+			return Catalogue{}, fmt.Errorf("%s puts a prefix before a member that no read of Records names: %v", operation.Name, operation.Prefix)
+		case slices.ContainsFunc(slices.Collect(maps.Values(operation.Choices)), func(choice Choice) bool {
+			return choice.Values[choice.Default] == "" || slices.Contains(slices.Collect(maps.Values(choice.Values)), "")
+		}):
+			return Catalogue{}, fmt.Errorf("%s gives a member a default that is not one of its values, or values with no words: %v", operation.Name, operation.Choices)
 		case len(operation.Beyond) != 0 && operation.Same == "":
 			return Catalogue{}, fmt.Errorf("%s names the members %v that only it carries, and no write that makes its other changes", operation.Name, operation.Beyond)
 		}

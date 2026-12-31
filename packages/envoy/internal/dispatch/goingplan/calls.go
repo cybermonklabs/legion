@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -132,6 +133,7 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		Undoable: operation.Undo.Made(),
 	}
 	showValues(&shown, lookups, operation, call, values)
+	nameMembers(ctx, &shown, lookups, operation)
 	if shown.After, err = json.Marshal(call.Body); err != nil {
 		return Observation{}, err
 	}
@@ -172,6 +174,33 @@ func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operatio
 		}
 	}
 	shown.Says = goingapi.Said(operation, shown.Values)
+}
+
+func nameMembers(ctx context.Context, shown *Observation, lookups Lookups, operation goingapi.Operation) {
+	named := false
+	for at, value := range shown.Values {
+		list, held := lookups.Catalogue.Named(operation.Records[value.Name])
+		var id string
+		if value.In != "body" || value.Shown != "" || !held || list.Of == "" || lookups.Get == nil || json.Unmarshal(value.Value, &id) != nil {
+			continue
+		}
+		placeholder := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
+		path, err := goingapi.Path(list.Of, map[string]string{placeholder: url.PathEscape(strings.TrimPrefix(id, operation.Prefix[value.Name]))})
+		if err != nil {
+			continue
+		}
+		var item map[string]any
+		status, record, _, err := lookups.Get(ctx, path)
+		if err != nil || status != http.StatusOK || json.Unmarshal(record, &item) != nil {
+			continue
+		}
+		if called := lookups.Catalogue.CalledAt(list.Of, item); called != "" {
+			shown.Values[at].Shown, named = called, true
+		}
+	}
+	if named {
+		shown.Says = goingapi.Said(operation, shown.Values)
+	}
 }
 
 func issueOf(operation goingapi.Operation, values map[string]string) string {
@@ -228,8 +257,12 @@ func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMess
 	case status == http.StatusNotFound || status == http.StatusForbidden || status == http.StatusGone:
 		return nil, "", refusal("the target does not exist or is not available to this person")
 	}
-	return nil, "", fmt.Errorf("the read of a change's target answered %d", status)
+	return nil, "", fmt.Errorf("%w: the read of a change's target answered %d", ErrUnread, status)
 }
+
+// ErrUnread is a read of a change's record that answered neither the record nor a refusal of it,
+// so the record could not be checked.
+var ErrUnread = errors.New("the record could not be read")
 
 func callTargetVisible(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) error {
 	_, _, err := callTarget(ctx, lookups, operation, values)
@@ -403,7 +436,8 @@ func decodeValue(raw json.RawMessage) (any, error) {
 	var value any
 	decoder := json.NewDecoder(bytes.NewReader(wrapped["value"]))
 	decoder.UseNumber()
-	return value, decoder.Decode(&value)
+	err = decoder.Decode(&value)
+	return value, err
 }
 
 func queried(row Row, member string) bool {
@@ -461,9 +495,11 @@ func sameCallSinceShown(row Row, now Observation, plan Plan, landings []Landing)
 // CallEffect is what a call row's landing records: the record it made where it made one, the
 // members it wrote with their values before and after, and the call that takes it back where the
 // route's declaration states one: the one it names for a member the row's body holds, or else its
-// own. Undo writes the earlier values back only into a record that still holds what the row wrote,
-// and takes back a record the row made only while the record's own read still answers what the
-// row's answer held of the members that Undo compares.
+// own. A record the row made is named, in that call and in the read Undo checks, by the id or key
+// its answer gives, over a member of the row's own path that shares the name. Undo writes the
+// earlier values back only into a record that still holds what the row wrote, and takes back a
+// record the row made only while the record's own read still answers what the row's answer held
+// of the members that Undo compares.
 func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*Effect, error) {
 	call, err := parseCall(row.Arguments)
 	if err != nil {
@@ -483,6 +519,7 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 			effect.Before[field] = value
 		}
 	}
+	record := maps.Clone(values)
 	if call.Method == http.MethodPost && status == http.StatusCreated {
 		var made struct {
 			Key string `json:"key"`
@@ -490,7 +527,11 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 		}
 		_ = json.Unmarshal(answer, &made)
 		for member, value := range map[string]string{"key": made.Key, "id": made.ID} {
-			if _, named := values[member]; !named && value != "" {
+			if value == "" {
+				continue
+			}
+			record[member] = value
+			if _, named := values[member]; !named {
 				values[member] = value
 			}
 		}
@@ -502,7 +543,7 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 		return effect, nil
 	}
 	declared := operation.Undo.Of(call.Body)
-	undo, err := undoCall(declared, operation.Name, values, before, answer)
+	undo, err := undoCall(declared, operation.Name, record, before, answer)
 	if err != nil {
 		return nil, err
 	}
@@ -516,14 +557,14 @@ func CallEffect(lookups Lookups, row Row, status int, answer json.RawMessage) (*
 			}
 		}
 	} else if effect.Kind == "made" {
-		effect.Read, err = madeRecordRead(lookups.Catalogue, operation, declared, values, answer, effect)
+		effect.Read, err = madeRecordRead(lookups.Catalogue, operation, declared, values, record, answer, effect)
 	} else if read, found := nearestRead(lookups.Catalogue, operation.Pattern); found {
 		effect.Read, err = goingapi.Path(read.Pattern, values)
 	}
 	return effect, err
 }
 
-func madeRecordRead(catalogue *goingapi.Catalogue, operation goingapi.Operation, declared goingapi.Undo, values map[string]string, answer json.RawMessage, effect *Effect) (string, error) {
+func madeRecordRead(catalogue *goingapi.Catalogue, operation goingapi.Operation, declared goingapi.Undo, values, record map[string]string, answer json.RawMessage, effect *Effect) (string, error) {
 	read, found := nearestRead(catalogue, declared.Pattern)
 	if !found {
 		if read, found = nearestRead(catalogue, operation.Pattern); !found {
@@ -539,7 +580,7 @@ func madeRecordRead(catalogue *goingapi.Catalogue, operation goingapi.Operation,
 			effect.After[member] = value
 		}
 	}
-	return goingapi.Path(read.Pattern, values)
+	return goingapi.Path(read.Pattern, record)
 }
 
 // UndoStands reads, as the person, the record a call row's landing changed, and says whether the

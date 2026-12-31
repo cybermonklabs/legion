@@ -10,11 +10,14 @@ const UNDO_UNREAD = "Undo sent. Dispatch did not say what it reversed.";
 
 export type Reversal = "kept" | "part" | "undone" | "unknown" | undefined;
 
+export function ownFields(line: UndoLine | undefined): NonNullable<UndoLine["fields"]> {
+  return (line?.fields ?? []).filter((field) => field.beside !== true);
+}
+
 export function reversalOf(row: PlanRow, plan: ChangePlan, undo: UndoAnswer | undefined): Reversal {
   if (undo === undefined || row.state !== "done") return undefined;
   if (row.class === "send") return "kept";
-  const line = (undo.lines ?? []).find((one) => one.plan === plan.plan && one.row === row.row);
-  const fields = line?.fields ?? [];
+  const fields = ownFields((undo.lines ?? []).find((one) => one.plan === plan.plan && one.row === row.row));
   if (fields.length === 0) return "unknown";
   const undone = fields.filter((field) => field.ok).length;
   if (undone === fields.length) return "undone";
@@ -84,7 +87,7 @@ export function undoneWords(rows: readonly PlanRow[], plan: ChangePlan, undo: Un
 }
 
 function lineUndone(line: UndoLine): boolean {
-  const fields = line.fields ?? [];
+  const fields = ownFields(line);
   return fields.length > 0 && fields.every((field) => field.ok);
 }
 

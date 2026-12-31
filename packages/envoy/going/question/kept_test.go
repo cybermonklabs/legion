@@ -3,6 +3,8 @@ package question
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -62,15 +64,40 @@ func TestAListingOfAnsweredAsksHoldsTheResolvedOnesAndNeverARetractedOne(t *test
 	}
 }
 
-func TestTheIssuesTheQuestionNamesAndDispatchDidNotReadAreSaid(t *testing.T) {
-	a := newAnswer(ferryRun(), Request{Words: "what is left in FERRY-7, FERRY-8, FERRY-9, FERRY-10 and FERRY-11"})
+func TestTheIssuesTheQuestionNamesBeyondWhatDispatchReadsAreSaid(t *testing.T) {
+	var named []string
+	for n := 7; n < 7+namedIssuesRead+2; n++ {
+		named = append(named, fmt.Sprintf("FERRY-%d", n))
+	}
+	a := newAnswer(ferryRun(), Request{Words: "what is left in " + strings.Join(named, ", ")})
 	read := a.targets()
-	if len(read) != targetsKept {
-		t.Fatalf("Dispatch reads %v, want the first %d issues the question names", read, targetsKept)
+	if !slices.Equal(read, named[:namedIssuesRead]) {
+		t.Fatalf("Dispatch reads %v, want the first %d issues the question names", read, namedIssuesRead)
 	}
 	facts := strings.Join(a.facts, "\n")
-	if !strings.Contains(facts, "names 5 issues") || !strings.Contains(facts, "FERRY-10, FERRY-11") {
-		t.Errorf("the facts do not say which named issues were not read:\n%s", facts)
+	for _, key := range named[namedIssuesRead:] {
+		if !strings.Contains(facts, key) {
+			t.Errorf("the facts do not say that %s was not looked at:\n%s", key, facts)
+		}
+	}
+}
+
+func TestEachIssueTheQuestionNamesIsReadAndTheFirstOnesInFull(t *testing.T) {
+	named := []string{"FERRY-7", "FERRY-8", "FERRY-9", "FERRY-10"}
+	run := ferryRun("They are all in progress.")
+	for _, key := range named[1:] {
+		run.reads["/api/v2/issues/"+key] = strings.ReplaceAll(ferryIssue, "FERRY-7", key)
+	}
+	askOn(t, run, Request{Words: "For each of FERRY-7, FERRY-8, FERRY-9 and FERRY-10, who holds it and what is its status?"})
+	paths := readPaths(run)
+	for at, key := range named {
+		if !slices.Contains(paths, "/api/v2/issues/"+key) {
+			t.Errorf("%s, which the question names, is not read: %v", key, paths)
+		}
+		deeper := slices.ContainsFunc(paths, func(path string) bool { return strings.HasPrefix(path, "/api/v2/issues/"+key+"/") })
+		if deeper != (at < targetsKept) {
+			t.Errorf("the comments, asks or messages of %s are read %t, want %t: %v", key, deeper, at < targetsKept, paths)
+		}
 	}
 }
 

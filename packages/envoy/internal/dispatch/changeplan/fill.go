@@ -171,6 +171,7 @@ func (f *filler) fill() error {
 	var prose []field
 	for _, field := range fields {
 		if !touched(field) {
+			f.byDefault(field)
 			continue
 		}
 		if field.kind == fillProse && !f.read {
@@ -248,6 +249,9 @@ func (f *filler) field(name string, member map[string]any, query, required bool)
 		for _, value := range allowed {
 			key := fmt.Sprint(value)
 			field.options[key] = "Its " + memberWords(name) + " is " + key + "."
+			if words := f.operation.Choices[name].Values[key]; words != "" && !query {
+				field.options[key] = "Its " + memberWords(name) + " is " + key + " (" + words + ")."
+			}
 			field.values[key] = value
 		}
 	}
@@ -268,7 +272,7 @@ func (f *filler) bodyFields(schema map[string]any) []field {
 			}
 		}
 	}
-	for _, name := range f.operation.Needs {
+	for _, name := range slices.Concat(f.operation.Needs, f.operation.Fills) {
 		required[name] = true
 	}
 	var fields []field
@@ -303,6 +307,11 @@ func (f *filler) kindOf(name string, schema map[string]any) (fillKind, map[strin
 	}
 	if value, held := schema["const"]; held && value != nil {
 		allowed = []any{value}
+	}
+	if choice, held := f.operation.Choices[name]; held && len(allowed) == 0 {
+		for _, value := range slices.Sorted(maps.Keys(choice.Values)) {
+			allowed = append(allowed, value)
+		}
 	}
 	if len(allowed) != 0 {
 		return fillChoice, schema, allowed
@@ -530,14 +539,10 @@ func (f *filler) knownOf(s slot) map[string]string {
 func (f *filler) named(s *slot) ([]string, error) {
 	switch s.noun {
 	case "issue":
-		return issueKeys(f.said), nil
+		return f.ofKnownProjects(issueKeys(f.said))
 	case "project":
-		if f.projects == nil {
-			projects, err := f.source.Projects(f.ctx)
-			if err != nil {
-				return nil, err
-			}
-			f.projects = append([]string{}, projects...)
+		if err := f.loadProjects(); err != nil {
+			return nil, err
 		}
 		var named []string
 		for _, project := range f.projects {
@@ -557,6 +562,18 @@ func (f *filler) named(s *slot) ([]string, error) {
 		}
 	}
 	return named, nil
+}
+
+func (f *filler) loadProjects() error {
+	if f.projects != nil {
+		return nil
+	}
+	projects, err := f.source.Projects(f.ctx)
+	if err != nil {
+		return err
+	}
+	f.projects = append([]string{}, projects...)
+	return nil
 }
 
 func (f *filler) partsNamed(name string) []string {
@@ -670,6 +687,9 @@ func numbersSaid(said string, schema map[string]any) []string {
 
 func (f *filler) slotQuestion(s slot) agentloop.Question {
 	options := with(maps.Clone(s.options), none, "None of these: `request` means another "+s.noun+", or names none.")
+	if s.member && s.required {
+		options[none] = "None of these: `request` names none of them, neither by its id, nor by its title, nor by a word of its title such as a role."
+	}
 	if f.fansOut(s) {
 		options[eachOne] = fmt.Sprintf("Each of these: `request` asks about every %s here, as \"each\", \"every\" or \"all\" of them, so the read is made once for each.", s.noun)
 	}
@@ -744,7 +764,7 @@ func (f *filler) settle(s slot, found answers) {
 	case s.query:
 		f.query[s.name] = goingapi.QueryValues{answer.Choice}
 	case s.member:
-		f.body[s.name] = answer.Choice
+		f.body[s.name] = f.operation.Prefix[s.name] + answer.Choice
 	default:
 		f.path[s.name] = answer.Choice
 	}
@@ -996,10 +1016,19 @@ func (f *filler) settleField(field field, found answers) error {
 		f.put(field, value)
 		return nil
 	}
-	if !field.required {
+	if f.byDefault(field) || !field.required {
 		return nil
 	}
 	return askError{question: f.fieldAsk(field)}
+}
+
+func (f *filler) byDefault(field field) bool {
+	choice, held := f.operation.Choices[field.name]
+	if !held || field.query {
+		return false
+	}
+	f.put(field, choice.Default)
+	return true
 }
 
 func (f *filler) write(prose []field) error {
@@ -1091,6 +1120,9 @@ func (f *filler) changes() ([]agentwire.PlanChange, string, error) {
 	}
 	if f.row != "" {
 		return changes, f.row, nil
+	}
+	if verb, noun, counts := strings.Cut(f.operation.Count, " "); counts {
+		return changes, verb + " " + counted(len(changes), noun), nil
 	}
 	return changes, f.summary(), nil
 }
