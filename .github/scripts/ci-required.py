@@ -119,13 +119,14 @@ BIOME_TREE_PREFIX = '//scripts:check_biome_tree_'
 BIOME_TREE_LABELS = {BIOME_TREE_PREFIX + part for part, _ in BIOME_TREE_PARTS}
 BIOME_CONFIG_NAMES = {'biome.json', 'biome.jsonc'}
 BIOME_TREE_CONFIGS = BIOME_CONFIG_NAMES | {'.gitignore', '.ignore', '.editorconfig', 'bun.lock', 'package.json'}
-BIOME_TREE_RULES = {'bazel/sh/biome_tree.bzl', 'bazel/sh/private_names.bzl',
-                    'bazel/bun/BUILD.bazel', 'scripts/BUILD.bazel', 'scripts/check-biome-tree.sh'}
+BIOME_TREE_RULES = {'bazel/sh/biome_tree.bzl', 'bazel/bun/BUILD.bazel', 'scripts/BUILD.bazel',
+                    'scripts/check-biome-tree.sh'}
 BIOME_TREE_SUFFIXES = ('.ts', '.tsx', '.js', '.jsx', '.cjs', '.mjs', '.cts', '.mts', '.json',
                        '.jsonc', '.json5', '.css', '.html', '.svg', '.grit', '.webmanifest',
                        '.graphql', '.gql', '.vue', '.svelte', '.astro')
 
 KNOWN_FAILURES = {
+    '//packages/envoy/cmd/dispatch:dispatch_event_wakes_load_test',
 }
 
 

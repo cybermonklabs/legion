@@ -1,7 +1,14 @@
 """The whole-tree Biome check, with one small test per part of the workspace."""
 
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/sh:private_names.bzl", "TREE_PARTS", "TREE_REST")
+
+_PARTS = {
+    "dispatch_server": ["packages/envoy/internal/dispatch"],
+    "envoy": ["packages/envoy"],
+    "daemon": ["packages/daemon"],
+    "dispatch_web": ["packages/contracts", "packages/dispatch"],
+    "rest": ["."],
+}
 
 _EXTENSIONS = [
     "ts",
@@ -52,7 +59,7 @@ def biome_tree_tests():
         testonly = True,
     )
     previous = []
-    for part, roots in list(TREE_PARTS.items()) + [(TREE_REST, ["."])]:
+    for part, roots in _PARTS.items():
         harness_test(
             name = "check_biome_tree_" + part,
             size = "small",
