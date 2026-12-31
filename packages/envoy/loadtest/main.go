@@ -223,9 +223,9 @@ func init() {
 		{
 			name:     "seed-finish",
 			synopsis: "(-pg <postgres url> | -pg-file <path>) [-timeout 15m] [-url <dispatch url> -token-file <path> [-embed-timeout 8h] [-embed-progress <path>]]",
-			description: "after seed: wait for the outbox, the block-index backfill and, with -url, for\n" +
-				"meaning search to embed the seed; delete every row of request_keys (all\n" +
-				"idempotency keys); vacuum, install the commit-time trigger",
+			description: "after seed: wait for the outbox, the block-index backfill, the search windows\n" +
+				"and, with -url, for meaning search to embed the seed; delete every row of\n" +
+				"request_keys (all idempotency keys); vacuum, install the commit-time trigger",
 			run: runSeedFinish,
 		},
 		{
@@ -414,7 +414,8 @@ func init() {
 			synopsis: "[flags]",
 			description: "hold a whole-number multiple of the reading file's documents open on a Dispatch,\n" +
 				"each of its row's size with its row's sockets, typing, for a warm-up and a\n" +
-				"measured time; writes open-docs.json",
+				"measured time; writes open-docs.json. With -markers it proves that each acknowledged\n" +
+				"edit is stored once, and -recount judges the files of such a run again",
 			detail: openDocsDriveHelp,
 			run:    openDocsDriveRun,
 		},
