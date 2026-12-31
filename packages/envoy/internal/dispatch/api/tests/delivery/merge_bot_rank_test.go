@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -40,34 +40,34 @@ func TestAGroupNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.
 		},
 		Size: 10, Mode: mergebot.ModePrint,
 	}
-	ownAnswer := api.MergeBotRankBaseV2ForTest{Issue: "PRIV-7", Project: "PRIV", Board: "a0"}
-	whole := api.MergeBotRankV2ForTest{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", ResolvedPriority: &priority, BoardRank: "a0",
-		Ranked: &api.MergeBotRankedV2ForTest{Own: ownAnswer, Effective: ownAnswer}}
-	others := []api.MergeBotMemberV2ForTest{
-		{Number: 8, Head: "head-8", Rank: api.MergeBotRankV2ForTest{Known: true}},
-		{Number: 9, Head: "head-9", Rank: api.MergeBotRankV2ForTest{Unread: "the Dispatch issue of #9"}},
+	ownAnswer := delivery.MergeBotRankBaseV2ForTest{Issue: "PRIV-7", Project: "PRIV", Board: "a0"}
+	whole := delivery.MergeBotRankV2ForTest{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", ResolvedPriority: &priority, BoardRank: "a0",
+		Ranked: &delivery.MergeBotRankedV2ForTest{Own: ownAnswer, Effective: ownAnswer}}
+	others := []delivery.MergeBotMemberV2ForTest{
+		{Number: 8, Head: "head-8", Rank: delivery.MergeBotRankV2ForTest{Known: true}},
+		{Number: 9, Head: "head-9", Rank: delivery.MergeBotRankV2ForTest{Unread: "the Dispatch issue of #9"}},
 	}
-	seen := []api.MergeBotLeftOutV2ForTest{
-		{Number: 10, Rank: api.MergeBotRankV2ForTest{Known: true, HasIssue: true, IssueKey: "PRIV-10", Project: "PRIV", ResolvedPriority: &low, BoardRank: "a1"}, Reason: "check_not_passed", Check: "e2e PRIV-10"}, {Number: 11, Rank: api.MergeBotRankV2ForTest{Known: true}, Reason: "check_not_passed", Check: "lint"},
+	seen := []delivery.MergeBotLeftOutV2ForTest{
+		{Number: 10, Rank: delivery.MergeBotRankV2ForTest{Known: true, HasIssue: true, IssueKey: "PRIV-10", Project: "PRIV", ResolvedPriority: &low, BoardRank: "a1"}, Reason: "check_not_passed", Check: "e2e PRIV-10"}, {Number: 11, Rank: delivery.MergeBotRankV2ForTest{Known: true}, Reason: "check_not_passed", Check: "lint"},
 		{Number: 12, Rank: whole, Reason: "waits_for_layer", Behind: 7}, {Number: 13, Rank: whole, Reason: "fact_not_read", Fact: "reviews"},
 	}
 	for _, test := range []struct {
 		name    string
 		viewer  model.Viewer
-		rank    api.MergeBotRankV2ForTest
-		leftOut []api.MergeBotLeftOutV2ForTest
+		rank    delivery.MergeBotRankV2ForTest
+		leftOut []delivery.MergeBotLeftOutV2ForTest
 	}{
 		{"a caller who sees PRIV", model.Viewer{Person: "alice@example.com", Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}, whole, seen},
 		{"the server's own viewer", *model.ServerViewer, whole, seen},
-		{"a caller who does not see PRIV", model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}, api.MergeBotRankV2ForTest{Known: true, HasIssue: true},
-			[]api.MergeBotLeftOutV2ForTest{
-				{Number: 10, Rank: api.MergeBotRankV2ForTest{Known: true, HasIssue: true}, Reason: "check_not_passed"}, {Number: 11, Rank: api.MergeBotRankV2ForTest{Known: true}, Reason: "check_not_passed", Check: "lint"},
-				{Number: 12, Rank: api.MergeBotRankV2ForTest{Known: true, HasIssue: true}, Reason: "waits_for_layer", Behind: 7}, {Number: 13, Rank: api.MergeBotRankV2ForTest{Known: true, HasIssue: true}, Reason: "fact_not_read", Fact: "reviews"},
+		{"a caller who does not see PRIV", model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}, delivery.MergeBotRankV2ForTest{Known: true, HasIssue: true},
+			[]delivery.MergeBotLeftOutV2ForTest{
+				{Number: 10, Rank: delivery.MergeBotRankV2ForTest{Known: true, HasIssue: true}, Reason: "check_not_passed"}, {Number: 11, Rank: delivery.MergeBotRankV2ForTest{Known: true}, Reason: "check_not_passed", Check: "lint"},
+				{Number: 12, Rank: delivery.MergeBotRankV2ForTest{Known: true, HasIssue: true}, Reason: "waits_for_layer", Behind: 7}, {Number: 13, Rank: delivery.MergeBotRankV2ForTest{Known: true, HasIssue: true}, Reason: "fact_not_read", Fact: "reviews"},
 			}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			got := api.MergeBotGroupV2OfForTest(group, test.viewer)
+			got := delivery.MergeBotGroupV2OfForTest(group, test.viewer)
 			if got.Judgement != 3 {
 				t.Errorf("the group's judgement = %d; want 3", got.Judgement)
 			}
@@ -129,7 +129,7 @@ func TestMergeBotRankAnswersTheInputsCompareRankOrdersBy(t *testing.T) {
 	}
 	read := func(viewer model.Viewer) []mergewindow.DeliveryRank {
 		t.Helper()
-		data, err := json.Marshal(api.MergeBotGroupV2OfForTest(group, viewer))
+		data, err := json.Marshal(delivery.MergeBotGroupV2OfForTest(group, viewer))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +183,7 @@ func TestMergeBotGroupsReturnsEachLeftOutHead(t *testing.T) {
 		{Number: 11, Head: "head-11", Reason: mergebot.LeftOutFactNotRead},
 	}}
 	viewer := model.Viewer{Person: "bob@example.com", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}
-	data, err := json.Marshal(api.MergeBotGroupV2OfForTest(group, viewer))
+	data, err := json.Marshal(delivery.MergeBotGroupV2OfForTest(group, viewer))
 	if err != nil {
 		t.Fatal(err)
 	}

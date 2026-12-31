@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -31,7 +30,7 @@ func expectsContinue(r *http.Request) bool {
 	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Expect")), "100-continue")
 }
 
-var drainKeptHeaders = [...]string{"Deprecation", "Link", "Sunset", "Vary", "X-Content-Type-Options", core.TokenExpiresHeader}
+var drainKeptHeaders = [...]string{"Deprecation", "Link", "Vary", "X-Content-Type-Options", core.TokenExpiresHeader}
 
 func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	form := route.RefusalFormForAPI()
@@ -53,8 +52,7 @@ func (s *server) drainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 			askedContinue:  expectsContinue(r),
 			readFor:        s.readFor,
 			refuse: func(refusal error) {
-				core.ForgetCaller(r.Context())
-				w.Header().Del(core.TokenExpiresHeader)
+				core.ForgetEndedCaller(r.Context(), w.Header(), refusal)
 				s.WriteAuthenticationError(w, r, refusal)
 			},
 		}, r)
@@ -117,12 +115,7 @@ func (s *server) lateBodyAsk(r *http.Request) func() error {
 			return nil
 		}
 		asked = now
-		session := accesslog.ActingSession(r.Context())
-		err := s.callerResolvesAgain(r)
-		if session != "" {
-			accesslog.NoteActingSession(r.Context(), session)
-		}
-		return err
+		return s.callerResolvesAgain(r)
 	}
 }
 

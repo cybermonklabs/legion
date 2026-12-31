@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch records each project that an agent worked in, and fills the record from the earlier work. While a project is private, a member who may not see it goes on finding the agents of other projects, and finds no agent that worked in the private one.
+time: 2026-12-31T02:30:00Z
+custom:
+  Issue: INFRA-10021
