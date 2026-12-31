@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
-const hiddenAgentTitle, hiddenAgent = "The title of a hidden agent", "the hidden agent"
+const hiddenAgentTitle, hiddenAgentLabel = "The title of a hidden agent", "the hidden agent"
 
 type hiddenNames struct{ owner, issue, session, project string }
 
@@ -83,7 +83,7 @@ func (names hiddenNames) text(value, member string) string {
 func (names hiddenNames) counted(text string) map[string]int {
 	counts := map[string]int{}
 	for what, name := range map[string]string{
-		"the hidden issue": names.issue, hiddenAgent: names.session, "the hidden project": `"` + names.project + `"`, "the hidden agent's title": hiddenAgentTitle,
+		"the hidden issue": names.issue, hiddenAgentLabel: names.session, "the hidden project": `"` + names.project + `"`, "the hidden agent's title": hiddenAgentTitle,
 	} {
 		counts[what] = strings.Count(text, name)
 	}
@@ -108,7 +108,7 @@ func (names hiddenNames) receiver(kind string, payload json.RawMessage) int {
 
 func (names hiddenNames) beyond(shown, listener string, receiver int) []string {
 	theirs := names.counted(listener)
-	theirs[hiddenAgent] += receiver
+	theirs[hiddenAgentLabel] += receiver
 	var out []string
 	for what, count := range names.counted(shown) {
 		if count > theirs[what] {
