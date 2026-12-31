@@ -581,6 +581,53 @@ func TestARefusalLineNamesItsHTTPStatus(t *testing.T) {
 	}
 }
 
+// TestTheObserverWritesASeenLinePerSourceAndHour: the first answer the observer sees from a source
+// in a clock hour writes github_quota_seen, naming the credential, the App and the resource, so a
+// reader can tell a credential's hour with no refusal from an hour this process never saw it; a
+// second answer in that hour writes none, and the next hour's first writes one again.
+func TestTheObserverWritesASeenLinePerSourceAndHour(t *testing.T) {
+	t.Parallel()
+	hour := time.Unix(1_900_000_000, 0).Truncate(time.Hour)
+	now := hour.Add(10 * time.Minute)
+	url := refusingServer(t, http.StatusOK, http.Header{"X-Ratelimit-Resource": {"core"}}, `{}`)
+	counter := NewCounterWithClock(func() time.Time { return now })
+	var logged bytes.Buffer
+	counter.quota.Store(NewQuotaObserver(slog.New(slog.NewJSONHandler(&logged, nil)), func() time.Time { return now }))
+	counter.RegisterInstallation("ghs_first", "101", "4242")
+	client := &http.Client{Transport: counter.Transport(url, nil)}
+	call(t, client, url+"/repos/acme/widgets", "Bearer ghs_first", "outbox")
+	now = hour.Add(50 * time.Minute)
+	call(t, client, url+"/repos/acme/widgets", "Bearer ghs_first", "outbox")
+	call(t, client, url+"/repos/acme/widgets", "Bearer a-persons-token", "outbox")
+	now = hour.Add(70 * time.Minute)
+	call(t, client, url+"/repos/acme/widgets", "Bearer ghs_first", "outbox")
+	type seen struct {
+		Installation, App, Resource string
+		At                          int64 `json:"observed_timestamp_seconds"`
+	}
+	var got []seen
+	for line := range strings.Lines(logged.String()) {
+		var written struct {
+			Msg string `json:"msg"`
+			seen
+		}
+		if err := json.Unmarshal([]byte(line), &written); err != nil {
+			t.Fatalf("the observer wrote %q: %v", line, err)
+		}
+		if written.Msg == QuotaSeenMsg {
+			got = append(got, written.seen)
+		}
+	}
+	want := []seen{
+		{"101", "4242", Core, hour.Add(10 * time.Minute).Unix()},
+		{UnknownInstallation, "", Core, hour.Add(50 * time.Minute).Unix()},
+		{"101", "4242", Core, hour.Add(70 * time.Minute).Unix()},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("seen lines = %+v, want %+v", got, want)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestGitHubQuotaBlockedObservationDoesNotBlockRegistration(t *testing.T) {
 	t.Parallel()

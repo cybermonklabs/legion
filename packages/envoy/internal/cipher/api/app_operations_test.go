@@ -146,8 +146,6 @@ type appOpsSetup struct {
 	keyVersion         string
 	daemonRepositories []string
 	log                *slog.Logger
-	// now is the relaying minter's clock (secrets.GitHubApp.Now); nil is the wall clock.
-	now func() time.Time
 }
 
 func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
@@ -173,7 +171,7 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 	current := policytest.ProfiledCurrent(t, store, policytest.ProfilesFile(
 		`{"name": "GITHUB_READ", "source": "`+appSource+`", "github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}}}`))
 	keyVersion := cmp.Or(setup.keyVersion, policytest.FixtureKMSKeyVersion)
-	githubApp := secrets.GitHubApp{Base: github.server.URL, KMS: &secrets.KMS{Signers: kms.Client()}, KMSKeyVersions: map[string]string{appSource: keyVersion}, Now: setup.now, Log: setup.log}
+	githubApp := secrets.GitHubApp{Base: github.server.URL, KMS: &secrets.KMS{Signers: kms.Client()}, KMSKeyVersions: map[string]string{appSource: keyVersion}, Log: setup.log}
 	if secretType == policy.TypeGitHubAppKMS && !setup.unchecked {
 		if err := githubApp.CheckValue(t.Context(), appSource, secretType, value); err != nil {
 			t.Fatalf("check the github-app-kms binding: %v", err)
