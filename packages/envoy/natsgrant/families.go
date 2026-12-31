@@ -3,6 +3,7 @@ package natsgrant
 import (
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -167,6 +168,40 @@ func protectedFamilies() []protectedFamily {
 	return rows
 }
 
+// familyTable is built once, because the auth service reads it at each sign-in. Its readers share the rows and
+// change none: a caller that needs rows of its own calls protectedFamilies. Each row's deny lies in one of
+// roots.
+type familyTable struct {
+	rows  []protectedFamily
+	roots []string
+}
+
+var sharedFamilies = sync.OnceValue(func() familyTable {
+	table := familyTable{rows: protectedFamilies()}
+	for _, row := range table.rows {
+		root, _, more := strings.Cut(row.deny, ".")
+		if more {
+			root += ".>"
+		}
+		if !slices.Contains(table.roots, root) {
+			table.roots = append(table.roots, root)
+		}
+	}
+	return table
+})
+
+func (t familyTable) near(entries []string, overlap subjectOverlap) []string {
+	var near []string
+	for _, entry := range entries {
+		if slices.ContainsFunc(t.roots, func(root string) bool { return overlap(entry, root) }) {
+			near = append(near, entry)
+		}
+	}
+	return near
+}
+
+type subjectOverlap func(a, b string) bool
+
 // fanoutServiceKeys are the keys of fan-out's store but sign.*, the note that the operator keeps there
 // outside a hold too while each server leads in turn.
 func fanoutServiceKeys() []string {
@@ -214,6 +249,10 @@ func sessionListenerBuilders() []string {
 // FamilyDeny is apart from ProtectedConsumers.Deny because it needs no inventory: a hub given none
 // still renders these denies. It adds the deny of each family that p would publish otherwise.
 func FamilyDeny(p Permissions, grant FamilyGrant) Permissions {
+	return familyDeny(p, grant, SubjectsOverlap)
+}
+
+func familyDeny(p Permissions, grant FamilyGrant, overlap subjectOverlap) Permissions {
 	name := ""
 	switch grant {
 	case FamilyGrantListener:
@@ -238,13 +277,19 @@ func FamilyDeny(p Permissions, grant FamilyGrant) Permissions {
 	}
 	p.PublishDeny = slices.Clone(p.PublishDeny)
 	p.SubscribeDeny = slices.Clone(p.SubscribeDeny)
-	for _, family := range protectedFamilies() {
+	// Most entries of a sign-in's grant are denies of protected consumers. They meet no family, so they are
+	// left out here once and not compared again for each family.
+	table := sharedFamilies()
+	near := Permissions{Publish: table.near(p.Publish, overlap), PublishDeny: table.near(p.PublishDeny, overlap)}
+	reachesNone := len(p.Publish) != 0 && len(near.Publish) == 0
+	for _, family := range table.rows {
 		if family.unheard && subscribes(p, family.deny) && !slices.Contains(p.SubscribeDeny, family.deny) {
 			p.SubscribeDeny = append(p.SubscribeDeny, family.deny)
 		}
-		if slices.Contains(family.Writers, name) || PassesFamily(p, family.deny) {
+		if reachesNone || slices.Contains(family.Writers, name) || passesFamily(near, family.deny, overlap) {
 			continue
 		}
+		near.PublishDeny = append(near.PublishDeny, family.deny)
 		p.PublishDeny = append(p.PublishDeny, family.deny)
 	}
 	return p
@@ -317,18 +362,22 @@ func Builders() []Builder {
 // PassesFamily reports whether p publishes no subject of capture: none lies in p's publish allow and
 // outside its publish deny. An empty allow admits every subject.
 func PassesFamily(p Permissions, capture string) bool {
+	return passesFamily(p, capture, SubjectsOverlap)
+}
+
+func passesFamily(p Permissions, capture string, overlap subjectOverlap) bool {
 	allows := p.Publish
 	if len(allows) == 0 {
 		allows = []string{">"}
 	}
 	var denies []subjectPattern
 	for _, deny := range p.PublishDeny {
-		if SubjectsOverlap(deny, capture) {
+		if overlap(deny, capture) {
 			denies = append(denies, patternOf(deny))
 		}
 	}
 	for _, allow := range allows {
-		if SubjectsOverlap(allow, capture) && admitsSubject(patternOf(capture), patternOf(allow), denies) {
+		if overlap(allow, capture) && admitsSubject(patternOf(capture), patternOf(allow), denies) {
 			return false
 		}
 	}
