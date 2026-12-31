@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/workspace/clone.go b/packages/daemon/internal/workspace/clone.go
+index 4ce3f86dd46a..78daa1ed1068 100644
+--- a/packages/daemon/internal/workspace/clone.go
++++ b/packages/daemon/internal/workspace/clone.go
+@@ -522,7 +522,7 @@ func partialCloneFetch(ctx context.Context, run Runner, gitDir, cloneDir, url st
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+-	if shallow {
++	if shallow && false {
+ 		options = append(options, "--unshallow")
+ 	}
+ 	return asPromisor(url), options, nil

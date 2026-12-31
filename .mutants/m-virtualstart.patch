@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/workspace/bookmark.go b/packages/daemon/internal/workspace/bookmark.go
+index c45cf69901d8..1266f5d42354 100644
+--- a/packages/daemon/internal/workspace/bookmark.go
++++ b/packages/daemon/internal/workspace/bookmark.go
+@@ -104,7 +104,7 @@ func addWorkspace(ctx context.Context, run Runner, workspace Workspace, log func
+ 	if virtual != nil {
+ 		add = []string{
+ 			"jj", "workspace", "add", "--working-copy", "vws", "--vws-base", virtual.base, "--vws-record", virtual.record,
+-			"--name", workspaceName, "--revision", byCommitID(revision), "--no-colocate", workspace.Dir, "-R", cloneDir,
++			"--name", workspaceName, "--revision", byCommitID(revision)+"-" /* MUTANT: the virtual workspace starts one commit early */, "--no-colocate", workspace.Dir, "-R", cloneDir,
+ 		}
+ 		env = virtual.env
+ 	}
