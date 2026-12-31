@@ -154,6 +154,8 @@ func TestAKillAtEachStepOfASaveLeavesTheStateBeforeOrAfterTheChange(t *testing.T
 		{"BeginTurn of the program after the stop", begin(KindProgram, "")},
 		{"Settle", func() error { return j.Settle(turn) }},
 		{"EndTurn settled", end(Ending{Reason: launcherwire.EndReasonFailed})},
+		{"BeginSettled", func() error { begun, err := j.BeginSettled(); turn = begun.ID; return err }},
+		{"EndTurn settled from its start", end(Ending{Reason: launcherwire.EndReasonInterrupted})},
 		{"Confirm", func() error { return j.Confirm(first) }},
 		{"ClearLaunch", j.ClearLaunch},
 		{"NewRun again", func() error { return j.NewRun("run-2") }},

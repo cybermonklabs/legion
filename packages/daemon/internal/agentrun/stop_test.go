@@ -3,10 +3,13 @@ package agentrun_test
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
 func TestStopIsSavedBeforeTheProgramHearsIt(t *testing.T) {
@@ -766,25 +770,53 @@ func TestAMessageInsideAStoppedTurnDoesNotStartAgain(t *testing.T) {
 
 func TestStoppedWorkDoesNotStartAgainAfterADeath(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		var message said
-		var answer func(acp.StopReason)
-		r.agent.Aside = func(id string, answers func(acp.StopReason)) { message, answer = said{id}, answers }
-		r.launch()
-		r.turn("m-1", "Begin.")
-		pass(time.Millisecond)
-		r.stopTurn(r.running())
-		pass(time.Millisecond)
-		answer(acp.StopReasonCancelled)
-		pass(time.Millisecond)
-		r.agent.Raw(message.begins()...)
-		pass(time.Millisecond)
-		if r.running() == "" {
-			t.Fatal("Claude Code began the stopped message, and the daemon sees no turn")
-		}
-		r.dies()
-		pass(time.Hour)
-		wantPrompts(t, r, "Begin.")
-	})
+	for name, waited := range map[string]bool{
+		"in the turn of the stopped message":                           false,
+		"after the first save of the turn that waited behind the stop": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				var message said
+				var answer func(acp.StopReason)
+				r.agent.Aside = func(id string, answers func(acp.StopReason)) { message, answer = said{id}, answers }
+				state := filepath.Join(r.settings.Journal, "state.json")
+				var first atomic.Pointer[[]byte]
+				r.watch = func() {
+					var saved struct{ Open *journal.Turn }
+					data, err := os.ReadFile(state)
+					if err == nil && json.Unmarshal(data, &saved) == nil && saved.Open != nil && saved.Open.Kind == journal.KindProgram {
+						first.CompareAndSwap(nil, &data)
+					}
+				}
+				r.launch()
+				r.turn("m-1", "Begin.")
+				pass(time.Millisecond)
+				if waited {
+					r.agent.Raw(said{}.begins()...)
+					pass(time.Millisecond)
+				}
+				r.stopTurn(r.running())
+				pass(time.Millisecond)
+				answer(acp.StopReasonCancelled)
+				pass(time.Millisecond)
+				if !waited {
+					r.agent.Raw(message.begins()...)
+					pass(time.Millisecond)
+				}
+				if r.running() == "" {
+					t.Fatal("Claude Code works for what was stopped, and the daemon sees no turn")
+				}
+				if waited {
+					if err := os.WriteFile(state, *first.Load(), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				r.dies()
+				pass(time.Hour)
+				wantPrompts(t, r, "Begin.")
+			})
+		})
+	}
 }

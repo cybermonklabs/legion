@@ -294,16 +294,11 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 				t.Errorf("the stop of a turn that is over got the answer %+v", answer)
 			}
 		}
-		working := ""
 		eventually(t, 4*time.Minute, "the agent did not write the job's output", func() bool {
-			working = r.daemon.last().Turn
 			got, _ := os.ReadFile(file)
 			made, _ := os.ReadFile(kept)
 			return len(made) > 0 && strings.Contains(string(got), strings.TrimSpace(string(made)))
 		})
-		if working == "" {
-			t.Error("the daemon saw no turn while the agent wrote the output")
-		}
 		eventually(t, 2*time.Minute, "the turn with the result did not end", free)
 	}
 	time.Sleep(quiet)
@@ -312,6 +307,10 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	ends := r.daemon.ends()[before:]
 	for _, end := range ends {
 		t.Logf("the turn %s: %s", end.Turn, end.Reason)
+		// A slow disk can hold the save of a turn's start for longer than the agent needs for the whole turn.
+		if !slices.ContainsFunc(r.daemon.all(), func(state agentrun.State) bool { return state.Turn == end.Turn }) {
+			t.Errorf("the daemon did not see that the turn %s ran", end.Turn)
+		}
 	}
 	if len(ends) != turns {
 		t.Errorf("%d turns, want %d: the one that started the job, and one more if the job ended by itself", len(ends), turns)
