@@ -420,8 +420,15 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				relays := &outcomeRig{relayRig: a.relayRig}
+				if consumer {
+					relays.awaitStarted(t, sessionID)
+				}
 				if err := sessions.Delete(sessionID); err != nil {
 					t.Fatal(err)
+				}
+				if consumer {
+					testwait.Eventually(t, "the relay that the deletion stopped to end", func() bool { return len(relays.relayIDs(sessionID)) == 0 })
 				}
 				testwait.Eventually(t, "the refusing listener's cache to miss the live session", func() bool {
 					_, err := b.deps.sessions.Get(sessionID)
