@@ -27,7 +27,9 @@ const storeCASRetries = 5
 
 var publicationCRC = crc32.MakeTable(crc32.Castagnoli)
 
-var errIndexCreateLost = errors.New("index create lost")
+// ErrIndexCreateLost marks a create-only index write that failed its precondition: another writer
+// created the index first.
+var ErrIndexCreateLost = errors.New("index create lost")
 
 // PublishSources writes the source list only if it is newer than the current revision.
 func (s Store) PublishSources(ctx context.Context, bucket string, sources Sources) (bool, error) {
@@ -120,7 +122,7 @@ func (s Store) updateIndex(ctx context.Context, bucket, repo string, repositoryI
 		index.Engine.Hash = engine.Hash
 		err = s.WriteIndex(ctx, bucket, repo, repositoryID, index, generation)
 		if generation == 0 && storePreconditionFailed(err) {
-			return false, fmt.Errorf("%w: %w", errIndexCreateLost, err)
+			return false, fmt.Errorf("%w: %w", ErrIndexCreateLost, err)
 		}
 		return true, err
 	})

@@ -74,7 +74,7 @@ func TestUpdateIndexRefusesAfterLostCreate(t *testing.T) {
 				}
 				if !slices.Equal(requests, []storageTestRequest{read, create}) ||
 					!slices.Equal(actualStatuses, []int{http.StatusNotFound, http.StatusPreconditionFailed}) ||
-					!slices.Equal(editedEntries, []int{0}) || live != wantLive || !errors.Is(err, errIndexCreateLost) || !storePreconditionFailed(err) {
+					!slices.Equal(editedEntries, []int{0}) || live != wantLive || !errors.Is(err, ErrIndexCreateLost) || !storePreconditionFailed(err) {
 					t.Fatalf("UpdateIndex did not refuse after its create lost: err=%v requests=%v statuses=%v edits=%v live=%d, want live %d",
 						err, requests, actualStatuses, editedEntries, live, wantLive)
 				}
