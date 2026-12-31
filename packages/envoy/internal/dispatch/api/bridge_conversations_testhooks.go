@@ -12,7 +12,6 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	apiMoveModel "github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -21,8 +20,6 @@ import (
 // names has a package of its own.
 
 var CommentPostAttemptsReadForTest = conversations.CommentPostAttempts.Read
-
-var InboxRestoreAgentThreadsForTest = apiinbox.InboxRestoreAgentThreads.Every
 
 type LiveUpgradeResolvedKeyForTest = liveUpgradeResolvedKey
 

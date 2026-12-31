@@ -57,9 +57,7 @@ func inboxReplyMatchQuery(source, mark string) string {
 
 var inboxReadReplyThreads = inboxReplyMatchQuery(inboxsql.MyRepliesUnread, "replied_at")
 
-type inboxAgentRootsRead struct {
-	Every, held string `json:"-" dispatch:"private"`
-}
+type inboxAgentRootsRead struct{ every, held string }
 
 func inboxAgentRootsQuery(roots, replies, match string) inboxAgentRootsRead {
 	read, order := `
@@ -68,7 +66,7 @@ func inboxAgentRootsQuery(roots, replies, match string) inboxAgentRootsRead {
 	where `+match, `
 	order by r.root_id`
 	return inboxAgentRootsRead{
-		Every: roots + read + order,
+		every: roots + read + order,
 		held: withSeenConversations(roots, "$5") + read + `
 	  and ` + inboxsql.ConversationSeen("r.root_id", "$5") + order,
 	}
@@ -539,7 +537,7 @@ func readInboxReplyRows(
 func readInboxAgentRows(
 	ctx context.Context, tx pgx.Tx, read *inboxReadThreads, query inboxAgentRootsRead, args []any,
 ) error {
-	statement, args := core.HeldStatement(ctx, query.Every, query.held, args...)
+	statement, args := core.HeldStatement(ctx, query.every, query.held, args...)
 	rows, err := tx.Query(ctx, statement, args...)
 	if err != nil {
 		return fmt.Errorf("read the inbox's agent threads: %w", err)

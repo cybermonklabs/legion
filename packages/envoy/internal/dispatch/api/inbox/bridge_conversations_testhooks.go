@@ -9,6 +9,8 @@ var AnswerReplyForTest = answerReply
 
 var InboxReadReplyThreadsForTest = inboxReadReplyThreads
 
+var InboxRestoreAgentThreadsForTest = inboxRestoreAgentThreads.every
+
 var InboxRestoreReplyThreadsForTest = inboxRestoreReplyThreads
 
 var HeldMyAgentPageQueryForTest = heldMyAgentPageQuery

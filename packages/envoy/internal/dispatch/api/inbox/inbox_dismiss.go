@@ -45,7 +45,7 @@ var (
 		inboxsql.MyAgentInboxRoots, inboxAgentUnreadReplies, inboxAgentRepliedThrough)
 	inboxDismissAgentByID = inboxAgentRootsQuery(
 		inboxsql.MyAgentInboxRoots, inboxAgentUnreadReplies, inboxDismissNamedRoots)
-	InboxRestoreAgentThreads = inboxAgentRootsQuery(
+	inboxRestoreAgentThreads = inboxAgentRootsQuery(
 		myAgentDismissedRoots, inboxDismissNoReplies, inboxRestoreDismissedThrough)
 	inboxRestoreAgentThreadsByID = inboxAgentRootsQuery(
 		myAgentDismissedRoots, inboxDismissNoReplies, inboxDismissNamedRoots)
@@ -149,7 +149,7 @@ func inboxDismissPlanOf(input inboxDismissRequest) inboxDismissPlan {
 	}
 	if input.Restore {
 		plan.replyThreads = inboxRestoreReplyThreads
-		plan.agentThreads = InboxRestoreAgentThreads
+		plan.agentThreads = inboxRestoreAgentThreads
 		plan.agentByID = inboxRestoreAgentThreadsByID
 		plan.markThreads = inboxRestoreThreads
 		plan.markAgentThreads = inboxRestoreAgentThreadRows

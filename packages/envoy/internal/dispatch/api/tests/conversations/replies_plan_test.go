@@ -9,11 +9,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -163,7 +163,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			{"Agent page after its cursor", inbox.MyAgentDismissedForwardQueryForTest(nil), "user_agent_thread_dismissed", "message_id",
 				agentIndex, inbox.WithAfterForTest(agentArgs(&dismissedPage), after)},
 			{"filtered Reply restore", inbox.InboxRestoreReplyThreadsForTest, "user_threads", "", replyIndex, filteredReplyArgs},
-			{"filtered Agent restore", api.InboxRestoreAgentThreadsForTest, "user_agent_thread_dismissed", "", agentIndex,
+			{"filtered Agent restore", inbox.InboxRestoreAgentThreadsForTest, "user_agent_thread_dismissed", "", agentIndex,
 				agentArgs(cursorAt)},
 			{"Mark all read", inbox.InboxReadReplyThreadsForTest, "user_threads", "", "user_threads_unread_covering", filteredReplyArgs},
 		}
