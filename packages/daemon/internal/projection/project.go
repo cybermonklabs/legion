@@ -328,7 +328,7 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 	for _, entry := range line {
 		if entry.Band != "" {
 			parts[bandPart{entry.Band, entry.Part}]++
-			if entry.Part == record.PartReturned && parts[bandPart{entry.Band, record.PartStarting}] == 0 {
+			if entry.Part == record.PartReturned && !entry.ReadyTaskWork {
 				returnsAhead[entry.Band]++
 			}
 		}
