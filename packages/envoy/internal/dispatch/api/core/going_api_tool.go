@@ -35,7 +35,7 @@ func (a *AgentListener) unleasedRead(ctx context.Context, request agentwire.Call
 	if err != nil {
 		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	answer := a.serveRead(ctx, caller, path)
+	answer := a.serveRead(withGoingReadViewer(ctx, before), caller, path)
 	if refusal := a.keepWorkerRead(ctx, request, caller.Actor, before, path, answer); refusal != nil {
 		return agentwire.CallAnswer{}, refusal
 	}

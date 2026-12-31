@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"to no project.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
 			contracts.KnownSessionsMax, contracts.KnownSessionsMax, core.KnownSessionIDMax),
 		Handler:  (&server{Server: s}).listKnownSessionsV2,
-		Resource: "known-sessions", Kind: core.KindCollectionForAPI,
+		Resource: "known-sessions", Kind: core.KindCollectionForAPI, Key: "{session_id}",
 		Query:       knownSessionsV2Query{},
 		List:        core.ListBoundsForAPI{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.KnownSession]{}},
