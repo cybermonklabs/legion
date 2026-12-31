@@ -242,17 +242,19 @@ type RouteRow struct {
 	SessionPath             string
 	IDs                     *IdRoute
 	Read                    ReadEntry
-	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
-	CallerIntrospection bool
-	DelegationRead      bool
-	Judge               *JudgeAdmission
-	PublisherReads      bool
-	DeploysScope        bool
-	TargetsPathIssue    bool
-	SendsOnLaterPost    bool
-	OutsideTeam         OutsideTeam
-	ApproveOnly         bool
-	ApproveStates       []string
+	CallerIntrospection     bool
+	ApproveOnly             bool
+	ApproveStates           []string
+	ApproveApprovalAsks     bool
+	Delegation              DelegationWriteForAPI
+	DelegationState         string
+	DelegationRead          bool
+	Judge                   *JudgeAdmission
+	PublisherReads          bool
+	DeploysScope            bool
+	TargetsPathIssue        bool
+	SendsOnLaterPost        bool
+	OutsideTeam             OutsideTeam
 
 	CLI        []CliBinding
 	NoCommand  string
@@ -297,19 +299,15 @@ func (row RouteRow) BodyLimitForAPI() RouteBodyLimit {
 }
 
 type ApiRoute struct {
-	RouteRow  `dispatch:"private"`
-	Version   ApiVersion
-	Successor Successor
-	// /api/v2. The limited-token gate (refuseLimitedToken) refuses it on every route of both
-	ResultsScope        bool
-	ApproveApprovalAsks bool
-	Delegation          DelegationWriteForAPI
-	DelegationState     string
-	TestHook            bool
-	StoresNothing       bool       `json:"-" dispatch:"private"`
-	Columns             bool       `json:"-" dispatch:"private"`
-	Ref                 RouteRef   `json:"-" dispatch:"private"`
-	HandlerKey          HandlerKey `json:"-" dispatch:"private"`
+	RouteRow      `dispatch:"private"`
+	Version       ApiVersion
+	Successor     Successor
+	ResultsScope  bool
+	TestHook      bool
+	StoresNothing bool       `json:"-" dispatch:"private"`
+	Columns       bool       `json:"-" dispatch:"private"`
+	Ref           RouteRef   `json:"-" dispatch:"private"`
+	HandlerKey    HandlerKey `json:"-" dispatch:"private"`
 }
 
 func (route ApiRoute) ShapeForAPI() RouteShape {
@@ -357,6 +355,7 @@ func V1Route(s *Server, declaration RouteDecl) ApiRoute {
 		Description: declaration.Description,
 		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		ApproveOnly: declaration.ApproveOnly, ApproveApprovalAsks: declaration.ApproveApprovalAsks, Delegation: declaration.Delegation,
 		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, HidesRow: declaration.HidesRow, BodyLimit: declaration.BodyLimitForAPI(),
 		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
 		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
