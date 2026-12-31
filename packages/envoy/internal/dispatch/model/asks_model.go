@@ -25,7 +25,7 @@ type RelatedAsk struct {
 // another project: one per write, whatever number of questions it offered. It is read from
 // write_suggestions, the table that records each item a check offered, under the same window,
 // project and source-kind filters; every other count here is read from related_checks, which
-// holds no key of that table. Only an ask create records such a row (api.persistSuggestions), so
+// holds no key of that table. Only an ask create records such a row (core.persistSuggestions), so
 // the count is zero under any other source kind.
 type RelatedChecksReport struct {
 	Project            *string            `json:"project"`

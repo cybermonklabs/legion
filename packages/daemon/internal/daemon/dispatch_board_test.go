@@ -1720,7 +1720,7 @@ func (b *liveDispatch) refuseWorkflowReads(key string, refuse bool) {
 }
 
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
-// /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (envoy api/workflow_reports.go, bindReportLaunch); a
+// /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (envoy api/issues/workflow_reports.go, bindReportLaunch); a
 // DELETE of the same path retires it.
 type liveRunLaunch struct {
 	number    uint64
@@ -1879,7 +1879,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 }
 
 // answerWorkflow answers GET /api/v2/issues/{key}/workflow of an issue no test showed a workflow for, as Dispatch's
-// getIssueWorkflow answers a project daemon (envoy api/workflow_tasks.go), from what the board holds:
+// getIssueWorkflow answers a project daemon (envoy api/legion/workflow_tasks.go), from what the board holds:
 //
 //   - 404 ISSUE_NOT_FOUND for an issue the board does not hold.
 //   - issue, project, repository, open and revision from the issue: open is a status other than done; the revision,

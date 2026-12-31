@@ -85,11 +85,7 @@
 //packages/envoy/internal/dispatch/api/tests/search:search_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_29
 //packages/envoy/internal/dispatch/api/tests/search:search_test	TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce	300	moved from //packages/envoy/internal/dispatch/api:api_test TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce
 //packages/envoy/internal/dispatch/api/tests/search:search_test	TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent	300	moved from //packages/envoy/internal/dispatch/api:api_test TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent
-//packages/envoy/internal/dispatch/api/tests/search:search_test	TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows	300	moved from //packages/envoy/internal/dispatch/api:api_test TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows
 //packages/envoy/internal/dispatch/api/tests/search:search_test	TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail	300	moved from //packages/envoy/internal/dispatch/api:api_test TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail
-//packages/envoy/internal/dispatch/api/tests/search:search_test	TestEverySearchStatementReadsEachGrowingTableThroughAnIndex	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEverySearchStatementReadsEachGrowingTableThroughAnIndex
-//packages/envoy/internal/dispatch/api/tests/search:search_test	TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner	300	moved from //packages/envoy/internal/dispatch/api:api_test TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner
-//packages/envoy/internal/dispatch/api/tests/search:search_test	TestPerKindMeaningWalksKeepExactSortReach	300	moved from //packages/envoy/internal/dispatch/api:api_test TestPerKindMeaningWalksKeepExactSortReach
 //packages/envoy/internal/dispatch/api/tests/search:search_test	TestSearchAnswersMainsRowsOrderTotalAndReachable	300	moved from //packages/envoy/internal/dispatch/api:api_test TestSearchAnswersMainsRowsOrderTotalAndReachable
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/api/tests/search:no_database_test
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_4	-	-	moved from //packages/daemon/internal/api:api_test_shard_12

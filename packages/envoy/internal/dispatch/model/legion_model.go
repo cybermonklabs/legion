@@ -16,10 +16,10 @@ import (
 // session that wrote it. CheckStatesSerial is the serial of the issue's newest
 // check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
 // handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); a test
-// handoff of this release waits for no check state and stores none (api.recordHandoff), so every
+// handoff of this release waits for no check state and stores none (issues.recordHandoff), so every
 // handoff it writes omits it. StepSession is the session of the step the handoff reports, which the
 // Legion daemon of the issue's own project names when it writes the handoff a step's completion
-// carries as itself (api.handoffStepSession, handoffs.step_session); a handoff an agent writes of
+// carries as itself (issues.HandoffStepSession, handoffs.step_session); a handoff an agent writes of
 // its own step holds none, since there Author is that session, and omits it.
 type HandoffSummary struct {
 	ID                string    `json:"id"`
@@ -188,7 +188,7 @@ type PlannedStep struct {
 }
 
 // IssueSteps is GET /api/v1/issues/{key}/steps, and what /api/v2 reads page
-// (api.issueStepTasks): GET /api/v2/issues/{key}/step-tasks pages its Tasks, and GET
+// (core.IssueStepTasks): GET /api/v2/issues/{key}/step-tasks pages its Tasks, and GET
 // /api/v2/issues/{key}/steps its runs, task after task. Its Tasks are the tasks of the issue's
 // newest plan, in the plan's order, each with its needs, its planned steps and every run of them;
 // then every other task with a run, in the order of each such task's first run. An issue with no

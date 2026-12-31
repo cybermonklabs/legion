@@ -12,9 +12,9 @@ import (
 func TestACycleThroughAListedCyclesExemptEdgeFails(t *testing.T) {
 	t.Parallel()
 	records := []Record{
-		took("api/issue_create.go createIssueFrom", []string{OwnerProject.Name}, IssueRank.Name),
-		took("api/issue_patch.go writeIssue", []string{IssueRank.Name}, OwnerIssue.Name),
-		took("api/replies.go moveThreadReadIn", []string{OwnerIssue.Name}, OwnerProject.Name),
+		took("api/core/issue_create.go CreateIssueFrom", []string{OwnerProject.Name}, IssueRank.Name),
+		took("api/core/issue_patch_rank.go WriteIssue", []string{IssueRank.Name}, OwnerIssue.Name),
+		took("api/inbox/replies.go moveThreadReadIn", []string{OwnerIssue.Name}, OwnerProject.Name),
 		took("api/planted.go:10 writeA", []string{SpecTerms.Name}, IssueRank.Name),
 		took("api/planted.go:20 writeB", []string{OwnerIssue.Name}, SpecTerms.Name),
 	}

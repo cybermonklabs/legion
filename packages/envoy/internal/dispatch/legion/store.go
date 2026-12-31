@@ -30,14 +30,14 @@ const settingsColumns = `project, state_url, created_by, updated_at`
 
 // ErrNoSettings is "this project names no Legion daemon": the intake reads nothing for it and
 // drops its state events, the board has nothing to show, and an issue's own Legion read answers
-// `configured` false rather than refusing (api/legion_issue.go).
+// `configured` false rather than refusing (api/core/legion_issue.go).
 var ErrNoSettings = errors.New("this project has no Legion daemon configured")
 
 // StateChannel is the Postgres notification channel each record of a daemon's state announces
 // itself on, with the project as its payload, in the shape of delivery.SettingsChannel: a batch of
 // state events the intake applied, and a whole read (Intake.readWhole). Nothing in Dispatch's own
 // event log announces a remote daemon's state, so the intake's own write is what an open Legion
-// board hears (api/delivery_live_hub.go). A whole read announces itself whether or not it changed
+// board hears (api/core/delivery_live_hub.go). A whole read announces itself whether or not it changed
 // an observation, since the board's header carries the read itself — when it was made, and why it
 // failed.
 const StateChannel = "dispatch_legion_state"
@@ -154,7 +154,7 @@ func ListSettings(ctx context.Context, pool *store.Pool) ([]Settings, error) {
 
 // GetSettings is one project's setting, or ErrNoSettings when it has none.
 // A caller reading the setting alongside the intake's state passes its existing transaction
-// so both answers use the same snapshot (api/legion_issue.go's readLegionIssue).
+// so both answers use the same snapshot (api/core/legion_issue.go's ReadLegionIssue).
 func GetSettings(ctx context.Context, db store.Queryer, project string) (Settings, error) {
 	settings, err := scanSettings(db.QueryRow(ctx, `select `+settingsColumns+` from legion_settings where project = $1`, project))
 	if err != nil {
@@ -349,7 +349,7 @@ const ReadRetention = 7 * 24 * time.Hour
 // Each project keeps its newest read whatever its age, because that row is the freshness the
 // board's header shows: a daemon nobody has read for a week reads as a stale read, never as a
 // daemon that was never read. The newest is the newest Dispatch wrote, by recorded_at and then id,
-// as the header reads it (api/legion_board.go): a batch's read_at is the daemon's clock and a whole
+// as the header reads it (api/core/legion_board.go): a batch's read_at is the daemon's clock and a whole
 // read's is Dispatch's, so read_at does not order the two kinds. The cutoff is the database's own
 // now(), so one clock decides whichever replica prunes.
 func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
@@ -456,7 +456,7 @@ type Newest struct {
 
 // Queryer is what ReadCurrent needs of its connection: the pool, or a transaction a reader holds
 // open on it so its other reads of what the intake writes answer the same moment — the Legion
-// board's header (api/legion_board.go's readRecorded) and the metrics' observations (theirs).
+// board's header (api/core/legion_board.go's readRecorded) and the metrics' observations (theirs).
 type Queryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }

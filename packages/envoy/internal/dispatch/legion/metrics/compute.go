@@ -396,7 +396,7 @@ func (c *computation) computeWorkTime(issue *Issue) workTimeRow {
 // first handoff only for an issue whose Legion work is handoffs alone.
 //
 // A handoff is recorded with a `handoff.recorded` event of the session that wrote it
-// (api/handoffs.go), so a handoff a worker of the issue wrote is already among that role's
+// (api/issues/handoffs.go), so a handoff a worker of the issue wrote is already among that role's
 // events, and one written before the first of them is some other session's: it does not start
 // the work time of an issue its workers wrote on.
 func firstWorkerEvent(issue *Issue) (time.Time, bool) {

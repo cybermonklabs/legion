@@ -294,7 +294,7 @@ const serverReadiness = 10 * time.Minute
 // after, so three minutes leave two attempts to spare.
 const triggersInstallBound = 3 * time.Minute
 
-// The lines of the server's install attempts (api's installWriteCountsTriggers) a case waits for.
+// The lines of the server's install attempts (api's InstallWriteCountsTriggers) a case waits for.
 const (
 	triggersInPlaceLine = "the write counts' triggers are on embeddings"
 	triggersHeldLine    = "that the write counts' triggers wait for"

@@ -45,7 +45,7 @@ var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, 
 // metrics' fallback timeline orders the issue's phases by it, and the rows its write appends carry
 // no source event (NoEvent), so the Legion facts consumer listens on this channel to compute the
 // issue's row again (legionfacts.WorkflowSignals); the plan's own event, `plan.recorded`, is the
-// route's (api/plans.go). PutPlan sends it as PutStep sends RunsChannel: inside the write's
+// route's (api/issues/plans.go). PutPlan sends it as PutStep sends RunsChannel: inside the write's
 // own transaction, so Postgres delivers it at the commit, to every Dispatch process that listens,
 // and never for a write rolled back; and only where the write appended a tuple, so a write that
 // arrives late, twice or out of order, which changes nothing, sends nothing.

@@ -86,7 +86,7 @@ func outageIssueProjects(value string) ([]string, error) {
 // commas, each trimmed, a key named twice once. A blank value names no project, which is the rule
 // off. An item that is no project key, an empty one among them, refuses startup. Startup reads no
 // database here: the boot refuses a key that no project has once it can read them
-// (api.NewParentStatusRule).
+// (issues.NewParentStatusRule).
 func parentStatusRuleProjects(env settingValues) ([]string, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_PARENT_STATUS_RULE_PROJECTS"))
 	if raw == "" {

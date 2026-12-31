@@ -32,7 +32,7 @@ func (s *Store) InFlightMembers(ctx context.Context, repo string) ([]mergewindow
 // of an issue's results, documents, plans, links or check states appends one of its events, every
 // change of its design gate a design_gate_changes row, and every write of its plan or of a run of
 // one of its acceptance steps, which append no event (workflowstore.NoEvent) and decide its
-// acceptance (api.GateReader.ResultsAt), a workflow_tuples row of that node, so the three move
+// acceptance (delivery.GateReader.ResultsAt), a workflow_tuples row of that node, so the three move
 // whenever what the bot reads of the issue may have. A step's first pull request tuple can also
 // change which acceptance and design gate the bot reads, so the acceptance tuple part counts it.
 // The event part leaves out the event types of conversation, delivery and people's state
