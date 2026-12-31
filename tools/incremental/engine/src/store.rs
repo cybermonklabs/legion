@@ -13,7 +13,7 @@ use crate::views::{self, Digest, ViewNo, Views};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
 use serde::{Deserialize, Serialize};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -231,6 +231,42 @@ struct Waiting {
     withdrawn: Option<Rc<Withdrawn>>,
 }
 
+/// Files of records that wait.
+#[derive(Default)]
+struct Waits {
+    files: Vec<Waiting>,
+    /// For each unit, the places of those that have a record of it, once somebody asked for one.
+    of: OnceCell<HashMap<String, Vec<usize>>>,
+}
+
+impl Waits {
+    fn note(of: &mut HashMap<String, Vec<usize>>, place: usize, file: &Unread) {
+        for unit in file.units() {
+            match of.get_mut(unit) {
+                Some(places) => places.push(place),
+                None => drop(of.insert(unit.clone(), vec![place])),
+            }
+        }
+    }
+
+    fn push(&mut self, one: Waiting) {
+        if let Some(of) = self.of.get_mut() {
+            Self::note(of, self.files.len(), &one.file);
+        }
+        self.files.push(one);
+    }
+
+    /// Those that have a record of this unit. After a change of the version all files of before wait, and each run asks for each unit.
+    fn of(&self, unit: &str) -> impl Iterator<Item = &Waiting> {
+        let of = self.of.get_or_init(|| {
+            let mut of = HashMap::new();
+            self.files.iter().enumerate().for_each(|(place, one)| Self::note(&mut of, place, &one.file));
+            of
+        });
+        of.get(unit).into_iter().flatten().map(|place| &self.files[*place])
+    }
+}
+
 /// A store in a directory.
 pub struct Store {
     dir: PathBuf,
@@ -240,7 +276,7 @@ pub struct Store {
     /// [`Record::first`] of each of these, and maybe of some that went since: a record of another name states none anew.
     firsts: HashSet<Box<str>>,
     takes: Takes,
-    waiting: Vec<Waiting>,
+    waiting: Waits,
     /// The time of the last record in all files that this has read, or read the time of.
     newest: u64,
     /// The files of which it read the time alone ([`Store::last_time`]).
@@ -327,7 +363,7 @@ impl Store {
             records: HashMap::new(),
             firsts: HashSet::new(),
             takes,
-            waiting: Vec::new(),
+            waiting: Waits::default(),
             newest: 0,
             timed: HashSet::new(),
             is_passed: false,
@@ -411,8 +447,9 @@ impl Store {
     /// Takes in the records of the other versions too, where one of these units has a record only there: that says why it runs,
     /// and what it read then says after which others.
     pub fn meet<'u>(&mut self, units: impl IntoIterator<Item = &'u str>) {
-        let is_there = |unit: &str| self.waiting.iter().any(|one| one.file.has(unit));
-        if !self.waiting.is_empty() && units.into_iter().any(|unit| !self.records.contains_key(unit) && is_there(unit))
+        let is_there = |unit: &str| self.waiting.of(unit).next().is_some();
+        if !self.waiting.files.is_empty()
+            && units.into_iter().any(|unit| !self.records.contains_key(unit) && is_there(unit))
         {
             self.take_waiting(true);
         }
@@ -420,14 +457,14 @@ impl Store {
 
     /// Whether there are records of another version that were not taken in.
     pub fn has_waiting(&self) -> bool {
-        !self.waiting.is_empty()
+        !self.waiting.files.is_empty()
     }
 
     /// Takes in the files that wait: all of them, or those that this store serves.
     fn take_waiting(&mut self, all: bool) {
         let _span = Span::new(Class::Records);
-        self.took_others |= all && !self.waiting.is_empty();
-        for one in std::mem::take(&mut self.waiting) {
+        self.took_others |= all && !self.waiting.files.is_empty();
+        for one in std::mem::take(&mut self.waiting).files {
             if all || self.serves(&one.file.maker) { self.take(one) } else { self.waiting.push(one) }
         }
     }
@@ -569,7 +606,7 @@ impl Store {
         self.forgotten += 1;
         self.records.values_mut().for_each(|all| all.retain(|record| !gone.contains(file_of(record))));
         self.records.retain(|_, all| !all.is_empty());
-        self.waiting.clear();
+        self.waiting = Waits::default();
         self.files.clear();
         self.stated_again.clear();
         let others = std::mem::take(&mut self.others);
@@ -683,12 +720,12 @@ impl Store {
 
     /// The units of which there are records, of whichever version. One can come more than once.
     pub fn units(&self) -> impl Iterator<Item = &String> {
-        self.records.keys().chain(self.waiting.iter().flat_map(|one| one.file.units()))
+        self.records.keys().chain(self.waiting.files.iter().flat_map(|one| one.file.units()))
     }
 
     /// The outputs of this unit in the records of other versions that were not taken in.
     pub fn waiting(&self, unit: &str) -> Vec<BTreeMap<String, Kept>> {
-        self.waiting.iter().flat_map(|one| one.file.outputs(unit)).collect()
+        self.waiting.of(unit).flat_map(|one| one.file.outputs(unit)).collect()
     }
 
     /// Shows the outputs of each record that there is, of whichever version, with its unit.
@@ -696,7 +733,7 @@ impl Store {
         for (unit, all) in &self.records {
             all.iter().for_each(|record| show(unit, &record.outputs));
         }
-        for one in &self.waiting {
+        for one in &self.waiting.files {
             one.file.all_outputs().iter().for_each(|(unit, outputs)| show(unit, outputs));
         }
     }
@@ -754,7 +791,7 @@ impl Store {
         for (unit, all) in &self.records {
             all.iter().for_each(|record| show(unit, &record.outputs, self.began(record)));
         }
-        for one in &self.waiting {
+        for one in &self.waiting.files {
             one.file.all_outputs().iter().for_each(|(unit, outputs)| show(unit, outputs, None));
         }
     }
@@ -1121,7 +1158,7 @@ impl Store {
         if let Some(refused) = self.refused.first() {
             return Err(Error::new(format!("a file cannot be read and may name what is in use: {refused}")));
         }
-        if !self.waiting.is_empty() {
+        if !self.waiting.files.is_empty() {
             return Err(Error::new("the store was opened for a run, and records of another version were not taken in"));
         }
         let good = self.records.values().flatten().filter(|record| record.ended == Ended::Done);

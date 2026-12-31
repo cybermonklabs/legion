@@ -661,11 +661,6 @@ impl Unread {
         self.made().keys()
     }
 
-    /// Whether it has a record of this unit.
-    pub fn has(&self, unit: &str) -> bool {
-        self.made().contains_key(unit)
-    }
-
     /// The outputs of its records of this unit.
     pub fn outputs(&self, unit: &str) -> Vec<BTreeMap<String, Kept>> {
         let places = self.made().get(unit).into_iter().flatten();
