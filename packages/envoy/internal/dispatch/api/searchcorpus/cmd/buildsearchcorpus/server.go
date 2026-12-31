@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -74,16 +75,16 @@ func startServer(ctx context.Context, database *store.Store) (searchcorpus.API, 
 		Store: database, Events: broker, Settle: documentSettle, Origins: text.NewOrigins(serverURL), Logger: logger,
 	})
 	deps, err := api.NewDeps(api.DepsInput{
-		Store:               database,
-		Identity:            identity.HeaderIdentity{People: peopleStore},
-		AgentTokens:         tokens,
-		ServerURL:           serverURL,
-		Docs:                documents,
-		Events:              broker,
-		GitHubTokenKeys:     keys,
-		Embedder:            searchcorpus.Embedder{},
-		QuestionMapETagKeys: keys.Derive(api.QuestionMapETagKeyInfo),
-		Logger:              logger,
+		Store:           database,
+		Identity:        identity.HeaderIdentity{People: peopleStore},
+		AgentTokens:     tokens,
+		ServerURL:       serverURL,
+		Docs:            documents,
+		Events:          broker,
+		GraphDepsInput:  api.GraphDepsInput{QuestionMapETagKeys: keys.Derive(graph.QuestionMapETagKeyInfo)},
+		GitHubDepsInput: api.GitHubDepsInput{GitHubTokenKeys: keys},
+		SearchDepsInput: api.SearchDepsInput{Embedder: searchcorpus.Embedder{}},
+		Logger:          logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("new API dependencies: %w", err)
