@@ -232,6 +232,10 @@ func buildReplicas(kind string, files replicaFiles, migrations []string, out str
 	if err := telemetrytest.ResetStore(ctx, admin, servers); err != nil {
 		return err
 	}
+	if kind == replicasState {
+		// plant statement-dropped: the state's migration sends every statement but one.
+		http.DefaultTransport = dropStatement{RoundTripper: http.DefaultTransport, statement: "CREATE OR REPLACE VIEW events.github_quota\n"}
+	}
 	applied, err := telemetry.Migrate(ctx, telemetry.NewClient(servers[0].URL, telemetrytest.Schema), telemetry.Unlocked)
 	if err != nil {
 		return fmt.Errorf("apply the migrations to the two live replicas: %w", err)
@@ -471,4 +475,27 @@ func copyTree(from, to string) error {
 	default:
 		return fmt.Errorf("%s is neither a file nor a directory", from)
 	}
+}
+
+// dropStatement answers the statement that holds statement, without sending it.
+type dropStatement struct {
+	http.RoundTripper
+	statement string
+}
+
+func (d dropStatement) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		_ = r.Body.Close()
+		if strings.Contains("\n"+string(body), "\n"+d.statement) {
+			fmt.Fprintf(os.Stderr, "plant statement-dropped: not sent: %.80q\n", body)
+			return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{}, Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+		}
+		r = r.Clone(r.Context())
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+	}
+	return d.RoundTripper.RoundTrip(r)
 }
