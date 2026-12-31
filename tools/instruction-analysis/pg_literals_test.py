@@ -87,7 +87,8 @@ class TheReadersReadTheSessionTheyNameWhateverTheServerReadsAsAnEscape(unittest.
         for path in cls.paths:
             stored = psql(cls.url, 'SELECT content FROM public.omp_session_files_parts WHERE path = '
                           + cls.literal(path))
-            if stored != journal(path):
+            # psql ends each row it prints with a line end.
+            if stored != journal(path) + '\n':
                 raise AssertionError(f'the fixture stored {stored!r} for {path!r}')
         cls.root = Path(tempfile.mkdtemp(prefix='session-literals-'))
         cls.dsn_file = cls.root / 'dsn'
