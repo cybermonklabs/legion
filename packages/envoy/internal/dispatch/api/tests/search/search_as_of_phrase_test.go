@@ -168,6 +168,10 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	ctx := t.Context()
 	database := storetest.OpenFilled(t, phraseFilled(t))
 	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		changed, err := database.Pool.Exec(ctx, "update " + searchcorpus.CensusTable + " set source_database = current_database()")
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("change the copied archive census: %v, %d rows", err, changed.RowsAffected())
+		}
 		if err := searchcorpus.FromArchive(ctx, database); err != nil {
 			t.Fatal(err)
 		}
