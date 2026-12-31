@@ -116,13 +116,12 @@ type podUpdateRigOptions struct {
 	paused         func() (int64, bool)
 	pod            podFacts
 	claimStore     func(supervise.Store) supervise.Store
+	seeds          *podUpdateSeeds
 }
 
 func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpdateRole) *podUpdateRig {
 	t.Helper()
 	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	dsn := pool.Config().ConnString()
 	tokens := map[claim.Role]claim.Token{}
 	claims := make([]supervise.Claim, 0, len(roles))
 	for _, role := range roles {
@@ -160,17 +159,22 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		}
 		claims = append(claims, c)
 	}
-	seedWorkflowTree(t, dsn, podUpdateProject, record.Issue{
+	root := record.Issue{
 		Key: podUpdateIssue, Repo: podUpdateRepo, DefaultBranch: "main", GitHubRepo: podUpdateRepo,
 		Project: "LEGION", Tree: podUpdateIssue, Title: "The update round", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
-	}, claims...)
-
-	st, err := testpg.OpenStore(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
 	}
-	t.Cleanup(st.Close)
+	var pool *store.Pool
+	var st *store.Store
+	if opts.seeds == nil {
+		pool = isolatedOutboxPool(t)
+		dsn := pool.Config().ConnString()
+		seedWorkflowTree(t, dsn, podUpdateProject, root, claims...)
+		st = openPodUpdateStore(t, dsn)
+	} else {
+		st = opts.seeds.open(t, root, claims)
+		pool = st.Pool()
+	}
 	clock := &heldClock{at: podUpdateStart}
 	rt := fake.NewRuntime()
 	rt.Now = clock.Now

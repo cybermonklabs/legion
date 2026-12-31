@@ -25,6 +25,12 @@ func Clone(t testing.TB, prefix string) string {
 	return shared.Clone(t, prefix)
 }
 
+// SeededCloner prepares and clones a fixture built on the package's migrated template.
+func SeededCloner(t testing.TB, prefix string, seed func(string)) func(testing.TB) string {
+	t.Helper()
+	return shared.SeededCloner(t, prefix, seed)
+}
+
 // PreparedName prepares this run's immutable template without making a spare clone.
 func PreparedName(t testing.TB) string {
 	t.Helper()

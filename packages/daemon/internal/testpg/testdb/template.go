@@ -67,6 +67,26 @@ func (s *Template) ClonePrepared(t testing.TB, prefix, name string) string {
 	return s.clone(t, prefix, name)
 }
 
+// SeededCloner prepares an immutable fixture whose clones keep their own database and connections.
+func (s *Template) SeededCloner(t testing.TB, prefix string, seed func(string)) func(testing.TB) string {
+	t.Helper()
+	dsn := s.Clone(t, prefix)
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed(dsn)
+	source := pgx.Identifier{config.ConnConfig.Database}.Sanitize()
+	if _, err := s.admin.Exec(t.Context(), "alter database "+source+" with allow_connections false"); err != nil {
+		t.Fatalf("close the seeded template to connections: %v", err)
+	}
+	return func(child testing.TB) string {
+		child.Helper()
+		name, err := s.newCloneFrom(prefix, source)
+		return s.cloneDSN(child, name, err)
+	}
+}
+
 func (s *Template) prepareFor(t testing.TB, borrowed string) {
 	t.Helper()
 	if s.migrate == nil {
@@ -103,11 +123,16 @@ func (s *Template) clone(t testing.TB, prefix, borrowed string) string {
 	} else {
 		made.name, made.err = s.newClone(prefix)
 	}
-	if made.err != nil {
-		t.Fatal(made.err)
+	return s.cloneDSN(t, made.name, made.err)
+}
+
+func (s *Template) cloneDSN(t testing.TB, name string, err error) string {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.dropInBackground(made.name) })
-	clone, err := DatabaseURL(s.server, made.name)
+	t.Cleanup(func() { s.dropInBackground(name) })
+	clone, err := DatabaseURL(s.server, name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,15 +143,19 @@ func (s *Template) clone(t testing.TB, prefix, borrowed string) string {
 }
 
 func (s *Template) newClone(prefix string) (string, error) {
+	source := s.template
+	if s.borrowed != "" {
+		source = pgx.Identifier{s.borrowed}.Sanitize()
+	}
+	return s.newCloneFrom(prefix, source)
+}
+
+func (s *Template) newCloneFrom(prefix, source string) (string, error) {
 	name, err := RandomName(prefix)
 	if err != nil {
 		return "", err
 	}
 	ctx := context.Background()
-	source := s.template
-	if s.borrowed != "" {
-		source = pgx.Identifier{s.borrowed}.Sanitize()
-	}
 	if _, err := s.admin.Exec(ctx, "create database "+name+" template "+source+" strategy file_copy"); err != nil {
 		return "", fmt.Errorf("clone %s from the template: %w", name, err)
 	}

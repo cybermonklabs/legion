@@ -4,15 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -189,6 +197,7 @@ func TestPodUpdateEndsTheRoundForEachPodAndMemberOrder(t *testing.T) {
 	t.Parallel()
 	implementer := holdName(t, claim.RoleImplementer)
 	launching, ready := implementer+" (launching)", implementer+" (ready)"
+	seeds := &podUpdateSeeds{owner: t}
 	for _, row := range []struct {
 		end   roundPodEnd
 		kind  memberKind
@@ -290,28 +299,114 @@ func TestPodUpdateEndsTheRoundForEachPodAndMemberOrder(t *testing.T) {
 		{endAtALaunch, firstOfVolumeElsewhere, ""},
 	} {
 		t.Run(row.end.String()+": "+row.kind.String(), func(t *testing.T) {
-			rig := orderedTo(t, row.end, row.kind)
+			rig := orderedTo(t, seeds, row.end, row.kind)
 			wantRoundEnd(t, rig, row.end, row.kind, row.named)
 		})
 	}
 }
 
+type podUpdateSeeds struct {
+	owner    *testing.T
+	fixtures []podUpdateSeed
+}
+
+type podUpdateSeed struct {
+	claims []supervise.Claim
+	clone  func(testing.TB) string
+}
+
+func (s *podUpdateSeeds) open(t *testing.T, root record.Issue, claims []supervise.Claim) *store.Store {
+	t.Helper()
+	for _, fixture := range s.fixtures {
+		if reflect.DeepEqual(fixture.claims, claims) {
+			return openPodUpdateStore(t, fixture.clone(t))
+		}
+	}
+	var seeded []string
+	clone := testpg.SeededCloner(s.owner, "legion_pod_update", func(dsn string) {
+		st, err := testpg.OpenStore(t.Context(), dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		seedWorkflowTreeIn(t, st, podUpdateProject, root, claims...)
+		seeded = podUpdateSeedRows(t, st.Pool())
+	})
+	st := openPodUpdateStore(t, clone(t))
+	if restored := podUpdateSeedRows(t, st.Pool()); !slices.Equal(restored, seeded) {
+		t.Fatal("the pod update clone does not carry its seed's rows and sequences")
+	}
+	s.fixtures = append(s.fixtures, podUpdateSeed{claims: slices.Clone(claims), clone: clone})
+	return st
+}
+
+func openPodUpdateStore(t *testing.T, dsn string) *store.Store {
+	t.Helper()
+	st, err := testpg.OpenStore(t.Context(), dsn)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	return st
+}
+
+func podUpdateSeedRows(t *testing.T, pool *store.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select c.relname, c.relkind = 'S'
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname = current_schema() and c.relkind in ('r', 'S') order by c.relname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type relation struct {
+		name     string
+		sequence bool
+	}
+	relations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (relation, error) {
+		var r relation
+		err := row.Scan(&r.name, &r.sequence)
+		return r, err
+	})
+	if err != nil || len(relations) == 0 {
+		t.Fatalf("read the pod update seed's relations: count=%d err=%v", len(relations), err)
+	}
+	reads := make([]string, 0, len(relations))
+	for i, r := range relations {
+		name := pgx.Identifier{r.name}.Sanitize()
+		value := "coalesce(jsonb_agg(to_jsonb(r) order by to_jsonb(r)), '[]')"
+		if r.sequence {
+			value = "jsonb_build_array(last_value, is_called)"
+		}
+		reads = append(reads, fmt.Sprintf("select %d, %s::text from %s r", i, value, name))
+	}
+	query := "select value from (" + strings.Join(reads, " union all ") + ") as state(position, value) order by position"
+	results, err := pool.Query(t.Context(), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := pgx.CollectRows(results, pgx.RowTo[string])
+	if err != nil || len(state) != len(relations) {
+		t.Fatalf("read the pod update seed's rows: got %d relations, want %d: %v", len(state), len(relations), err)
+	}
+	return state
+}
+
 var orderDrifts = []string{roundBreakingDrift, podUpdateExchangeDrift}
 
-func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
+func orderedTo(t *testing.T, seeds *podUpdateSeeds, end roundPodEnd, kind memberKind) *podUpdateRig {
 	t.Helper()
 	switch {
 	case kind.suspended():
-		return suspendedTo(t, end, kind)
+		return suspendedToWithSeeds(t, seeds, end, kind)
 	case kind == firstOfVolumeElsewhere:
-		return firstOfVolumeTo(t, end)
+		return firstOfVolumeTo(t, seeds, end)
 	}
 	implementer, tester := claim.RoleImplementer, claim.RoleTester
 	roles := []podUpdateRole{{role: implementer, state: supervise.StateQueued}}
 	if end == endThroughAProcess {
 		roles = append(roles, readyWorker(tester))
 	}
-	var opts podUpdateRigOptions
+	opts := podUpdateRigOptions{seeds: seeds}
 	pause := &orderPause{}
 	if kind == pausedNeverRun {
 		opts.paused = pause.Paused
@@ -448,10 +543,10 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 	return rig
 }
 
-func firstOfVolumeTo(t *testing.T, end roundPodEnd) *podUpdateRig {
+func firstOfVolumeTo(t *testing.T, seeds *podUpdateSeeds, end roundPodEnd) *podUpdateRig {
 	t.Helper()
 	implementer, tester := claim.RoleImplementer, claim.RoleTester
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{}, podUpdateRole{role: implementer, state: supervise.StateQueued},
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{seeds: seeds}, podUpdateRole{role: implementer, state: supervise.StateQueued},
 		podUpdateRole{role: tester, state: supervise.StateQueued})
 	rig.drifts(orderDrifts...)
 	refusals := rig.refuseLaunches()
@@ -763,8 +858,13 @@ func (p *parkingPace) park() {
 
 func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 	t.Helper()
+	return suspendedToWithSeeds(t, nil, end, kind)
+}
+
+func suspendedToWithSeeds(t *testing.T, seeds *podUpdateSeeds, end roundPodEnd, kind memberKind) *podUpdateRig {
+	t.Helper()
 	implementer, tester := claim.RoleImplementer, claim.RoleTester
-	var opts podUpdateRigOptions
+	opts := podUpdateRigOptions{seeds: seeds}
 	pacing := &parkingPace{}
 	if kind == wokenParked {
 		opts.wakePace = pacing.pace
