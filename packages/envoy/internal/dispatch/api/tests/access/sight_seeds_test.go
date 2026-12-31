@@ -68,7 +68,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	tour.WritePlan(t, finished, uuid.NewString(), apitest.TourDefaultPlan())
 	apitest.CloseIssue(t, tour.Handler, finished.Key)
 	repo := tour.ArchitectureRepo(t)
-	if saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+apitest.SightHidden+"/architecture-sources/"+repo,
+	if saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/projects/"+apitest.SightHidden+"/architecture-sources/"+repo,
 		map[string]any{"branch": "main"}, "alice"); saved.Code != http.StatusOK {
 		t.Fatalf("save HIDDEN's architecture source %s: %d %s", repo, saved.Code, saved.Body.String())
 	}
@@ -76,7 +76,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	const hiddenLabel = "private-label-for-sight"
 	f.WalkMarkers = append(f.WalkMarkers, hiddenLabel)
 	for path, body := range map[string]map[string]any{
-		"/api/v1/projects/" + apitest.SightHidden + "/spec-sources/" + repo: {"branch": "main"},
+		"/api/v2/projects/" + apitest.SightHidden + "/spec-sources/" + repo: {"branch": "main"},
 		"/api/v1/projects/" + apitest.SightHidden + "/legion/daemon":        {"state_url": sightHiddenDaemon(t)},
 		"/api/v1/issues/" + issue.Key:                                       {"assignee": apitest.SightControl, "labels": []string{hiddenLabel}},
 	} {
@@ -108,6 +108,9 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	apitest.SeedExec(t, tour.Database, "record HIDDEN's spec check", `insert into spec_check_results
 		(project_key, repository, check_id, commit_sha, procedure_digest, job, leg, check_run_id, run_id, attempt, verdict, attestation, session)
 		values ($1, 'legion/arch', 'k1', $2, 'digest', 'spec', 'leg', 1, 1, 1, 'pass', '{}', $3)`, apitest.SightHidden, apitest.HeadCommit, apitest.SightHiddenSession)
+	apitest.SeedExec(t, tour.Database, "record Dispatch's read of HIDDEN's CI run", `insert into spec_check_run_reads
+		(repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, results)
+		values ('legion/arch', 1, 1, $1, '.github/workflows/ci-results-push.yaml', 'push', $2, 'recorded', 1)`, apitest.SightHidden, apitest.HeadCommit)
 	for _, proposed := range []bool{false, true} {
 		written := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/constraints",
 			map[string]any{"standard": "HIDDEN's rule", "reference": "HIDDEN's notes"}, "alice")
@@ -132,9 +135,10 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 		}
 	}
 	for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
-		seedOwnAnswers(t, f, login)
+		seedOwnRows(t, f, login)
 		seedOwnReviews(t, f, login)
 	}
+	f.WalkValues["GET /api/v1/asks/open ?"] = "project=" + apitest.SightHidden
 	seedHiddenAttestation(t, tour, f)
 	seedHiddenBroadcastsHandoffsLenses(t, tour, f)
 	seedHiddenDesignGateChange(t, tour, f)
