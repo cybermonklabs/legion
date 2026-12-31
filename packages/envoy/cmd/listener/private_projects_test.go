@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -450,9 +451,69 @@ func TestARefusedPublishByDispatchToABareRoleNameNamesNoProjectsRole(t *testing.
 			rig.makePrivate(t, "PRIV")
 		}
 		t.Logf("PRIV is %s", state)
-		requireBareRoleRefusal(t, rig.call(t, http.MethodPost, seesPRIV, "/v1/messages/publish", publish),
-			"; a role of this name is held as notifications.role.PRIV.reviewer")
-		requireBareRoleRefusal(t, rig.callDispatch(t, http.MethodPost, "/v1/messages/publish", publish), "")
+		named := rig.call(t, http.MethodPost, seesPRIV, "/v1/messages/publish", publish)
+		plain := rig.callDispatch(t, http.MethodPost, "/v1/messages/publish", publish)
+		requireOnlyTheHeldRoleDiffers(t, "reviewer", contracts.RoleTopicPrefix+role, noSourceSessionNotKept,
+			refusalAnswer{named.Code, named.Body.String()}, refusalAnswer{plain.Code, plain.Body.String()})
+	}
+}
+
+// Dispatch's hand-over to a role that has no holder is kept, and is refused only where no claim can name the role.
+// A claim that stands under such a name still counts, so a session of PRIV can hold it.
+func TestAHandOverByDispatchToABareRoleNameNamesNoProjectsRole(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	const holder, role = "ses_priv_old_reviewer", "Reviewer"
+	if roles.ClaimRefusal(role) == "" {
+		t.Fatalf("UNKNOWN: a claim can name %s, so Dispatch's hand-over to it is kept, not refused", role)
+	}
+	requireStatus(t, rig.subscribe(t, rig.namedToken(holder, "PRIV"), holder), http.StatusOK, "the registration of "+holder)
+	if _, _, err := rig.deps.registry.SetRole(holder, "test-machine", "PRIV."+role, false); err != nil {
+		t.Fatalf("claim PRIV.%s for %s: %v", role, holder, err)
+	}
+	awaitRoleInView(t, rig.deps, holder, "PRIV."+role)
+	for _, state := range []string{"public", "private"} {
+		if state == "private" {
+			rig.makePrivate(t, "PRIV")
+		}
+		t.Logf("PRIV is %s", state)
+		named := rig.send(t, passOf(t, passSession(passSender, "INFRA", "PRIV"), passEnvelope(role, "agent", passSender, "bare-name-"+state, "please review")))
+		plain := rig.send(t, passOf(t, passDispatch(), passPost(role)))
+		requireOnlyTheHeldRoleDiffers(t, role, contracts.RoleTopicPrefix+"PRIV."+role, "",
+			refusalAnswer{named.status, named.body}, refusalAnswer{plain.status, plain.body})
+	}
+}
+
+type refusalAnswer struct {
+	status int
+	body   string
+}
+
+// requireOnlyTheHeldRoleDiffers checks two refusals of a send to role, which nobody holds. named is the refusal of a
+// sender that may know of held, and says where the role is held; plain is Dispatch's, the same refusal, field for
+// field, without those words. after is what the refusal says after them.
+func requireOnlyTheHeldRoleDiffers(t *testing.T, role, held, after string, named, plain refusalAnswer) {
+	t.Helper()
+	suffix := "; a role of this name is held as " + held
+	for _, row := range []struct {
+		what   string
+		answer refusalAnswer
+		text   string
+	}{
+		{"the refusal of a sender that may know of " + held, named, listenerwire.NoRoleHolderError(role) + suffix + after},
+		{"Dispatch's refusal", plain, listenerwire.NoRoleHolderError(role) + after},
+	} {
+		var refusal listenerwire.RoleRefusal
+		if err := json.Unmarshal([]byte(row.answer.body), &refusal); err != nil {
+			t.Fatalf("decode %s %s: %v", row.what, row.answer.body, err)
+		}
+		if row.answer.status != http.StatusNotFound || refusal.Reason != roles.Unclaimed || refusal.ClaimRevision != 0 || refusal.Error != row.text {
+			t.Fatalf("%s answered %d %s, want 404 with reason %s, claim_revision 0 and the error %q",
+				row.what, row.answer.status, strings.TrimSpace(row.answer.body), roles.Unclaimed, row.text)
+		}
+	}
+	if want := strings.Replace(named.body, suffix, "", 1); plain.body != want {
+		t.Fatalf("Dispatch's refusal is %s, want %s: the same refusal without where the role is held", strings.TrimSpace(plain.body), strings.TrimSpace(want))
 	}
 }
 
