@@ -1,0 +1,10 @@
+diff --git a/packages/dispatch/web/src/app.tsx b/packages/dispatch/web/src/app.tsx
+index 31b39371d0bf..4f13ad94b2b4 100644
+--- a/packages/dispatch/web/src/app.tsx
++++ b/packages/dispatch/web/src/app.tsx
+@@ -1,4 +1,5 @@
+ import { Button, Icon } from "@legion/design/ui";
++import "./features/inbox/AskCard";
+ import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+ import {
+   type ComponentProps,
