@@ -248,6 +248,57 @@ func TestAnOutsideStartThatStillGoesOnIsNotStopped(t *testing.T) {
 	}
 }
 
+// A retry can write an end of the launch that a stop ended. For a start in the pod of another issue that is
+// no proof, so the task goes on only when the launcher has answered.
+func TestAnOutsideStartThatWasStoppedAndRetriedWaitsForItsLauncher(t *testing.T) {
+	t.Parallel()
+	for name, ends := range map[string]bool{"the retry ends the launch": true, "the retry leaves the launch open": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r := newOutsideStart(t, supervise.StateLaunching, 1)
+			if err := r.bind(ctx); err != nil {
+				t.Fatal(err)
+			}
+			m, found := r.sup.Machine(r.launch.Claim)
+			if !found {
+				t.Fatal("the supervisor holds no machine of the claim")
+			}
+			if err := m.Handle(ctx, supervise.RequestStop{Claim: r.launch.Claim, By: supervise.AskedByOperator, Asked: true}); err != nil {
+				t.Fatal(err)
+			}
+			c := m.Claim()
+			if ends {
+				if err := r.st.EndStoppedTaskLaunch(ctx, c.Token, r.launch.TaskLaunch, r.launch.TaskLaunchProof, c.StoppedStartRow, c.StopHolds(), c.Generation); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := m.PrepareTaskRetry(ctx, supervise.TaskRetry{Generation: c.Generation, StoppedRow: c.StoppedStartRow, Stopped: c.StopHolds(),
+				By: supervise.AskedByOperator}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().UTC()
+			w, source := r.workflow(&now)
+			for _, proved := range []bool{false, true} {
+				r.launcher.answer = nil
+				if !proved {
+					r.launcher.answer = errors.New("the launcher did not prove it")
+				}
+				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+				err := taskPass(ctx)(w, source)
+				// The rig has no Dispatch, so a pass that goes on ends where it retires the launch there.
+				goesOn := err != nil && strings.Contains(err.Error(), "cannot retire the task's ended launch in Dispatch")
+				if launch, _ := r.saved(); goesOn != proved || (launch.ScopeEnd != nil) != proved {
+					t.Fatalf("the launcher proved the end: %t, and the task goes on: %t (%v), with the launch %+v", proved, goesOn, err, launch)
+				}
+			}
+			if len(r.launcher.stopped()) == 0 {
+				t.Error("control: the launcher was never asked")
+			}
+		})
+	}
+}
+
 func (r *outsideStart) workflow(now *time.Time) (*workflowRuntime, dispatch.WorkflowSnapshot) {
 	return &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, records: record.NewStore(), dispatchProject: "LEGION", projectID: r.project,
 			outbox: &outbox{supervisor: r.sup}, log: quietLogger(), now: func() time.Time { return *now }},
