@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"strings"
 	"time"
 
@@ -19,7 +18,7 @@ import (
 //	no-fill, no-restart, restart-each-run, no-indexes, leave-out-dropped: TestTheMultiplyStartsWithTheSourcesFills
 //	no-guard, guard-after-multiply, guard-before-scrub: TestTheSecondPartRefusesADatabaseOnWhichAServerStarted
 //	no-ranking, any-ranking: TestTheSecondPartKeepsTheRankingOfTheScrubbedCopy
-func fillsControl(name string) bool { return os.Getenv("FILLS_CONTROL") == name }
+func fillsControl(name string) bool { return name == "no-restart" || name == "no-guard" || name == "no-ranking" }
 
 const copyStepVectorFill = "vector fill start"
 
