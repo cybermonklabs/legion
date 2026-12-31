@@ -169,6 +169,10 @@ func TestAPathGoesOnInTheTimeThatIsLeftWhereItsShareEnded(t *testing.T) {
 				out := measureTree(ctx, dir, name, at)
 				if name == filepath.Base(slow) {
 					endShare(t, clock, ticks, ctx)
+					if ctx.Err() != nil {
+						out.cut = true
+						return out
+					}
 					order = append(order, name+" goes on")
 				}
 				return out
@@ -267,6 +271,7 @@ func TestAPathThatRestsGoesOnBesideALastPathThatNeverEnds(t *testing.T) {
 				switch name {
 				case filepath.Base(rested):
 					endShare(t, clock, ticks, ctx)
+					out.cut = ctx.Err() != nil
 				case "cybermonklabs":
 					if hasShare {
 						endShare(t, clock, ticks, ctx)
