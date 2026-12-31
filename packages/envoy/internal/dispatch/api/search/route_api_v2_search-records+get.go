@@ -57,15 +57,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"record an older build stored); a cold_dropped step, its outcome timed_out, holds dropped {count, sample}, " +
 			"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
 			strconv.Itoa(core.SearchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
-			"one for each kind whose count pass ended in a search filtered by status, author or a written time that " +
-			"held the process's extended-budget place, holds path besides (document or comment), its us the pass's " +
-			"time, and its outcome ok (a complete count), row_bound (it read past its row bound), timed_out (its " +
-			"time bound ended it) or indexes_missing (one of its indexes was not valid, ready and live). " +
+			"one for each of documents and comments whose count pass ended in a search filtered by status, author or a written time that " +
+			"held the process's extended-budget place, and one for a list that a search with one of these filters, holding that place or not, made first of the issues, asks or messages " +
+			"that the filter keeps (of its lists the one whose outcome comes last in the order below, or the slowest where they ended alike), holds path besides (document, comment, issue, ask or message), its us the time of the pass or list, " +
+			"and its outcome ok (a complete count or list), " +
+			"row_bound (it read past its row bound), timed_out (its time bound ended it) or indexes_missing (one of its indexes was not " +
+			"valid, ready and live). " +
 			"Each search also holds statement_count (its separate capped keyword count at the present), " +
 			"statement_page (the page query and the reads that draw its hits), and, where a meaning search joins a vector queue, " +
 			"statement_round_1 (its remaining wait for the reach read, walks and exact reads until the merge), " +
 			"statement_slowest_walk and statement_slowest_exact (the slowest single read of each, exact reads after a short walk " +
-			"and by counted codes included), then statement_round_2 (from the merge through the candidate statements until it leaves the queue). " +
+			"and by counted codes and a filter's lists of issues, asks and messages included), then statement_round_2 (from the merge through the candidate statements until it leaves the queue). " +
 			"These times use us, microseconds. A search by an author counts before its keyword read, so its count's time is in bm25_read " +
 			"and it holds no statement_count; where an index that this needs is missing, it counts after the read, as any other search does. " +
 			"Both slowest steps always appear for a joined queue, zero where none ran, " +
@@ -134,11 +136,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			contracts.DispatchAsOfTokenNotServed + ".",
 		Handler:  (&Server{Server: s}).listSearchRecords,
 		Resource: "search-records", Kind: core.KindLogForAPI, Key: "{id}", Position: searchedAtPosition,
-		TimeFields:  []string{"searched_at"},
-		Query:       searchRecordsQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[searchRecordRead]{}},
-		List:        searchRecordsList,
-		Refusals:    core.ListRefusals(core.PositionRefusal, searchRecordsWindowRefusal),
-		RefusalForm: core.RefusalProblem,
+		TimeFields: []string{"searched_at"},
+		Query:      searchRecordsQuery{},
+		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[searchRecordRead]{}},
+		List:       searchRecordsList,
+		Refusals:   core.ListRefusals(core.PositionRefusal, searchRecordsWindowRefusal),
 	}
 })

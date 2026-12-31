@@ -54,8 +54,9 @@ var forwarders = []helper{
 	{pkg: busPackage, name: "readServedStream"},
 	{pkg: busPackage, name: "updateServedStream"},
 	{pkg: busPackage, name: "readStreamServed"},
-	{pkg: busPackage, name: "updateStreamAllowingBatches"},
+	{pkg: busPackage, name: "updateStreamWithServedSettings"},
 	{pkg: busPackage, recv: "KeyReader", name: "Get"},
+	{pkg: busPackage, recv: "KeyValue", name: "leaderMessage"},
 	{pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver", recv: "bucket", name: "Get"},
 }
 

@@ -174,7 +174,7 @@ func TestSourceRuleRefusalLineNamesTheSenderUnderEachCause(t *testing.T) {
 	} {
 		item := listenerTestEnvelope(row.topic, "refusal-line-"+id.New())
 		item.Source, item.SourceSession = row.source, row.sender
-		if !sourceDeliveryRefused(harness.config, deliveryMessage{subject: subject, mode: coreDelivery}, &natsgo.Msg{Data: marshalListenerEnvelope(t, item)}) {
+		if !sourceDeliveryRefused(harness.config, deliveryMessage{subject: subject, mode: coreDelivery, msg: &natsgo.Msg{Data: marshalListenerEnvelope(t, item)}}) {
 			t.Errorf("%s: the message was not refused", row.cause)
 		}
 		lines := linesIn(harness.logs.String(), sourceRefusedLine, map[string]any{"event_id": item.EventID, "reason": row.reason, "source_session": row.shown})

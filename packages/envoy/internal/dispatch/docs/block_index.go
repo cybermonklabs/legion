@@ -710,6 +710,13 @@ var oweDocumentIndexStatement = `
 		store_owed_rule = ` + refs.OwedRuleKept("document_block_versions", "excluded.store_owed_rule") + `
 `
 
+func oweDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	return writeExec(ctx, tx, fmt.Sprintf("owe document %s its windows", artifactID), `
+		update document_block_versions set windows_owed_at = now()
+		where artifact_id = $1::uuid and windows_owed_at is null
+	`, artifactID)
+}
+
 func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool, error) {
 	tx, err := s.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if _, _, err := lockArtifactOwner(ctx, tx, source.ID); !errors.Is(err, pgx.ErrNoRows) {

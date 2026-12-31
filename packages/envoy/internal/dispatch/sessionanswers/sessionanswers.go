@@ -263,10 +263,13 @@ func cutPublicationOf(destinationEvents string) string {
 // cutQuery is query at the cut $4, which List reads only where cutPublicationQuery answers
 // false. The events shadow supplies the upper created_at bound, and an event of the destination
 // arm counts only where its published_at is at or before the cut. The outbox can record a
-// destination between the two statements. The one write that records it (outbox.recordBatch)
+// destination between the two statements. The write that settles an event (outbox.recordBatch)
 // sets the event's published_at too, to its transaction's time where it settles the event and to
 // null where it does not, so this read counts such an event only where each later read at the
-// cut counts it. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents), and
+// cut counts it. One later write adds a destination and leaves published_at as it is: a process
+// that could not record a session's copy in time names the session once the event is published
+// (outbox's late_copies.go), so a later read at the cut can list an item that an earlier one did
+// not. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents), and
 // the delivery arms build the attempts on the session's posts alone (cutSources).
 var cutQuery = queryAtCut(false)
 var commandCutQuery = queryAtCut(true)
