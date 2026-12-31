@@ -4620,9 +4620,14 @@ func (r *outbox) releaseStoppedInRun(ctx context.Context, token claim.Token, pay
 
 func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue string, token claim.Token, payload record.SuperviseRequest) (bool, error) {
 	stands, err := stepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase, payload.PlanTask)
-	if err != nil || stands || payload.Op != "start" || payload.Task != "" ||
-		payload.Entry != 0 || payload.News || payload.ResumeTask {
+	if err != nil || stands || payload.Op != "start" {
 		return stands, err
+	}
+	if payload.News {
+		return newsStepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase, payload.PlanTask)
+	}
+	if payload.Task != "" || payload.Entry != 0 || payload.ResumeTask {
+		return false, nil
 	}
 	current, err := records.Issue(ctx, tx, issue)
 	if err != nil || current == nil || current.Generation != payload.Generation {
