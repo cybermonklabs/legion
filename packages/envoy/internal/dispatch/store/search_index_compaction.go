@@ -290,10 +290,14 @@ const (
 
 const writeOutSearchIndexQuery = `select bm25_spill_index($1::text)`
 
+// searchItemsClearedAtOnce is the most notes that one statement of the clearing deletes. A save of an
+// item waits for the statement that deletes its note, and there can be a note of each item.
+const searchItemsClearedAtOnce = 5000
+
 const clearSearchItemsUnwrittenQuery = `
-	delete from search_items_unwritten u
-	 using (select kind, id from search_items_unwritten where written < $1::text::xid8 for update skip locked) done
-	 where u.kind = done.kind and u.id = done.id`
+	with done as materialized (
+	  select kind, id from search_items_unwritten where written < $1::text::xid8 limit $2 for update skip locked)
+	delete from search_items_unwritten u using done where u.kind = done.kind and u.id = done.id`
 
 // WriteOutSearchIndexes writes the memory of each bm25 index of search_items that takes writes into a
 // segment, and then clears the notes that unwritten was read with. The order is what makes the notes
@@ -306,8 +310,8 @@ const clearSearchItemsUnwrittenQuery = `
 //
 // Each index is written out in a transaction of its own (writeOutSearchIndex), with the limits of
 // CompactSearchIndex and the lease search-index-write-out. So a write-out does not wait for a step. The
-// notes go in a transaction of their own. Where another session holds the lease it returns
-// ErrSearchIndexStepHeld and clears nothing.
+// notes go in portions of searchItemsClearedAtOnce, each in a transaction of its own. Where another
+// session holds the lease it returns ErrSearchIndexStepHeld and clears nothing.
 //
 // The clearing passes over a note that a save holds. To wait for it could end in a deadlock, since
 // that save can wait for a note that the clearing holds.
@@ -338,10 +342,15 @@ func (s *Store) WriteOutSearchIndexes(ctx context.Context, unwritten SearchItems
 	if err := cmp.Or(failed, busy); err != nil {
 		return err
 	}
-	if _, err := s.Pool.Exec(ctx, clearSearchItemsUnwrittenQuery, unwritten.before); err != nil {
-		return fmt.Errorf("clear the notes of search_items_unwritten: %w", err)
+	for {
+		cleared, err := s.Pool.Exec(ctx, clearSearchItemsUnwrittenQuery, unwritten.before, searchItemsClearedAtOnce)
+		if err != nil {
+			return fmt.Errorf("clear the notes of search_items_unwritten: %w", err)
+		}
+		if cleared.RowsAffected() < searchItemsClearedAtOnce {
+			return nil
+		}
 	}
-	return nil
 }
 
 // writeOutSearchIndex writes the memory of index into a segment, and joins none. A write-out that joins

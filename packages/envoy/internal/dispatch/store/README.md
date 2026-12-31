@@ -744,6 +744,7 @@ A write-out writes the rows of an open transaction too, so the pass need not wai
 
 The job `search index write-out` (`api.RunSearchIndexWriteOut`), in the processes whose roles include `worker`, writes every bm25 index of `search_items` out and then clears the notes (`store.WriteOutSearchIndexes`).
 It does so once 200 notes can be cleared, or ten minutes after it first saw one, or at once where `search_items_moved` has moved on.
+It clears 5,000 notes at most in one transaction, because a save of an item waits for the transaction that clears its note, and after an hour without a worker there are thousands.
 It runs beside the steps of the joins and does not wait for them: a step takes up to 4 minutes, and the notes of all saves would gather meanwhile.
 A step holds back no note while it joins, because it takes its transaction ID only as it publishes the join; the notes of saves made after that stay until the step has committed.
 Each index is written out in a transaction of its own, which holds the lease `search-index-write-out` and has the `application_name` `dispatch-search-index-write-out`.
