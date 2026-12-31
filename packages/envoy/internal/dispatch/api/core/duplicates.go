@@ -344,6 +344,7 @@ func (s *Server) readDuplicateCandidates(
 	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string,
 	bound time.Duration, floor float64,
 ) (candidates []scoredDuplicate, err error) {
+	defer issueCreatePhase(ctx, "near-copy.total")()
 	stage := NearCopyStageConnect
 	defer func() {
 		if err != nil {
@@ -355,40 +356,53 @@ func (s *Server) readDuplicateCandidates(
 			return nil, err
 		}
 	}
-	if err := s.DrainSearchItemsBeforeSearch(ctx); err != nil {
+	drainDone := issueCreatePhase(ctx, "near-copy.drain")
+	err = s.DrainSearchItemsBeforeSearch(ctx)
+	drainDone()
+	if err != nil {
 		return nil, err
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
 	}
+	beginDone := issueCreatePhase(ctx, "near-copy.begin")
 	tx, err := pool.BeginTx(ctx, relatedTermReadOptions)
+	beginDone()
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer func() {
+		defer issueCreatePhase(ctx, "near-copy.rollback")()
 		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
+	viewerDone := issueCreatePhase(ctx, "near-copy.viewer")
 	if _, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", bound.Milliseconds())); err != nil {
 		return nil, err
 	}
 	ctx, viewer, err := SnapshotViewerOf(ctx, tx)
+	viewerDone()
 	if err != nil {
 		return nil, fmt.Errorf("read what the creator may read: %w", err)
 	}
 	stage = NearCopyStageTerms
+	termsDone := issueCreatePhase(ctx, "near-copy.terms")
 	picked, err := s.PickRelatedTerms(ctx, tx, project, duplicateGateText(title, spec), title, relatedExclusion{}, who, viewer, priceUnheldTerms)
+	termsDone()
 	if err != nil {
 		return nil, err
 	}
 	stage = NearCopyStageKeys
+	keysDone := issueCreatePhase(ctx, "near-copy.keys")
 	keyLexemes, err := duplicateKeyLexemes(ctx, tx, project)
+	keysDone()
 	if err != nil {
 		return nil, err
 	}
 	stage = NearCopyStageScore
+	defer issueCreatePhase(ctx, "near-copy.score")()
 	lexemes, weights := nearCopyScoreTerms(picked, keyLexemes)
 	if ancestors == nil {
 		ancestors = []string{}

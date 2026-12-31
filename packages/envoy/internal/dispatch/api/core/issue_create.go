@@ -96,9 +96,39 @@ type OutageCreate struct {
 	After   func(b *store.WriteBatch, key, assignee string) error
 }
 
+type issueCreatePhaseKey struct{}
+
+type issueCreatePhaseTrace struct {
+	record  func(string, time.Duration)
+	control bool
+}
+
+func WithIssueCreatePhaseTrace(r *http.Request, record func(string, time.Duration), control bool) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), issueCreatePhaseKey{}, issueCreatePhaseTrace{record: record, control: control}))
+}
+
+func issueCreatePhase(ctx context.Context, name string) func() {
+	trace, ok := ctx.Value(issueCreatePhaseKey{}).(issueCreatePhaseTrace)
+	if !ok {
+		return func() {}
+	}
+	started := time.Now()
+	return func() { trace.record(name, time.Since(started)) }
+}
+
+func issueCreateTermPhaseControl(ctx context.Context) {
+	trace, ok := ctx.Value(issueCreatePhaseKey{}).(issueCreatePhaseTrace)
+	if ok && trace.control {
+		stop := issueCreatePhase(ctx, "related.terms-control")
+		time.Sleep(50 * time.Millisecond)
+		stop()
+	}
+}
+
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input CreateIssueInput, outage *OutageCreate) {
+	defer issueCreatePhase(r.Context(), "create.total")()
 	r, ok := s.WithDocumentWriter(w, r)
 	if !ok {
 		return
@@ -614,6 +644,8 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	postCommitDone := issueCreatePhase(r.Context(), "create.post-commit")
+	publishDone := issueCreatePhase(r.Context(), "create.publish")
 	committed := s.Clock().Now()
 	// A seeded spec never passed through a live edit, so nothing has queued the document
 	// closer that indexes its ask blocks and repairs block ids; queue it now that the
@@ -624,12 +656,15 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if outageComment != nil {
 		s.Publish(r.Context(), *outageComment)
 	}
+	publishDone()
 	if outage != nil {
 		WriteJSON(w, http.StatusOK, LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key})
 		return
 	}
 	if !recordInTx {
+		recordDone := issueCreatePhase(r.Context(), "create.record-near-copy")
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)
+		recordDone()
 	}
 	if advice != nil && input.seededSpec() != "" {
 		advice.DocumentBlocks = documentBlocksFor(documentReadBack, markdown)
@@ -652,6 +687,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		meaningBy: s.writeMeaningDeadline(committed, gateTook),
 		embedding: embedding,
 	})
+	postCommitDone()
 	answeredAt := s.Clock().Now()
 	accesslog.NoteCreateSteps(r.Context(), nearCopyStep, accesslog.CreateStep{
 		Step: accesslog.CreateStepRan, MS: milliseconds(answeredAt.Sub(committed)), AnswerMS: answerMS,

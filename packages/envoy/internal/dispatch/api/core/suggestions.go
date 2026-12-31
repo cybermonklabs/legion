@@ -311,6 +311,7 @@ func (s *Server) RelatedCheck(ctx context.Context, input RelatedInput) *displaym
 }
 
 func (s *Server) relatedCheckTimed(ctx context.Context, input RelatedInput) (*displaymodel.Suggestions, *int) {
+	defer issueCreatePhase(ctx, "related.total")()
 	started := s.Clock().Now()
 	suggestions, record := s.RunRelatedCheck(ctx, input, started)
 	record.totalMS = int(s.Clock().Now().Sub(started).Milliseconds())
@@ -354,7 +355,9 @@ func (s *Server) RunRelatedCheck(
 	if input.Viewer == nil {
 		return searchFailed(errors.New("related check viewer was not supplied"))
 	}
+	viewerDone := issueCreatePhase(ctx, "related.viewer")
 	viewer, err := input.Viewer(bounded)
+	viewerDone()
 	switch {
 	case err != nil && bounded.Err() != nil:
 		s.Log().Warn("dispatch: related-item check not made", "error", err)
@@ -402,7 +405,10 @@ func (s *Server) RunRelatedCheck(
 	keyword := make(chan relatedStage, 1)
 	s.GoReadWorker(func() {
 		var stage relatedStage
-		if stage.err = s.DrainSearchItemsBeforeSearch(keywordCtx); stage.err != nil {
+		drainDone := issueCreatePhase(keywordCtx, "related.drain")
+		stage.err = s.DrainSearchItemsBeforeSearch(keywordCtx)
+		drainDone()
+		if stage.err != nil {
 			pick.chose(relatedTerms{}, stage.err)
 		} else {
 			stage.response, stage.err = s.relatedKeywordSearch(keywordCtx, project, input.Text, input.Title, exclusion, excluded, input.Trees, pick)
@@ -729,18 +735,28 @@ func (s *Server) relatedKeywordSearch(
 	ctx context.Context, project, text, title string, exclusion relatedExclusion, excluded []string, trees bool,
 	pick *relatedPick,
 ) (displaymodel.SearchResponse, error) {
+	beginDone := issueCreatePhase(ctx, "related.keyword.begin")
 	tx, err := s.Deps.Store.Pool.BeginTx(ctx, relatedTermReadOptions)
+	beginDone()
 	if err != nil {
 		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
 	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer func() {
+		defer issueCreatePhase(ctx, "related.keyword.rollback")()
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+	}()
+	viewerDone := issueCreatePhase(ctx, "related.keyword.viewer")
 	ctx, viewer, err := SnapshotViewerOf(ctx, tx)
+	viewerDone()
 	if err != nil {
 		pick.chose(relatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
 	}
+	termsDone := issueCreatePhase(ctx, "related.terms")
+	issueCreateTermPhaseControl(ctx)
 	picked, err := s.PickRelatedTerms(ctx, tx, project, text, title, exclusion, model.Actor{}, viewer, dropUnheldTerms)
+	termsDone()
 	pick.chose(picked, err)
 	switch {
 	case err != nil:
@@ -748,11 +764,14 @@ func (s *Server) relatedKeywordSearch(
 	case len(picked.Terms) == 0:
 		return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: suggestionSearchDepth}, nil
 	}
+	matchDone := issueCreatePhase(ctx, "related.match")
 	matches, err := relatedMatchKeywords(ctx, tx, project, viewer, picked)
+	matchDone()
 	pick.found(matches, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
+	defer issueCreatePhase(ctx, "related.result")()
 	return s.RelatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, matches, excluded, trees)
 }
 
@@ -1043,7 +1062,9 @@ func (s *Server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 	for _, row := range rows {
 		source, record, suggestions := row.source, row.record, row.suggestions
 		if source.kind == "issue" || source.kind == "ask" {
+			writeDone := issueCreatePhase(ctx, "related.write-suggestions")
 			s.persistSuggestions(ctx, source, suggestions)
+			writeDone()
 		}
 		if record.project == "" || (source.issueKey == "" && source.artifactID == "") {
 			continue
@@ -1064,7 +1085,9 @@ func (s *Server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 	if len(checks) == 0 {
 		return
 	}
+	checkDone := issueCreatePhase(ctx, "related.write-check")
 	err := s.insertRelatedChecks(ctx, checks)
+	checkDone()
 	if err == nil {
 		return
 	}

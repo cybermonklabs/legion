@@ -530,6 +530,7 @@ const (
 func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T) {
 	t.Parallel()
 	rig := newResolvedRig(t, testserver.TestServerOptions{})
+	profilePriorityChildCreates(t, rig, "ordinary", true)
 	shared := rig.Credential(t, apitest.LegionSharedToken)
 	roled := func(t *testing.T) testserver.ResolvedSeed {
 		t.Helper()
@@ -592,6 +593,7 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 
 	t.Run("with the project's proven-sessions setting on", func(t *testing.T) {
 		proven := newResolvedRig(t, testserver.TestServerOptions{})
+		profilePriorityChildCreates(t, proven, "proven", false)
 		seed := proven.FreshSeed(t)
 		proven.PublishSeedRoles(t, seed)
 		legacy := proven.PersonIssue(t, map[string]any{"priority": 0}).Key
@@ -639,6 +641,21 @@ func TestANewChildOfAP0IssueNeedsP0UnlessItsParentsArchitectFilesIt(t *testing.T
 			apitest.RequireP0Refusal(t, create(child, title)())
 			testserver.RequireNoIssueTitled(t, private.BrokerTokenRig, title)
 		})
+	})
+}
+
+func profilePriorityChildCreates(t *testing.T, rig *testserver.LegionStatusRig, section string, control bool) {
+	handler := rig.Handler
+	creates := 0
+	rig.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/issues" {
+			creates++
+			request := creates
+			r = core.WithIssueCreatePhaseTrace(r, func(name string, duration time.Duration) {
+				t.Logf("priority-create-phase section=%s request=%d name=%s us=%d", section, request, name, duration.Microseconds())
+			}, control && request == 1)
+		}
+		handler.ServeHTTP(w, r)
 	})
 }
 
