@@ -271,6 +271,20 @@ FAULTS = {
         "the files of a module that left the project stay where Lean finds them",
         [("main.rs", "    engine.clear_gone(&gone)?;\n", '    if !leanplug::fault("gone") {\n        engine.clear_gone(&gone)?;\n    }\n')],
     ),
+    "nolook": (
+        "a file at the place of an output that a result left counts as left by it without the look whether it is still as it was",
+        [
+            (
+                "engine/engine.rs",
+                "        let Some(at) = places.at(path).filter(|_| places.is_below(path)) else { return false };\n        let can_be_its",
+                '        let Some(at) = places.at(path).filter(|_| places.is_below(path)) else { return false };\n        if crate::fault("nolook") && (at.exists() || at.is_symlink()) {\n            return true;\n        }\n        let can_be_its',
+            )
+        ],
+    ),
+    "allgone": (
+        "every unit of the store counts as gone, also one that the project has",
+        [("main.rs", "store.units().filter(|unit| !plugin.has(unit))", 'store.units().filter(|unit| leanplug::fault("allgone") || !plugin.has(unit))')],
+    ),
     "lakefile-unsaid": (
         "a lakefile that changed while the run had it loaded is not said",
         [("main.rs", "    if !changed.is_empty() {\n", '    if !changed.is_empty() && !leanplug::fault("lakefile-unsaid") {\n')],
@@ -319,6 +333,9 @@ ARMS        other => panic!("there is no kind {other}"),
 }
 """
 
+# The faults that only `gone.py` finds: no edit of a project's sources puts a person's file at the place of an output, or
+# takes away a file of a unit that the project has
+OF_GONE = {"nolook", "allgone"}
 OF_SURROUNDINGS = {"by-name", "own-writes", "rights", "rights-beside", "denied", "programs", "before", "during", "late", "unlooked", "meanwhile", "own-doing", "not-opened", "failed-saw", "all-again", "answered", "leftover", "unread", "settled"}
 
 
@@ -331,7 +348,7 @@ def controls(command):
     """The program that `main` made, once with each fault, as `run_edits.py` and `walks.py` take a control. No edit touches the
     toolchain, starts a program or changes an access right: with those two faults of the toolchain `toolchain.py` has to fail,
     and with those in `OF_SURROUNDINGS` the cases of `surroundings.py` that name them."""
-    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_SURROUNDINGS] if command else []
+    return [(name, f"LEANPLUG_FAULT={name} {command}") for name in names() if "toolchain" not in name and name not in OF_SURROUNDINGS | OF_GONE] if command else []
 
 
 def plant(root):
