@@ -312,7 +312,7 @@ func TestAControllersPodOfTheSingleRoleFormStaysUntilItIsReplacedForAnotherReaso
 			r2 := secondRuntime(t, g, tc.now)()
 			g.connectRunning(controllerToken, loc.Sandbox.Generation)
 			g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(controllerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			if obs := readopt(t, g.ctx, r2, loc)[0]; obs.Kind != runtime.Alive {
