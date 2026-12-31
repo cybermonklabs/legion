@@ -142,7 +142,7 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, listenerwire.TaskSubjectPrefix+"*", jsAPI+"STREAM.INFO."+kvStream+bus.TaskClaimsBucket, jsAPI+"STREAM.CREATE."+kvStream+bus.TaskClaimsBucket)
 	grant.Publish = append(grant.Publish, KVRecordStore(bus.TaskClaimsBucket)...)
 	grant.Publish = append(grant.Publish, listenerwire.TaskOfferPrefix+">", listenerwire.TaskOfferReplyPrefix+">")
-	grant.Subscribe = append(grant.Subscribe, listenerwire.TaskOfferPrefix+">", listenerwire.TaskOfferReplyPrefix+"*."+bus.ListenerSpelling(machineID)+".*")
+	grant.Subscribe = append(grant.Subscribe, listenerwire.TaskOfferPrefix+">", listenerwire.TaskOfferReplyPrefix+">")
 	return built(grant)
 }
 
