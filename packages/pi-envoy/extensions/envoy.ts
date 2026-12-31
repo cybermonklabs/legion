@@ -9044,7 +9044,7 @@ function installReconcile(
         });
       }
       const claimed = await handle.claimRole(role).catch((error: unknown) => {
-        if (roleClaimMayLand(error)) {
+        if (error === undefined) {
           owed = [
             ...left.filter((each) => listenerRoleKey(each.role) !== listenerRoleKey(role)),
             {

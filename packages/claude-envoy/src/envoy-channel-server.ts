@@ -5150,7 +5150,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       try {
         return await claim(released)
       } catch (error) {
-        if (roleClaimMayLand(error)) await serialized(() => leaveUnanswered(sessionID, role))
         throw error
       } finally {
         await endAskedRole(file)

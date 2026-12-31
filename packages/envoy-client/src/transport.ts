@@ -770,7 +770,7 @@ export const LATE_ROLE_CLAIM_MS = SESSION_LIVE_WINDOW_MS;
 
 export function roleClaimMayLand(error: unknown): boolean {
   if (error instanceof EnvoyApiError) {
-    return error.afterUnanswered || (!error.notSent && mayHaveReachedListener(error));
+    return mayHaveReachedListener(error);
   }
   return mayHaveReachedListener(error);
 }
