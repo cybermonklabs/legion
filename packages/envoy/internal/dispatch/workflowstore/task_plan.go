@@ -50,8 +50,8 @@ func (task PlanTask) TaskKey() string {
 	return "default/" + task.ID
 }
 
-// CarryTaskSlotKeys preserves the slot of an authored block and the equivalent default
-// work an architect is putting into the same issue run's plan.
+// CarryTaskSlotKeys preserves the slot of an authored block and the equivalent unmarked work,
+// default or converted, that an architect is putting into the same issue run's plan.
 func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int64, tasks []PlanTask) {
 	for i := range tasks {
 		tasks[i].SlotKey = ""
@@ -59,8 +59,7 @@ func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int6
 	if !p.TaskForm() || source == nil {
 		return
 	}
-	continuesDefault := *source == PlanSourceOwner && p.Source == PlanSourceDefault && generation != nil &&
-		planID == p.ID && *generation == p.Generation
+	continuesUnmarked := *source == PlanSourceOwner && generation != nil && planID == p.ID && *generation == p.Generation
 	for i := range tasks {
 		task := &tasks[i]
 		prior := p.taskByID(task.ID)
@@ -77,7 +76,7 @@ func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int6
 			task.SlotKey = prior.SlotKey
 			continue
 		}
-		if continuesDefault && prior.BlockID == "" &&
+		if continuesUnmarked && prior.BlockID == "" &&
 			reflect.DeepEqual(taskExecutionDefinition(*prior), taskExecutionDefinition(*task)) {
 			task.SlotKey = prior.TaskKey()
 		}
