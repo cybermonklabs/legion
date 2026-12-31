@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,7 +37,7 @@ type HubRig struct {
 	Database *store.Store
 	Deps     core.Deps
 	Hub      *core.DeliveryHubForTest
-	Relay    *core.EventStreamRelayForTest
+	Relay    *events.EventStreamRelay
 	hubStore *store.Store
 	Clock    *FakeHubClock
 
@@ -159,7 +160,7 @@ func HubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps 
 	rig.Stop = func() {
 		cancel()
 		testwait.Returns(t, "the hub's goroutines (each generation's listener, intake, worker and feed subscribe) to return once its lifetime ended", core.DeliveryHubWaitFuncForTest(rig.Hub))
-		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", core.EventStreamRelayWaitFuncForTest(rig.Relay))
+		testwait.Returns(t, "the relay's goroutines (each generation's listener and run) to return once its lifetime ended", rig.Relay.Wait)
 	}
 	testcleanup.Add(t, rig.Stop)
 	return rig

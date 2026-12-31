@@ -159,6 +159,7 @@ func TestOnBoundsCarriesEverySetting(t *testing.T) {
 		beforeSearchIndexStepCommit:    func(context.Context, pgx.Tx) error { return nil },
 		afterNonTransactionalStatement: func(context.Context, *pgx.Conn) error { return nil },
 		beforeBaseline:                 hook,
+		readRoleName:                   "dispatch_reader_copied",
 		inBaseline:                     hook,
 		retirementHooks:                retirementHooks{afterDrop: func(context.Context, string) {}},
 		searchIndexHooks:               searchIndexHooks{afterStatement: func(context.Context, string) error { return nil }},
@@ -181,7 +182,7 @@ func TestOnBoundsCarriesEverySetting(t *testing.T) {
 	}
 	fields := reflect.TypeFor[Store]()
 	for i := range fields.NumField() {
-		if name := fields.Field(i).Name; !slices.Contains([]string{"Pool", "storeSettings", "system", "ranking", "owable", "searchItemsQueueRows", "searchItemsQueueFiles", "searchItemsQueueFilesFirst", "recipientsCatchUp"}, name) {
+		if name := fields.Field(i).Name; !slices.Contains([]string{"Pool", "storeSettings", "system", "ranking", "owable", "searchItemsQueueRows", "searchItemsQueueFiles", "searchItemsQueueFilesFirst", "recipientsCatchUp", "processNamed", "processName"}, name) {
 			t.Errorf("Store holds %s, which onBounds does not carry: put it in storeSettings, or carry it in onBounds and check it here", name)
 		}
 	}
