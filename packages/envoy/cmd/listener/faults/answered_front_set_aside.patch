@@ -1,0 +1,14 @@
+--- a/packages/envoy/cmd/listener/expiry_notice.go
++++ b/packages/envoy/cmd/listener/expiry_notice.go
+@@ -159,10 +159,7 @@
+ 		}
+ 		expiry := record.Expiry
+ 		toldBefore := expiry.Told
+-		var aside []session.ExpiryKey
+-		if ask.gone == nil {
+-			aside = setAsideFronts(expiry, m.frontsReportedAfter(sessionID, ask.heard))
+-		}
++		aside := setAsideFronts(expiry, m.frontsReportedAfter(sessionID, ask.heard))
+ 		if ask.confirmed != nil {
+ 			expiry.Confirm(*ask.confirmed)
+ 		}

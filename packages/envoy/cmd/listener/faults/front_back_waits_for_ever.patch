@@ -1,0 +1,20 @@
+--- a/packages/envoy/cmd/listener/expiry_notice.go
++++ b/packages/envoy/cmd/listener/expiry_notice.go
+@@ -158,7 +158,6 @@
+ 			record.Expiry = &session.KnownExpiry{StreamID: streamID}
+ 		}
+ 		expiry := record.Expiry
+-		toldBefore := expiry.Told
+ 		var aside []session.ExpiryKey
+ 		if ask.gone == nil {
+ 			aside = setAsideFronts(expiry, m.frontsReportedAfter(sessionID, ask.heard))
+@@ -193,8 +192,7 @@
+ 		}
+ 		report, fresh := expiry.Report(m.permitsExpiry(sessionID), session.ExpiryReportKey(revision), under)
+ 		for _, gone := range aside {
+-			waitOver := !fresh && (!toldBefore || m.frontAnswered(sessionID, gone))
+-			expiry.ReportFront(m.permitsExpiry(sessionID), gone, waitOver, time.Time{})
++			expiry.ReportFront(m.permitsExpiry(sessionID), gone, false, time.Time{})
+ 		}
+ 		if report == nil {
+ 			if ask.gone != nil && slices.ContainsFunc(expiry.Notices, func(held session.ExpiryKey) bool {

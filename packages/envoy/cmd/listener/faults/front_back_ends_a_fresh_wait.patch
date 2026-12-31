@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/expiry_notice.go
++++ b/packages/envoy/cmd/listener/expiry_notice.go
+@@ -193,7 +193,7 @@
+ 		}
+ 		report, fresh := expiry.Report(m.permitsExpiry(sessionID), session.ExpiryReportKey(revision), under)
+ 		for _, gone := range aside {
+-			waitOver := !fresh && (!toldBefore || m.frontAnswered(sessionID, gone))
++			waitOver := !toldBefore || m.frontAnswered(sessionID, gone)
+ 			expiry.ReportFront(m.permitsExpiry(sessionID), gone, waitOver, time.Time{})
+ 		}
+ 		if report == nil {

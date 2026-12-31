@@ -2606,11 +2606,57 @@ go_control_run_test(
 )
 
 # keep
+_EXPIRY_NOTICE_CONTROLS = [
+    ("front_back_under_this_consumer", "TestARegistrationThatLeavesAFrontReportToTheRelayKeepsWhatTheRecordHoldsOfIt/the_session_has_answered_nothing_since", "the front was told under the consumer of"),
+    ("front_back_waits_for_ever", "TestARegistrationThatLeavesAFrontReportToTheRelayKeepsWhatTheRecordHoldsOfIt/the_wait_for_a_further_notice_is_over", "the record says that the session waits for its answer before a further notice: true, want false"),
+    ("front_back_ends_a_fresh_wait", "TestARegistrationThatLeavesAFrontReportToTheRelayKeepsWhatTheRecordHoldsOfIt/the_registration_tells_a_loss_of_its_own", "the record says that the session waits for its answer before a further notice: false, want true"),
+    ("answered_front_set_aside", "TestAnAnswerThatSaysAFrontGapHasTheKeyUnderWhichItsRelayReportedIt", "a host shows one loss twice"),
+]
+
+# keep
+go_test_part(
+    name = "expiry_notice_faults_test",
+    size = "small",
+    timeout = "short",
+    of = "fanout_size_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestARegistrationThatLeavesAFrontReportToTheRelayKeepsWhatTheRecordHoldsOfIt",
+            "TestAnAnswerThatSaysAFrontGapHasTheKeyUnderWhichItsRelayReportedIt",
+        ]),
+    ],
+    deadline = 60,
+    race = "off",
+    services = [],
+    tags = ["manual"],
+)
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault,
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        env = _FANOUT_ENV,
+        filter = case,
+        library = ":listener_lib",
+        message = message,
+        patch = "faults/" + fault + ".patch",
+        services = [],
+        tags = [],
+        test = ":expiry_notice_faults_test",
+    )
+    for fault, case, message in _EXPIRY_NOTICE_CONTROLS
+]
+
+# keep
 control_run_inventory_test(
     name = "control_run_inventory_test",
     size = "small",
     timeout = "short",
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/cmd/listener/faults/"],
-    runs = [":control_" + fault for fault, _, _ in _FANOUT_CONTROLS] + [":control_no_durable_comparison_hold"],
+    runs = [":control_" + fault for fault, _, _ in _FANOUT_CONTROLS] + [":control_no_durable_comparison_hold"] + [":control_" + fault for fault, _, _ in _EXPIRY_NOTICE_CONTROLS],
 )
