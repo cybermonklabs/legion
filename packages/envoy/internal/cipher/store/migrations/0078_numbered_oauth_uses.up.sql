@@ -1,9 +1,10 @@
 -- replaces: 0078_numbered_oauth_uses.up.sql sha256:03fb540c6917d00a0482f2f9bc50cc0ecf8d7dfa96ebd27f34c7a9ca3dba3dbf
 --
--- A database that ran the first text keeps its record and the insert triggers of that text: they number a use in the
--- transaction that issues its credential, so each credential of a session waits there for the token-facts lock, and fails
--- where the record cannot be written. It has no oauth_unnumbered_uses and no number_oauth_uses(), so the broker's turns of
--- numbering fail there and it sends Dispatch no use. The broker accepts such a database and does not repair it.
+-- Skip v65.8.0 and v65.9.0, which carry the first text. A database that ran it keeps its record and the insert triggers of
+-- that text: they number a use in the transaction that issues its credential, so each credential of a session waits there
+-- for the token-facts lock, and fails where the record cannot be written. It has no oauth_unnumbered_uses and no
+-- number_oauth_uses(), so the broker's turns of numbering fail there and it sends Dispatch no use. The broker accepts such
+-- a database and does not repair it.
 lock table oauth_narrowed_access_tokens, oauth_access_tokens, result_grants, approve_grants, sessions_before_token_facts in share row exclusive mode;
 
 create function oauth_token_requested_at(raw text) returns timestamptz

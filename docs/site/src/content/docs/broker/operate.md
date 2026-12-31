@@ -5599,6 +5599,8 @@ Without the URL, the broker keeps the record and sends nothing.
 
 ### Updating to the first release with the record
 
+Skip v65.8.0 and v65.9.0: update a broker of v65.7.0 or earlier straight to a later release.
+
 1. Back up the broker's database, and wait until the backup has ended.
    `pg_dump` holds a lock on each table that it reads.
    Beside a running backup the migration stops after five seconds with `canceling statement due to lock timeout`, and the broker does not start.
@@ -5612,8 +5614,16 @@ Without the URL, the broker keeps the record and sends nothing.
 3. Update Dispatch to a release that serves `POST /api/v2/access/session-uses`.
    Until then, a broker with `BROKER_PROJECT_ACCESS_URL` set logs `broker: Dispatch gave no valid answer to the session uses` once in each process, and `broker_session_use_messages_without_answer_total` rises.
    The broker issues credentials as before.
-4. Before you turn on Dispatch's row rules, wait until `select count(*) from oauth_unnumbered_uses` is close to zero, and watch the metrics for one working day that includes a Dispatch deployment.
+4. Before you turn on Dispatch's row rules, read [Before the row rules are turned on](#before-the-row-rules-are-turned-on), and watch the metrics for one working day that includes a Dispatch deployment.
    `broker_session_use_sealed_new_total` with `status="would_refuse"` counts the uses that the broker would have refused.
+
+### Before the row rules are turned on
+
+Wait until `select count(*) from oauth_unnumbered_uses` is close to zero.
+With the rules on, a new credential of a session takes the record's lock, and so does each turn that numbers uses, so the credential can wait while up to 500 uses get their numbers.
+Each credential still leaves a use that waits for its number for about a second, and a message that the broker sends meanwhile names no state of the rules.
+A busy broker can send many such messages in a row, so do not take one of them for a broker that does not know the rules.
+While the rules are off, a use whose credential is issued just as its session is sealed can get a higher number than the seal, so Dispatch can get it after the seal.
 
 ### How long the migration takes
 
@@ -5658,7 +5668,7 @@ A backup from before the update would bring back tokens that were revoked since,
 The earlier broker works on the migrated database.
 The database goes on keeping each new use in `oauth_unnumbered_uses`, and this release gives them their numbers when it runs again.
 
-Do not go back to 65.8.0 or 65.9.0.
+Do not go back to v65.8.0 or v65.9.0.
 They have another text of migration 0078, so on a database that this release has migrated they stop with `migrations refused, none applied`.
 
 Go back only while Dispatch's row rules are off for the broker:
@@ -5733,7 +5743,7 @@ select problem, count(*) from oauth_unnumbered_uses where problem is not null gr
 
 Repair what `problem` names, and delete no row: Dispatch would never learn of that use.
 
-On a database that 65.8.0 or 65.9.0 has migrated, the table does not exist and each turn fails.
+On a database that v65.8.0 or v65.9.0 has migrated, the table does not exist and each turn fails.
 The record goes on there as those releases write it: each credential of a session takes the record's lock, also while the rules are off, and is refused where the record cannot be written.
 This release sends Dispatch no uses from such a database.
 

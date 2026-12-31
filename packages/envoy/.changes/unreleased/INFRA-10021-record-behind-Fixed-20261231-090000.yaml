@@ -4,7 +4,7 @@ body: |-
 
   A use whose number fails holds up no other. The broker logs `broker: giving the session uses their numbers failed` once, `broker_session_use_numbering_failures_total` rises, and "Uses that get no number" in the broker's operator page says what to do.
 
-  An update from 65.7.0 or earlier applies the new text of migration 0078, which leaves the older uses for the broker to number after its start. Do not go back from such a database to 65.8.0 or 65.9.0: they refuse it with `migrations refused, none applied`. A database that 65.8.0 or 65.9.0 has migrated keeps their form of the record, where a credential still waits for the lock, and this release sends Dispatch no uses from it.
+  Skip v65.8.0 and v65.9.0: update a broker of v65.7.0 or earlier straight to this release. That applies the new text of migration 0078, which leaves the older uses for the broker to number after its start. Do not go back from such a database to v65.8.0 or v65.9.0: they refuse it with `migrations refused, none applied`. A database that v65.8.0 or v65.9.0 has migrated keeps their form of the record, where a credential still waits for the lock, and this release sends Dispatch no uses from it.
 time: 2026-12-31T09:00:00Z
 custom:
   Issue: INFRA-10021
