@@ -1234,6 +1234,8 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherTurnEnded](trimmed)
 	case TypeLauncherTurnEndedAnswer:
 		return decodeInto[LauncherTurnEndedAnswer](trimmed)
+	case "workspace-work-result":
+		return nil, errors.New("MUTANT: a retired workspace-work-result is refused")
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

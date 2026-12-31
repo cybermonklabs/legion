@@ -314,6 +314,9 @@ func (s *shim) fromDaemon(line []byte) {
 		s.toChild(line)
 		return
 	}
+	if raw, ok := frame.(shimwire.Raw); ok && raw.Type == "workspace-work" {
+		return
+	}
 	switch f := frame.(type) {
 	case shimwire.Shutdown:
 		s.terminate("the daemon's shutdown")
