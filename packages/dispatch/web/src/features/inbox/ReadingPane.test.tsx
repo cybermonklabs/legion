@@ -15,6 +15,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
@@ -71,6 +72,8 @@ import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstandin
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext, StripMarkHost } from "./reading-view-slots";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -3923,7 +3926,13 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
     const nextCard = screen.getByTestId("ask-ask-y");
     expect(within(nextCard).queryByRole("alert")).toBeNull();
 
-    await user.click(within(nextCard).getByLabelText("Your answer"));
+    await user.pointer([
+      {
+        coords: { clientX: 300, clientY: 200 },
+        keys: "[MouseLeft]",
+        target: within(nextCard).getByLabelText("Your answer"),
+      },
+    ]);
     await user.paste("YAML");
     await user.click(within(nextCard).getByRole("button", { name: "Answer" }));
     await user.click(await within(nextCard).findByRole("button", { name: "Retry" }));

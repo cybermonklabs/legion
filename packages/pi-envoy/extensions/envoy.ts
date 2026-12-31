@@ -37,6 +37,7 @@ import {
   type OpenAsksResponse,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
+  publicForm,
   ROLE_TOPIC_PREFIX,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
@@ -205,7 +206,6 @@ import {
 import { postSlackReply } from "@legion/envoy-client/slack-post";
 import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
 import {
-  interestSubject,
   namedShortRegistryRemovals,
   reachesPrivateStreamSubject,
   refusingEmptyTopics,
@@ -5681,7 +5681,7 @@ function installDelivery(
       }
       if (vars.hasRelayedSubagentTopics) {
         const mail = {
-          subject: interestSubject(frame.subject),
+          subject: publicForm(frame.subject),
           storedAtMs: frame.storedAtMs,
         };
         const forParent = isForMainConversation(
@@ -8973,7 +8973,7 @@ function installRoleClaimBridge(
       }
     );
 
-  const claim: LegionRoleClaim = async (
+  const claimNow: LegionRoleClaim = async (
     targetSessionID,
     role,
     callerContext,
@@ -9016,6 +9016,12 @@ function installRoleClaimBridge(
       throw sessionLeftDuringClaim(targetSessionID, role, claimAdopted);
     }
   };
+
+  const claim: LegionRoleClaim = (targetSessionID, role, ...rest) =>
+    claimNow(targetSessionID, role, ...rest).catch((error: unknown) => {
+      if (sessionOpen(targetSessionID)) refuseClaimWhileStopping(role);
+      throw error;
+    });
 
   const subscribeNoticeNow: LegionNoticeSubscription = async (
     targetSessionID,

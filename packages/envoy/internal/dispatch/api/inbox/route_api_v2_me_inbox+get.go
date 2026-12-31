@@ -30,9 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"type, every other thread is thread), at (the time it is ordered by), and priority_rank, the highest-ranked " +
 			"live priority its issue advances, own or inherited, which an entry of no priority leaves out. Entries " +
 			"are newest first by at, ids breaking ties; total counts the entries the query keeps. Dispatch-As-Of " +
-			"gives the time of the answer. as_of reads " +
-			"the Inbox at a past time (400 INVALID_AS_OF for one it cannot read, a repeat, or a time later than now). " +
-			meInboxAtACut,
+			"gives the time of the answer.",
 		Handler:  (&Server{Server: s}).listMyInboxV2,
 		Resource: "inbox", Kind: core.KindReportForAPI,
 		Query: meInboxQuery{},
@@ -40,20 +38,30 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: MeInbox{},
 		},
 		AbsentFields: slices.Concat([]asof.AbsentField{
-			{Pointer: "/items/*/ask/snoozed_until", Reason: asof.ReasonNoEvent},
+			{Pointer: "/items/*/ask/snoozed_until", Reason: asof.ReasonNoEvent, StillRequired: requiredByInboxRow},
 			{Pointer: "/items/*/priority_rank", Reason: asof.ReasonPriorityRank},
 			{Pointer: "/items/*/thread", Reason: asof.ReasonThreadMarks},
 			{Pointer: "/total", Reason: asof.ReasonThreadMarks},
 			{Pointer: "/counts/asks_waiting", Reason: asof.ReasonNoEvent},
-			{Pointer: "/counts/threads_unread", Reason: asof.ReasonThreadMarks},
-			{Pointer: "/counts/needs_you", Reason: asof.ReasonThreadMarks},
+			{Pointer: "/counts/threads_unread", Reason: asof.ReasonThreadMarks, StillRequired: readByTheWebApp},
+			{Pointer: "/counts/needs_you", Reason: asof.ReasonThreadMarks, StillRequired: readByTheWebApp},
 			{Pointer: "/counts/by_type", Reason: asof.ReasonThreadMarks},
-		}, asof.AskFields("/items/*/ask"), asof.RouteReachFields("/items/*/ask/thread"), asof.CommentFields("/items/*/ask/thread/replies/*"),
-			asof.DocumentFields("/items/*/ask/approval_gate/*")),
+		}, asof.StillRequiring(requiredByInboxRow, asof.AskFields("/items/*/ask"),
+			"/items/*/ask/approval/documents", "/items/*/ask/anchor/block_id", "/items/*/ask/question",
+			"/items/*/ask/options", "/items/*/ask/multiple", "/items/*/ask/urgency",
+		), asof.StillRequiring(requiredByInboxRow, asof.RouteReachFields("/items/*/ask/thread"),
+			"/items/*/ask/thread/route_status", "/items/*/ask/thread/route_holder", "/items/*/ask/thread/route_status_reason",
+		), asof.StillRequiring(requiredByInboxRow, asof.CommentFields("/items/*/ask/thread/replies/*"),
+			"/items/*/ask/thread/replies/*/body", "/items/*/ask/thread/replies/*/reply_block/text",
+			"/items/*/ask/thread/replies/*/reply_block/removed", "/items/*/ask/thread/replies/*/anchor/orphaned",
+			"/items/*/ask/thread/replies/*/anchor/block_id", "/items/*/ask/thread/replies/*/deliveries/*/state",
+			"/items/*/ask/thread/replies/*/deliveries/*/reply_id", "/items/*/ask/thread/replies/*/deliveries/*/envelope_id",
+			"/items/*/ask/thread/replies/*/deliveries/*/resolve_error", "/items/*/ask/thread/replies/*/deliveries/*/created_at",
+			"/items/*/ask/thread/replies/*/deliveries/*/delivery", "/items/*/ask/thread/replies/*/deliveries/*/session_id",
+		), asof.DocumentFields("/items/*/ask/approval_gate/*")),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.AssigneeNotSignedInRefusal,
 			{Condition: apicode.QueryOwnersConflict, Code: apicode.InvalidQuery},
-			{Condition: apicode.AsOfUnreadable, Code: apicode.InvalidAsOf},
 		},
 		RefusalForm: core.RefusalProblem,
 	}
@@ -62,3 +70,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 const meInboxAtACut = "At a cut the read answers the ask entries open at the cut, by the rule GET /api/v1/inbox " +
 	"applies at a cut. It answers no thread entry, no total and no count: user_threads, the agent marks and the " +
 	"snoozes keep no history, and Dispatch-As-Of-Absent names each member it leaves out."
+
+const requiredByInboxRow = "packages/envoy-client reads each ask of the Inbox as an InboxRow of packages/contracts, whose type requires this member."
+
+const readByTheWebApp = "The web app reads this count of the present Inbox as a number, and asks for no past time."
