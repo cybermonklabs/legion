@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -56,12 +57,12 @@ func (p *messageKeyTransport) RoundTrip(req *http.Request) (*http.Response, erro
 			return &http.Response{StatusCode: http.StatusBadRequest, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"code":"CAP_EXCEEDED","error":"test refusal"}`)), Request: req}, nil
 		}
 	}
-	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/events") && req.URL.Query().Get("order") == "desc" {
+	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/events") && req.URL.Query().Get("sort") == "-seq" {
 		p.mu.Lock()
 		hide := len(p.keys) < 2
 		p.mu.Unlock()
 		if hide {
-			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("[]")), Request: req}, nil
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(dispatchtest.RawPage([]byte("[]")))), Request: req}, nil
 		}
 	}
 	if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/comments") && !strings.HasSuffix(req.URL.Path, "/notice-comments") {

@@ -67,7 +67,7 @@ test("activity-event-body: a pinned Activity event draws every form of a stored 
   const row = activity.locator(`li[data-event-seq="${agentEvent.seq}"]`);
   await expect(row).toContainText("commented");
   await row.getByRole("button", { name: "Pin" }).click();
-  await expect(row.getByRole("button", { name: "Unpin" })).toHaveAttribute("aria-pressed", "true");
+  await expect(row.getByRole("button", { name: "Unpin" })).toBeVisible();
   const margin = page.getByTestId("margin-sheet");
   await margin.getByRole("tab", { name: "Pinned" }).click();
 

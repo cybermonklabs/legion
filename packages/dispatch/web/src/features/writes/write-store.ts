@@ -830,6 +830,7 @@ export class Writes {
     this.#unsettledSignOuts.clear();
     this.#lapsed = false;
     this.#take([...this.#entries.values()].filter((entry) => entry.write.login !== login));
+    this.#kept.forgetWritesOf((of) => of !== login);
     if (changed) this.#resetKinds();
     void this.#files.keepOnly(login);
     this.#advanceEvery();
@@ -851,7 +852,7 @@ export class Writes {
   dropLogin(login: string): void {
     this.#signingOut.delete(login);
     this.#signingOutElsewhere.delete(login);
-    this.#drop([...this.#entries.values()].filter((entry) => entry.write.login === login));
+    this.#dropWritesOf(login);
     for (const listener of this.#signedOut) listener(login);
   }
 
@@ -928,13 +929,7 @@ export class Writes {
       }
       const detail = kind.restore === undefined ? kept.detail : kind.restore(kept.detail);
       if (kept.request !== null && "form" in kept.request) {
-        void this.#files.get(kept.key).then((file) => {
-          if (this.#login === undefined || this.#login === login) {
-            this.#resume(kept, kind, detail, now, file);
-          } else {
-            this.#kept.forget(kept.key);
-          }
-        });
+        void this.#files.get(kept.key).then((file) => this.#resume(kept, kind, detail, now, file));
       } else {
         this.#resume(kept, kind, detail, now, undefined);
       }
@@ -956,7 +951,11 @@ export class Writes {
     const out = refused === undefined;
     const checks = kind.checksOnTakeUp?.(detail) === true;
     const onItsOwn = checks || (out && resumesOnItsOwn(kept.pressedAt, now));
-    if (attempt === undefined || (kept.presentation === "quiet" && !onItsOwn)) {
+    if (
+      attempt === undefined ||
+      !this.#kept.holds(kept.key) ||
+      (kept.presentation === "quiet" && !onItsOwn)
+    ) {
       this.#kept.forget(kept.key);
       if (file !== undefined) void this.#files.delete(kept.key);
       return;
@@ -1290,8 +1289,7 @@ export class Writes {
       refusal.status === 409 &&
       refusal.code === DISPATCH_LOGIN_CHANGED
     ) {
-      const login = entry.write.login;
-      this.#drop([...this.#entries.values()].filter((other) => other.write.login === login));
+      this.#dropWritesOf(entry.write.login);
       void askSignInAgain(this.#client);
       return;
     }
@@ -1365,6 +1363,11 @@ export class Writes {
         this.#show(entry, { ...write, stored: false });
       }
     }
+  }
+
+  #dropWritesOf(login: string | undefined): void {
+    this.#drop([...this.#entries.values()].filter((entry) => entry.write.login === login));
+    this.#kept.forgetWritesOf((of) => of === login);
   }
 
   #drop(entries: readonly Entry[], ended?: Error): void {

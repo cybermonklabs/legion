@@ -540,8 +540,7 @@ const ROWS: readonly WriteRow[] = [
         {
           limit: 50,
           offset: 0,
-          person: "alice",
-          rows: [
+          items: [
             AUTHORED,
             {
               created_at: "2026-11-18T00:00:00Z",
@@ -556,7 +555,7 @@ const ROWS: readonly WriteRow[] = [
         },
       ],
     },
-    copies: (answer) => [marksAt(answer, "pages", 0, "rows", 0)],
+    copies: (answer) => [marksAt(answer, "pages", 0, "items", 0)],
     family: "people",
     key: ["people", "alice", "nodes"],
     kind: "comment",
