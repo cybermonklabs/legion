@@ -33,9 +33,10 @@ const Model = "claude-scripted-1"
 // a setting, and the question for the list of the conversations, with an error.
 // Settings are the values of the settings at the start, by their IDs. A setting then takes each value,
 // and is said again as Claude Code says it: a change of effort comes in the answer only, and one of the
-// mode with session/set_mode says nothing of the current mode. Copies offers session/fork, and is called
-// for each prompt to a copy and with an empty Prompt before the answer to session/fork. Rewinds offers
-// _session/rewind to a client that asks for cursors, and is called for each one that comes while no turn
+// mode with session/set_mode says nothing of the current mode. With InAnswer the settings after a change
+// of the mode with session/set_config_option come in the answer only, as when Claude Code answers before it
+// reports the mode. Copies offers session/fork, and is called for each prompt to a copy and with an empty
+// Prompt before the answer to session/fork. Rewinds offers _session/rewind to a client that asks for cursors, and is called for each one that comes while no turn
 // runs. It can give a reason or an error in the agent's place. As with Claude Code the first prompt of the
 // conversation has no cursor, a prompt that the turn did not show cannot be taken back, and what was taken
 // back stays in the file.
@@ -53,6 +54,7 @@ type Agent struct {
 	Hang      func() <-chan struct{}
 	Answer    func() *acp.RequestError
 	Settings  map[string]string
+	InAnswer  bool
 	Copies    func(*Copy)
 	Rewinds   func(cursor string) (reason string, refusal *acp.RequestError)
 
@@ -313,11 +315,11 @@ func (l *live) change(id json.RawMessage, method string, params json.RawMessage)
 		l.refuse(id, &acp.RequestError{Code: -32602, Message: "Invalid params: " + asked.Option})
 		return
 	}
-	options := l.settings()
-	if method == acp.AgentMethodSessionSetConfigOption && asked.Option == "mode" {
+	options, mode := l.settings(), method == acp.AgentMethodSessionSetConfigOption && asked.Option == "mode"
+	if mode {
 		l.update(map[string]any{"sessionUpdate": "current_mode_update", "currentModeId": asked.Value})
 	}
-	if asked.Option != "effort" {
+	if asked.Option != "effort" && !(mode && l.agent.InAnswer) {
 		l.update(map[string]any{"sessionUpdate": "config_option_update", "configOptions": options})
 	}
 	if method == acp.AgentMethodSessionSetMode {

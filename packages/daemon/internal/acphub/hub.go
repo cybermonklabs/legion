@@ -165,21 +165,9 @@ func (h *Hub) Open(session string, program acp.InitializeResponse, options []acp
 	h.public[session] = true
 	maps.DeleteFunc(h.state, func(name topic, _ standing) bool { return name.session != session })
 	if _, sent := h.state[topic{session: session, kind: optionsUpdate}]; !sent && len(options) > 0 {
-		h.sayOptions(options)
+		h.say(acp.SessionConfigOptionUpdate{SessionUpdate: optionsUpdate, ConfigOptions: options})
 	}
 	h.notify()
-}
-
-// Configured adds the settings from the program's answer to a change, unless the program has sent them as
-// an update too.
-func (h *Hub) Configured(options []acp.SessionConfigOption) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.sayOptions(options)
-}
-
-func (h *Hub) sayOptions(options []acp.SessionConfigOption) {
-	h.say(acp.SessionConfigOptionUpdate{SessionUpdate: optionsUpdate, ConfigOptions: options})
 }
 
 // Update adds the params of a session/update of the program, also from before Open, and says whether all

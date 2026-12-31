@@ -3,8 +3,10 @@ package agentrun_test
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -197,24 +199,60 @@ func TestNoClientChoosesThePlanMode(t *testing.T) {
 	})
 }
 
-func TestTheLaunchersQuestionDoesNotUndoAChange(t *testing.T) {
+func TestTheLaunchersQuestionWaitsForAChange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := settable(t)
 		writer, watcher := r.viewAs(ana, "write"), r.view("watch")
+		var before, last time.Time
+		r.agent.Answer = func() *acp.RequestError {
+			before, last = last, time.Now()
+			return nil
+		}
+		pass(time.Minute)
 		goes := make(chan struct{})
+		release := sync.OnceFunc(func() { close(goes) })
+		defer release()
 		r.agent.Answer = func() *acp.RequestError {
 			<-goes
 			return nil
 		}
 		writer.sets(acp.AgentMethodSessionSetConfigOption, "mode", "default")
-		pass(25 * time.Second)
-		close(goes)
+		sent := len(r.got(acp.AgentMethodSessionSetConfigOption))
+		time.Sleep(time.Until(last.Add(last.Sub(before))))
+		for !waitsIn(t, "ask.func1", "sync.Mutex.Lock") {
+			if len(r.got(acp.AgentMethodSessionSetConfigOption)) > sent {
+				t.Fatal("the launcher asked the program in the middle of a change")
+			}
+			runtime.Gosched()
+		}
+		release()
 		pass(time.Second)
 		if got := watcher.settings(); len(got) == 0 || got[len(got)-1] != settingsAre("low", "default", "haiku") {
 			t.Fatalf("a question during the change left the settings %q", got)
 		}
-		if asked := r.got(acp.AgentMethodSessionSetConfigOption); len(asked) != 3 {
-			t.Fatalf("the program got %d requests, want the one of the start, the change and the question", len(asked))
+	})
+}
+
+func TestTheLaunchersQuestionDoesNotUndoAModeThatOnlyTheAnswerNamed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := settable(t)
+		r.agent.InAnswer = true
+		writer, watcher := r.viewAs(ana, "write"), r.view("watch")
+		before := len(r.got(acp.AgentMethodSessionSetConfigOption))
+		writer.sets(acp.AgentMethodSessionSetConfigOption, "mode", "default")
+		pass(time.Minute)
+		want := []string{"mode default", settingsAre("low", "default", "haiku")}
+		if got := watcher.settings(); !slices.Equal(got, want) {
+			t.Fatalf("another client saw\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+		asked := r.got(acp.AgentMethodSessionSetConfigOption)[before:]
+		if len(asked) < 2 {
+			t.Fatalf("the program got %d requests, want the change and at least one question", len(asked))
+		}
+		for _, request := range asked {
+			if !strings.Contains(string(request.Params), `"value":"default"`) {
+				t.Fatalf("after the change to default the program got %s", request.Params)
+			}
 		}
 	})
 }

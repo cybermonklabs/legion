@@ -15,13 +15,15 @@ func (a asked) SetOption(_ context.Context, option acp.SetSessionConfigOptionReq
 	}
 	a.setting.Lock()
 	defer a.setting.Unlock()
-	options, err := a.openSession().Configure(a.life, option)
+	session := a.openSession()
+	options, err := session.Configure(a.life, option)
 	if err != nil {
 		return nil, refusalOf(err)
 	}
-	options = a.withoutPlan(options)
-	a.hub.Configured(options)
-	return options, nil
+	said := acp.SessionConfigOptionUpdate{SessionUpdate: "config_option_update", ConfigOptions: options}
+	params := acp.SessionNotification{SessionId: session.ID(), Update: acp.SessionUpdate{ConfigOptionUpdate: &said}}
+	handler{a.runner}.Update(acpclient.Update{SessionID: session.ID(), Kind: said.SessionUpdate, Raw: a.encoded(params), Typed: &params})
+	return a.withoutPlan(options), nil
 }
 
 func (a asked) SetMode(_ context.Context, mode acp.SessionModeId) *acp.RequestError {

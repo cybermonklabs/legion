@@ -449,7 +449,7 @@ func TestAMessageDoesNotGoIntoATurnThatATakeBackStops(t *testing.T) {
 		<-ended
 		pass(time.Second)
 		writer.gets(asked, rewound)
-		other.gets(steered, `{"outcome":"promptRequired","reason":"no_running_turn"}`)
+		other.gets(steered, `{"outcome":"promptRequired","reason":"noRunningTurn"}`)
 		if got := r.got(legionacp.MethodSteering); len(got) != 0 {
 			t.Fatalf("m-3 went to the program before the end of the take-back: %s", got)
 		}
