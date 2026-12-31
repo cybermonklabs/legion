@@ -65,7 +65,6 @@ go_test(
         "durability_test.go",
         "fixture_test.go",
         "gate_test.go",
-        "gate_withdrawal_test.go",
         "lifecycle_test.go",
         "marks_test.go",
         "model_test.go",

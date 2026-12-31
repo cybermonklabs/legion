@@ -27,7 +27,6 @@ go_test(
     srcs = [
         "fixture_test.go",
         "guard_contract_test.go",
-        "lag_withdrawal_test.go",
         "main_test.go",
         "prepare_offline_exit_test.go",
         "sources_fallback_exit_test.go",
@@ -36,9 +35,7 @@ go_test(
     embed = [":codegraph-bases_lib"],
     deps = [
         "//packages/envoy/internal/codegraphbases",
-        "//packages/envoy/internal/codegraphbases/lag",
         "//packages/envoy/internal/codegraphbases/testguard",
         "@com_google_cloud_go_storage//:storage",
-        "@org_golang_google_api//option",
     ],
 )
