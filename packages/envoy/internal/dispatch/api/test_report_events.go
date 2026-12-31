@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,10 +19,11 @@ const testReportOpenHeadIssues = `select distinct h.issue_key from pull_request_
 	where lower(h.repo) = lower($1) and h.number = $2 and h.head_sha = $3 and h.state = 'open' and h.issue_key is not null
 	order by 1`
 
-// testReportMergedIssues are the issues of each pull request whose recorded merge commit a main
-// report tested.
-const testReportMergedIssues = `select distinct h.issue_key from pull_request_heads h
-	where lower(h.repo) = lower($1) and h.merge_commit_sha = $2 and h.issue_key is not null
+// testReportMergedIssues are the issues of the report's project of each pull request whose
+// recorded merge commit a main report tested. A report binds only checks of its own project, so an
+// issue of another project has no evidence of it, and its event would name another project's report.
+const testReportMergedIssues = `select distinct h.issue_key from pull_request_heads h join issues i on i.key = h.issue_key
+	where lower(h.repo) = lower($1) and h.merge_commit_sha = $2 and i.project_key = $3
 	order by 1`
 
 // headEvidence is what a pull request head's decision reads from its reports for one issue: the
@@ -92,8 +94,9 @@ func (s *server) appendTestReportRecorded(ctx context.Context, tx pgx.Tx, actor 
 			issues = append(issues, issue)
 		}
 	}
+	slices.Sort(issues)
 	if source.kind == testReportMain {
-		merged, err := issueKeys(ctx, tx, testReportMergedIssues, source.run.Repository, source.commit)
+		merged, err := issueKeys(ctx, tx, testReportMergedIssues, source.run.Repository, source.commit, source.project)
 		if err != nil {
 			return fmt.Errorf("read the issues merged at %s: %w", source.commit, err)
 		}
