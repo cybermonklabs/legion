@@ -42,6 +42,7 @@ const (
 	jobEmbeddingQueue
 	jobKeyFill
 	jobSessionTuples
+	jobSessionUseCensus
 	jobSessionUseWaiting
 	jobItemClaimMarks
 	jobMeaningVectorsFill
@@ -130,6 +131,7 @@ var jobs = [...]struct {
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, nil, nil},
 	jobKeyFill:                        {"key fill", workerRole, []string{"key fill"}, []string{"key-fill"}},
 	jobSessionTuples:                  {"session tuples", workerRole, nil, nil},
+	jobSessionUseCensus:               {"session use census", workerRole, nil, nil},
 	jobSessionUseWaiting:              {"session use waiting", workerRole, nil, nil},
 	jobItemClaimMarks:                 {"pull request claim marks", workerRole, nil, nil},
 	jobMeaningVectorsFill:             {"meaning vectors fill", workerRole, []string{"meaning vectors fill"}, []string{"meaning-vectors-fill"}},

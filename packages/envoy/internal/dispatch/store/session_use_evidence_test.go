@@ -897,7 +897,7 @@ func finishEvidenceCensus(t *testing.T, database *Store) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		done, err := StepSessionUseCensus(t.Context(), tx)
+		step, err := StepSessionUseCensus(t.Context(), tx)
 		if err != nil {
 			_ = tx.Rollback(t.Context())
 			t.Fatal(err)
@@ -905,7 +905,7 @@ func finishEvidenceCensus(t *testing.T, database *Store) {
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if done {
+		if step.Done {
 			return
 		}
 	}
@@ -1577,8 +1577,8 @@ func TestCensusUsesStablePrimaryKeyAndFindsEndedEntryOnNextPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if done, err := StepSessionUseCensus(t.Context(), tx); err != nil || done {
-		t.Fatalf("first message page=%v (%v)", done, err)
+	if step, err := StepSessionUseCensus(t.Context(), tx); err != nil || !step.Progressed || step.Done {
+		t.Fatalf("first message page=%+v (%v)", step, err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)

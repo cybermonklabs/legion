@@ -158,8 +158,9 @@ func countWaitSessions(t *testing.T, database *store.Store) {
 	t.Helper()
 	waitExec(t, database, `update session_use_state set broker_configured = true`)
 	for done := false; !done; {
-		waitInTx(t, database, func(tx pgx.Tx) (err error) {
-			done, err = store.StepSessionUseCensus(t.Context(), tx)
+		waitInTx(t, database, func(tx pgx.Tx) error {
+			step, err := store.StepSessionUseCensus(t.Context(), tx)
+			done = step.Done
 			return err
 		})
 	}

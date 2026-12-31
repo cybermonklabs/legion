@@ -19,7 +19,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// SessionUseWaitingPollInterval is the pause between two passes over the entries that wait for a session.
+// SessionUseWaitingPollInterval is the pause between two passes over the entries that wait for a session, and between two
+// looks at whether the census is complete.
 const SessionUseWaitingPollInterval = 5 * time.Second
 
 const (
@@ -308,6 +309,40 @@ func (s *Store) passSessionUseWaiting(ctx context.Context, brokerConfigured bool
 				break
 			}
 			rewritten += decided
+		}
+	}
+}
+
+// RunSessionUseCensusInBackground enters the sessions that the stored entries name, until ctx ends. The broker seals only a
+// session that is entered, so the evidence is complete only after this. Each activation of the row rules asks for it anew,
+// and for a finished census a pass is one read. Several processes can run it: one of them holds the census at a time.
+func (s *Store) RunSessionUseCensusInBackground(ctx context.Context, log *slog.Logger, c clock.Clock) {
+	for ctx.Err() == nil {
+		if err := s.passSessionUseCensus(ctx); err != nil && ctx.Err() == nil {
+			log.Error("dispatch: the sessions that the stored entries name were not all entered", "error", err)
+		}
+		if c.Sleep(ctx, SessionUseWaitingPollInterval) != nil {
+			return
+		}
+	}
+}
+
+func (s *Store) passSessionUseCensus(ctx context.Context) error {
+	ctx = WithSystemWork(ctx)
+	for {
+		state, err := ReadSessionUseState(ctx, s.Pool)
+		if err != nil || state.CensusComplete {
+			return err
+		}
+		progressed, err := s.stepSessionUse(ctx, func(tx pgx.Tx) (int, error) {
+			step, err := StepSessionUseCensus(ctx, tx)
+			if err != nil || !step.Progressed {
+				return 0, err
+			}
+			return 1, nil
+		})
+		if err != nil || progressed == 0 {
+			return err
 		}
 	}
 }

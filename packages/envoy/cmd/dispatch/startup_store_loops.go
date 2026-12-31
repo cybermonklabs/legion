@@ -46,6 +46,7 @@ func (startup *startupState) startStoreLoops() {
 		api.RunKeyFill(ctx, database, leases.jobs[jobKeyFill], boot.KeyFillPacing, boot.LeaseInterval)
 	})
 	runner.startJob(jobSessionTuples, func() { api.RunSessionTuples(ctx, database, boot.KeyFillPacing) })
+	runner.startJob(jobSessionUseCensus, func() { database.RunSessionUseCensusInBackground(ctx, slog.Default(), clock.Real()) })
 	runner.startJob(jobSessionUseWaiting, func() {
 		database.RunSessionUseWaitingInBackground(ctx, slog.Default(), clock.Real(), startup.sessionUses.BrokerConfigured,
 			func(ctx context.Context) (bool, error) { return startup.sessionUses.Complete(ctx, database.Pool) })

@@ -1683,32 +1683,36 @@ func evidenceCensusSources() []evidenceCensusSource {
 	return sources
 }
 
+// SessionUseCensusStep is the answer of one step. Progressed is false where another transaction holds the census, and Done
+// says that the step read the last page of the last source.
+type SessionUseCensusStep struct{ Progressed, Done bool }
+
 // StepSessionUseCensus reads at most 500 primary-key ordered rows of one canonical source.
-func StepSessionUseCensus(ctx context.Context, tx pgx.Tx) (bool, error) {
+func StepSessionUseCensus(ctx context.Context, tx pgx.Tx) (SessionUseCensusStep, error) {
 	if _, err := tx.Exec(ctx, limitSessionUse); err != nil {
-		return false, err
+		return SessionUseCensusStep{}, err
 	}
 	if err := ExecLockWait(ctx, tx, `select from public.row_security_switch where singleton for share`); err != nil {
-		return false, err
+		return SessionUseCensusStep{}, err
 	}
 	var sourceIndex int
 	var after json.RawMessage
 	var activation *string
 	if err := tx.QueryRow(ctx, `select source_index,after_key,activation from public.session_use_census where singleton for update skip locked`).Scan(&sourceIndex, &after, &activation); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
+			return SessionUseCensusStep{}, nil
 		}
-		return false, err
+		return SessionUseCensusStep{}, err
 	}
 	current, err := readEvidenceActivation(ctx, tx)
 	if err != nil {
-		return false, err
+		return SessionUseCensusStep{}, err
 	}
 	currentText := ""
 	if current != nil {
 		at, err := time.Parse(time.RFC3339Nano, *current)
 		if err != nil {
-			return false, err
+			return SessionUseCensusStep{}, err
 		}
 		currentText = at.UTC().Format("2006-01-02T15:04:05.000000Z")
 	}
@@ -1725,17 +1729,17 @@ func StepSessionUseCensus(ctx context.Context, tx pgx.Tx) (bool, error) {
 		cross join lateral unnest(i.indkey) with ordinality k(attnum,ordinality)
 		join pg_catalog.pg_attribute a on a.attrelid=i.indrelid and a.attnum=k.attnum
 		where i.indrelid=$1::regclass and i.indisprimary and k.ordinality<=i.indnkeyatts`, "public."+source.table).Scan(&keys); err != nil {
-		return false, err
+		return SessionUseCensusStep{}, err
 	}
 	var plain bool
 	if err := tx.QueryRow(ctx, `select relkind in ('r','p') from pg_catalog.pg_class where oid=$1::regclass`, "public."+source.table).Scan(&plain); err != nil {
-		return false, err
+		return SessionUseCensusStep{}, err
 	}
 	if !plain {
-		return false, fmt.Errorf("session census requires a canonical table, not a view: %s", source.table)
+		return SessionUseCensusStep{}, fmt.Errorf("session census requires a canonical table, not a view: %s", source.table)
 	}
 	if len(keys) == 0 {
-		return false, fmt.Errorf("session census requires the canonical primary key of %s", source.table)
+		return SessionUseCensusStep{}, fmt.Errorf("session census requires the canonical primary key of %s", source.table)
 	}
 	columns, prior, object := make([]string, 0, len(keys)), make([]string, 0, len(keys)), make([]string, 0, 2*len(keys))
 	for _, key := range keys {
@@ -1766,7 +1770,7 @@ func StepSessionUseCensus(ctx context.Context, tx pgx.Tx) (bool, error) {
 		from page t order by ` + order
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
-		return false, err
+		return SessionUseCensusStep{}, err
 	}
 	var last json.RawMessage
 	sessions := make([]string, 0)
@@ -1775,21 +1779,21 @@ func StepSessionUseCensus(ctx context.Context, tx pgx.Tx) (bool, error) {
 		var names []string
 		if err := rows.Scan(&last, &names); err != nil {
 			rows.Close()
-			return false, err
+			return SessionUseCensusStep{}, err
 		}
 		sessions = append(sessions, names...)
 		count++
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return false, err
+		return SessionUseCensusStep{}, err
 	}
 	if err := lockSessionUseState(ctx, tx); err != nil {
-		return false, err
+		return SessionUseCensusStep{}, err
 	}
 	for _, session := range canonicalEvidenceStrings(sessions) {
 		if err := touchEvidenceSession(ctx, tx, session); err != nil {
-			return false, err
+			return SessionUseCensusStep{}, err
 		}
 	}
 	done := false
@@ -1804,7 +1808,7 @@ func StepSessionUseCensus(ctx context.Context, tx pgx.Tx) (bool, error) {
 	_, err = tx.Exec(ctx, `update public.session_use_census set source_index=$1,after_key=$2,activation=$3,
 		completed_activation=case when $4 then nullif($3,'') else completed_activation end,
 		completed_at=case when $4 then clock_timestamp() else completed_at end,generation=generation+case when $4 then 1 else 0 end where singleton`, sourceIndex, last, currentText, done)
-	return done, err
+	return SessionUseCensusStep{Progressed: true, Done: done}, err
 }
 
 type evidenceSealCursor struct {

@@ -1243,6 +1243,9 @@ Two writers stamp a row again without a request:
 
 Both leave the dependants of a row with more than 200 of them to `session_use_propagation`, which the job empties in batches, and no preparation is complete while a row stands there.
 A request never does: what it writes has its keys, and so have its dependants, when it commits.
+`Store.RunSessionUseCensusInBackground` runs in the same processes and enters each session that a stored entry names.
+The secrets broker seals only a session that is entered, so no takeover ends before the census of the present activation is complete.
+It needs no broker: it is complete before the first message of a broker comes.
 A line from before a restore closed its session (`session_use_closures`) is never decided, so its row stays hidden.
 No row is decided while a process still tries to record a use that it let pass while everything was public (`SessionUseService.Complete`).
 A process that ends before it has recorded that use loses it.
