@@ -181,7 +181,7 @@
       "packages/envoy/clock/",
       "packages/envoy/consumernames/",
       "packages/envoy/dispatchbody/",
-      "packages/envoy/dispatchwire/report/",
+      "packages/envoy/dispatchwire/",
       "packages/envoy/eventline/",
       "packages/envoy/fileerr/",
       "packages/envoy/githubrate/",

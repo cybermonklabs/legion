@@ -393,7 +393,7 @@ func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 	answered := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, asks,
 		map[string]any{"question": "Which cut does the inbox read?"})).ID
 	world.Comment(t, map[string]any{"body": "Let me look at the cut first.", "ask_id": answered})
-	apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v1/me/asks/"+answered+"/snooze",
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/me/marks/ask/"+answered,
 		map[string]any{"snoozed_until": apitest.DatabaseClock(t, api.ServerDepsForTest(world.Served).Store).Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
 	world.Settle(t)
 	waitingOn := func(doc any) map[string]any {
@@ -1271,7 +1271,7 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 		if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set owed_at = now() where `+post.key+` = $1::uuid`, post.id); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("owe %s %s its block index: %s, %v", post.kind, post.id, tag, err)
 		}
-		if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool, refs.OwedItemBlock{Kind: post.kind, ID: post.id}, apitest.TestOrigins); err != nil || !indexed {
+		if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: post.kind, ID: post.id}, apitest.TestOrigins); err != nil || !indexed {
 			t.Fatalf("the reconciliation indexed %s %s = %v (%v), want it indexed", post.kind, post.id, indexed, err)
 		}
 		var excerpt string

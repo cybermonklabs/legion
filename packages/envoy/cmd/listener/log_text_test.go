@@ -195,6 +195,30 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	lane(&natsgo.Msg{Subject: wild.Topic, Data: marshalListenerEnvelope(t, wild)})
 	awaitLines(roleSubjectRefusedLine, map[string]any{"event_id": wild.EventID, "subject": wild.Topic}, 1)
 
+	const earlier, repeated, walked = "ses_log_text_earlier", "log-text-repeated", "log-text-walked"
+	claimRoleWith(t, harness, earlier, repeated, liveRoleActEntry)
+	again, copied := logTextMessage(contracts.RoleTopicPrefix+repeated), contracts.LegacyAgentSubject(earlier)
+	unread, err := client.JS().Publish(copied, logTextUnreadable(copied, `"issued_at":`+logTextNumber), natsgo.MsgId(roleForward{item: again, sessionID: earlier}.msgID(copied)))
+	if err != nil {
+		t.Fatalf("store the unreadable copy that a forward repeats: %v", err)
+	}
+	lane(&natsgo.Msg{Subject: again.Topic, Data: marshalListenerEnvelope(t, again)})
+	awaitLines("listener could not read the copy that its role forward repeated", map[string]any{"event_id": again.EventID, "session_id": earlier}, 1)
+
+	waiting := logTextMessage(contracts.RoleTopicPrefix + walked)
+	if _, err := keepRoleMessage(cfg, walked, waiting, bus.Keep{}); err != nil {
+		t.Fatalf("keep a message for role %s: %v", walked, err)
+	}
+	cfg.dedupeCache.Record(bus.MsgIDKey(waiting), earlier)
+	cfg.dedupeCache.RecordForward(forwardDigest(earlier, waiting.SourceSession, waiting.DedupeKey, waiting), earlier, unread.Sequence)
+	claimRoleWith(t, harness, earlier, walked, liveRoleActEntry)
+	if err := drainKeptRole(testwait.Context(t), cfg, walked, time.Now); err != nil {
+		t.Fatalf("drain past the copy that nobody can read: %v", err)
+	}
+	if last, err := client.LastStoredMessage(testwait.Context(t), copied); err != nil || !bytes.Contains(last.Data, []byte(waiting.EventID)) {
+		t.Fatalf("the holder was last sent %.300s (%v), want the kept message %s", last.Data, err, waiting.EventID)
+	}
+
 	refused := logTextMessage(followed)
 	refused.DedupeKey = ""
 	misnumbered, misnumberedLane := id.New(), id.New()

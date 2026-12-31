@@ -196,6 +196,7 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
+    shard_check = False,  # keep
     shards = 112,  # keep
     shared_inner = True,  # keep
     tags = [
