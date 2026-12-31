@@ -115,7 +115,7 @@ A failure in `prerequisites`, `rig`, `issues` or `start-second-child` ends the r
 
 | check | needs | what it holds | where it reads |
 | :--- | :--- | :--- | :--- |
-| `p-child-started-by-architect` | | P's architect starts C1 by writing `todo` in Dispatch itself: the status change that moved C1 out of `backlog` names a session of P's architect, never the daemon's `legion-daemon:<project>`, which is how `release_children` writes it; C2 stays in `backlog` | C1's event log; P's architect's sessions, from the claim events of P's log (a relaunch claims again) and the claims list |
+| `p-child-started-by-architect` | | P's architect wrote C1's `todo` in Dispatch itself: the status change that moved C1 out of `backlog` is to `todo` and names a session of P's architect, never the daemon's `legion-daemon:<project>`; C2 stays in `backlog`. The check judges who wrote the status alone: C1 also needs its own `legion` label to start, and `c1-done` shows that it started | C1's event log; P's architect's sessions, from the claim events of P's log (a relaunch claims again) and the claims list |
 | `m-plan-taken` | | Dispatch's steps of M hold M's nine tasks as the plan in force, with exactly the needs the spec gives each (`early` none, `early-test` `early`, `early-accept` `early-test`, `left` and `right` `early`, `checks` `left` and `right`, `checks-test` and `checks-review` `checks`, `checks-accept` `checks-test` and `checks-review`); a refused plan fails it, quoting the architect's `Plan refused:` comment and the answer `register_plan` gave where it was called | Dispatch's steps of M (the tasks the workflow read's plan names); Dispatch's workflow read of M; M's event log (the architect's `comment.created`); the `PLAN_REFUSED` text of a tool result in the architect's transcript, the one record of `register_plan`'s 409 |
 | `p-own-task-ends` | | P's own task merges while C2 stands in `backlog`; the start of that merge run opens the window `p-quiet-while-child-open` judges | Dispatch's steps of P (its merge run); C2's status |
 | `m-tasks-at-once` | `m-plan-taken` | `left`'s and `right`'s implementers worked at one time: the later start before the earlier end, where a start is the later of the step's `started_at`, which for a plan in task form is the time Dispatch granted the task, and the start of its worker's Oh My Pi session, which the header of the session file gives (`worker_began`); a step whose session has no file is `UNKNOWN` | Dispatch's steps of M; the panes' session files |
@@ -135,7 +135,7 @@ The gates each check waits on, where a release lacks them:
 
 - `m-plan-taken`: a release that reads only positional plans refuses M's task-form plan, and so does a release that refuses a second separately merging task; every check of M after it is then `UNKNOWN`.
 
-- `p-child-started-by-architect`: a release whose architect starts a child through `release_children` fails it, naming the daemon's write.
+- `p-child-started-by-architect`: a release in which the daemon writes a child's `todo`, as `release_children` did before it answered `410 ROUTE_REMOVED`, fails it, naming the daemon's write.
 
 - `p-own-task-ends`: a release that gives a parent's admission slot back to wait on its children never merges P's own task before C2 starts, and fails it; `p-quiet-while-child-open` is then not judged.
 

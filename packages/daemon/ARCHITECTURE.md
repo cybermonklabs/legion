@@ -385,7 +385,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   People and controllers may move issues through their authorized Dispatch status writes.
   An architect uses `sign_off`, `close_root` or, from accepting, `request_backward_move`.
   Only an architect grant permits `sign_off` or `close_root`.
-  An architect starts a child it manages that never started by adding the child's own `legion` label and writing `todo` in Dispatch itself; `release_children` and `rerun_child` answer `410 ROUTE_REMOVED`, and only a person or the project's controller restarts a child that has started.
+  An architect starts a child it manages that never started by adding the child's own `legion` label and writing `todo` in Dispatch itself; `release_children` and `rerun_child` answer `410 ROUTE_REMOVED`.
+  Where Dispatch proves the managing architect's session, that architect can park its started child in `backlog` and, from the same session, move it back to `todo` when the parent is unchanged and the child can run; a person or the project's controller restarts a started child in any other case.
 
 - A session's status write is not a phase decision; the daemon can record the Dispatch status and leave the retained run in its own phase.
   A controller may park merged verification and resume its own project's stopped child with `todo`, without dropping its checks.
