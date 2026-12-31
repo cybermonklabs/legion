@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -101,26 +101,26 @@ func (d checkerDelivery) requireNamedReturn(t *testing.T, named string) {
 
 // reportNaming submits the tester's report at its bound head naming one input, settles its
 // failing proof check and requires the fail decision and the same receipt on a replay.
-func (d checkerDelivery) reportNaming(t *testing.T, named string, failed api.CheckStateAtForTest) {
+func (d checkerDelivery) reportNaming(t *testing.T, named string, failed delivery.CheckStateAtForTest) {
 	t.Helper()
 	facts := report.Facts{Summary: "The work of " + named + " fails", Commit: apitest.TaskWorkflowHead, Body: "{}", FailedTasks: []string{named}}
 	receipt := d.ReportFor(t, d.deliver, d.binding, d.tester, facts)
 	d.RequireStoredDecision(t, receipt.ID, "waiting")
 	d.requireHeld(t, "a tester report whose checks have not decided")
 	d.PublishAt(t, apitest.TaskWorkflowHead, nil, failed,
-		*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1}))
+		*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1}))
 	d.RequireStoredDecision(t, receipt.ID, "fail")
 	if replay := d.ReportFor(t, d.deliver, d.binding, d.tester, facts); replay.ID != receipt.ID {
 		t.Fatalf("the same report replayed with receipt %s, want %s", replay.ID, receipt.ID)
 	}
 }
 
-func failedBuild() api.CheckStateAtForTest {
-	return *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1})
+func failedBuild() delivery.CheckStateAtForTest {
+	return *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1})
 }
 
-func pendingProof() api.CheckStateAtForTest {
-	return *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+func pendingProof() delivery.CheckStateAtForTest {
+	return *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
 }
 
 func requireFailureRecorded(t *testing.T, w workflowstore.TaskWorkflow, head string) {
@@ -261,16 +261,16 @@ func TestAMergerRefusalOfAnUnmergedDeliveryReachesTheTesterBeforeQReturns(t *tes
 			apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary+` branches="checked"`, "Exercise the delivered change."))
 	publish := func(startup [3]string, proof [2]string) {
 		t.Helper()
-		set := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: candidate, VerificationVersion: 1,
+		set := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: candidate, VerificationVersion: 1,
 			PullRequests: []int{apitest.SettlementPull}, Checks: []string{"startup", "proof"},
-			States: []api.CheckStateAtForTest{
-				*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "startup", Version: 1, State: startup[0], Reason: startup[1], CiCase: startup[2]}),
-				*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", Version: 1, State: proof[0], Reason: proof[1]}),
+			States: []delivery.CheckStateAtForTest{
+				*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "startup", Version: 1, State: startup[0], Reason: startup[1], CiCase: startup[2]}),
+				*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", Version: 1, State: proof[0], Reason: proof[1]}),
 			},
 			PullChecks: []workflowstore.PullCheckScope{{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: "checked", Checks: []string{"startup", "proof"}}},
 		})
-		if _, err := api.CheckStatesSettlerPublishForTest(d.Settler, t.Context(), d.Issue.Key, nil, 0,
-			*api.NewCheckStatesComputedForTest(api.CheckStatesComputedFieldsForTest{Artifact: &verification.ID, PullScopeOwed: d.ScopeMarks(t), Heads: []api.HeadStatesForTest{set}})); err != nil {
+		if _, err := delivery.CheckStatesSettlerPublishForTest(d.Settler, t.Context(), d.Issue.Key, nil, 0,
+			*delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{Artifact: &verification.ID, PullScopeOwed: d.ScopeMarks(t), Heads: []delivery.HeadStatesForTest{set}})); err != nil {
 			t.Fatal(err)
 		}
 	}
