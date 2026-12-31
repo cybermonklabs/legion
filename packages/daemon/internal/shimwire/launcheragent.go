@@ -77,14 +77,14 @@ type LauncherToolServer struct {
 
 // LauncherAgent is the open conversation of a run. Turn is the open turn, and is empty when none runs.
 //
-// WantsTask says that the agent's last question for a task that went to the daemon got no may-start. The
-// daemon then tells it again when a task waits, also a task whose text it read before. A launcher from
-// before this field leaves it out, and that says the same as false: no question is open.
+// Ended is the last turn of the conversation that ended, and is empty before the first one. The launcher can
+// still hold the LauncherTurnEnded of that turn back, for example for a report that has no answer yet. A
+// launcher from before this field leaves it out.
 type LauncherAgent struct {
 	Session      string `json:"session"`
 	Conversation string `json:"conversation"`
 	Turn         string `json:"turn,omitempty"`
-	WantsTask    bool   `json:"wantsTask,omitempty"`
+	Ended        string `json:"ended,omitempty"`
 }
 
 type LauncherTaskLaunch struct {

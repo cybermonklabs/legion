@@ -48,18 +48,16 @@ func TestTheStateOfARunCarriesItsConversationAndItsLogin(t *testing.T) {
 	}
 }
 
-func TestTheStateOfARunSaysThatItsAgentWaitsForATask(t *testing.T) {
+func TestTheStateOfARunSaysWhichTurnEndedLast(t *testing.T) {
 	t.Parallel()
 	out := &lockedBuffer{}
 	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}, writer: shimwire.NewWriter(out)}
 	m.child = &child{generation: 9, pid: 42}
 	daemon := &agentDaemon{m: m, generation: 9, active: m.child}
-	for i, waits := range []bool{true, false} {
-		daemon.Changed(agentrun.State{Conversation: "ses-1", WantsTask: waits})
-		testwait.Eventually(t, "the launcher sends its state", func() bool { return strings.Count(out.String(), "\n") > i })
-		if last := decodeStates(t, out.String())[i].Child; last == nil || last.Agent == nil || last.Agent.WantsTask != waits {
-			t.Errorf("the state = %#v, want that its agent waits for a task: %t", last, waits)
-		}
+	daemon.Changed(agentrun.State{Conversation: "ses-1", Turn: "turn-2", Ended: "turn-1"})
+	testwait.Eventually(t, "the launcher sends its state", func() bool { return strings.Count(out.String(), "\n") > 0 })
+	if last := decodeStates(t, out.String())[0].Child; last == nil || last.Agent == nil || last.Agent.Turn != "turn-2" || last.Agent.Ended != "turn-1" {
+		t.Errorf("the state = %#v, want the open turn and the last one that ended", last)
 	}
 }
 
