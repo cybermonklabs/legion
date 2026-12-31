@@ -13,6 +13,10 @@ import "github.com/sjawhar/envoy/internal/cipher/wire"
 // which Dispatch's broker client must wait past.
 const RelayedDeadline = wire.RelayedDeadline
 
+// LossesDeadline is internal/cipher/wire.LossesDeadline: how long the broker lets POST
+// /v1/access-losses work, which Dispatch must wait past when it tells the broker of losses.
+const LossesDeadline = wire.LossesDeadline
+
 // CallerMargin is internal/cipher/wire.CallerMargin: how far below a caller's timeout a bounded
 // route must end, which Dispatch's broker client's window keeps past RelayedDeadline.
 const CallerMargin = wire.CallerMargin
