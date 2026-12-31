@@ -303,6 +303,39 @@ func TestAScopedLinkedAfterMergeResultNamesTheRepositoryItCouldNotRead(t *testin
 	}
 }
 
+// A before_merge check scoped with ci_repo to a linked repository that holds no head of the issue
+// takes its reason from the issue's own repository, so its result does not say that Dispatch could
+// not read the linked one, on the v1 results read and the v2 checks read alike.
+func TestAScopedLinkedBeforeMergeResultDoesNotBlameTheRepositoryDispatchReads(t *testing.T) {
+	t.Parallel()
+	const own, linked = "acme/widgets", "acme/tools"
+	handler, database := testserver.LinkedRepositoriesGitHub(t, &apitest.LinkedGitHub{
+		Uninstalled: []string{own}, Held: map[string][]string{linked: {apitest.HeadCommit}},
+		Pulls: map[string]string{linked + "#7": "open"},
+	})
+	issue := testserver.IssueInRepository(t, handler, "RELSB", own, "Work scoped to a repository Dispatch reads").Key
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+		apitest.CiCheckBlock("s6", apitest.CiCheckOrdinary+` when="before_merge" ci_repo="`+linked+`"`))
+	apitest.LinkPullRequests(t, handler, issue, "https://github.com/"+linked+"/pull/7")
+	recorded := testserver.RecordStored(t, handler, issue, "s6", apitest.HeadCommit)
+	if repo := apitest.StoredCommitRepo(t, database, recorded); repo == nil || *repo != linked {
+		t.Fatalf("the result at a commit only %s holds stored commit_repo %v, want %s", linked, repo, linked)
+	}
+	for _, read := range []struct {
+		route   string
+		results apitest.IssueResults
+	}{
+		{"GET /api/v1/issues/{key}/results", apitest.ReadResults(t, handler, issue)},
+		{"GET /api/v2/issues/{key}/checks", testserver.ReadChecksV2(t, handler, issue)},
+	} {
+		apitest.ComparedNothing(t, read.results, "s6", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
+		stands := apitest.StandsAt(t, read.results, "s6", recorded.ID, read.route+": the linked repository's pass", model.CommitUnknown, false)
+		if stands.Reason != model.ReasonRepositoryUnreadable || stands.Repo != "" {
+			t.Errorf("%s: the pass stands %+v, want unknown for %s with no repository, since Dispatch reads %s", read.route, stands, model.ReasonRepositoryUnreadable, linked)
+		}
+	}
+}
+
 // TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge: v-after-merge, cases 1, 2 and 3. An
 // `after_merge` check counts results only at a commit of the branch that holds the merge.
 // Conflicting verdicts at the newest eligible commit need an explicit supersession.
