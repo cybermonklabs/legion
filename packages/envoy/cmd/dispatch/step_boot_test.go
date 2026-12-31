@@ -155,7 +155,7 @@ func TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady(t *testing.T) {
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 	started := logLine(meaningVectorIndexBuildStartLine)
-	built := logLine("dispatch: building a meaning vector index")
+	built := logLine("dispatch: building a meaning graph")
 	p.awaitLoggedLine(t, started)
 	p.awaitLoggedLine(t, built)
 	p.awaitLinesQueuedSoFar(t)
@@ -386,7 +386,7 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make every project's meaning-vector partition: %v", err)
 	}
-	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+	if _, err := db.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatalf("build every partition's graph: %v", err)
 	}
 	assertNoDDL := installDDLWitness(t, db)

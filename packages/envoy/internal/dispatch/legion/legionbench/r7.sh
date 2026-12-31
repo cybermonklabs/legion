@@ -39,16 +39,16 @@ go test -c -tags farm,testhooks -o "$work/bin/legionbench.test" ./internal/dispa
 case " ${R7_ARMS:-stated recorded sleep} " in
   *" sleep "*)
     git -C "$source_dir" worktree add --detach "$work/sleep-src" "$commit" >/dev/null
-    changes=$work/sleep-src/packages/envoy/internal/dispatch/store/advisorystore/rows.go
-    before=$(grep -cE 'deliveryChangesDrainSQL\s*=\s*`select delivery_changes_drain\(\$1\)`$' "$changes" || true)
-    sed -i -E 's/^(\s*deliveryChangesDrainSQL\s*=\s*)`select delivery_changes_drain\(\$1\)`$/\1`select drained.moved from (select delivery_changes_drain($1) as moved offset 0) drained cross join lateral pg_sleep(case when drained.moved > 0 then 0.15 else 0 end)`/' "$changes"
-    slept='`select drained.moved from (select delivery_changes_drain($1) as moved offset 0) drained cross join lateral pg_sleep(case when drained.moved > 0 then 0.15 else 0 end)`'
+    changes=$work/sleep-src/packages/envoy/internal/dispatch/delivery/changes.go
+    before=$(grep -cF 'const moveBatch = `delivery_changes_drain($1)`' "$changes" || true)
+    sed -i 's/^const moveBatch = `delivery_changes_drain(\$1)`$/const moveBatch = `(select drained.moved from (select delivery_changes_drain($1) as moved offset 0) drained cross join lateral pg_sleep(case when drained.moved > 0 then 0.15 else 0 end))`/' "$changes"
+    slept='const moveBatch = `(select drained.moved from (select delivery_changes_drain($1) as moved offset 0) drained cross join lateral pg_sleep(case when drained.moved > 0 then 0.15 else 0 end))`'
     after=$(grep -cF "$slept" "$changes" || true)
     if [ "$before" != 1 ] || [ "$after" != 1 ]; then
       echo "FAIL r7 sleep: the edit of the drain's statement did not take (lines of the drain before: $before, of the drain with its sleep after: $after)"
       exit 1
     fi
-    echo "RESULT r7 sleep edit store/advisorystore/rows.go:$(grep -nF "$slept" "$changes" | tr -d '\t')"
+    echo "RESULT r7 sleep edit delivery/changes.go:$(grep -nF "$slept" "$changes" | tr -d '\t')"
     (cd "$work/sleep-src/packages/envoy" && go build -ldflags "-X main.buildCommit=$commit" -o "$work/bin/server-sleep" ./cmd/dispatch)
     ;;
 esac
@@ -73,7 +73,7 @@ wait "$server_pid" || true
 server_pid=""
 mark "migrated by the server"
 
-"$work/bin/legionbench" load -database "$url" -state-url "http://legion-daemon.invalid:13370" -ten-times -first-read \
+"$work/bin/legionbench" load -database "$url&statement_timeout=0" -state-url "http://legion-daemon.invalid:13370" -ten-times -first-read \
   -scale "${R7_SCALE:-1}" -seed "${R7_SEED:-5577}" -now "$now"
 psql "$url" -Atc "select 'RESULT r7 size database=' || pg_size_pretty(pg_database_size(current_database()))"
 mark "loaded"
