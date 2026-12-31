@@ -611,9 +611,9 @@ func (w *liveWrite) storedRendering() renderedTree {
 }
 
 func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, schema pmdoc.Schema, startErr error) func() (*pmdoc.RenderedDocument, error) {
-	known, path := write.rendered, &s.renderPaths.beforeFromWrite
+	var known *pmdoc.RenderedDocument
 	if write.forkRendering != nil && startErr == nil {
-		known, path = write.forkRendering.of(before.Node()), &s.renderPaths.beforeFromRoom
+		known = write.forkRendering.of(before.Node())
 	}
 	write.forkRendering = nil
 	if write.rendered == nil {
@@ -624,7 +624,7 @@ func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, 
 			return nil, startErr
 		}
 		if known != nil {
-			path.Add(1)
+			s.renderPaths.beforeFromRoom.Add(1)
 			return known, nil
 		}
 		s.renderPaths.beforeRendered.Add(1)
