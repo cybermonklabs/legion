@@ -566,6 +566,11 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil
 	}
+	if state == RunRed && len(withLayersAbove(s, notReady, push.Run)) == len(s.Members) {
+		// No ready member is left, so the run ends not_ready (DecideGroupOutcome) and no cause of it
+		// is read: that read goes to GitHub, and no member is left for a cause to name.
+		return b.endRun(ctx, s, GroupResult{Push: push, Attempt: 1, At: dbNow, NotReady: notReady})
+	}
 	cause := Cause{Complete: true}
 	if state == RunRed {
 		members := make([]QueueEntry, len(s.Members))
