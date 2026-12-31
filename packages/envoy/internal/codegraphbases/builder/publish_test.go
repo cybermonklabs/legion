@@ -222,7 +222,9 @@ func newExecuteBuildFixture(t *testing.T, job, origin, commit, tree string) exec
 // that the engine's sealed manifest names a tree. So the builder publishes a generation only when
 // that tree is the tree of the requested commit in the builder's own checkout. An engine that names
 // another tree (a real tree of another commit, or any other string) fails the run before any
-// generation object or index write. The refusal holds none of the engine's bytes (ruling 145): two
+// generation object or index write. A tree mismatch is outcome source, like a manifest for a
+// different build, so the scheduler retries it on the source schedule (architect decision of
+// 2026-12-31). The refusal holds none of the engine's bytes (ruling 145): two
 // planted values give one fixed reason, and neither reaches the Job's error, which main prints to
 // the pod's stderr, the pod's stderr itself, or any object in either bucket.
 //
@@ -270,6 +272,9 @@ func TestExecutePublishesOnlyTheTreeOfTheCheckedOutCommit(t *testing.T) {
 			result, err := f.store.ReadRunResult(t.Context(), publicationWest, publicationRepo, publicationRepositoryID, f.engine.Hash, job, fixturePodUID)
 			if err != nil {
 				t.Fatalf("read the refused build's run result: %v", err)
+			}
+			if result.Outcome != "source" {
+				t.Errorf("run result outcome = %q for a sealed tree other than the commit's, want source (reason %q)", result.Outcome, result.Reason)
 			}
 			reasons[i] = result.Reason
 		})
