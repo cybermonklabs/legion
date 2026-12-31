@@ -269,9 +269,12 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	template := readCutBulkTemplate(t, database)
 	next := 1001
 	lists := "/api/v1/issues?project=" + project
+	listsV2 := "/api/v2/projects/" + project + "/issues?limit=50"
 	apitest.RequireNoMoreWork(t, []string{
 		lists + "&open=true&label=legion", lists + "&priority=1", lists + "&open=true&priority=1&limit=50", lists + "&parent=" + parent, lists + "&status=in_progress", lists + "&status=in_progress&limit=50",
 		"/api/v1/issues?label=legion&limit=2&order=rank",
+		listsV2 + "&open=true&label=legion", listsV2 + "&priority=1", listsV2 + "&open=true&priority=1&sort=rank", listsV2 + "&parent=" + parent,
+		listsV2 + "&status=in_progress", "/api/v2/issues?label=legion&limit=2", "/api/v2/issues?key=" + parent,
 	}, 0, func(target string) apitest.RowsRead {
 		return recorder.ReadAtTheCut(t, handler, database, target, cut, "events")
 	}, func() {

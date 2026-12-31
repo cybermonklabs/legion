@@ -45,7 +45,9 @@ const (
 	ReasonLiveness   = "This field shows liveness now. The route roster and the Envoy listener keep no past state."
 	ReasonGraph      = "This field comes from the reference graph now. The graph keeps no history."
 	ReasonComponents = "This field comes from the present component model. The model keeps no history."
-	ReasonNoEvent    = "No event records this field."
+	// ReasonPresentCursor leaves out a cursor that a caller sends only to a read of the present.
+	ReasonPresentCursor = "This field is a cursor of the changes up to the present, which no read at a past time takes."
+	ReasonNoEvent       = "No event records this field."
 	// ReasonPullRequest applies to the pull request attributed to an issue.
 	ReasonPullRequest   = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
@@ -124,15 +126,15 @@ func IssueListingFields(prefix string) []AbsentField {
 	}
 }
 
-// EventLogFields are the fields of an event of the three event logs. A deleted post's own
-// events lose their body, as attachPostMarks marks them.
-func EventLogFields() []AbsentField {
+// EventLogFields are the fields of an event of an event log whose events are the elements of the
+// array at prefix. A deleted post's own events lose their body, as attachPostMarks marks them.
+func EventLogFields(prefix string) []AbsentField {
 	return []AbsentField{
-		{Pointer: "/*/payload/referenced_by_count", Reason: ReasonGraph},
-		{Pointer: "/*/payload/revision", Reason: ReasonParts},
-		{Pointer: "/*/payload/options/*/id", Reason: ReasonParts},
-		{Pointer: "/*/payload/answer/id", Reason: ReasonParts},
-		{Pointer: "/*/payload/body", Reason: reasonBody},
+		{Pointer: prefix + "/*/payload/referenced_by_count", Reason: ReasonGraph},
+		{Pointer: prefix + "/*/payload/revision", Reason: ReasonParts},
+		{Pointer: prefix + "/*/payload/options/*/id", Reason: ReasonParts},
+		{Pointer: prefix + "/*/payload/answer/id", Reason: ReasonParts},
+		{Pointer: prefix + "/*/payload/body", Reason: reasonBody},
 	}
 }
 
