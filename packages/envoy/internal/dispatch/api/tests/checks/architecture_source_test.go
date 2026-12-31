@@ -744,7 +744,7 @@ func TestASharedImportIsStoredAfterItsFirstCallerSignsOut(t *testing.T) {
 	}
 
 	holding.Store(true)
-	target := apitest.SourcePath("CORE", "legion/arch") + "/sync"
+	target := apitest.SourceSyncPath("CORE", "legion/arch")
 	keyed := asPerson(http.MethodPost, target, nil)
 	keyed.Header.Set(contracts.IdempotencyKeyHeader, "shared-import")
 	first := apitest.StartResultRequest(handler, keyed)
@@ -768,7 +768,7 @@ func TestASharedImportIsStoredAfterItsFirstCallerSignsOut(t *testing.T) {
 		t.Fatalf("sign the first caller out: %v", err)
 	}
 	fakeClock.Advance(apitest.RevokedWithin)
-	if next := apitest.ServedBy(handler, asPerson(http.MethodGet, "/api/v1/whoami", nil)); next.Code != http.StatusUnauthorized {
+	if next := apitest.ServedBy(handler, asPerson(http.MethodGet, "/api/v2/me", nil)); next.Code != http.StatusUnauthorized {
 		t.Fatalf("the signed-out caller's next request: status=%d body=%s, want 401", next.Code, next.Body)
 	}
 	close(release)
@@ -1078,7 +1078,7 @@ func TestASyncShowsNoAgentOfAHiddenProject(t *testing.T) {
 	}{
 		{"every source", "/api/v1/projects/CORE/architecture-sources/sync", nil},
 		{"every source for an older client", "/api/v1/projects/CORE/architecture-source/sync", nil},
-		{"one source", apitest.SourcePath("CORE", "legion/arch") + "/sync", nil},
+		{"one source", apitest.SourceSyncPath("CORE", "legion/arch"), nil},
 		{"every source at v2", v2, map[string]any{}},
 		{"a named source at v2", v2, map[string]any{"repos": []string{"legion/arch"}}},
 	}

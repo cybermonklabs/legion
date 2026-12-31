@@ -1598,7 +1598,7 @@ func TestAJobBrokerTokenIsNamedByWhoami(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig.Broker.Says(row.token, row.answer)
-			response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", row.token, nil))
+			response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", row.token, nil))
 			if response.Code != http.StatusOK {
 				t.Fatalf("whoami: status=%d body=%s", response.Code, response.Body.String())
 			}

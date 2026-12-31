@@ -490,6 +490,11 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a person at a browser", caller: person, refusal: apicode.ResultsScopeRequired},
 			{why: "a CI job's results token", caller: results, admitted: true},
 		}},
+		{"POST /api/v2/projects/{key}/spec-check-results", []callerCase{
+			{why: "a personal token that holds person", caller: personToken, refusal: apicode.ResultsScopeRequired},
+			{why: "a person at a browser", caller: person, refusal: apicode.ResultsScopeRequired},
+			{why: "a CI job's results token", caller: results, admitted: true},
+		}},
 		{"PUT /api/v1/asks/{id}/followers/{session_id}", []callerCase{
 			{why: "a broker token proving another session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, body: "{}", refusal: apicode.FollowerForbidden},
 			{why: "a broker token proving the path's session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: "{}", admitted: true},

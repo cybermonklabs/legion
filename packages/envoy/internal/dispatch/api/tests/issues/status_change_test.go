@@ -1067,7 +1067,7 @@ func TestTheOptionsRideARouteOfTheirOwn(t *testing.T) {
 			rig := testserver.NewRuleRig(t, on)
 			parent := rig.File(t, "Parent patched with an option", "in_progress", "")
 			child := rig.File(t, "Child the option would move", "todo", parent)
-			write := apitest.PatchOf(parent, map[string]any{"status": "done", "include_children": true})
+			write := apitest.RuleWrite{Method: http.MethodPatch, Path: "/api/v1/issues/" + parent, Body: map[string]any{"status": "done", "include_children": true}}
 			response := rig.Send(t, write)
 			if on {
 				requireRuleRefusal(t, write.String(), response, []ruleHolder{
