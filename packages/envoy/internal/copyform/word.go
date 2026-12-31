@@ -39,31 +39,28 @@ type tooLargePayload struct {
 type wordTexts struct {
 	eventID, topic, source, sourceSession, summary, repo, role, traceID string
 	holderEpoch                                                         *int64
+	repoUnread                                                          bool
 }
 
-func (f Form) word(size int, frameSize int64, envelope contracts.Envelope) (Copy, error) {
-	held := f.heldTexts(envelope)
-	var err error
-	for _, carried := range []wordTexts{held.carried(f.message.Subject), {topic: f.message.Subject}} {
-		var text []byte
-		if text, err = f.notice(held, carried, size, frameSize); err != nil {
-			return Copy{}, err
-		}
-		var word Copy
-		if word, err = f.encode(native.SessionMailCopyKindTooLarge, string(text), envelope.MentionDedupeKeys); err == nil {
-			return word, nil
-		}
+func (f Form) word(text []byte, frameSize int64, envelope contracts.Envelope) (Copy, error) {
+	notice, err := f.notice(f.heldTexts(text, envelope), len(text), frameSize)
+	if err != nil {
+		return Copy{}, err
 	}
-	return Copy{}, err
+	return f.encode(native.SessionMailCopyKindTooLarge, string(notice), envelope.MentionDedupeKeys)
 }
 
-func (f Form) heldTexts(e contracts.Envelope) wordTexts {
+func (f Form) heldTexts(text []byte, e contracts.Envelope) wordTexts {
 	held := wordTexts{
 		eventID: e.EventID, topic: e.Topic, source: e.Source, sourceSession: e.SourceSession,
 		summary: e.PayloadSummary, holderEpoch: e.HolderEpoch, role: e.Role, traceID: e.TraceID,
 	}
-	if _, repo, named := contracts.SubjectProject(f.message.Subject); named {
-		held.repo = repo
+	owner, name, named, err := copyrules.EventRepository(f.message.Frame.Subject(), text)
+	switch {
+	case err != nil:
+		held.repoUnread = true
+	case named:
+		held.repo = owner + "/" + name
 	}
 	return held
 }
@@ -90,25 +87,29 @@ func (held wordTexts) carried(subject string) wordTexts {
 
 func (held wordTexts) cut(carried wordTexts) []string {
 	var cut []string
-	for _, text := range []struct{ name, held, carried string }{
-		{"event_id", held.eventID, carried.eventID},
-		{"original_topic", held.topic, carried.topic},
-		{"source", held.source, carried.source},
-		{"source_session", held.sourceSession, carried.sourceSession},
-		{"payload_summary", held.summary, carried.summary},
-		{"repo", held.repo, carried.repo},
-		{"holder_epoch", epochText(held.holderEpoch), epochText(carried.holderEpoch)},
-		{"role", held.role, carried.role},
-		{"trace_id", held.traceID, carried.traceID},
+	for _, text := range []struct {
+		name, held, carried string
+		unread              bool
+	}{
+		{"event_id", held.eventID, carried.eventID, false},
+		{"original_topic", held.topic, carried.topic, false},
+		{"source", held.source, carried.source, false},
+		{"source_session", held.sourceSession, carried.sourceSession, false},
+		{"payload_summary", held.summary, carried.summary, false},
+		{"repo", held.repo, carried.repo, held.repoUnread},
+		{"holder_epoch", epochText(held.holderEpoch), epochText(carried.holderEpoch), false},
+		{"role", held.role, carried.role, false},
+		{"trace_id", held.traceID, carried.traceID, false},
 	} {
-		if text.held != "" && text.carried != text.held {
+		if text.unread || (text.held != "" && text.carried != text.held) {
 			cut = append(cut, text.name)
 		}
 	}
 	return cut
 }
 
-func (f Form) notice(held, carried wordTexts, size int, frameSize int64) ([]byte, error) {
+func (f Form) notice(held wordTexts, size int, frameSize int64) ([]byte, error) {
+	carried := held.carried(f.message.Frame.Subject())
 	seq := strconv.FormatUint(f.message.Seq, 10)
 	noticeID := id.Keyed(tooLargeReason + "\x00" + f.message.LogID + "\x00" + seq)
 	payload := tooLargePayload{

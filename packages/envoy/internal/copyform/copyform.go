@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -30,15 +31,16 @@ import (
 )
 
 // Message is one stored message of the log: the log's identity and the message's number in it; when the
-// log stored it, in nanoseconds since 1970, from the server's own data and never from a header; the name
-// under which the log holds it; its header as nats.go decodes it; and its stored bytes.
+// log stored it, in nanoseconds since 1970, from the server's own data and never from a header; its
+// header as nats.go decodes it; and the name under which the log holds it with its stored bytes, as
+// copyrules.ReadStoredFrame admitted them. A caller has a Frame from there alone, and Read refuses an
+// empty one.
 type Message struct {
 	LogID    string
 	Seq      uint64
 	StoredAt int64
-	Subject  string
 	Header   map[string][]string
-	Data     []byte
+	Frame    copyrules.StoredFrame
 }
 
 // Form is a message that has been read once for all its readers. Nothing changes it.
@@ -50,8 +52,10 @@ type Form struct {
 }
 
 // Copy is the message for one reader. Kind is native.SessionMailCopyKindMessage, or
-// native.SessionMailCopyKindTooLarge where Envoy's word stands in place of the text. Encoded is Body as a
-// mailbox stores it.
+// native.SessionMailCopyKindTooLarge where Envoy's word stands in place of the text, which is so only for a
+// text over copyrules.MaxFinishedBody by copyrules.FinishedText. Body's keys of mentions are those of the
+// text whose name is a session id, and none where these are over native.CopyMentionKeysMaxBytes. Encoded is
+// Body as a mailbox stores it.
 type Copy struct {
 	Kind    string
 	Body    native.CopyBody
@@ -64,7 +68,10 @@ type Copy struct {
 //
 // An error means that no copy can be made of the message for anybody.
 func Read(message Message, first string) (Form, error) {
-	envelope, err := listenerwire.DecodeEnvelope(message.Data)
+	if reason := message.Frame.Refusal(); reason != "" {
+		return Form{}, fmt.Errorf("copyform: the message at %d is refused: %s", message.Seq, reason)
+	}
+	envelope, err := decodeEnvelope(message.Frame.Data())
 	if err != nil {
 		return Form{}, err
 	}
@@ -83,8 +90,8 @@ func Read(message Message, first string) (Form, error) {
 		common: native.CopyBody{
 			FirstAt:           uint64(message.StoredAt / 1e6),
 			PublicationDigest: digest.String(),
-			Publisher:         publisherOf(message.Subject),
-			OriginSubject:     message.Subject,
+			Publisher:         publisherOf(message.Frame.Subject()),
+			OriginSubject:     message.Frame.Subject(),
 			OriginProject:     project,
 		},
 	}, nil
@@ -98,7 +105,7 @@ func (f Form) Source() string { return f.envelope.Source }
 
 // Whole is the copy for a reader who may see all of the message.
 func (f Form) Whole() (Copy, error) {
-	text, err := withoutGithubBody(f.message.Data)
+	text, err := withoutGithubBody(f.message.Frame.Data())
 	if err != nil {
 		return Copy{}, err
 	}
@@ -114,24 +121,28 @@ func (f Form) Cut(text []byte) (Copy, error) {
 	if err != nil {
 		return Copy{}, err
 	}
-	envelope, err := listenerwire.DecodeEnvelope(text)
+	envelope, err := decodeEnvelope(text)
 	if err != nil {
 		return Copy{}, err
 	}
 	return f.copyOf(text, envelope)
 }
 
-func (f Form) copyOf(text []byte, envelope contracts.Envelope) (Copy, error) {
-	size, tooLarge, err := copyrules.FinishedBody(envelope)
+func decodeEnvelope(text []byte) (contracts.Envelope, error) {
+	envelope, err := listenerwire.DecodeEnvelope(text)
 	if err != nil {
-		return Copy{}, fmt.Errorf("copyform: measure the message at %d: %w", f.message.Seq, err)
+		return contracts.Envelope{}, err
 	}
-	if !tooLarge {
-		if message, err := f.encode(native.SessionMailCopyKindMessage, string(text), envelope.MentionDedupeKeys); err == nil {
-			return message, nil
-		}
+	maps.DeleteFunc(envelope.MentionDedupeKeys, func(session, _ string) bool { return !native.ValidNativeSessionID(session) })
+	return envelope, nil
+}
+
+func (f Form) copyOf(text []byte, envelope contracts.Envelope) (Copy, error) {
+	size, tooLarge := copyrules.FinishedText(text)
+	if tooLarge {
+		return f.word(text, size, envelope)
 	}
-	return f.word(len(text), size, envelope)
+	return f.encode(native.SessionMailCopyKindMessage, string(text), envelope.MentionDedupeKeys)
 }
 
 func (f Form) encode(kind, text string, mentions map[string]string) (Copy, error) {

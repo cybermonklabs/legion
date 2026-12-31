@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
 --- a/packages/envoy/internal/copyform/copyform.go
 +++ b/packages/envoy/internal/copyform/copyform.go
-@@ -128,7 +128,7 @@
- 		return Copy{}, fmt.Errorf("copyform: measure the message at %d: %w", f.message.Seq, err)
+@@ -142,7 +142,7 @@
+ 	if tooLarge {
+ 		return f.word(text, size, envelope)
  	}
- 	if !tooLarge {
--		if message, err := f.encode(native.SessionMailCopyKindMessage, string(text), envelope.MentionDedupeKeys); err == nil {
-+		if message, err := f.encode(native.SessionMailCopyKindMessage, string(text), f.envelope.MentionDedupeKeys); err == nil {
- 			return message, nil
- 		}
- 	}
+-	return f.encode(native.SessionMailCopyKindMessage, string(text), envelope.MentionDedupeKeys)
++	return f.encode(native.SessionMailCopyKindMessage, string(text), f.envelope.MentionDedupeKeys)
+ }
+ 
+ func (f Form) encode(kind, text string, mentions map[string]string) (Copy, error) {

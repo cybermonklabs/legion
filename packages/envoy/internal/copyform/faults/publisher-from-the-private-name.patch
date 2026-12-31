@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
 --- a/packages/envoy/internal/copyform/copyform.go
 +++ b/packages/envoy/internal/copyform/copyform.go
-@@ -142,7 +142,6 @@
+@@ -160,7 +160,6 @@
  }
  
  func publisherOf(subject string) string {

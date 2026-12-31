@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
 --- a/packages/envoy/internal/copyform/copyform.go
 +++ b/packages/envoy/internal/copyform/copyform.go
-@@ -167,7 +167,7 @@
+@@ -177,7 +177,7 @@
  }
  
  func withoutGithubBody(text []byte) ([]byte, error) {
