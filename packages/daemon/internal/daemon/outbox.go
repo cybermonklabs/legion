@@ -3760,7 +3760,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			releasedOutside = true
 		}
-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree)); err != nil {
+			if errors.Is(err, supervise.ErrEndOutdated) {
+				return r.treeCloseOfAClaimThatLeft(row, payload, machine, err)
+			}
 			return fmt.Errorf("close the tree of claim %s: %w", token, err)
 		}
 		r.forgetIssuePods(ctx, row.Issue)
@@ -4023,12 +4026,21 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 			return true, err
 		}
 	}
+	left := false
 	if machine, found := r.supervisor.Machine(token); found {
-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
-			return true, fmt.Errorf("close the tree of claim %s: %w", token, err)
+		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}.In(payload.Tree)); err != nil {
+			if !errors.Is(err, supervise.ErrEndOutdated) {
+				return true, fmt.Errorf("close the tree of claim %s: %w", token, err)
+			}
+			if err := r.treeCloseOfAClaimThatLeft(row, payload, machine, err); err != nil {
+				return true, err
+			}
+			left = true
 		}
 	}
-	r.forgetIssuePods(ctx, row.Issue)
+	if !left {
+		r.forgetIssuePods(ctx, row.Issue)
+	}
 	if err := r.trees.CleanupReservedTree(ctx, r.project, payload.Tree, lifecycle.Epoch, r.supervisor.deps.Runtime); err != nil {
 		if errors.Is(err, treelifecycle.ErrLifecycleClosed) {
 			return false, nil
@@ -4038,6 +4050,21 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 	r.endTreePods(ctx, row.Issue, payload.Tree)
 	intake.TellCleanupConfirmed(r.handlers...)
 	return true, nil
+}
+
+// treeCloseOfAClaimThatLeft answers a tree close the claim's machine refused because the claim is in another tree
+// (supervise.ErrEndOutdated): the claim moved out of the closed tree, and nothing it runs is the close's to end, so
+// the close finishes without acting on it. A claim the machine's view still shows in the tree waits for the row to run
+// again and decide on where the claim is then.
+func (r *outbox) treeCloseOfAClaimThatLeft(row record.OutboxRow, payload record.SuperviseRequest, machine *supervise.Machine, refused error) error {
+	c := machine.View().Claim
+	if c.Tree == payload.Tree {
+		return wait.Routine(wait.Errorf("close the tree %s of claim %s: the row runs again and decides on where the claim is then: %w",
+			payload.Tree, c.Token, refused))
+	}
+	r.log.Info("outbox tree close of a claim that moved out of the tree; it leaves the claim's run alone", "row", row.ID, "issue", row.Issue,
+		"tree", payload.Tree, "claim", c.Token, "claimTree", c.Tree)
+	return nil
 }
 
 func (r *outbox) endPods(ctx context.Context, issues ...string) {
