@@ -46,7 +46,6 @@ import {
   borderDefault,
   borderTransparent,
   card,
-  inputClasses,
   surfaceMutedBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
@@ -1511,6 +1510,8 @@ function PaletteDialog({
               >
                 {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
                   "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+                ) : degraded === SEARCH_DEGRADED_MEANING_PARTIAL ? (
+                  "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing."
                 ) : (
                   <>
                     Searching words only: meaning search{" "}
