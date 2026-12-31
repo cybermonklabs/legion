@@ -62,6 +62,7 @@ var (
 	RepositoriesUnknown       = newCause("repositories_unknown", false)
 	PrivateProjectsUnknown    = newCause("private_projects_unknown", true)
 	RegistrationNotProven     = newCause("registration_not_proven", false)
+	RegistrationMoveRefused   = newCause("registration_move_refused", false)
 	KnownRecordUnreadable     = newCause("known_record_unreadable", false)
 	EdgeBusUnavailable        = newCause("edge_bus_unavailable", true)
 	EdgeReleaseFailed         = newCause("edge_release_failed", false)

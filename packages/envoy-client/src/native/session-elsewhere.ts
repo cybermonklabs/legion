@@ -9,6 +9,8 @@ interface Elsewhere extends Naming {
   readonly tries: number;
   readonly until: number;
   readonly calls: number;
+  /** One call may go before `until`: the first one after a new connection. */
+  readonly isFree?: true;
 }
 
 export type Elsewheres = readonly Elsewhere[];
@@ -39,7 +41,16 @@ export function heardElsewhere(
 }
 
 export function elsewhereUntil(state: Elsewheres, naming: Naming | undefined): number {
-  return state.find(isOf(naming))?.until ?? -Infinity;
+  const one = state.find(isOf(naming));
+  return one === undefined || one.isFree ? -Infinity : one.until;
+}
+
+export function named(state: Elsewheres, naming: Naming): Elsewheres {
+  const isIt = isOf(naming);
+  return state.map((one) => {
+    const { isFree, ...rest } = one;
+    return isIt(one) ? rest : one;
+  });
 }
 
 export function answeredHere(state: Elsewheres, naming: Naming): Elsewheres {
@@ -47,8 +58,6 @@ export function answeredHere(state: Elsewheres, naming: Naming): Elsewheres {
   return state.filter((one) => !isIt(one));
 }
 
-export function reconnect(state: Elsewheres, now: number): Elsewheres {
-  return state.map((one) =>
-    one.kind === "mail" ? one : { ...one, until: Math.min(one.until, now) }
-  );
+export function reconnect(state: Elsewheres): Elsewheres {
+  return state.map((one) => (one.kind === "mail" ? one : { ...one, isFree: true }));
 }

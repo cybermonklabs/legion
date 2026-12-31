@@ -381,6 +381,7 @@ envoy_registrations_refused_total{cause="port"}
 envoy_registrations_refused_total{cause="private_projects_unknown"}
 envoy_registrations_refused_total{cause="proxied_without_broker_token"}
 envoy_registrations_refused_total{cause="rate_limited"}
+envoy_registrations_refused_total{cause="registration_move_refused"}
 envoy_registrations_refused_total{cause="registration_not_proven"}
 envoy_registrations_refused_total{cause="registration_repair_failed"}
 envoy_registrations_refused_total{cause="registry_unavailable"}

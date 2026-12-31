@@ -68,7 +68,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		}, run: openAndEdgeRefusals},
 		{name: "a listener under the stub broker", causes: []refusal.Cause{
 			refusal.TokenNotActive, refusal.TokenRefused, refusal.MembershipHeld, refusal.MembershipLapsed, refusal.DelegationOnly,
-			refusal.SessionNotBound, refusal.RegistrationNotProven, refusal.BrokerUnreachable, refusal.TokenCheckFailed, refusal.KnownRecordUnreadable,
+			refusal.SessionNotBound, refusal.RegistrationNotProven, refusal.RegistrationMoveRefused, refusal.BrokerUnreachable, refusal.TokenCheckFailed, refusal.KnownRecordUnreadable,
 			refusal.RateLimited,
 		}, run: brokerRefusals},
 		{name: "a listener taking an issuer's identity tokens", causes: []refusal.Cause{
@@ -700,6 +700,26 @@ func brokerRefusals(t *testing.T, binary string, rows *refusalRows) {
 		requireAnswer(t, "a registration that proves neither the session's key nor its person", status, body, http.StatusForbidden, "changing the registration principal requires its current key, its current proof")
 		return oneRefusal(refusal.RegistrationNotProven)
 	})
+	rows.row(t, refusal.RegistrationMoveRefused, func(t *testing.T) map[refusal.Cause]int {
+		const sessionID, account = "019a0000-0000-7000-8000-00000000ca01", "system:serviceaccount:example-legacy:runner"
+		source := serviceAnswer(sessionID, account, caller.JKT())
+		source.ExpiresAt = time.Now().Add(time.Hour).Unix()
+		broker.Says("access-token-of-the-replaced-registration", source)
+		status, body := registerOn(t, sessionID, dpop(t, caller, listenerBrokerOrigin, "access-token-of-the-replaced-registration"))
+		requireAnswer(t, "the registration that a move may replace", status, body, http.StatusOK, sessionID)
+		move := func(key *ciphertokentest.Caller, priorKey string) func(*http.Request) {
+			token := "access-token-of-a-move-from-" + priorKey
+			answer := moveAnswer(sessionID, "service:"+account, priorKey, key)
+			answer.ExpiresAt = time.Now().Add(time.Hour).Unix()
+			broker.Says(token, answer)
+			return dpop(t, key, listenerBrokerOrigin, token)
+		}
+		status, body = registerOn(t, sessionID, move(ciphertokentest.NewCaller(t), "a-key-the-record-does-not-hold"))
+		requireAnswer(t, "a move from a key the session's record does not hold", status, body, http.StatusForbidden, session.ErrRegistrationMoveMismatch.Error())
+		status, body = registerOn(t, sessionID, move(caller, caller.JKT()))
+		requireAnswer(t, "a move onto the key it replaces", status, body, http.StatusForbidden, "requires the attested destination Sandbox and session")
+		return map[refusal.Cause]int{refusal.RegistrationMoveRefused: 2}
+	})
 	rows.row(t, refusal.BrokerUnreachable, func(t *testing.T) map[refusal.Cause]int {
 		const token = "access-token-the-broker-cannot-answer"
 		broker.Answers(token, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
@@ -999,7 +1019,24 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		const sessionID = "ses_refused_first_record"
 		recorder := rig.registerTitled(t, rig.serviceToken(sessionID, gateService), sessionID, "a first registration")
 		requireRecorded(t, "a first registration whose record the bucket refuses", recorder, http.StatusRequestEntityTooLarge, "")
-		return oneRefusal(refusal.AnswerStoreError)
+		t.Run("a move whose known-session bucket is gone since its admission", func(t *testing.T) {
+			const sessionID, account = "019a0000-0000-7000-8000-00000000ca02", "system:serviceaccount:example-legacy:runner"
+			moved := newGateRig(t)
+			moved.deps.registrationRefusals = refusals
+			moved.front = refusals.countUncaused(logger, moved.front)
+			moved.registerOn(t, moved.serviceToken(sessionID, account), sessionID)
+			mover := ciphertokentest.NewCaller(t)
+			moved.broker.Says("access-token-of-the-move", moveAnswer(sessionID, "service:"+account, moved.caller.JKT(), mover))
+			moved.deps.afterRegistrationUnlock = func(string) {
+				if err := moved.harness.client.JS().DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+					t.Errorf("delete the known-session bucket after the move's admission: %v", err)
+				}
+			}
+			recorder := httptest.NewRecorder()
+			moved.front.ServeHTTP(recorder, brokerTokenRequest(t, mover, http.MethodPost, subscribeRoute, "access-token-of-the-move", consumerRegistration(sessionID, "epoch-of-the-move")))
+			requireRecorded(t, "a move whose known-session bucket is gone since its admission", recorder, http.StatusServiceUnavailable, session.ErrKnownSessionsUnavailable.Error())
+		})
+		return map[refusal.Cause]int{refusal.AnswerStoreError: 2}
 	})
 
 	rows.row(t, refusal.ConsumerLimit, func(t *testing.T) map[refusal.Cause]int {
@@ -1347,4 +1384,11 @@ func TestARelayStartThatKeepsItsConsumerIsNoRestart(t *testing.T) {
 	if series.missing != 0 || series.without != 0 {
 		t.Fatalf("the kept consumer counted %g finds of no consumer and %g sessions without one, want none", series.missing, series.without)
 	}
+}
+
+func moveAnswer(sessionID, priorPrincipal, priorKey string, mover *ciphertokentest.Caller) ciphertoken.Introspection {
+	answer := sessionAnswer(sessionID, "outside-person@example.test", mover.JKT())
+	answer.PersonPod, answer.SandboxUID = true, "019a0000-0000-7000-8000-00000000ca0b"
+	answer.PriorRegistration = &oauthwire.PriorRegistration{Principal: priorPrincipal, KeyThumbprint: priorKey}
+	return answer
 }
