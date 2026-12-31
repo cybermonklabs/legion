@@ -363,10 +363,9 @@ type itemBlockLink struct {
 }
 
 // ReadItemIndex reads what q holds of comment, message or ask itemID's block index: its state
-// row, the blocks it holds and their mentions, the mentions read with the predicate the
-// reconciling delete visits them by. An item no block-aware build indexed holds no block and no
-// block mention - the index writes them in the transaction that marks the state indexed, and a
-// state row goes only with its item - and so does one whose row q does not hold yet, the item
+// row, the blocks it holds and their mentions. An item no block-aware build indexed holds no block
+// and no block mention - the index writes them in the transaction that marks the state indexed, and
+// a state row goes only with its item - and so does one whose row q does not hold yet, the item
 // whose insert the calling transaction has queued.
 func ReadItemIndex(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (ItemIndex, error) {
 	tables, err := kind.tables()
@@ -1099,12 +1098,11 @@ func scanItemState(row pgx.Row, kind ItemKind, tables itemTables, itemID string)
 	return state, nil
 }
 
-// heldItemBlockLinks is the block mentions the item's blocks hold, read with the predicate the
-// reconciling delete visits them by, so the index knows what it moves before it writes. For an ask
-// the same statement reads the targets of the ask's own refs rows too, with the predicate
-// HeldTargets reads them by (refs, read true): a write of an ask's parts alone reconciles its
-// question's references after them (PlanAskParts), and plans that against these rows rather than
-// a read of its own (ItemIndex.HeldRefs).
+// heldItemBlockLinks is the block mentions the item's blocks hold, so the index knows what it
+// moves before it writes. For an ask the same statement reads the targets of the ask's own refs rows
+// too, with the predicate HeldTargets reads them by (refs, read true): a write of an ask's parts
+// alone reconciles its question's references after them (PlanAskParts), and plans that against
+// these rows rather than a read of its own (ItemIndex.HeldRefs).
 func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
 	query, args, read := heldItemBlockLinksQuery(kind, tables, itemID)
 	rows, err := q.Query(ctx, query, args...)

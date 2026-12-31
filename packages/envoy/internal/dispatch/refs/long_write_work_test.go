@@ -117,8 +117,8 @@ func seedLongWrite(t *testing.T, ctx context.Context) longWrite {
 			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
 				select id::uuid, 'b' || n, id || '#b' || n, 'issue', 'CORE-' || n, 'mentions' from source where id <> '%[1]s';
 			insert into refs (from_kind, from_id, to_kind, to_id)
-				select 'comment', id, 'issue', 'CORE-' || n from source where id <> '%[1]s';
-		`, long.document, longWriteLinks, long.refKey))
+				select 'comment', case when id = '%[1]s' then '%[4]s' else id end, 'issue', 'CORE-' || n from source;
+		`, long.document, longWriteLinks, long.refKey, long.comment))
 		return err
 	}); err != nil {
 		t.Fatalf("store the long document among 2,000 short ones: %v", err)
@@ -185,7 +185,10 @@ func (l longWrite) documentIndex(t *testing.T, ctx context.Context) []explaintes
 		if index >= half {
 			continue
 		}
-		indexing.copied, indexing.rehomed = append(indexing.copied, link), append(indexing.rehomed, link)
+		indexing.copied = append(indexing.copied, link)
+		if index%2 == 0 {
+			indexing.rehomed = append(indexing.rehomed, link)
+		}
 		indexing.respelledIDs = append(indexing.respelledIDs, pair.blockID)
 		indexing.respelledSums, indexing.respelledExcerpts = append(indexing.respelledSums, "sum"), append(indexing.respelledExcerpts, "An excerpt.")
 		candidates = append(candidates, respellCandidate{block: pmdoc.BlockOffset{ID: pair.blockID}, body: "The text.", storedAt: 1})
