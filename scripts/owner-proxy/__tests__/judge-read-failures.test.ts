@@ -2,6 +2,24 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  JudgeReadHttpFailure,
+  requireDispatchReadAnswer,
+} from "../../../skills/owner-proxy/scripts/lib/judge-read-failures.ts";
+
+test("exposes the HTTP status before a required read reaches its retry limit", () => {
+  const path = "/api/v1/asks/fixture";
+  for (const status of [400, 409, 422]) {
+    const read = () => requireDispatchReadAnswer(path, { status, body: {} });
+    expect(read).toThrow(JudgeReadHttpFailure);
+    try {
+      read();
+    } catch (error) {
+      expect(error).toMatchObject({ status });
+    }
+  }
+  expect(requireDispatchReadAnswer(path, { status: 200, body: [] })).toEqual([]);
+});
 
 const modulePath = new URL(
   "../../../skills/owner-proxy/scripts/lib/judge-read-failures.ts",
