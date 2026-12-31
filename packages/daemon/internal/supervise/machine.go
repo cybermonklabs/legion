@@ -2640,16 +2640,22 @@ func (m *Machine) yieldReleaseRestart(ctx context.Context, err error, retry func
 	}
 	switch {
 	case errors.Is(err, errReleaseCustodyTaken):
-		return m.requeueReleaseRestart(ctx, true, release)
+		if err := m.requeueReleaseRestart(ctx, release); err != nil {
+			return err
+		}
+		if m.deps.TaskStartDue != nil {
+			m.deps.TaskStartDue(m.current())
+		}
+		return nil
 	case errors.Is(err, errTaskImportPending):
 		return m.awaitTaskImport(ctx, err, release)
 	case errors.Is(err, ErrReleasedArchitectLeft):
-		return m.requeueReleaseRestart(ctx, false, release)
+		return m.requeueReleaseRestart(ctx, release)
 	}
 	return retry(ctx, err)
 }
 
-func (m *Machine) requeueReleaseRestart(ctx context.Context, native bool, release *releaseRow) error {
+func (m *Machine) requeueReleaseRestart(ctx context.Context, release *releaseRow) error {
 	m.disarmAll()
 	m.wake, m.relaunch, m.launchCheckWaiting = nil, nil, false
 	m.endPodPark()
@@ -2657,13 +2663,7 @@ func (m *Machine) requeueReleaseRestart(ctx context.Context, native bool, releas
 	m.claim.State, m.claim.Start, m.claim.BootTokenHash = StateQueued, StartWork{}, nil
 	m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	m.giveBackStartRow(release)
-	if err := m.persist(ctx); err != nil {
-		return err
-	}
-	if native && m.deps.TaskStartDue != nil {
-		m.deps.TaskStartDue(m.current())
-	}
-	return nil
+	return m.persist(ctx)
 }
 
 // awaitTaskImport leaves a released architect queued on its kept process while a staged task import that
