@@ -475,8 +475,9 @@ func TestAnEventKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 
 // TestAPageAsksOnceForAllTheAgentsThatItsEventsName writes a hundred deliveries to an agent of a hidden project, two answers in a
 // conversation with a visible agent, two states of a check with their results and a comment that the hidden agent wrote. A page that
-// reads them all at once asks one question about agents, as many as for the comment alone, one about the messages that are answered and
-// one about the results, and shows the deliveries without the agent's title. Controls: while every project is public it asks nothing, and shows the title.
+// reads them all at once asks one question about agents, as many as for the comment alone, one about the messages that are answered
+// and one about the results, and shows the deliveries without the agent's title. Controls: while every project is public it asks
+// nothing, and shows the title.
 func TestAPageAsksOnceForAllTheAgentsThatItsEventsName(t *testing.T) {
 	t.Parallel()
 	const title = "quarry survey"
