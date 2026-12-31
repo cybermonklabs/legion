@@ -22,8 +22,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 type layerRefusal struct {
@@ -314,7 +314,7 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			}
 			want := "application/json"
 			if testserver.RefusesInProblems(apptest.ReadOnlyTable(), refusal.method, "/api/v2"+refusal.pattern) {
-				want = apirefusal.ProblemContentType
+				want = refusalform.ProblemContentType
 			}
 			if media := response.Header().Get("Content-Type"); media != want {
 				t.Errorf("%s /api/v2%s answers %s as %q, want %s, its route's form", refusal.method, refusal.pattern, code, media, want)

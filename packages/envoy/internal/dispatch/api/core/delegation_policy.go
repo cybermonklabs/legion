@@ -7,17 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-)
-
-type DelegationWrite string
-
-const (
-	DelegationIssueComment    DelegationWrite = "issue-comment"
-	DelegationDocumentComment DelegationWrite = "document-comment"
-	DelegationCommentReply    DelegationWrite = "comment-reply"
-	DelegationIssueMessage    DelegationWrite = "issue-message"
-	DelegationMessageReply    DelegationWrite = "message-reply"
-	DelegationResolve         DelegationWrite = "resolve"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // DelegationPolicyFaults returns one fault for each route of table whose grant to a delegation-only
@@ -41,7 +31,7 @@ func delegationFault(route ApiRoute) string {
 		return ""
 	case route.DelegationRead && (operation != "" || state != ""):
 		return "mixes a computation read with a write"
-	case route.DelegationRead && (route.Method != http.MethodPost || (route.Kind != KindComputation && !route.StoresNothing)):
+	case route.DelegationRead && (route.Method != http.MethodPost || (route.Kind != routing.KindComputation && !route.StoresNothing)):
 		return "states a computation read but is no POST computation that stores nothing"
 	case !route.DelegationRead && DelegationMembers(operation) == nil:
 		return "names no text answer operation"
@@ -51,11 +41,11 @@ func delegationFault(route ApiRoute) string {
 		return "states a delegation grant, and the decoder does not read it"
 	case route.DelegationRead:
 		return ""
-	case state == "" && body.Kind == BodyStateUnion:
+	case state == "" && body.Kind == routing.BodyStateUnion:
 		return "names no state for a delegated write, and takes several operations by state"
-	case state != "" && (body.Kind != BodyStateUnion || body.Arms[state] == nil):
+	case state != "" && (body.Kind != routing.BodyStateUnion || body.Arms[state] == nil):
 		return fmt.Sprintf("names the state %s for a delegated write, which it does not declare", state)
-	case state == "" && body.Kind != BodyJSON:
+	case state == "" && body.Kind != routing.BodyJSON:
 		return "does not read a text answer's JSON body"
 	}
 	return ""
@@ -89,17 +79,17 @@ var (
 	delegationResolveMembers      = []string{"actor"}
 )
 
-func DelegationMembers(operation DelegationWriteForAPI) []string {
+func DelegationMembers(operation routing.DelegationWrite) []string {
 	switch operation {
-	case DelegationIssueCommentForAPI, DelegationDocumentCommentForAPI:
+	case routing.DelegationIssueComment, routing.DelegationDocumentComment:
 		return delegationCommentMembers
-	case DelegationCommentReplyForAPI:
+	case routing.DelegationCommentReply:
 		return delegationCommentReplyMembers
-	case DelegationIssueMessageForAPI:
+	case routing.DelegationIssueMessage:
 		return delegationMessageMembers
-	case DelegationMessageReplyForAPI:
+	case routing.DelegationMessageReply:
 		return delegationMessageReplyMembers
-	case DelegationResolveForAPI:
+	case routing.DelegationResolve:
 		return delegationResolveMembers
 	}
 	return nil
