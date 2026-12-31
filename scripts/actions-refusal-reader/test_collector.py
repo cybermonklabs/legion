@@ -324,6 +324,32 @@ class CollectorTest(unittest.TestCase):
         (self.slot / 'actions-notified.json').write_text(json.dumps(dict(refusals_found=0)))
         self.assertEqual(notify(job_log_scans_unavailable=1), notice)
 
+    def test_the_notice_goes_to_a_session_by_its_uuid_and_to_a_topic_by_any_other_name(self):
+        sys.path.insert(0, str(HERE))
+        import actions_refusal_collector as collector
+        session = '0190f2a4-5c3e-7d21-9a7b-1c2d3e4f5a6b'
+        sent = []
+
+        def run(args, **options):
+            sent.append(args)
+            return subprocess.CompletedProcess(args, 0, '{"event_id": "e1"}', '')
+
+        for hour, recipient in enumerate([session, 'notifications.team.ci.all', session.upper()]):
+            slot = self.slot.parent / f'notice-{hour}'
+            slot.mkdir()
+            collector.write_json(slot / 'actions-report.json', dict(
+                hour_end_utc=self.end.isoformat().replace('+00:00', 'Z'), phase='final',
+                actions_job_tokens=dict(failed_jobs_seen=1, logs_read=0, identifiable_job_log_coverage_percent=0.0,
+                                        charged_requests=0, observed_result='UNKNOWN', refusals_found=0,
+                                        job_log_scan_refusals=0, job_log_scans_unavailable=1)))
+            with mock.patch.object(subprocess, 'run', run):
+                collector.notify_exception(slot, recipient, 'gs://evidence/prefix')
+        self.assertEqual([args for args in sent if args[0] == 'envoy'], [
+            ['envoy', 'session', 'send', session, '--message-file', '-', '--json'],
+            ['envoy', 'topic', 'publish', 'notifications.team.ci.all', '--message-file', '-', '--json'],
+            ['envoy', 'topic', 'publish', session.upper(), '--message-file', '-', '--json'],
+        ])
+
     def test_failed_check_without_failed_job_projection_is_selected(self):
         report, calls = self.run_case('check-only')
         self.assertEqual(calls, ['api 13', 'broker', 'signed 13'])
