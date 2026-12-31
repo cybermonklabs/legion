@@ -139,6 +139,52 @@ func TestAChartShowsItsPriorityRowsByTheNumberItDraws(t *testing.T) {
 	}
 }
 
+func TestAChartTaskWhoseWordsAskNoFormGradesItsRowsInATableOrAChart(t *testing.T) {
+	tasks, err := LoadTasks(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawn := func(kind string, rows []ChartRow) []json.RawMessage {
+		drawnRows := make([]map[string]any, len(rows))
+		for i, row := range rows {
+			drawnRows[i] = map[string]any{"label": row.Label, "issues": row.Count}
+		}
+		chain := []map[string]any{{"op": "group", "field": "label"}, {"op": "count", "as": "issues"}}
+		spec := map[string]any{"columns": []string{"label", "issues"}, "chain": chain}
+		if kind == "chart" {
+			spec = map[string]any{"x": "label", "y": "issues", "chain": chain}
+		}
+		block, err := json.Marshal(map[string]any{"kind": kind, "rows": drawnRows, "spec": spec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []json.RawMessage{block}
+	}
+	for _, id := range []string{"chart-04", "chart-12", "chart-17"} {
+		task := taskByID(t, tasks, id)
+		for _, fact := range task.Grade.Facts {
+			if words := strings.ToLower(fact); strings.Contains(words, "chart") || strings.Contains(words, "table") {
+				t.Errorf("%s's fact %q names a form, which the words %q do not ask for", id, fact, task.Words)
+			}
+		}
+		rows := task.Grade.Chart.Rows
+		first := fmt.Sprintf("%s=%d", rows[0].Label, rows[0].Count)
+		wrong := slices.Clone(rows)
+		wrong[0].Count++
+		for _, kind := range []string{"table", "chart"} {
+			if missing, extra := MissingChartRows(rows, "", drawn(kind, rows)), ExtraChartRows(rows, drawn(kind, rows)); len(missing) != 0 || len(extra) != 0 {
+				t.Errorf("%s drawn as a %s with its rows misses %v and adds %v; want neither", id, kind, missing, extra)
+			}
+			if missing, extra := MissingChartRows(rows, "", drawn(kind, wrong)), ExtraChartRows(rows, drawn(kind, wrong)); !slices.Equal(missing, []string{first}) || len(extra) != 1 {
+				t.Errorf("%s drawn as a %s with %s one too high misses %v and adds %v; want it missing %s and one row added", id, kind, rows[0].Label, missing, extra, first)
+			}
+			if missing := MissingChartRows(rows, "", drawn(kind, rows[1:])); !slices.Equal(missing, []string{first}) {
+				t.Errorf("%s drawn as a %s without its first row misses %v; want %s", id, kind, missing, first)
+			}
+		}
+	}
+}
+
 func TestATablesCountIsReadInTheColumnItsChainWrites(t *testing.T) {
 	tasks, err := LoadTasks(Files)
 	if err != nil {

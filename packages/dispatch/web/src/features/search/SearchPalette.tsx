@@ -55,6 +55,7 @@ import { HISTORY_PATH } from "../going/history/history-route";
 import { askInPanel, keepAtSide } from "../going/panel/panel-store";
 import { StepWords } from "../going/plan-card/DoRow";
 import { Spinner } from "../going/plan-card/plan-parts";
+import { RunHead } from "../going/plan-card/RunHead";
 import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
 import { RunControls } from "../going/RunControls";
@@ -124,9 +125,8 @@ const RECENT_GROUP_ID = "search-group-recent";
 const RESULTS_ID = "search-results";
 const ALL_HITS_ID = "search-option-all-hits";
 function boxPlaceholder(asks: boolean, changes: boolean): string {
-  if (asks && changes) return "Search, ask, or say what to change";
-  if (changes) return "Search, or say what to change";
-  return asks ? "Search, or ask" : "Search";
+  if (asks) return "Search or ask…";
+  return changes ? "Search or say what to change…" : "Search…";
 }
 const NEXT_STEP_ID = "search-next-step";
 const OPERATOR_WORDS = /"|(?:^|\s)-\S|\sOR\s/u;
@@ -816,6 +816,12 @@ function PaletteDialog({
     words: searchText,
   });
   const listed = changeBar.view === undefined;
+  const listedBefore = useRef(listed);
+  useLayoutEffect(() => {
+    const was = listedBefore.current;
+    listedBefore.current = listed;
+    if (listed && !was) inputRef.current?.focus();
+  }, [listed]);
   const hitsShown = showHits && results.length > 0;
   const stepsBelow = actionNamed || ((keyOrTitle || !changeBar.marked) && hitsShown);
   const lead: OfferRow | undefined = fileLeads
@@ -1280,15 +1286,15 @@ function PaletteDialog({
               </Button>
             </div>
           ) : (
-            <runView.RunHead
-              issue={changeBar.head.issue}
+            <RunHead
               onClose={onClose}
               onHistory={() => {
                 onClose();
                 void navigate(HISTORY_PATH);
               }}
+              onNew={changeBar.fresh}
               onSide={changeBar.handOff === undefined ? undefined : keepAtTheSide}
-              title={changeBar.head.title}
+              title={changeBar.head.first ?? changeBar.head.title}
             />
           )}
           {runOpen ? null : boxBlock}

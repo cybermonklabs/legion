@@ -97,7 +97,7 @@ func (w *Work) settle(ctx context.Context, reading question.Reading) (string, qu
 func (w *Work) lineRequest() changeplan.Request {
 	request := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
 	if page := w.run.Page; page != nil {
-		request.Issue, request.Project = page.Issue, page.Project
+		request.Issue, request.Project, request.Path, request.Block, request.Session = page.Issue, page.Project, page.Path, page.Block, page.Session
 	}
 	return request
 }
