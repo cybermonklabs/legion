@@ -1,0 +1,184 @@
+//go:build testhooks
+
+package documents_test
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type markReadGate struct {
+	docs.API
+	read    chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (g *markReadGate) VerifyMark(ctx context.Context, artifactID string, kind docs.MarkKind, id string) (docs.Anchored, error) {
+	anchored, err := g.API.VerifyMark(ctx, artifactID, kind, id)
+	g.once.Do(func() {
+		close(g.read)
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+		}
+	})
+	return anchored, err
+}
+
+const browserMarkID = "m-browser"
+
+type markWritten struct {
+	ID     string        `json:"id"`
+	Anchor *model.Anchor `json:"anchor"`
+}
+
+func createFromABrowserMark(
+	t *testing.T, kind docs.MarkKind, route string, body map[string]any, peerEdit func(*pmdoc.Node) error,
+) (*testserver.AnchorRig, *apitest.SyncedPeer, string, markWritten) {
+	t.Helper()
+	rig, world := newAnchorEventRig(t, testserver.TestServerOptions{Settle: time.Hour, DocumentSocket: true}, apitest.AnchorEventSpec)
+	apitest.WriteBrowserMark(t, rig.Database, rig.Documents, rig.Spec, docs.MarkSpec{
+		Kind: kind, ID: browserMarkID, By: model.Actor{Kind: "user", ID: "alice"},
+	}, "beta")
+	held := rig.BlockID(t, "Alpha beta.")
+	peer := rig.Peer(t)
+	gate := &markReadGate{API: api.ServerDepsForTest(world.Served).Docs, read: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(gate.release) })
+	testcleanup.Add(t, release)
+	api.ServerDepsForTest(world.Served).Docs = gate
+
+	target := "/api/v1/issues/" + rig.Key + "/" + route
+	created := apitest.StartJSONRequest(t, testwait.Context(t), rig.Handler, http.MethodPost, target, body)
+	testwait.Receive(t, "the create to read the browser's mark", gate.read)
+	peer.Edit(t, peerEdit)
+	peer.Barrier(t)
+	release()
+	answer := testwait.Receive(t, "the create to answer once the peer's edit reached the room", created)
+	if answer.Code != http.StatusCreated {
+		t.Fatalf("POST %s from the browser's mark: status=%d body=%s", target, answer.Code, answer.Body.String())
+	}
+	return rig, peer, held, apitest.DecodeBody[markWritten](t, answer)
+}
+
+func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
+	t.Parallel()
+	const moved = "later-half"
+	anchor := map[string]any{"artifact": "spec", "mark_id": browserMarkID}
+	for _, create := range []struct {
+		name, route, table, event, refreshed string
+		kind                                 docs.MarkKind
+		body                                 map[string]any
+	}{
+		{name: "a comment", route: "comments", table: "comments", event: "comment.created", refreshed: "comment.anchor_refreshed",
+			kind: docs.MarkComment, body: map[string]any{"body": "On beta.", "anchor": anchor}},
+		{name: "an ask", route: "asks", table: "asks", event: "ask.opened", refreshed: "ask.anchor_refreshed",
+			kind: docs.MarkAsk, body: map[string]any{"question": "Is beta right?", "anchor": anchor}},
+	} {
+		t.Run(create.name, func(t *testing.T) {
+			rig, _, held, written := createFromABrowserMark(t, create.kind, create.route, create.body, func(tree *pmdoc.Node) error {
+				return apitest.SplitPeerBlock(tree, "beta", moved)
+			})
+
+			if written.Anchor == nil || written.Anchor.BlockID == nil || *written.Anchor.BlockID != moved {
+				t.Errorf("the 201 answer carries the anchor %+v, want block_id %q, the half the peer's split moved the mark to from %q",
+					written.Anchor, moved, held)
+			}
+			if row, holds := rowAnchor(t, rig.Database, create.table, written.ID); !holds || row.BlockID == nil || *row.BlockID != moved {
+				t.Errorf("the %s row holds %s, want block_id %q", create.table, row, moved)
+			}
+			for _, event := range eventAnchors(t, rig.Database, create.event, written.ID, 0) {
+				if !event.carries || event.anchor.BlockID == nil || *event.anchor.BlockID != moved {
+					t.Errorf("the %s event %d carries %s, want block_id %q", create.event, event.event, event.anchor, moved)
+				}
+			}
+			requireAppendedBefore(t, rig.Database, written.ID, create.event, create.refreshed)
+			if create.kind == docs.MarkAsk {
+				rig.RequireRefreshNamesItsOpenedEvent(t, written.ID)
+			}
+		})
+	}
+
+	t.Run("a comment whose block the peer deleted", func(t *testing.T) {
+		rig, _, held, written := createFromABrowserMark(t, docs.MarkComment, "comments", map[string]any{"body": "On beta.", "anchor": anchor},
+			func(tree *pmdoc.Node) error { return apitest.DropPeerBlock(tree, "Alpha ") })
+
+		if row, holds := rowAnchor(t, rig.Database, "comments", written.ID); !holds || row.BlockID != nil || !row.Orphaned {
+			t.Errorf("the comments row holds %s, want it orphaned and naming no block", row)
+		}
+		rig.RequireCleared(t, "after the create whose refresh cleared the block id", "comments", written.ID, held)
+		requireAnswerCarriesTheRowsAnchor(t, rig.Database, "the 201 answer", "comments", written.ID, written.Anchor)
+		requireEventCarriesTheRowsAnchor(t, rig.Database, "comment.created", anchoredEventWrite{table: "comments", id: written.ID})
+		requireAppendedBefore(t, rig.Database, written.ID, "comment.created", "comment.anchor_refreshed")
+		if cleared := rig.ClearEvents(t, written.ID); !slices.Contains(cleared, held) {
+			t.Errorf("the comment's events record the clears %v, want one of %q", cleared, held)
+		}
+	})
+
+	t.Run("an ask whose block the peer deleted, closed before the block comes back", func(t *testing.T) {
+		var deleted *pmdoc.Node
+		rig, peer, held, written := createFromABrowserMark(t, docs.MarkAsk, "asks", map[string]any{"question": "Is beta right?", "anchor": anchor},
+			func(tree *pmdoc.Node) error {
+				index, block, err := apitest.PeerBlock(tree, "Alpha ")
+				if err != nil {
+					return err
+				}
+				deleted = block
+				apitest.ReplaceChild(tree, index)
+				return nil
+			})
+
+		var stored, latest int
+		if err := rig.Database.Pool.QueryRow(context.Background(), `
+			select (select (anchor->>'version')::int from asks where id = $1),
+				(select max(number) from artifact_versions where artifact_id = $2)
+		`, written.ID, rig.Spec).Scan(&stored, &latest); err != nil {
+			t.Fatalf("read the ask's stored anchor version and the document's latest version: %v", err)
+		}
+		if stored != latest || written.Anchor == nil || written.Anchor.Version != latest {
+			t.Errorf("the ask's row stores anchor version %d and the 201 answer carries %+v, want version %d, the one the create's snapshot wrote",
+				stored, written.Anchor, latest)
+		}
+		if row, holds := rowAnchor(t, rig.Database, "asks", written.ID); !holds || row.BlockID != nil || !row.Orphaned {
+			t.Errorf("the asks row holds %s, want it orphaned and naming no block", row)
+		}
+		rig.RequireCleared(t, "after the create whose refresh cleared the block id", "asks", written.ID, held)
+		requireEventCarriesTheRowsAnchor(t, rig.Database, "ask.opened", anchoredEventWrite{table: "asks", id: written.ID})
+		requireAppendedBefore(t, rig.Database, written.ID, "ask.opened", "ask.anchor_refreshed")
+		rig.RequireRefreshNamesItsOpenedEvent(t, written.ID)
+		if cleared := rig.ClearEvents(t, written.ID); !slices.Contains(cleared, held) {
+			t.Errorf("the ask's events record the clears %v, want one of %q", cleared, held)
+		}
+
+		rig.Post(t, "resolve the ask", "/api/v1/asks/"+written.ID+"/resolve",
+			map[string]any{"kind": "resolved", "reason": "Decided elsewhere."})
+		peer.Edit(t, func(tree *pmdoc.Node) error {
+			index, intro, err := apitest.PeerBlock(tree, "Intro")
+			if err != nil {
+				return err
+			}
+			apitest.ReplaceChild(tree, index, intro, deleted)
+			return nil
+		})
+		peer.Barrier(t)
+		rig.SettlePeerUpdates(t)
+		placed := rig.BlockID(t, "Alpha beta.")
+		if row, holds := rowAnchor(t, rig.Database, "asks", written.ID); !holds || row.BlockID == nil || *row.BlockID != placed {
+			t.Errorf("after the block came back and the settlement ran, the closed ask's row holds %s, want block_id %q, the block holding its mark",
+				row, placed)
+		}
+	})
+}

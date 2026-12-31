@@ -382,10 +382,11 @@ var (
 		KeyCapturedAt: "4a975a39f108",
 		Statements:    []Statement{{Exclusive, Transaction, dependencyTreeExclusive}, {Shared, Transaction, dependencyTreeShared}},
 	}
-	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
-	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
-	// project of the run it renumbers (boardrank.TryRankKeys), a try added after the row's keys
-	// were captured.
+	// An ordinary move takes one project's IssueRank key, waiting; a create, after its project's
+	// owner lock, only tries its project's key, and a move between equal neighbours, after its owner
+	// locks, tries the keys of the moved issue's project and of each project of the run it renumbers
+	// (boardrank.TryRankKeys), tries added after the row's keys were captured. A create of release
+	// 59.7.2 or earlier still waits for the key.
 	IssueRank = Row{
 		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A project's place in the one board order across every project: the rank a create or a move gives an issue of the project, and the ranks a move between equal neighbours gives the run it renumbers.", ChanceMeeting: chance32,
@@ -550,7 +551,7 @@ var (
 	}
 	DeferredIndexBuild = Row{
 		Name: "deferred-index-build", Key: single(literal(DeferredIndexKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "The optional index migrations a serving process builds once it has started (store.MigrateDeferredIndexes): each concurrent build and the record of its version.",
+		Guards:        "The six index migrations that a process of the release before this one defers and builds, in its migrate run or after a step-off process serves: each concurrent build and the record of its version. No process of this release takes the key; a search index build reads it before its first drop or build of each index and defers while a session holds it (store's deferredIndexKey and deferredIndexBuildKey).",
 		Why:           "Two processes must not build one optional index together, and a key apart from Migration's lets another server prepare the version table and start while a build runs.",
 		KeyCapturedAt: "eebcf0e7",
 		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,

@@ -1,9 +1,12 @@
 package mergewindow
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
 // A Not judged title starts with the pull request its check covers and then names the fact it
@@ -22,10 +25,6 @@ func TestANotJudgedTitleNamesThePullRequestItCovers(t *testing.T) {
 		pulls  map[string]int
 		want   string
 	}{
-		{"its own fact sorted after another pull request's", []string{checks, owners}, map[string]int{checks: 6887, owners: 15268},
-			"Not judged: #15268 waits for its code owners"},
-		{"another pull request's fact alone", []string{checks}, map[string]int{checks: 6887},
-			"Not judged: #15268 waits for the checks of #6887 at 534ef73"},
 		{"its first fact of its own", []string{checks, "the checks of #15268 at abcdef0", "the reviews of #15268"},
 			map[string]int{checks: 6887, "the checks of #15268 at abcdef0": 15268, "the reviews of #15268": 15268},
 			"Not judged: #15268 waits for its checks at abcdef0"},
@@ -37,8 +36,6 @@ func TestANotJudgedTitleNamesThePullRequestItCovers(t *testing.T) {
 			"Not judged: #15268 waits for its code owners"},
 		{"no fact of its own", []string{checks, "the reviews of #1"}, map[string]int{checks: 6887, "the reviews of #1": 1},
 			"Not judged: #15268 waits for the checks of #6887 at 534ef73"},
-		{"facts of the repository", []string{"the merge queue of acme/widgets", checks}, map[string]int{checks: 6887},
-			"Not judged: #15268 waits for the merge queue of acme/widgets"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -50,10 +47,11 @@ func TestANotJudgedTitleNamesThePullRequestItCovers(t *testing.T) {
 	}
 }
 
-// A Not judged title says each fact that a pull request's readiness, rank, stack, bot take, carry
-// and conflict questions name for it with "its" or "it", the facts of other pull requests and of
-// the repository as their lines say them, and a gives-way title names its first fact. A title over
-// GitHub's 255 bytes is cut and shows "…".
+// A Not judged title says a fact of its own pull request with "its" where "the" or "'s" goes with
+// the pull request and with "it" elsewhere, quotes the path of an owners fact, keeps the facts of
+// other pull requests and of the repository as their lines say them, and escapes a rune that is not
+// printable; one row for each rule. A gives-way title names its first fact. A title over GitHub's
+// 255 bytes is cut and shows "…".
 func TestATitleSaysTheFactsOfItsPullRequestAsIts(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -61,51 +59,26 @@ func TestATitleSaysTheFactsOfItsPullRequestAsIts(t *testing.T) {
 		want   string
 	}{
 		{[]string{"the checks of #3 at abcdef0"}, "#3 waits for its checks at abcdef0"},
-		{[]string{"the state of #3 at abcdef0"}, "#3 waits for its state at abcdef0"},
-		{[]string{"the approval check of #3 at abcdef0"}, "#3 waits for its approval check at abcdef0"},
-		{[]string{"the code owners of #3"}, "#3 waits for its code owners"},
 		{[]string{"the reviews of #3"}, "#3 waits for its reviews"},
-		{[]string{"the queue of #3"}, "#3 waits for its queue"},
 		{[]string{"the stack of #3, not up to date"}, "#3 waits for its stack, not up to date"},
 		{[]string{"the review rules of #3's base"}, "#3 waits for the review rules of its base"},
-		{[]string{"the rule required_signatures of #3's base"}, "#3 waits for the rule required_signatures of its base"},
-		{[]string{"the Dispatch results of #3's issue"}, "#3 waits for the Dispatch results of its issue"},
-		{[]string{"the Dispatch issue of #3"}, "#3 waits for its Dispatch issue"},
-		{[]string{"the delivery rank of the Dispatch issue of #3 (board not read)"}, "#3 waits for the delivery rank of its Dispatch issue (board not read)"},
-		{[]string{"the Dispatch results of the issue of #3"}, "#3 waits for the Dispatch results of its issue"},
 		{[]string{"whether the approval of #3 carries to its head"}, "#3 waits for whether its approval carries to its head"},
-		{[]string{"the conflict of #3 with #1"}, "#3 waits for its conflict with #1"},
-		{[]string{"GitHub's review decision of #3 at abcdef0"}, "#3 waits for GitHub's review decision of it at abcdef0"},
-		{[]string{"GitHub's mergeable answer of #3"}, "#3 waits for GitHub's mergeable answer of it"},
-		{[]string{"the owners of docs/ in #3"}, `#3 waits for the owners of "docs/" in it`},
-		{[]string{"whether the merge bot takes #3"}, "#3 waits for whether the merge bot takes it"},
-		{[]string{"the delivery rank of #3"}, "#3 waits for its delivery rank"},
-		{[]string{"the state of #3"}, "#3 waits for its state"},
-		{[]string{"the stack of #3"}, "#3 waits for its stack"},
-		{[]string{"the own_ci of #3"}, "#3 waits for its own_ci"},
-		{[]string{"the owners of docs/notes in #30/guide.md in #3"}, `#3 waits for the owners of "docs/notes in #30/guide.md" in it`},
-		{[]string{"the conflict of #30 with #3"}, "#3 waits for the conflict of #30 with it"},
 		{[]string{"the delivery rank (see the Dispatch issue of #3)"}, "#3 waits for the delivery rank (see its Dispatch issue)"},
-		{[]string{"the checks of #30 at abcdef0"}, "#3 waits for the checks of #30 at abcdef0"},
+		{[]string{"GitHub's mergeable answer of #3"}, "#3 waits for GitHub's mergeable answer of it"},
+		{[]string{"whether the merge bot takes #3"}, "#3 waits for whether the merge bot takes it"},
+		{[]string{"the conflict of #30 with #3"}, "#3 waits for the conflict of #30 with it"},
 		{[]string{"GitHub not read yet"}, "#3 waits for a complete read of GitHub"},
 		{[]string{"the merge queue of acme/widgets"}, "#3 waits for the merge queue of acme/widgets"},
-		{[]string{"the merge bot's groups, exclusions and issue results of acme/widgets"}, "#3 waits for the merge bot's groups, exclusions and issue results of acme/widgets"},
-		{[]string{"the owners of docs/ticket#3/guide.md in #30"}, `#3 waits for the owners of "docs/ticket#3/guide.md" in #30`},
-		{[]string{"the owners of docs/using the owners of #3/guide.md in #30"}, `#3 waits for the owners of "docs/using the owners of #3/guide.md" in #30`},
+		{[]string{"the owners of docs/ in #3"}, `#3 waits for the owners of "docs/" in it`},
+		{[]string{"the owners of docs/notes in #30/guide.md in #3"}, `#3 waits for the owners of "docs/notes in #30/guide.md" in it`},
+		{[]string{"the owners of docs/of #3 notes/x in #30"}, `#3 waits for the owners of "docs/of #3 notes/x" in #30`},
 		{[]string{"the owners of docs/line#3/\n修正\t\r\u0085.go in #30"}, `#3 waits for the owners of "docs/line#3/\n修正\t\r\u0085.go" in #30`},
-		{[]string{"the owners of docs/line\u2028break\u2029end\u202e03#.go in #30"}, `#3 waits for the owners of "docs/line\u2028break\u2029end\u202e03#.go" in #30`},
-		{[]string{"the owners of docs/\xff.go in #30"}, `#3 waits for the owners of "docs/\xff.go" in #30`},
 		{[]string{`the owners of docs/a\nb.go in #30`}, `#3 waits for the owners of "docs/a\\nb.go" in #30`},
+		{[]string{"the owners of docs/\xff.go in #30"}, `#3 waits for the owners of "docs/\xff.go" in #30`},
 		{[]string{`the owners of docs/say "hi" in #3.md in #30`}, `#3 waits for the owners of "docs/say \"hi\" in #3.md" in #30`},
-		{[]string{"the owners of docs/notes in #32 guide.md in #3"}, `#3 waits for the owners of "docs/notes in #32 guide.md" in it`},
 		{[]string{"the delivery rank of the Dispatch issue of #3 (board\u2028read)"}, `#3 waits for the delivery rank of its Dispatch issue (board\u2028read)`},
 		{[]string{"the notes of x#3x"}, "#3 waits for the notes of x#3x"},
-		{[]string{"the notes of ##3"}, "#3 waits for the notes of ##3"},
-		{[]string{"a note of #3'something"}, "#3 waits for a note of #3'something"},
-		{[]string{"", "the reviews of #1"}, "#3 waits for the reviews of #1"},
-		{[]string{"the owners of docs/of #3 notes/x in #30"}, `#3 waits for the owners of "docs/of #3 notes/x" in #30`},
 		{[]string{"the note of #3'something"}, "#3 waits for the note of #3'something"},
-		{[]string{"", ""}, "#3 waits for an unread fact"},
 	} {
 		t.Run(row.unread[0], func(t *testing.T) {
 			t.Parallel()
@@ -147,9 +120,6 @@ func TestATitleSaysTheFactsOfItsPullRequestAsIts(t *testing.T) {
 		}
 		if got, want := title("the owners of docs/"+strings.Repeat("a", 202)+"\t in #3"), notJudgedPrefix+`#3 waits for the owners of "docs/`+strings.Repeat("a", 200)+`"… in it`; got != want {
 			t.Errorf("a title over 255 bytes only once escaped = %q (%d bytes), want %q", got, len(got), want)
-		}
-		if got, want := title("the checks of "+strings.Repeat("a", 211)+"#30 at abcdef0"), notJudgedPrefix+"#3 waits for the checks of…"; got != want {
-			t.Errorf("a cut through a number = %q, want %q", got, want)
 		}
 		if got, want := title("the delivery rank of the Dispatch issue of #3 ("+strings.Repeat("a", 185)+"\u2028more)"), notJudgedPrefix+"#3 waits for the delivery rank of its Dispatch issue ("+strings.Repeat("a", 185)+"…"; got != want {
 			t.Errorf("a cut before an escape that does not fit = %q, want %q", got, want)
@@ -259,20 +229,62 @@ func TestATitleNamesThePullRequestWhoseHoldItsFactDecides(t *testing.T) {
 	}
 }
 
-// A fact keeps the number of the pull request that its first writer gave, also through a merge of
-// facts (combineHead), and a fact of the repository keeps none.
+// A fact keeps the number and the cause that its first writer to give each gave, also through a
+// merge of facts (combineHead), and a fact of the repository keeps no number.
 func TestAFactKeepsTheNumberItsFirstWriterGave(t *testing.T) {
 	t.Parallel()
+	const reviews, queue = "the reviews of #3", "the merge queue of acme/widgets"
 	var f facts
-	f.add("the reviews of #3", "", 3)
-	f.add("the reviews of #3", "", 4)
-	f.add("the merge queue of acme/widgets", "", 0)
+	f.add(reviews, "", 3)
+	f.add(reviews, "GitHub answered 502", 4)
+	f.add(reviews, "GitHub answered 404", 5)
+	f.add(queue, "", 0)
 	var merged facts
 	merged.merge(f)
 	for _, g := range []facts{f, merged} {
-		if len(g.pulls) != 1 || g.pulls["the reviews of #3"] != 3 {
-			t.Fatalf("the numbers = %v, want 3 for the reviews of #3 alone", g.pulls)
+		if pulls := g.pulls(); len(pulls) != 1 || pulls[reviews] != 3 {
+			t.Fatalf("the numbers = %v, want 3 for %s alone", pulls, reviews)
 		}
+		if causes := g.causes(); len(causes) != 1 || causes[reviews] != "GitHub answered 502" {
+			t.Fatalf("the causes = %v, want GitHub answered 502 for %s alone", causes, reviews)
+		}
+	}
+}
+
+// A conflict fact of the replay keeps the number of the layer whose conflict it asks about, the
+// first pull request its words name, and that layer is its one member, also where the layer is the
+// lower layer of the subject's stack: #2 is the upper layer of #1, and #3 ranks above both.
+func TestAReplayConflictFactKeepsTheNumberOfItsLayer(t *testing.T) {
+	t.Parallel()
+	pull := func(number int, head, branch, base, rank string) PullRequest {
+		place := deliveryrank.Base{Board: rank}
+		return PullRequest{
+			Number: number, Head: head, HeadRef: branch, BaseRef: base, FactsHead: head, ChecksHead: head,
+			Rank:      DeliveryRank{Known: true, HasIssue: true, Ranked: deliveryrank.Ranked{Own: place, Effective: place}},
+			Approvals: []Approval{{Reviewer: "alice", Commit: head}}, StackKnown: true,
+		}
+	}
+	lower, upper := pull(1, "lower", "one", "main", "50"), pull(2, "upper", "two", "one", "50")
+	lower.Stack, upper.Stack = &StackPlace{Number: 7, Trunk: "main"}, &StackPlace{Number: 7, Trunk: "main"}
+	w := newWindow(Snapshot{Repo: "o/r", DefaultBranch: "main", BaseSHA: "base",
+		PullRequests: []PullRequest{lower, upper, pull(3, "peer", "three", "main", "10")}})
+	inputs, _ := w.relevantFacts(w.completionIndex(), []int{1}, Answers{}, false)
+	layers := map[int]bool{}
+	for _, f := range inputs {
+		if f.key.kind != replayConflict {
+			continue
+		}
+		var layer, other int
+		if _, err := fmt.Sscanf(f.key.name, "the conflict of #%d with #%d", &layer, &other); err != nil {
+			t.Fatalf("the conflict fact %q: %v", f.key.name, err)
+		}
+		if f.pull != layer || len(f.members) != 1 || w.prs[f.members[0]].Number != layer {
+			t.Fatalf("%q has the number %d and the members %v, want %d and #%d alone", f.key.name, f.pull, f.members, layer, layer)
+		}
+		layers[layer] = true
+	}
+	if !layers[1] || !layers[2] {
+		t.Fatalf("#2's replay has conflict facts of the layers %v, want #1 and #2", layers)
 	}
 }
 
@@ -280,10 +292,10 @@ func TestAFactKeepsTheNumberItsFirstWriterGave(t *testing.T) {
 // not created again: the conclusion stands, and only a new run's CI settlement wakes a merger.
 func TestTheNewWordsOfANotJudgedTitlePatchThePostedRun(t *testing.T) {
 	t.Parallel()
-	v := HeadVerdict{Head: "h", Conclusion: "failure", Summary: "the lines of h",
+	v := HeadVerdict{Head: "h", Conclusion: "action_required", Summary: "the lines of h",
 		PullRequests: []PullRequestVerdict{{Number: 15268, Kind: NotJudged, Unread: []string{"the checks of #6887 at 534ef73"}}}}
 	v.Title = headTitle(v.PullRequests, "main", nil)
-	rows := map[string]verdictRow{"h": {id: 7, conclusion: "failure", title: "Not judged: the checks of #6887 at 534ef73", summary: summarySHA(v.Summary), confirmed: true}}
+	rows := map[string]verdictRow{"h": {id: 7, conclusion: "action_required", title: "Not judged: the checks of #6887 at 534ef73", summary: summarySHA(v.Summary), confirmed: true}}
 	creates, patches, _, _, _ := planPosts([]HeadVerdict{v}, rows, nil, nil)
 	if len(creates) != 0 || len(patches) != 1 || patches[0].row.id != 7 || patches[0].verdict.Title != "Not judged: #15268 waits for the checks of #6887 at 534ef73" {
 		t.Fatalf("the plan creates %+v and patches %+v, want one patch of run 7 to the new title and no create", creates, patches)

@@ -32,7 +32,7 @@ interface Navigation {
   removeEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
 }
 
-async function deploymentChanged(): Promise<boolean> {
+export async function deploymentChanged(): Promise<boolean> {
   const running = runningBuild();
   const read = beginRead(DASHBOARD_BUILDS_PATH);
   let body = "";
