@@ -16,6 +16,14 @@ func GeneratedMerger(key string) bool {
 	return generated && duty.role == generatedMerger
 }
 
+// ConvertedMerger reports whether a is an attempt of a merger of a pull request that the import of
+// a legacy workflow converted. The import names each such task converted-<id>
+// (packages/daemon/internal/daemon/task_workflow_import.go); a merger that a plan names keeps the
+// rules of an ordinary task.
+func ConvertedMerger(a *TaskAttempt) bool {
+	return a.Definition.Role == "merger" && a.Definition.PullRequest > 0 && strings.HasPrefix(a.Definition.ID, "converted-")
+}
+
 // MergerSource returns the work a generated merger attempt merges: its input of the task the
 // merger serves. It is nil for any other attempt.
 func (w *TaskWorkflow) MergerSource(a *TaskAttempt) *TaskAttempt {

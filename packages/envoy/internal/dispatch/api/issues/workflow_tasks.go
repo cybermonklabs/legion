@@ -239,17 +239,13 @@ func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, number int64) bool {
 	latest := a.LatestLaunch()
 	return latest == nil || afterCheckoutMismatch(latest, number) ||
 		latest.Retired && number == latest.Number+1 && a.Definition.PullRequest > 0 &&
-			(workflowstore.GeneratedMerger(a.TaskKey) || a.Definition.Role == "merger" || workflowstore.IsGeneratedRetro(a))
-}
-
-func convertedMerger(a *workflowstore.TaskAttempt) bool {
-	return a.Definition.Role == "merger" && a.Definition.PullRequest > 0 && !workflowstore.GeneratedMerger(a.TaskKey)
+			(workflowstore.GeneratedMerger(a.TaskKey) || workflowstore.ConvertedMerger(a) || workflowstore.IsGeneratedRetro(a))
 }
 
 func endedConvertedMergerPlace(a *workflowstore.TaskAttempt, number int64) *report.Placement {
 	latest := a.LatestLaunch()
 	if latest == nil || latest.Placement == nil || latest.Placement.Workspace == "" || latest.Placement.PlaceKey == "" ||
-		!convertedMerger(a) || !mayTakeNewTaskPlace(a, number) {
+		!workflowstore.ConvertedMerger(a) || !mayTakeNewTaskPlace(a, number) {
 		return nil
 	}
 	return latest.Placement
@@ -393,7 +389,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	if latest := a.LatestLaunch(); latest != nil && convertedMerger(a) &&
+	if latest := a.LatestLaunch(); latest != nil && workflowstore.ConvertedMerger(a) &&
 		(latest.Placement == nil || placement.Revision != latest.Placement.Revision) && !workflow.ConvertedMergerHeadApproved(placement) {
 		return nil, core.ErrReportStale
 	}
