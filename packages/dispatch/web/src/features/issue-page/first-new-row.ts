@@ -37,8 +37,10 @@ function watchSight(control: HTMLElement): () => boolean {
   const observer = new IntersectionObserver((entries) => {
     for (const { isIntersecting } of entries) inSight = isIntersecting;
   });
-  observer.observe(control);
+  const watch = () => observer.observe(control);
+  control.addEventListener("focus", watch, { once: true });
   return () => {
+    control.removeEventListener("focus", watch);
     observer.disconnect();
     return inSight;
   };

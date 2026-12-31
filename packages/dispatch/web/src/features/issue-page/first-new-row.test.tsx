@@ -5,6 +5,7 @@ import { type ReactNode, useRef, useState } from "react";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { expectSameElements } from "../../__tests__/same-elements";
 import { stubWindowScroll } from "../../__tests__/window-scroll";
 import { focusOnMount } from "../../components/focus-place";
 import { controlOrRow, useFirstNewRow } from "./first-new-row";
@@ -257,6 +258,22 @@ test("a press of the button that new rows pushed out of the window moves the pag
   } finally {
     rows.mockRestore();
     scrollBy.mockRestore();
+    sight.restore();
+  }
+});
+
+test("the button for more rows is watched from the time it has the focus until it goes away", async () => {
+  const sight = installIntersectionObserver();
+  try {
+    const { rerender } = render(<Pages pages={PAGES} />);
+    const more = moreButton();
+    expect(sight.observed().length).toBe(0);
+    act(() => more.focus());
+    expectSameElements(sight.observed(), [more]);
+    rerender(<Pages pages={PAGES.slice(0, 1)} />);
+    expect(more.isConnected).toBe(false);
+    expect(sight.observed().length).toBe(0);
+  } finally {
     sight.restore();
   }
 });
