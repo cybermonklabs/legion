@@ -601,8 +601,8 @@ func TestWouldTakeLeavesOutAKnownRefusalWhileMergeabilityIsUnread(t *testing.T) 
 	t.Parallel()
 	pr := readyPull(1, 1)
 	pr.ReviewDecision = mergewindow.ReviewDecisionApproved
-	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, RequiredChecks: []string{mergebot.CIOKCheck}, Bot: &mergewindow.BotFacts{},
-		Rules: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{mergebot.CIOKCheck: {actionsApp}}}}
+	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, RequiredChecks: []string{readinessVerdictJob}, Bot: &mergewindow.BotFacts{},
+		Rules: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{readinessVerdictJob: {actionsApp}}}}
 	passed := mergebot.OwnCI{State: mergebot.OwnCIPassed}
 	for _, row := range []struct {
 		name    string
@@ -632,7 +632,7 @@ func TestWouldTakeLeavesOutAKnownRefusalWhileMergeabilityIsUnread(t *testing.T) 
 			view := mergebot.View{Bot: bot, Takes: new(mergebot.TakeCache)}
 			candidate := pr
 			if row.running {
-				candidate.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CIOKCheck, App: actionsApp, Running: true}}
+				candidate.CheckRuns = []mergewindow.CheckRun{{Name: readinessVerdictJob, App: actionsApp, Running: true}}
 				candidate.SuccessfulChecks = nil
 			}
 			want := ""

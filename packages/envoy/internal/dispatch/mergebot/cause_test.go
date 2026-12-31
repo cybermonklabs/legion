@@ -861,7 +861,7 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 			t.Parallel()
 			r := redGroupRig(t, []mergebot.Member{tc.member}, false, tc.targets)
 			r.g.failures[100] = mergebot.RunFailures{Jobs: exited(t, tc.targets, 36)}
-			r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+			r.g.jobs[200] = []mergebot.RunJob{{Name: r.b.StagingConfig.VerdictJob, Status: "in_progress"}}
 			r.step(t)
 			r.step(t)
 			s := r.first(t)
@@ -882,7 +882,7 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 		d.ended = map[int64]string{100: "failure"}
 		r.g.jobs[100] = pushRedJobs()
 		r.g.failures[100] = mergebot.RunFailures{Jobs: exited(t, zTest, 36)}
-		r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+		r.g.jobs[200] = []mergebot.RunJob{{Name: r.b.StagingConfig.VerdictJob, Status: "in_progress"}}
 		r.step(t)
 		r.step(t)
 		s := r.first(t)
@@ -909,7 +909,7 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 		d.ended = map[int64]string{100: "failure"}
 		r.g.jobs[100] = pushRedJobs()
 		r.g.failures[100] = named("bazel A")
-		r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+		r.g.jobs[200] = []mergebot.RunJob{{Name: r.b.StagingConfig.VerdictJob, Status: "in_progress"}}
 		r.step(t)
 		r.step(t)
 		if s := r.first(t); len(s.Pushes) != 2 || s.Verdict != "" || s.Cancels["bazel A"] != 1 {
