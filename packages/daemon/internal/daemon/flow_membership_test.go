@@ -286,6 +286,9 @@ func newFlowLive(t *testing.T, natsURL, project, dsn string, clock *waveClock) *
 	if project == "FQ" {
 		r.board.numbered = liveEventIDs + 1000
 	}
+	if diagHook != nil {
+		diagHook(r)
+	}
 	r.boot()
 	return r
 }
