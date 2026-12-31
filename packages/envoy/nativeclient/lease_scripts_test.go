@@ -65,6 +65,7 @@ type leasePlay struct {
 
 	held        *scriptLease
 	saved       scriptLease
+	older       scriptLease
 	epochs      uint64
 	old         leaseAnswer
 	isOld, isMe bool
@@ -495,6 +496,11 @@ func (p *leasePlay) does(what string, every time.Duration) {
 		p.held = nil
 	case what == "save":
 		p.saved = *p.held
+	case what == "save older":
+		p.older = *p.held
+	case what == "goes older":
+		l := p.older
+		p.held = &l
 	case what == "restored":
 		l := p.saved
 		p.held = &l
@@ -551,6 +557,7 @@ func (p *leasePlay) runs(until time.Time) {
 func newLeasePlay(t *testing.T, part uint32) *leasePlay {
 	p := &leasePlay{t: t, lease: leaseChecked{lease: newLease("me", "now", "", DefaultTimes())}, part: part, now: leaseStart, count: map[string]int{}, sentAt: map[string][]time.Time{}, until: map[string]time.Time{}}
 	p.lease.tellsOnce(t, func() string { return fmt.Sprintf("at %.2f\n%s", p.clock(), strings.Join(p.trace, "\n")) })
+	p.lease.tellsLost = true
 	return p
 }
 
