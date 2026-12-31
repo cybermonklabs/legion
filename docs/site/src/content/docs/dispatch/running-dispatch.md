@@ -529,7 +529,9 @@ A server in the `api` role takes each queued run.
 For a run whose `line` is `do` or not set, it plans the change, waits for the person's approval, makes the approved changes and reverses them on request.
 A run whose `line` is `ask` or `file` gets one reply, which says that this service only makes changes.
 The server needs both the decision model below and the model group of [the command bar's card](#the-command-bars-card), which writes the titles of new issues.
-`GET /api/v1/going/capability` answers `can_change: true` when both are set; without either one, new runs stay queued.
+Without either one, new runs stay queued.
+`GET /api/v2/settings/text-model` answers `model_configured: true` when the model group is set.
+It says nothing of the decision model: a server that starts without a usable one logs a warning that the command bar decides nothing.
 One server works on at most four runs at a time and three minutes on each, and a server that stops leaves its runs for another to finish.
 
 For typed worker decisions, set `DISPATCH_DECISION_MODEL` to a measured System One model, `DISPATCH_DECISION_MODEL_ENDPOINT` to its HTTPS base URL, and `DISPATCH_DECISION_MODEL_TOKEN_FILE` to the file mounted for Dispatch.
@@ -1422,11 +1424,13 @@ A server process that runs `all` at the default pool sizes has a ceiling of `Con
 The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
 Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` processes beside them.
-Four kinds of connection are outside `ConnectionsPerProcess` ([Connection budget](/legion/dispatch/server/database-limits/#connection-budget)).
-Two of them can last for minutes or hours, and are five connections at most across the deployment at the default `DISPATCH_MEANING_GRAPH_BUILD_CPUS`.
+Five kinds of connection are outside `ConnectionsPerProcess` ([Connection budget](/legion/dispatch/server/database-limits/#connection-budget)).
+Three of them can last for minutes or hours: five connections at most across the deployment at the default `DISPATCH_MEANING_GRAPH_BUILD_CPUS`, and one more for each migration run.
 While a process migrates a pending version, the migration runner's lock watch dials one of them beside the migration's own connection; one process migrates at a time.
 A concurrent index build that a stopping process leaves running keeps its backend past the process: at most one for each of the search and owed index builds, and two for each CPU of `DISPATCH_MEANING_GRAPH_BUILD_CPUS` (1 by default) for the meaning graphs.
-A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections` and those five: `floor((max_connections - superuser_reserved_connections - 5) / ConnectionsPerProcess)`.
+Each concurrent migration run also holds a dedicated session through its retry pauses, with a 60-second idle timeout renewed every 20 seconds, so another `bm25` build does not start between its attempts.
+Count one such session for each migrate Job that can overlap, or, with the migrate step off, each new pod that can migrate during a roll.
+For `N` such runs, a PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`, those five and `N`: `floor((max_connections - superuser_reserved_connections - 5 - N) / ConnectionsPerProcess)`.
 
 What a reader sees while two servers are serving:
 
@@ -1582,7 +1586,7 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | GitHub targeted GraphQL | `api`, `worker` | 4 | — | — | `dispatch-github-graphql-targeted` |
 | Document checks | Every role | 3 | — | — | `dispatch-document-checks` |
 | HNSW freeze work connection | `worker` | 1 | — | — | `dispatch-hnsw-freeze`, with no prefix |
-| Background index builds | `worker` | 6 | — | — | `dispatch-background-builds`; the owed index build's session sets `dispatch-index-build`, with no prefix |
+| Background index builds | `worker` | 6 | — | — | `dispatch-background-builds`; each index build's session sets `dispatch-index-build`, or `dispatch-search-bm25-build` for a `bm25` build, with no prefix |
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
@@ -2024,8 +2028,9 @@ A row that differs is named on both sides, so one such row prints `differing=1` 
 A list mostly reports no error for such a row, so this command is what finds it. What a list does:
 
 - **A row that differs:** the list shows its old value, leaves the issue out (with `priority=`) or puts it in the wrong place. A wrong `repo_too_deep` makes the list answer an error.
-- **A row of `priority_members` that is missing:** the list of that priority (`GET /api/v1/issues?advances=<id>`) leaves the issue out.
-- **A row of `priority_members` whose issue is gone:** the list of its priority answers `500`, or, once it has written, ends its body early.
+- **A row of `priority_members` that is missing:** the list of that priority (`GET /api/v2/issues?advances=<id>`) leaves the issue out.
+- **A row of `priority_members` whose issue is gone:** the list of its priority under `/api/v1` answers `500`, or, once it has written, ends its body early.
+  The list under `/api/v2` shows the priority's other issues and no error.
 
 The command changes nothing and takes no lock that holds up a write.
 It reads both tables whole: about half a second at 30,000 issues, and 5 seconds at 163,710, where it also writes about 300 MB of temporary files on the database's disk.
@@ -2252,6 +2257,16 @@ Every server reads the owed index builds at its start and then each hour, and lo
 `dispatch: an index build is overdue` for each index owed for more than 6 hours.
 With the migrate step on, the first read comes as soon as the server's database is open, also while the server waits for its release prerequisites.
 With the step off, it comes once the server's migrations have run.
+The search task also records each missing index at its first try, before checking advisory keys or other builds, and the meaning-vector task records each missing graph at its first turn to be built.
+The overdue check counts six hours from that first try, across later tries and process restarts.
+An overdue line for `public.meaning_vectors_*_hnsw` names no single index: graphs of the meaning vectors have waited that long and none has had a turn, for example because no `worker` process runs.
+A release that does not know the row behind that line never deletes it.
+So where the line goes on after a rollback, delete the row with the statement in `packages/envoy/internal/dispatch/store/background-index-builds.md`.
+Those rows go once their index is valid, while migration declarations stay until retirement.
+A search build other than `bm25`, a meaning-vector build and an index retirement give way to a migration that needs their table and retry at a later pass.
+A `bm25` scan cannot be cancelled before its table scan ends, so a migration that uses up its tries fails naming that build and the other `bm25` builds still owed; the running version keeps serving.
+Start the release again after the named builds finish, or immediately if the running build can finish within the next run's approximately three minutes of tries.
+While that run tries, no next `bm25` build starts.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
 To undo it, run its `.down.sql` by hand, as the same role in the same database.
@@ -2261,10 +2276,10 @@ Migration `20261230125920_one_process_maintenance` gives Dispatch's database the
 To undo it, first roll back to a release without this migration, then run its `.down.sql` by hand, as the same role in the same database.
 A release that carries it sets the default again.
 
-Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving. With the step on, the
-server registers before it starts background work, and the decisions loop and the leased repairs
-wait until its gate opens; with the step off, they start once the listener is bound and the
-server is registered. Three run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `fill-review-content-hashes` and `fill-task-run-starts`.
+Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving.
+The decisions loop and the leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
+The overdue check starts earlier, while a step-on server waits for release prerequisites.
+Three repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens`, `fill-review-content-hashes` and `fill-task-run-starts`.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
