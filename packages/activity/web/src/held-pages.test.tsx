@@ -29,6 +29,9 @@ import type { SurfaceDescriptor } from "./surface";
 
 // The service answers with Bun's own Request, which the DOM registration below replaces.
 const ServiceRequest = Request;
+// Bun's own fetch, which afterAll puts back. The DOM's fetch would outlive the DOM: the registration's
+// own afterAll, which runs first, closes the window, and later test files would get its fetch.
+const realFetch = globalThis.fetch;
 const { fireEvent, render, waitFor, within } = await registerDom("http://activity.test/");
 // React DOM checks for a document when it loads, so the pages load after the registration.
 const overview: SurfaceDescriptor = (await import("./surfaces/overview/index")).default;
@@ -45,7 +48,6 @@ let service: HoldService;
 let askAnswer: ((path: string, method: string) => Response | undefined) | undefined;
 /** Each path and query that a page read from the service. */
 const requested: string[] = [];
-const realFetch = globalThis.fetch;
 beforeAll(async () => {
   service = await holdService(join(modelDirectory, "model.sqlite"));
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
