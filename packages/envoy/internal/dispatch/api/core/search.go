@@ -310,7 +310,7 @@ var searchRerankTexts = strings.Replace(searchPresentTexts, "\n    end as text\n
 
 const searchRerankPlanTaskOpening = `'(:::plan_task)[ \t]*\{[^\r\n]*', '\1', 'g'`
 
-const searchRerankAskLeftOpen = `'(?s)(?:^\uFEFF?|[\r\n])[ \t>]*(?:(?:(?:[-*+]|[0-9]{1,9}[.)])[ \t]+|\[\^(?:[^]\\\r\n]|\\.)*\]:[ \t]*)[ \t>]*)*:{3,}ask\{(?:(?![\r\n][ \t>]*:{3,}[ \t]*(?:[\r\n]|$)).)*$', ''`
+const searchRerankAskLeftOpen = `':{3,}ask(?:\{|[ \t]*(?:[\r\n]|$)).*$', '', 's'`
 
 func searchPresentPageAndTail(seen int, rerank bool) string {
 	pageStart, pageEnd := "", "limit $3 offset $6"
@@ -328,9 +328,9 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
     -- caller-visible text. A plan task's opening keeps its name and loses its attribute set, cut
     -- from the markdown before anything else reads it: ids and references say nothing of what the
     -- text is about, and a reference can name an item the caller cannot read. A text longer than
-    -- %[3]d characters, the bound a block's rank reads, is cut to them, and from the first line that
-    -- opens an ask and that no closing line follows on, so that no part of an ask that the cut
-    -- leaves open reaches the reranker, which reads an opening and one passage.
+    -- %[3]d characters, the bound a block's rank reads, is cut to them, and then from its first ask
+    -- opening at any indent or quote depth, braced or bare, so that no part of an ask that the cut
+    -- may leave open reaches the reranker, which reads an opening and one passage.
   left join lateral (
     select left(case r.kind
       when 'issue' then (select search_text(r.id) || ' ' || search_text(txt.text) || E'\n' ||
