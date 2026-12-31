@@ -529,13 +529,7 @@ func writePullRequestHead(ctx context.Context, pool *store.Pool, broker *events.
 			return headWritten{}, nil
 		}
 	}
-	locks := &store.LockBatch{}
-	store.QueueLockDeliveryEvidence(locks)
-	store.QueueLockWait(locks, "lock the pull request head", pullRequestHeadWriteLocks, head.Repo, head.Number)
-	if err := store.SendBatch(ctx, tx, locks); err != nil {
-		return headWritten{}, markHeadNotStored(fmt.Errorf("lock the delivery evidence and head of %s#%d: %w", head.Repo, head.Number, err))
-	}
-	written, err := upsertPullRequestHeadLocked(ctx, tx, broker, head)
+	written, err := upsertPullRequestHeadInTx(ctx, tx, broker, head)
 	if err != nil {
 		return headWritten{}, err
 	}
@@ -570,16 +564,12 @@ type headWritten struct {
 }
 
 func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
-	if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, head.Repo, head.Number); err != nil {
-		return headWritten{}, markHeadNotStored(err)
-	}
-	return upsertPullRequestHeadLocked(ctx, tx, broker, head)
-}
-
-func upsertPullRequestHeadLocked(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete && head.keep == nil
 	readIssue, readSource := head.IssueKey, head.AttributionSource
+	if err := store.ExecLockWait(ctx, tx, pullRequestHeadWriteLocks, head.Repo, head.Number); err != nil {
+		return headWritten{}, markHeadNotStored(err)
+	}
 	if head.evidenceFence == nil {
 		if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
 			return headWritten{}, markHeadNotStored(err)

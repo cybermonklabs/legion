@@ -30,7 +30,7 @@ type closeLockRetry struct {
 }
 
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
-	ctx = WithCloseRequest(ctx, call.Key)
+	ctx = MarkDependencyWrites(WithCloseRequest(ctx, call.Key))
 	call.firstRead = &firstIssueRead{}
 	retry := &closeLockRetry{}
 	if call.Close != nil {
@@ -61,7 +61,7 @@ func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWrit
 				read = nil
 			}
 		})
-	return written, err
+	return written, s.RefuseWriteConflict(ctx, err)
 }
 
 func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
