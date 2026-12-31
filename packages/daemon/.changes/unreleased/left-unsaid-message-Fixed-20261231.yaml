@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Where a step of Claude Code ended without saying whether it took a message, the bridge asks
+  Claude Code to give the message back. A message that Claude Code gave back runs once, and for each
+  other one the plugin hears that it may have run. A Claude Code that does not name the capability
+  `interrupt_cancel_queued_v1` is not asked, and the message stays open as before.
+time: 2026-12-31T06:00:00Z
+custom:
+  Issue: INFRA-8612

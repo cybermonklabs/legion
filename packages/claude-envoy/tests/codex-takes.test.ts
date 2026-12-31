@@ -2,10 +2,12 @@ import { expect, jest, spyOn, test } from "bun:test"
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import { digestOfWords } from "@legion/envoy-client/host/identity"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled as settledBeforeDeadline, until } from "@legion/test-fixtures/wait"
+import type { CameBy } from "../src/came-by-move"
 import { type CodexCommand, CodexQueueRefusedError } from "../src/codex/codex-cli"
 import type { SettleHelp } from "../src/codex/codex-delivery"
 import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex-host-records"
@@ -671,10 +673,14 @@ async function movedSession(given: Partial<CodexTakeOptions> = {}) {
     if (store === undefined) throw new Error(`no records of ${thread}`)
     return store
   }
-  const itemFor = (sessionId: string, eventId = MOVED): CodexInboxItem => ({
+  const itemFor = (
+    sessionId: string,
+    eventId = MOVED,
+    cameBy: CameBy = "session",
+  ): CodexInboxItem => ({
     content: `envoy:\n  id: ${eventId}\n  message: The build is green.`,
     eventId,
-    cameByMove: true,
+    cameBy,
     cardIdentity: {
       sessionId,
       source: "agent",
@@ -714,7 +720,7 @@ async function movedSession(given: Partial<CodexTakeOptions> = {}) {
     directory,
     calls,
     item,
-    leaves: () => before.note(LEFT, HOOK_THREAD),
+    leaves: (role?: string) => before.note(LEFT, HOOK_THREAD, role),
     breaks: (): (() => void) => {
       isBroken = true
       return () => {
@@ -746,8 +752,8 @@ async function movedSession(given: Partial<CodexTakeOptions> = {}) {
       await until("the add to run", () => existsSync(began))
       return { refused, refuse: () => writeFileSync(refuse, "") }
     },
-    settle: (help: SettleHelp = settleAlone, eventId = MOVED) =>
-      takes.settle(HOOK_THREAD, itemFor(HOOK_THREAD, eventId), { ...help }),
+    settle: (help: SettleHelp = settleAlone, eventId = MOVED, cameBy?: CameBy) =>
+      takes.settle(HOOK_THREAD, itemFor(HOOK_THREAD, eventId, cameBy), { ...help }),
     async close() {
       for (const rollout of rollouts) rollout.close()
       for (const store of stores.values()) await store.close()
@@ -806,6 +812,29 @@ test.each(placesBefore)(
         expect(await settled).toEqual({ kind: "give", wasGiven: false })
       } else await expect(settled).rejects.toBeInstanceOf(HeldElsewhereError)
       expect(await waitingItems(moved.inbox)).toEqual([])
+    } finally {
+      await moved.close()
+    }
+  },
+)
+
+test.each([
+  ["moved with the session", "team.keeper", "stays"],
+  ["is another one than the session before held", "team.other", "given"],
+  ["came to a session whose session before held none", undefined, "given"],
+] as const)(
+  "after /new a role's copy of what the session before showed, where the role %s",
+  async (_, heldBefore, expected) => {
+    const moved = await movedSession()
+    try {
+      await moved.saves()
+      moved.rollout?.append(...inputRows(moved.item.content))
+      await moved.leaves(heldBefore)
+      const by = { roleTopic: `${ROLE_TOPIC_PREFIX}team.keeper` }
+      const settled = moved.settle(settleAlone, MOVED, by)
+      if (expected === "given") {
+        expect(await settled).toEqual({ kind: "give", wasGiven: false })
+      } else await expect(settled).rejects.toBeInstanceOf(HeldElsewhereError)
     } finally {
       await moved.close()
     }

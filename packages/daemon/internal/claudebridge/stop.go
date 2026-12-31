@@ -1,6 +1,7 @@
 package claudebridge
 
 import (
+	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,12 +45,11 @@ func (b *bridge) releaseStartup() {
 	}
 }
 
-func (b *bridge) writeControl(id, subtype string) {
-	b.writeClaude(map[string]any{"type": "control_request", "request_id": id,
-		"request": map[string]string{"subtype": subtype}})
+func (b *bridge) writeControl(id string, request map[string]string) {
+	b.writeClaude(map[string]any{"type": "control_request", "request_id": id, "request": request})
 }
 
-func (b *bridge) controlResponse(id, subtype string) {
+func (b *bridge) controlResponse(id, subtype string, response json.RawMessage) {
 	switch {
 	case id == initializeID && b.initializeBound != nil && !b.claudeExited && (subtype == "success" || subtype == "error"):
 		b.log.Printf("initialize control response: %s", subtype)
@@ -57,6 +57,8 @@ func (b *bridge) controlResponse(id, subtype string) {
 		b.releaseStartup()
 	case strings.HasPrefix(id, interruptPrefix):
 		b.log.Printf("interrupt control response %s: %s", id, subtype)
+	case strings.HasPrefix(id, cancelPrefix):
+		b.cancelResponse(strings.TrimPrefix(id, cancelPrefix), subtype, response)
 	}
 }
 
@@ -105,7 +107,7 @@ func (b *bridge) interrupt() {
 		return
 	}
 	b.interrupts++
-	b.writeControl(interruptPrefix+strconv.FormatUint(b.interrupts, 10), "interrupt")
+	b.writeControl(interruptPrefix+strconv.FormatUint(b.interrupts, 10), map[string]string{"subtype": "interrupt"})
 }
 
 func (b *bridge) stopBound() <-chan time.Time {

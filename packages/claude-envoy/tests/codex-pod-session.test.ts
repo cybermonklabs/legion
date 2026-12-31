@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { span } from "@legion/test-fixtures/wait"
+import { codexHostRecordsFile } from "../src/codex/codex-host-records"
 import { roleStateFile } from "../src/session-identity"
+import { blockedPaths } from "./blocked-paths"
 import {
   codexConversations,
   hookContextRow,
@@ -35,13 +38,14 @@ type Conversation = ReturnType<typeof open>
 const openPod = (): Conversation =>
   open(FIRST, { podSession: POD_SESSION, follows: [ISSUE_MESSAGE_TOPIC] })
 
-async function show(run: Conversation, journal: Rollout, frame: RelayedFrame): Promise<void> {
+async function show(run: Conversation, journal: Rollout, frame: RelayedFrame): Promise<string> {
   const sent = run.send(frame)
   const queued = await run.nextRun()
   expect(queued.thread).toBe(journal.thread)
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
   await run.until("the shown message's answer", () => sent.answers().includes("done"))
+  return queued.message
 }
 
 async function showBeforeAKill(
@@ -59,6 +63,18 @@ async function showBeforeAKill(
   await run.kill()
   journal.append(...rows)
 }
+
+test("a pod's session is told that the removal of a damaged record file loses the list of its earlier threads", async () => {
+  const run = openPod()
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  await run.kill()
+  appendFileSync(codexHostRecordsFile(run.state, POD_SESSION), "damaged\n")
+  const clock = run.clockThatJumps()
+  await run.start(journal, { preload: clock.preload })
+  clock.jump()
+  expect(await run.postToolUse()).toContain("earlier Codex threads")
+})
 
 test("a pod's session keeps what it handled over a restart of its thread", async () => {
   const run = openPod()
@@ -226,7 +242,9 @@ test.each([
       await run.start(next)
     } else await moveTo(run, next)
     if (state === "Codex has unloaded") await run.unload(FIRST)
-    for (const frame of Object.values(frames)) await show(run, next, frame)
+    const shown = []
+    for (const frame of Object.values(frames)) shown.push(await show(run, next, frame))
+    expect(shown.map((message) => message.includes(MAY_BE_A_REPEAT))).toEqual([false, false])
     expect(older.map((queued) => queued.waits())).toEqual([false, false])
     expect(await run.fates(frames)).toEqual({ card: "done", asked: "done" })
     expect(run.queuedRuns()).toBe(4)
@@ -247,9 +265,33 @@ test("a message whose turn a kill ended in the older thread shows once, in the n
 
   const next = run.rollout({ thread: NEXT, made: 2 })
   await run.start(next, { preload: run.clockAhead() })
-  await show(run, next, frame)
+  expect(await show(run, next, frame)).toBe(`${queued.message}\n${MAY_BE_A_REPEAT}`)
   expect(await run.relay(frame)).toBe("done")
   expect(run.queuedRuns()).toBe(2)
+})
+
+test("a message that may be a repeat still says so once when it is taken out of an older thread's queue", async () => {
+  const run = openPod()
+  const first = run.rollout({ made: 1 })
+  await run.start(first, { preload: run.clockBehind() })
+  const frame = run.mail("evt-killed", "in the thread's turn at the kill")
+  run.send(frame)
+  const queued = await run.nextRun()
+  queued.end()
+  queued.take()
+  first.append(turnLeftOpen(), turnStarted, turnInterrupted)
+  await run.kill()
+
+  await run.start(first)
+  run.send(frame)
+  const again = await run.nextRun()
+  again.end()
+  const next = run.rollout({ thread: NEXT, made: 2 })
+  await moveTo(run, next)
+  const shown = await show(run, next, frame)
+  expect(again.waits()).toBe(false)
+  const asRepeat = `${queued.message}\n${MAY_BE_A_REPEAT}`
+  expect([again.message, shown]).toEqual([asRepeat, asRepeat])
 })
 
 test("a message that an interrupted thread takes up just as it is taken out of its queue stays with that thread", async () => {
@@ -370,9 +412,8 @@ test("an older thread that is there and cannot be read holds its pod session's m
   await run.start(first)
   const unrecorded = run.mail("evt-unrecorded", "shown, with a kill before its record")
   await showBeforeAKill(run, first, [unrecorded])
-  const kept = join(run.root, "kept.jsonl")
-  renameSync(first.path, kept)
-  mkdirSync(first.path)
+  const disk = blockedPaths()
+  disk.block(first.path)
   const later = join(run.root, "two-minutes-later")
   const preload = join(run.root, "clock.ts")
   writeFileSync(
@@ -394,12 +435,15 @@ test("an older thread that is there and cannot be read holds its pod session's m
     subscribed: false,
   })
 
-  rmSync(first.path, { recursive: true })
-  renameSync(kept, first.path)
-  await run.until("the session to take mail once the older thread can be read", run.subscribed)
-  await show(run, next, run.mail("evt-after", "sent while the thread could not be read"))
-  expect(await run.relay(unrecorded)).toBe("done")
   const told = await run.postToolUse()
   expect(told.split("notice: Envoy inbound unavailable")).toHaveLength(2)
   expect(told).toContain(first.path)
+
+  disk.release()
+  await run.until("the session to take mail once the older thread can be read", run.subscribed)
+  await show(run, next, run.mail("evt-after", "sent while the thread could not be read"))
+  expect(await run.relay(unrecorded)).toBe("done")
+  const after = await run.postToolUse()
+  expect(after).toContain("notice: Envoy inbound restored")
+  expect(after).not.toContain("notice: Envoy inbound unavailable")
 })

@@ -41,7 +41,7 @@ type orderMessage struct {
 	copies, open, place, answered   uint8
 	taken, toldNotRun, toldNotKnown bool
 	caught, shown, lost, held       bool
-	doubted                         bool
+	doubted, mayRepeat              bool
 }
 
 type orderInput struct {
@@ -49,7 +49,7 @@ type orderInput struct {
 	queued, started, echoed, shown   bool
 	dropped, over, unsaid, saidUnrun bool
 	passed, named, early, late       bool
-	ran, completed                   bool
+	ran, completed, asked            bool
 }
 
 type orderWorld struct {
@@ -81,6 +81,7 @@ type orderRow struct {
 	noResult                           bool
 	today, usual                       bool
 	unnamed, mistaken                  bool
+	earlier, unmarked                  bool
 }
 
 type orderWalk struct {
@@ -100,7 +101,7 @@ func newOrderWalk(row orderRow) *orderWalk {
 }
 
 func orderBridge() *bridge {
-	b := &bridge{log: log.New(io.Discard, "", 0), cfg: Config{Clock: orderClock{}}}
+	b := &bridge{log: log.New(io.Discard, "", 0), cfg: Config{Clock: orderClock{}}, canCancel: true}
 	b.toClaude, b.toShim = &output{writing: true}, &output{writing: true}
 	b.frames = shimwire.NewWriter(&b.encoded)
 	return b
@@ -133,6 +134,9 @@ func (w *orderWalk) do(s *orderState, change func()) {
 		}
 		var in struct {
 			UUID    string `json:"uuid"`
+			Request struct {
+				Input string `json:"message_uuid"`
+			} `json:"request"`
 			Message struct {
 				Content []struct {
 					Text string `json:"text"`
@@ -141,6 +145,10 @@ func (w *orderWalk) do(s *orderState, change func()) {
 		}
 		if err := json.Unmarshal(line.data, &in); err != nil {
 			panic(err)
+		}
+		if in.Request.Input != "" {
+			w.ask(s, in.Request.Input)
+			continue
 		}
 		w.give(s, in.Message.Content[0].Text[0]-'0', in.UUID)
 	}
@@ -163,11 +171,35 @@ func (w *orderWalk) key(s *orderState) [2]uint64 {
 			w.write(s, b.Field(i))
 		}
 	}
+	world := s.orderWorld
+	for i := range world.inputs {
+		world.inputs[i] = w.kept(world.inputs[i])
+	}
+	if world.pods == w.pods {
+		world.newest = 0
+	}
 	var key [2]uint64
 	for i, seed := range w.seeds {
-		key[i] = maphash.Bytes(seed, w.text) ^ maphash.Comparable(seed, s.orderWorld)*31
+		key[i] = maphash.Bytes(seed, w.text) ^ maphash.Comparable(seed, world)*31
 	}
 	return key
+}
+
+// Two orders lead to one state where they differ only in what no later step and no rule reads.
+func (w *orderWalk) kept(in orderInput) orderInput {
+	in.early = in.early && w.today
+	if w.today || !w.usual {
+		return in
+	}
+	in.ran = false
+	switch {
+	case in.asked || in.unsaid || !in.over:
+	case in.shown:
+		return orderInput{message: in.message, over: true, shown: true}
+	case in.dropped:
+		return orderInput{message: in.message, over: true, dropped: true, late: in.late, echoed: in.echoed || in.started || in.completed}
+	}
+	return in
 }
 
 func (w *orderWalk) write(s *orderState, v reflect.Value) {
@@ -250,7 +282,7 @@ func (w *orderWalk) deliver(s *orderState, m uint8) {
 }
 
 func (w *orderWalk) line(m, copied uint8) delivery {
-	d := delivery{id: strconv.Itoa(int(m)) + "." + strconv.Itoa(int(copied)), content: strconv.Itoa(int(m)), answer: w.answers, correlated: !w.today || w.mistaken}
+	d := delivery{id: strconv.Itoa(int(m)) + "." + strconv.Itoa(int(copied)), content: strconv.Itoa(int(m)), answer: w.answers, correlated: !w.today || w.mistaken, notSaid: !w.today && !w.earlier}
 	switch w.mail[m] {
 	case 'p':
 		d.message = "dispatch-" + strconv.Itoa(int(m))
@@ -290,6 +322,9 @@ func (w *orderWalk) hear(s *orderState, answer InboxAnswer) {
 	}
 	message.answered |= 1 << copied
 	message.doubted = message.doubted || answer.Code == "not_known" && message.held
+	if answer.Code == codeNotSaid {
+		w.unsaid(s, m)
+	}
 	if answer.Code == "withdrawn" {
 		w.unrun(s, m)
 	}
@@ -313,6 +348,27 @@ func (w *orderWalk) hear(s *orderState, answer InboxAnswer) {
 			s.wrong("\"not known\" is said of a message that Claude Code never got, or said that it cancelled")
 		}
 	}
+}
+
+func (w *orderWalk) unsaid(s *orderState, m uint8) {
+	if w.earlier {
+		s.wrong("a plugin that does not read not_said gets it")
+	}
+	if !s.has(func(in orderInput) bool { return in.message == m && !in.dropped }) {
+		s.wrong("a message that Claude Code gave back is called a possible repeat")
+	}
+	s.mail[m].mayRepeat = !w.unmarked
+}
+
+func (w *orderWalk) ask(s *orderState, uuid string) {
+	in := &s.inputs[slices.Index(s.uuids[:s.given], uuid)]
+	if w.today || w.earlier {
+		s.wrong("Claude Code is asked for an input whose plugin does not read the answer")
+	}
+	if in.asked {
+		s.wrong("Claude Code is asked for one input twice at once")
+	}
+	in.asked = true
 }
 
 func (w *orderWalk) hearStop(s *orderState, answer InboxAnswer) {
@@ -366,7 +422,7 @@ func (w *orderWalk) give(s *orderState, m uint8, uuid string) {
 	message := s.mail[m]
 	for _, in := range s.inputs[:s.given] {
 		switch {
-		case w.today || in.message != m || in.dropped:
+		case w.today || in.message != m || in.dropped || message.mayRepeat && uuid != ordersFirst[m]:
 		case in.shown:
 			s.wrong("Claude Code gets a message again that is in the conversation already")
 		case in.over:
@@ -389,6 +445,11 @@ func (w *orderWalk) give(s *orderState, m uint8, uuid string) {
 
 func (s *orderState) row(i uint8, state string) {
 	s.bridge.fromClaude([]byte(`{"type":"command_lifecycle","command_uuid":"` + s.uuids[i] + `","state":"` + state + `"}`))
+}
+
+func (s *orderState) asked(i uint8, isGivenBack bool) {
+	s.inputs[i].asked = false
+	s.bridge.fromClaude([]byte(`{"type":"control_response","response":{"subtype":"success","request_id":"` + cancelPrefix + s.uuids[i] + `","response":{"cancelled":` + strconv.FormatBool(isGivenBack) + `}}}`))
 }
 
 func (s *orderState) echo(i uint8) {
@@ -419,7 +480,7 @@ func (s *orderState) result(turns int, interrupted bool, inputs ...string) {
 func (w *orderWalk) show(s *orderState, i uint8) {
 	in := &s.inputs[i]
 	message := &s.mail[in.message]
-	if message.shown && !w.today {
+	if message.shown && !w.today && !message.mayRepeat {
 		s.wrong("a message stands twice in the conversation")
 	}
 	if in.saidUnrun && !w.today {
@@ -519,6 +580,9 @@ func (w *orderWalk) mailSteps(s *orderState, step func(string, func())) {
 
 func (w *orderWalk) inputSteps(s *orderState, i uint8, step func(string, func())) {
 	in, name, uuid := &s.inputs[i], s.name(i), s.uuids[i]
+	if in.asked {
+		w.askedSteps(s, i, step)
+	}
 	if in.queued && in.passed && !in.over && !in.dropped && !in.echoed && !in.shown {
 		step("Claude Code says that "+name+" is completed, and sends no result of its own", func() {
 			in.completed = true
@@ -553,6 +617,28 @@ func (w *orderWalk) inputSteps(s *orderState, i uint8, step func(string, func())
 	}
 }
 
+func (w *orderWalk) askedSteps(s *orderState, i uint8, step func(string, func())) {
+	in, name := &s.inputs[i], s.name(i)
+	step("Claude Code answers that it does not give back "+name, func() { s.asked(i, false) })
+	if in.dropped || in.started || in.shown || in.completed {
+		return
+	}
+	giveBack := func() { in.dropped, in.late, in.unsaid = true, true, false }
+	step("Claude Code cancels "+name+", and answers that it gives it back", func() {
+		giveBack()
+		s.row(i, "cancelled")
+		s.asked(i, true)
+	})
+	if w.usual {
+		return
+	}
+	step("Claude Code answers that it gives back "+name+", and then says that it is cancelled", func() {
+		giveBack()
+		s.asked(i, true)
+		s.row(i, "cancelled")
+	})
+}
+
 func (w *orderWalk) freshSteps(s *orderState, i uint8, step func(string, func())) {
 	in, name, uuid := &s.inputs[i], s.name(i), s.uuids[i]
 	if !in.echoed {
@@ -566,6 +652,9 @@ func (w *orderWalk) freshSteps(s *orderState, i uint8, step func(string, func())
 			w.show(s, i)
 			s.echo(i)
 		})
+	}
+	if !in.echoed && s.ownTurn && !w.today {
+		step("Claude Code takes "+name+" into the turn that runs, and has not echoed it yet", func() { w.show(s, i) })
 	}
 	if !s.ownTurn && !s.has(func(other orderInput) bool { return other.started && !other.over }) {
 		step("Claude Code starts "+name, func() { s.start(i) })
@@ -628,6 +717,8 @@ func (w *orderWalk) runningSteps(s *orderState, i uint8, step func(string, func(
 		step("Claude Code says that "+name+" is completed, before its result", func() { w.complete(s, i) })
 	}
 	switch {
+	case in.shown && !in.echoed:
+		step("Claude Code echoes "+name+", which it took into its turn", func() { s.echo(i) })
 	case in.shown:
 	case in.echoed:
 		step(name+" goes into the conversation", func() { w.show(s, i) })
@@ -652,6 +743,12 @@ func (w *orderWalk) lateSteps(s *orderState, i uint8, step func(string, func()))
 	in, name := &s.inputs[i], s.name(i)
 	if in.ran && in.echoed && !in.completed && !w.usual {
 		step("Claude Code says that "+name+" is completed, after its result", func() { w.complete(s, i) })
+	}
+	if in.shown && !in.echoed && in.unsaid {
+		step("Claude Code echoes "+name+" after the result that named it", func() {
+			in.unsaid = false
+			s.echo(i)
+		})
 	}
 	if in.shown {
 		return
@@ -682,6 +779,12 @@ func (w *orderWalk) lateSteps(s *orderState, i uint8, step func(string, func()))
 			in.over, in.unsaid = false, false
 			w.show(s, i)
 			s.echo(i)
+		})
+	}
+	if !in.echoed && s.ownTurn && !w.today {
+		step("Claude Code takes "+name+" late into the turn that runs, and has not echoed it yet", func() {
+			in.over, in.unsaid = false, false
+			w.show(s, i)
 		})
 	}
 	if !s.ownTurn && !s.has(func(other orderInput) bool { return other.started && !other.over }) {
@@ -788,10 +891,10 @@ func (w *orderWalk) lifeSteps(s *orderState, step func(string, func())) {
 	}
 }
 
-func (w *orderWalk) rest(path []uint8) string {
-	s := w.at(path)
+func (w *orderWalk) rest(s *orderState, path []uint8) string {
 	busy := func(in orderInput) bool { return !in.over }
-	if s.stopping || s.ownTurn || s.has(busy) {
+	isAsked := func(in orderInput) bool { return in.asked }
+	if s.stopping || s.ownTurn || s.has(busy) || s.has(isAsked) {
 		return ""
 	}
 	if w.today {
@@ -813,6 +916,9 @@ func (w *orderWalk) rest(path []uint8) string {
 		if message.open != 0 && !unsaid {
 			return "a request waits for ever, though Claude Code said what became of the message"
 		}
+		if message.open != 0 && !w.earlier {
+			return "a request waits until Claude Code ends, and nobody asked for its message back"
+		}
 		if message.taken && !message.shown && !unsaid {
 			return "\"taken\" is said of a message that Claude Code then cancelled, so the plugin waits for ever for its line"
 		}
@@ -824,8 +930,14 @@ func (w *orderWalk) rest(path []uint8) string {
 			if again.fault == "" && w.comesAgain(again.mail[m]) {
 				w.do(again, func() { w.deliver(again, m) })
 			}
-			for again.fault == "" && again.has(busy) {
-				w.do(again, func() { w.run(again, again.given-1) })
+			for again.fault == "" && (again.has(busy) || again.has(isAsked)) {
+				w.do(again, func() {
+					if i := slices.IndexFunc(again.inputs[:again.given], isAsked); i >= 0 {
+						again.asked(uint8(i), false)
+						return
+					}
+					w.run(again, again.given-1)
+				})
 			}
 		}
 		if again.fault != "" {
@@ -882,12 +994,16 @@ func (w *orderWalk) all(most int) (states int, faults []*orderFault) {
 			path = append(path, at.step)
 		}
 		slices.Reverse(path)
-		if text := w.rest(path); text != "" {
+		state := w.at(path)
+		if text := w.rest(state, path); text != "" {
 			fails(path, "(nothing else happens)", text)
 			continue
 		}
-		for number := range w.steps(w.at(path)) {
-			next := w.at(path)
+		for number := range w.steps(state) {
+			next := state
+			if number > 0 {
+				next = w.at(path)
+			}
 			step := w.steps(next)[number]
 			w.do(next, step.change)
 			if next.fault != "" {
@@ -927,6 +1043,7 @@ var orderRows = []orderRow{
 	{name: "a person's message and a new pod", mail: "p", copies: 1, pods: 1, stops: 1, turns: 1, usual: true},
 	{name: "two messages of a person", mail: "pp", stops: 1, usual: true},
 	{name: "a card before a person's message", mail: "cp", stops: 1, usual: true},
+	{name: "a plugin that does not read not_said, a person's message", mail: "p", copies: 1, breaks: 1, stops: 1, turns: 1, usual: true, earlier: true},
 	{name: "today's plugin, a person's message", mail: "p", copies: 1, stops: 1, turns: 1, today: true},
 	{name: "today's plugin, a card before a person's message", mail: "cp", stops: 1, today: true, usual: true},
 	{name: "today's plugin, two messages of a person", mail: "pp", stops: 1, today: true, usual: true},
@@ -937,6 +1054,7 @@ var wideOrderRows = []orderRow{
 	{name: "every order of a card", mail: "c", copies: 1, breaks: 1, pods: 1, stops: 1, turns: 1},
 	{name: "every order of two messages of a person", mail: "pp", stops: 1},
 	{name: "every order of a card before a person's message", mail: "cp", stops: 1},
+	{name: "a plugin that does not read not_said, every order of a person's message", mail: "p", copies: 1, breaks: 1, pods: 1, stops: 1, turns: 1, earlier: true},
 	{name: "today's plugin, every order of two messages of a person", mail: "pp", stops: 1, today: true},
 	{name: "today's plugin, every order of a card before a person's message", mail: "cp", stops: 1, today: true},
 	{name: "two copies and two Stops", mail: "p", copies: 2, breaks: 2, stops: 2, turns: 1},
@@ -985,6 +1103,7 @@ func TestTheWalkSeesAFault(t *testing.T) {
 	}{
 		{orderRow{name: "a later copy does not name the first input", mail: "p", copies: 1, breaks: 1, unnamed: true}, "Claude Code gets a message again that is in the conversation already"},
 		{orderRow{name: "Claude Code cancels a message, and never sends a result", mail: "p", noResult: true}, "the bridge holds a turn open that Claude Code has ended"},
+		{orderRow{name: "a repeat does not say that it may be one", mail: "p", copies: 1, unmarked: true}, "Claude Code gets a message again after a step that ended without saying whether it took the message"},
 		{orderRow{name: "the bridge takes today's plugin for the new one", mail: "p", stops: 1, today: true, mistaken: true}, "today's plugin gets the code not_known, which it takes for an error"},
 	} {
 		t.Run(control.row.name, func(t *testing.T) {
@@ -1109,7 +1228,7 @@ func orderAnswers(t *testing.T, today bool) (rows []string) {
 					w.take(t, s, ordersOwn)
 				}
 				if comes {
-					d := delivery{id: "1.1", message: "dispatch-0", content: "1", answer: w.answers, correlated: !today}
+					d := delivery{id: "1.1", message: "dispatch-0", content: "1", answer: w.answers, correlated: !today, notSaid: !today}
 					if !today {
 						d.uuid, d.repeats = line.uuid, line.repeats
 					}

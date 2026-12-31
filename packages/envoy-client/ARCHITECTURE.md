@@ -11,12 +11,12 @@ This package has no `AGENTS.md`.
 
 - Inbound delivery: the envelope renderer, divided into named steps (the envelope read, the Dispatch frame, the event card, its record and the bounded encoding), the session end of the listener's consumer relay ("Session consumers" in `packages/envoy/docs/architecture.md`), the delivery ledger, durable host records and the topic policy the hosts share.
   A host keeps for itself only how it shows a card, warns and persists, but the Oh My Pi plugin holds more of the records than that (below).
-  The Oh My Pi and Codex plugins keep durable host records (`src/host/`).
-  The Claude Code plugin does not yet: it still answers a repeat from the delivery ledger.
+  The Oh My Pi, Claude Code and Codex plugins keep durable host records (`src/host/`).
+  A Claude Code session keeps none where its Envoy id is not the id of its transcript, or where it runs beside a Legion bridge that is older than the plugin; there it answers a repeat from the delivery ledger.
   With records, a host adapter stores them and finds or confirms exact conversation rows, shared policy decides whether a delivery is handled, and the ledger's saved file or entries are read only to take them over.
   The running part of the records is in each plugin and not in this package: in Oh My Pi's, `packages/pi-envoy/src/record-runtime.ts` joins the shared delivery, store hold and outage line to one session's journal, waits for a message's own line, and saves the follows, the relay position and each loss that the agent was told.
   The same plugin holds a few rules on the records that are not about Oh My Pi, such as which hand-overs of an earlier process have no end yet (`packages/pi-envoy/src/host-records.ts` and `packages/pi-envoy/extensions/envoy.ts`).
-  Codex's running part is `packages/claude-envoy/src/claude-record-delivery.ts`.
+  The running part of Claude Code and Codex is `packages/claude-envoy/src/claude-record-delivery.ts`.
 
 - Role mail (`src/native/`): the session's side of the role service, by which a session holds a role, reads its mailbox and confirms what its host has handled.
   "Role mail" below says how it is divided.
@@ -53,6 +53,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   While the records do not answer, one hold (`createStoreHold`) stops the whole session: no other message shows, no command or side question starts, and nothing is answered `done`, since what the session handles then could not be recorded and would come again.
   One caller asks the store for all of them, so the store is not asked once per message.
   A call that the store leaves open for more than a few seconds counts as no answer too, so a lock that another process keeps, or a sync that hangs, holds the session and is told like a refusal.
+  The agent is told after a minute without an answer, and that minute starts again at each answer, so a call from before an answer never tells again of an outage that is over.
+  The time that a host's records were silent counts from the question, not from the refusal, and calls that overlap count once (`createStoreSilence`).
   A row that changed or is gone is an answer of the store, so it holds only its own message.
 
 - One function, `hostRecord` (`src/host/records.ts`), makes each record of a host.
@@ -65,14 +67,14 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Two cases are left to the client: it asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
   Dispatch's `reply` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
   A follow-up on a message is known by its text: Dispatch stores the same words of the same session under the same answer once.
-  Codex saves the answer to a side question and the outcome of a command before it sends it, as an `owed` record with one idempotency key.
+  Claude Code and Codex save the answer to a side question and the outcome of a command before they send it, as an `owed` record with one idempotency key.
   If the process ends before Dispatch has it, the next one that gets the message sends exactly that text under that key.
   It asks the model nothing again, and it does not say that the outcome is not known.
   Only a copy with the same words gets that answer, in whichever mode it comes, and an answer that is ready waits at most five seconds for its save, since a person must not wait for the session's store.
   A direct post has only the key, which Dispatch forgets after 24 hours, so a copy that comes later than that can post its answer a second time.
   Where Dispatch refuses the answer for good, the agent gets a notice with the text, and the host records the outcome only once a kill cannot lose that notice.
   If an earlier try may have stored the answer, the notice says so and tells the agent to read the conversation first.
-  After a restart, Codex's notice for a saved answer says so too, since the earlier process can have sent it.
+  After a restart, the notice of Claude Code and Codex for a saved answer says so too, since the earlier process can have sent it.
   Oh My Pi no longer knows of that try after a restart, so there the notice gives only the refusal.
   Oh My Pi writes a notice's row only after it took the notice, so there the plugin first saves the notice as an entry of the journal that also holds the record.
   A notice names the attempt that it is about and its recipient, so a restart finds its row and shows it no second time.
@@ -80,10 +82,20 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   That notice goes out beside the tries, since a session can take it only after a long turn, or not at all, and the answer must still go.
   A host needs no retry and no notice of its own for these answers: once the outcome is on record, a repeat of the frame sends nothing.
 
+- A person's request to unsubscribe has one owner for every host with records, `createRemovals` (`src/host/removals.ts`): the host only says what it follows, how it saves, and how it asks the listener.
+  A request is known by its event id, so it ends a follow once, and a follow made later stays, also when the same request comes again after a crash.
+  A removal event without an id ends no follow, and the log names its topics.
+  One record, `removal` with the state `taken-out`, both notes the request and takes the topics out of the saved follows (`savedFollows`), so no kill falls between the two.
+  The host ends its own follows before it waits for that save, and the listener is asked in the meantime, so an unsubscribe also ends a follow while the records do not answer.
+  The listener's answer is saved only after that record, and the notice stays unanswered until then, so a kill in between brings it again.
+  The report to Dispatch waits for the listener's confirmation, and no message waits for the question, the unfollow or the report.
+  Every page of open requests is read before a report goes out, since each report moves the later rows up.
+
 - Handled identities stay for the conversation's lifetime without count eviction.
   One function, `repeats` (`src/host/identity.ts`), decides whether a copy is a message that a host with records already holds: against the records, a delivery in work, a line whose record a crash lost, and a line of an earlier release.
   It compares the names of the two copies (`namesOf`), and an index only finds candidates for it.
   Event ids and eligible dedupe keys are source-bound; session mail also binds the sender and the SHA-256 of the exact words.
+  The listener makes its notice of a too large message anew for each copy, with another id and other numbers, so that notice is known by the id of the message it stands for (`frameIdentity`).
   The words themselves stand in the card alone: a host's file can hold the record of a message that was meant for another agent.
   The names of a session's message leave its source out, since its card does not print one.
   A session can have the name of a source, so a card that prints such a name and wants no reply fits both, and it is read as the session's: that identity also holds the words' digest, and so hides no event of the source.
@@ -99,19 +111,20 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The names are therefore a stored form: once a build has shipped, a changed name shows each message again that only its card remembers.
   A host that waits for a message's own line asks `findRow`, and only the delivery of a new copy asks `findRepeat`: the line of a Retry hides a third copy, but it does not show that the first attempt was seen.
   A Stop's not-known outcome replaces a withdrawal saved for the same attempt, since a withdrawal that the Stop could not save in time can still reach the records first.
-  A command is decided where it starts (`begin`), by the id of its message alone: the records are read again there, one start at a time, and once any copy has started, no other one runs, whatever words, mode, attempt or recipient it names.
+  A command is decided where it starts (`begin`), by the id of its message alone: the look for an earlier start and the save of this one are one locked step of the store (`appendIf`), so once any copy has started, no other one runs, whatever words, mode, attempt or recipient it names.
   Before that, only a copy of the same attempt or key is kept from its start: a Retry with a key of its own is a message of its own, so the host asks Dispatch for it, and shows it as a card where Dispatch refuses.
   A Stop that took back one copy of an attempt holds for each other copy of it, so the person who reads "not run" is not wrong a moment later.
   A message stays open until its start is saved, and a Stop takes it back there (`takeBack`), whatever it waits for: a host keeps no list of its own that a message leaves earlier.
 
 - Record projection validates an append batch before exposing any of it.
   Adapters commit the bytes before publishing the prepared projection.
+  `hostRecord` makes every record and throws `InvalidRecordError` for one that its schema refuses, so no store is asked again and again to save it; a frame that ends so is answered as done, with one log line.
   Optional unknown records remain byte-for-byte intact, and unsupported required records or unreadable initialized storage stop handling rather than become an empty history.
   A new value in a kind that an older build knows stops that build, also with `required: false`, so a session would take no mail after a rollback.
   So a build that adds an outcome, a mode or a follow operation gives that record the next `format`, and `required: false` where an older build may go on without it.
   The older build then keeps the record's bytes and knows nothing of it: it can show that message again.
   `computeLegacyTakeover` makes the records of completed legacy effects and replaces the follows at each detected older-writer takeover, and its records have new ids each time.
-  What an earlier release marked as taken, where no line names the message, hides nothing by itself in Codex, and the words decide when a copy comes (`src/taken-lines.ts` of claude-envoy).
+  What an earlier release marked as taken, where no line names the message, hides nothing by itself in Claude Code and Codex, and the words decide when a copy comes (`src/taken-lines.ts` of claude-envoy).
   The copy stays hidden, and its sender is told, where an unnamed line from five minutes before the note until the upgrade holds its words or Dispatch's present ones, or where that cannot be read.
   The lookback allows for a note written after the message's line.
   A command is never decided by words: what was noted does not run again, also after 72 hours, and the sender is told that its result is not known.

@@ -97,7 +97,7 @@ function connectInbox(
   return socket
 }
 
-interface InboxCapabilities {
+export interface InboxCapabilities {
   readonly inputUuid: boolean
   readonly correlatedAnswers: boolean
 }
@@ -119,12 +119,16 @@ interface InboxRepeatPending {
 
 type InboxNotificationOutcome = ChannelNotificationOutcome | InboxNotKnown | InboxRepeatPending
 
-class InboxCapabilityMissingError extends Error {
+export class InboxCapabilityMissingError extends Error {
   override readonly name = "InboxCapabilityMissingError"
 
   constructor(readonly capability: keyof InboxCapabilities) {
     super(`the Legion inbox does not offer ${capability}`)
   }
+}
+
+export class MessageUnsaidError extends Error {
+  override readonly name = "MessageUnsaidError"
 }
 
 export interface InboxNotifier {
@@ -231,10 +235,10 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
 
   const send = (connection: Connection, delivery: Delivery): void => {
     const { notification, settle } = delivery
-    const { inputUuid, messageId } = notification
+    const { inputUuid, messageId, readsNotSaid } = notification
     const awaitsCapabilities =
       connection.capabilities === undefined &&
-      (inputUuid !== undefined || (negotiates && messageId !== undefined))
+      (inputUuid !== undefined || readsNotSaid === true || (negotiates && messageId !== undefined))
     if (
       awaitsCapabilities ||
       connection.held.length > 0 ||
@@ -260,6 +264,7 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
         carried: notification.carried,
         inputUuid,
         repeats: notification.repeats,
+        notSaid: readsNotSaid,
       },
       {
         answered: (answer, line) => {
@@ -269,9 +274,13 @@ export function createInboxNotifier(socketPath: string): InboxNotifier {
             return
           }
           const reason = typeof answer["error"] === "string" ? answer["error"] : `answered ${line}`
-          settle.reject(new Error(`the Legion inbox refused delivery ${id}: ${reason}`))
+          const refusal = `the Legion inbox refused delivery ${id}: ${reason}`
+          settle.reject(
+            answer["code"] === "not_said" ? new MessageUnsaidError(refusal) : new Error(refusal),
+          )
         },
-        failed: settle.reject,
+        failed: (error) =>
+          settle.reject(readsNotSaid === true ? new MessageUnsaidError(error.message) : error),
       },
     )
   }
