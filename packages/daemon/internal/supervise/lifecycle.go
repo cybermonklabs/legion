@@ -328,6 +328,8 @@ func (c Claim) RunsNothing() bool { return RunsNothingState(c.State) }
 
 func (c Claim) Gone() bool { return IsGone(c.State) }
 
+// Retree re-points a claim that runs nothing to tree. A Standing on ctx is judged under the machine's lock
+// before the claim moves: one that no longer holds refuses the move with ErrStepLeft.
 func (m *Machine) Retree(ctx context.Context, tree string) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -340,6 +342,9 @@ func (m *Machine) Retree(ctx context.Context, tree string) error {
 	}
 	if !m.claim.RunsNothing() {
 		return wait.Errorf("re-point claim %s from tree %s to %s: it is %s there", m.claim.Token, m.claim.Tree, tree, m.claim.State)
+	}
+	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
+		return err
 	}
 	m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", tree)
 	m.claim.Tree, m.claim.TreeEpoch = tree, 0

@@ -3744,6 +3744,10 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 }
 
 func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
+	return r.stopElsewhereWhile(ctx, issue, nil)
+}
+
+func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, stands func(context.Context) (bool, error)) error {
 	var running []string
 	var left []string
 	for _, machine := range r.claimsOfIssue(issue.Key) {
@@ -3751,7 +3755,11 @@ func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
 		if tree == issue.Tree {
 			continue
 		}
-		still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{})
+		ending := ctx
+		if stands != nil {
+			ending = supervise.Standing(ctx, stands)
+		}
+		still, stopped, err := r.stopCarried(ending, machine, issue, supervise.RequestEnd{})
 		if err != nil {
 			return err
 		}

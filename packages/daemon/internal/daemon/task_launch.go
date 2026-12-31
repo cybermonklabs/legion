@@ -330,15 +330,6 @@ func (w *workflowRuntime) deferTaskRead(issue string, revision int64, why string
 }
 
 func (w *workflowRuntime) stopTaskIssueElsewhere(ctx context.Context, snapshot dispatch.WorkflowSnapshot, issue, tree string) (bool, error) {
-	placed, err := w.bootStore.IssueTree(ctx, issue)
-	if err != nil {
-		return false, err
-	}
-	if placed != tree {
-		w.deferTaskRead(snapshot.Issue, snapshot.Revision, "its issue moved after the launch read the issue's tree",
-			fmt.Errorf("%s is placed in tree %s, not in tree %s that the launch read", issue, placed, tree))
-		return true, nil
-	}
 	machines := w.outbox.claimsOfIssue(issue)
 	var left []string
 	for _, machine := range machines {
@@ -346,17 +337,21 @@ func (w *workflowRuntime) stopTaskIssueElsewhere(ctx context.Context, snapshot d
 			left = append(left, fmt.Sprintf("%s:%s in tree %s", c.Token, c.State, c.Tree))
 		}
 	}
+	stands := w.placedIn(issue, tree)
+	var acted error
 	if len(left) > 0 {
-		if err := w.outbox.stopElsewhere(ctx, record.Issue{Key: issue, Tree: tree}); err != nil {
-			return false, err
-		}
+		acted = w.outbox.stopElsewhereWhile(ctx, record.Issue{Key: issue, Tree: tree}, stands)
 	}
-	for _, machine := range machines {
-		if c := machine.View().Claim; c.Tree != tree && c.RunsNothing() && !c.Gone() {
-			if err := machine.Retree(ctx, tree); err != nil {
-				return false, err
-			}
-		}
+	if acted == nil {
+		acted = retreeDormantClaims(ctx, machines, tree, stands)
+	}
+	if errors.Is(acted, supervise.ErrStepLeft) {
+		w.deferTaskRead(snapshot.Issue, snapshot.Revision, "its issue moved after the launch read the issue's tree",
+			fmt.Errorf("%s is no longer placed in tree %s that the launch read: %w", issue, tree, acted))
+		return true, nil
+	}
+	if acted != nil {
+		return false, acted
 	}
 	if len(left) == 0 {
 		return false, nil
@@ -364,6 +359,24 @@ func (w *workflowRuntime) stopTaskIssueElsewhere(ctx context.Context, snapshot d
 	w.deferTaskRead(snapshot.Issue, snapshot.Revision, "the workers of its issue in a tree the issue left ended",
 		fmt.Errorf("%s is placed in tree %s; ended %s", issue, tree, strings.Join(left, ", ")))
 	return true, nil
+}
+
+func (w *workflowRuntime) placedIn(issue, tree string) func(context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		placed, err := w.bootStore.IssueTree(ctx, issue)
+		return placed == tree, err
+	}
+}
+
+func retreeDormantClaims(ctx context.Context, machines []*supervise.Machine, tree string, stands func(context.Context) (bool, error)) error {
+	for _, machine := range machines {
+		if c := machine.View().Claim; c.Tree != tree && c.RunsNothing() && !c.Gone() {
+			if err := machine.Retree(supervise.Standing(ctx, stands), tree); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (w *workflowRuntime) taskTreeHold(ctx context.Context, issue string, c supervise.Claim) error {
