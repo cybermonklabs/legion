@@ -1252,6 +1252,55 @@ describe("a person's card under a Stop", () => {
     await settled();
   };
 
+  const twoVersions = (mayBeRepeat = false) => {
+    const held = harness();
+    const became = [2, 3].map((event) => {
+      const noting = notingClaim();
+      const turn: HandedTurn = {
+        ...turnOf(frameOf(event), noting.claim, "card"),
+        delivery: { ...delivering("m-1", { resource: "message" }), attempt: 2 },
+        mayBeRepeat: mayBeRepeat && event === 3,
+      };
+      const { identity, claim, delivery } = turn;
+      held.frames.sendCard("s1", `card ${event}`, "aside", identity, claim, delivery, true, turn);
+      return noting.became;
+    });
+    return { ...held, became };
+  };
+
+  test("and its corrected version are both saved as withdrawn, and neither is handed again", async () => {
+    const { frames, handed, told, became } = twoVersions();
+
+    expect(await frames.turnWithdrawn(TAG, REASON, saveStop)).toBe(true);
+    await twoMoments(frames);
+
+    expect(became).toEqual([["withdrawn"], ["withdrawn"]]);
+    expect(handed).toHaveLength(2);
+    expect(told).toEqual([]);
+  });
+
+  test("and its corrected version are told once as not known where one may be a repeat", async () => {
+    const { frames, handed, told, toldAsWithdrawn, became } = twoVersions(true);
+
+    expect(await frames.turnWithdrawn(TAG, REASON, saveStop)).toBe(false);
+    await twoMoments(frames);
+
+    expect(told).toHaveLength(1);
+    expect(toldAsWithdrawn).toEqual([false]);
+    expect(became).toEqual([["stop-not-known"], ["stop-not-known"]]);
+    expect(handed).toHaveLength(2);
+  });
+
+  test("and its corrected version, both written and unread at a Stop, are told once", async () => {
+    const { frames, toldUnread } = twoVersions();
+    for (const event of [2, 3]) await frames.written({ card: frameOf(event) });
+
+    frames.unreadStopped("s1");
+    await settled();
+
+    expect(toldUnread).toEqual([TAG]);
+  });
+
   test("is handed and listed under its attempt, apart from a typed one and from a card of nobody", () => {
     const { frames, handed } = carding();
     const post = delivering("post-1", { resource: "comment", direct: true });

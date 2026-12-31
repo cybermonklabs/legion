@@ -1438,6 +1438,50 @@ describe("a Stop where a person's card waits beside another agent's and an issue
       })()
   );
 
+  test.each([
+    { first: "waits as well", isTaken: false },
+    { first: "was taken by a run", isTaken: true },
+  ])(
+    "ends a message and its corrected version, where the first $first, and the person reads one line",
+    async ({ isTaken }) =>
+      await inRow(async () => {
+        const host = await bootRecordedHost(`card-corrected-${isTaken}`, new ConfirmedJournal(), {
+          dispatch: acceptedBefore(),
+        });
+        await host.startTurn();
+        const first = host.relay(1, retry);
+        await queuedCards(host, 1);
+        if (isTaken) host.loseQueued(`${RECORDED_MESSAGE}#2`);
+        const corrected = personMail({
+          attempt: 2,
+          mode: "aside",
+          body: "Where is the new dashboard?",
+          editedAt: new Date().toISOString(),
+          event: "dispatch-send-2-corrected",
+        });
+        const second = host.relay(2, corrected);
+        await queuedCards(host, isTaken ? 1 : 2);
+        const withdrawn = await host.pressStop();
+        await host.abortTurn();
+        await until(
+          "the Stop's answer",
+          rowProbe(() => host.stopAnswers().length > 0)
+        );
+        expect(withdrawn()).toEqual(isTaken ? [] : [RECORDED_MESSAGE]);
+
+        await host.endTurn();
+        for (let beat = 0; beat < 4; beat += 1) await host.beat();
+        for (const inbox of [first, second]) await settlement(host, inbox);
+        expect([first, second].map(host.settled)).toEqual([["done"], ["done"]]);
+        expect(host.queuedCards()).toBe(0);
+        expect(reached(host)).toBe(0);
+        expect(host.shown("Where is the new dashboard?")).toEqual([]);
+        expect(host.dispatch.replies).toEqual(
+          isTaken ? [toldNotKnown(RECORDED_MESSAGE, false, 2)] : []
+        );
+      })()
+  );
+
   test(
     "tells the person on an Oh My Pi that keeps no tag on a card that the outcome is not known, and a card that the abort drops still shows",
     inRow(async () => {

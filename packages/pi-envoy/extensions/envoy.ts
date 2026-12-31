@@ -7594,8 +7594,10 @@ function installAgentStream(
       }
       for (const [tag, { delivery, via }] of tagged) {
         if (removed.some(({ from }) => "tag" in from && from.tag === tag)) continue;
-        if (withdrawn.has(tag)) removed.push({ delivery, from: { tag } });
-        else if (via === "typed" || queue.taken.includes(tag)) unplaced.push(tag);
+        const isTaken = queue.taken.includes(tag);
+        const isBack = withdrawn.has(tag) && !(via === "card" && isTaken);
+        if (isBack) removed.push({ delivery, from: { tag } });
+        else if (via === "typed" || isTaken) unplaced.push(tag);
       }
     } catch (error) {
       logger.warn("envoy: could not withdraw queued Dispatch inputs for Stop", {

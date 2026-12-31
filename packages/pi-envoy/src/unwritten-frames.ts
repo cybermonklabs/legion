@@ -241,11 +241,13 @@ export class UnwrittenFrames {
   }
 
   async turnStopped(tag: string, save: (turn: HandedTurn) => Promise<void>): Promise<void> {
-    const found = this.#tagged(tag);
-    if (found === undefined) return;
-    found.waiting.stop = "saving";
-    await save(found.turn);
-    found.waiting.stop = "saved";
+    await Promise.all(
+      this.#tagged(tag).map(async ({ turn, waiting }) => {
+        waiting.stop = "saving";
+        await save(turn);
+        waiting.stop = "saved";
+      })
+    );
   }
 
   cardsStopped(
@@ -279,10 +281,15 @@ export class UnwrittenFrames {
     save: (turn: HandedTurn) => Promise<void>
   ): Promise<boolean> {
     const found = this.#tagged(tag);
-    if (found === undefined) return false;
     this.#turns.delete(tag);
-    this.#stopAwaitingWrite(found.waiting);
-    return await this.withdrawUnhanded(found.turn.delivery.id, found.turn, reason, save);
+    for (const { waiting } of found) this.#stopAwaitingWrite(waiting);
+    const mayBeRepeat = found.some(({ turn }) => turn.mayBeRepeat === true);
+    const ends = await Promise.all(
+      found.map(({ turn }) =>
+        this.withdrawUnhanded(turn.delivery.id, { ...turn, mayBeRepeat }, reason, save)
+      )
+    );
+    return ends.length > 0 && ends.every((isSaved) => isSaved);
   }
 
   async withdrawUnhanded(
@@ -375,9 +382,13 @@ export class UnwrittenFrames {
   }
 
   unreadStopped(sessionID: string): void {
+    const told = new Set<string>();
     for (const card of this.#unread) {
       if (card.sessionID !== sessionID) continue;
       this.#unread.delete(card);
+      const attempt = handledAttemptKey(card.delivery.id, card.delivery.attempt);
+      if (told.has(attempt)) continue;
+      told.add(attempt);
       void this.#tellUnreadStopped(card);
     }
   }
@@ -592,11 +603,12 @@ export class UnwrittenFrames {
 
   #tagged(
     tag: string
-  ): { readonly turn: HandedTurn; readonly waiting: UnwrittenCard | UnwrittenTurn } | undefined {
+  ): readonly { readonly turn: HandedTurn; readonly waiting: UnwrittenCard | UnwrittenTurn }[] {
     const typed = this.#turns.get(tag);
-    if (typed !== undefined) return { turn: typed, waiting: typed };
-    const card = this.#cards.find((each) => each.tag === tag);
-    return card?.turn === undefined ? undefined : { turn: card.turn, waiting: card };
+    if (typed !== undefined) return [{ turn: typed, waiting: typed }];
+    return this.#cards.flatMap((card) =>
+      card.tag !== tag || card.turn === undefined ? [] : [{ turn: card.turn, waiting: card }]
+    );
   }
 
   #takeTurn(messageID: string): UnwrittenTurn | undefined {
