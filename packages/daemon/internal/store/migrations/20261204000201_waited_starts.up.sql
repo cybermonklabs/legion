@@ -52,8 +52,8 @@
 -- again, with no wait and nothing kept on any task. What the two ways back cost: a step that waits
 -- for its agent at the rollback reads under the release before as a running step whose start is
 -- due, and it starts with no phase its move left, no report and no move back.
--- Run it in its place among the ways back the store's recorded application order determines
--- ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md), only where recorded and absent from
+-- Run it in its place among the ways back the store's recorded application order determines,
+-- only where recorded and absent from
 -- the destination release.
 --
 -- begin;
