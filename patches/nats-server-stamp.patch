@@ -1,0 +1,9 @@
+--- a/server/BUILD.bazel
++++ b/server/BUILD.bazel
+@@ -1,4 +1,6 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++load("@@//bazel/go:nats_server_stamp.bzl", "NATS_SERVER_GIT_COMMIT")
+ 
+ go_library(
+     name = "server",
++    x_defs = {"github.com/nats-io/nats-server/v2/server.gitCommit": NATS_SERVER_GIT_COMMIT},

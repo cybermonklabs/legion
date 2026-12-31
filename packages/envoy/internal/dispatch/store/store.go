@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
@@ -38,6 +39,8 @@ type Store struct {
 	searchItemsQueueFiles      atomic.Int64
 	searchItemsQueueFilesFirst atomic.Bool
 	recipientsCatchUp          recipientsCatchUp
+	processNamed               sync.Once
+	processName                string
 	system                     *Store
 	owable                     struct {
 		once    sync.Once
@@ -55,6 +58,7 @@ type storeSettings struct {
 	beforeSearchIndexStepCommit    func(ctx context.Context, tx pgx.Tx) error
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
+	readRoleName                   string
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	searchIndexHooks               searchIndexHooks
@@ -307,6 +311,8 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	advisorystore.TracePool(config)
+	advisorystore.RefreshLiftedPrepares(config.ConnConfig)
 	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
 	cancelOnRequestAbort(config)
@@ -318,6 +324,8 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	advisorystore.TraceConn(config)
+	advisorystore.RefreshLiftedPrepares(config)
 	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil
@@ -605,6 +613,11 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, err
 		}
 		plan = pgmigrate.PlanRun(migrations, recorded, selected)
+	}
+	if len(plan.Steps) > 0 && recorded[readRoleMigration] {
+		if err := s.ensureReadRole(ctx, run); err != nil {
+			return applied, err
+		}
 	}
 	step := &indexBuildStep{budget: s.budget}
 	for _, migration := range plan.Steps {

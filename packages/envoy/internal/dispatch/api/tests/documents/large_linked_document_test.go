@@ -33,7 +33,7 @@ func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) 
 	}
 	baseForm := func(t *testing.T, markdown string) string {
 		t.Helper()
-		tree, _, err := pmdoc.ParseWritten(markdown, nil)
+		tree, _, _, err := pmdoc.ParseWritten(markdown, nil)
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}

@@ -55,7 +55,7 @@ func FindHeading(doc *Node, title string, occurrence *int) (Range, error) {
 }
 
 func ParseForWrite(markdown string, live *Node) (*Node, error) {
-	doc, _, err := ParseWritten(markdown, live)
+	doc, _, _, err := ParseWritten(markdown, live)
 	return doc, err
 }
 
