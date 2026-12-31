@@ -52,11 +52,13 @@ cat "$dir/manifest.json"
 // With no parent, a partial read alone gives parent-missing and an unreadable index gives source.
 // In one case central's index stays malformed: west supplies the parent and publishes, central's
 // own publication read fails, and the run keeps its typed line, names the failed region and still
-// matches the store's integrity failure. The planted text, which the store library copies into its
-// own errors, reaches neither the run result, nor the Job's error, which main prints to the pod's
-// stderr, nor the pod's stderr itself. Execute has no stdout writer. The same holds for a listed
-// parent whose manifest decode fails during the download: that error keeps the region and
-// generation and no manifest bytes.
+// matches the store's integrity failure. In another, central's index turns malformed after the
+// publication's append: the Job publishes in both regions, and the prune that follows fails and is
+// named on the pod's stderr with central's bucket. The planted text, which the store library
+// copies into its own errors, reaches neither the run result, nor the Job's error, which main
+// prints to the pod's stderr, nor the pod's stderr itself. Execute has no stdout writer. The same
+// holds for a listed parent whose manifest decode fails during the download: that error keeps the
+// region and generation and no manifest bytes.
 //
 // Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process environment.
 func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
@@ -92,6 +94,7 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 		plantManifest bool
 		central       string
 		persistent    bool
+		afterAppend   bool
 		outcome       string
 		reason        string
 	}{
@@ -99,6 +102,7 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 		{name: "partial central read and a parent", westParent: true, central: "partial", reason: "index-partial"},
 		{name: "partial central read persists during publication", westParent: true, central: "partial", persistent: true, reason: "index-partial"},
 		{name: "unreadable central index and a parent", westParent: true, central: "unreadable", reason: "index-unreadable"},
+		{name: "central index turns malformed after the append", westParent: true, afterAppend: true},
 		{name: "complete reads and no parent", outcome: "parent-missing"},
 		{name: "partial central read and no parent", central: "partial", outcome: "parent-missing", reason: "index-partial"},
 		{name: "unreadable central index and no parent", central: "unreadable", outcome: "source", reason: "index-unreadable"},
@@ -152,14 +156,26 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 			}
 			fake.put(req.Bundle.Bucket, req.Bundle.Object, bundle, fake.now())
 
-			var armed atomic.Bool
-			var served atomic.Int32
+			var armed, appended atomic.Bool
+			var served, servedAfterAppend atomic.Int32
+			if tc.afterAppend {
+				fake.beforeWrite(publicationCentral, indexName, func() { appended.Store(true) })
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasPrefix(r.URL.Path, "/computeMetadata/v1/") {
 					serveBuilderFixtureMetadata(w, r, "us-west1")
 					return
 				}
 				bucket, object, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/storage/v1/b/"), "/o/")
+				if tc.afterAppend && r.Method == http.MethodGet && bucket == publicationCentral && object == indexName &&
+					r.URL.Query().Get("alt") == "media" && appended.Load() {
+					servedAfterAppend.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("X-Goog-Generation", "7")
+					w.Header().Set("Content-Length", strconv.Itoa(len(plantedIndex)))
+					_, _ = w.Write(plantedIndex)
+					return
+				}
 				if tc.central != "" && r.Method == http.MethodGet && bucket == publicationCentral && object == indexName &&
 					r.URL.Query().Get("alt") == "media" && (armed.CompareAndSwap(true, false) || tc.persistent) {
 					served.Add(1)
@@ -207,6 +223,9 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 			if tc.central != "" && !tc.persistent && (served.Load() != 2 || armed.Load()) {
 				t.Fatalf("the Job's parent read did not get the planted %s index (served %d)", tc.central, served.Load())
 			}
+			if tc.afterAppend && servedAfterAppend.Load() == 0 {
+				t.Fatal("no read of central's index after the publication's append got the planted index")
+			}
 			receipt, err := store.ReadRunResult(ctx, publicationWest, publicationRepo, publicationRepositoryID, engine.Hash, job, fixturePodUID)
 			if err != nil {
 				t.Fatalf("read the update's run result: %v (Job error: %v)", err, runErr)
@@ -248,6 +267,9 @@ func TestExecuteUpdateReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
 				}
 				if !slices.Equal(lines, want) {
 					t.Errorf("reason of the published update = %q, want the lines %q", receipt.Reason, want)
+				}
+				if tc.afterAppend && !strings.Contains(pod.String(), publicationCentral) {
+					t.Errorf("the pod's stderr names no failed prune in %s:\n%s", publicationCentral, pod.String())
 				}
 			} else {
 				if runErr == nil || receipt.Outcome != tc.outcome || receipt.Parent != nil {
