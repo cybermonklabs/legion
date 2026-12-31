@@ -424,8 +424,18 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)\/comments$/,
-        (issue) => json(this.comments.filter((c) => c.issue_key === issue)),
+        /^GET \/api\/v2\/issues\/([^/]+)\/comments$/,
+        (issue) => {
+          const held = this.comments.filter((c) => c.issue_key === issue);
+          const limit = Number(url.searchParams.get("limit"));
+          const offset = Number(url.searchParams.get("offset"));
+          return json({
+            items: held.slice(offset, offset + limit),
+            limit,
+            offset,
+            total: held.length,
+          });
+        },
       ],
       [
         /^GET \/api\/v1\/issues\/([^/]+)$/,
