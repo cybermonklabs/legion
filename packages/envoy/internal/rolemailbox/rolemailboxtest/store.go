@@ -25,6 +25,7 @@ type Store struct {
 	mu         sync.Mutex
 	losses     [topology.RoleMailStreams]int
 	last       [topology.RoleMailStreams]uint64
+	used       [topology.RoleMailStreams]int
 	messages   map[string]rolemailbox.Copy
 	broken     map[string]bool
 	leaderless [topology.RoleMailStreams]bool
@@ -49,9 +50,19 @@ func (s *Store) Stray(subject string, meta map[string]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, there := s.messages[subject]; !there {
-		_, id, _ := rolemailbox.Parse(subject)
-		s.messages[subject] = rolemailbox.Copy{Ref: rolemailbox.Ref{ID: id, Sequence: s.next(subject)}, First: s.now(), Meta: meta, Body: []byte(`{"type":"an answer of the server"}`)}
+		s.hold(subject, s.now(), meta, []byte(`{"type":"an answer of the server"}`))
 	}
+}
+
+func (s *Store) hold(subject string, first time.Time, meta map[string]string, body []byte) {
+	_, id, _ := rolemailbox.Parse(subject)
+	s.messages[subject] = rolemailbox.Copy{Ref: rolemailbox.Ref{ID: id, Sequence: s.next(subject)}, First: first, Meta: meta, Body: body}
+	s.used[partOf(subject)] += len(subject) + len(body)
+}
+
+func (s *Store) drop(subject string) {
+	s.used[partOf(subject)] -= len(subject) + len(s.messages[subject].Body)
+	delete(s.messages, subject)
 }
 
 func (s *Store) next(subject string) uint64 {
@@ -100,7 +111,7 @@ func (s *Store) Lose(of ...rolemailbox.Name) {
 	defer s.mu.Unlock()
 	for _, part := range partsOf(of) {
 		s.losses[part]++
-		s.last[part] = 0
+		s.last[part], s.used[part] = 0, 0
 		maps.DeleteFunc(s.messages, func(subject string, _ rolemailbox.Copy) bool { return partOf(subject) == part })
 		maps.DeleteFunc(s.broken, func(subject string, _ bool) bool { return partOf(subject) == part })
 	}
@@ -138,19 +149,10 @@ func (s *Store) Put(ctx context.Context, subject string, meta map[string]string,
 	if _, there := s.messages[subject]; there {
 		return rolemailbox.ErrThere
 	}
-	used := len(subject) + len(body)
-	for held, m := range s.messages {
-		if partOf(held) == partOf(subject) {
-			used += len(held) + len(m.Body)
-		}
-	}
-	if used > s.room {
+	if s.used[partOf(subject)]+len(subject)+len(body) > s.room {
 		return rolemailbox.ErrFull
 	}
-	_, id, _ := rolemailbox.Parse(subject)
-	s.messages[subject] = rolemailbox.Copy{
-		Ref: rolemailbox.Ref{ID: id, Sequence: s.next(subject)}, First: s.now(), Meta: maps.Clone(meta), Body: slices.Clone(body),
-	}
+	s.hold(subject, s.now(), maps.Clone(meta), slices.Clone(body))
 	return nil
 }
 
@@ -248,7 +250,7 @@ func (s *Store) End(ctx context.Context, subject string, sequence uint64) error 
 	case c.Sequence > sequence:
 		return rolemailbox.ErrGone
 	}
-	delete(s.messages, subject)
+	s.drop(subject)
 	return nil
 }
 
@@ -269,6 +271,6 @@ func (s *Store) EndStray(ctx context.Context, part int, subject string, keep fun
 	if keep(c) {
 		return rolemailbox.ErrUnreadable
 	}
-	delete(s.messages, subject)
+	s.drop(subject)
 	return nil
 }
