@@ -1,0 +1,39 @@
+# nats-loss-rows-by-the-taker: only the copy of the broker that took a loss asks for its cuts, and one without a hub never does.
+# package: ./cmd/cipherd/
+# must fail: TestALossTakenByACopyWithoutAHubIsCut/a-plain-loss
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -5,6 +5,7 @@
+ 	"fmt"
+ 	"slices"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+ 	"authelia.com/provider/oauth2"
+@@ -132,8 +133,13 @@
+ 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+ 		return fmt.Errorf("end what a loss names: %w", err)
+ 	}
++	for _, loss := range losses {
++		takenHere.Store(loss.ID, true)
++	}
+ 	return tx.Commit(ctx)
+ }
++
++var takenHere sync.Map
+ 
+ // namedLosses answers those of losses that Dispatch's own table takes, with each person as
+ // record.CanonicalLogin spells it.
+@@ -233,7 +239,10 @@
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read the tokens that losses named: %w", err)
+ 	}
+-	return ends, nil
++	return slices.DeleteFunc(ends, func(end LossEnds) bool {
++		_, here := takenHere.Load(end.Loss)
++		return !here
++	}), nil
+ }
+ 
+ // EndsWritten forgets the tokens of losses, once the ends of each stand in the login's database.

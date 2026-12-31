@@ -21,6 +21,7 @@ import (
 	"authelia.com/provider/oauth2/token/jwt"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -447,6 +448,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 	defer func() { _ = p.store.Rollback(txCtx) }()
+	if err := p.holdAccess(txCtx, decided); err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
 	if binding.ID != "" {
 		if binding, err = p.lockActorBinding(txCtx, binding.ID); err != nil {
 			p.writeError(ctx, w, request, err)
@@ -564,6 +569,18 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 	p.oauth.WriteAccessResponse(ctx, w, request, resp)
+}
+
+// holdAccess is the first statement of a trade's transaction (oauthstore.Store.HoldAccess).
+func (p *Provider) holdAccess(tx context.Context, claims oauthwire.Claims) error {
+	err := p.store.HoldAccess(tx, claims.Person, claims.Projects)
+	if errors.Is(err, accesscount.ErrMoved) {
+		return oauth2.ErrTemporarilyUnavailable.WithHint("Access to a project was lost while this request was decided; try again.").WithWrap(err).WithDebugError(err)
+	}
+	if err != nil {
+		return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+	}
+	return nil
 }
 
 func (p *Provider) approveFlag(form url.Values) (bool, error) {

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,7 +24,9 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(cipherdTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := cmdtest.Main(m)
+	code := cmdtest.Run(func() int {
+		return dispatchstoretest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false)
+	})
 	brokerTransport.CloseIdleConnections()
 	os.Exit(code)
 }
