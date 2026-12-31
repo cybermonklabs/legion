@@ -274,6 +274,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `internal/dispatch/api/core` holds the server state, shared request handling, both route registries and the registry of the capability judges (`core.DeclareCapabilityJudge`).
   A new judge goes in the package of the write that it judges, or in `core` for a write that several packages share.
+  A helper of the package `api` that such a judge needs, such as `stepActingPerson` or `stepTargetsReadable`, moves to `core` first, because `api` imports the packages of the writes.
   A rule added to a write that has a judge goes into that judge in the same pull request.
   `TestEachRefusalAJudgedRouteDeclaresIsListed` fails on each refusal that such a route declares and `api/testdata/judged-refusals.txt` does not list.
   The GitHub HTTP handlers and their route declarations live in `internal/dispatch/api/github`.

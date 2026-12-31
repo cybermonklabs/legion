@@ -670,9 +670,81 @@ func TestQueuedEventsAreReadAgainAsTheReaderNowSeesThem(t *testing.T) {
 	}
 }
 
+var plansReachAFeed = []string{"live", "replayed", "queued before a project was hidden"}
+
+// feedPlan reads page until its first end or the last event, and answers the plan and every other event.
+func (rig *privacyRig) feedPlan(t *testing.T, page *feedPage, how string, storePlan func() int64) (plan int64, others []int64) {
+	t.Helper()
+	switch how {
+	case "live":
+		rig.hideVault(t)
+		page.subscribe(t, nil)
+		plan = storePlan()
+	case "replayed":
+		rig.hideVault(t)
+		since := apitest.EventHead(t, rig.Database)
+		plan = storePlan()
+		page.subscribe(t, &since)
+	default:
+		page.subscribe(t, nil)
+		rig.held.Hold(t)
+		others = append(others, apitest.SeedEvents(t, rig.Database, rig.public, 1, 0))
+		plan = storePlan()
+		rig.awaitQueued(t, 1)
+		rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.hideVault(t) })
+		others = append(others, apitest.EventHead(t, rig.Database))
+		rig.held.Release()
+	}
+	last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+	for page.cursor < last && page.ends == 0 {
+		page.step(t)
+	}
+	return plan, append(others, last)
+}
+
+type unreadReferences struct{ unread atomic.Bool }
+
+func (database *unreadReferences) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if !database.unread.Load() || !strings.Contains(query.SQL, "with ordinality k(key, ordinality)") {
+		return ctx
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	return cancelled
+}
+
+func (*unreadReferences) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestAFeedEndsBeforeARecordedPlanWhoseReferencesItCannotRead(t *testing.T) {
+	t.Parallel()
+	for _, how := range plansReachAFeed {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			database := &unreadReferences{}
+			rig := newPublicRig(t, database, false)
+			rig.list(t, access.PrincipalPerson, bob)
+			page := rig.open(t, bob)
+			plan, others := rig.feedPlan(t, page, how, func() int64 {
+				database.unread.Store(true)
+				return rig.append(t, model.Event{Type: model.PlanRecordedEventType, Payload: model.PlanRecordedEventPayload{
+					Issue: rig.public, Tasks: []model.PlanTask{{ID: "a", ChildIssue: rig.public}},
+				}})
+			})
+			if page.ends == 0 || page.cursor >= plan {
+				t.Fatalf("bob's page is at the event %d after %d ends, want an end before the plan %d", page.cursor, page.ends, plan)
+			}
+			database.unread.Store(false)
+			want := slices.Sorted(slices.Values(append(others, plan)))
+			if got := page.through(t, others[len(others)-1]); !slices.Equal(got, want) {
+				t.Errorf("once the references could be read, bob had got the events %v, want %v with the plan %d", got, want, plan)
+			}
+		})
+	}
+}
+
 func TestAFeedGoesOnPastARecordedPlanThatDoesNotDecode(t *testing.T) {
 	t.Parallel()
-	for _, how := range []string{"live", "replayed", "queued before a project was hidden"} {
+	for _, how := range plansReachAFeed {
 		t.Run(how, func(t *testing.T) {
 			t.Parallel()
 			logs := &logtest.Recorder{}
@@ -685,37 +757,11 @@ func TestAFeedGoesOnPastARecordedPlanThatDoesNotDecode(t *testing.T) {
 					fmt.Sprintf(`{"issue":%q,"tasks":[{"id":7}]}`, rig.public))
 			}
 			page := rig.open(t, bob)
-			var plan int64
-			var want []int64
-			switch how {
-			case "live":
-				rig.hideVault(t)
-				page.subscribe(t, nil)
-				plan = storePlan()
-			case "replayed":
-				rig.hideVault(t)
-				since := apitest.EventHead(t, rig.Database)
-				plan = storePlan()
-				page.subscribe(t, &since)
-			default:
-				page.subscribe(t, nil)
-				rig.held.Hold(t)
-				want = append(want, apitest.SeedEvents(t, rig.Database, rig.public, 1, 0))
-				plan = storePlan()
-				rig.awaitQueued(t, 1)
-				rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.hideVault(t) })
-				want = append(want, apitest.EventHead(t, rig.Database))
-				rig.held.Release()
-			}
-			last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
-			want = append(want, last)
-			for page.cursor < last && page.ends == 0 {
-				page.step(t)
-			}
+			plan, want := rig.feedPlan(t, page, how, storePlan)
 			if got := page.through(t, page.cursor); !slices.Equal(got, want) || page.ends != 0 {
 				t.Errorf("bob got the events %v and %d ends, want %v, without the plan %d, and no end", got, page.ends, want, plan)
 			}
-			if !logsEvent(logs, plan, model.PlanRecordedEventType) {
+			if !logsEvent(logs, "dispatch: an events subscription leaves out a recorded plan that does not decode", plan, model.PlanRecordedEventType) {
 				t.Errorf("no line of the log names the plan %d that does not decode", plan)
 			}
 		})

@@ -262,8 +262,6 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 	return true
 }
 
-// leavesOut tells whether err is about a recorded plan that does not decode, and logs that plan. A subscription
-// that ended there would meet the same event again each time its page subscribed again.
 func (d *socketEventDelivery) leavesOut(event model.Event, err error) bool {
 	var undecodable *core.UndecodablePlanError
 	if !errors.As(err, &undecodable) {

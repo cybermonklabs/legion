@@ -561,6 +561,7 @@ PUT /api/v2/comments/{id}/followers/{session_id} | comment thread without a root
 PUT /api/v2/comments/{id}/followers/{session_id} | follow of another session without the person scope | FOLLOWER_FORBIDDEN
 PUT /api/v2/comments/{id}/followers/{session_id} | follower session blank | FOLLOWER_INPUT
 PUT /api/v2/comments/{id}/followers/{session_id} | issue, document or project busy | EDIT_QUEUE_FULL
+PUT /api/v2/comments/{id}/followers/{session_id} | new follower's session ID over the longest one the server stores | FOLLOWER_INPUT | judged
 PUT /api/v2/comments/{id}/followers/{session_id} | query key undeclared | QUERY_KEY_UNKNOWN
 PUT /api/v2/comments/{id}/followers/{session_id} | trimmed follower session ID is not one literal notification address token | FOLLOWER_INPUT
 PUT /api/v2/comments/{id}/state | accept refused | INVALID_OP
