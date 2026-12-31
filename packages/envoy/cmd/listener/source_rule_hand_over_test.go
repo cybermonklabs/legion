@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -126,9 +129,19 @@ func (r *passRig) passesOn(t *testing.T, item contracts.Envelope, handover bool)
 func TestASessionCannotSendAsDispatchWithTheSourceCheckOn(t *testing.T) {
 	t.Parallel()
 	rig := newSourceRulePassRig(t, true)
-	item := passEnvelope(passRole, "dispatch", passSender, "impostor-"+id.New(), "not from Dispatch")
-	rig.route(t, rig.token, item, nil).require(t, "the session's own publish", http.StatusBadRequest)
-	rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).require(t, "the session's hand-over", http.StatusBadRequest)
+	item := passEnvelope(passRole, "dispatch", passSender, bus.PublishDedupePrefix+id.New(), "not from Dispatch")
+	for what, send := range map[string]func(t *testing.T) passedAs{
+		"the session's own publish": func(t *testing.T) passedAs { return rig.route(t, rig.token, item, nil) },
+		"the session's hand-over":   func(t *testing.T) passedAs { return rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)) },
+	} {
+		t.Run(what, func(t *testing.T) {
+			answer := send(t).require(t, what, http.StatusBadRequest)
+			var refusal listenerwire.APIError
+			if err := json.Unmarshal([]byte(answer.body), &refusal); err != nil || !slices.Equal(refusal.Expected, []string{"source"}) {
+				t.Fatalf("%s is refused with %s (%v), want a refusal of its source", what, answer.body, err)
+			}
+		})
+	}
 	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
 		t.Fatalf("the lane holds %+v, want nothing", copies)
 	}

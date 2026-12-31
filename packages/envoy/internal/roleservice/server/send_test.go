@@ -355,20 +355,21 @@ func TestAFaultOfTheAuthorityIsRefusedAndTheMessagesOwnFaultIsAnError(t *testing
 	attempt.PublicationID, attempt.Attempt = bus.RolePublicationID("publish.kept", "INFRA.reviewer", 2), 2
 	speaker := newCaller(t, url, native.RoleCallerListener, "listener-a", contextID)
 	for _, row := range []struct {
-		name    string
-		request native.RoleSendRequest
-		want    answered
+		name         string
+		request      native.RoleSendRequest
+		code, reason string
 	}{
-		{"Dispatch", attempt, forbidden(attempt.PublicationID)},
-		{"a session", sendOf(t, "publish.session", ceiling, nil), forbidden("publish.session")},
-		{"nobody", sendOf(t, "publish.nobody", ceiling, map[string]any{"source": "human"}), answered{code: "403", text: "a dispatch states the source dispatch, not human"}},
+		{"a session's message", sendOf(t, "publish.session", ceiling, nil), "", native.RoleSendRefusalForbiddenCaller},
+		{"a later attempt of Dispatch's", attempt, "400", ""},
+		{"a message of Dispatch's", sendOf(t, "publish.dispatch", ceiling, map[string]any{"source": "dispatch", "source_session": nil}), "403", ""},
+		{"a person's message", sendOf(t, "publish.person", ceiling, map[string]any{"source": "human"}), "403", ""},
 	} {
 		var delegated map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal(encoded(t, row.request), &delegated))
 		delegated["authority"] = json.RawMessage(`"none"`)
 		answer, err := speaker.ask(t, raw(delegated))
 		require.NoError(t, err)
-		require.Equal(t, row.want, answer, "a listener may have sent it for %s", row.name)
+		require.Equal(t, []string{row.code, row.reason}, []string{answer.code, answer.Reason}, "a listener with an unreadable authority sends %s: %+v", row.name, answer)
 	}
 	require.Zero(t, listener.count.Load())
 }

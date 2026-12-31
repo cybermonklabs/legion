@@ -163,16 +163,24 @@ func (e *Endpoint) caller(c call, subject native.RoleServiceCaller, header micro
 		return caller, nil
 	}
 	authority, err := native.DecodeRoleRequestAuthority([]byte(header.Get(rolecaller.AuthorityHeader)))
-	if err != nil {
-		return caller, fmt.Errorf("%w: %w", errScope, err)
+	if err == nil {
+		caller, err = e.proven(subject, authority, c.passed)
 	}
-	if caller.Verified, caller.Ceiling, err = native.ValidateRoleAuthority(subject, authority, e.trusted.scopeOf(subject)); err != nil {
-		return caller, fmt.Errorf("%w: %w", errScope, err)
+	if err != nil && !errors.Is(err, errPassed) {
+		err = fmt.Errorf("%w: %w", errScope, err)
 	}
-	if subject.Kind == native.RoleCallerListener && !slices.Contains(c.passed, caller.Verified.Kind) {
-		return caller, fmt.Errorf("%w: %s", errPassed, caller.Verified.Kind)
+	return caller, err
+}
+
+func (e *Endpoint) proven(subject native.RoleServiceCaller, authority native.RoleRequestAuthority, passed []string) (Caller, error) {
+	verified, ceiling, err := native.ValidateRoleAuthority(subject, authority, e.trusted.scopeOf(subject))
+	switch {
+	case err != nil:
+		return Caller{Subject: subject}, err
+	case subject.Kind == native.RoleCallerListener && !slices.Contains(passed, verified.Kind):
+		return Caller{Subject: subject}, fmt.Errorf("%w: %s", errPassed, verified.Kind)
 	}
-	return caller, nil
+	return Caller{Subject: subject, Verified: verified, Ceiling: ceiling}, nil
 }
 
 func callerOf(caller Caller) rolelease.Caller {

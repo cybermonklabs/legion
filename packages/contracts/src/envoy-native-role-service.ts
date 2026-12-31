@@ -87,7 +87,10 @@ export interface CanonicalScope extends TokenAnswer {
 
 /** A caller's selected fields, as its sign-in proved them. A listener alone states a caller of kind
  *  `unnamed`, whose send names no session, or one whose `on_behalf_of` is `ROLE_UNVERIFIED`, which
- *  nobody proved. It holds no caller of its own, so a delegation cannot delegate again. */
+ *  nobody proved. Whoever passes on a send of kind `unnamed` puts a digest of its text into the
+ *  `publication_id`, because all such callers whom nobody verified are one sender to the role service,
+ *  which takes a second text under one id for a repeat. It holds no caller of its own, so a delegation
+ *  cannot delegate again. */
 export interface VerifiedDelegatedCaller {
   readonly kind: RoleCallerKind;
   readonly identity: string;

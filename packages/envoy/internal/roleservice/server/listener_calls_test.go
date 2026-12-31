@@ -349,8 +349,6 @@ func TestAListenerNamesTheSessionThatHoldsARole(t *testing.T) {
 	require.Equal(t, before, s.written(t), "a store was written")
 	require.Equal(t, native.LeaseResultNotAllowed, hub.read(t, secret).Result, "a read for nobody sees no private project")
 	require.Equal(t, native.LeaseResultNoLease, hub.read(t, acme("free")).Result)
-	operator := hub.naming(native.VerifiedDelegatedCaller{Kind: native.RoleCallerOperator, Identity: "sam", Scope: behind("operator:sam", named("ACME"))})
-	require.Equal(t, native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}, operator.read(t, role))
 	require.Equal(t, native.RoleHoldersResultUnavailable, hub.forSession("ses_a", named("ACME")).holders(t).Result, "the list is the listener's own")
 
 	inbox, err := s.admin.SubscribeSync(hub.replies + ".>")
@@ -389,6 +387,22 @@ func TestAListenerSpeaksForNoDispatchAndNoOperator(t *testing.T) {
 				require.Equal(t, before, s.written(t), "a store was written")
 			})
 		}
+	}
+	require.Equal(t, native.RoleSendRefusalForbiddenCaller, hub.sends(t, "publish.nobody", role, nil).Reason)
+	refused := s.logs.Lines("role send refused")
+	require.Equal(t, 5, strings.Count(refused, "\n"), refused)
+	for line := range strings.Lines(refused) {
+		var logged struct {
+			CallerKind string `json:"caller_kind"`
+			Error      string `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &logged))
+		require.Equal(t, native.RoleCallerListener, logged.CallerKind, line)
+		require.NotEmpty(t, logged.Error, line)
+	}
+	counted := scrape(t, s.base)
+	for kind, sends := range map[string]int{native.RoleCallerListener: 5, native.RoleCallerDispatch: 0, native.RoleCallerOperator: 0} {
+		require.Contains(t, counted, fmt.Sprintf("%s%d\n", seriesOf(kind, native.RoleSendOutcomeRefused, native.RoleSendRefusalForbiddenCaller), sends))
 	}
 }
 
@@ -478,6 +492,23 @@ func TestADaemonBehindAListenerReadsWhoHoldsARoleOfItsProject(t *testing.T) {
 	require.Equal(t, native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}, through.read(t, elsewhere), "a public project is not the daemon's own")
 	refused := native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: unreadableMs}
 	require.Equal(t, refused, s.listener(t, edgeListener, "ACME").naming(daemon).read(t, own), "the edge listener serves another project")
+}
+
+func TestNoDaemonReadsWhoHoldsARoleWithNoProject(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	own, nowhere := acme("reviewer"), rolelease.Role{Project: contracts.NoProject, Name: "reviewer"}
+	scope, holder := behind("daemon:acme", named("ACME")), s.session(t, "ses_a", named("ACME"))
+	s.seen(t, "ses_a", "p1")
+	holder.takes(t, own)
+	holder.takes(t, nowhere)
+	for what, daemon := range map[string]speaker{
+		"itself":             s.signedIn(t, native.RoleCallerDaemon, "acme", scope),
+		"through a listener": s.listener(t, hubListener).naming(native.VerifiedDelegatedCaller{Kind: native.RoleCallerDaemon, Identity: "acme", Scope: scope}),
+	} {
+		require.Equal(t, native.LeaseResultLease, daemon.read(t, own).Result, what)
+		require.Equal(t, native.RoleLeaseRead{Result: native.LeaseResultNotAllowed}, daemon.read(t, nowhere), what)
+	}
 }
 
 func TestOnePersonIsOneOnBothWays(t *testing.T) {

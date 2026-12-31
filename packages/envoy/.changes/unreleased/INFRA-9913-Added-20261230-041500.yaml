@@ -2,9 +2,12 @@ kind: Added
 body: |-
   The role service answers the calls that a listener passes on for its own callers: `send`, `claim`,
   `release` and `read`, and `holders` in the listener's own name. A claim and a release need a session
-  for which the listener calls, and a read is for a session, a Legion daemon or nobody. A send is for
-  a session, a Legion daemon or an `unnamed` caller: a listener never speaks for Dispatch or an
-  operator, and the service refuses such a send with `forbidden_caller`.
+  for which the listener calls, and a read is for a session, a Legion daemon or nobody. A daemon hears
+  `not_allowed` for a role of another project and for one with no project, also where it calls the
+  service itself. A send is for a session, a Legion daemon or an `unnamed` caller: a listener never
+  speaks for Dispatch or an operator. The service refuses such a send with `forbidden_caller` before it
+  judges the message, says why in the `error` of its log line, and counts the send under the
+  `caller_kind` `listener`.
   The caller is served as when it calls itself, and the listener's own
   projects limit each call: through an edge listener nobody reaches a role of another project, also not
   with the scope `public` or `person`. `native.ValidateRoleAuthority` returns that limit beside the

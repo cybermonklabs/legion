@@ -99,9 +99,6 @@ func (c Caller) hearsHolders() Caller {
 	return c
 }
 
-// seesSession says whether the caller may hear that h's session holds a role: it has to see one of that session's
-// projects. A session whose token names no project is hidden only by a ceiling, and one whose projects nobody knows
-// is hidden from every caller that does not see all.
 func (c Caller) seesSession(h Holder, public Public) Answer {
 	switch {
 	case c.SeesAll, h.Session == c.Session && c.Session != "":

@@ -30,6 +30,13 @@ type vouchedSend struct {
 	origin   string
 }
 
+func (v *vouchedSend) firstPublishedOn(topic string) string {
+	if v == nil {
+		return topic
+	}
+	return v.origin
+}
+
 type passedKindKey struct{}
 
 func withPassedCaller(ctx context.Context, caller native.VerifiedDelegatedCaller) (context.Context, error) {
@@ -207,12 +214,7 @@ func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequ
 	return request, err
 }
 
-func (s *roleSend) origin() string {
-	if s.vouched != nil {
-		return s.vouched.origin
-	}
-	return s.item.Topic
-}
+func (s *roleSend) origin() string { return s.vouched.firstPublishedOn(s.item.Topic) }
 
 func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
 	retention := bus.ForwardKeep(s.origin(), s.retention)

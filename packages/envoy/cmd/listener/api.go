@@ -1181,11 +1181,7 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 	fromDispatch := dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == ""
 	takenFromDispatch := vouched != nil ||
 		request.Source == "dispatch" && fromDispatch && (request.DispatchPost != nil || keepFor > 0)
-	firstPublished := request.Topic
-	if vouched != nil {
-		firstPublished = vouched.origin
-	}
-	if refusal, field := routeSourceRefusal(d.client, request.Source, request.SourceSession, firstPublished); refusal != "" {
+	if refusal, field := routeSourceRefusal(d.client, request.Source, request.SourceSession, vouched.firstPublishedOn(request.Topic)); refusal != "" {
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, field)
 		return
 	}

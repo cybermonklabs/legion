@@ -122,16 +122,19 @@ func (e *Endpoint) admit(subject native.RoleServiceCaller, data []byte) (caller 
 		return caller, request, e.refuse(caller, request, &RequestError{Status: http.StatusBadRequest, Message: unproven.Error()})
 	}
 	if unproven == nil {
-		caller.Verified, caller.Ceiling, unproven = native.ValidateRoleAuthority(subject, request.Authority, e.trusted.scopeOf(subject))
+		caller, unproven = e.proven(subject, request.Authority, listenersSenders)
 	}
-	stated, fault := checkMessageOf(caller, request)
+	if errors.Is(unproven, errPassed) {
+		return caller, request, e.forbid(caller, request, unproven)
+	}
+	stated, fault := checkMessageOf(caller.kind(), request)
 	if fault != nil {
 		return caller, request, e.refuse(caller, request, fault)
 	}
 	if unproven != nil {
-		return caller, request, e.end(caller, request, refused(request, native.RoleSendRefusalForbiddenCaller), slog.String("error", unproven.Error()))
+		return caller, request, e.forbid(caller, request, unproven)
 	}
-	if reason := refusalOf(caller, stated); reason != "" {
+	if reason := refusalOf(caller.Verified, stated); reason != "" {
 		return caller, request, e.end(caller, request, refused(request, reason))
 	}
 	return caller, request, nil
@@ -139,6 +142,10 @@ func (e *Endpoint) admit(subject native.RoleServiceCaller, data []byte) (caller 
 
 func (e *Endpoint) refuse(caller Caller, request native.RoleSendRequest, err *RequestError) *nats.Msg {
 	return e.end(caller, request, ended{err: err, reason: invalidRequest}, slog.Int("status", err.Status), slog.String("error", err.Message))
+}
+
+func (e *Endpoint) forbid(caller Caller, request native.RoleSendRequest, err error) *nats.Msg {
+	return e.end(caller, request, refused(request, native.RoleSendRefusalForbiddenCaller), slog.String("error", err.Error()))
 }
 
 func (e *Endpoint) end(caller Caller, request native.RoleSendRequest, end ended, more ...slog.Attr) *nats.Msg {

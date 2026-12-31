@@ -84,9 +84,11 @@ func TestTheHolderIsNamedOnlyToWhoSeesIt(t *testing.T) {
 	daemon := rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon", Projects: []string{"ACME"}}
 	elsewhere := rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon", Projects: []string{"CORE"}}
 	forNobody := rolelease.Caller{Kind: rolelease.CallerListener, Principal: "listener", SeesAll: true}
-	throughEdge := session("s2", "ACME")
-	throughEdge.Ceiling = seeing("ACME")
+	throughEdge, daemonThroughEdge := session("s2", "ACME"), daemon
+	throughEdge.Ceiling, daemonThroughEdge.Ceiling = seeing("ACME"), seeing("ACME")
+	secret := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("PRIV") })
 	projectless := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing() })
+	ofNoProject := heldBy(func(l *rolelease.Lease) { l.Role = rolelease.Role{Project: "_", Name: "reviewer"} })
 	for _, row := range []struct {
 		what   string
 		lease  rolelease.Lease
@@ -102,10 +104,15 @@ func TestTheHolderIsNamedOnlyToWhoSeesIt(t *testing.T) {
 		{"a session that names no project, through an edge listener", projectless, throughEdge, everyoneSees, native.LeaseResultNoLease},
 		{"a session of the edge listener's project, through it", heldBy(), throughEdge, everyoneSees, native.LeaseResultLease},
 		{"a session of a public project that the edge listener does not serve", works, throughEdge, everyoneSees, native.LeaseResultNoLease},
+		{"a session of a private project that the edge listener does not serve", secret, throughEdge, private, native.LeaseResultNoLease},
+		{"a session of a public project, to the daemon through an edge listener that does not serve it", works, daemonThroughEdge, everyoneSees, native.LeaseResultLease},
+		{"a session of a private project, to the daemon through an edge listener that does not serve it", secret, daemonThroughEdge, private, native.LeaseResultLease},
+		{"a session that names no project, to the daemon through an edge listener", projectless, daemonThroughEdge, everyoneSees, native.LeaseResultLease},
 		{"Dispatch", works, dispatch, private, native.LeaseResultLease},
 		{"the daemon of the project", works, daemon, private, native.LeaseResultLease},
 		{"the daemon of the project, and nobody holds it", leaseless(), daemon, private, native.LeaseResultNoLease},
 		{"the daemon of another project", heldBy(), elsewhere, everyoneSees, native.LeaseResultNotAllowed},
+		{"a daemon, of a role with no project", ofNoProject, daemon, everyoneSees, native.LeaseResultNotAllowed},
 		{"who does not see the role's project", heldBy(), session("s2", "CORE"), private, native.LeaseResultNotAllowed},
 		{"who does not see it, and nobody holds it", leaseless(), session("s2", "CORE"), private, native.LeaseResultNotAllowed},
 		{"while nobody can say", heldBy(), session("s2", "CORE"), nobodyKnows, native.LeaseResultUnavailable},
@@ -114,8 +121,15 @@ func TestTheHolderIsNamedOnlyToWhoSeesIt(t *testing.T) {
 		{"a listener of every project that names nobody, of a public one that nobody holds", leaseless(), forNobody, everyoneSees, native.LeaseResultNoLease},
 	} {
 		read := rolelease.ReadHolder(facts(row.lease), row.by, row.public)
-		if read.Result != row.want || read.Holder != nil && row.want != native.LeaseResultLease {
-			t.Errorf("%s: %+v", row.what, read)
+		holder, wantHolder, wantEpoch := "", "", uint64(0)
+		if read.Holder != nil {
+			holder = read.Holder.Session
+		}
+		if row.want == native.LeaseResultLease {
+			wantHolder, wantEpoch = "s1", oldEpoch
+		}
+		if read.Result != row.want || holder != wantHolder || read.HolderEpoch != wantEpoch {
+			t.Errorf("%s: %+v with holder %+v", row.what, read, read.Holder)
 		}
 	}
 }

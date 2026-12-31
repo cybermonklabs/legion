@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -44,21 +43,12 @@ type RequestError struct {
 
 func (e *RequestError) Error() string { return e.Message }
 
-func checkMessageOf(caller Caller, request native.RoleSendRequest) (stated contracts.Envelope, fault *RequestError) {
+func checkMessageOf(kind string, request native.RoleSendRequest) (stated contracts.Envelope, fault *RequestError) {
 	stated, err := listenerwire.DecodeEnvelope(request.Envelope)
 	if err != nil {
 		return stated, &RequestError{Status: http.StatusBadRequest, Message: fmt.Sprintf("the envelope cannot be read: %v", err)}
 	}
-	kinds := []string{caller.kind()}
-	if caller.kind() == native.RoleCallerListener {
-		kinds = []string{native.RoleCallerSession, native.RoleCallerDispatch}
-	}
-	for _, kind := range kinds {
-		if fault = checkMessage(kind, request, stated); fault == nil {
-			return stated, nil
-		}
-	}
-	return stated, fault
+	return stated, checkMessage(kind, request, stated)
 }
 
 func checkMessage(kind string, request native.RoleSendRequest, stated contracts.Envelope) *RequestError {
@@ -93,12 +83,11 @@ func namesOneMessage(kind string, request native.RoleSendRequest, dedupeKey, rol
 
 var listenersSenders = []string{native.RoleCallerSession, native.RoleCallerDaemon, native.RoleCallerUnnamed}
 
-func refusalOf(caller Caller, stated contracts.Envelope) string {
-	by := caller.Verified
+func refusalOf(caller native.VerifiedDelegatedCaller, stated contracts.Envelope) string {
 	switch {
-	case caller.Subject.Kind == native.RoleCallerListener && !slices.Contains(listenersSenders, by.Kind) || !by.Scope.MaySend():
+	case !caller.Scope.MaySend():
 		return native.RoleSendRefusalForbiddenCaller
-	case by.Kind == native.RoleCallerSession && stated.SourceSession != "" && stated.SourceSession != by.Session:
+	case caller.Kind == native.RoleCallerSession && stated.SourceSession != "" && stated.SourceSession != caller.Session:
 		return native.RoleSendRefusalSenderMismatch
 	}
 	return ""
