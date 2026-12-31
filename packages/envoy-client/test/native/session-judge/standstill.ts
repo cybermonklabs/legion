@@ -4,7 +4,7 @@ import { holdingSurely, isReadingHeld } from "./dropped";
 import type { Facts } from "./facts";
 import { gapName, type Host } from "./host";
 import type { Seen } from "./judge";
-import { duePlace } from "./receipts";
+import { duePlace, ownPlace } from "./receipts";
 import { startOwed } from "./restoration";
 import { callKey, type SessionAnswer } from "./types";
 import { isPageOpen } from "./waits";
@@ -114,7 +114,7 @@ const refusedStand = (facts: Facts, now: number): Facts => {
   const { bad, confirmedPlace } = facts;
   const owed = [
     ...(bad.has("list") && startOwed(facts) ? ["list"] : []),
-    ...(bad.has("receipt") && duePlace(facts) > confirmedPlace ? ["receipt"] : []),
+    ...(bad.has("receipt") && ownPlace(facts) > confirmedPlace ? ["receipt"] : []),
   ];
   return owed.length === 0
     ? facts

@@ -202,8 +202,10 @@ export class SessionService {
     return this.#fanout.store(session, message)?.seq;
   }
 
-  copyAgain(session: string, id: string): void {
-    if (this.#fanout.copyAgain(session, id) === undefined) throw new Error("no list to copy by");
+  copyAgain(session: string, id: string): bigint {
+    const copy = this.#fanout.copyAgain(session, id);
+    if (copy === undefined) throw new Error("no list to copy by");
+    return copy.seq;
   }
 
   storeGap(

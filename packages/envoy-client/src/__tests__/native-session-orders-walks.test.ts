@@ -285,6 +285,18 @@ const orders = [
     order:
       "a message for a mode comes live → the mailboxes are restored → the host follows the name of its subagent → heartbeat is answered → the host ends the session → mail is answered with a message that is given again → heartbeat is answered late → refuse is answered by another copy of the service → refuse has to wait for a minute",
   },
+  {
+    name: "receipts stand still from the answer to an older one on, where the newer one was called malformed",
+    start: "a refused read whose mail has all come",
+    order:
+      "a message gets a second number → time passes → a message gets a second number → receipt is refused as malformed → receipt is answered → time passes",
+  },
+  {
+    name: "a refusal has its answer under the second number of its message, which comes behind a gap",
+    start: "a remembered list on its way",
+    order:
+      "a message for a mode comes live → list is answered, and its topics have to wait → a message gets a second number → the host refuses the oldest → refuse is answered late",
+  },
 ];
 
 for (const { name, start, order } of orders) {
