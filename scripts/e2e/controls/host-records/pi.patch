@@ -21,7 +21,7 @@ diff --git a/packages/pi-envoy/src/host-records-proof.ts b/packages/pi-envoy/src
 new file mode 100644
 --- /dev/null
 +++ b/packages/pi-envoy/src/host-records-proof.ts
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,175 @@
 +import { appendFile, readFile } from "node:fs/promises";
 +import { join } from "node:path";
 +import { setTimeout as delay } from "node:timers/promises";
@@ -173,6 +173,8 @@ new file mode 100644
 +        ...store,
 +        ...reader,
 +        append: (address, saved) => inTurn(saved, () => store.append(address, saved)),
++        appendIf: (address, saved, may) =>
++          inTurn(saved, () => store.appendIf(address, saved, may)),
 +      },
 +    };
 +  }
@@ -182,6 +184,8 @@ new file mode 100644
 +      ...store,
 +      ...reader,
 +      append: (address, saved) => inTurn(saved, () => store.append(address, saved)),
++      appendIf: (address, saved, may) =>
++        inTurn(saved, () => store.appendIf(address, saved, may)),
 +      async confirmRow(address, row) {
 +        const point = { binding, row, identity: foundFor.get(row) };
 +        const refused = await hostRecordsProof("confirmRow", point);
@@ -200,8 +204,8 @@ diff --git a/packages/pi-envoy/src/record-runtime.ts b/packages/pi-envoy/src/rec
    RecordView,
 +  RowReference,
    Unavailable,
-@@ -37,2 +38,7 @@ import {
- } from "./host-records";
+@@ -40,2 +41,7 @@ import {
+ import { createEntryRecords, type HandledOutcome, type RecordHost } from "./host-records";
 +import {
 +  type HostRecordsProofOperation,
 +  hostRecordsProof,
