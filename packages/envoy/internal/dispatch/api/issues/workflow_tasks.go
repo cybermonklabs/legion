@@ -374,10 +374,6 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	if latest := a.LatestLaunch(); latest != nil && latest.Placement != nil && workflowstore.IsGeneratedRetro(a) &&
-		placement.Revision != latest.Placement.Revision && !workflow.RetroHeadApproved(a, placement) {
-		return nil, core.ErrReportStale
-	}
 	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, number) {
 		identity, ok := workflow.MergerLaunchPullIdentity(a, placement)
 		if !ok {

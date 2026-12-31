@@ -232,16 +232,15 @@ func (w *TaskWorkflow) ProductionSource(attempt *TaskAttempt) (*TaskAttempt, boo
 	return nil, true
 }
 
-// RetroHeadApproved reports whether the work a generated retro serves is delivered, or its pull
-// request's present head holds the report that was approved.
-func (w *TaskWorkflow) RetroHeadApproved(a *TaskAttempt, place *report.Placement) bool {
-	duty, generated := generatedTaskOf(a.TaskKey)
-	if !generated || duty.role != generatedRetro {
-		return false
+func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
+	latest := a.LatestLaunch()
+	if a.Definition.PullRequest == 0 || latest != nil && !latest.Retired {
+		return true
 	}
+	duty, _ := generatedTaskOf(a.TaskKey)
 	for _, edge := range a.Inputs {
 		if source := w.Attempt(edge.Attempt); source != nil && source.TaskKey == duty.serves {
-			return source.Delivered || w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), source.Report)
+			return source.Delivered || w.pullHoldsReport(w.Pull(a.Definition.Repository, a.Definition.PullRequest), source.Report)
 		}
 	}
 	return false
