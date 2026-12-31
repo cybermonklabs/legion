@@ -176,8 +176,6 @@ var (
 	// and blocks, a block without its id or token or twice, or no token for a block or a quote
 	// spanning blocks that its operations resolve.
 	EditPreconditionMalformed = Condition{"edit precondition malformed"}
-	// ConditionalEditsQueued is a conditional edit while the document's queue of them is full.
-	ConditionalEditsQueued = Condition{"conditional edits queued"}
 )
 
 var (

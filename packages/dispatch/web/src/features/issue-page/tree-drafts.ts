@@ -1,4 +1,3 @@
-import { parseBlockPointerValue } from "@legion/contracts/dispatch-block-ref";
 import { referenceSpans } from "@legion/contracts/reference-spans";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
@@ -12,6 +11,7 @@ import type {
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { decisionContent, decisionDocumentId } from "../decision-card/change-anchor";
+import { blockPointers } from "../doc/block-pointers";
 import { isDecisionEntry, personDecisionAsk } from "../issue/decision-entries";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
@@ -226,8 +226,8 @@ function addDocumentBlocks(
       });
       const pointers: Record<string, readonly string[]> = {};
       for (const attribute of block.attributes ?? []) {
-        if (attribute.kind === "block[]" && typeof attribute.value === "string") {
-          pointers[attribute.name] = parseBlockPointerValue(attribute.value) ?? [];
+        if (attribute.kind === "block[]") {
+          pointers[attribute.name] = blockPointers(block, attribute.name);
         }
       }
       const order = ROOT_ORDER.block + rank + index / document.blocks.length;

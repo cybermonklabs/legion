@@ -785,8 +785,8 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 		return strings.Contains(data.SQL, "with checks as materialized")
 	}, func(ctx context.Context, conn *pgx.Conn) {
 		go func() {
-			_, err := in.route(ctx, nil, rerun)
-			eventDone <- err
+			_, failures := in.route(ctx, nil, rerun)
+			eventDone <- joined(failures)
 		}()
 		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
@@ -913,8 +913,8 @@ func raceChecksEventWithSweepCommit(t *testing.T, ctx context.Context, pool *sto
 	eventDone, control := make(chan error, 1), make(chan error, 1)
 	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "commit" }, func(ctx context.Context, _ *pgx.Conn) {
 		go func() {
-			_, err := in.route(ctx, nil, rerun)
-			eventDone <- err
+			_, failures := in.route(ctx, nil, rerun)
+			eventDone <- joined(failures)
 		}()
 		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
@@ -1379,9 +1379,9 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	due, more, err := r.windowRepairsDue(ctx, repo, false)
-	if err != nil || more || len(due) != 0 {
-		t.Fatalf("one push to main created per-head repairs: %v, %v, %v", due, more, err)
+	due, err := r.windowRepairsDue(ctx, repo, false)
+	if err != nil || len(due) != 0 {
+		t.Fatalf("one push to main created per-head repairs: %v, %v", due, err)
 	}
 }
 
@@ -1462,8 +1462,8 @@ func TestGitHubReadinessFencedSubjectDoesNotExpireRepository(t *testing.T) {
 	applied := make(chan error, 1)
 	fake.readinessQueryTime = func(_, query string) {
 		if strings.Contains(query, "p0:pullRequest") && strings.Contains(query, "statusCheckRollup") {
-			_, err := in.route(ctx, nil, event)
-			applied <- err
+			_, failures := in.route(ctx, nil, event)
+			applied <- joined(failures)
 		}
 	}
 	sweepErr := r.sweepGitHubReadiness(ctx)
@@ -1528,6 +1528,7 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 	ctx := t.Context()
 	const repo = "acme/widgets"
 	const member = 900
+	const backlog = 41
 	r, fake := newReadinessTestReconcile(t)
 	pull := func(n int, base string) map[string]any {
 		p := readinessTestPull("UNKNOWN", base)
@@ -1545,17 +1546,17 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 	}
 	if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
 		select $1, n, 'head-' || n, 'branch-' || n, 'main', 'open' from generate_series(1,$2::integer) n on conflict do nothing`,
-		repo, windowRepairReads+1); err != nil {
+		repo, backlog); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness, github_readiness_invalidated_at)
 		select $1, n, 'head-' || n, jsonb_build_object('head','head-' || n,'read_at',now() - interval '1 minute'), now()
 		from generate_series(1,$2::integer) n on conflict (repo, number) do update
 		set github_readiness=excluded.github_readiness, github_readiness_invalidated_at=excluded.github_readiness_invalidated_at`,
-		repo, windowRepairReads+1); err != nil {
+		repo, backlog); err != nil {
 		t.Fatal(err)
 	}
-	for n := 1; n <= windowRepairReads+1; n++ {
+	for n := 1; n <= backlog; n++ {
 		fake.direct[n] = pull(n, "base-2")
 	}
 	fake.direct[member] = pull(member, "base-2")
@@ -1572,6 +1573,15 @@ func TestGitHubReadinessRepairsAStagingMemberBeforeOlderDebt(t *testing.T) {
 	if err := r.pool.QueryRow(ctx, `select github_readiness->>'base' from pull_request_window_facts
 		where repo=$1 and number=$2`, repo, member).Scan(&base); err != nil || base != "base-2" {
 		t.Fatalf("the staging member waited behind older repairs: base %q, %v", base, err)
+	}
+	var refreshed, total int
+	if err := r.pool.QueryRow(ctx, `select count(*) filter (where github_readiness->>'base' = 'base-2'), count(*)
+		from pull_request_window_facts where repo = $1 and (number between 1 and $2 or number = $3)`,
+		repo, backlog, member).Scan(&refreshed, &total); err != nil {
+		t.Fatal(err)
+	}
+	if refreshed != 40 || total != backlog+1 {
+		t.Fatalf("readiness sweep refreshed %d of %d fixture heads, want 40 of %d", refreshed, total, backlog+1)
 	}
 }
 

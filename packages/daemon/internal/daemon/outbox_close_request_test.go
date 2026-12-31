@@ -44,6 +44,10 @@ func (c *closeRequests) request(_ context.Context, issue string, request dispatc
 	return next.answer, next.err
 }
 
+func neverAskedToClose(_ context.Context, issue string) (dispatch.CloseState, error) {
+	return dispatch.CloseState{Issue: issue, State: "open"}, nil
+}
+
 func queuedCloseRequest(t *testing.T, reason string, answers ...closeAnswer) (*outbox, *outboxDispatch, *closeRequests) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -55,7 +59,7 @@ func queuedCloseRequest(t *testing.T, reason string, answers ...closeAnswer) (*o
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, closeRequestIssue, record.CloseRequest("in_progress", reason, 1), now))
 	board := &outboxDispatch{issue: dispatch.Issue{Key: closeRequestIssue, Status: "in_progress", LastSeq: 4}}
 	closes := &closeRequests{board: board, answers: answers}
-	runner := &outbox{pool: pool, records: records, dispatchProject: "LEGION", dispatch: board, requestClose: closes.request,
+	runner := &outbox{pool: pool, records: records, dispatchProject: "LEGION", dispatch: board, requestClose: closes.request, closeState: neverAskedToClose,
 		log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	return runner, board, closes
 }
@@ -250,7 +254,8 @@ func refusingCloseRunner(t *testing.T, pool *store.Pool, records record.Store, s
 		requestClose: func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error) {
 			return dispatch.CloseRecord{}, refusal
 		},
-		notices: publisher, supervisor: sup, now: func() time.Time { return now },
+		closeState: neverAskedToClose,
+		notices:    publisher, supervisor: sup, now: func() time.Time { return now },
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}, publisher
 }
 
