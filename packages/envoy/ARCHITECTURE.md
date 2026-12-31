@@ -236,7 +236,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Where only other blocks hold the quote, the marked text of the named block is the place if it and the quote share more than half of the words of each.
   A comment can stand on several table cells, and then it names the block that holds them all, the row or the table.
   A stretch of text never crosses the border of a table cell.
-  It takes no text of a paragraph without the mark while other words of the comment are marked outside it: a copy of one commented paragraph between two of them is not part of the comment.
+  A stretch over several paragraphs begins and ends in one that holds marked words of the comment, and where its first or its last word has no mark, no letter and no digit goes on from there before the next white space.
+  Otherwise the next paragraph's "skyline", or "sky-high" in the same one, would be read for the deleted "sky" of a comment on "blue sky", and an accept would remove a part of it.
+  It takes no text of a paragraph without the mark between them while other words of the comment are marked outside it: a copy of one commented paragraph between two of them is not part of the comment.
   A settlement, an upload, an accept, an issue's close and the backfills of block ids all ask it, so they agree on the place.
   An upload asks it for all but an inserted suggestion, which has no single place.
   It takes a marked piece of the quote for the whole quote around it, because the browser editor takes the mark off words that are cut and pasted back into a comment.
@@ -553,6 +555,9 @@ The four share one module, which pins their dependency versions, and one image; 
 - A settlement puts the decided words back before it reads the asks of the document (`putDecidedWordingsBack`), so it opens, keeps and retracts asks by the text that it leaves: a question that comes back with its option would else be asked of nobody until the next edit.
   Where an edit between the settlement's read and its write moves what this rests on, the paragraphs, options and readings of the ask or a typed block that comes back, the whole settlement ends as overtaken and plans anew (`errPlanOvertaken`): its version, its events and the asks that it opens or retracts all belong to the document that it read.
   A run that another one is sure to follow, since the copy lock was busy or an edit or a block schema install overtook it, stores the block ids it gave and leaves the anchors to that one (`storeWithoutRepairs`): judged against the document without the decided words, a comment on an option that comes back would be published as orphaned and then as back.
+  It still writes the block of a row whose block id stood twice, and makes a closed row in doubt an orphan: its stamp took the marks off all other places, so no later run can tell them.
+
+- A settlement decides the places of the comments before the decided words come back, so the refresh of the rows looks once more for a comment that was in doubt, with the block that its row names: its mark can be back with its option.
 
 - A page that holds part of a document gets everything it missed in one message, however long, and a page that holds nothing gets the document in messages of about 64 KiB.
   An editor reads the document after each message: with a change cut in two it deletes a block whose content is still to come, and the deletion is stored as the reader's edit.
