@@ -23,6 +23,17 @@ type acceptedDelivery struct {
 	At      time.Time `json:"at"`
 	Attempt int       `json:"attempt"`
 	Twice   bool      `json:"twice,omitempty"`
+	Route   string    `json:"route,omitempty"`
+}
+
+type unacceptedDelivery struct {
+	ID      string    `json:"id"`
+	Route   string    `json:"route"`
+	Event   string    `json:"event"`
+	Planned time.Time `json:"planned"`
+	At      time.Time `json:"at"`
+	Answer  string    `json:"answer"`
+	Again   string    `json:"again,omitempty"`
 }
 
 type webhooksTwice struct {
@@ -40,8 +51,19 @@ type webhooksLarge struct {
 }
 
 type webhooksAnswers struct {
-	Ms         stat             `json:"ms"`
-	Without2xx []webhooksSecond `json:"without_2xx"`
+	Ms         stat                            `json:"ms"`
+	Without2xx []webhooksSecond                `json:"without_2xx"`
+	Routes     map[string]webhooksRouteAnswers `json:"routes,omitempty"`
+}
+
+type webhooksRouteAnswers struct {
+	Ms            stat    `json:"ms"`
+	LongestWaitMs float64 `json:"longest_wait_ms"`
+}
+
+type webhooksRouteTimes struct {
+	ms      []float64
+	longest float64
 }
 
 type webhooksSecond struct {
@@ -52,12 +74,14 @@ type webhooksSecond struct {
 func acknowledged(answer string) bool { return len(answer) == 3 && answer[0] == '2' }
 
 type acceptedLog struct {
-	mu      sync.Mutex
-	file    *os.File
-	err     error
-	failed  func()
-	ms      []float64
-	seconds map[time.Time]map[string]int
+	mu         sync.Mutex
+	file       *os.File
+	unaccepted *os.File
+	err        error
+	failed     func()
+	ms         []float64
+	seconds    map[time.Time]map[string]int
+	routes     map[string]*webhooksRouteTimes
 }
 
 func createAcceptedLog(path string, failed func()) (*acceptedLog, error) {
@@ -71,17 +95,42 @@ func createAcceptedLog(path string, failed func()) (*acceptedLog, error) {
 	return &acceptedLog{file: f, failed: failed, seconds: map[time.Time]map[string]int{}}, nil
 }
 
-func (l *acceptedLog) without2xx(planned time.Time, answer string, n int) {
+func (l *acceptedLog) nameUnaccepted(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("-unaccepted: %w", err)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("-unaccepted: %w", err)
+	}
+	l.unaccepted, l.routes = f, map[string]*webhooksRouteTimes{}
+	return nil
+}
+
+func (l *acceptedLog) write(file *os.File, line any) {
+	if l.err != nil {
+		return
+	}
+	if l.err = json.NewEncoder(file).Encode(line); l.err != nil {
+		l.failed()
+	}
+}
+
+func (l *acceptedLog) without2xx(d webhookDraw, answer, again string) {
 	if l == nil {
 		return
 	}
+	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	second := planned.UTC().Truncate(time.Second)
+	second := d.at.UTC().Truncate(time.Second)
 	if l.seconds[second] == nil {
 		l.seconds[second] = map[string]int{}
 	}
-	l.seconds[second][answer] += n
+	l.seconds[second][answer]++
+	if l.unaccepted != nil {
+		l.write(l.unaccepted, unacceptedDelivery{ID: d.deliveryID(), Route: d.route(), Event: d.event, Planned: d.at.UTC(), At: now.UTC(), Answer: answer, Again: again})
+	}
 }
 
 func (l *acceptedLog) answered(d webhookDraw, answer string, began time.Time, attempt int) {
@@ -89,17 +138,31 @@ func (l *acceptedLog) answered(d webhookDraw, answer string, began time.Time, at
 		return
 	}
 	now := time.Now()
+	waited := float64(now.Sub(began)) / float64(time.Millisecond)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if attempt == 1 && answer != "error" {
-		l.ms = append(l.ms, float64(now.Sub(began))/float64(time.Millisecond))
+		l.ms = append(l.ms, waited)
 	}
-	if l.err != nil || !acknowledged(answer) {
+	if l.routes != nil {
+		times := l.routes[d.route()]
+		if times == nil {
+			times = &webhooksRouteTimes{}
+			l.routes[d.route()] = times
+		}
+		if answer != "error" {
+			times.ms = append(times.ms, waited)
+		}
+		times.longest = max(times.longest, waited)
+	}
+	if !acknowledged(answer) {
 		return
 	}
-	if l.err = json.NewEncoder(l.file).Encode(acceptedDelivery{ID: d.guid(), Event: d.event, At: now.UTC(), Attempt: attempt, Twice: d.twice}); l.err != nil {
-		l.failed()
+	line := acceptedDelivery{ID: d.deliveryID(), Event: d.event, At: now.UTC(), Attempt: attempt, Twice: d.twice}
+	if d.event == webhookSlackEvent {
+		line.Route = d.route()
 	}
+	l.write(l.file, line)
 }
 
 func (l *acceptedLog) close() (*webhooksAnswers, error) {
@@ -110,8 +173,18 @@ func (l *acceptedLog) close() (*webhooksAnswers, error) {
 		answers.Without2xx = append(answers.Without2xx, webhooksSecond{Second: second, Answers: counts})
 	}
 	slices.SortFunc(answers.Without2xx, func(a, b webhooksSecond) int { return a.Second.Compare(b.Second) })
-	if err := errors.Join(l.err, l.file.Close()); err != nil {
-		return answers, fmt.Errorf("-accepted %s lacks deliveries that got a 2xx, so it proves nothing: %w", l.file.Name(), err)
+	for route, times := range l.routes {
+		if answers.Routes == nil {
+			answers.Routes = map[string]webhooksRouteAnswers{}
+		}
+		answers.Routes[route] = webhooksRouteAnswers{Ms: mkStat(times.ms), LongestWaitMs: times.longest}
+	}
+	err := errors.Join(l.err, l.file.Close())
+	if l.unaccepted != nil {
+		err = errors.Join(err, l.unaccepted.Close())
+	}
+	if err != nil {
+		return answers, fmt.Errorf("-accepted %s, or -unaccepted beside it, lacks deliveries, so it proves nothing: %w", l.file.Name(), err)
 	}
 	return answers, nil
 }

@@ -10214,6 +10214,8 @@ source "$here/test-cilane.sh"
 source "$here/test-held.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-fleet.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-fleet.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-intake.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-intake.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

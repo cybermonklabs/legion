@@ -273,9 +273,12 @@ type webhookRate struct {
 
 func readWebhookRates(path string) (webhookRates, error) {
 	var rates webhookRates
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return rates, fmt.Errorf("-rates: %w", err)
+	b := webhookRatesDefault
+	if path != "" {
+		var err error
+		if b, err = os.ReadFile(path); err != nil {
+			return rates, fmt.Errorf("-rates: %w", err)
+		}
 	}
 	if err := json.Unmarshal(b, &rates); err != nil {
 		return rates, fmt.Errorf("-rates %s is not loadgen webhook-rates' file: %w", path, err)
@@ -567,23 +570,56 @@ func newWebhookClient(maxInFlight int) *http.Client {
 }
 
 type webhookPoster struct {
-	client   *http.Client
-	listener string
-	secret   string
-	receipts *phaseReceiptCollector
-	bodies   *webhookBodyCounts
+	client      *http.Client
+	listener    string
+	secret      string
+	slack       string
+	slackSecret string
+	receipts    *phaseReceiptCollector
+	bodies      *webhookBodyCounts
 }
 
-func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, sent time.Time) {
+func (p webhookPoster) signed(ctx context.Context, d webhookDraw) (*http.Request, int, error) {
+	if d.event == webhookSlackEvent {
+		body, err := webhookSlackBody(d)
+		if err != nil {
+			return nil, 0, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.slack, bytes.NewReader(body))
+		if err != nil {
+			return nil, 0, err
+		}
+		signSlack(req, p.slackSecret, body, time.Now())
+		return req, len(body), nil
+	}
 	body, err := webhookBody(d)
 	if err != nil {
-		return "error", time.Time{}
+		return nil, 0, err
 	}
 	if d.large > 0 {
 		if body, err = enlargeWebhook(body, d.large); err != nil {
-			return "error", time.Time{}
+			return nil, 0, err
 		}
 	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.listener, bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, err
+	}
+	signGitHub(req, p.secret, d.event, d.guid(), body)
+	return req, len(body), nil
+}
+
+func signGitHub(req *http.Request, secret, event, delivery string, body []byte) {
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "GitHub-Hookshot/loadgen")
+	req.Header.Set("X-GitHub-Event", event)
+	req.Header.Set("X-GitHub-Delivery", delivery)
+	req.Header.Set("X-Hub-Signature-256", verify.GithubSignature(secret, body))
+	req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+	req.Header.Set("X-GitHub-Hook-Installation-Target-ID", webhookTargetApp)
+}
+
+func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, sent time.Time) {
 	var wrote atomic.Int64
 	trace := &httptrace.ClientTrace{
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
@@ -592,20 +628,13 @@ func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, 
 			}
 		},
 	}
-	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodPost, p.listener, bytes.NewReader(body))
+	req, size, err := p.signed(httptrace.WithClientTrace(ctx, trace), d)
 	if err != nil {
 		return "error", time.Time{}
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "GitHub-Hookshot/loadgen")
-	req.Header.Set("X-GitHub-Event", d.event)
-	req.Header.Set("X-GitHub-Delivery", d.guid())
-	req.Header.Set("X-Hub-Signature-256", verify.GithubSignature(p.secret, body))
-	req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
-	req.Header.Set("X-GitHub-Hook-Installation-Target-ID", webhookTargetApp)
 	var receiptID uint64
 	if p.receipts != nil {
-		receiptID = p.receipts.begin("webhooks", "http-relay", "", d.guid(), time.Now().UTC())
+		receiptID = p.receipts.begin("webhooks", "http-relay", "", d.deliveryID(), time.Now().UTC())
 	}
 	resp, err := p.client.Do(req)
 	receivedAt := time.Now().UTC()
@@ -620,7 +649,9 @@ func (p webhookPoster) post(ctx context.Context, d webhookDraw) (answer string, 
 	}
 	if w := wrote.Load(); w != 0 {
 		sent = time.Unix(0, w).UTC()
-		p.bodies.add(d.event, len(body))
+		if d.event != webhookSlackEvent {
+			p.bodies.add(d.event, size)
+		}
 	}
 	if receiptID != 0 {
 		end := sent
@@ -733,7 +764,7 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 		for k := range draws {
 			draws[k] = webhookDraw{event: planned.event, action: planned.action, head: w.replicas[k][j], base: base, at: at, run: w.run, seq: seq}
 			draws[k].twice = marks.Float64() < w.twiceShare
-			if marks.Float64() < w.largeShare {
+			if marks.Float64() < w.largeShare && planned.event != webhookSlackEvent {
 				draws[k].large = w.largeBytes
 			}
 			seq++
@@ -742,7 +773,9 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 		rec.plan(at, w.copies, dropped)
 		rec.planMarks(draws)
 		if dropped {
-			w.accepted.without2xx(at, "dropped", w.copies)
+			for _, d := range draws {
+				w.accepted.without2xx(d, "dropped", "")
+			}
 			continue
 		}
 		if rec.MergeState != nil && (subscribed || base) {
@@ -776,7 +809,7 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 				inflight.Add(-1)
 				second.Wait()
 				if !acknowledged(answer) && !acknowledged(again) {
-					w.accepted.without2xx(d.at, answer, 1)
+					w.accepted.without2xx(d, answer, again)
 				}
 			})
 		}
@@ -784,6 +817,58 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 	if due(to) {
 		rec.endPlanning(to)
 	}
+}
+
+type copiedWebhooks struct {
+	mix, heads, copy    string
+	copies              int
+	rateMultiple, share float64
+}
+
+func (c copiedWebhooks) load(rates webhookRates, hour *string) (doc mixDocument, plan webhookPlan, replicas [][]prHead, err error) {
+	if doc, _, err = readMixFile(c.mix); err != nil {
+		return doc, plan, nil, err
+	}
+	if err := ratesOfTheMixsDay(rates, doc); err != nil {
+		return doc, plan, nil, err
+	}
+	if err := doc.checkShare(c.share); err != nil {
+		return doc, plan, nil, err
+	}
+	if a := doc.Agents; a != nil {
+		if err := a.checkPhase(c.copies); err != nil {
+			return doc, plan, nil, err
+		}
+		if err := a.checkMultiple("-rate-multiple", c.rateMultiple); err != nil {
+			return doc, plan, nil, err
+		}
+		if _, err := a.resolveHour("-hour", *hour); err != nil {
+			return doc, plan, nil, err
+		}
+		*hour = a.Hour.UTC().Format("15")
+	}
+	if plan, err = planWebhooks(rates, *hour, c.rateMultiple*c.share); err != nil {
+		return doc, plan, nil, err
+	}
+	heads, err := readMergeHeads(c.heads)
+	if err != nil {
+		return doc, plan, nil, err
+	}
+	rec, _, err := readCopyRecordPath(c.copy)
+	if err != nil {
+		return doc, plan, nil, err
+	}
+	group := cmp.Or(c.copies, rec.Multiple)
+	if group > rec.Multiple {
+		return doc, plan, nil, fmt.Errorf("-phase-copies %d is above the copy's multiple %d: copy k names replica k's head", c.copies, rec.Multiple)
+	}
+	if replicas, err = webhookReplicas(heads, rec.projectSpans(), group); err != nil {
+		return doc, plan, nil, err
+	}
+	if c.copies == 0 {
+		replicas = [][]prHead{slices.Concat(replicas...)}
+	}
+	return doc, plan, replicas, nil
 }
 
 func runWebhooks(args []string) error {
@@ -796,10 +881,17 @@ func sendWebhooks(ctx context.Context, args []string) error {
 	fs := newCommandFlagSet("webhooks", "", "")
 	listener := fs.String("listener", "", "the copy's listener's GitHub route, http://<listener>/webhook/github (required)")
 	secretFile := fs.String("secret-file", "", "file holding the copy's GitHub webhook secret, the listener's ENVOY_GITHUB_WEBHOOK_SECRET, with which each delivery is signed (required)")
-	ratesPath := fs.String("rates", "", "the named day's deliveries to production's listener by event and action, loadgen webhook-rates' file (required)")
-	mixPath := fs.String("mix", "", "the run's saved mix, whose named day -rates must be of (required)")
-	headsPath := fs.String("heads", "", "seeded-heads.json of loadgen pr-heads: the copy's pull request heads each delivery names (required)")
-	copyPath := fs.String("copy", "", "the copy's copy.json, whose project spans place each head on its replica (required)")
+	ratesPath := fs.String("rates", "", "the named day's deliveries to production's listener by event and action, loadgen webhook-rates' file (required; with -made-heads the default is the binary's webhook-rates-2026-11-30.json)")
+	mixPath := fs.String("mix", "", "the run's saved mix, whose named day -rates must be of (required without -made-heads)")
+	headsPath := fs.String("heads", "", "seeded-heads.json of loadgen pr-heads: the copy's pull request heads each delivery names (required without -made-heads)")
+	copyPath := fs.String("copy", "", "the copy's copy.json, whose project spans place each head on its replica (required without -made-heads)")
+	var made madeWebhooks
+	fs.IntVar(&made.heads, "made-heads", 0, "send without a copy: each delivery names one of this many made-up pull request heads, the first ones of loadgen intake-fill, in place of -mix, -heads and -copy")
+	fs.Float64Var(&made.ci, "ci-rate", 0, "with -made-heads: how many check_run, check_suite, status, workflow_job and workflow_run deliveries are sent a second, in the proportions of -rates")
+	fs.Float64Var(&made.other, "other-rate", 0, "with -made-heads: how many deliveries of GitHub's other events are sent a second, in the proportions of -rates")
+	slackURL := fs.String("slack-listener", "", "the Slack route, http://<listener>/webhook/slack, for -slack-rate's events")
+	slackSecretFile := fs.String("slack-secret-file", "", "file holding the Slack signing secret, the listener's ENVOY_SLACK_SIGNING_SECRET")
+	slackRate := fs.Float64("slack-rate", 0, "how many Slack message events are sent a second beside GitHub's deliveries, each signed as Slack's v0 form says; they count as the event slack in the record")
 	hour := fs.String("hour", "", "the hour of the day whose rates are sent: day (the day's mean), peak (its busiest hour) or a UTC hour 00 to 23 (required)")
 	duration := fs.Duration("duration", 0, "the longest time deliveries are planned for: SIGTERM or SIGINT ends the planning sooner (required)")
 	copies := fs.Int("phase-copies", 0, "the pre-window phase's multiple M: each delivery of the day's rate is sent M times at its offset, copy k naming replica k's head, each copy with its own ids (1 names replica 0 alone); it takes no -rate-multiple")
@@ -812,11 +904,12 @@ func sendWebhooks(ctx context.Context, args []string) error {
 	largeShare := fs.Float64("large-share", 0, "the share, from 0 to under 1, of the deliveries whose body is filled up to -large-bytes")
 	largeBytes := fs.Int("large-bytes", 0, "with -large-share, required: the bytes that each such body is filled up to")
 	acceptedPath := fs.String("accepted", "", "where one JSON line is written for each 2xx answer; with it the record also holds the answer times and, by second, the deliveries that got no 2xx on any post. A write that fails ends the sender with an error")
+	unacceptedPath := fs.String("unaccepted", "", "with -accepted: where one JSON line is written for each delivery that got no 2xx on any post; the record then also holds the answer times of each route")
 	natsURL := fs.String("nats", "", "the copy's NATS, on which the deliveries waiting for Dispatch's intake are read at the start, each minute and after the last answer; without it the record says that nothing was read")
 	out := fs.String("out", "", "where the record is written (required)")
 	probePath := fs.String("phase-probe", "", "serve causal phase event snapshots on this Unix socket until all deliveries finish")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r> [-share <s>]] [-subscribed <pr-subscribers.json>] [-max-in-flight <n>] [-twice-share <s>] [-large-share <s> -large-bytes <n>] [-accepted <file>] [-nats <url>] [-phase-probe <socket>] -out <file>")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> {-rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> [-phase-copies <m> | -rate-multiple <r> [-share <s>]] [-subscribed <pr-subscribers.json>] | -made-heads <n> [-rates <file>] [-ci-rate <r>] [-other-rate <r>]} -hour <day|peak|HH> -duration <d> [-slack-listener <url> -slack-secret-file <path> -slack-rate <r>] [-max-in-flight <n>] [-twice-share <s>] [-large-share <s> -large-bytes <n>] [-accepted <file> [-unaccepted <file>]] [-nats <url>] [-phase-probe <socket>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Posts GitHub webhook deliveries to the copy's listener, signed with its secret, at the rate of each event and action")
 		_, _ = fmt.Fprintln(fs.Output(), "on the named day of -mix, which -rates must be of, each naming an open pull request head the copy holds. It plans")
 		_, _ = fmt.Fprintln(fs.Output(), "deliveries for -duration or until SIGTERM or SIGINT, waits for the answer of each request in flight, and writes")
@@ -828,6 +921,9 @@ func sendWebhooks(ctx context.Context, args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), `"answers":{"ms":{"n","p50","p90","p95","p99","max"},"without_2xx":[{"second","answers"}]}: the times of the first posts that got an answer, and the deliveries`)
 		_, _ = fmt.Fprintln(fs.Output(), "without a 2xx on any post, in the second they were planned for, by the first post's status, error or dropped. Neither share changes which deliveries a seed sends, or when.")
 		_, _ = fmt.Fprintln(fs.Output(), `Each line of -accepted is {"id","event","at","attempt","twice"}: attempt 2 is the second post, and twice marks a delivery that is posted twice.`)
+		_, _ = fmt.Fprintln(fs.Output(), `A Slack event's line also has "route":"slack", and its id is the event_id. Each line of -unaccepted is {"id","route","event","planned","at","answer","again"}: answer is the`)
+		_, _ = fmt.Fprintln(fs.Output(), `first post's status, error or dropped, and again the second post's. With -unaccepted "answers" also holds "routes":{<github|slack>:{"ms","longest_wait_ms"}}: the times of all`)
+		_, _ = fmt.Fprintln(fs.Output(), "posts that got an answer, and the longest time that a post waited, one that got no answer included.")
 		_, _ = fmt.Fprintln(fs.Output(), "minutes runs from started, and counts a delivery in the minute it was planned for: planned counts every copy, and one dropped at max_in_flight is planned and not sent.")
 		_, _ = fmt.Fprintln(fs.Output(), "waiting gives, for each consumer of Dispatch's intake ("+strings.Join(webhookIntakeConsumers, ", ")+"), the messages not delivered to it yet and those it has not acknowledged, or why they were not read.")
 		_, _ = fmt.Fprintln(fs.Output(), "attempts includes failed dials and writes; deliveries and each event's sent count complete HTTP writes, including a lost reply; acked counts 2xx answers. answered preserves every status and transport error.")
@@ -846,8 +942,10 @@ func sendWebhooks(ctx context.Context, args []string) error {
 		return errors.New("-listener is required: the copy's listener's GitHub route")
 	case *secretFile == "":
 		return errors.New("-secret-file is required: the copy's GitHub webhook secret, with which each delivery is signed")
-	case *ratesPath == "" || *mixPath == "" || *headsPath == "" || *copyPath == "":
-		return errors.New("-rates, -mix, -heads and -copy are required: the day's deliveries, the mix whose day they must be of, the heads they name and the replicas of the copy")
+	case made.heads == 0 && (*ratesPath == "" || *mixPath == "" || *headsPath == "" || *copyPath == ""):
+		return errors.New("-rates, -mix, -heads and -copy are required without -made-heads: the day's deliveries, the mix whose day they must be of, the heads they name and the replicas of the copy")
+	case *unacceptedPath != "" && *acceptedPath == "":
+		return errors.New("-unaccepted needs -accepted: the two files together hold each delivery")
 	case *hour == "":
 		return errors.New("-hour is required: day, peak or a UTC hour")
 	case *duration <= 0:
@@ -869,63 +967,39 @@ func sendWebhooks(ctx context.Context, args []string) error {
 	if err := checkWebhookMarks(*twiceShare, *largeShare, *largeBytes); err != nil {
 		return err
 	}
-	if err := readCredentials(credentialFile{"-secret", "-secret-file", *secretFile, &secret}); err != nil {
+	if err := made.check(map[string]bool{"-mix": *mixPath != "", "-heads": *headsPath != "", "-copy": *copyPath != "", "-subscribed": *subscribedPath != "",
+		"-phase-copies": *copies != 0, "-rate-multiple": *rateMultiple != 1, "-share": *share != 1}); err != nil {
+		return err
+	}
+	if err := checkSlackRate(*slackURL, *slackSecretFile, *slackRate); err != nil {
+		return err
+	}
+	var slackSecret string
+	if err := readCredentials(credentialFile{"-secret", "-secret-file", *secretFile, &secret},
+		credentialFile{"-slack-secret", "-slack-secret-file", *slackSecretFile, &slackSecret}); err != nil {
 		return err
 	}
 	rates, err := readWebhookRates(*ratesPath)
 	if err != nil {
 		return err
 	}
-	doc, _, err := readMixFile(*mixPath)
+	var doc mixDocument
+	var plan webhookPlan
+	var replicas [][]prHead
+	if made.heads > 0 {
+		plan, replicas, err = made.load(rates, *hour)
+	} else {
+		doc, plan, replicas, err = copiedWebhooks{mix: *mixPath, heads: *headsPath, copy: *copyPath, copies: *copies, rateMultiple: *rateMultiple, share: *share}.load(rates, hour)
+	}
 	if err != nil {
 		return err
 	}
-	if err := ratesOfTheMixsDay(rates, doc); err != nil {
-		return err
-	}
-	if err := doc.checkShare(*share); err != nil {
-		return err
-	}
-	if a := doc.Agents; a != nil {
-		if err := a.checkPhase(*copies); err != nil {
-			return err
-		}
-		if err := a.checkMultiple("-rate-multiple", *rateMultiple); err != nil {
-			return err
-		}
-		if _, err := a.resolveHour("-hour", *hour); err != nil {
-			return err
-		}
-		*hour = a.Hour.UTC().Format("15")
-	}
-	plan, err := planWebhooks(rates, *hour, *rateMultiple*(*share))
-	if err != nil {
-		return err
-	}
-	heads, err := readMergeHeads(*headsPath)
-	if err != nil {
-		return err
-	}
-	rec, _, err := readCopyRecordPath(*copyPath)
-	if err != nil {
-		return err
+	if *slackRate > 0 {
+		plan.sent = append(plan.sent, webhookPlanned{event: webhookSlackEvent, action: "message", perSecond: *slackRate})
+		plan.total += *slackRate
 	}
 	phase := *copies > 0
-	group := *copies
-	if !phase {
-		group = rec.Multiple
-	}
-	if group > rec.Multiple {
-		return fmt.Errorf("-phase-copies %d is above the copy's multiple %d: copy k names replica k's head", *copies, rec.Multiple)
-	}
-	replicas, err := webhookReplicas(heads, rec.projectSpans(), group)
-	if err != nil {
-		return err
-	}
-	sends := *copies
-	if !phase {
-		replicas, sends = [][]prHead{slices.Concat(replicas...)}, 1
-	}
+	sends := max(*copies, 1)
 	var subscriptions *webhookSubscriptions
 	var mergeState *webhooksMergeState
 	if *subscribedPath != "" {
@@ -971,13 +1045,18 @@ func sendWebhooks(ctx context.Context, args []string) error {
 		if accepted, err = createAcceptedLog(*acceptedPath, endPlanning); err != nil {
 			return err
 		}
+		if *unacceptedPath != "" {
+			if err := accepted.nameUnaccepted(*unacceptedPath); err != nil {
+				return err
+			}
+		}
 		ctx = planning
 	}
 	bodies := &webhookBodyCounts{}
 	start := time.Now()
 	run := webhookRun{plan: plan, replicas: replicas, copies: sends, run: start.Unix(), seed: *seed, inflight: int64(*maxInFlight), subscriptions: subscriptions,
 		twiceShare: *twiceShare, largeShare: *largeShare, largeBytes: *largeBytes, accepted: accepted,
-		poster: webhookPoster{client: client, listener: *listener, secret: secret, receipts: receipts, bodies: bodies}, sleep: sleepUntil}
+		poster: webhookPoster{client: client, listener: *listener, secret: secret, slack: *slackURL, slackSecret: slackSecret, receipts: receipts, bodies: bodies}, sleep: sleepUntil}
 	record := &webhooksRecord{From: rates.From, To: rates.To, Source: rates.Source, Split: rates.Split, Hour: *hour, RateMultiple: *rateMultiple, Share: doc.recordedShare(*share),
 		Copies: sends, MaxInFlight: *maxInFlight, LeftOut: plan.leftOut, Answered: map[string]int{}, MergeState: mergeState, statuses: map[string]*webhooksSent{}}
 	if *twiceShare > 0 {
