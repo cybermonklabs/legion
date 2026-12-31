@@ -10,11 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func serviceReplicas(t testing.TB, options Options) []helper.Server {
+func serviceReplicas(t testing.TB, options Options) []Server {
 	t.Helper()
 	if options.NATSURL == "" || options.ReaderBinary == "" || os.Getenv("SVCCTL_PORT") == "" {
 		t.Fatal("two ClickHouse replicas need a JetStream service, a reader binary and the service controller")
@@ -23,7 +22,7 @@ func serviceReplicas(t testing.TB, options Options) []helper.Server {
 	if http1 == "" || http2 == "" || options.replicaNative[0] == "" || options.replicaNative[1] == "" {
 		t.Fatal("both managed ClickHouse replicas need HTTP and native addresses")
 	}
-	return []helper.Server{
+	return []Server{
 		{Name: "clickhouse-1", URL: http1, Native: options.replicaNative[0]},
 		{Name: "clickhouse-2", URL: http2, Native: options.replicaNative[1]},
 	}
@@ -52,7 +51,7 @@ func serviceReplicaRequest(t testing.TB, name, action, signal string) {
 	}
 }
 
-func awaitServiceReplica(t testing.TB, server helper.Server) {
+func awaitServiceReplica(t testing.TB, server Server) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()

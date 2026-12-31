@@ -1,0 +1,14 @@
+# nats-verify-judges-by-containment: the crossing rules judge a protected family by containment in place of overlap.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/map-partial-overlap
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -73,7 +73,7 @@
+ // family asks it, so a crossing that meets a family in one subject refuses.
+ func reaches(pattern string, f reviewed.Family) bool {
+ 	meet, ok := natsgrant.SubjectsMeet(pattern, f.Pattern)
+-	return ok && !slices.ContainsFunc(f.Except, func(e string) bool { return subjectUnder(meet, e) })
++	return ok && subjectUnder(pattern, f.Pattern) && !slices.ContainsFunc(f.Except, func(e string) bool { return subjectUnder(meet, e) })
+ }
+ 
+ func (j *judge) family(pattern string) (reviewed.Family, bool) {

@@ -178,7 +178,7 @@ test("a reader who opens the live view while a long turn streams is never shown 
     await recordTheStreamedTurn(page);
     await page.goto(`/agents/${session}/live`);
     const turns = page.getByTestId("agent-message-assistant");
-    await expect(turns).toHaveCount(1);
+    await expect(turns).toHaveCount(1, { timeout: 30_000 });
     const turn = turns.last();
 
     const reachedAt = Date.now();

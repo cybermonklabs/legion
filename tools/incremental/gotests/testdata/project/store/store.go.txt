@@ -1,0 +1,26 @@
+// Package store holds a server that the first caller starts.
+package store
+
+import "sync"
+
+type Server struct{ name string }
+
+var (
+	mu     sync.Mutex
+	shared *Server
+)
+
+func Shared() *Server {
+	mu.Lock()
+	defer mu.Unlock()
+	if shared == nil {
+		shared = start()
+	}
+	return shared
+}
+
+func start() *Server { return &Server{name: title()} }
+
+func title() string { return "one" }
+
+func (s *Server) Name() string { return s.name }

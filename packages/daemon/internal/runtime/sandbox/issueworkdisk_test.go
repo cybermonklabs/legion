@@ -1,0 +1,221 @@
+package sandbox
+
+import (
+	"errors"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/cache"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
+
+const testWorkDiskImage = "registry.example.com/legion/workdisk@sha256:2d10089a0000000000000000000000000000000000000000000000000000beef"
+const testWorkDiskWorkerImage = "registry.example.com/legion/worker@sha256:3d10089a0000000000000000000000000000000000000000000000000000beef"
+
+func TestIssueBlockWorkRender(t *testing.T) {
+	vm := testMicroVM()
+	vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage, Issues: []string{rootSpec(t).Issue}}
+	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: vm})
+	l := launchOf(t, r, rootSpec(t))
+	l.workDiskNonce = "d5c26e72-8e0d-4401-8ad9-62c980d5d94b"
+	got := r.sandboxManifest(l)
+	if len(got.Spec.VolumeClaimTemplates) != 0 {
+		t.Fatal("a block claim must be pod-owned")
+	}
+	p := got.Spec.PodTemplate
+	if p.Metadata.Annotations["legion.dev/workdisk-format"] != l.workDiskNonce {
+		t.Fatal("the pod has no format authorization for its new claim")
+	}
+	found := slices.IndexFunc(p.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == "issue" })
+	if found < 0 {
+		t.Fatal("missing pod-owned issue volume")
+	}
+	v := p.Spec.Volumes[found]
+	if v.Ephemeral == nil || v.Ephemeral.VolumeClaimTemplate == nil || v.Ephemeral.VolumeClaimTemplate.Spec.VolumeMode == nil || *v.Ephemeral.VolumeClaimTemplate.Spec.VolumeMode != corev1.PersistentVolumeBlock {
+		t.Fatalf("issue isn't an inline Block claim: %#v", v)
+	}
+	if !slices.ContainsFunc(p.Spec.Volumes, func(v corev1.Volume) bool {
+		return v.Name == "work-mount" && v.EmptyDir != nil && v.EmptyDir.Medium == corev1.StorageMediumMemory &&
+			v.EmptyDir.SizeLimit != nil && v.EmptyDir.SizeLimit.Equal(resource.MustParse("16Mi"))
+	}) {
+		t.Fatal("the mount placeholder can hold workspace or toolchain writes when ext4 does not propagate")
+	}
+	init := p.Spec.InitContainers
+	if len(init) != 3 || init[0].Name != "workdisk" || init[1].Name != initContainer || init[2].Name != "workdisk-seed" {
+		t.Fatalf("expected mount, checkout, then seed before launcher: %#v", init)
+	}
+	if !slices.Equal(init[0].VolumeDevices, []corev1.VolumeDevice{{Name: "issue", DevicePath: "/dev/work-disk"}}) || init[0].Image != testWorkDiskImage || init[0].SecurityContext.Privileged == nil || !*init[0].SecurityContext.Privileged {
+		t.Fatalf("unexpected workdisk sidecar: %#v", init[0])
+	}
+	if len(init[2].VolumeDevices) != 0 || init[2].SecurityContext.Privileged != nil || init[2].Image != p.Spec.Containers[0].Image {
+		t.Fatalf("Lean seed should use only the ordinary worker image and its propagated mount: %#v", init[2])
+	}
+	if p.Spec.Containers[0].Image != testWorkDiskWorkerImage || p.Spec.Containers[0].Command[0] != "/usr/local/libexec/legion-workdisk-launcher" {
+		t.Error("the selected worker does not run the first-build log relay")
+	}
+	for _, c := range []corev1.Container{init[1], p.Spec.Containers[0]} {
+		if !slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool {
+			return m.Name == "work-mount" && m.MountPath == TreeRoot && m.MountPropagation != nil && *m.MountPropagation == corev1.MountPropagationHostToContainer
+		}) {
+			t.Errorf("%s's project does not receive the ext4 mount", c.Name)
+		}
+		if len(c.VolumeDevices) != 0 {
+			t.Errorf("%s sees a raw disk", c.Name)
+		}
+	}
+	if !slices.ContainsFunc(p.Spec.Containers[0].Env, func(e corev1.EnvVar) bool { return e.Name == "ELAN_HOME" && e.Value == "/work/.legion-lean/elan" }) {
+		t.Error("launcher does not select the complete copied Elan home")
+	}
+	if waited := r.startBound(&got) - r.bootTimeout; waited < 85*time.Second {
+		t.Errorf("Lean seed gets %s in its startup budget, need at least the measured 85s", waited)
+	}
+	if got, want := r.tryBound(l), r.launchBound+2*workDiskSeedDeadline; got != want {
+		t.Errorf("selected issue launch bound is %s, want %s", got, want)
+	}
+}
+
+func TestIssueBlockWorkLeavesOtherPodsIdentical(t *testing.T) {
+	for _, kept := range []bool{false, true} {
+		vm := testMicroVM()
+		vm.KeepVolume = kept
+		off := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: vm})
+		selected := *vm
+		selected.BlockWork = &BlockWork{Image: testWorkDiskImage, Issues: []string{"ACME-9999"}}
+		if kept {
+			selected.BlockWork.Issues = nil
+		}
+		on := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: &selected})
+		off.sandboxes = cache.NewSharedIndexInformer(nil, nil, 0, nil)
+		on.sandboxes = cache.NewSharedIndexInformer(nil, nil, 0, nil)
+		for _, s := range []podKind{issuePod{}, controllerPod{}} {
+			spec := rootSpec(t)
+			if _, controller := s.(controllerPod); controller {
+				spec = controllerSpec(t)
+			}
+			onLaunch, offLaunch := launchOf(t, on, spec), launchOf(t, off, spec)
+			if got, want := on.tryBound(onLaunch), off.tryBound(offLaunch); got != want {
+				t.Errorf("%T with retention %t gets %s to launch outside the selection, want %s", s, kept, got, want)
+			}
+			if got, want := on.sandboxManifest(onLaunch), off.sandboxManifest(offLaunch); !reflect.DeepEqual(got, want) {
+				t.Errorf("%T with retention %t changes outside the selection", s, kept)
+			}
+		}
+	}
+}
+
+func TestIssueBlockWorkImagesInInventoryAndResume(t *testing.T) {
+	spec := rootSpec(t)
+	vm := testMicroVM()
+	vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage, Issues: []string{spec.Issue}}
+	selected := SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
+	unselectedVM := *vm
+	unselectedVM.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage, Issues: []string{"ACME-9999"}}
+	unselected := SandboxConfig{Type: SandboxMicroVM, MicroVM: &unselectedVM}
+	defaultWorkerVM := *vm
+	defaultWorkerVM.BlockWork = &BlockWork{Image: testWorkDiskImage}
+	defaultWorker := SandboxConfig{Type: SandboxMicroVM, MicroVM: &defaultWorkerVM}
+	disabled := SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
+
+	for _, tc := range []struct {
+		name, changedContainer string
+		before, after          SandboxConfig
+		projectImage           string
+		other, expected        string
+	}{
+		{name: "selected worker pin across a project image change", before: selected, after: selected, projectImage: nextImage},
+		{name: "Block without a worker override", before: defaultWorker, after: defaultWorker, projectImage: testImage},
+		{name: "an ordinary Pod survives selection", before: unselected, after: selected, projectImage: testImage},
+		{name: "an ordinary Pod keeps checking checkout", before: unselected, after: selected, projectImage: testImage,
+			changedContainer: initContainer, other: nextImage, expected: testImage},
+		{name: "a Block launcher uses another image", before: selected, after: selected, projectImage: testImage,
+			changedContainer: runtime.IssuePodContainer, other: nextImage, expected: testWorkDiskWorkerImage},
+		{name: "Block checkout uses another image", before: selected, after: selected, projectImage: testImage,
+			changedContainer: initContainer, other: nextImage, expected: testWorkDiskWorkerImage},
+		{name: "Block seed uses another image", before: selected, after: selected, projectImage: testImage,
+			changedContainer: workDiskSeed, other: nextImage, expected: testWorkDiskWorkerImage},
+		{name: "the helper uses an older reviewed image", before: selected, after: selected, projectImage: testImage,
+			changedContainer: workDiskHelper, other: nextImage, expected: testWorkDiskImage},
+		{name: "a Block Pod survives deselection with its pin now the project image", before: selected, after: unselected, projectImage: testWorkDiskWorkerImage},
+		{name: "a Block Pod survives deselection with a different project image", before: selected, after: unselected, projectImage: nextImage,
+			other: testWorkDiskWorkerImage, expected: nextImage},
+		{name: "a Block Pod survives disabling with a different project image", before: selected, after: disabled, projectImage: nextImage,
+			other: testWorkDiskWorkerImage, expected: nextImage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := sandboxRuntime(t, tc.before, func(o *Options) {
+				o.Contracts = resumeInCWDContracts
+				o.Contracts.Daemon = o.Contracts.ResumeInCWD - 1
+			})
+			s := before.sandboxManifest(launchOf(t, before, spec))
+			s.UID = "sandbox-before-restart"
+			s.Spec.OperatingMode = modeRunning
+			u, err := encodeSandbox(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pod := podObject(s.Name, "pod-before-restart", string(s.UID), s.Labels, corev1.PodStatus{Phase: corev1.PodRunning})
+			pod.Spec = *s.Spec.PodTemplate.Spec.DeepCopy()
+			if tc.changedContainer != "" {
+				changed := false
+				for _, containers := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+					for i := range containers {
+						if containers[i].Name == tc.changedContainer {
+							containers[i].Image = nextImage
+							changed = true
+						}
+					}
+				}
+				if !changed {
+					t.Fatalf("Pod has no %q container to change", tc.changedContainer)
+				}
+			}
+			logs := &logBuffer{}
+			g := newRig(t, []k8sruntime.Object{u, pod}, withoutController(), withLog(logs), withOptions(func(o *Options) {
+				o.Image = tc.projectImage
+				o.Sandbox = tc.after
+				o.Contracts = resumeInCWDContracts
+			}))
+			if hasIssueBlockWork(&pod.Spec) && (tc.changedContainer == initContainer || tc.changedContainer == workDiskSeed || tc.changedContainer == workDiskHelper) {
+				g.r.warnPodDrift(u)
+				want := "container " + tc.changedContainer + " runs image " + tc.other + ", the configured image is " + tc.expected
+				if logged := logs.String(); !strings.Contains(logged, want) {
+					t.Errorf("image drift logged %q, want %q", logged, want)
+				}
+			}
+			listed, err := g.r.ProjectSandboxes(g.ctx)
+			if err != nil || len(listed) != 1 {
+				t.Fatalf("project inventory = %+v, %v, want one Sandbox", listed, err)
+			}
+			if listed[0].PodUID != string(pod.UID) || listed[0].ConfiguredImage != (tc.other == "") {
+				t.Errorf("project inventory = %+v, want Pod %s and configured image %t", listed[0], pod.UID, tc.other == "")
+			}
+			l := launchOf(t, g.r, resumedFromFile(spec))
+			if got := g.r.supersededDisk(&s, l); got != "" {
+				t.Errorf("the existing Pod's disk would be replaced: %s", got)
+			}
+			var wantShapeDrift []runtime.DriftKind
+			if tc.projectImage != testImage {
+				wantShapeDrift = []runtime.DriftKind{runtime.DriftImage}
+			}
+			if got := g.r.shapeDrift(&s, l.shapeKey()).Kinds(); !slices.Equal(got, wantShapeDrift) {
+				t.Errorf("Pod shape drift = %v, want %v", got, wantShapeDrift)
+			}
+			err = g.r.resumeDirectoryUnknown(l, &s, pod)
+			if tc.other == "" || tc.changedContainer == workDiskHelper {
+				if err != nil {
+					t.Errorf("resume on the configured worker image was refused: %v", err)
+				}
+			} else if !errors.Is(err, runtime.ErrResumeDirectoryUnknown) ||
+				!strings.Contains(err.Error(), "runs image "+tc.other+", not the configured "+tc.expected) {
+				t.Errorf("resume compatibility = %v, want refusal naming worker image %s and configured image %s", err, tc.other, tc.expected)
+			}
+		})
+	}
+}

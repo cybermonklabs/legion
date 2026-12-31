@@ -20,6 +20,7 @@ go_library(
 go_test(
     name = "deliveryaudit_test",
     srcs = [
+        "comments_dispatch_form_test.go",
         "deliveryaudit_test.go",
         "statement_timeout_test.go",
     ],
@@ -47,7 +48,9 @@ go_test(
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

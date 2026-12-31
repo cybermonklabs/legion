@@ -24,12 +24,16 @@ on direct dependencies alone, so a dep that imports the package reaches its file
 """
 
 load(":inner_archive.bzl", "go_archive", "inner_archive")
+load(":record.bzl", "AS_WRITTEN", "AS_WRITTEN_ATTRS")
 
 def _go_srcs_impl(ctx):
     external = {importpath: True for importpath in ctx.attr.external_importpaths}
     found = {}
     files = []
+    deps = []
     for dep in ctx.attr.deps:
+        deps.extend(dep if type(dep) == "list" else [dep])
+    for dep in deps:
         for package in go_archive("go_srcs", dep).transitive.to_list():
             if package.label.workspace_name:
                 if package.importpath not in external:
@@ -45,7 +49,7 @@ def _go_srcs_impl(ctx):
         DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files)),
         OutputGroupInfo(go_validation = depset(transitive = [
             dep[OutputGroupInfo]._validation
-            for dep in ctx.attr.deps
+            for dep in deps
             if OutputGroupInfo in dep and hasattr(dep[OutputGroupInfo], "_validation")
         ])),
     ]
@@ -55,13 +59,14 @@ go_srcs = rule(
     attrs = {
         "deps": attr.label_list(
             aspects = [inner_archive],
+            cfg = AS_WRITTEN,
             mandatory = True,
             doc = "The Go targets whose sources are read, including wrapped go_test public labels.",
         ),
         "external_importpaths": attr.string_list(
             doc = "The import paths of packages of other modules that deps build with, whose sources are also read.",
         ),
-    },
+    } | AS_WRITTEN_ATTRS,
     doc = "The repository's Go sources a host go build of deps reads, and those of the packages of " +
           "other modules external_importpaths names, compiling nothing.",
 )

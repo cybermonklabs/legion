@@ -35,6 +35,7 @@ go_test(
     embed = [":dispatch-route-adopt_lib"],
     tools = ["jj"],  # keep
     deps = [
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
     ],

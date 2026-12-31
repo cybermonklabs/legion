@@ -9,9 +9,9 @@ var tool_dispatch_handoff_read = dispatchToolEntry{
 	next: &tool_dispatch_steps,
 	tool: DispatchTool{
 		Name:        "dispatch_handoff_read",
-		Description: "Read the newest handoff recorded for one phase of an issue, or the version you name: one line naming the phase, version, id, the session that wrote it and when, then the body exactly as stored. A closed issue's handoffs read too. A phase with no handoff, or no such version, is 404 HANDOFF_NOT_FOUND. An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue.",
+		Description: "Read a handoff for one phase of an issue, even if the issue is closed. The first line names its phase, version, ID, writer session and time. The stored body follows without changes. HANDOFF_NOT_FOUND means the phase or version has no handoff. Check the phase or omit --version to try the latest.",
 		Arguments: []ToolField{
-			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "An issue is a native KEY or external owner/repo#n reference. An external reference addresses an existing Dispatch issue, including one linked to that GitHub pull request; only dispatch issue with --external creates a native issue."},
+			{Name: "issue", Kind: ToolFieldString, Required: true, Description: "For issue, use a Dispatch key. The CLI also resolves owner/repo#n for a tracked GitHub issue or linked pull request. Use dispatch read --issue to find the key for a catalogue call. Import missing GitHub issues with dispatch issue --external. Link a pull request with dispatch issue-update --external-link."},
 			{Name: "phase", Kind: ToolFieldString, Required: true, Description: "The handoff's phase: a lowercase slug such as plan, implement, test or review."},
 			{Name: "version", Kind: ToolFieldNumber, Description: "The version to read, from 1; omit it to read the newest.", Min: new(float64(1))},
 		},

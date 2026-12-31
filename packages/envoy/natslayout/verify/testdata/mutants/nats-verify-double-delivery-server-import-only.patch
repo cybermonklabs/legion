@@ -1,0 +1,19 @@
+# nats-verify-double-delivery-server-import-only: double-delivery counts the server's own $JS.API.> import of a JetStream-enabled account alone, not two declared service imports of an account that one subject reaches.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/double-delivery-declared
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -883,12 +883,7 @@
+ // gets and pull next requests it drops, unless the two are a listed pair.
+ func doubleDelivery(j *judge) {
+ 	for _, a := range j.l.Accounts {
+-		for k, x := range a.ServiceImports {
+-			for _, y := range a.ServiceImports[:k] {
+-				if natsgrant.SubjectsOverlap(x.LocalSubject(), y.LocalSubject()) && !j.listed(a.Name, x.LocalSubject(), y.LocalSubject()) {
+-					j.refuse(RuleDoubleDelivery, a.Name, x.LocalSubject(), "a subject reaches both it and %s", y.LocalSubject())
+-				}
+-			}
++		for _, x := range a.ServiceImports {
+ 			if a.JetStream == nil {
+ 				continue
+ 			}

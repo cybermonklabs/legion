@@ -4,35 +4,37 @@ import { ActorSchema, ExternalLinkSchema } from "./dispatch-api-core";
 import { referenceChangesFields } from "./dispatch-api-refs";
 import type { ISSUE_ROUTE_STATUSES } from "./dispatch-tools";
 import { ISSUE_COMPONENTS_MODES } from "./dispatch-tools-constants";
+import { lazySchema } from "./lazy-schema";
 import { legionStepRole } from "./legion-claim-recovery";
 
-export const IssuePrioritySchema = z.union([
-  z.literal(0),
-  z.literal(1),
-  z.literal(2),
-  z.literal(3),
-]);
+export const IssuePrioritySchema = /* @__PURE__ */ lazySchema("IssuePrioritySchema", () =>
+  z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)])
+);
 
 export type IssuePriority = z.output<typeof IssuePrioritySchema>;
 
 export type IssueComponentsMode = (typeof ISSUE_COMPONENTS_MODES)[number];
 
-export const IssueComponentsSchema = z
-  .strictObject({
-    mode: z.enum(ISSUE_COMPONENTS_MODES),
-    ids: z.array(z.string()),
-    unknown: z.array(z.string()),
-    reason: z.string().nullable(),
-    inherited_from: z.string().nullable(),
-  })
-  .readonly();
+export const IssueComponentsSchema = /* @__PURE__ */ lazySchema("IssueComponentsSchema", () =>
+  z
+    .strictObject({
+      mode: z.enum(ISSUE_COMPONENTS_MODES),
+      ids: z.array(z.string()),
+      unknown: z.array(z.string()),
+      reason: z.string().nullable(),
+      inherited_from: z.string().nullable(),
+    })
+    .readonly()
+);
 
-export const IssueClaimSchema = z
-  .strictObject({
-    actor: ActorSchema,
-    at: z.string(),
-  })
-  .readonly();
+export const IssueClaimSchema = /* @__PURE__ */ lazySchema("IssueClaimSchema", () =>
+  z
+    .strictObject({
+      actor: ActorSchema,
+      at: z.string(),
+    })
+    .readonly()
+);
 
 export type IssueClaimHolderState = "live" | "unresponsive" | "gone" | "unknown";
 
@@ -42,7 +44,7 @@ export interface IssueClaimLiveness {
   readonly takeable_at: string | null;
 }
 
-export const issueFields = {
+export const issueFields = /* @__PURE__ */ lazySchema("issueFields", () => ({
   key: z.string(),
   project: z.string(),
   number: z.number().int(),
@@ -80,9 +82,11 @@ export const issueFields = {
   decisions_artifact_id: z.string().optional(),
   last_seq: z.number().int(),
   rank_revision: z.number().int().nonnegative().optional(),
-};
+}));
 
-export const IssueSchema = z.strictObject(issueFields).readonly();
+export const IssueSchema = /* @__PURE__ */ lazySchema("IssueSchema", () =>
+  z.strictObject(issueFields).readonly()
+);
 
 export type IssueRouteStatus = (typeof ISSUE_ROUTE_STATUSES)[number];
 
@@ -94,7 +98,9 @@ export interface IssueRouteReach {
   readonly route_status_reason: IssueRouteStatusReason | null;
 }
 
-export const CheckWhenSchema = z.enum(["before_merge", "after_merge", "default_branch"]);
+export const CheckWhenSchema = /* @__PURE__ */ lazySchema("CheckWhenSchema", () =>
+  z.enum(["before_merge", "after_merge", "default_branch"])
+);
 
 export type CheckWhen = z.output<typeof CheckWhenSchema>;
 
@@ -102,162 +108,215 @@ export type ArchitectureTreeAttachment = "direct" | "inherited" | "contained";
 
 export type CollaboratorReason = NonNullable<IssueCollaboratorPerson["reasons"]>[number];
 
-export const issueEventChangesFields = {
-  changed: z.array(z.string()).optional(),
-  ancestors: z.array(z.string()).optional(),
-  thread_logins: z.array(z.string()).optional(),
-  forced: z
-    .strictObject({ past: z.array(z.string()) })
-    .readonly()
-    .optional(),
-  p0_role: z.literal("controller").optional(),
-  status_rights: z.literal(true).optional(),
-  status_role: z.literal("controller").optional(),
-  write_id: z.uuid().optional(),
-  acceptance_previous_status: issueFields.status.optional(),
-  closed_by_person: z.literal(true).optional(),
-  rank_revision: z.number().int().nonnegative().optional(),
-  cause: z
-    .strictObject({ kind: z.literal("rank"), issue: z.string() })
-    .readonly()
-    .optional(),
-};
+export const issueEventChangesFields = /* @__PURE__ */ lazySchema(
+  "issueEventChangesFields",
+  () => ({
+    changed: z.array(z.string()).optional(),
+    ancestors: z.array(z.string()).optional(),
+    thread_logins: z.array(z.string()).optional(),
+    forced: z
+      .strictObject({ past: z.array(z.string()) })
+      .readonly()
+      .optional(),
+    p0_role: z.literal("controller").optional(),
+    status_rights: z.literal(true).optional(),
+    status_role: z.literal("controller").optional(),
+    write_id: z.uuid().optional(),
+    acceptance_previous_status: issueFields.status.optional(),
+    closed_by_person: z.literal(true).optional(),
+    rank_revision: z.number().int().nonnegative().optional(),
+    cause: z
+      .strictObject({ kind: z.literal("rank"), issue: z.string() })
+      .readonly()
+      .optional(),
+  })
+);
 
-export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();
+export const IssueEventChangesSchema = /* @__PURE__ */ lazySchema("IssueEventChangesSchema", () =>
+  z.strictObject(issueEventChangesFields).readonly()
+);
 
 export type IssueEventChanges = z.output<typeof IssueEventChangesSchema>;
 
-export const WrittenIssueEventPayloadSchema = z
-  .strictObject({ ...issueFields, ...referenceChangesFields, ...issueEventChangesFields })
-  .readonly();
+export const WrittenIssueEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "WrittenIssueEventPayloadSchema",
+  () =>
+    z
+      .strictObject({ ...issueFields, ...referenceChangesFields, ...issueEventChangesFields })
+      .readonly()
+);
 
 export type IssueEventPayload = z.output<typeof WrittenIssueEventPayloadSchema>;
 
-export const IssueEventPayloadSchema = z.object({
-  title: issueFields.title.optional(),
-  labels: issueFields.labels.optional(),
-  status: issueFields.status.optional(),
-  priority: issueFields.priority.optional(),
-  resolved_priority: issueFields.resolved_priority,
-  priority_from: issueFields.priority_from,
-  rank: issueFields.rank.optional(),
-  route: issueFields.route.optional(),
-  rank_revision: issueEventChangesFields.rank_revision,
-  changed: issueEventChangesFields.changed,
-  ancestors: issueEventChangesFields.ancestors,
-  thread_logins: issueEventChangesFields.thread_logins,
-  p0_role: issueEventChangesFields.p0_role,
-  status_rights: issueEventChangesFields.status_rights.catch(undefined),
-  status_role: issueEventChangesFields.status_role.catch(undefined),
-  forced: z.object({ past: z.array(z.string()) }).optional(),
-});
+export const IssueEventPayloadSchema = /* @__PURE__ */ lazySchema("IssueEventPayloadSchema", () =>
+  z.object({
+    title: issueFields.title.optional(),
+    labels: issueFields.labels.optional(),
+    status: issueFields.status.optional(),
+    priority: issueFields.priority.optional(),
+    resolved_priority: issueFields.resolved_priority,
+    priority_from: issueFields.priority_from,
+    rank: issueFields.rank.optional(),
+    route: issueFields.route.optional(),
+    rank_revision: issueEventChangesFields.rank_revision,
+    changed: issueEventChangesFields.changed,
+    ancestors: issueEventChangesFields.ancestors,
+    thread_logins: issueEventChangesFields.thread_logins,
+    p0_role: issueEventChangesFields.p0_role,
+    status_rights: issueEventChangesFields.status_rights.catch(undefined),
+    status_role: issueEventChangesFields.status_role.catch(undefined),
+    forced: z.object({ past: z.array(z.string()) }).optional(),
+  })
+);
 
-export const issueClaimEventPayloadFields = {
-  key: z.string(),
-  status: z.string(),
-  repo: z.string().nullable(),
-  resolved_repo: z.string().nullable(),
-  claim: IssueClaimSchema.nullable(),
-  previous_claim: IssueClaimSchema.optional(),
-  reason: z.enum(["claimed", "takeover", "forced", "released", "closed"]),
-  ancestors: issueEventChangesFields.ancestors,
-};
+export const issueClaimEventPayloadFields = /* @__PURE__ */ lazySchema(
+  "issueClaimEventPayloadFields",
+  () => ({
+    key: z.string(),
+    status: z.string(),
+    repo: z.string().nullable(),
+    resolved_repo: z.string().nullable(),
+    claim: IssueClaimSchema.nullable(),
+    previous_claim: IssueClaimSchema.optional(),
+    reason: z.enum(["claimed", "takeover", "forced", "released", "closed"]),
+    ancestors: issueEventChangesFields.ancestors,
+  })
+);
 
-export const IssueClaimEventPayloadSchema = z.strictObject(issueClaimEventPayloadFields).readonly();
+export const IssueClaimEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueClaimEventPayloadSchema",
+  () => z.strictObject(issueClaimEventPayloadFields).readonly()
+);
 
 export type IssueClaimEventPayload = z.output<typeof IssueClaimEventPayloadSchema>;
 
-export const IssueReleasedEventPayloadSchema = z
-  .strictObject({ ...issueClaimEventPayloadFields, previous_claim: IssueClaimSchema })
-  .readonly();
+export const IssueReleasedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueReleasedEventPayloadSchema",
+  () =>
+    z.strictObject({ ...issueClaimEventPayloadFields, previous_claim: IssueClaimSchema }).readonly()
+);
 
 export type IssueReleasedEventPayload = z.output<typeof IssueReleasedEventPayloadSchema>;
 
-export const IssueRoleHolderRecordSchema = z
-  .strictObject({ role: legionStepRole, session: z.string(), recorded_at: z.iso.datetime() })
-  .readonly();
+export const IssueRoleHolderRecordSchema = /* @__PURE__ */ lazySchema(
+  "IssueRoleHolderRecordSchema",
+  () =>
+    z
+      .strictObject({ role: legionStepRole, session: z.string(), recorded_at: z.iso.datetime() })
+      .readonly()
+);
 
 export type IssueRoleHolderRecord = z.output<typeof IssueRoleHolderRecordSchema>;
 
-export const IssueRoleHoldersChangedEventPayloadSchema = z
-  .strictObject({
-    key: z.string(),
-    holders: z.array(IssueRoleHolderRecordSchema),
-    previous_holders: z.array(IssueRoleHolderRecordSchema),
-  })
-  .readonly();
+export const IssueRoleHoldersChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueRoleHoldersChangedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        key: z.string(),
+        holders: z.array(IssueRoleHolderRecordSchema),
+        previous_holders: z.array(IssueRoleHolderRecordSchema),
+      })
+      .readonly()
+);
 
 export type IssueRoleHoldersChangedEventPayload = z.output<
   typeof IssueRoleHoldersChangedEventPayloadSchema
 >;
 
-export const IssueDeployedEventPayloadSchema = z.strictObject({
-  repo: z.string(),
-  number: z.number().int().positive(),
-  run_id: z.number().int().positive(),
-  completed_at: z.iso.datetime(),
-});
+export const IssueDeployedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssueDeployedEventPayloadSchema",
+  () =>
+    z.strictObject({
+      repo: z.string(),
+      number: z.number().int().positive(),
+      run_id: z.number().int().positive(),
+      completed_at: z.iso.datetime(),
+    })
+);
 
 export type IssueDeployedEventPayload = z.output<typeof IssueDeployedEventPayloadSchema>;
 
-export const DeployRecordedEventPayloadSchema = z.strictObject({
-  repo: z.string(),
-  program: z.string(),
-  commit: z.string(),
-  deployed_at: z.string(),
-  source: z.enum(["delivery_run", "route"]),
-});
+export const DeployRecordedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "DeployRecordedEventPayloadSchema",
+  () =>
+    z.strictObject({
+      repo: z.string(),
+      program: z.string(),
+      commit: z.string(),
+      deployed_at: z.string(),
+      source: z.enum(["delivery_run", "route"]),
+    })
+);
 export type DeployRecordedEventPayload = z.output<typeof DeployRecordedEventPayloadSchema>;
 
-export const childStatusEventPayloadFields = {
-  child_key: z.string(),
-  from: z.string(),
-  to: z.string(),
-};
+export const childStatusEventPayloadFields = /* @__PURE__ */ lazySchema(
+  "childStatusEventPayloadFields",
+  () => ({
+    child_key: z.string(),
+    from: z.string(),
+    to: z.string(),
+  })
+);
 
-export const WrittenChildStatusEventPayloadSchema = z
-  .strictObject(childStatusEventPayloadFields)
-  .readonly();
+export const WrittenChildStatusEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "WrittenChildStatusEventPayloadSchema",
+  () => z.strictObject(childStatusEventPayloadFields).readonly()
+);
 
 export type ChildStatusEventPayload = z.output<typeof WrittenChildStatusEventPayloadSchema>;
 
-export const ChildStatusEventPayloadSchema = z.object({
-  child_key: childStatusEventPayloadFields.child_key.optional(),
-  from: childStatusEventPayloadFields.from.optional(),
-  to: childStatusEventPayloadFields.to.optional(),
-});
+export const ChildStatusEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "ChildStatusEventPayloadSchema",
+  () =>
+    z.object({
+      child_key: childStatusEventPayloadFields.child_key.optional(),
+      from: childStatusEventPayloadFields.from.optional(),
+      to: childStatusEventPayloadFields.to.optional(),
+    })
+);
 
-export const ChildEventPayloadSchema = z.strictObject({ child_key: z.string() }).readonly();
+export const ChildEventPayloadSchema = /* @__PURE__ */ lazySchema("ChildEventPayloadSchema", () =>
+  z.strictObject({ child_key: z.string() }).readonly()
+);
 
 export type ChildEventPayload = z.output<typeof ChildEventPayloadSchema>;
 
-export const CheckResultEventPayloadSchema = z
-  .strictObject({
-    result_id: z.string(),
-    issue: z.string().optional(),
-    check_issue: z.string(),
-    check_artifact_id: z.string(),
-    check_block_id: z.string(),
-    check_version: z.number().int(),
-    when: CheckWhenSchema,
-    verdict: z.enum(["pass", "fail"]),
-    role: z.string(),
-    commit_sha: z.string(),
-  })
-  .readonly();
+export const CheckResultEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "CheckResultEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        result_id: z.string(),
+        issue: z.string().optional(),
+        check_issue: z.string(),
+        check_artifact_id: z.string(),
+        check_block_id: z.string(),
+        check_version: z.number().int(),
+        when: CheckWhenSchema,
+        verdict: z.enum(["pass", "fail"]),
+        role: z.string(),
+        commit_sha: z.string(),
+      })
+      .readonly()
+);
 
 export type CheckResultEventPayload = z.output<typeof CheckResultEventPayloadSchema>;
 
-export const CheckResultRetractedEventPayloadSchema = z
-  .strictObject({
-    result_id: z.string(),
-    issue: z.string().optional(),
-    check_issue: z.string(),
-    check_block_id: z.string(),
-    commit_sha: z.string(),
-    reason: z.string(),
-  })
-  .readonly();
+export const CheckResultRetractedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "CheckResultRetractedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        result_id: z.string(),
+        issue: z.string().optional(),
+        check_issue: z.string(),
+        check_block_id: z.string(),
+        commit_sha: z.string(),
+        reason: z.string(),
+      })
+      .readonly()
+);
 
 export type CheckResultRetractedEventPayload = z.output<
   typeof CheckResultRetractedEventPayloadSchema
@@ -286,62 +345,77 @@ export const CHECK_CI_CASES_NOT_ENDED = [
   "ambiguous",
 ] as const;
 
-export const CheckStateChangedEventPayloadSchema = z
-  .strictObject({
-    issue: z.string(),
-    check_artifact_id: z.string().nullable(),
-    repo: z.string(),
-    head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
-    pull_requests: z.array(z.number().int()),
-    checks: z.array(z.string()),
-    check: z.string().nullable(),
-    check_version: z.number().int().nullable(),
-    state: z.enum(["yes", "no", "unknown"]).nullable(),
-    reason: z.enum(["", "fail", "no_result", "pass_and_fail", "read_failed"]),
-    roles: z.array(z.string()),
-    results: z.array(z.string()),
-    ci_case: z.enum(["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED]),
-    failed_ci_run_ids: z.array(z.number().int().positive()).optional(),
-    serial: z.number().int(),
-    quiet: z.literal(true).optional(),
-  })
-  .readonly();
+export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "CheckStateChangedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        issue: z.string(),
+        check_artifact_id: z.string().nullable(),
+        repo: z.string(),
+        head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+        pull_requests: z.array(z.number().int()),
+        checks: z.array(z.string()),
+        check: z.string().nullable(),
+        check_version: z.number().int().nullable(),
+        state: z.enum(["yes", "no", "unknown"]).nullable(),
+        reason: z.enum(["", "fail", "no_result", "pass_and_fail", "read_failed"]),
+        roles: z.array(z.string()),
+        results: z.array(z.string()),
+        ci_case: z.enum(["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED]),
+        failed_ci_run_ids: z.array(z.number().int().positive()).optional(),
+        serial: z.number().int(),
+        quiet: z.literal(true).optional(),
+      })
+      .readonly()
+);
 
 export type CheckStateChangedEventPayload = z.output<typeof CheckStateChangedEventPayloadSchema>;
 
-export const WrittenIssuePullRequestAttributionEventPayloadSchema = z
-  .strictObject({
-    repo: z.string(),
-    number: z.number().int(),
-    url: z.string(),
-    from: z.string().nullable(),
-    to: z.string().nullable(),
-    source: z.string(),
-    reason: z.string().min(1),
-  })
-  .readonly();
+export const WrittenIssuePullRequestAttributionEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "WrittenIssuePullRequestAttributionEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        repo: z.string(),
+        number: z.number().int(),
+        url: z.string(),
+        from: z.string().nullable(),
+        to: z.string().nullable(),
+        source: z.string(),
+        reason: z.string().min(1),
+      })
+      .readonly()
+);
 
-export const IssuePullRequestAttributionEventPayloadSchema =
-  WrittenIssuePullRequestAttributionEventPayloadSchema.unwrap()
-    .partial({ reason: true })
-    .readonly();
+export const IssuePullRequestAttributionEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssuePullRequestAttributionEventPayloadSchema",
+  () =>
+    WrittenIssuePullRequestAttributionEventPayloadSchema.unwrap()
+      .partial({ reason: true })
+      .readonly()
+);
 
 export type IssuePullRequestAttributionEventPayload = z.output<
   typeof IssuePullRequestAttributionEventPayloadSchema
 >;
 
-export const IssuePullRequestClosedEventPayloadSchema = z
-  .strictObject({
-    repo: z.string(),
-    number: z.number().int(),
-    url: z.string(),
-    rule: z.enum(["done", "backlog", "idle"]),
-    status: z.string(),
-    since: z.iso.datetime(),
-    comment_id: z.number().int(),
-    comment_url: z.string(),
-  })
-  .readonly();
+export const IssuePullRequestClosedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssuePullRequestClosedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        repo: z.string(),
+        number: z.number().int(),
+        url: z.string(),
+        rule: z.enum(["done", "backlog", "idle"]),
+        status: z.string(),
+        since: z.iso.datetime(),
+        comment_id: z.number().int(),
+        comment_url: z.string(),
+      })
+      .readonly()
+);
 
 export type IssuePullRequestClosedEventPayload = z.output<
   typeof IssuePullRequestClosedEventPayloadSchema

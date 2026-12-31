@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Broker grant, introspection, pod, profile and selected multiprocess fixtures retain the tagged broker and test give-up across their serving processes. Scalar-validity setup authenticates an inactive-token request before the unchanged six-second hold window, without warming the measured hold or changing token and grant lifetimes.
+time: 2026-12-26T22:05:07Z
+custom:
+    Issue: INFRA-8088

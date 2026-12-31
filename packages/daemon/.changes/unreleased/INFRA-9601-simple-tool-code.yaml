@@ -1,0 +1,4 @@
+kind: Changed
+body: |-
+  Agents compare a simpler design first, and add an input check or refusal only when a requirement, an incident, a real defect or an attack path needs it. Reviews no longer block on a missing check that nothing needs.
+time: 2026-12-27T04:29:22Z

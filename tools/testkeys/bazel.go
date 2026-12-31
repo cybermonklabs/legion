@@ -1,8 +1,7 @@
 package main
 
 import (
-	"bufio"
-	"encoding/json"
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,13 +12,18 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/testkeys/internal/golist"
 	"github.com/sjawhar/legion/tools/testkeys/internal/store"
 )
 
-var buildFiles = []string{"MODULE.bazel.lock", ".bazelrc", ".bazelversion"}
+// The case checker judges every public Go test after its binary (bazel/go/wrapper.sh). It is one package,
+// so its BUILD.bazel says of what, and a file that joins it is hashed with no edit here.
+var buildFiles = []string{"MODULE.bazel.lock", ".bazelrc", ".bazelversion", caseChecker + "/BUILD.bazel"}
+
+const caseChecker = "bazel/casecap"
 
 var buildDirs = []string{"patches", "bazel/patches", "bazel/go", "bazel/sh"}
 
@@ -40,6 +44,17 @@ func buildInputs(dir string) ([]string, error) {
 	for _, name := range buildFiles {
 		if _, err := add(name); err != nil {
 			return nil, err
+		}
+	}
+	sources, err := filepath.Glob(filepath.Join(dir, filepath.FromSlash(caseChecker), "*.go"))
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range sources {
+		if name := filepath.Base(file); !strings.HasSuffix(name, "_test.go") {
+			if _, err := add(caseChecker + "/" + name); err != nil {
+				return nil, err
+			}
 		}
 	}
 	for _, top := range buildDirs {
@@ -87,56 +102,108 @@ func buildInputs(dir string) ([]string, error) {
 	return out, nil
 }
 
-var modelledAttrs = map[string]bool{
-	"name": true, "srcs": true, "importpath": true, "embed": true, "deps": true, "embedsrcs": true, "gotags": true, "x_defs": true, "cgo": true,
-	"data": true, "env": true, "args": true, "tags": true, "testonly": true, "visibility": true, "target_compatible_with": true,
-	"generator_function": true, "generator_location": true, "generator_name": true,
-}
+// What testkeys does with each attribute that Bazel writes of a rule, from the public test down to its
+// binary and to the libraries in that: it reads a compiled one and compares it with the go command, puts
+// a joined one into every key with its value, and leaves out an inert one for the reason beside it. An
+// attribute in none of these leaves the binary no key and is named, and so is a compiled one with a value
+// that is not among those of values. One that a rule does not set is not written: it has the default of
+// the rule's class, and the files that decide the classes are in every key (buildInputs).
+var (
+	compiled = map[string]map[string]bool{
+		"go_library":     {"srcs": true, "embed": true, "deps": true, "embedsrcs": true, "importpath": true, "gc_goopts": true},
+		"go_test":        {"srcs": true, "embed": true, "deps": true, "embedsrcs": true, "gotags": true, "race": true, "gc_goopts": true},
+		"go_test_binary": {"srcs": true, "embed": true, "deps": true, "embedsrcs": true, "gotags": true, "race": true, "gc_goopts": true},
+	}
+	values = map[string][]string{"race": {`"auto"`, `"off"`, `"on"`}, "gc_goopts": {""}}
+	joined = map[string]bool{
+		"args": true, "env": true, "env_inherit": true, "flaky": true, "local": true, "service": true, "services": true, "shard_count": true,
+		"size": true, "srcs": true, "tags": true, "test": true, "timeout": true, "x_defs": true,
+	}
+	inert = map[string]string{
+		"data":                   "files that the test gets, and account puts each file that the test gets into its place",
+		"generator_function":     "the macro that wrote the rule, whose values the other attributes hold",
+		"generator_location":     "the line of the BUILD file that calls that macro",
+		"generator_name":         "the name that the BUILD file gives that macro",
+		"name":                   "a part of the label, which each line of the rule starts with",
+		"target_compatible_with": "the platforms Bazel may build the rule for, and it built the rule for this one",
+		"testonly":               "which rules may depend on this one",
+		"visibility":             "which packages may depend on this one",
+	}
+)
 
+// bazelView is how Bazel builds one test binary. files, embeds and builds hold, by the import path
+// of a package or ownPackage, the files Bazel compiles into it, those it can embed, and why the
+// analysis cannot stand for the build of it. embedded are the import paths of the libraries that the
+// test's own package is built from. named are the files that are in every key by their content: those that
+// account puts there and, once mismatches has run, those of gets that the go command does not compile into
+// the binary and those that Bazel can embed and the go command does not list. gets are the files of the
+// checkout that the test gets, and compiled those of them that mismatches finds in the binary. modules says
+// that go.work and the go.mod and go.sum files are in every key.
 type bazelView struct {
+	run      *launch
 	files    map[string]map[string]bool
-	embeds   map[string][]string
+	embeds   map[string]map[string]bool
 	builds   map[string]string
-	testPath string
-	tags     []string
-	settings []string
+	embedded []string
+	named    []string
+	gets     []string
+	compiled []string
+	modules  bool
+	// goCommand says that the test gets the go command.
+	goCommand bool
+	tags      []string
+	settings  []string
+	race      bool
+	shards    int
 }
 
 type queryAttribute struct {
 	Name                string   `json:"name"`
+	Type                string   `json:"type"`
 	ExplicitlySpecified bool     `json:"explicitlySpecified"`
 	StringValue         string   `json:"stringValue"`
+	IntValue            *int     `json:"intValue"`
 	StringListValue     []string `json:"stringListValue"`
-	StringDictValue     []struct {
-		Key   string `json:"key"`
-		Value string `json:"value"`
-	} `json:"stringDictValue"`
-	empty bool
+	StringDictValue     []pair   `json:"stringDictValue"`
+	LabelDictValue      []pair   `json:"labelKeyedStringDictValue"`
 }
 
-func (a *queryAttribute) UnmarshalJSON(b []byte) error {
-	type plain queryAttribute
-	if err := json.Unmarshal(b, (*plain)(a)); err != nil {
-		return err
+type pair struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// readable are the types of attribute whose value Bazel writes into a field above. It writes one of
+// another type into a field of its own, so that value would be in no line.
+var readable = map[string]bool{
+	"STRING": true, "LABEL": true, "OUTPUT": true, "BOOLEAN": true, "INTEGER": true, "STRING_LIST": true, "LABEL_LIST": true, "OUTPUT_LIST": true,
+	"STRING_DICT": true, "LABEL_KEYED_STRING_DICT": true,
+}
+
+// value is the attribute's value on one line, and empty where Bazel writes none, as for an empty list.
+func (a *queryAttribute) value() string {
+	var pairs []string
+	for _, d := range slices.Concat(a.StringDictValue, a.LabelDictValue) {
+		pairs = append(pairs, d.Key+"="+d.Value)
 	}
-	var all map[string]any
-	if err := json.Unmarshal(b, &all); err != nil {
-		return err
+	switch {
+	case len(pairs) > 0:
+		return fmt.Sprintf("%q", pairs)
+	case len(a.StringListValue) > 0:
+		return fmt.Sprintf("%q", a.StringListValue)
+	case a.StringValue != "":
+		return strconv.Quote(a.StringValue)
+	case a.IntValue != nil:
+		return strconv.Itoa(*a.IntValue)
 	}
-	kind, _ := all["type"].(string)
-	value, isString := all["stringValue"]
-	for _, name := range []string{"name", "type", "explicitlySpecified", "nodep"} {
-		delete(all, name)
-	}
-	collection := strings.Contains(kind, "LIST") || strings.Contains(kind, "DICT")
-	a.empty = isString && (value == "" || value == "auto") || collection && len(all) == 0
-	return nil
+	return ""
 }
 
 type queryRule struct {
 	Name      string           `json:"name"`
 	RuleClass string           `json:"ruleClass"`
 	Attribute []queryAttribute `json:"attribute"`
+	unread    string
 }
 
 func (r *queryRule) attr(name string) *queryAttribute {
@@ -146,6 +213,13 @@ func (r *queryRule) attr(name string) *queryAttribute {
 		}
 	}
 	return &queryAttribute{}
+}
+
+func (a *queryAttribute) labels() []string {
+	if a.StringValue == "" {
+		return a.StringListValue
+	}
+	return []string{a.StringValue}
 }
 
 func (r *queryRule) label() string {
@@ -165,141 +239,152 @@ func (r *queryRule) srcs() []string {
 	return out
 }
 
-func (r *queryRule) unmodelled() string {
+func (r *queryRule) isTest() bool {
+	return strings.Contains(r.RuleClass, "go_test")
+}
+
+// keyed gives a line for each joined attribute of the rule, and names the first one that testkeys does
+// not know. The rules of a module dependency need neither, since its version and MODULE.bazel decide them.
+func (r *queryRule) keyed() (lines []string, unknown string) {
+	if !strings.HasPrefix(r.label(), "//") {
+		return nil, ""
+	}
+	for i := range r.Attribute {
+		a := &r.Attribute[i]
+		known, limited := values[a.Name]
+		read := compiled[r.RuleClass][a.Name] && (!limited || slices.Contains(known, a.value()))
+		switch {
+		case !a.ExplicitlySpecified || read || inert[a.Name] != "":
+		case joined[a.Name] && readable[a.Type]:
+			lines = append(lines, strings.TrimSpace("rule "+r.label()+" "+a.Name+" "+a.value()))
+		case unknown == "":
+			unknown = fmt.Sprintf("Bazel builds %s with %s = %s, which testkeys does not model", r.label(), a.Name, cmp.Or(a.value(), `""`))
+		}
+	}
+	return lines, unknown
+}
+
+// unordered says why the binary does not run what the go command builds from the same files: Bazel
+// compiles them in another order, or stamps a value into them.
+func (r *queryRule) unordered() string {
 	if !strings.HasPrefix(r.label(), "//") {
 		return ""
-	}
-	for _, a := range r.Attribute {
-		modelled := modelledAttrs[a.Name] && (a.Name != "gotags" || r.RuleClass != "go_library")
-		if a.ExplicitlySpecified && !modelled && !a.empty {
-			return fmt.Sprintf("Bazel builds %s with %s = %q, which testkeys does not model", r.label(), a.Name, a.StringValue+strings.Join(a.StringListValue, " "))
-		}
 	}
 	if !slices.IsSorted(r.srcs()) {
 		return "Bazel compiles the files of " + r.label() + " in another order than the go command, and their order decides which initializer runs first"
 	}
+	if key := r.stamped(); key != "" {
+		return fmt.Sprintf("Bazel stamps %s into %s from the workspace status, which testkeys does not read", key, r.label())
+	}
+	return ""
+}
+
+// stamped is the first link-time value of the rule that holds a value of the workspace status.
+func (r *queryRule) stamped() string {
 	for _, d := range r.attr("x_defs").StringDictValue {
 		if strings.Contains(d.Value, "{") {
-			return fmt.Sprintf("Bazel stamps %s into %s from the workspace status, which testkeys does not read", d.Key, r.label())
+			return d.Key
 		}
 	}
 	return ""
 }
 
-func (r *queryRule) xdefs() []string {
-	var out []string
-	for _, d := range r.attr("x_defs").StringDictValue {
-		out = append(out, "x_def "+d.Key+"="+d.Value)
+// whole gives a line for each attribute that the rule sets and that is not inert, and names the first one
+// whose value testkeys cannot read: the rule makes a program that the test runs, or a part of one, and no
+// analysis reads what an attribute changes in it.
+func (r *queryRule) whole() (lines []string, unknown string) {
+	lines = []string{"built " + r.label() + " is a " + r.RuleClass}
+	for i := range r.Attribute {
+		switch a := &r.Attribute[i]; {
+		case !a.ExplicitlySpecified || inert[a.Name] != "":
+		case readable[a.Type]:
+			lines = append(lines, strings.TrimSpace("built "+r.label()+" "+a.Name+" "+a.value()))
+		case unknown == "":
+			unknown = fmt.Sprintf("the test runs what %s makes, and testkeys does not read its %s, a %s", r.label(), a.Name, a.Type)
+		}
 	}
-	return out
+	return lines, unknown
 }
 
-func readBazelQuery(file, label string) (*bazelView, error) {
-	f, err := os.Open(file)
-	if err != nil {
-		return nil, err
+// viewOf is how Bazel builds and runs a test binary: the rule of the test, the libraries it embeds,
+// every library linked into it, and the rules that run it, from the public test on.
+func viewOf(test *queryRule, embedded, libraries, runners []*queryRule) *bazelView {
+	v := &bazelView{files: map[string]map[string]bool{}, embeds: map[string]map[string]bool{}, builds: map[string]string{}}
+	add := func(key string, r *queryRule) {
+		lines, unknown := r.keyed()
+		v.settings = append(v.settings, lines...)
+		v.builds[key] = cmp.Or(v.builds[key], r.unread, unknown)
 	}
-	defer f.Close()
-	byName := map[string]*queryRule{}
-	var tests []*queryRule
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 1<<20), 64<<20)
-	for sc.Scan() {
-		var target struct {
-			Rule *queryRule `json:"rule"`
-		}
-		if err := json.Unmarshal(sc.Bytes(), &target); err != nil {
-			return nil, fmt.Errorf("%s: %w", file, err)
-		}
-		if r := target.Rule; r != nil && strings.HasPrefix(r.RuleClass, "go_") {
-			byName[r.label()] = r
-			if strings.Contains(r.RuleClass, "go_test") {
-				tests = append(tests, r)
-			}
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	v := &bazelView{files: map[string]map[string]bool{}, embeds: map[string][]string{}, builds: map[string]string{}}
-	add := func(key string, r *queryRule, files []string) {
+	build := func(key string, r *queryRule) {
 		if v.files[key] == nil {
-			v.files[key] = map[string]bool{}
+			v.files[key], v.embeds[key] = map[string]bool{}, map[string]bool{}
 		}
-		for _, f := range files {
+		for _, f := range r.srcs() {
 			v.files[key][f] = true
 		}
 		for _, label := range r.attr("embedsrcs").StringListValue {
 			if pkg, name, _ := strings.Cut(strings.TrimPrefix(label, "@@"), ":"); strings.HasPrefix(pkg, "//") {
-				v.embeds[key] = append(v.embeds[key], path.Join(pkg[2:], name))
+				v.embeds[key][path.Join(pkg[2:], name)] = true
 			}
 		}
-		if reason := r.unmodelled(); reason != "" && v.builds[key] == "" {
-			v.builds[key] = reason
-		}
+		add(key, r)
+		v.builds[key] = cmp.Or(v.builds[key], r.unordered())
 	}
-	for _, r := range byName {
-		if r.RuleClass == "go_library" {
-			add(r.attr("importpath").StringValue, r, r.srcs())
-			v.settings = append(v.settings, r.xdefs()...)
-		}
+	for _, r := range libraries {
+		build(r.attr("importpath").StringValue, r)
 	}
-	pkg, _, _ := strings.Cut(label, ":")
-	for _, t := range tests {
-		if !strings.HasPrefix(t.label(), pkg+":") {
-			continue
-		}
-		if v.testPath != "" {
-			return nil, fmt.Errorf("%s holds more than one Go test binary in %s", file, label)
-		}
-		v.testPath = t.attr("importpath").StringValue
-		rules := []*queryRule{t}
-		for i := 0; i < len(rules); i++ {
-			for _, e := range rules[i].attr("embed").StringListValue {
-				if lib := byName[strings.TrimPrefix(e, "@@")]; lib != nil {
-					rules = append(rules, lib)
-					v.testPath = lib.attr("importpath").StringValue
-				}
-			}
-		}
-		for _, r := range rules {
-			add(v.key(v.testPath, true), r, r.srcs())
-		}
-		v.tags = t.attr("gotags").StringListValue
-		v.settings = append(v.settings, t.xdefs()...)
-		for i, arg := range t.attr("args").StringListValue {
-			v.settings = append(v.settings, fmt.Sprintf("argument %d %s", i, arg))
-		}
-		for _, d := range t.attr("env").StringDictValue {
-			v.settings = append(v.settings, "test env "+d.Key+"="+d.Value)
-		}
+	build(ownPackage, test)
+	for _, r := range embedded {
+		build(ownPackage, r)
+		v.embedded = append(v.embedded, r.attr("importpath").StringValue)
 	}
-	if v.testPath == "" {
-		return nil, fmt.Errorf("%s holds no Go test binary of %s", file, label)
+	for _, r := range runners {
+		add(ownPackage, r)
+		v.settings = append(v.settings, "rule "+r.label()+" is a "+r.RuleClass)
 	}
+	v.tags = test.attr("gotags").StringListValue
+	v.race = test.attr("race").StringValue == "on"
+	maps.DeleteFunc(v.builds, func(_, reason string) bool { return reason == "" })
 	sort.Strings(v.settings)
-	return v, nil
+	v.settings = slices.Compact(v.settings)
+	return v
 }
 
-func (v *bazelView) key(path string, test bool) string {
-	if test && (path == v.testPath || path == v.testPath+"_test") {
-		return v.testPath + " [test]"
+// ownPackage is the key of the packages that hold the binary's own tests: the package under test
+// with its test files, and its external test package. A Go test rule need not name their path, so
+// which they are is the go command's word.
+const ownPackage = "the test's own package"
+
+func keyOf(bin *golist.Binary, p *golist.Package) string {
+	if slices.Contains(bin.Tests, p) {
+		return ownPackage
 	}
-	return path
+	return p.Path
 }
 
-func (v *bazelView) keyOf(p *golist.Package) string {
-	return v.key(p.Path, p.ID != p.Path && p.Path == v.testPath || p.Path == v.testPath+"_test")
-}
-
+// mismatches says, for each package that Bazel builds from other files than the go command lists or in a
+// way that the analysis does not read, what differs. It names each file of the checkout that the test gets
+// and that the go command does not compile into the binary, such as one for another system.
 func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]string {
-	listed := map[string][]string{}
-	ignored := map[string][]string{}
+	listed, embeds := map[string]map[string]bool{}, map[string]map[string]bool{}
+	declared := map[string]bool{}
+	// The go command lists a test file that this build leaves out with the package under test, also
+	// where all the binary's tests are in the external test package, so our own files go by path.
+	ignored := map[string]bool{}
+	file := func(key, name string) string {
+		if strings.Contains(name, "/") {
+			return name
+		}
+		return key + " " + name
+	}
 	for _, p := range bin.Packages {
 		if p.Std {
 			continue
 		}
-		key := v.keyOf(p)
+		key := keyOf(bin, p)
+		if listed[key] == nil {
+			listed[key], embeds[key] = map[string]bool{}, map[string]bool{}
+		}
 		name := func(f string) string {
 			if rel, err := filepath.Rel(root, f); err == nil && p.Own {
 				return filepath.ToSlash(rel)
@@ -307,10 +392,25 @@ func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]strin
 			return filepath.Base(f)
 		}
 		for _, f := range append(slices.Clone(p.GoFiles), p.Others...) {
-			listed[key] = append(listed[key], name(f))
+			listed[key][name(f)] = true
+			if p.Own {
+				declared[name(f)] = true
+			}
 		}
 		for _, f := range p.Ignored {
-			ignored[key] = append(ignored[key], name(filepath.Join(p.Dir, f)))
+			ignored[file(key, name(filepath.Join(p.Dir, f)))] = true
+		}
+		if p.Own {
+			for _, f := range p.Embeds {
+				embeds[key][name(filepath.Join(p.Dir, filepath.FromSlash(f)))] = true
+			}
+		}
+	}
+	for _, f := range v.gets {
+		if declared[f] {
+			v.compiled = append(v.compiled, f)
+		} else {
+			v.named = append(v.named, f)
 		}
 	}
 	out := map[string]string{}
@@ -320,40 +420,48 @@ func (v *bazelView) mismatches(root string, bin *golist.Binary) map[string]strin
 			out[key] = "Bazel builds no package " + key
 			continue
 		}
-		var missing, extra []string
-		for _, f := range files {
-			if !bazel[f] {
-				missing = append(missing, f)
-			}
+		if v.builds[key] != "" {
+			out[key] = v.builds[key]
+			continue
 		}
-		for f := range bazel {
-			if !slices.Contains(files, f) && !slices.Contains(ignored[key], f) {
-				extra = append(extra, f)
-			}
-		}
-		sort.Strings(missing)
-		sort.Strings(extra)
-		generated := slices.IndexFunc(v.embeds[key], func(f string) bool {
+		extra := slices.DeleteFunc(without(bazel, files), func(f string) bool { return ignored[file(key, f)] })
+		missing, unembedded, unlisted := without(files, bazel), without(embeds[key], v.embeds[key]), without(v.embeds[key], embeds[key])
+		absent := slices.IndexFunc(unlisted, func(f string) bool {
 			info, err := os.Stat(filepath.Join(root, filepath.FromSlash(f)))
 			return err != nil || !info.Mode().IsRegular()
+		})
+		// A rule can offer more files than the build embeds, such as those of a source that the race detector
+		// leaves out, so what the go command does not list is no mismatch where the checkout holds it.
+		if absent < 0 {
+			v.named = append(v.named, unlisted...)
+		}
+		renamed := slices.IndexFunc(v.embedded, func(as string) bool {
+			return key == ownPackage && !slices.ContainsFunc(bin.Tests, func(p *golist.Package) bool { return p.Path == as || p.Path == as+"_test" })
 		})
 		switch {
 		case len(missing) > 0:
 			out[key] = fmt.Sprintf("Bazel does not compile %s of %s", strings.Join(missing, ", "), key)
 		case len(extra) > 0:
 			out[key] = fmt.Sprintf("Bazel compiles %s into %s, which the go command does not list", strings.Join(extra, ", "), key)
-		case generated >= 0:
-			out[key] = fmt.Sprintf("Bazel embeds %s into %s, which is no file of the checkout", v.embeds[key][generated], key)
-		case v.builds[key] != "":
-			out[key] = v.builds[key]
+		case len(unembedded) > 0:
+			out[key] = fmt.Sprintf("Bazel does not embed %s into %s, and the go command does", strings.Join(unembedded, ", "), key)
+		case absent >= 0:
+			out[key] = fmt.Sprintf("Bazel embeds %s into %s, which is no file of the checkout", unlisted[absent], key)
+		case renamed >= 0:
+			out[key] = fmt.Sprintf("Bazel compiles %s as %q, and the go command as %s", key, v.embedded[renamed], bin.Tests[0].Path)
 		}
 	}
 	return out
 }
 
+// without are the files that one of these holds and other does not.
+func without(one, other map[string]bool) []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(one)), func(f string) bool { return other[f] })
+}
+
 func (v *bazelView) mark(bin *golist.Binary, differ map[string]string) {
 	for _, p := range bin.Packages {
-		if reason := differ[v.keyOf(p)]; reason != "" && p.Unknown == "" {
+		if reason := differ[keyOf(bin, p)]; reason != "" && p.Unknown == "" {
 			p.Unknown = reason
 		}
 	}

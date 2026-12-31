@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The role-claim bridge no longer has the `slackRoleOwned` flag. A resumed Legion controller unregisters every GitHub topic and every Slack channel's mention topic (`notifications.slack.<team>.<channel>.mention`) an earlier session registered and its transcript does not remember as its own, so the mention topics an older controller registered for its project's Slack channels go at its first resume on this release. The Envoy plugin interface is now version 12, so this pi-envoy loads beside a pi-legion of the same interface version only.
+time: 2026-12-24T07:26:46Z
+custom:
+  Issue: INFRA-9552

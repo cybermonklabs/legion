@@ -1,0 +1,10 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "embedding",
+    srcs = ["embedding.go"],
+    embedsrcs = ["embedded.txt"],
+    importpath = "github.com/sjawhar/legion/tools/recordfixture/embedding",
+    visibility = ["//visibility:public"],
+    deps = ["//tools/recordfixture"],
+)

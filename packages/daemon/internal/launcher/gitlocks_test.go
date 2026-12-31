@@ -341,10 +341,11 @@ func roleStart(generation uint64, ws string, env []string) shimwire.LauncherStar
 
 func answersNothingFor(t *testing.T, conn *roleConn, d time.Duration) {
 	t.Helper()
+	reader := conn.raw()
 	if err := conn.conn.SetReadDeadline(time.Now().Add(d)); err != nil {
 		t.Fatal(err)
 	}
-	line, err := conn.reader.ReadBytes('\n')
+	line, err := reader.ReadBytes('\n')
 	var timeout net.Error
 	if !errors.As(err, &timeout) || !timeout.Timeout() {
 		t.Fatalf("the launcher answered %q (%v) while the sweep's first pass was held", line, err)
@@ -753,11 +754,12 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 		}()
 		f.cancel()
 		conn := f.role("tester")
+		reader := conn.raw()
 		if err := conn.conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
 			t.Fatal(err)
 		}
 		for {
-			if _, err := conn.reader.ReadBytes('\n'); err != nil {
+			if _, err := reader.ReadBytes('\n'); err != nil {
 				var timeout net.Error
 				if errors.As(err, &timeout) && timeout.Timeout() {
 					t.Fatalf("the tester's connection stayed open after the container's context ended; the launcher's log:\n%s", f.stderr.String())

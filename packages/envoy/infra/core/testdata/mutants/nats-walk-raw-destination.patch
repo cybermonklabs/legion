@@ -1,0 +1,18 @@
+# nats-walk-raw-destination: the verifier's walk compares an import's raw MapTo destination in place of its normalized pattern, and the render, which runs it, passes those mappings too.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/map-dollar-placeholder
+# must fail: TestTheVerifierRefuses/map-wildcard-function
+# package: ./infra/core/
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/map-dollar-placeholder
+# must fail: TestTheRenderRefusesWhatTheVerifierRefuses/map-wildcard-function
+--- a/packages/envoy/natslayout/verify/verify.go
++++ b/packages/envoy/natslayout/verify/verify.go
+@@ -280,7 +280,7 @@
+ 	if _, err := server.NewSubjectTransformStrict(i.Subject, numbered); err != nil {
+ 		return "", fmt.Errorf("the mapping of %s onto %s: %w", i.Subject, to, err)
+ 	}
+-	return transformUntokenize(numbered), nil
++	return to, nil
+ }
+ 
+ // transformTokenize numbers each * token of subject, $1 first, as the server's own does.

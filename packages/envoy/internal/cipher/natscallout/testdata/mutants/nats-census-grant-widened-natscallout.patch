@@ -1,0 +1,14 @@
+# nats-census-grant-widened-natscallout: the hold census's grant gains the STATSZ request of every server, so the census user is admitted with a system request beyond CONNZ, ACCOUNTZ and KICK.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS/held
+--- a/packages/envoy/natsgrant/census.go
++++ b/packages/envoy/natsgrant/census.go
+@@ -25,7 +25,7 @@
+ // connections and accounts and kicks a connection, and reads no other system request or event.
+ func HoldCensus() Permissions {
+ 	return built(Permissions{
+-		Publish:   []string{HoldCensusConnz, HoldCensusAccountz, HoldCensusKick},
++		Publish:   []string{HoldCensusConnz, HoldCensusAccountz, HoldCensusKick, serverRequests + "PING.STATSZ"},
+ 		Subscribe: []string{HoldCensusInbox + ".>"},
+ 	})
+ }

@@ -405,13 +405,14 @@ const MAX_ANCESTORS = 16
 export function codexProcessId(
   readComm: (pid: number) => string | undefined = procComm,
   readParent: (pid: number) => number | undefined = procParent,
+  processParent = process.ppid,
 ): number {
-  let pid: number | undefined = process.ppid
+  let pid: number | undefined = processParent
   for (let step = 0; pid !== undefined && pid > 1 && step < MAX_ANCESTORS; step++) {
     if (readComm(pid) === "codex") return pid
     pid = readParent(pid)
   }
-  return process.ppid
+  return processParent
 }
 
 function procComm(pid: number): string | undefined {

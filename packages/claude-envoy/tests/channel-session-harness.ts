@@ -9,7 +9,7 @@ import {
   type TemporaryDirectoryMaker,
   temporaryDirectories,
 } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { until, settled as waitSettled } from "@legion/test-fixtures/wait"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -127,6 +127,9 @@ export class FakeNats implements ChannelConnection {
     if (ended !== undefined) return Promise.resolve(ended)
     const waiter = Promise.withResolvers<string>()
     this.settledWaiters.push({ subject, resolve: waiter.resolve })
+    waitSettled(`the relay frame on ${subject} to end in done or nak`, waiter.promise).catch(
+      waiter.reject,
+    )
     return waiter.promise
   }
 
@@ -368,6 +371,16 @@ export async function waitFor(
       cause: error,
     })
   }
+}
+
+export function settledWithState<T>(
+  what: string,
+  promise: Promise<T>,
+  state: () => string,
+): Promise<T> {
+  return waitSettled(what, promise).catch((error: unknown) => {
+    throw new Error(`${String(error)}; ${state()}`, { cause: error })
+  })
 }
 
 export function observedClient(client: FakeClient): {

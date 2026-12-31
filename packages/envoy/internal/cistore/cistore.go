@@ -31,6 +31,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
@@ -473,6 +474,7 @@ type Store struct {
 	maxAge          atomic.Int64
 	casHook         func(key string)
 	queueHook       func(key string)
+	carriesHeadScan func(asked string, scanned []jetstream.KeyValueEntry) []jetstream.KeyValueEntry
 	pendingJobs     sync.Map
 }
 
@@ -722,11 +724,11 @@ func (w *Writer) RecordRuns(ctx context.Context, observations []contracts.CIObse
 }
 
 // RecordHeadRuns folds a whole listing of one head's check runs into the head's record in one
-// compare-and-swap, each run by the record's own rules as RecordRuns writes it (Checks keeps the
-// newest run of each name, Runs the others), and marks the record's runs whole (State.RunsWhole),
-// also where the listing holds no run: the listing holds every run GitHub has at the head, so the
-// record then holds each one. It reports whether that changed the record, and refuses, with an
-// error and before it reads anything, a run of another head than head.
+// compare-and-swap (wholeListing), and reports whether that changed the record. It then folds the
+// same listing into the head's record under each other spelling of the repository's name that the
+// bucket holds (recordOtherSpellings); where one of those writes fails, the error names it, and the
+// answer still reports whether the head's own record changed. It refuses, with an error and before
+// it reads anything, a run of another head than head.
 func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) (bool, error) {
 	for _, run := range runs {
 		if run.Owner != head.Owner || run.Repo != head.Repo || run.Number != head.Number || run.SHA != head.SHA {
@@ -735,7 +737,15 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs
 		}
 	}
 	s := w.store
-	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
+	changed, err := s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, s.wholeListing(runs)))
+	if err != nil {
+		return changed, err
+	}
+	return changed, w.recordOtherSpellings(ctx, head, runs)
+}
+
+func (s *Store) wholeListing(runs []contracts.CIObservation) func(*State) bool {
+	return func(st *State) bool {
 		changed := !st.RunsWhole
 		st.RunsWhole = true
 		for _, run := range runs {
@@ -744,7 +754,44 @@ func (w *Writer) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs
 			}
 		}
 		return changed
-	}))
+	}
+}
+
+func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) error {
+	s := w.store
+	own := Key(head.Owner, head.Repo, head.Number, head.SHA)
+	scanned, err := headKeys(ctx, s.clock, s.kv(), head.Number, head.SHA, own)
+	if err != nil {
+		return fmt.Errorf("cistore: list the CI records of %s/%s#%s at %s under other spellings: %w", head.Owner, head.Repo, head.Number, head.SHA, err)
+	}
+	fold := s.wholeListing(runs)
+	for _, scannedEntry := range scanned {
+		key := scannedEntry.Key()
+		if key == own {
+			continue
+		}
+		entry, err := s.kv().GetFromLeader(ctx, key)
+		if errors.Is(err, nats.ErrKeyNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("cistore: read the CI record %s: %w", key, err)
+		}
+		var held State
+		if err := json.Unmarshal(entry.Value(), &held); err != nil {
+			return fmt.Errorf("cistore: the CI record %s does not decode: %w", key, err)
+		}
+		if Key(held.Owner, held.Repo, head.Number, head.SHA) != key {
+			return fmt.Errorf("cistore: the CI record %s names %s/%s, whose key is another", key, held.Owner, held.Repo)
+		}
+		_, err = s.updateHeld(ctx, held.Owner, held.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
+			return !st.Overflowed && fold(st)
+		}))
+		if err != nil && !errors.Is(err, bus.ErrTooLarge) {
+			return fmt.Errorf("cistore: fold the whole listing of %s/%s#%s at %s into the CI record %s: %w", head.Owner, head.Repo, head.Number, head.SHA, key, err)
+		}
+	}
+	return nil
 }
 
 // RecordWorkflowRuns folds a whole listing of one head's workflow runs into the head's record in
@@ -861,7 +908,10 @@ func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State
 
 // Carriage is what the bucket's records of one head say to a reader deciding whether to read the
 // head from GitHub again: of every record of the head together (Writer.CarriesHead), or of one
-// record alone (HeadRecord, Writer.ReadHead).
+// record alone (HeadRecord, Writer.ReadHead). AskedWaits is CarriesHead's alone: where the records
+// carry the head, it says the record under the spelling CarriesHead was asked is stopped
+// (stoppedAt), or waits on an end (waitsOnAnEnd) and does not carry the head by itself (carries),
+// so only a record under another spelling carries it.
 type Carriage struct {
 	Carried    bool
 	Overflowed bool
@@ -869,6 +919,7 @@ type Carriage struct {
 	Stopped    bool
 	Stop       VerifyStop
 	Stream     int64
+	AskedWaits bool
 }
 
 // CarriesHead answers what the bucket's records of one head say (Carriage). A record carries the
@@ -900,12 +951,17 @@ type Carriage struct {
 // share one RecordWait on the writer's clock (Store.clock), so a read the bucket does not answer
 // ends with that wait's deadline rather than the handle's RequestTimeout for each key.
 //
-// The record under the asked spelling is read after the bucket's stream identity
-// (streamIdentity), so a stopped one answers its stop with the stream read before its leader read:
-// a stream read after the record could label an old stop with a recreated stream's identity. The
-// stop and its label come from that ordered pair; a recreation between them leaves an older
-// label, which ClearVerifyStop refuses. A stopped record under another spelling carries nothing
-// and answers no stop.
+// The record under the asked spelling that the scan found is read after the bucket's stream
+// identity (streamIdentity), so a stopped one answers its stop with the stream read before its
+// leader read: a stream read after the record could label an old stop with a recreated stream's
+// identity. The stop and its label come from that ordered pair; a recreation between them leaves
+// an older label, which ClearVerifyStop refuses. A stopped record under another spelling carries
+// nothing and answers no stop.
+//
+// The scan can leave out a key that a write rewrote while it ran (bus.KeyValue.WatchKeys). Where it
+// left out the asked spelling's key and the records it found carry the head, CarriesHead reads that
+// key from the stream's leader too, for AskedWaits alone: that record answers no stop and joins no
+// fold.
 //
 // Even where a record carries the head, CarriesHead answers nothing carried, with no time, when the
 // head's CI as a settler's Reader folds the head's records (MergeStates) waits on an end
@@ -916,8 +972,10 @@ type Carriage struct {
 // leaves them, is such a head: the fold holds the running run, and the listener asks no read of the
 // unmarked record. Whether the listener reads at once, or stops, retries or backs off first,
 // changes nothing here; a fold that holds an overflowed record waits on nothing a read could bring.
-// The records folded are those under every spelling of the asked repository's name, the keys a
-// settler's Reader folds. A lone record is judged by itself, with no fold.
+// The records folded are those the scan found under every spelling of the asked repository's name,
+// the keys a settler's Reader folds, save a record past the bucket's MaxAge (pastMaxAge), which that
+// Reader leaves out and CarriesHead folds until the server removes it. A lone record is judged by
+// itself, with no fold.
 func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) {
 	ctx, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -927,16 +985,20 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 	if err != nil {
 		return Carriage{}, err
 	}
+	if w.store.carriesHeadScan != nil {
+		scanned = w.store.carriesHeadScan(asked, scanned)
+	}
 	var carriage Carriage
 	var states []State
 	if len(scanned) > 1 {
 		states = make([]State, 0, len(scanned))
 	}
-	listenerReads := false
+	listenerReads, askedScanned, askedWaits := false, false, false
 	now := w.store.clock.Now().UnixMilli()
 	for _, found := range scanned {
+		isAsked := found.Key() == asked
 		var stream int64
-		if found.Key() == asked {
+		if isAsked {
 			if stream, err = streamIdentity(ctx, kv); err != nil {
 				return Carriage{}, err
 			}
@@ -946,9 +1008,12 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 			return Carriage{}, err
 		}
 		stopped := held && stoppedAt(st, now)
-		if stopped && found.Key() == asked {
-			carriage.Stopped, carriage.Stop, carriage.Stream = true, stopOf(st, revision), stream
-			carriage.Overflowed = carriage.Overflowed || st.Overflowed
+		if isAsked {
+			askedScanned, askedWaits = true, askedRecordWaits(st, stopped)
+			if stopped {
+				carriage.Stopped, carriage.Stop, carriage.Stream = true, stopOf(st, revision), stream
+				carriage.Overflowed = carriage.Overflowed || st.Overflowed
+			}
 		}
 		if !held {
 			continue
@@ -968,13 +1033,25 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 		}
 		listenerReads = listenerReads || (waitsOnAnEnd(st) && st.Webhook)
 	}
+	if carriage.Carried && !askedScanned {
+		st, _, _, held, err := leaderRecord(ctx, kv, asked)
+		if err != nil {
+			return Carriage{}, err
+		}
+		askedWaits = askedRecordWaits(st, held && stoppedAt(st, now))
+	}
+	carriage.AskedWaits = askedWaits && carriage.Carried
 	if !carriage.Carried || carriage.Overflowed || listenerReads {
 		return carriage, nil
 	}
 	if len(states) > 1 && waitsOnAnEnd(MergeStates(states...)) {
-		carriage.Carried, carriage.Created = false, time.Time{}
+		carriage.Carried, carriage.Created, carriage.AskedWaits = false, time.Time{}, false
 	}
 	return carriage, nil
+}
+
+func askedRecordWaits(st State, stopped bool) bool {
+	return stopped || (waitsOnAnEnd(st) && !carries(st))
 }
 
 func leaderRecord(ctx context.Context, kv bus.KeyValue, key string) (State, time.Time, uint64, bool, error) {
@@ -1374,8 +1451,7 @@ func (s *Store) cached(key string) (cachedRecord, bool) {
 }
 
 func (s *Store) expired(r cachedRecord) bool {
-	age := s.maxAge.Load()
-	return age > 0 && r.stored != 0 && r.stored <= time.Now().UnixMilli()-age
+	return r.stored != 0 && pastMaxAge(time.UnixMilli(r.stored), time.Duration(s.maxAge.Load())*time.Millisecond, s.clock.Now())
 }
 
 func (s *Store) dropExpiredLocked(key string) {

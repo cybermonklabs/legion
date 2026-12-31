@@ -1,0 +1,4 @@
+kind: Changed
+body: |-
+  `spec-reviewer` reports a design that compares no simpler way. `deep-worker` adds no refusal or input check for cases that nobody can send.
+time: 2026-12-27T04:29:22Z

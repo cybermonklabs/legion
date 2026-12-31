@@ -207,16 +207,16 @@ func TestTheAirlockTLSURLWritesTheAirlockRootsWhereTheCommandsStoresTrustThem(t 
 
 func TestTheTLSPortsCurlrcReadsNoCurlrcOfTheCommand(t *testing.T) {
 	t.Parallel()
-	file := func(t *testing.T, dir, name string) string {
+	file := func(t *testing.T, dir, name, marker string) string {
 		t.Helper()
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte("header = "+curlQuoted(curlrcHeader+": "+path)+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte("header = "+curlQuoted(curlrcHeader+": "+marker)+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		return path
+		return marker
 	}
 	curl, curlErr := exec.LookPath("curl")
 	for _, row := range []struct {
@@ -224,18 +224,19 @@ func TestTheTLSPortsCurlrcReadsNoCurlrcOfTheCommand(t *testing.T) {
 		plan func(t *testing.T, curlHome, xdg, home string) (environ []string, read string)
 	}{
 		{"HOME's .curlrc", func(t *testing.T, curlHome, xdg, home string) ([]string, string) {
-			return []string{"HOME=" + home}, file(t, home, ".curlrc")
+			return []string{"HOME=" + home}, file(t, home, ".curlrc", "HOME")
 		}},
 		{"CURL_HOME's .curlrc", func(t *testing.T, curlHome, xdg, home string) ([]string, string) {
-			file(t, home, ".curlrc")
-			return []string{"HOME=" + home, "CURL_HOME=" + curlHome}, file(t, curlHome, ".curlrc")
+			file(t, home, ".curlrc", "HOME")
+			return []string{"HOME=" + home, "CURL_HOME=" + curlHome}, file(t, curlHome, ".curlrc", "CURL_HOME")
 		}},
 		{"XDG_CONFIG_HOME's curlrc", func(t *testing.T, curlHome, xdg, home string) ([]string, string) {
-			file(t, home, ".curlrc")
-			return []string{"HOME=" + home, "XDG_CONFIG_HOME=" + xdg}, file(t, xdg, "curlrc")
+			file(t, home, ".curlrc", "HOME")
+			file(t, xdg, ".curlrc", "XDG_CONFIG_HOME")
+			return []string{"HOME=" + home, "XDG_CONFIG_HOME=" + xdg}, file(t, xdg, "curlrc", "XDG_CONFIG_HOME")
 		}},
 		{"HOME's .config/curlrc", func(t *testing.T, curlHome, xdg, home string) ([]string, string) {
-			return []string{"HOME=" + home}, file(t, home, ".config/curlrc")
+			return []string{"HOME=" + home}, file(t, home, ".config/curlrc", "HOME/.config")
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -251,10 +252,10 @@ func TestTheTLSPortsCurlrcReadsNoCurlrcOfTheCommand(t *testing.T) {
 			}
 			readBy := newCurlrcReader(t)
 			if alone := readBy(t, curl, environ); alone != read {
-				t.Errorf("the control: curl alone read the curlrc %q, want %q", alone, read)
+				t.Errorf("the control: curl alone sent the curlrc marker %q, want %q", alone, read)
 			}
 			if wrapped := readBy(t, curl, append(withoutSetting(environ, curlHomeVar), curlHomeVar+"="+filepath.Dir(files.curlrc))); wrapped != "" {
-				t.Errorf("curl under the run's CURL_HOME read the command's curlrc %q, want none", wrapped)
+				t.Errorf("curl under the run's CURL_HOME sent the command's curlrc marker %q, want none", wrapped)
 			}
 		})
 	}
@@ -627,7 +628,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 			{"an unknown option after it", widens + "no-such-option\n", true},
 			{"an option without its value after it", widens + "user-agent\n", true},
 			{"an option with a value it takes none of after it", widens + "verbose yes\n", true},
-			{"an unterminated quote after it", widens + `user-agent = "never closed` + "\n", false},
+			{"an unterminated quote after it", widens + `user-agent = "never closed`, false},
 			{"proxy-insecure", keptCurlrc + "proxy-insecure\n", false},
 		} {
 			t.Run(row.name, func(t *testing.T) {

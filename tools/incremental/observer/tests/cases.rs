@@ -9,7 +9,9 @@ mod outside;
 mod small;
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -341,6 +343,71 @@ fn cases() -> Vec<Case> {
             .setup(old())
             .change(new()),
         odd("a path below /proc/self/cwd", &["read", "/proc/self/cwd/a"], changed("file a")).setup(old()).change(new()),
+        odd(
+            "its own directory, by the root and then the directory",
+            &["read", "/proc/self/root/proc/self/cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd(
+            "its own directory, by the root, twice",
+            &["read", "/proc/self/root/proc/self/root/proc/self/cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd(
+            "its own directory, from another directory of /proc",
+            &["read", "/proc/sys/../self/cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd(
+            "its own directory, from the descriptors of a process",
+            &["read", "/proc/self/fd/../cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd("its own directory, from /dev/fd", &["read", "/dev/fd/../cwd/a"], changed("file a"))
+            .setup(old())
+            .change(new()),
+        odd(
+            "its own directory, from the threads of a process",
+            &["read", "/proc/self/task/../cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        odd("its own directory, from the process itself", &["read", "/proc/self/../self/cwd/a"], changed("file a"))
+            .setup(old())
+            .change(new()),
+        odd("its own directory, from its thread", &["read", "/proc/thread-self/../../cwd/a"], changed("file a"))
+            .setup(old())
+            .change(new()),
+        odd(
+            "its own directory, by the root and then /dev/fd",
+            &["read", "/proc/self/root/dev/fd/../cwd/a"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        case(
+            "standard input, by the root",
+            &["/bin/sh", "-c", "exec <{d}/a; read x </proc/self/root/dev/stdin; echo $x"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
+        case(
+            "a descriptor, by the root",
+            &["/bin/sh", "-c", "exec 7<{d}/a; read x </proc/self/root/dev/fd/7; echo $x"],
+            changed("file a"),
+        )
+        .setup(old())
+        .change(new()),
         case("a path below /dev/fd", &["/bin/sh", "-c", "exec 7<{d}/a; read x </dev/fd/7; echo $x"], changed("file a"))
             .setup(old())
             .change(new()),
@@ -475,6 +542,10 @@ fn cases() -> Vec<Case> {
             assert!(Command::new("/bin/sh").args(["-c", line, "sh"]).arg(d.join("t")).status().unwrap().success());
         }),
         odd("a path that is not UTF-8", &["look-ff", "{d}"], gap("name: ")),
+        odd("a path that is not UTF-8, in a directory of its own", &["own-ff", "{d}/t"], Want::Same),
+        odd("a link of its own to a path that is not UTF-8", &["own-link-ff", "{d}/t", "{d}"], gap("name: "))
+            .setup(|d| fs::write(d.join(OsStr::from_bytes(b"\xff")), "old").unwrap()),
+        odd("the same, and nothing is there", &["own-link-ff", "{d}/t", "{d}"], gap("name: ")),
         // The kernel seems to have none, so the program reads the file in the plain way.
         odd("a file by a program that would like io_uring", &["uring-or-read", "{d}/a"], changed("file a"))
             .setup(old())

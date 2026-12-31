@@ -1,0 +1,20 @@
+# nats-render-check-context-source-refuses-notifications: the render's check refuses a context-source row's import into Notifications as into any other account.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/source-subject/into-notifications
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/info/into-notifications
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/reset/into-notifications
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/first-flow-control/into-notifications
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/second-flow-control/into-notifications
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/containment-declaration
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -610,9 +610,6 @@
+ 
+ // contextSource judges a's imports by context-source-crossing.
+ func (c *deliveryCheck) contextSource(a textAccount) {
+-	if a.name == c.notifications {
+-		return
+-	}
+ 	refuse := func(from, subject string) {
+ 		c.fault(clauseContextSource, verify.RuleContextSourceCrossing, from, subject, "a row of the context-source crossing is imported into %s, not %s", a.name, c.notifications)
+ 	}

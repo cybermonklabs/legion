@@ -489,7 +489,7 @@ func (r *providerErrorLive) cannotClearFails() {
 		!strings.Contains(stopped[0].Reason, wantStop) {
 		t.Fatalf("the architect got worker-restarts-stopped %+v, want one for testing naming %q", stopped, wantStop)
 	}
-	if got := len(r.rt.LaunchesOf(token)); got != launches || r.claim(token).State != string(supervise.StateFailed) {
+	if got := len(r.rt.LaunchesOf(token)); got != launches || !claimHeldIn(r.claim(token), supervise.StateFailed, nil) {
 		t.Fatalf("%s did not stay failed without another launch: had %d launches, now %d", token, launches, got)
 	}
 	r.requireTesterEntry(token)
@@ -542,7 +542,7 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 
 	failing := r.token(r.failing, claim.RoleTester)
 	stale := r.claim(failing)
-	if stale.State != string(supervise.StateFailed) {
+	if !claimHeldIn(stale, supervise.StateFailed, nil) {
 		t.Fatalf("%s was %s before the retry, want it still failed at the restart limit", failing, stale.State)
 	}
 	stand := r.stands[malformedProvider]

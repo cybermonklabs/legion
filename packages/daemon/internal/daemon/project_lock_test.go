@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -539,9 +541,9 @@ type stopSteps struct {
 	mu               sync.Mutex
 	steps            []string
 	failed           []error
-	heldAfterStop    int32
 	tookAtRelease    bool
 	stampedAtRelease bool
+	checkAtStop      string
 }
 
 func (s *stopSteps) record(step string, err error) {
@@ -553,17 +555,60 @@ func (s *stopSteps) record(step string, err error) {
 	}
 }
 
+var (
+	dumpedGoroutine = regexp.MustCompile(`^goroutine (\d+) \[([^\]]*)\]:`)
+	dumpedStarter   = regexp.MustCompile(`(?m)^created by \S+ in goroutine (\d+)$`)
+)
+
+func currentGoroutine() int {
+	buf := make([]byte, 64)
+	id, _ := strconv.Atoi(dumpedGoroutine.FindStringSubmatch(string(buf[:runtime.Stack(buf, false)]))[1])
+	return id
+}
+
+func holdCheckOf(test int) (entry string, inLoop, found bool) {
+	buf := make([]byte, 1<<20)
+	n := runtime.Stack(buf, true)
+	for n == len(buf) {
+		buf = make([]byte, 2*len(buf))
+		n = runtime.Stack(buf, true)
+	}
+	entries := strings.Split(string(buf[:n]), "\n\n")
+	starter := map[int]int{}
+	for _, e := range entries {
+		header, created := dumpedGoroutine.FindStringSubmatch(e), dumpedStarter.FindStringSubmatch(e)
+		if header == nil || created == nil {
+			continue
+		}
+		id, _ := strconv.Atoi(header[1])
+		starter[id], _ = strconv.Atoi(created[1])
+	}
+	for _, e := range entries {
+		header := dumpedGoroutine.FindStringSubmatch(e)
+		if header == nil || !strings.Contains(e, "daemon.(*projectHold).watch(") {
+			continue
+		}
+		id, _ := strconv.Atoi(header[1])
+		for started, ok := starter[id]; ok; started, ok = starter[started] {
+			if started == test {
+				return e, strings.HasPrefix(header[2], "select") || strings.Contains(e, "daemon.(*projectHold).check("), true
+			}
+		}
+	}
+	return "", false, false
+}
+
 func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name          string
-		atStop        func(project string, observer *pgx.Conn, taken <-chan error, holder int32, steps *stopSteps) error
+		atStop        func(t *testing.T, project string, observer *pgx.Conn, taken <-chan error, holder int32, exits *atomic.Int32, clock *clocktest.Fake) error
 		foreignWaits  bool
 		servesEnd     bool
 		heldAtRelease bool
 	}{
 		{name: "a hold another session takes at the stop's first step is not read", foreignWaits: true,
-			atStop: func(_ string, observer *pgx.Conn, taken <-chan error, holder int32, _ *stopSteps) error {
+			atStop: func(t *testing.T, _ string, observer *pgx.Conn, taken <-chan error, holder int32, exits *atomic.Int32, clock *clocktest.Fake) error {
 				if err := endBackend(observer, holder); err != nil {
 					return err
 				}
@@ -575,23 +620,29 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				case <-time.After(10 * time.Second):
 					return errors.New("the foreign session did not take the key within 10 s of the daemon's session's end")
 				}
+				clock.Advance(3 * projectLockCheck)
+				if n := exits.Load(); n != 0 {
+					t.Errorf("the daemon called its exit %d times in its stop, want none", n)
+				}
 				return nil
 			}},
 		{name: "at the release the boot is stamped and the hold is the daemon's", heldAtRelease: true},
 		{name: "a stop that begins at serve's end stops the check", servesEnd: true,
-			atStop: func(project string, observer *pgx.Conn, _ <-chan error, holder int32, steps *stopSteps) error {
+			atStop: func(t *testing.T, project string, observer *pgx.Conn, _ <-chan error, holder int32, _ *atomic.Int32, clock *clocktest.Fake) error {
 				if err := endBackend(observer, holder); err != nil {
 					return err
 				}
+				clock.Advance(3 * projectLockCheck)
 				pid, _, err := readKeyHolder(observer, project)
-				steps.mu.Lock()
-				steps.heldAfterStop = pid
-				steps.mu.Unlock()
+				if err == nil && pid != 0 {
+					t.Errorf("server session %d took the key again three checks after the stop's first step, want the check stopped", pid)
+				}
 				return err
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			test := currentGoroutine()
 			cfg := testConfig(t)
 			observer := databaseSession(t, cfg.PostgresDSN, "legion daemon test observer")
 			foreign := databaseSession(t, cfg.PostgresDSN, foreignHolder)
@@ -610,10 +661,16 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				var err error
 				switch step {
 				case "stop":
+					entry, inLoop, _ := holdCheckOf(test)
+					if inLoop {
+						steps.mu.Lock()
+						steps.checkAtStop = entry
+						steps.mu.Unlock()
+					}
 					if armed := clock.Armed(); len(armed) != 0 {
 						err = fmt.Errorf("the hold's check still has a tick armed for %v at the stop's first step", armed)
 					} else if row.atStop != nil {
-						err = row.atStop(cfg.Project, stopReader, taken, holder.Load(), steps)
+						err = row.atStop(t, cfg.Project, stopReader, taken, holder.Load(), &exits, clock)
 					}
 				case "release":
 					var stopped *time.Time
@@ -643,6 +700,10 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 				t.Fatalf("no session holds project %s's key while its daemon serves", cfg.Project)
 			}
 			holder.Store(session)
+			testwait.Until(t, "the hold's check of this boot in its loop", func() (string, bool) {
+				entry, inLoop, found := holdCheckOf(test)
+				return entry, found && inLoop
+			})
 			if row.foreignWaits {
 				taken = awaitProjectKey(t, observer, foreign, cfg.Project)
 			}
@@ -683,8 +744,8 @@ func TestADaemonsStopStopsItsCheckFirstAndReleasesItsHoldLast(t *testing.T) {
 			if row.heldAtRelease && steps.tookAtRelease {
 				t.Error("a foreign take of the key succeeded at the step before the release, want it the daemon's until then")
 			}
-			if row.servesEnd && steps.heldAfterStop != 0 {
-				t.Errorf("server session %d took the key again after the stop's first step, want the check stopped", steps.heldAfterStop)
+			if steps.checkAtStop != "" {
+				t.Errorf("the hold's check was still in its loop as the stop's first step began, want it stopped before:\n%s", steps.checkAtStop)
 			}
 		})
 	}

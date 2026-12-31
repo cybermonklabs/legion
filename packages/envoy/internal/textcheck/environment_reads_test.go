@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"io/fs"
 	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -19,15 +20,23 @@ import (
 )
 
 const (
-	storetestImport     = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	telemetrytestImport = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	xidwindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
+	benchtimeImport       = "github.com/sjawhar/envoy/internal/dispatch/benchtime"
+	genbytealgImport      = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg"
+	mergewindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	processestestImport   = "github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
+	storetestImport       = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	telemetrytestImport   = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	xidwindowtestImport   = "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
 var testSupport = map[string]string{
-	storetestImport:     "store/storetest/",
-	telemetrytestImport: "telemetry/telemetrytest/",
-	xidwindowtestImport: "dispatch/xidwindowtest/",
+	benchtimeImport:       "dispatch/benchtime/",
+	genbytealgImport:      "dispatch/pmdoc/genbytealg/",
+	mergewindowtestImport: "dispatch/mergewindow/mergewindowtest/",
+	processestestImport:   "dispatch/processes/processestest/",
+	storetestImport:       "store/storetest/",
+	telemetrytestImport:   "telemetry/telemetrytest/",
+	xidwindowtestImport:   "dispatch/xidwindowtest/",
 }
 
 var environmentReaders = map[string][]string{
@@ -149,4 +158,49 @@ func TestNoReaderBypassesTheSettingsTable(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTheGuardSeparatesTestSupportFromItsProductionImporters(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		directory, importPath string
+	}{
+		{"dispatch/benchtime", "github.com/sjawhar/envoy/internal/dispatch/benchtime"},
+		{"dispatch/processes/processestest", "github.com/sjawhar/envoy/internal/dispatch/processes/processestest"},
+	} {
+		t.Run(row.directory, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, row.directory, "support.go"), `package support
+import "os"
+import _ "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+var read = os.Getenv
+`)
+			for _, name := range []string{"", "support ", "_ ", ". "} {
+				t.Run(strconv.Quote(name), func(t *testing.T) {
+					at := writeFile(t, filepath.Join(root, "dispatch/server.go"), "package dispatch\nimport "+name+strconv.Quote(row.importPath)+"\n")
+					reads, supportImporters, err := environmentReads(root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(reads) > 0 {
+						t.Errorf("environment reads: %q, want none outside test support", reads)
+					}
+					if !slices.Equal(supportImporters, []string{at}) {
+						t.Errorf("test support importers: %q, want only %q", supportImporters, at)
+					}
+				})
+			}
+		})
+	}
+}
+
+func writeFile(t *testing.T, at, contents string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(at), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return at
 }

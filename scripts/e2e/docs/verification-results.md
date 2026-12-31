@@ -16,6 +16,10 @@ The target suite runs three independent tests, each with its own PostgreSQL data
 | `k-explicit-trailer-ownership` | Prose mentioning a different issue does not move a fixed head owned by a body trailer. Envelope intake, refresh and delivery-row reads agree on the owner and the standing result. |
 | `k-quoted-evidence-moves-nothing` | Quoted pull-request evidence cannot move either linked issue's work, displace the closed issue's standing result or change another repository's canonical pull request. |
 
+The attribution fixture updates the fake GitHub head and timestamp before publishing its synchronize event.
+If merged-envelope delivery fails, the proof prints that first error and snapshots its stored effects, pull-request state, the fake GitHub's recorded requests and the intake consumer before ending the case.
+Dependent delivery-row checks run only after that prerequisite succeeds.
+
 For a direct run, install the repository's Bun dependencies and use a fresh loopback PostgreSQL database with pgvector.
 The script resets this database, so do not point it at a database with data you need.
 Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`.

@@ -3,8 +3,10 @@ package delivery
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -78,5 +80,53 @@ func TestATokenWriteOfAnEarlierHoldLeavesTheStartALaterHoldOfTheSameDurableRecor
 				}
 			})
 		}
+	}
+}
+
+func TestTheHandlingOfAHolderThatLostItsFencedHoldWritesNothingOnceASuccessorBound(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `create table fenced_writes (holder text primary key)`); err != nil {
+		t.Fatal(err)
+	}
+	config := deliveryConsumerConfig(tuningFor(t))
+	WithFencedHold()(tuningFor(t))
+	bind := func(who string) (*heldDurable, context.Context) {
+		t.Helper()
+		d := newHeldDurable(tuningFor(t), nil, deliveryTestLeases(t, pool), func(*intakeTuning) natsgo.ConsumerConfig { return config },
+			intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
+		d.holdClock = fakeIntakeClock()
+		if d.takeHold(ctx); !d.holds() {
+			t.Fatalf("control: the %s did not take the durable's hold", who)
+		}
+		hold := d.hold
+		t.Cleanup(func() { _ = hold.Release(context.Background()) })
+		handling, abandon, err := d.handlingContext(ctx)
+		if err != nil {
+			t.Fatalf("the %s's bind: %v", who, err)
+		}
+		t.Cleanup(abandon)
+		return &d, handling
+	}
+	former, formerHandling := bind("former holder")
+	lapseHoldRow(t, pool, former.holder)
+	_, successorHandling := bind("successor")
+
+	if _, err := duty.ExecFenced(formerHandling, pool, `insert into fenced_writes (holder) values ('former')`); !errors.Is(err, duty.ErrFenced) {
+		t.Fatalf("the former holder's handling wrote with %v, want %v", err, duty.ErrFenced)
+	}
+	if cause := context.Cause(formerHandling); !errors.Is(cause, duty.ErrFenced) {
+		t.Errorf("the former holder's handling goes on after its refused write (cause %v), want it ended by %v", cause, duty.ErrFenced)
+	}
+	if _, err := duty.ExecFenced(successorHandling, pool, `insert into fenced_writes (holder) values ('successor')`); err != nil {
+		t.Fatalf("the successor's handling: %v", err)
+	}
+	rows, err := pool.Query(ctx, `select holder from fenced_writes order by holder`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(written, []string{"successor"}) {
+		t.Fatalf("written by %q (%v), want the successor alone", written, err)
 	}
 }

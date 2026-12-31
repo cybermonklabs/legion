@@ -505,7 +505,7 @@ run_public_only() {
 public_notice='^::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only the rules this script spells'
 
 echo "case: a public-only run checks the rules this script spells on every event, with no list"
-# ci.yaml's ci job (the Bazel tests //:check_private_names, over the tree, and
+# ci.yaml's ci job (the Bazel tests //:check_private_names_*, over the tree, and
 # //packages/claude-envoy:pack, over the packed plugin) and docs-site.yaml's build job hold no
 # private-name terms and no release credential, so they run public-only and say so;
 # private-names.yaml's job reads the list, with main's scripts.

@@ -42,6 +42,8 @@ type Exception struct {
 var RawQueryReaders = []Exception{
 	{Function{"internal/dispatch/api/decode_v2.go", "v2Decoder.readQuery"}, "the decoder: the one reader of a /api/v2 route's query, which every handler behind it reads through v2Query"},
 	{Function{"internal/dispatch/api/decode_v2.go", "requestSessionSent"}, "its fallback: the session a request names, decoded on a route the decoder reads and read off the raw query only on a route it does not read (a /api/v1 route, a test hook, a row of the INFRA-979 tree)"},
+	{Function{"internal/dispatch/api/artifact_upload_multipart.go", "readMultipartActor"}, "the pre-handler v1 upload repeat observer: Form preserves query-before-multipart actor precedence before keyed replay"},
+	{Function{"internal/dispatch/api/artifact_upload_preparation.go", "repeatedUploadActor"}, "the pre-handler v1 upload repeat preparation: ParseForm establishes query actor precedence before multipart observation and keyed replay"},
 	{Function{"internal/dispatch/api/request_keys.go", "writeRequestFields"}, "the idempotency fingerprint, which holds the query whole, so a repeat with another query is another request (R4 lets it read the query whole)"},
 	{Function{"internal/dispatch/api/storable_text.go", "unstorableParameter"}, "every route refuses a parameter holding U+0000 or a byte that is not UTF-8 before its handler runs, whatever the route declares"},
 	{Function{"internal/dispatch/api/reference_reads.go", "referenceReadRequest"}, "the query of the single read that one read= value of the decoded query names, which it hands that read's own route unchanged, and no request's query"},

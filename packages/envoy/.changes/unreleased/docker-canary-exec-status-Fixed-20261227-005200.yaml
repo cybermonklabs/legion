@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Docker isolation canaries drain command output before reading the command's exit
+  status, so an exec inspected before it starts cannot turn a refused connection or
+  an absent socket into a successful probe. Docker stream errors fail the probe.
+time: 2026-12-27T00:52:00Z
+custom:
+    Issue: docker-canary-exec-status

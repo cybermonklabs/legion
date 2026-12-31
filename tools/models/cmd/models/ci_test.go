@@ -52,6 +52,31 @@ func TestSelectEmitsMatrixInManifestOrder(t *testing.T) {
 	command(t, root, []string{"select", "--depth", "ci", "--model", "nope"}, 2, "", "select: unknown model nope\n")
 }
 
+func TestACommandChecksTheModelsItIsGiven(t *testing.T) {
+	root := ciRepo(t, strings.Replace(ciCatalog(), `"proofs":"Proofs.lean"`, `"proofs":"absent.lean"`, 1))
+	const refusal = "manifest: models[1] (lean).lean.proofs: file does not exist: absent.lean\n"
+	const lock = `[{"id":"lock","model":"lock","leg":"","kind":"quint","java":true,"lean":false,"fuzz":false,"postgres":false,"bun":false}]` + "\n"
+	for _, row := range []struct {
+		args     string
+		code     int
+		out, err string
+	}{
+		{"select --depth ci --model lock", 0, lock, ""},
+		{"run --depth ci --jobs 0 lock", 2, "", "run: --jobs must be a positive integer\n"},
+		{"build-go lock", 0, "", ""},
+		{"select --depth ci --model lean", 2, "", refusal},
+		{"select --depth ci", 2, "", refusal},
+		{"select --depth deep --lists --model lock", 2, "", refusal},
+		{"run --depth ci --all", 2, "", refusal},
+		{"build-go", 2, "", refusal},
+		{"validate", 2, "", refusal},
+	} {
+		t.Run(row.args, func(t *testing.T) {
+			command(t, root, strings.Fields(row.args), row.code, row.out, row.err)
+		})
+	}
+}
+
 func stubGit(t *testing.T, script string) {
 	t.Helper()
 	bin := t.TempDir()

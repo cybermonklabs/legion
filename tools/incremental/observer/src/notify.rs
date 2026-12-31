@@ -145,6 +145,7 @@ impl Shared {
     fn serve(&self) {
         while !self.done.load(Relaxed) {
             let mut call: Notif = unsafe { std::mem::zeroed() };
+            crate::span::waits();
             if unsafe { ioctl(self.listener, RECV as _, &raw mut call) } == 0 {
                 self.hand_over.takes();
                 self.answer(&call);
@@ -180,9 +181,15 @@ impl Shared {
                 self.hold_fast(call.id);
             }
         });
+        let does = self.world.doings.is_one();
+        crate::span::answers();
         self.hand_over.answers();
         // ENOENT here: the caller died in the meantime, or a signal ended its wait, so its call never ran.
         let is_made = unsafe { ioctl(self.listener, SEND as _, &raw const answer) } == 0;
+        if does {
+            // A hasty kernel can take the answer for a thread that was killed before. Who was not killed by now makes the call.
+            self.world.doings.ends(&taken, is_made && !(self.is_hasty && mem::is_killed(tid)));
+        }
         if let Some(asks) = asks.filter(|_| is_made) {
             self.world.ended(&asks, told.as_ref().and_then(Told::gave));
         }

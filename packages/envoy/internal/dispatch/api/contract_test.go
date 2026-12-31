@@ -1213,7 +1213,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 	t.Run("token decisions and lookups", func(t *testing.T) {
 		for _, action := range []string{"approve", "deny"} {
 			for _, row := range machineCredentialRelays(third.ID, third.Code, action) {
-				t.Run(row.path+"/"+action, func(t *testing.T) {
+				t.Run(row.method+" "+strings.ReplaceAll(row.path, third.ID, "{id}")+", in the "+action+" pass", func(t *testing.T) {
 					proxy := caller.presenting(t, row.method, row.path, proxyToken, row.body)
 					person := brokerRequest(t, row.method, row.path, row.body, "Bearer "+personal, "")
 					for _, r := range []*http.Request{proxy, person} {

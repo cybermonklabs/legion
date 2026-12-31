@@ -1,0 +1,10 @@
+// Package shape holds types.
+package shape
+
+type Square struct{ Side int }
+
+func (s Square) Area() int { return s.Side * s.Side }
+
+func Unused() string { return "unused" }
+
+const Sides = 4

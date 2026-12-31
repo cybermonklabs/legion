@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The telemetry tests that compare the stored blocker waits and blocked-by edges with the live views
+  read each side once for each comparison, and no longer read the slow live view three times.
+  The comparisons, their planted fault and their limits are unchanged.
+time: 2026-12-27T08:29:29Z
+custom:
+  Issue: INFRA-9932

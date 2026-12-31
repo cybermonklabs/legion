@@ -518,6 +518,7 @@ mod tests {
             std::process::exit(0);
         }
         let at = std::env::temp_dir().join(format!("observer-closed-{}", std::process::id()));
+        let _alone = crate::mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let mut other = std::process::Command::new(std::env::current_exe().unwrap());
         let mut other = other.args(["--exact", name]).env("OBSERVER_CLOSED", &at).spawn().unwrap();
         let begin = std::time::Instant::now();
@@ -537,6 +538,7 @@ mod tests {
     fn what_was_open_at_the_start_of_a_work_is_closed_for_all_before_that_begins() {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
+        let _alone = crate::mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let at = std::env::temp_dir().join(format!("observer-written-{}", std::process::id()));
         let mut ways = vec![None];
         ways.extend(crate::notify::works().then(|| Some(Keeper::new().unwrap())));
@@ -574,6 +576,7 @@ mod tests {
     /// waited for.
     #[test]
     fn a_process_that_was_waited_for_ends_nobody_at_its_number() {
+        let _alone = crate::mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         let [go, said] = [File::open("/dev/null").unwrap(), File::open("/dev/null").unwrap()];
         let mut child =

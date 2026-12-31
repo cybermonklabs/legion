@@ -113,16 +113,23 @@ func kubePod(name, uid, ip string, ready bool, restarts int, startedAt time.Time
 
 const fixtureServiceAccountCA = "service-account-ca.crt"
 
-func fakeKubectlOpener(dir string, env ...string) routes.Opener {
-	env = append([]string{
+func fakeKubectlEnv(dir string, env ...string) []string {
+	return append([]string{
 		"FAKE_KUBECTL_DIR=" + dir,
 		"FAKE_KUBECTL_FORWARD_DELAY=",
 		"KUBERNETES_SERVICE_HOST=",
 		"KUBERNETES_SERVICE_PORT=",
 	}, env...)
+}
+
+func fakeKubectlOpener(dir string, env ...string) routes.Opener {
 	return func(target routes.Target) (routes.Source, error) {
-		return routes.OpenKubectlWithEnv(target, env, filepath.Join(dir, fixtureServiceAccountCA))
+		return routes.OpenKubectlWithEnv(target, fakeKubectlEnv(dir, env...), filepath.Join(dir, fixtureServiceAccountCA))
 	}
+}
+
+func fakeKubectlJSON(dir string, target routes.Target) (routes.JSONReader, error) {
+	return routes.OpenKubectlJSONWithEnv(target, fakeKubectlEnv(dir), filepath.Join(dir, fixtureServiceAccountCA))
 }
 
 func inPodKubectlOpener(dir, host string) routes.Opener {
@@ -377,6 +384,62 @@ func TestKubectlRefusesAReadBeforeItsCluster(t *testing.T) {
 	for name, read := range reads {
 		require.NoError(t, read(), "control: %s after Cluster", name)
 	}
+}
+
+// The JSON reader that barrier-read and step-read run on is the same kubectl Source: GetJSON is a
+// read, `get <args> --output json`, and refuses, ErrClusterNotRead, running no kubectl until Cluster
+// has read the context, whose kubeconfig text its errors must not show. It takes each call's
+// namespace, since the auth service runs in a namespace of its own, in place of the target's,
+// never beside it. Control: after Cluster the same read runs in the namespace it was given.
+func TestKubectlJSONRefusesBeforeTheClusterIsRead(t *testing.T) {
+	ctx := context.Background()
+	first, dir := fakeKubeHub(t, cleanHub())
+	require.NoError(t, first.Close())
+	reader, err := fakeKubectlJSON(dir, routes.Target{Namespace: "envoy", StatefulSet: "envoy-nats", Kubectl: filepath.Join(dir, "kubectl"), Context: "example-context"})
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(filepath.Join(dir, "calls")))
+
+	_, err = reader.GetJSON(ctx, "example-auth", "statefulset", "envoy-nats")
+	require.ErrorIs(t, err, routes.ErrClusterNotRead)
+	require.NoFileExists(t, filepath.Join(dir, "calls"), "no kubectl ran before Cluster")
+
+	_, err = reader.Cluster(ctx)
+	require.NoError(t, err)
+	body, err := reader.GetJSON(ctx, "example-auth", "statefulset", "envoy-nats")
+	require.NoError(t, err, "control: the read after Cluster")
+	want, err := os.ReadFile(filepath.Join(dir, "statefulset.json"))
+	require.NoError(t, err)
+	require.Equal(t, string(want), string(body))
+	calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
+	require.Equal(t, "--context example-context --namespace example-auth get statefulset envoy-nats --output json", lines[len(lines)-1])
+}
+
+// GetJSON shows kubectl's error output as the Source's other reads do: with the context's proxy-url,
+// when it carries user information, replaced whole, as printed and as quoted (redact), so the
+// planted password is in no error of the reader's, and the rest of kubectl's message is.
+func TestKubectlJSONRedactsTheProxyURL(t *testing.T) {
+	const canary = "CANARY-PROXY-PASSWORD"
+	ctx := context.Background()
+	src, dir := fakeKubeHub(t, cleanHub())
+	defer src.Close()
+	proxy := canaryURL("socks6", "u", canary, "proxy.example.invalid:1080")
+	config, err := json.Marshal(map[string]any{"current-context": "example-context", "clusters": []any{map[string]any{"name": "example",
+		"cluster": map[string]any{"server": "https://example-context.example.invalid", "proxy-url": proxy}}}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.json"), config, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "get-stderr"), []byte(fmt.Sprintf(
+		"error: invalid configuration: invalid 'proxy-url' %q for cluster \"example\": unsupported scheme \"socks6\", must be http, https, or socks5\n", proxy)), 0o600))
+	reader, err := fakeKubectlJSON(dir, routes.Target{Namespace: "envoy", StatefulSet: "envoy-nats", Kubectl: filepath.Join(dir, "kubectl"), Context: "example-context"})
+	require.NoError(t, err)
+	_, err = reader.Cluster(ctx)
+	require.NoError(t, err)
+
+	_, err = reader.GetJSON(ctx, "envoy", "statefulset", "envoy-nats")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), canary)
+	require.Contains(t, err.Error(), `invalid 'proxy-url' "[redacted]" for cluster "example": unsupported scheme "socks6"`)
 }
 
 func TestKubectlClusterInAPodWithNoKubeconfig(t *testing.T) {

@@ -221,8 +221,8 @@ func TestCodeSurvivalStopsBeforeAnyInsertWhenTheStoreDoesNotSettle(t *testing.T)
 	if err == nil || !strings.Contains(err.Error(), "SYNC REPLICA") {
 		t.Fatalf("run = %v, want the sync's refusal", err)
 	}
-	if len(store.inserts) > 0 || github.requests > 0 {
-		t.Fatalf("the refused run wrote %+v and sent GitHub %d requests", store.inserts, github.requests)
+	if requests := github.reads().requests; len(store.inserts) > 0 || requests > 0 {
+		t.Fatalf("the refused run wrote %+v and sent GitHub %d requests", store.inserts, requests)
 	}
 }
 
@@ -299,8 +299,8 @@ func TestCodeSurvivalTakesPullRequestFactsFromTheStoreThenGitHub(t *testing.T) {
 	}
 
 	requireView(t, "day 80", store.view(), h.historyView())
-	if !slices.Equal(github.bodyReads, []string{"3"}) {
-		t.Fatalf("read the bodies of %v from GitHub, want #3's alone", github.bodyReads)
+	if got := github.reads().bodyReads; !slices.Equal(got, []string{"3"}) {
+		t.Fatalf("read the bodies of %v from GitHub, want #3's alone", got)
 	}
 }
 
@@ -602,8 +602,8 @@ func TestCodeSurvivalMeasuresAGonePullRequestBackOnTheChain(t *testing.T) {
 	if row := store.view().lines[5]; row.Gone != 0 || row.LinesAdded != 3 || row.LinesSurvived != 3 {
 		t.Fatalf("#5 back on the chain = %+v, want 3 lines added and standing, not gone", row)
 	}
-	if github.listReads != 0 {
-		t.Fatalf("read GitHub's list %d times for commits the store names", github.listReads)
+	if got := github.reads().listReads; got != 0 {
+		t.Fatalf("read GitHub's list %d times for commits the store names", got)
 	}
 }
 
@@ -630,9 +630,9 @@ func TestCodeSurvivalReadsGitHubOnlyForCommitsTheStoreMayHaveLost(t *testing.T) 
 			if row.asksDirect {
 				asked = []string{h.z}
 			}
-			if github.listReads != row.pages || !slices.Equal(github.commitReads, asked) {
+			if got := github.reads(); got.listReads != row.pages || !slices.Equal(got.commitReads, asked) {
 				t.Fatalf("read %d pages of GitHub's list and asked GitHub about commits %v, want %d pages (twice #1's and the one that ends a day before it, where the list is read) and %v",
-					github.listReads, github.commitReads, row.pages, asked)
+					got.listReads, got.commitReads, row.pages, asked)
 			}
 			answers, _ := store.commitPulls(t.Context(), survivalRepo)
 			if !slices.ContainsFunc(answers, func(answer commitPullRow) bool { return answer.Commit == h.z && answer.PullRequest == 0 }) {
@@ -743,17 +743,19 @@ func TestCodeSurvivalNamesAPullRequestOneReadOfTheListSkipped(t *testing.T) {
 	skipped := h.githubPages()
 	skipped[0] = skipped[0][:1]
 	github := newFakeGitHub(t, "", h.githubPages(), 2, nil)
+	github.mu.Lock()
 	github.passPages = map[int][][]map[string]any{1: skipped}
+	github.mu.Unlock()
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(40)))
 	requireView(t, "day 40", store.view(), h.view())
-	if len(github.commitReads) != 0 || github.listPasses != 2 {
-		t.Fatalf("read GitHub's list %d times and asked GitHub about %v, want two reads and no commit", github.listPasses, github.commitReads)
+	reads := github.reads()
+	if len(reads.commitReads) != 0 || reads.listPasses != 2 {
+		t.Fatalf("read GitHub's list %d times and asked GitHub about %v, want two reads and no commit", reads.listPasses, reads.commitReads)
 	}
 
-	asked := github.requests
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(40).Add(time.Hour)))
-	if github.requests != asked {
-		t.Fatalf("the next run sent GitHub %d requests, want none: the store holds every answer", github.requests-asked)
+	if extra := github.reads().requests - reads.requests; extra != 0 {
+		t.Fatalf("the next run sent GitHub %d requests, want none: the store holds every answer", extra)
 	}
 }
 
@@ -774,7 +776,7 @@ func TestCodeSurvivalMeasuresAPullRequestBothListReadsMissedOnceItsMessageIsStor
 
 	store.messages = append(store.messages, fakeBusMessage{repo: survivalRepo, published: at(41),
 		pull: pullMessage{Number: 1, MergeCommit: merged, HeadRef: "feature/one", Author: "octocat", Title: "EXAMPLE-1: one"}})
-	asked := github.requests
+	asked := github.reads().requests
 	runJob(t, survivalJobAt(t, store, r, github, at(42)))
 	got, present := store.view().lines[1]
 	if !present || got.MergeCommit != merged || got.LinesAdded != 6 || got.LinesSurvived != 6 || got.HeadBranch != "feature/one" ||
@@ -782,14 +784,14 @@ func TestCodeSurvivalMeasuresAPullRequestBothListReadsMissedOnceItsMessageIsStor
 		t.Fatalf("#1 after its merged message was stored = %+v, %v; want its merge %s by octocat from feature/one for EXAMPLE-1, 6 lines added and standing",
 			got, present, merged)
 	}
-	if github.requests != asked {
-		t.Fatalf("the run after the message sent GitHub %d requests, want none: the stored message names the pull request", github.requests-asked)
+	if extra := github.reads().requests - asked; extra != 0 {
+		t.Fatalf("the run after the message sent GitHub %d requests, want none: the stored message names the pull request", extra)
 	}
 
 	written := len(store.inserts)
 	runJob(t, survivalJobAt(t, store, r, github, at(43)))
-	if extra := store.inserts[written:]; len(extra) != 0 || github.requests != asked {
-		t.Fatalf("the run after #1 was measured wrote %+v and sent GitHub %d requests, want neither", extra, github.requests-asked)
+	if extra := github.reads().requests - asked; len(store.inserts) != written || extra != 0 {
+		t.Fatalf("the run after #1 was measured wrote %+v and sent GitHub %d requests, want neither", store.inserts[written:], extra)
 	}
 }
 
@@ -826,12 +828,13 @@ func TestCodeSurvivalAttributesAnEarlierPullRequestsRemovalsOnceTheRemoversMessa
 		if got := view.removals[1]; len(got) != 1 || got[0].Remover != 2 || got[0].RemoverMergeCommit != second || got[0].LinesRemoved != 1 {
 			t.Fatalf("day %v: the removals of #1's lines = %+v, want one line removed by #2", day, got)
 		}
+		requests := github.reads().requests
 		if day == 43 {
-			if extra := store.inserts[written:]; len(extra) != 0 || github.requests != asked {
-				t.Fatalf("the run after the repair wrote %+v and sent GitHub %d requests, want neither", extra, github.requests-asked)
+			if extra := store.inserts[written:]; len(extra) != 0 || requests != asked {
+				t.Fatalf("the run after the repair wrote %+v and sent GitHub %d requests, want neither", extra, requests-asked)
 			}
 		}
-		written, asked = len(store.inserts), github.requests
+		written, asked = len(store.inserts), requests
 	}
 }
 
@@ -859,13 +862,13 @@ func TestCodeSurvivalAsksGitHubNothingWhenNothingCameDue(t *testing.T) {
 	store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}, messages: h.messages(2)}
 	github := newFakeGitHub(t, "", h.githubPages(), 2, nil)
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(40)))
-	asked, written := github.requests, len(store.inserts)
+	asked, written := github.reads().requests, len(store.inserts)
 
 	y := h.remote.commit(at(41), "direct again", map[string]string{"c.txt": lines("c", 1, 2)})
 	h.remote.push(y)
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(42)))
-	if github.requests != asked {
-		t.Fatalf("sent GitHub %d requests after a direct push with nothing due, want none", github.requests-asked)
+	if extra := github.reads().requests - asked; extra != 0 {
+		t.Fatalf("sent GitHub %d requests after a direct push with nothing due, want none", extra)
 	}
 	if extra := store.inserts[written:]; len(extra) != 1 || extra[0].table != "code_tips" {
 		t.Fatalf("the run after a direct push wrote %+v, want the new tip alone", extra)
@@ -1085,9 +1088,10 @@ func TestCodeSurvivalAsksGitHubOnceAboutACommitWhoseMessageTheStoreLost(t *testi
 	if err := survivalJobAt(t, store, h.remote, github, at(40)).run(context.Background()); err == nil {
 		t.Fatal("run = nil, want the refused code_line_versions insert's failure")
 	}
-	if !slices.Equal(github.commitReads, []string{h.m1, h.z}) || github.listReads != 0 {
+	reads := github.reads()
+	if !slices.Equal(reads.commitReads, []string{h.m1, h.z}) || reads.listReads != 0 {
 		t.Fatalf("asked GitHub about %v and read %d pages of its list, want #1's merge commit %s and the direct commit %s, and no page",
-			github.commitReads, github.listReads, h.m1, h.z)
+			reads.commitReads, reads.listReads, h.m1, h.z)
 	}
 	readAt := at(40).Format(millisLayout)
 	want := []commitPullRow{
@@ -1099,10 +1103,9 @@ func TestCodeSurvivalAsksGitHubOnceAboutACommitWhoseMessageTheStoreLost(t *testi
 	}
 
 	store.refuse = ""
-	asked := github.requests
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(40).Add(time.Hour)))
-	if github.requests != asked {
-		t.Fatalf("the run over the same chain sent GitHub %d requests, want none: the store holds its answers", github.requests-asked)
+	if extra := github.reads().requests - reads.requests; extra != 0 {
+		t.Fatalf("the run over the same chain sent GitHub %d requests, want none: the store holds its answers", extra)
 	}
 	requireView(t, "day 40, from the stored answers", store.view(), h.view())
 }
@@ -1116,15 +1119,15 @@ func TestCodeSurvivalReadsAStoredAnswerForACommitNotYetDue(t *testing.T) {
 	github.answer(h.m2, h.pullJSON(2))
 
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(37.5)))
-	if !slices.Equal(github.commitReads, []string{h.m1, h.z, h.m2}) {
-		t.Fatalf("asked GitHub about %v, want %s, %s and %s: #1, the direct commit and #2", github.commitReads, h.m1, h.z, h.m2)
+	reads := github.reads()
+	if !slices.Equal(reads.commitReads, []string{h.m1, h.z, h.m2}) {
+		t.Fatalf("asked GitHub about %v, want %s, %s and %s: #1, the direct commit and #2", reads.commitReads, h.m1, h.z, h.m2)
 	}
 	requireView(t, "day 37.5", store.view(), h.view().without(2))
 
-	asked := github.requests
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(39.5)))
-	if github.requests != asked {
-		t.Fatalf("the run that wrote #2 sent GitHub %d requests, want none: the store holds its answer", github.requests-asked)
+	if extra := github.reads().requests - reads.requests; extra != 0 {
+		t.Fatalf("the run that wrote #2 sent GitHub %d requests, want none: the store holds its answer", extra)
 	}
 	requireView(t, "day 39.5", store.view(), h.view())
 
@@ -1146,8 +1149,8 @@ func TestCodeSurvivalAsksGitHubNothingAboutACommitTooYoungToUse(t *testing.T) {
 	store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}, messages: h.messages(6, 1, 2)}
 	github := newFakeGitHub(t, "", nil, 0, nil)
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(40)))
-	if !slices.Equal(github.commitReads, []string{h.z}) {
-		t.Fatalf("asked GitHub about %v, want the direct commit %s alone", github.commitReads, h.z)
+	if got := github.reads().commitReads; !slices.Equal(got, []string{h.z}) {
+		t.Fatalf("asked GitHub about %v, want the direct commit %s alone", got, h.z)
 	}
 
 	merged := at(100).Add(-time.Hour)
@@ -1157,13 +1160,13 @@ func TestCodeSurvivalAsksGitHubNothingAboutACommitTooYoungToUse(t *testing.T) {
 	github.answer(m9, listedPullJSON(9, "EXAMPLE-19: nine", "", "octocat", "feature/nine", m9, &merged, merged))
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(100)))
 	stored, err := store.commitPulls(context.Background(), survivalRepo)
-	if err != nil || !slices.Equal(github.commitReads, []string{h.z}) || slices.ContainsFunc(stored, func(row commitPullRow) bool { return row.Commit == m9 }) {
-		t.Fatalf("an hour after #9 merged, asked GitHub about %v and stored %+v, %v; want nothing of %s", github.commitReads, stored, err, m9)
+	if got := github.reads().commitReads; err != nil || !slices.Equal(got, []string{h.z}) || slices.ContainsFunc(stored, func(row commitPullRow) bool { return row.Commit == m9 }) {
+		t.Fatalf("an hour after #9 merged, asked GitHub about %v and stored %+v, %v; want nothing of %s", got, stored, err, m9)
 	}
 
 	runJob(t, survivalJobAt(t, store, h.remote, github, merged.Add(30*24*time.Hour+dueWait)))
-	if !slices.Equal(github.commitReads, []string{h.z, m9}) {
-		t.Fatalf("asked GitHub about %v, want %s, then #9's merge commit %s once", github.commitReads, h.z, m9)
+	if got := github.reads().commitReads; !slices.Equal(got, []string{h.z, m9}) {
+		t.Fatalf("asked GitHub about %v, want %s, then #9's merge commit %s once", got, h.z, m9)
 	}
 	if row := store.view().lines[9]; row.MergeCommit != m9 || row.HeadBranch != "feature/nine" || row.LinesAdded != 3 || row.LinesSurvived != 3 {
 		t.Fatalf("#9 = %+v, want its merge with GitHub's facts and 3 lines added and standing", row)
@@ -1185,14 +1188,14 @@ func TestCodeSurvivalKeepsGitHubsAnswersWhenItRefusesALaterCommit(t *testing.T) 
 	for _, row := range store.answers {
 		stored[row.Commit] = row.PullRequest
 	}
-	if !slices.Equal(github.commitReads, []string{h.m1, h.z, h.m2}) || !maps.Equal(stored, map[string]uint64{h.m1: 1, h.z: 0}) || len(store.lines) > 0 {
+	if got := github.reads().commitReads; !slices.Equal(got, []string{h.m1, h.z, h.m2}) || !maps.Equal(stored, map[string]uint64{h.m1: 1, h.z: 0}) || len(store.lines) > 0 {
 		t.Fatalf("asked GitHub about %v, stored answers %v and %d code_line_versions rows; want %s, %s and %s asked, #1's and the direct commit's answers stored, no row",
-			github.commitReads, stored, len(store.lines), h.m1, h.z, h.m2)
+			got, stored, len(store.lines), h.m1, h.z, h.m2)
 	}
 
 	github.refuse("")
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(40).Add(time.Hour)))
-	if asked := github.commitReads[3:]; !slices.Equal(asked, []string{h.m2}) {
+	if asked := github.reads().commitReads[3:]; !slices.Equal(asked, []string{h.m2}) {
 		t.Fatalf("the next run asked GitHub about %v, want #2's merge commit %s alone", asked, h.m2)
 	}
 	requireView(t, "after GitHub answered", store.view(), h.view())

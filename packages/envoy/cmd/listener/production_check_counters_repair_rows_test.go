@@ -37,7 +37,10 @@ func runRepairCounterRows(t *testing.T) {
 		"filter lock budget ends", "filter update unanswered", "filter step finds no consumer",
 		"registration repair writes nothing",
 	} {
-		t.Run(site, func(t *testing.T) { runRepairCounterSite(t, site) })
+		t.Run(site, func(t *testing.T) {
+			t.Parallel()
+			runRepairCounterSite(t, site)
+		})
 	}
 }
 

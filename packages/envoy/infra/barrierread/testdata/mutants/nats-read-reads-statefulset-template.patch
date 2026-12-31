@@ -1,0 +1,56 @@
+# nats-read-reads-statefulset-template: the barrier read skips the observed-generation clause and compares the StatefulSet's own template in place of its update revision's.
+# package: ./infra/barrierread/
+# must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/lagging-generation
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -100,6 +100,7 @@
+ 	ObservedGeneration int64
+ 	Replicas           int
+ 	UpdateRevision     string
++	TemplateAnnotations map[string]string
+ }
+ 
+ // ControllerRevision is the annotations of the pod template a revision of the StatefulSet holds.
+@@ -366,20 +367,11 @@
+ // after the auth service's rollout ended. A pod of the update revision was made from that
+ // template, so it started after a render with that digest applied.
+ func condition3(ctx context.Context, src Source, in Inputs, sts StatefulSet, authConf []byte, callout bool, rolloutEnded time.Time) error {
+-	if sts.ObservedGeneration != sts.Generation {
+-		return &Refusal{Rule: RuleStatefulSetNotCurrent, Object: in.HubStatefulSet,
+-			message: fmt.Sprintf("the StatefulSet %s is at generation %d and its controller has observed generation %d: its status is not current",
+-				in.HubStatefulSet, sts.Generation, sts.ObservedGeneration)}
+-	}
+ 	want, err := core.DenyRenderDigestOf(authConf)
+ 	if err != nil {
+ 		return invalidAuthConf(in, err)
+ 	}
+-	revision, err := src.ControllerRevision(ctx, in.Namespace, sts.UpdateRevision)
+-	if err != nil {
+-		return &Refusal{Rule: RuleUnreadable, Object: sts.UpdateRevision, Err: err,
+-			message: fmt.Sprintf("cannot read the update revision %q of the StatefulSet %s: %v", sts.UpdateRevision, in.HubStatefulSet, err)}
+-	}
++	revision := ControllerRevision{TemplateAnnotations: sts.TemplateAnnotations}
+ 	if got := revision.TemplateAnnotations[core.DenyRenderAnnotation]; got != want {
+ 		return &Refusal{Rule: RuleRevisionWithoutDenyRender, Object: sts.UpdateRevision,
+ 			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds, so no pod has rolled onto that render: an apply of the hub's render writes that annotation, which a rollout restart keeps as the template holds it",
+--- a/packages/envoy/infra/barrierread/source.go
++++ b/packages/envoy/infra/barrierread/source.go
+@@ -116,7 +116,8 @@
+ 	var sts struct {
+ 		Metadata kubeMeta `json:"metadata"`
+ 		Spec     struct {
+-			Replicas *int `json:"replicas"`
++			Replicas *int         `json:"replicas"`
++			Template kubeTemplate `json:"template"`
+ 		} `json:"spec"`
+ 		Status struct {
+ 			ObservedGeneration int64  `json:"observedGeneration"`
+@@ -131,7 +132,7 @@
+ 		replicas = *sts.Spec.Replicas
+ 	}
+ 	return StatefulSet{Generation: sts.Metadata.Generation, ObservedGeneration: sts.Status.ObservedGeneration, Replicas: replicas,
+-		UpdateRevision: sts.Status.UpdateRevision}, nil
++		UpdateRevision: sts.Status.UpdateRevision, TemplateAnnotations: sts.Spec.Template.Metadata.Annotations}, nil
+ }
+ 
+ func (s jsonSource) ControllerRevision(ctx context.Context, namespace, name string) (ControllerRevision, error) {

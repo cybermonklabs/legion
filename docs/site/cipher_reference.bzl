@@ -1,6 +1,7 @@
 """Generate the broker reference from the Go packages that implement it."""
 
 load("@rules_go//go:def.bzl", "GoArchive")
+load("//bazel/go:record.bzl", "AS_WRITTEN", "AS_WRITTEN_ATTRS")
 
 _ENVOY = "packages/envoy/"
 
@@ -39,17 +40,17 @@ done < "$3"
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles(files = [out]))]
 
 _SOURCE_ATTRS = {
-    "deps": attr.label_list(mandatory = True, providers = [GoArchive], doc = "Go commands whose first-party packages refgen parses."),
+    "deps": attr.label_list(cfg = AS_WRITTEN, mandatory = True, providers = [GoArchive], doc = "Go commands whose first-party packages refgen parses."),
     "srcs": attr.label_list(allow_files = [".go"], doc = "Non-test Go files read outside the commands' compile graph."),
 }
 
 cipher_reference = rule(
     implementation = _cipher_reference_impl,
-    attrs = dict(_SOURCE_ATTRS, _refgen = attr.label(
+    attrs = dict(_SOURCE_ATTRS, **AS_WRITTEN_ATTRS) | {"_refgen": attr.label(
         default = "//packages/envoy/cmd/cipher-refgen",
         cfg = "exec",
         executable = True,
-    )),
+    )},
 )
 
 def _cipher_refusals_test_impl(ctx):
@@ -79,10 +80,13 @@ fi
 cipher_refusals_test = rule(
     implementation = _cipher_refusals_test_impl,
     doc = "Compare a committed refusal inventory with what refgen prints for the broker's source.",
-    attrs = dict(_SOURCE_ATTRS, refusals = attr.label(mandatory = True, allow_single_file = [".json"]), _refgen = attr.label(
-        default = "//packages/envoy/cmd/cipher-refgen",
-        cfg = "target",
-        executable = True,
-    )),
+    attrs = dict(_SOURCE_ATTRS, **AS_WRITTEN_ATTRS) | {
+        "refusals": attr.label(mandatory = True, allow_single_file = [".json"]),
+        "_refgen": attr.label(
+            default = "//packages/envoy/cmd/cipher-refgen",
+            cfg = "target",
+            executable = True,
+        ),
+    },
     test = True,
 )

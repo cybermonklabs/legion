@@ -823,7 +823,7 @@ func hideAdminSocket(dir string) error {
 	return verifyAdminSocketCover(dir)
 }
 
-func mountAdminDir(dir string) error {
+func mountEmptyReadOnlyDir(dir string) error {
 	return unix.Mount("tmpfs", dir, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=4k,mode=0555")
 }
 

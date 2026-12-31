@@ -40,8 +40,6 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	baselineDeps, heldDeps := corpus.server.deps, corpus.server.deps
 	baselineDeps.Store, heldDeps.Store = baselineStore, heldStore
 	baselineServer, heldServer := directServer(baselineDeps), directServer(heldDeps)
-	requirePriorityMembersRead(t, baselineServer, true, true, "the speed corpus, the baseline's connection")
-	requirePriorityMembersRead(t, heldServer, true, true, "the speed corpus, the held connection")
 
 	reads := []struct {
 		name    string

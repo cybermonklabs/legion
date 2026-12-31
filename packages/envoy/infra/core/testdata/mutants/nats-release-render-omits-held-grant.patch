@@ -1,0 +1,14 @@
+# nats-release-render-omits-held-grant: the release render leaves out the daemon's user, a grant the held render replaced, so the release gives it no grant back.
+# package: ./infra/core/
+# must fail: TestTheReleaseRenderRestoresEveryHeldGrant
+--- a/packages/envoy/infra/core/nats_auth.go
++++ b/packages/envoy/infra/core/nats_auth.go
+@@ -418,7 +418,7 @@
+ // writeUsers writes each keyed user of a, at indent: a comment naming it, then one JSON object.
+ func (a Authorization) writeUsers(b *strings.Builder, indent string) {
+ 	for _, u := range a.Users {
+-		if u.NKey == "" {
++		if u.NKey == "" || !a.Held && u.Kind == KindDaemon {
+ 			continue
+ 		}
+ 		user := Object{

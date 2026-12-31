@@ -494,6 +494,12 @@ impl Reads {
         falls.into_iter().map(|maker| self.makers.get(maker).clone()).collect()
     }
 
+    /// The units of which a result that an earlier call took names what is there, something above it or something in it.
+    pub fn made_at(&mut self, at: &At) -> Vec<String> {
+        let falls = self.falls(at).into_iter().filter(|maker| maker & SAID == 0);
+        falls.map(|maker| self.makers.get(maker).clone()).collect()
+    }
+
     /// Each question about a path that a record of a unit of an earlier call asks, or on which an answer in one rests, with where
     /// it asks where that was worked out with the looks of now. `None` where a call left the questions of its units out.
     pub fn asked<'s>(&'s self, world: &World) -> Option<impl Iterator<Item = (QuestionNo, Option<Option<&'s At>>)>> {

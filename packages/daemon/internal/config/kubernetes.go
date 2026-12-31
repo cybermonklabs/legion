@@ -140,7 +140,13 @@ type MicroVMConfig struct {
 	DefaultMemory int
 	StorageClass  string
 	KeepVolume    bool
+	BlockWork     *BlockWorkConfig
 	Metadata      *MetadataConfig
+}
+
+type BlockWorkConfig struct {
+	Image, WorkerImage string
+	Issues             []string
 }
 
 type MetadataConfig struct {
@@ -164,8 +170,6 @@ const (
 	VirtualListingWhole VirtualListing = "whole"
 	VirtualListingLazy  VirtualListing = "lazy"
 )
-
-const defaultVirtualGitCache = "https://git-cache-serving.git-cache.svc.cluster.local"
 
 func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
 	v := c.Virtual
@@ -800,7 +804,7 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 	if err != nil {
 		return nil, err
 	}
-	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole, GitCache: defaultVirtualGitCache}
+	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole}
 	if issues := fields["issues"]; issues != nil {
 		if block.Issues, err = readIssueKeys(issues, virtualKey+".issues"); err != nil {
 			return nil, err
@@ -863,7 +867,7 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 	}
 	if gitCache != nil {
 		if _, ok := GitCacheAddress(*gitCache); !ok {
-			return nil, fmt.Errorf("%s.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /", virtualKey)
+			return nil, fmt.Errorf("%s.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port from 1 to 65535, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /", virtualKey)
 		}
 		block.GitCache = *gitCache
 	}
@@ -871,6 +875,9 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 		if block.WarmPool, err = readWarmPool(pool, block.Repositories); err != nil {
 			return nil, err
 		}
+	}
+	if block.GitCache == "" && (len(block.Issues) > 0 || len(block.Repositories) > 0) {
+		return nil, fmt.Errorf("%s.git_cache is required when issues or repositories are selected", virtualKey)
 	}
 	return block, nil
 }
@@ -882,9 +889,14 @@ func GitCacheAddress(address string) (path string, ok bool) {
 	}
 	authority, segments, hasPath := strings.Cut(rest, "/")
 	host, port, hasPort := strings.Cut(authority, ":")
-	if host == "" || !onlyOf(host, func(c rune) bool { return isASCIIAlnum(c) || c == '.' || c == '-' }) ||
-		hasPort && (port == "" || !onlyOf(port, func(c rune) bool { return c >= '0' && c <= '9' })) {
+	if host == "" || !onlyOf(host, func(c rune) bool { return isASCIIAlnum(c) || c == '.' || c == '-' }) {
 		return "", false
+	}
+	if hasPort {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return "", false
+		}
 	}
 	if !hasPath {
 		return "", true
@@ -987,6 +999,38 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 		if keep.Tag != "!!bool" || keep.Decode(&block.KeepVolume) != nil {
 			return nil, fmt.Errorf("%s.keep_volume must be true or false", microVMKey)
 		}
+	}
+	if work := fields["block_work"]; work != nil {
+		const key = microVMKey + ".block_work"
+		if work.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s must be a mapping", key)
+		}
+		members, err := describedMembers(work, key, key)
+		if err != nil {
+			return nil, err
+		}
+		image, err := requiredString(members["image"], key+".image", ": a workdisk image pinned by digest")
+		if err != nil {
+			return nil, err
+		}
+		if !imageDigestRef.MatchString(image) {
+			return nil, fmt.Errorf("%s.image must be pinned by digest (@sha256:…)", key)
+		}
+		worker, err := optionalString(members["worker_image"], key+".worker_image")
+		if err != nil {
+			return nil, err
+		}
+		if worker != "" && !imageDigestRef.MatchString(worker) {
+			return nil, fmt.Errorf("%s.worker_image must be pinned by digest (@sha256:…)", key)
+		}
+		issues, err := readIssueKeys(members["issues"], key+".issues")
+		if err != nil {
+			return nil, err
+		}
+		if members["issues"] != nil && len(issues) == 0 {
+			return nil, fmt.Errorf("%s.issues must be omitted or name at least one issue", key)
+		}
+		block.BlockWork = &BlockWorkConfig{Image: image, WorkerImage: worker, Issues: issues}
 	}
 	if block.Metadata, err = readMetadata(fields["metadata"]); err != nil {
 		return nil, err

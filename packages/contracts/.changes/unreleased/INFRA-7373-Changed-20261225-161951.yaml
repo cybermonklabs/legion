@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The OpenAPI documents no longer name `503 SEARCH_ITEMS_NOT_FILLED` on the search routes or
+  `503 SEARCH_COVERAGE_NOT_FILLED` on the search coverage routes: no Dispatch of this release
+  answers either.
+time: 2026-12-25T16:19:51Z
+custom:
+    Issue: INFRA-7373

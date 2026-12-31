@@ -49,6 +49,19 @@ async function copyPackage(name: string): Promise<string> {
   return copy
 }
 
+async function copySkillFixture(source: string, target: string): Promise<void> {
+  await mkdir(target, { recursive: true })
+  for (const entry of await readdir(source, { withFileTypes: true })) {
+    const from = join(source, entry.name)
+    const to = join(target, entry.name)
+    if (entry.isDirectory()) {
+      await copySkillFixture(from, to)
+    } else {
+      await cp(from, to, { verbatimSymlinks: true })
+    }
+  }
+}
+
 async function links(copy: string): Promise<Record<string, string | null>> {
   const found: Record<string, string | null> = {}
   for (const name of (await readdir(join(copy, "skills"))).sort()) {
@@ -166,6 +179,11 @@ test("a pack that fails after its prepack is repaired by --restore, which the re
 
 test("an edited staged entry is refused by the prepack and by --restore, neither touching it", async () => {
   const copy = await copyPackage("edited-staged-copy")
+  const repositorySkills = resolve(copy, "..", "..", "skills")
+  await rm(repositorySkills)
+  for (const skill of skillNames) {
+    await copySkillFixture(join(repoRoot, "skills", skill), join(repositorySkills, skill))
+  }
   await ran(["bash", join(copy, "scripts", "pack-skills.sh")], copy)
   const staged = Object.fromEntries(skillNames.map((name) => [name, null]))
   expect(await links(copy)).toEqual(staged)
@@ -173,17 +191,22 @@ test("an edited staged entry is refused by the prepack and by --restore, neither
   expect(skillNames[0]).not.toBe(name)
   const edited = join(copy, "skills", name, "SKILL.md")
   const mine = `${await Bun.file(edited).text()}\nthe line a developer wrote into the staged copy\n`
+  await rm(edited)
   await Bun.write(edited, mine)
 
   const again = await run(["bash", join(copy, "scripts", "pack-skills.sh")], copy)
   expect(again.exitCode).toBe(1)
-  expect(again.stderr).toContain(`skills/${name} is neither a link nor a staged copy of`)
-  expect(again.stderr).toContain(`it must be the link ../../../skills/${name}`)
+  const stagedPath = `skills/${name}`
+  const paths = again.stderr.split(/[^\w./-]+/)
+  expect(paths).toContain(stagedPath)
+  expect(paths).toContain(`../../../${stagedPath}`)
   expect(again.stderr).not.toContain("--restore")
+  expect(await Bun.file(edited).text()).toBe(mine)
+  expect(await links(copy)).toEqual(staged)
 
   const restore = await run(["bash", join(copy, "scripts", "pack-skills.sh"), "--restore"], copy)
   expect(restore.exitCode).toBe(1)
-  expect(restore.stderr).toContain(`skills/${name} is neither a link nor a staged copy of`)
+  expect(restore.stderr.split(/[^\w./-]+/)).toContain(stagedPath)
   expect(await Bun.file(edited).text()).toBe(mine)
   expect(await links(copy)).toEqual(staged)
   for (const other of skillNames.filter((entry) => entry !== name)) {

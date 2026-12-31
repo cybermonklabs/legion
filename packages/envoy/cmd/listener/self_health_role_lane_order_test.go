@@ -20,7 +20,7 @@ func TestTheSelfHealthProbeReportsALostDurableBeforeARefusedRoleLaneAndStillSend
 	rig.revoke(t)
 	waitFor(t, "the role lane to read the revocation", func() bool { return !rig.lane.CoreSubOK() })
 	from := rig.traceFrom()
-	err := checkSelfHealth(rig.caches, rig.lane, func() error { return natsgo.ErrConsumerNotFound })
+	err := checkSelfHealth(rig.caches, rig.lane, func() error { return natsgo.ErrConsumerNotFound }, nil)
 	if !errors.Is(err, natsgo.ErrConsumerNotFound) || errors.Is(err, errRoleLaneInactive) {
 		t.Fatalf("with the durable gone and the role lane refused, the probe returned %v; want the durable's error", err)
 	}

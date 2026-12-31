@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The controller the daemon launches no longer reads `LEGION_SLACK_CHANNELS` and no longer subscribes to Slack mention topics, and the Legion entry no longer sets the role-claim bridge's `slackRoleOwned` flag. The Legion plugin now needs `@sjawhar/pi-envoy` at Envoy plugin interface version 12.
+time: 2026-12-24T07:26:46Z
+custom:
+  Issue: INFRA-9552
