@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"hash"
@@ -35,8 +36,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -96,11 +97,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := core.PatternWildcards(pattern)
 	keepsAnswer := !mounted.AnswerHoldsSecret
-
-	run := handler
-	if s.Deps.TestHooksEnabled {
-		run = s.slowedByTestHook(handler)
-	}
+	run := s.slowed(handler)
 	base := mounted.Keyed()
 	if missing := mounted.HidesRow; missing != nil {
 		base.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
@@ -649,6 +646,20 @@ func takeFilePickerUpload(headers http.Header) core.FilePickerUpload {
 	return core.FilePickerUpload{ArtifactID: values[0], Version: version}
 }
 
+const storedProblemRepresentation = core.StoredSuccessorValue + "problem representation"
+
+func takeProblemRepresentation(headers http.Header) (*apirefusal.ProblemRepresentation, error) {
+	values, marked := headers[storedProblemRepresentation]
+	delete(headers, storedProblemRepresentation)
+	if !marked {
+		return nil, nil
+	}
+	if len(values) != 2 || !apicode.IsValidCodeShape(values[0]) {
+		return nil, errors.New("the kept problem representation is malformed")
+	}
+	return &apirefusal.ProblemRepresentation{Name: values[0], Title: values[1]}, nil
+}
+
 func (s *server) requestKeyInFlight(ctx context.Context, login, key string) (bool, error) {
 	var inFlight bool
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
@@ -820,6 +831,18 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	if err != nil {
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
 	}
+	held.Problem, err = takeProblemRepresentation(held.Headers)
+	if err != nil {
+		return held, false, err
+	}
+	if held.Problem != nil && (!held.Kept || held.Status == nil) {
+		return held, false, errors.New("the kept problem representation has no answer")
+	}
+	if held.Problem != nil {
+		if err := held.Problem.Validate(*held.Status, held.Response); err != nil {
+			return held, false, fmt.Errorf("read a kept problem: %w", err)
+		}
+	}
 	held.Recipients = takeStoredWriteRecipients(held.Headers)
 	held.LinkValues = takeSuccessorValues(held.Headers)
 	held.FilePickerUpload = takeFilePickerUpload(held.Headers)
@@ -846,8 +869,7 @@ func (s *server) answerHeldKey(
 	w http.ResponseWriter, r *http.Request, key string, held core.HeldRequestKey, state core.KeyState, route core.KeyedRoute,
 ) bool {
 	if prepared := preparedKeyedRequestOf(r); prepared != nil && prepared.inspectErr != nil {
-		success := state == core.KeyRecovered || state == core.KeyAnswered && held.Status != nil &&
-			*held.Status >= http.StatusOK && *held.Status < http.StatusMultipleChoices
+		success := state == core.KeyRecovered || state == core.KeyAnswered && held.Succeeded()
 		if success {
 			w.Header().Del(contracts.IdempotencyKeyHeader)
 			w.Header().Del(contracts.IdempotencyReplayedHeader)
@@ -881,7 +903,7 @@ func (s *server) answerHeldKey(
 			}
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		route.Replay(recoveryReplayAnswer{ResponseWriter: w, version: core.RequestAPIVersion(r)}, r, held, stored)
+		route.Replay(recoveryReplayAnswer{ResponseWriter: w}, r, held, stored)
 	case core.KeyAnswered:
 		s.replayAnswer(w, r, route, held)
 	case core.KeyInFlight:
@@ -895,21 +917,16 @@ func (s *server) answerHeldKey(
 	return true
 }
 
-var _ routing.JSONWriter = recoveryReplayAnswer{}
-
 type recoveryReplayAnswer struct {
 	http.ResponseWriter
-	version core.ApiVersion
 }
 
-func (a recoveryReplayAnswer) WriteJSON(status int, body any) {
-	if refusal, ok := body.(core.ErrorBody); ok {
-		if name, _, _ := core.CodePair(a.version, apicode.RecoveryUnreadable); refusal.Code == name {
-			a.Header().Del(contracts.IdempotencyReplayedHeader)
-			a.Header().Set("Connection", "close")
-		}
+func (a recoveryReplayAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
+	if code == apicode.RecoveryUnreadable {
+		a.Header().Del(contracts.IdempotencyReplayedHeader)
+		a.Header().Set("Connection", "close")
 	}
-	core.WriteJSON(a.ResponseWriter, status, body)
+	apirefusal.RecordCode(a.ResponseWriter, code, callStatus)
 }
 
 // Unwrap is the writer it wraps, for http.ResponseController and the access log's recorder.
@@ -1065,110 +1082,193 @@ type answerHoldings struct {
 
 func answerHoldingsOf(stored []byte) answerHoldings {
 	var holdings answerHoldings
-	decoder := json.NewDecoder(bytes.NewReader(stored))
-	decoder.UseNumber()
-	var answer any
-	if decoder.Decode(&answer) == nil {
-		holdings.hold(answer)
+	reader := answerReader{decoder: jsontext.NewDecoder(bytes.NewBuffer(stored),
+		jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))}
+	if reader.value() != nil {
+		return holdings
+	}
+	for _, object := range reader.held {
+		if object.id == "" {
+			continue
+		}
+		holdings.ids = append(holdings.ids, object.id)
+		for _, number := range object.versions {
+			holdings.versionDocuments = append(holdings.versionDocuments, object.id)
+			holdings.versionNumbers = append(holdings.versionNumbers, number)
+		}
 	}
 	return holdings
 }
 
-func (h *answerHoldings) hold(value any) {
-	switch value := value.(type) {
-	case []any:
-		for _, item := range value {
-			h.hold(item)
-		}
-	case map[string]any:
-		id, named := answerID(value["id"])
-		if _, carriesBody := value["body"]; !named && carriesBody {
-			id, named = answerID(value["message_id"])
-		}
-		if named {
-			h.ids = append(h.ids, id)
-			versions, _ := value["versions"].([]any)
-			for _, version := range versions {
-				if number, numbered := versionNumber(version); numbered {
-					h.versionDocuments = append(h.versionDocuments, id)
-					h.versionNumbers = append(h.versionNumbers, number)
-				}
+type answerReader struct {
+	decoder *jsontext.Decoder
+	held    []heldObject
+}
+
+type heldObject struct {
+	id       string
+	versions []int64
+}
+
+type heldSpan struct{ from, to int }
+
+func (r *answerReader) value() error {
+	switch r.decoder.PeekKind() {
+	case '[':
+		_, err := r.list()
+		return err
+	case '{':
+		_, err := r.object()
+		return err
+	}
+	return r.decoder.SkipValue()
+}
+
+func (r *answerReader) scalar(kind jsontext.Kind) (string, error) {
+	if r.decoder.PeekKind() != kind {
+		return "", r.value()
+	}
+	token, err := r.decoder.ReadToken()
+	if err != nil {
+		return "", err
+	}
+	return token.String(), nil
+}
+
+func (r *answerReader) list() ([]int64, error) {
+	if r.decoder.PeekKind() != '[' {
+		return nil, r.value()
+	}
+	if _, err := r.decoder.ReadToken(); err != nil {
+		return nil, err
+	}
+	var numbers []int64
+	for kind := r.decoder.PeekKind(); kind != ']'; kind = r.decoder.PeekKind() {
+		if kind != '{' {
+			if err := r.value(); err != nil {
+				return nil, err
 			}
+			continue
 		}
-		for _, member := range value {
-			h.hold(member)
+		text, err := r.object()
+		if err != nil {
+			return nil, err
+		}
+		if number, err := strconv.ParseInt(text, 10, 64); err == nil {
+			numbers = append(numbers, number)
 		}
 	}
+	_, err := r.decoder.ReadToken()
+	return numbers, err
 }
 
-func answerID(value any) (string, bool) {
-	text, ok := value.(string)
-	if !ok {
-		return "", false
+func (r *answerReader) object() (string, error) {
+	if _, err := r.decoder.ReadToken(); err != nil {
+		return "", err
 	}
-	id, err := uuid.Parse(text)
-	return id.String(), err == nil
-}
-
-func versionNumber(version any) (int64, bool) {
-	fields, _ := version.(map[string]any)
-	number, ok := fields["number"].(json.Number)
-	if !ok {
-		return 0, false
+	var id, messageID, number string
+	var versions []int64
+	var nested map[string]heldSpan
+	carriesBody := false
+	for r.decoder.PeekKind() == '"' {
+		token, err := r.decoder.ReadToken()
+		if err != nil {
+			return "", err
+		}
+		name := token.String()
+		if replaced, repeated := nested[name]; repeated {
+			clear(r.held[replaced.from:replaced.to])
+			delete(nested, name)
+		}
+		from := len(r.held)
+		switch name {
+		case "id":
+			id, err = r.scalar('"')
+		case "message_id":
+			messageID, err = r.scalar('"')
+		case "number":
+			number, err = r.scalar('0')
+		case "versions":
+			versions, err = r.list()
+		default:
+			carriesBody = carriesBody || name == "body"
+			err = r.value()
+		}
+		if err != nil {
+			return "", err
+		}
+		if len(r.held) > from {
+			if nested == nil {
+				nested = map[string]heldSpan{}
+			}
+			nested[name] = heldSpan{from: from, to: len(r.held)}
+		}
 	}
-	value, err := number.Int64()
-	return value, err == nil
+	if _, err := r.decoder.ReadToken(); err != nil {
+		return "", err
+	}
+	named, notNamed := uuid.Parse(id)
+	if notNamed != nil && carriesBody {
+		named, notNamed = uuid.Parse(messageID)
+	}
+	if notNamed == nil {
+		r.held = append(r.held, heldObject{id: named.String(), versions: versions})
+	}
+	return number, nil
 }
 
 func storedStatus(status int) bool {
 	return !httpoutage.Is(status) && status != http.StatusUnauthorized
 }
 
-func storedAnswer(status int, body []byte) bool {
+func storedAnswer(answer *core.KeyedAnswer) bool {
+	status := answer.FinalStatus()
 	switch status {
 	case http.StatusForbidden:
-		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
-	case http.StatusServiceUnavailable:
-		return keptRefusalCode(body) == contracts.CheckStatesUnsettled
+		return answer.RefusalCode() != apicode.IssueCreateScopeRequired.Name()
 	case http.StatusConflict:
 		// PARENT_CONTENDED applied nothing and tells the caller to read the issue and retry. Stored,
 		// it would answer that retry under the same key with the same refusal for the key's whole
 		// retention, and the Legion daemon retries a contended status write under the same key.
 		// IDEMPOTENCY_KEY_IN_FLIGHT asks for the same retry.
-		switch keptRefusalCode(body) {
-		case apicode.ParentContended.Name(), apicode.KeyInFlight.Name():
+		switch answer.RefusalCode() {
+		case apicode.StaleEpoch.Name(), apicode.ParentContended.Name(), apicode.KeyInFlight.Name():
 			return false
 		}
+	case http.StatusServiceUnavailable:
+		return answer.RefusalCode() == contracts.CheckStatesUnsettled
 	}
 	return storedStatus(status)
-}
-
-func keptRefusalCode(body []byte) string {
-	var refusal core.ErrorBody
-	if json.Unmarshal(body, &refusal) != nil {
-		return ""
-	}
-	return refusal.Code
 }
 
 func (s *server) settleRequestKey(
 	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer, keepsAnswer, answeredBeforeReadCheck bool,
 ) {
-	status := answer.FinalStatus()
-	if !storedAnswer(status, answer.Body.Bytes()) || !keepsAnswer {
+	if !storedAnswer(answer) || !keepsAnswer {
 		s.releaseRequestKey(ctx, claim)
 		return
 	}
-	var response []byte
-	if !answer.Passed {
-		response = append([]byte{}, answer.Body.Bytes()...)
-	}
+	status := answer.FinalStatus()
 	bookkeeping, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), core.KeyedBookkeeping)
 	defer cancel()
 	headers := maps.Clone(answer.Header())
 	filterKeyedHeaders(headers)
 	delete(headers, core.TokenExpiresHeader)
 	headers = withSuccessorValues(r, headers)
+	var response []byte
+	if !answer.Passed {
+		if headers.Get("Content-Type") == apirefusal.ProblemContentType {
+			if canonical, representation, err := apirefusal.SplitProblem(status, answer.Body.Bytes()); err == nil {
+				response = canonical
+				headers.Set("Content-Type", "application/json")
+				headers.Del("Content-Length")
+				headers[storedProblemRepresentation] = []string{representation.Name, representation.Title}
+			}
+		}
+		if response == nil {
+			response = append([]byte{}, answer.Body.Bytes()...)
+		}
+	}
 	if response != nil {
 		if answer.Recipients != nil {
 			encoded, err := json.Marshal(answer.Recipients)

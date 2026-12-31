@@ -84,8 +84,6 @@ export const crossBuildPageCapabilitySpec = "cross-build-page-capabilities.multi
 
 export const sameBuildStoreSuffix = " with both servers from this tree";
 
-export const sameBuildStoreTitle = new RegExp(`${sameBuildStoreSuffix}$`);
-
 export const verifiedGithubSpecNames: readonly string[] = [
   "github-line-snippets",
   "github-account-link.multiprocess",

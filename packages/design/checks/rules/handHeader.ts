@@ -36,6 +36,7 @@ const ACTIONS = {
   Button: true,
   IconButton: true,
   CopyButton: true,
+  CopyWordsButton: true,
   CopyRefButton: true,
   PinButton: true,
   MenuTrigger: true,

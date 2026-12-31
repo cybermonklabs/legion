@@ -38,8 +38,8 @@ func TestEveryBackgroundRoomStatementIsBounded(t *testing.T) {
 			runBackgroundCase(t, database, cases, channel.name)
 		}
 		key := handler.channels[0].name
-		if handler.connected != nil {
-			runBackgroundCase(t, database, cases, key+"/connected")
+		if handler.overflowed != nil {
+			runBackgroundCase(t, database, cases, key+"/overflowed")
 		}
 		if (handler.nextWake == nil) != (handler.woke == nil) {
 			t.Errorf("%s: nextWake and woke must be supplied together", key)
@@ -144,8 +144,8 @@ func (f *backgroundCensusFixture) bind(name string) {
 			switch callback {
 			case "":
 				f.invoke = func(payload string) { channel.notified(f.ctx, payload) }
-			case "connected":
-				f.invoke = func(string) { handler.connected(f.ctx) }
+			case "overflowed":
+				f.invoke = func(string) { handler.overflowed() }
 			case "woke":
 				f.invoke = func(string) { handler.woke(f.ctx) }
 			}
@@ -238,6 +238,53 @@ func (f *backgroundCensusFixture) observeLockWait(holder pgx.Tx, done <-chan str
 	}
 }
 
+func (f *backgroundCensusFixture) withRoomWork(run func()) {
+	f.t.Helper()
+	ctx, cancel := context.WithCancel(f.ctx)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		f.service.roomReread.work.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(f.t, "the room work queue to stop", stopped)
+	}()
+	run()
+}
+
+func (f *backgroundCensusFixture) rereadPass() {
+	f.t.Helper()
+	select {
+	case <-f.service.roomReread.asked:
+	default:
+		f.t.Fatal("the overflow did not ask for a reread of the process's rooms")
+	}
+	f.service.roomReread.pass(f.ctx)
+}
+
+func (f *backgroundCensusFixture) roomClosed() <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		for f.service.srv.GetDoc(f.room) != nil {
+			select {
+			case <-f.ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	return done
+}
+
+func (f *backgroundCensusFixture) awaitRoomClosed(what string) {
+	f.t.Helper()
+	testwait.Receive(f.t, what, f.roomClosed())
+}
+
 func (f *backgroundCensusFixture) payload(value any) string {
 	f.t.Helper()
 	encoded, err := json.Marshal(value)
@@ -256,18 +303,16 @@ func (f *backgroundCensusFixture) requireClosed() {
 
 func backgroundCensusCases() map[string]backgroundCensusCase {
 	return map[string]backgroundCensusCase{
-		documentHeadChannel:                    backgroundCatchUp(documentHeadChannel),
-		documentChangedChannel:                 backgroundReplacedHistory,
-		documentHeadChannel + "/connected":     backgroundCatchUp("connected"),
-		documentHeadChannel + "/woke":          backgroundCatchUp("woke"),
-		documentAwarenessChannel:               backgroundAwareness,
-		issueOpenChangedChannel:                backgroundIssueClosed,
-		issueOpenChangedChannel + "/connected": backgroundIssueReopened,
-		documentRemovedChannel:                 backgroundRemoval(false),
-		documentRemovedChannel + "/connected":  backgroundRemoval(true),
-		documentRemovedChannel + "/woke":       backgroundRemovalRetry,
-		documentQueryChannel:                   backgroundShare,
-		documentAnswerChannel:                  backgroundAnswer,
+		documentHeadChannel:                     backgroundCatchUp(documentHeadChannel),
+		documentChangedChannel:                  backgroundReplacedHistory,
+		documentHeadChannel + "/overflowed":     backgroundCatchUp("overflowed"),
+		documentHeadChannel + "/woke":           backgroundCatchUp("woke"),
+		documentAwarenessChannel:                backgroundAwareness,
+		issueOpenChangedChannel:                 backgroundIssueClosed,
+		issueOpenChangedChannel + "/overflowed": backgroundIssueReopened,
+		documentRemovedChannel:                  backgroundRemoval(false),
+		documentRemovedChannel + "/overflowed":  backgroundRemoval(true),
+		documentQueryChannel:                    backgroundShare,
 	}
 }
 
@@ -291,6 +336,18 @@ func backgroundCatchUp(kind string) backgroundCensusCase {
 			if f.lane.handler.nextWake() >= 0 {
 				f.t.Fatal("fixture did not arm a due catch-up")
 			}
+		}
+		if kind == "overflowed" {
+			return func() {
+				f.invoke("")
+				f.withRoomWork(func() {
+					f.rereadPass()
+					testwait.Until(f.t, "the reread to catch the resident room up", func() (int64, bool) {
+						held := cursor.heldThrough()
+						return held, held == head
+					})
+				})
+			}, []string{currentRoomsStatement, catchUpStatement}
 		}
 		return func() {
 			f.invoke(f.payload(documentHead{R: f.room, V: head, P: "other-process"}))
@@ -346,7 +403,7 @@ func backgroundAwareness(f *backgroundCensusFixture) (func(), []string) {
 	server := newTestServer(f.t, f.service)
 	connection := admitSocket(f.t, server.URL, f.room, "the local awareness reader")
 	requireRoomServes(f.t, connection, f.room, "the local awareness reader")
-	if !f.service.holdsRoomForReaders(f.room) {
+	if !f.service.hasLocalConnection(f.room) || !f.service.roomHeld(f.room) {
 		f.t.Fatal("the awareness fixture has no reader in the resident room")
 	}
 	const client = 9003
@@ -371,7 +428,6 @@ func backgroundIssueClosed(f *backgroundCensusFixture) (func(), []string) {
 	f.document()
 	f.oweSettlement(&backgroundCensusActor)
 	state := f.service.lockState(f.room)
-	state.lastActor = &model.Actor{Kind: "user", ID: "older-background-editor"}
 	state.settling++
 	f.service.unlockState(f.room, state)
 	f.t.Cleanup(func() {
@@ -384,8 +440,7 @@ func backgroundIssueClosed(f *backgroundCensusFixture) (func(), []string) {
 	}
 	return func() {
 		f.invoke(f.issue)
-		f.drain()
-		f.requireClosed()
+		f.withRoomWork(func() { f.awaitRoomClosed("the issue's work to close its document's room") })
 		f.requireLastActor()
 	}, []string{issueDocumentsStatement, documentRoomLockSQL}
 }
@@ -410,36 +465,34 @@ func backgroundIssueReopened(f *backgroundCensusFixture) (func(), []string) {
 	f.document()
 	f.oweSettlement(&backgroundCensusActor)
 	state := f.service.lockState(f.room)
-	state.closed, state.lastActor = true, nil
+	state.closed = true
 	f.service.unlockState(f.room, state)
 	return func() {
 		f.invoke("")
-		f.drain()
-		f.requireClosed()
-		state.mu.Lock()
-		actor := state.lastActor
-		state.mu.Unlock()
-		if actor != nil {
-			f.t.Errorf("the reopened room imported the stored editor: %+v", actor)
-		}
+		f.withRoomWork(func() {
+			f.rereadPass()
+			f.awaitRoomClosed("the reread to close the room of the reopened issue")
+		})
 		f.requireLastActor()
-	}, []string{residentIssuesStatement}
+	}, []string{currentRoomsStatement}
 }
 
-func backgroundRemoval(reconnect bool) backgroundCensusCase {
+func backgroundRemoval(pass bool) backgroundCensusCase {
 	return func(f *backgroundCensusFixture) (func(), []string) {
-		f.document()
-		markDocumentDeleted(f.t, f.database, f.issue, f.room)
+		writer := f.document()
+		var before []updateRow
 		var want []string
-		if reconnect {
-			want = []string{residentArtifactsStatement}
-		}
-		return func() {
-			run := func() { f.invoke(f.room) }
-			if reconnect {
-				f.invoke("")
-				run = f.nextTurn()
+		if pass {
+			appendUpdates(f.t, NewPgVersioned(f.database), f.room, writer.write("First.\n\nSecond.\n"))
+			before = storedRows(f.t, f.database, f.room)
+			if len(before) < 2 {
+				f.t.Fatalf("room-close compaction needs two stored updates, got %d", len(before))
 			}
+			ageUpdatesThrough(f.t, f.database, f.room, before[len(before)-1].version, time.Hour)
+			want = []string{currentRoomsStatement}
+		}
+		markDocumentDeleted(f.t, f.database, f.issue, f.room)
+		return func() {
 			holder, err := f.database.Pool.Begin(poolguard.ForConcurrentWorker(f.ctx))
 			if err != nil {
 				f.t.Fatal(err)
@@ -448,77 +501,22 @@ func backgroundRemoval(reconnect bool) backgroundCensusCase {
 			if err := store.LockOwner(f.ctx, holder, store.IssueOwner(f.issue)); err != nil {
 				f.t.Fatal(err)
 			}
-			f.observeLockWait(holder, startBackgroundCallback(run), nil)
-			f.drain()
+			f.withRoomWork(func() {
+				if pass {
+					f.invoke("")
+					f.rereadPass()
+				} else {
+					f.invoke(f.room)
+				}
+				f.observeLockWait(holder, f.roomClosed(), nil)
+			})
 			f.requireClosed()
-		}, want
-	}
-}
-
-func backgroundRemovalRetry(f *backgroundCensusFixture) (func(), []string) {
-	writer := f.document()
-	appendUpdates(f.t, NewPgVersioned(f.database), f.room, writer.write("First.\n\nSecond.\n"))
-	before := storedRows(f.t, f.database, f.room)
-	if len(before) < 2 {
-		f.t.Fatalf("room-close compaction needs two stored updates, got %d", len(before))
-	}
-	ageUpdatesThrough(f.t, f.database, f.room, before[len(before)-1].version, time.Hour)
-	markDocumentDeleted(f.t, f.database, f.issue, f.room)
-	return func() {
-		f.cancelRemovalLockWait()
-		testwait.Until(f.t, "the real removal retry to become due", func() (time.Duration, bool) {
-			wait := f.lane.handler.nextWake()
-			return wait, wait < 0
-		})
-		f.invoke("")
-		f.drain()
-		f.requireClosed()
-		if after := storedRows(f.t, f.database, f.room); len(after) != 1 {
-			f.t.Errorf("delete retry left %d stored rows; room close should compact the %d aged rows into one", len(after), len(before))
-		}
-	}, nil
-}
-
-func (f *backgroundCensusFixture) cancelRemovalLockWait() {
-	f.t.Helper()
-	holder, err := f.database.Pool.Begin(poolguard.ForConcurrentWorker(f.ctx))
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	defer holder.Rollback(f.ctx)
-	if err := store.LockOwner(f.ctx, holder, store.IssueOwner(f.issue)); err != nil {
-		f.t.Fatal(err)
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for _, channel := range f.lane.handler.channels {
-			if channel.name == documentRemovedChannel {
-				channel.notified(f.ctx, f.room)
+			if pass {
+				if after := storedRows(f.t, f.database, f.room); len(after) != 1 {
+					f.t.Errorf("the pass's close left %d stored rows; the room close should compact the %d aged rows into one", len(after), len(before))
+				}
 			}
-		}
-	}()
-	canceled := testwait.Until(f.t, "the removal's owner-lock wait to receive a PostgreSQL cancel", func() (bool, bool) {
-		select {
-		case <-done:
-			return false, true
-		default:
-		}
-		var canceled bool
-		if err := holder.QueryRow(f.ctx, `
-			select coalesce(bool_or(pg_cancel_backend(pid)), false)
-			from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
-		`).Scan(&canceled); err != nil {
-			f.t.Fatal(err)
-		}
-		return canceled, canceled
-	})
-	if !canceled {
-		f.t.Fatal("the removal returned before PostgreSQL canceled its owner-lock wait")
-	}
-	testwait.Receive(f.t, "the canceled removal notice", done)
-	if f.lane.handler.nextWake() == 0 || f.service.srv.GetDoc(f.room) == nil {
-		f.t.Fatal("the canceled close did not leave a retry for the resident room")
+		}, want
 	}
 }
 
@@ -559,27 +557,6 @@ func (f *backgroundCensusFixture) requireShareAnswer(listener *pgx.Conn) {
 	if conn := f.service.roomSyncSender.conn; conn == nil || notification.PID != conn.PgConn().PID() {
 		f.t.Error("the share answer did not use the dedicated room-sync sender")
 	}
-}
-
-func backgroundAnswer(f *backgroundCensusFixture) (func(), []string) {
-	const id, process = "background-census-answer", "other-process"
-	pending := &pendingRoomQuery{
-		waiting: map[string]*roomAnswerParts{process: {parts: make(map[int]roomAnswerPart), last: -1}},
-		done:    make(chan struct{}),
-	}
-	f.service.roomQueries.pending[id] = pending
-	payload := f.payload(roomAnswerPart{ID: id, Process: process, Holds: true, Part: 0, Last: true})
-	return func() {
-		f.invoke(payload)
-		select {
-		case <-pending.done:
-			if len(pending.answers) != 1 || pending.answers[0].process != process || !pending.answers[0].holds {
-				f.t.Errorf("the waiting query got the wrong answer: %+v", pending.answers)
-			}
-		default:
-			f.t.Error("the room answer did not complete the waiting query")
-		}
-	}, nil
 }
 
 func (f *backgroundCensusFixture) requireLastActor() {
@@ -721,6 +698,17 @@ func checkBackgroundStatements(t *testing.T, statements []storetest.SentStatemen
 			}
 		}
 		pool := conn.Config().RuntimeParams["application_name"]
+		if open[conn] == needsLimits && statement.SQL == `select set_config('lock_timeout', $1, true)` {
+			wait, _ := statement.Text(0)
+			span, err := time.ParseDuration(wait)
+			if statement.Failed || err != nil || span <= 0 || span > lockWaitSliceMax {
+				t.Errorf("a room lock wait on pool %q (backend %d) set lock_timeout %q, want at most %s", pool, conn.PgConn().PID(), wait, lockWaitSliceMax)
+				open[conn] = unbounded
+			} else {
+				open[conn] = bounded
+			}
+			continue
+		}
 		if open[conn] == needsLimits {
 			limit, _ := statement.Text(0)
 			span, err := time.ParseDuration(limit)

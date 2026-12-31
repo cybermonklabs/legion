@@ -320,10 +320,10 @@ func TestSocketJoiningAResidentOnlyLoadUnderAFenceGetsHTTP503(t *testing.T) {
 
 	gate := service.srv.acquireGate(room)
 	defer service.srv.releaseGate(room, gate)
-	if err := gate.LockContext(ctx); err != nil {
+	if err := gate.acquire(ctx); err != nil {
 		t.Fatalf("take the close gate: %v", err)
 	}
-	defer gate.Unlock()
+	defer gate.Release(wholeCloseGate)
 	service.srv.fenceRoomLoad(room, true)
 	defer service.srv.fenceRoomLoad(room, false)
 

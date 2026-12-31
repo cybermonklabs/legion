@@ -14,6 +14,11 @@ type WriteBatch struct {
 	builds []func() ([]any, error)
 	last   []*lastStatement
 	run    string
+
+	watched    []Owner
+	ownerRules []OwnerRule
+	switches   []ownerSwitches
+	asOwner    bool
 }
 
 type lastStatement struct {
@@ -144,17 +149,30 @@ func (r batchRow) Scan(dest ...any) error {
 }
 
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
+	if watch := watchedTurns.Load(); watch != nil {
+		watch.locks(tx, b.watched)
+		b.watched = nil
+	}
 	last := b.last
 	b.last = nil
 	for _, statement := range last {
 		what, sql, args := statement.build(statement.values)
 		b.Queue(what, sql, args...)
 	}
-	if b.batch.Len() == 0 {
+	queued, builds, rules, switches := b.batch.QueuedQueries, b.builds, b.ownerRules, b.switches
+	b.batch, b.builds, b.ownerRules, b.switches = pgx.Batch{}, nil, nil, nil
+	for _, rule := range rules {
+		if err := checkOwnerRule(ctx, rule); err != nil {
+			return err
+		}
+	}
+	if len(queued) == 0 {
 		return nil
 	}
-	queued, builds := b.batch.QueuedQueries, b.builds
-	b.batch, b.builds = pgx.Batch{}, nil
+	if len(switches) > 0 && requestRoleOf(tx) == nil {
+		queued, builds = withoutSwitches(queued, builds, switches)
+		switches = nil
+	}
 	measured := make([]int, len(queued))
 	for index := range measured {
 		measured[index] = -1
@@ -182,6 +200,9 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+				if len(switches) > 0 {
+					rollbackBounded(ctx, tx)
+				}
 				return err
 			}
 			for index := start; index < end; index++ {
@@ -189,6 +210,9 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 			}
 		}
 		if buildErr != nil {
+			if leftAsOwner(switches, end) {
+				rollbackBounded(ctx, tx)
+			}
 			return buildErr
 		}
 		start = end

@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -35,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -225,6 +227,7 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	stream.SetHistory(apitest.PlannerSessionID, contracts.AgentStreamHistoryProbe, agentstream.Frame(fmt.Sprintf(
 		`{"v":%d,"kind":"history","session_id":%q,"frames":[]}`, contracts.AgentStreamProtocol, apitest.PlannerSessionID)))
 	drive.Rig = testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+		Register:                 apptest.RegisterModules,
 		Store:                    raw,
 		TestHooks:                server.hooks,
 		IssueCreateScope:         server.issueCreateScope,
@@ -273,7 +276,7 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	drive.Values["goingRun"] = testserver.StoppedGoingRun(t, drive.Rig.Handler, testserver.PersonalTokenOwnedBy(t, raw, "alice", model.ScopePerson))
 	seedGoingPlan(t, raw, drive.Values["goingRun"], drive.Values["issue"])
 	if server.hooks {
-		for _, pause := range []string{"live-write-pauses/after-commit", "socket-pauses/before-token", "write-pauses/after-read"} {
+		for _, pause := range []string{"live-write-pauses/after-commit", "socket-pauses/before-token", "write-pauses/after-read", "compaction-pauses/after-fold"} {
 			target := "/api/v1/artifacts/" + drive.Values["spec"] + "/_test/" + pause
 			if armed := apitest.DispatchRequest(t, drive.Rig.Handler, http.MethodPut, target, nil, "alice"); armed.Code != http.StatusNoContent {
 				t.Fatalf("arm the pause %s: status=%d body=%s", target, armed.Code, apitest.CutBody(armed.Body.String()))
@@ -292,7 +295,8 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	t.Helper()
 	database := storetest.Open(t)
 	fakeURL, listener := testserver.NewFakeListener(t, nil, nil)
-	listenerURL := testserver.TourDeliveryListener(t, fakeURL)
+	moveRegistrations := &sync.Map{}
+	listenerURL := testserver.TourDeliveryListener(t, fakeURL, moveRegistrations)
 	github := &apitest.TourGitHub{Answers: map[string]http.HandlerFunc{}}
 	githubURL := callerWritesGitHub(t, github)
 	secrets := apitest.NewTourSecretsBroker(t)
@@ -310,6 +314,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 		header: &apitest.OnePrincipalIdentity{Header: apitest.HeaderIdentity(database), LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal},
 	}
 	handler, traced, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Register:                 apptest.RegisterModules,
 		Store:                    database,
 		TestHooks:                server.hooks,
 		IssueCreateScope:         server.issueCreateScope,
@@ -340,14 +345,14 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 		callerHookedDocuments(t, served, &deps, database)
 	}
 	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range api.ServerRoutesForTest(served) {
+	for _, route := range testserver.ServedRoutes(served) {
 		if core.ApiRouteV2BoundForTest(route) {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}
 	tour := &testserver.RouteTour{
 		Handler: handler, Database: traced, Served: served, Routes: routes,
-		Listener: listener, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
+		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
 		ServiceTokens:  service,
 		AgentStream:    agentStream,
 		PersonToken:    testserver.PersonalTokenOwnedBy(t, traced, "alice", model.ScopePerson),
@@ -384,14 +389,14 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 			deps.Identity = identities.iap
 		}
 		mux := http.NewServeMux()
-		served := api.RegisterForTest(mux, (*api.ServerLifetimeForTest(w.served)), deps)
+		served := apptest.RegisterModules(mux, (*api.ServerLifetimeForTest(w.served)), deps)
 		testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 		copy := *w
 		copy.handler, copy.served, copy.deps = mux, served, deps
 		selected = &copy
 		w.signIns[name] = selected
 	}
-	for _, route := range api.ServerRoutesForTest(selected.served) {
+	for _, route := range testserver.ServedRoutes(selected.served) {
 		if route.Method == mount.method && route.Pattern == mount.pattern {
 			mount.route = route
 			return selected, mount

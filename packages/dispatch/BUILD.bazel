@@ -8,7 +8,7 @@ load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWS
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
-load(":e2e/import-closure.bzl", "e2e_import_closure")
+load(":e2e/import-closure.bzl", "e2e_closure_index", "e2e_group_closure", "e2e_import_closure")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-dist.bzl", "image_web_dist")
@@ -25,6 +25,10 @@ _LANE_LABELS = [
     "//scripts:third-party-notices.ts",
 ]
 
+_PREVIEW_TIMING = "e2e/preview-first-word-timing.ts"
+
+_PREVIEW_TIMING_TEST = "e2e/preview-first-word-timing.test.ts"
+
 _LOCAL_LANE_DATA = glob(
     ["**"],
     exclude = [
@@ -36,7 +40,7 @@ _LOCAL_LANE_DATA = glob(
         "e2e/test-results/**",
         "legacy-web-dist.tgz",
         "web/dist/**",
-    ],
+    ] + [_PREVIEW_TIMING],
 )
 
 _LANE_DATA = _LOCAL_LANE_DATA + _LANE_LABELS
@@ -122,6 +126,8 @@ web_test_shards(
     ),
     small = [
         "web/src/components/list",
+        "web/src/features/conversation-tree",
+        "web/src/features/conversation-tree/views",
         "web/src/features/issue-threads",
         "web/src/features/push",
     ],
@@ -161,6 +167,29 @@ tool_harness_test(
         "jq",
         "pyyaml",
     ],
+)
+
+e2e_import_closure(
+    name = "preview_timing_stream_inputs",
+    testonly = True,
+    srcs = [":web_unit_closure_srcs"],
+    specs = ["web/src/api/event-stream.ts"],
+    stack = "none",
+    workspaces = {"@legion/contracts": "packages/contracts"},
+)
+
+bun_test(
+    name = "preview_first_word_timing_test",
+    size = "small",
+    srcs = [_PREVIEW_TIMING_TEST],
+    bun_args = [_PREVIEW_TIMING_TEST],
+    data = [
+        _PREVIEW_TIMING,
+        ":pi_legion_rig_inputs",
+        "//packages/contracts:srcs",
+    ],
+    overlay = ":preview_timing_stream_inputs",
+    script = "test:harness",
 )
 
 bun_test(
@@ -470,6 +499,18 @@ bun_test(
 )
 
 bun_test(
+    name = "browser_imports_test",
+    size = "small",
+    srcs = [
+        "e2e/browser-imports.test.ts",
+        "e2e/browser-imports.ts",
+        "e2e/web-unit-reads.ts",
+    ],
+    bun_args = ["e2e/browser-imports.test.ts"],
+    script = "test:harness",
+)
+
+bun_test(
     name = "heavy_bodies_digests_test",
     size = "small",
     srcs = ["e2e/heavy-bodies-digests.test.ts"],
@@ -575,6 +616,7 @@ _TYPECHECK_DATA = _LANE_DATA + glob([
     "**/*.test.ts",
     "**/*.test.tsx",
 ]) + [
+    _PREVIEW_TIMING,
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
 ]
@@ -674,6 +716,30 @@ bun_script_test(
     tools = ["node"],
 )
 
+bun_script_test(
+    name = "lint",
+    size = "small",
+    data = glob(
+        [
+            "e2e/**",
+            "scripts/**",
+        ],
+        exclude = [
+            "e2e/__recordings__/**",
+            "e2e/playwright-report/**",
+            "e2e/test-results/**",
+            "e2e/tools/browser-cover/plant/**",
+            "e2e/tools/replay/**",
+        ],
+    ) + [
+        ":design_lint_sources",
+        "//:biome_config",
+    ],
+    script = "lint:gate",
+    tags = ["cpu:4"],
+    tools = ["node"],
+)
+
 _ROUTE_BUDGET_DATA = [
     "web/route-budgets.json",
     "web/scripts/bundle-budget.ts",
@@ -682,16 +748,20 @@ _ROUTE_BUDGET_DATA = [
     "web/scripts/today-chunks.ts",
 ]
 
-_LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + glob([
-    "web/**/*.test.ts",
-    "web/**/*.test.tsx",
-]) + [
+_LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e2e/") and path not in _ROUTE_BUDGET_DATA] + [
     "e2e/tsconfig.json",
 ]
 
-_BUILD_DATA = _LOCAL_BUILD_DATA + _LANE_LABELS + [
+_BUILD_LABELS = [
+    "//packages/contracts:srcs",
+    "//packages/design:srcs",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/proof-editor:LICENSE",
+    "//packages/proof-editor:srcs",
+    "//scripts:third-party-notices.ts",
 ]
+
+_BUILD_DATA = _LOCAL_BUILD_DATA + _BUILD_LABELS
 
 bun_script_test(
     name = "build",
@@ -708,13 +778,7 @@ _PRODUCTION_BUILD_DATA = [path for path in _LOCAL_BUILD_DATA if path.startswith(
     "package.json",
     "tsconfig.base.json",
     "tsconfig.json",
-    "//packages/contracts:srcs",
-    "//packages/design:srcs",
-    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-    "//packages/proof-editor:LICENSE",
-    "//packages/proof-editor:srcs",
-    "//scripts:third-party-notices.ts",
-]
+] + _BUILD_LABELS
 
 bun_build(
     name = "route_budget_web_dist",
@@ -779,6 +843,7 @@ filegroup(
         "e2e/api.ts",
         "e2e/build-retirement.ts",
         "e2e/configurations.ts",
+        "e2e/conversation-option.ts",
         "e2e/delivery-seed.ts",
         "e2e/expect-timeout.ts",
         "e2e/fake-broker.ts",
@@ -873,6 +938,7 @@ _E2E_UNREAD = [
     "e2e/tools/reference/**",
     "e2e/tools/replay/**",
     "e2e/verified-github-*-shard-weights.json",
+    _PREVIEW_TIMING,
     "legacy-web-dist.tgz",
 ]
 
@@ -899,7 +965,7 @@ filegroup(
     name = "e2e_shared_inputs",
     srcs = glob(
         ["**"],
-        exclude = _E2E_UNREAD + [
+        exclude = _E2E_UNREAD + _WEB_TEST_PATTERNS + [
             ".tsbuild/**",
             "blob-report/**",
             "e2e/**/*.e2e.ts",
@@ -943,6 +1009,7 @@ filegroup(
             "e2e/test-results/**",
             "e2e/tools/browser-cover/**",
             "e2e/tools/replay/**",
+            _PREVIEW_TIMING,
             "web/dist/**",
         ],
     ) + ["//packages/envoy/internal/dispatch/pmdoc:reads_dispatch"],
@@ -1183,6 +1250,23 @@ _BROWSER_GROUPS = [
 
 _BROWSER_GROUPS_RUN = [group for group in _BROWSER_GROUPS if group["specs"]]
 
+_CLOSURE_OF = {
+    group["id"]: "e2e_split_%s_closure" % group["specs"][0].removeprefix("e2e/").removesuffix(".e2e.ts").replace("-", "_").replace(".", "_").replace("/", "_") if group["split"] else "e2e_%s_closure" % group["id"]
+    for group in _BROWSER_GROUPS_RUN
+}
+
+_CLOSURE_SPECS = {_CLOSURE_OF[group["id"]]: group["specs"] for group in _BROWSER_GROUPS_RUN}
+
+[
+    fail("%s: one closure name for the specs %s and %s" % (
+        _CLOSURE_OF[group["id"]],
+        group["specs"],
+        _CLOSURE_SPECS[_CLOSURE_OF[group["id"]]],
+    ))
+    for group in _BROWSER_GROUPS_RUN
+    if group["specs"] != _CLOSURE_SPECS[_CLOSURE_OF[group["id"]]]
+]
+
 _E2E_READ_INPUTS = {
     module: [
         path
@@ -1196,18 +1280,6 @@ _E2E_READERS = {
     path: " ".join([module for module, paths in _E2E_READ_INPUTS.items() if path in paths])
     for path in {read: None for reads in _E2E_READ_INPUTS.values() for read in reads}
 }
-
-[
-    e2e_import_closure(
-        name = "e2e_%s_closure" % group["id"],
-        testonly = True,
-        srcs = [":e2e_closure_srcs"],
-        reads = _E2E_READERS,
-        specs = group["specs"],
-        stack = group["mode"],
-    )
-    for group in _BROWSER_GROUPS_RUN
-]
 
 _NIGHTLY_LEGS = 6
 
@@ -1347,7 +1419,7 @@ bun_test(
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
             "DISPATCH_E2E_PG_CONNECTIONS",
         ],
-        overlay = ":e2e_%s_closure" % group["id"],
+        overlay = ":" + _CLOSURE_OF[group["id"]],
         tags = [
             "browser",
             "cpu:%d" % group.get("workers", _FULL_SHARD_WORKERS),
@@ -1400,18 +1472,6 @@ _STUB_ENGINE_CPUS = {
     "stub-webkit": 2,
     "stub-webkit-iphone": 3,
 }
-
-[
-    e2e_import_closure(
-        name = project.replace("-", "_") + "_closure",
-        testonly = True,
-        srcs = [":e2e_closure_srcs"],
-        reads = _E2E_READERS,
-        specs = specs,
-        stack = "stub",
-    )
-    for project, specs in _STUB_ENGINE_SPECS.items()
-]
 
 filegroup(
     name = "e2e_stub_command",
@@ -1622,14 +1682,7 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-e2e_import_closure(
-    name = "e2e_embedder_closure",
-    testonly = True,
-    srcs = [":e2e_closure_srcs"],
-    reads = _E2E_READERS,
-    specs = ["e2e/search-tiers.e2e.ts"],
-    stack = "real",
-)
+_EMBEDDER_SPECS = ["e2e/search-tiers.e2e.ts"]
 
 bun_script_test(
     name = "e2e_embedder",
@@ -1683,17 +1736,10 @@ _RELEASE_BROWSER_ENV = {
     "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
 }
 
-e2e_import_closure(
-    name = "e2e_release_web_closure",
-    testonly = True,
-    srcs = [":e2e_closure_srcs"],
-    reads = {path: modules for path, modules in _E2E_READERS.items() if path != "e2e/shard-weights.json"},
-    specs = [
-        "e2e/tools/retention-pair.ts",
-        "e2e/two-builds.multiprocess.e2e.ts",
-    ],
-    stack = "real",
-)
+_RELEASE_WEB_SPECS = [
+    "e2e/tools/retention-pair.ts",
+    "e2e/two-builds.multiprocess.e2e.ts",
+]
 
 _MULTIPROCESS_DASHBOARD_SHARDS = 28
 
@@ -1840,7 +1886,9 @@ _MULTIPROCESS_PHASES = [
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
-        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}),
+        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}) | ({
+            "DISPATCH_E2E_STORE_PROBE_SCOPE": "read-write",
+        } if phase.startswith("dashboard_") else {}),
         overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
             "cpu:2",
@@ -1882,18 +1930,6 @@ _VERIFIED_GITHUB_LANES = {
         ],
     },
 }
-
-[
-    e2e_import_closure(
-        name = "e2e_verified_github_%s_closure" % lane,
-        testonly = True,
-        srcs = [":e2e_closure_srcs"],
-        reads = _E2E_READERS,
-        specs = run["specs"],
-        stack = "real",
-    )
-    for lane, run in _VERIFIED_GITHUB_LANES.items()
-]
 
 _VERIFIED_GITHUB_SHARDS = [
     (lane, shard, run)
@@ -2046,18 +2082,53 @@ _CROSS_BUILD_SPECS = [
 
 _CROSS_BUILD_B11_SPEC = "e2e/cross-build-page-capabilities.multiprocess.e2e.ts"
 
-e2e_import_closure(
-    name = "e2e_cross_build_closure",
+_E2E_CLOSURE_GROUPS = [
+    (
+        closure,
+        group["mode"],
+        group["specs"],
+    )
+    for closure, group in {_CLOSURE_OF[group["id"]]: group for group in _BROWSER_GROUPS_RUN}.items()
+] + [
+    (
+        project.replace("-", "_") + "_closure",
+        "stub",
+        specs,
+    )
+    for project, specs in _STUB_ENGINE_SPECS.items()
+] + [
+    ("e2e_release_web_closure", "real", _RELEASE_WEB_SPECS),
+] + [
+    (
+        "e2e_verified_github_%s_closure" % lane,
+        "real",
+        run["specs"],
+    )
+    for lane, run in _VERIFIED_GITHUB_LANES.items()
+] + [
+    ("e2e_cross_build_closure", "real", _CROSS_BUILD_SPECS + [_CROSS_BUILD_B11_SPEC]),
+] + [
+    ("e2e_embedder_closure", "real", _EMBEDDER_SPECS),
+    ("e2e_layout_closure", "real", E2E_LAYOUT_SPECS),
+]
+
+e2e_closure_index(
+    name = "e2e_closure_index",
     testonly = True,
     srcs = [":e2e_closure_srcs"],
-    reads = {
-        path: modules
-        for path, modules in _E2E_READERS.items()
-        if path != "e2e/shard-weights.json"
-    },
-    specs = _CROSS_BUILD_SPECS + [_CROSS_BUILD_B11_SPEC],
-    stack = "real",
+    reads = _E2E_READERS,
 )
+
+[
+    e2e_group_closure(
+        name = name,
+        testonly = True,
+        index = ":e2e_closure_index",
+        specs = specs,
+        stack = stack,
+    )
+    for name, stack, specs in _E2E_CLOSURE_GROUPS
+]
 
 _CROSS_BUILD_B11_PHASES = {
     "_v44_page": (
@@ -2201,7 +2272,7 @@ _CROSS_BUILD_S1_MERGE_RELEASE = "//packages/envoy/scripts:dispatch_s1_merge_cont
         } | {
             "DISPATCH_E2E_PAGE_" + page.upper() + "_COMMIT": _CROSS_BUILD_EARLIER_PAGES[page][1]
             for page in earlier_pages
-        },
+        } | ({"DISPATCH_E2E_STORE_PROBE_SCOPE": "readonly"} if suffix == "_store" else {}),
         overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
@@ -2382,15 +2453,6 @@ genrule(
     ],
 )
 
-e2e_import_closure(
-    name = "e2e_layout_closure",
-    testonly = True,
-    srcs = [":e2e_closure_srcs"],
-    reads = _E2E_READERS,
-    specs = E2E_LAYOUT_SPECS,
-    stack = "real",
-)
-
 _LAYOUT_DATA = _BUILT_DATA + _REAL_SERVER_DATA + [
     "e2e/layout-shard-run.sh",
     "e2e/shard-weights.json",
@@ -2480,6 +2542,7 @@ filegroup(
             "e2e/**/*.e2e.ts",
             "e2e/playwright-report/**",
             "e2e/test-results/**",
+            _PREVIEW_TIMING,
         ],
     ) + [
         "package.json",
@@ -2498,6 +2561,7 @@ e2e_import_closure(
     srcs = [
         "e2e/build-retirement.ts",
         "e2e/configurations.ts",
+        "e2e/conversation-option.ts",
         "e2e/fake-broker-account-token",
         "e2e/fake-broker-exchange.ts",
         "e2e/fake-broker-launcher.ts",
@@ -2555,6 +2619,18 @@ harness_test(
 )
 
 all_files()
+
+filegroup(
+    name = "controller_scenario_inputs",
+    srcs = glob(
+        ["**"],
+        exclude = [
+            _PREVIEW_TIMING,
+            _PREVIEW_TIMING_TEST,
+        ],
+    ),
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
 
 filegroup(
     name = "dispatch_listening_lines",

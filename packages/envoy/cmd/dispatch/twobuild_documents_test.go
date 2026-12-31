@@ -54,10 +54,19 @@ type documentSide struct {
 	page     pageParameters
 }
 
+func (b *twoBuilds) previousManifest(t *testing.T) blockManifest {
+	t.Helper()
+	return readManifest(t, b.build.path("pmdoc", "schema", "blocks.json"))
+}
+
+func (b *twoBuilds) previousPage(t *testing.T) pageParameters {
+	t.Helper()
+	return b.previousManifest(t).page(pageSendsCreatable(t, b.build.path("web")))
+}
+
 func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 	t.Helper()
 	tree := filepath.Join("..", "..", "internal", "dispatch")
-	previousManifest := readManifest(t, b.build.path("pmdoc", "schema", "blocks.json"))
 	currentManifest := readManifest(t, filepath.Join(tree, "pmdoc", "schema", "blocks.json"))
 	return []documentSide{
 		{
@@ -65,8 +74,8 @@ func (b *twoBuilds) documentSides(t *testing.T) []documentSide {
 			process:  b.previous(),
 			corpus:   b.build.path("pmdoc", "testdata", "corpus"),
 			fixtures: b.build.path("text", "testdata"),
-			manifest: previousManifest,
-			page:     previousManifest.page(pageSendsCreatable(t, b.build.path("web"))),
+			manifest: b.previousManifest(t),
+			page:     b.previousPage(t),
 		},
 		{
 			name:     b.buildName(b.current()),
@@ -97,7 +106,8 @@ func (e elementVersions) numbers() (since, creatableSince int) {
 
 type manifestElement struct {
 	elementVersions
-	Name string `json:"name"`
+	Name              string                     `json:"name"`
+	AttributeVersions map[string]elementVersions `json:"attribute_versions"`
 }
 
 type manifestAttribute struct {
@@ -141,6 +151,9 @@ func (m blockManifest) declared() map[string]elementVersions {
 	declared := map[string]elementVersions{}
 	for _, node := range m.Nodes {
 		declared["node "+node.Name] = node.elementVersions
+		for name, versions := range node.AttributeVersions {
+			declared["node "+node.Name+"."+name] = versions
+		}
 	}
 	for _, mark := range m.Marks {
 		declared["mark "+mark.Name] = mark.elementVersions
@@ -173,10 +186,11 @@ func (m blockManifest) creates(element elementVersions) bool {
 }
 
 type pageParameters struct {
-	query     url.Values
-	token     string
-	version   int
-	creatable int
+	query          url.Values
+	token          string
+	version        int
+	creatable      int
+	sendsCreatable bool
 }
 
 func (p pageParameters) String() string { return "?" + p.query.Encode() + " with token " + p.token }
@@ -188,7 +202,11 @@ func (m blockManifest) page(sendsCreatable bool) pageParameters {
 		creatable = m.creatable()
 		query.Set("schema_creatable", strconv.Itoa(creatable))
 	}
-	return pageParameters{query: query, token: strconv.Itoa(m.Version), version: m.Version, creatable: creatable}
+	return pageParameters{query: query, token: strconv.Itoa(m.Version), version: m.Version, creatable: creatable, sendsCreatable: sendsCreatable}
+}
+
+func (m blockManifest) refusesAPageWithoutCreatable() bool {
+	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool { return len(node.AttributeVersions) > 0 })
 }
 
 func pageSendsCreatable(t *testing.T, web string) bool {
@@ -288,6 +306,9 @@ func admittedScope(writer, reader documentSide, fleet fleetNumbers) string {
 		if writer.page.token == strconv.Itoa(reader.manifest.Version) {
 			return writableScope
 		}
+		return readOnlyScope
+	}
+	if !writer.page.sendsCreatable && reader.manifest.refusesAPageWithoutCreatable() {
 		return readOnlyScope
 	}
 	if writer.page.creatable >= 1 &&
@@ -501,6 +522,10 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	builds.startPrevious(t, env)
 	builds.startCurrent(t, env)
 	sides := builds.documentSides(t)
+	requests := testwait.Context(t)
+	for _, side := range sides {
+		side.process.requests = requests
+	}
 	var directions, projects [2]string
 	var running sync.WaitGroup
 	var afterCorpus [2]func(*testing.T)
@@ -538,6 +563,109 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 			t.Run(directions[index]+" restores edges after rebuild", requireRebuiltEdges)
 		}
 	}
+}
+
+func (m blockManifest) readsLinkedImages() bool {
+	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool {
+		_, declared := node.AttributeVersions["link"]
+		return node.Name == "image" && declared
+	})
+}
+
+const linkedImagesCorpus = "linked-images.md"
+
+//nolint:paralleltest // it runs both builds' processes at once with no slots reserved (dispatchSlots.reserve), as only a test that runs alone may: its second start calls t.Setenv (requireRunsAlone).
+func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
+	builds := newTwoBuilds(t)
+	builds.startPrevious(t, nil)
+	builds.startCurrent(t, nil)
+	sides := builds.documentSides(t)
+	previous, current := sides[0], sides[1]
+	keepsTheLink := previous.manifest.readsLinkedImages()
+	project := uniqueProjectKey(t, "LIM")
+	current.process.createProject(t, project, "Pictures across two builds")
+	const (
+		plain  = `![x](i.png "t")`
+		linked = `[![x](i.png "t")](https://u.com "lt")`
+	)
+	document := func(picture string) string { return "# Pictures\n\nBefore " + picture + " after.\n\nThe last line.\n" }
+	requireReadings := func(t *testing.T, artifactID, after, want string) {
+		t.Helper()
+		waitForSettled(t, builds, artifactID)
+		for _, side := range sides {
+			wantHere := want
+			if side.name == previous.name && !keepsTheLink {
+				wantHere = strings.ReplaceAll(want, linked, plain)
+			}
+			if got := side.process.documentText(t, artifactID); got != wantHere {
+				t.Fatalf("after %s, the %s reads\n%q\nwant\n%q", after, side.name, got, wantHere)
+			}
+		}
+	}
+	editReadOn := func(t *testing.T, reader, writer documentSide, artifactID, find, with string) {
+		t.Helper()
+		writer.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", jsonBody(t, map[string]any{
+			"ops":          []map[string]string{{"op": "replace", "find": find, "with": with}},
+			"precondition": map[string]string{"document": reader.process.documentToken(t, artifactID)},
+		}), http.StatusOK)
+	}
+
+	for _, order := range [][2]documentSide{{previous, current}, {current, previous}} {
+		for _, picture := range []string{plain, linked} {
+			_, artifactID := createDocument(t, order[0].process, project, "A picture", document(picture))
+			t.Run(fmt.Sprintf("the %s writes %s first", order[0].name, picture), func(t *testing.T) {
+				t.Parallel()
+				want := document(picture)
+				if order[0].name == previous.name && !keepsTheLink {
+					want = document(plain)
+				}
+				requireReadings(t, artifactID, "the document's creation", want)
+				last := "The last line."
+				for round := range 4 {
+					writer, reader := order[(round+1)%2], order[round%2]
+					line := fmt.Sprintf("Edit %d, on the %s.", round+1, writer.name)
+					editReadOn(t, reader, writer, artifactID, last, line)
+					want, last = strings.Replace(want, last, line, 1), line
+					requireReadings(t, artifactID, line, want)
+				}
+			})
+		}
+	}
+
+	decided := strings.Replace(document(linked), "The last line.\n", ":::decision{#d1 replaced=\"false\"}\nThe census runs first.\n:::\n\nThe last line.\n", 1)
+	_, approved := createDocument(t, current.process, project, "An approved picture", decided)
+	t.Run("an approved document with a decision", func(t *testing.T) {
+		t.Parallel()
+		want, artifactID := decided, approved
+		requireReadings(t, artifactID, "the document's creation", want)
+		current.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+		last := "The last line."
+		for _, writer := range []documentSide{previous, current} {
+			line := "An edit on the " + writer.name + "."
+			editReadOn(t, writer, writer, artifactID, last, line)
+			want, last = strings.Replace(want, last, line, 1), line
+			requireReadings(t, artifactID, line, want)
+		}
+	})
+
+	issue, _ := createDocument(t, current.process, project, "A picture's link", "The picture stands in a file.\n")
+	t.Run("a link set and removed again", func(t *testing.T) {
+		t.Parallel()
+		const name = "picture.md"
+		uploads := "/api/v1/issues/" + issue + "/artifacts"
+		uploadReadOn := func(reader, writer documentSide, picture string) string {
+			body := excerptUploadBody(t, reader.process, uploads, name, document(picture))
+			answer := writer.process.send(t, http.MethodPost, uploads, body, asUser(dispatchTestLogin))
+			return decodeExcerptUpload(t, issue, name, answer).ID
+		}
+		artifactID := uploadReadOn(previous, previous, plain)
+		uploadReadOn(previous, current, linked)
+		requireReadings(t, artifactID, "the link is set", document(linked))
+		uploadReadOn(previous, current, plain)
+		requireReadings(t, artifactID, "the link is removed", document(plain))
+		editReadOn(t, current, previous, artifactID, "The last line.", "The end.")
+		requireReadings(t, artifactID, "an edit on the "+previous.name, strings.Replace(document(plain), "The last line.", "The end.", 1))
+	})
 }
 
 func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T) {
@@ -642,15 +770,24 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 		for worker := range workers {
 			t.Run(strconv.Itoa(worker), func(t *testing.T) {
 				t.Parallel()
+				step := "creating its issue"
+				defer func() {
+					if t.Failed() {
+						t.Logf("worker %d ended while %s", worker, step)
+					}
+				}()
 				holder := createExcerptIssue(t, writer.process, project, "Corpus documents")
 				artifacts := "/api/v1/issues/" + holder + "/artifacts"
 				for index := worker; index < len(files); index += workers {
 					file := files[index]
-					markdown, err := os.ReadFile(filepath.Join(writer.corpus, file))
+					step = "reading " + file
+					var markdown []byte
+					var err error
+					testwait.Returns(t, "the read of "+file, func() { markdown, err = os.ReadFile(filepath.Join(writer.corpus, file)) })
 					if err != nil {
 						t.Fatalf("read %s: %v", file, err)
 					}
-					if corpusSkips(file, markdown) {
+					if corpusSkips(file, markdown) || (file == linkedImagesCorpus && !reader.manifest.readsLinkedImages()) {
 						continue
 					}
 					if reason, skipped := skipsWhereTheReaderLacksTheFix(t, builds, writer, reader, file); skipped {
@@ -658,6 +795,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 						continue
 					}
 					name := fmt.Sprintf("corpus-%d.md", index)
+					step = "uploading " + file
 					artifactID, version := uploadText(t, writer.process, artifacts, name, string(markdown), nil)
 					if version != 1 {
 						t.Fatalf("%s: the %s stored the corpus document at version %d, want 1", file, writer.name, version)
@@ -697,9 +835,16 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 		for worker := range workers {
 			group.Run(strconv.Itoa(worker), func(row *testing.T) {
 				row.Parallel()
+				step := "starting"
+				defer func() {
+					if row.Failed() {
+						row.Logf("worker %d ended while %s", worker, step)
+					}
+				}()
 				for index := worker; index < len(created); index += workers {
 					document := created[index]
 					file, artifactID := document.file, document.artifactID
+					step = "reading and editing " + file
 					first := writer.process.documentText(row, artifactID)
 					reader.process.documentText(row, artifactID)
 

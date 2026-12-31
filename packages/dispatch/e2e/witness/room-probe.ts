@@ -111,11 +111,12 @@ export async function openRoomProbe(
   process: DispatchProcess,
   artifactId: string,
   login: string,
-  query: Readonly<Record<string, string>> = {}
+  query: Readonly<Record<string, string>> = {},
+  beforeOpen?: () => Promise<void>
 ): Promise<RoomProbe> {
   const context = await browser.newContext();
   try {
-    return await probeIn(context, process, artifactId, login, query);
+    return await probeIn(context, process, artifactId, login, query, beforeOpen);
   } catch (error) {
     await context.close().catch(() => undefined);
     throw error;
@@ -127,7 +128,8 @@ async function probeIn(
   process: DispatchProcess,
   artifactId: string,
   login: string,
-  extra: Readonly<Record<string, string>>
+  extra: Readonly<Record<string, string>>,
+  beforeOpen: (() => Promise<void>) | undefined
 ): Promise<RoomProbe> {
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: process }]);
   await signIn(context, login);
@@ -240,12 +242,13 @@ async function probeIn(
   const socketPath = `/ws/doc/${encodeURIComponent(artifactId)}?${query}`;
   const token = frameOf(artifactId, MessageType.Auth, (encoder) => {
     writeVarUint(encoder, 0);
-    writeVarString(encoder, query.get("schema_version") ?? String(manifest.version));
+    writeVarString(encoder, query.get("schema_version") ?? "");
   });
   const stepOne = frameOf(artifactId, MessageType.Sync, (encoder) => {
     writeVarUint(encoder, 0);
     writeVarUint8Array(encoder, Y.encodeStateVector(doc));
   });
+  await beforeOpen?.();
   await page.evaluate(
     ({ address, first }) => {
       const socket = new WebSocket(address);
