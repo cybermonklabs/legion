@@ -124,10 +124,6 @@ func (l *landing) step(ctx context.Context) error {
 			return l.end(ctx, drainReason)
 		}
 		if !proved {
-			if l.s.Tester != TesterBuild && !seen.snapshot.Rules.Read {
-				// The GitHub tester's proof needs the Apps the rules take each required check from.
-				return nil
-			}
 			reason, err := l.proveTested(ctx, seen.snapshot)
 			if err != nil {
 				return err

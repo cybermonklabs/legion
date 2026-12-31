@@ -738,6 +738,7 @@ each unit not merged yet it:
    change list that cannot be read makes the landing wait for the next step before a new merge; a
    merge GitHub already applied is still counted.
 2. Before the step's first merge, rereads readiness for every unmerged member so that no merge lands part of a group whose rest cannot follow.
+   Before the step's first merge, it also proves the staging's test: for a Build Service staging, its accepted result with complete reports; for a GitHub-tested staging, the required checks at the staging commit (spec R21, see "Stops and the `merge-bot` failure").
    Before each later merge, it rereads that unit's linked issue acceptance, `before_merge` results, design gate and own `ci` (R16). It judges their other checks from the window read the step started with, which must still be the window's latest input.
    A read that fails or stays unread stops the unit, for example the CI evidence that `before_merge` results rest on, or the own `ci` fact.
    For a Build Service staging, it compares the unit's staging checks with the checks recorded before the group's first merge.
@@ -773,7 +774,8 @@ each unit not merged yet it:
    with `merge_method` `squash`, `sha` pinned to the tested head, and a `commit_message` with
    `Train-Run: build:<staging UUID>/<push number>` followed by
    `Train-Member: #<number> <tested head>`. The run identifies the accepted build-service result
-   for that staging push. Historical GitHub-tested squash messages use a decimal Actions run ID.
+   for that staging push; for a GitHub-tested staging, `Train-Run` is the decimal ID of the
+   push's Actions run.
    A pull request with the label `urgent-release`, in any capitals, gets a last line
    `Release-Lane: urgent` after them. `release.yaml` reads only the last line of the message, in
    any capitals and with LF, CR or CRLF after it or nothing, so the title, a line with more words,
@@ -872,6 +874,19 @@ default branch as it is. Where a member's own change stopped it (a moved, closed
 another base, or a member no longer ready), that member leaves with a `not_ready` departure told
 on its issue. Each failure names why the pull request did not merge, and says that it waits to be
 tested again in a later group, before which no success stands on its head.
+
+A GitHub-tested staging lands only when, at the staging commit, each required check of the rules
+the bot judged with passed, from each App the rules take it from, and one of them ended with
+success (spec R21). The list leaves out `Dispatch verification`, and leaves out `merge-bot` and the
+deployment's approval check unless the rules also take them from an App other than the one
+Dispatch posts them with: Dispatch posts these on pull request heads alone. Where a check is
+missing, still running or pending, failed or cancelled, or none ended with success, the landing
+stops with a reason that names the check and the staging commit. The staging then ends `stalled`,
+not `not_ready`, and the bot stores that before the landing fails, so a rollback that takes
+several steps keeps it. The members wait the cooldown of a stalled staging before the bot tests
+the same heads again: 30 minutes after the first such end, then 1 and 2 hours, and 4 hours from
+the fourth on (see "Holds and cooldowns"). A member whose head moves waits for nothing. Each
+member's issue says that the staging ended without a result that lets it merge, with the reason.
 
 A refused merge and a failed stack merge stay on their journal row. So where the process stopped or
 lost the lease before it recorded the stop, the next step stops the landing from that row and does
