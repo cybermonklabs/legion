@@ -554,10 +554,9 @@ exit "$(cat "$call/exit")"
 
     const subscribed = (of: string = session()): boolean =>
       hub.openSubscribers(deliverSubject(of)).length > 0
-    const takesNoMail = (): boolean =>
-      stderr?.text().includes("durable delivery is disconnected") === true
-    const waitsForRecords = (): boolean =>
-      stderr?.text().includes("durable delivery waits for this session's records") === true
+    const logs = (text: string): boolean => stderr?.text().includes(text) === true
+    const takesNoMail = (): boolean => logs("durable delivery is disconnected")
+    const waitsForRecords = (): boolean => logs("durable delivery waits for this session's records")
 
     const stopServer = async (): Promise<void> => {
       const killed = server
@@ -1044,10 +1043,10 @@ exit "$(cat "$call/exit")"
       kill,
       end,
       subscribed,
+      logs,
       takesNoMail,
       recordOutage: (of: string = session()) => codexRecordOutage(codexHostRecordsFile(state, of)),
-      cannotRead: (left: string): boolean =>
-        stderr?.text().includes(`Codex session ${left} cannot be read`) === true,
+      cannotRead: (left: string): boolean => logs(`Codex session ${left} cannot be read`),
       waitsForRecords,
       send,
       nextRun,

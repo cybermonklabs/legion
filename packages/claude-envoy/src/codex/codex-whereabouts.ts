@@ -10,7 +10,7 @@ import {
 import type { Unavailable } from "@legion/envoy-client/host/records"
 import { processExists } from "../session-identity"
 import type { CodexQueueReader, QueuedInput } from "./codex-cli"
-import { type CodexHeldInput, type CodexHostRecords, inputDigest } from "./codex-host-records"
+import type { CodexHeldInput, CodexHostRecords } from "./codex-host-records"
 import {
   type CodexInboxItem,
   codexInboxDirectory,
@@ -19,6 +19,7 @@ import {
   hookTakeState,
   hookTakes,
   inboxItemTime,
+  inputDigest,
   itemIdentity,
   itemsWithHooks,
   waitingItems,

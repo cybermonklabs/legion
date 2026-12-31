@@ -20,7 +20,7 @@ export interface CodexInboxItem {
   readonly take?: TakenMessage
   readonly identity?: HandledIdentity
   readonly cardIdentity?: HandledIdentity
-  /** True for a status line, which only the `PostToolUse` hook takes and no sweep queues. */
+  /** True for a status line, which only a hook takes and no sweep queues. */
   readonly status?: true
   readonly cameByMove?: true
 }
@@ -33,6 +33,17 @@ export const itemIdentity = ({
 export type CodexInboxTaker = "hook" | "server"
 
 const TAKEN_DIRECTORY: Record<CodexInboxTaker, string> = { hook: "taken", server: "queued" }
+
+interface InboxTake {
+  readonly as: CodexInboxTaker
+  readonly accepts: (item: CodexInboxItem) => boolean
+}
+
+const TAKES: Record<CodexInboxTaker | "prompt hook", InboxTake> = {
+  hook: { as: "hook", accepts: () => true },
+  "prompt hook": { as: "hook", accepts: ({ status }) => status === true },
+  server: { as: "server", accepts: ({ status }) => status !== true },
+}
 
 const INBOXES = "codex-inbox"
 
@@ -120,7 +131,7 @@ const NotedProcess = z.object({ pid: z.number().int().positive(), started: z.str
 
 const HookTakeNote = z.object({
   hook: NotedProcess,
-  codex: NotedProcess,
+  codex: NotedProcess.extend({ generation: z.string().optional() }),
   turnId: z.string().nullable(),
   toolUseId: z.string().nullable(),
 })
@@ -276,7 +287,7 @@ function sayUnread(path: string, error: unknown): void {
 
 export async function takeInbox(
   directory: string,
-  taker: CodexInboxTaker,
+  taker: keyof typeof TAKES,
   maxContextBytes?: number,
   prepareTake?: (
     name: string,
@@ -294,7 +305,8 @@ export async function takeInbox(
     return []
   }
   if (names.length === 0) return []
-  const destination = join(directory, TAKEN_DIRECTORY[taker])
+  const { as, accepts } = TAKES[taker]
+  const destination = join(directory, TAKEN_DIRECTORY[as])
   await mkdir(destination, { recursive: true, mode: 0o700 })
   const taken: { name: string; item: CodexInboxItem }[] = []
   for (const name of names) {
@@ -305,7 +317,7 @@ export async function takeInbox(
       sayUnread(join(waiting, name), error)
       continue
     }
-    if (item === undefined || (taker === "server" && item.status === true)) continue
+    if (item === undefined || !accepts(item)) continue
     const items = [...taken.map(({ item }) => item), item]
     if (maxContextBytes !== undefined && Buffer.byteLength(inboxContext(items)) > maxContextBytes)
       break
@@ -335,7 +347,7 @@ export async function takeInbox(
     }
     taken.push({ item, name })
   }
-  if (taker === "hook" && taken.length > 0) {
+  if (as === "hook" && taken.length > 0) {
     try {
       await recordContext(
         directory,
@@ -436,7 +448,7 @@ export const NO_DELIVERIES: CodexDeliveries = {
   queued: () => undefined,
 }
 
-function digestOf(text: string): string {
+export function inputDigest(text: string): string {
   return createHash("sha256").update(text).digest("hex")
 }
 
@@ -448,7 +460,7 @@ const asSent = (value: unknown): readonly unknown[] => SentFile.parse(value).sen
 
 async function recordContext(directory: string, items: readonly CodexInboxItem[]): Promise<void> {
   await writeAtomicStateFile(
-    join(directory, "contexts", `${digestOf(inboxContext(items))}.json`),
+    join(directory, "contexts", `${inputDigest(inboxContext(items))}.json`),
     JSON.stringify({ items }),
   )
 }
@@ -463,7 +475,7 @@ export function recordQueued(
 ): string | undefined {
   const sentDirectory = join(directory, "sent")
   mkdirSync(sentDirectory, { recursive: true, mode: 0o700 })
-  const file = join(sentDirectory, `${digestOf(text)}.json`)
+  const file = join(sentDirectory, `${inputDigest(text)}.json`)
   const kept = (readKeptFileSync(file, asSent) ?? []) as readonly SentRecord[]
   const { identity } = item
   const own =
@@ -576,7 +588,7 @@ export function contextOfAnyThread(
   text: string,
 ): readonly CodexInboxItem[] | undefined {
   const inboxes = join(stateDirectory, INBOXES)
-  const digest = digestOf(text)
+  const digest = inputDigest(text)
   return namesInSync(inboxes)
     .values()
     .map((name) => {
@@ -594,10 +606,10 @@ export function inboxDeliveries(directory: string): CodexDeliveries {
   return {
     context: (text) =>
       text.startsWith(INBOX_CONTEXT_HEADER)
-        ? indexedContext(directory, digestOf(text), text)
+        ? indexedContext(directory, inputDigest(text), text)
         : undefined,
     queued(text, clientId) {
-      const digest = digestOf(text)
+      const digest = inputDigest(text)
       const sent = readKeptFileSync(join(directory, "sent", `${digest}.json`), asSent)
       if (sent === undefined) return undefined
       const runs = sent.map(record).flatMap((fields) => {

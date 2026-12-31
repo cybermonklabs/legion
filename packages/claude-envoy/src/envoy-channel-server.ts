@@ -2328,6 +2328,8 @@ export function sessionHostRecords(session: {
   }
 }
 
+class RecordsRefusedError extends Error {}
+
 class RecordsClosedError extends Error {
   constructor(reason: string) {
     super(`durable delivery is disconnected: ${reason}`)
@@ -3724,9 +3726,8 @@ function installRecordRestore(
         ? config.open
         : openClaudeRecords(config, options.stateDirectory, (reason) => later.replaced(reason))
     const store = createStoreHold({
-      awaitRetry: (reason) => Promise.reject(new Error(reason)),
-      refused: ({ reason }, askedAt) =>
-        outage.openRefused({ kind: "unavailable", reason }, file, askedAt),
+      awaitRetry: (reason) => Promise.reject(new RecordsRefusedError(reason)),
+      refused: (answer, askedAt) => outage.openRefused(answer, file, askedAt),
     })
     const open = async () => {
       const found = await store.ask(
@@ -3751,7 +3752,9 @@ function installRecordRestore(
         sessionStderr(`envoy-channel: durable delivery is disconnected — ${reason}\n`)
       }
       recordsFailure = reason
-      outage.openRefused({ kind: "unavailable", reason }, file)
+      if (!(error instanceof RecordsRefusedError)) {
+        outage.openRefused({ kind: "unavailable", reason }, file)
+      }
       throw new RecordsClosedError(reason)
     }
     recordsFailure = undefined
