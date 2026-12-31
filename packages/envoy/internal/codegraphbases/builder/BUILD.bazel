@@ -54,6 +54,7 @@ go_test(
         "disk_measurement_test.go",
         "disk_peak_test.go",
         "engine_phases_test.go",
+        "engine_pipeline_test.go",
         "engine_test.go",
         "execute_test.go",
         "fault_test.go",
