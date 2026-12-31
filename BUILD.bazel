@@ -333,26 +333,6 @@ harness_test(
 )
 
 # keep
-tool_harness_test(
-    name = "ci_rerun_failures_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
-        "ci_rerun_failures_test",
-    ],
-    data = [
-        ".github/actions/earlier-attempts/action.yml",
-        ".github/scripts/ci-rerun-failures.py",
-        ".github/scripts/ci_rerun_failures_test.py",
-        ".github/workflows/ci.yaml",
-        ".github/workflows/ci-full.yaml",
-    ],
-    tags = ["block-network"],
-    tools = ["pyyaml"],
-)
-
-# keep
 harness_test(
     name = "ci_failed_targets_test",
     size = "small",
