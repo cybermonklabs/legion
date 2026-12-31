@@ -22,7 +22,7 @@ for f in sorted(glob.glob(B + "**/server-away-after-a-clear.jsonl", recursive=Tr
         if "afterARestart" not in r:
             continue
         print("==", r.get("moved"), r["awayMs"], "tookMailBetween", r.get("tookMailBetween"))
-        for k in ("cameByItself", "isStarted", "sessions", "servers", "registry", "notSent", "takesMailAfterMs", "cameAfterMs"):
+        for k in ("switches", "cameByItself", "isStarted", "sessions", "servers", "registry", "notSent", "takesMailAfterMs", "cameAfterMs"):
             print("  ", k, json.dumps(r.get(k))[:900])
         print("   socket names by session:", {n: socket_of(s) for n, s in r["sessions"].items()})
         for at in ("inTheSession", "afterARestart"):
