@@ -8,6 +8,7 @@ import {
   type Interest,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
+import { turn } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import type { ModCallArguments } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -23,6 +24,7 @@ import {
 import { modSession } from "../src/mod-session"
 import { type ReplayStateFile, replayStateFile, writeReplayState } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import * as sessionState from "../src/session-state"
 import {
   type FakeClient,
   FakeNats,
@@ -478,6 +480,7 @@ test("a removal the relay delivers after a restart re-registered the topic takes
       raw: removalFrame(SESSION, ISSUE_TOPIC),
       reply: "_INBOX.removal",
     })
+    expect(await secondNats.settled("_INBOX.removal")).toBe("done")
     await waitFor(
       async () =>
         !second.topics().includes(ISSUE_TOPIC) && !registry.topicsOf(SESSION).includes(ISSUE_TOPIC),
@@ -972,6 +975,163 @@ it("a /clear handoff to a new session id starts a fresh delivery state in a file
     await session.shutdown()
   }
 })
+
+type PeerMessage = ReturnType<typeof peerMessage>
+
+interface SavingSession {
+  readonly session: ChannelSession
+  readonly nats: FakeNats
+  readonly calls: readonly string[]
+  readonly shown: readonly Shown[]
+  readonly before: PeerMessage
+  readonly release: () => void
+  readonly stop: () => Promise<void>
+  readonly goTo: (sessionId: string) => Promise<void>
+  readonly openInNewProcess: (connection: FakeNats) => Promise<ChannelSession>
+  readonly fileTurns: () => Promise<void>
+  readonly recorded: () => Promise<readonly (string | undefined)[]>
+}
+
+function relayToOld(nats: FakeNats, message: PeerMessage, seq: number, delivered = 1): string {
+  const reply = `_INBOX.${message.eventId}-${delivered}`
+  nats.emitRelay("ses_old", {
+    subject: legacyAgentSubject("ses_old"),
+    seq,
+    raw: message.raw,
+    reply,
+    delivered,
+  })
+  return reply
+}
+
+async function whileAMessageIsSaved(run: (rig: SavingSession) => Promise<void>): Promise<void> {
+  const directory = scratchState()
+  const file = replayStateFile(directory, "ses_old")
+  const handoff = sessionHandoffFile(directory, 933)
+  await writeSessionHandoff(handoff, "ses_old")
+  const before = peerMessage("ses_old", "before")
+  const saving = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const { writeAtomicStateFile } = sessionState
+  let isHeld = false
+  using _saves = spyOn(sessionState, "writeAtomicStateFile").mockImplementation(
+    async (target, contents) => {
+      if (!isHeld && target === file && contents.includes(before.eventId)) {
+        isHeld = true
+        saving.resolve()
+        await held.promise
+      }
+      await writeAtomicStateFile(target, contents)
+    },
+  )
+  const calls: string[] = []
+  const sink = channelSink()
+  const start = (
+    connection: FakeNats,
+    extra: Parameters<typeof optionsWithoutRecords>[2] = {},
+  ): Promise<ChannelSession> =>
+    startChannelSession(
+      optionsWithoutRecords(new SessionIdentity("ses_old", "/tmp"), directory, {
+        connection,
+        notifier: sink.notifier,
+        client: recordingClient(calls),
+        heartbeatMs: 20,
+        ...extra,
+      }),
+    )
+  const nats = new FakeNats()
+  const stopping = new AbortController()
+  const session = await start(nats, { handoffPid: 933, startSignal: stopping.signal })
+  try {
+    await session.follow([ISSUE_TOPIC])
+    relayToOld(nats, before, 1)
+    await settled("the save that names the shown message", saving.promise)
+    expect(cards(sink.shown, before.eventId)).toHaveLength(1)
+    await run({
+      session,
+      nats,
+      calls,
+      shown: sink.shown,
+      before,
+      release: held.resolve,
+      async stop() {
+        stopping.abort()
+        await session.shutdown()
+      },
+      async goTo(sessionId) {
+        await writeSessionHandoff(handoff, sessionId)
+        await waitFor(
+          async () => nats.subscriptions.has(`notifications.envoy.deliver.${sessionId}`),
+          `the relay subscription of ${sessionId}`,
+        )
+      },
+      openInNewProcess: (connection) => start(connection),
+      async fileTurns() {
+        for (let turns = 0; turns < 200; turns += 1) await readFile(handoff)
+      },
+      recorded: async () =>
+        (await stateOf(directory, "ses_old")).ledger.map((entry) => entry.event_id),
+    })
+  } finally {
+    held.resolve()
+    await session.shutdown()
+  }
+}
+
+it("a stop ends only once the last save of a session that a /clear left has landed", async () => {
+  await whileAMessageIsSaved(async (rig) => {
+    const { session, calls, before, release, goTo, fileTurns, recorded } = rig
+    await goTo("ses_new")
+    const atEnd = session.shutdown().then(recorded)
+    await waitFor(async () => calls.includes("unregister ses_new"), "the stop's deregistration")
+    await fileTurns()
+    release()
+    expect(await atEnd).toEqual([before.eventId])
+  })
+})
+
+it("a session that is opened again while its last save still runs keeps what that save holds beside what it is shown next", async () => {
+  await whileAMessageIsSaved(async (rig) => {
+    const { session, nats, shown, before, release, goTo, recorded } = rig
+    await goTo("ses_new")
+    await goTo("ses_old")
+    const after = peerMessage("ses_old", "after")
+    const reply = relayToOld(nats, after, 2)
+    await waitFor(async () => cards(shown, after.eventId).length === 1, "the next message")
+    release()
+    expect(await nats.settled(reply)).toBe("done")
+    await session.shutdown()
+    expect(await recorded()).toEqual([before.eventId, after.eventId])
+  })
+})
+
+for (const end of ["a /clear", "a stop"]) {
+  it(`a message shown while the one before it is saved shows once, though ${end} comes then and the session is resumed in a new process`, async () => {
+    await whileAMessageIsSaved(async (rig) => {
+      const { nats, shown, before, release, stop, goTo, openInNewProcess } = rig
+      const second = peerMessage("ses_old", "second")
+      relayToOld(nats, second, 2)
+      await waitFor(async () => cards(shown, second.eventId).length === 1, "the second message")
+      await turn()
+      if (end === "a /clear") await goTo("ses_new")
+      const stopped = stop()
+      release()
+      await stopped
+
+      const resumedNats = new FakeNats()
+      const resumed = await openInNewProcess(resumedNats)
+      try {
+        for (const [index, message] of [before, second].entries()) {
+          const reply = relayToOld(resumedNats, message, index + 1, 2)
+          expect(await resumedNats.settled(reply)).toBe("done")
+        }
+        expect([before, second].map(({ eventId }) => cards(shown, eventId).length)).toEqual([1, 1])
+      } finally {
+        await resumed.shutdown()
+      }
+    })
+  })
+}
 
 it("shows the id a /clear moved to nothing of a frame whose notice was in flight", async () => {
   const directory = scratchState()
