@@ -25,7 +25,6 @@ import {
   useStepRecords,
 } from "../steps/StepsTab";
 import { stepVariant } from "../steps/steps-model";
-import { useKeepPlanPlace } from "./keep-plan-place";
 import { newestRun, planRuns } from "./plan-runs";
 import { type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
 
@@ -409,8 +408,6 @@ export function PlanTab({
       addressPosition.readerMoved = true;
     });
   }, [addressPosition]);
-  const [written, setWritten] = useState<HTMLElement | null>(null);
-  useKeepPlanPlace(written, documentHasWords !== undefined);
   if (artifact === undefined) {
     return (
       <div data-testid="plan-empty">
@@ -436,7 +433,7 @@ export function PlanTab({
   }
 
   return (
-    <section className="space-y-4" data-testid="plan-tab" ref={setWritten}>
+    <section className="space-y-4" data-testid="plan-tab">
       <div className="flex flex-wrap items-center gap-2" data-testid="plan-approval">
         <ApprovalChip artifact={artifact} />
       </div>

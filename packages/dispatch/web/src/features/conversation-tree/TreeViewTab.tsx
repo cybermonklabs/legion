@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useState } from "react";
+import { memo, type ReactNode, useLayoutEffect, useState } from "react";
 
 import { QueryError } from "../../components/QueryError";
 import { type AssembledTree, assembleTree } from "./assemble";
@@ -70,6 +70,7 @@ export default function TreeViewTab({
   visible,
   onOpen,
   hrefOf,
+  onDrawn,
   plan,
 }: {
   readonly view: TreeViewName;
@@ -78,6 +79,7 @@ export default function TreeViewTab({
   readonly visible: boolean;
   readonly onOpen: (rowId: string) => void;
   readonly hrefOf: (rowId: string) => string;
+  readonly onDrawn?: (() => void) | undefined;
   readonly plan?: ViewPlan;
 }): ReactNode {
   const read = useConversationTree(issueKey, visible);
@@ -86,6 +88,10 @@ export default function TreeViewTab({
   const nodes = visible ? read.nodes : held;
   const tree = assembledOnce(nodes);
   const titles = useTreeTitles(issueKey, nodes);
+  const drawn = read.first !== undefined;
+  useLayoutEffect(() => {
+    if (drawn) onDrawn?.();
+  }, [drawn, onDrawn]);
   if (read.error !== null && read.first === undefined) {
     return (
       <QueryError

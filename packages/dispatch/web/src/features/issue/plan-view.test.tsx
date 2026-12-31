@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { ConnectionCallbacks } from "@legion/proof-editor/transport";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
@@ -11,7 +11,6 @@ import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/d
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { answerRequests } from "../../__tests__/network";
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import { api } from "../../api/client";
 import { artifactBlocksQuery } from "../../api/queries";
 import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../api/types";
@@ -124,24 +123,34 @@ function planStep(id: string, serves: readonly string[]): ArtifactBlock {
   };
 }
 
+const REFUSED = { status: 500 };
+
+let issue: IssueDetails = ISSUE;
 let blocks: readonly ArtifactBlock[] = [];
-let tree: () => Promise<readonly ConversationNode[]>;
+let readBlocks: () => Promise<Response>;
+let names: () => Promise<Response | undefined>;
+let tree: () => Promise<readonly ConversationNode[] | Response>;
 let treeReads = 0;
 let spies: Mock<(...args: never[]) => unknown>[] = [];
 let runs: Mock<typeof api.listSteps>;
 
 beforeEach(() => {
   window.localStorage.removeItem("dispatch.conversation.page:alice");
+  issue = ISSUE;
   blocks = [];
+  readBlocks = async () => Response.json(blocks);
+  names = async () => undefined;
   tree = async () => viewNodes();
   treeReads = 0;
   answerIssuePageReads((id) => ISSUE.artifacts?.find((artifact) => artifact.id === id));
   answerRequests(
     http.get("/api/v1/artifacts/:id/blocks", ({ params }) =>
-      Response.json(params.id === PLAN.id ? blocks : [])
+      params.id === PLAN.id ? readBlocks() : Response.json([])
     ),
-    http.get("/api/v1/reference-targets", ({ request }) =>
-      Response.json({
+    http.get("/api/v1/reference-targets", async ({ request }) => {
+      const refused = await names();
+      if (refused !== undefined) return refused;
+      return Response.json({
         targets: new URL(request.url).searchParams.getAll("ref").map((ref) => {
           const id = ref.split("#b-")[1] ?? "";
           const words = STEP_WORDS[id];
@@ -155,17 +164,18 @@ beforeEach(() => {
             ref,
           };
         }),
-      })
-    ),
+      });
+    }),
     http.get("/api/v2/issues/:key/tree", async () => {
       treeReads += 1;
-      return Response.json(conversationPage(await tree()));
+      const answer = await tree();
+      return answer instanceof Response ? answer : Response.json(conversationPage(answer));
     })
   );
   runs = spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] });
   spies = [
     runs,
-    spyOn(api, "getIssue").mockResolvedValue(ISSUE),
+    spyOn(api, "getIssue").mockImplementation(async () => issue),
     spyOn(api, "getMyState").mockResolvedValue({
       [KEY]: { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
     }),
@@ -194,7 +204,9 @@ function Address() {
 
 function openPlan(path = `/issues/${KEY}/plan`) {
   const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    defaultOptions: {
+      queries: { retry: false, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
+    },
   });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const runtime: FakeDocumentRuntime = fakeDocumentRuntime({ text: PLAN_WORDS });
@@ -233,6 +245,43 @@ function panel(): HTMLElement {
 }
 
 const part = (): HTMLElement | null => panel().querySelector('[data-tree-view="plan"]');
+
+function onScreen(): string[] {
+  const parts = { plan: screen.queryByTestId("plan-tab"), requirements: part() };
+  return Object.entries(parts).flatMap(([name, drawn]) =>
+    drawn !== null && drawn.closest("[hidden]") === null ? [name] : []
+  );
+}
+
+function watchTheScreen(): { seen: string[]; stop: () => void } {
+  const seen = [onScreen().join(" and ")];
+  const watcher = new MutationObserver(() => {
+    const now = onScreen().join(" and ");
+    if (now !== seen.at(-1)) seen.push(now);
+  });
+  watcher.observe(document.body, { attributes: true, childList: true, subtree: true });
+  return { seen, stop: () => watcher.disconnect() };
+}
+
+const WRITTEN_SPEC: IssueDetails = {
+  ...ISSUE,
+  artifacts: [
+    {
+      ...documentOf("spec"),
+      versions: [
+        {
+          authors: [],
+          created_at: "2026-12-20T00:00:00Z",
+          named: false,
+          number: 1,
+          size: 40,
+          summary: null,
+        },
+      ],
+    },
+    PLAN,
+  ],
+};
 
 async function planWords({ drawWords }: { drawWords: () => void }): Promise<HTMLElement> {
   const written = await screen.findByTestId("plan-tab");
@@ -444,86 +493,149 @@ test("a requirement written while the reader is on Plan comes in its place in th
   );
 });
 
-const PART_HEIGHT = 300;
-
-function layOutPlan(): { scrolled: () => number; restore: () => void; resize: () => void } {
-  const sizes = installResizeObserver();
-  let scroll = 0;
-  const above = () => (part() === null ? 0 : PART_HEIGHT);
-  const rects = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    if (this.id === "issue-plan-panel") return new DOMRect(0, 200 - scroll, 800, above() + 900);
-    if (this.getAttribute("data-testid") === "plan-tab") {
-      return new DOMRect(0, 200 + above() - scroll, 800, 900);
-    }
-    if (this.hasAttribute("data-view-requirement")) return new DOMRect(0, 200 - scroll, 800, 60);
-    return new DOMRect(0, -1000, 0, 0);
-  });
-  const boxes = spyOn(Element.prototype, "getClientRects").mockImplementation(function (
-    this: Element
-  ) {
-    return (this.closest("[hidden]") === null ? [new DOMRect(0, 0, 1, 1)] : []) as never;
-  });
-  const by = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
-    scroll += y;
-  }) as never);
-  const top = Object.getOwnPropertyDescriptor(window, "scrollY");
-  Object.defineProperty(window, "scrollY", { configurable: true, get: () => scroll });
-  return {
-    resize: () => sizes.resize(),
-    restore: () => {
-      if (top === undefined) Reflect.deleteProperty(window, "scrollY");
-      else Object.defineProperty(window, "scrollY", top);
-      by.mockRestore();
-      boxes.mockRestore();
-      rects.mockRestore();
-      sizes.restore();
-    },
-    scrolled: () => scroll,
-  };
-}
-
-test("the written plan does not wait for the tree, and a tree that answers later leaves the plan's words where the reader sees them", async () => {
+test("the written plan loads at once but is not on the screen until the tree and the steps' names are read, and then comes together with the requirements above it", async () => {
   blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
-  const answer = Promise.withResolvers<readonly ConversationNode[]>();
-  tree = () => answer.promise;
-  const layout = layOutPlan();
-  try {
+  for (const late of ["the tree", "the steps' names"]) {
+    const answer = Promise.withResolvers<void>();
+    tree = async () => {
+      if (late === "the tree") await answer.promise;
+      return viewNodes();
+    };
+    names = async () => {
+      if (late === "the steps' names") await answer.promise;
+      return undefined;
+    };
+    treeReads = 0;
     const page = openPlan();
-    const written = await planWords(page);
-    await waitFor(() => expect(within(written).getAllByTestId("plan-task")).toHaveLength(1));
-    await waitFor(() => expect(treeReads).toBe(1));
-    layout.resize();
-    expect(part()).toBeNull();
-    expect(layout.scrolled()).toBe(0);
-    const before = written.getBoundingClientRect().top;
-    await act(async () => answer.resolve(viewNodes()));
-    await waitFor(() => expect(part()).not.toBeNull());
-    layout.resize();
-    expect(written.getBoundingClientRect().top).toBe(before);
-    expect(layout.scrolled()).toBe(PART_HEIGHT);
-  } finally {
+    await planWords(page);
+    await waitFor(() => expect(treeReads, late).toBe(1));
+    await afterFrameAndTasks();
+    const { seen, stop } = watchTheScreen();
+    expect(onScreen(), late).toEqual([]);
+    answer.resolve();
+    await waitFor(() => expect(onScreen(), late).toContain("requirements"));
+    await afterFrameAndTasks();
+    stop();
+    expect(seen, late).toEqual(["", "plan and requirements"]);
+    expect(part()?.textContent, late).toContain(STEP_WORDS.t1);
     close();
-    close = () => {};
-    layout.restore();
   }
 });
 
-test("the requirements that come before the plan's words are drawn move nothing, then or when the words come", async () => {
+test("where the plan's blocks, the steps' names or the tree cannot be read, the written plan stands alone", async () => {
   blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
-  const layout = layOutPlan();
-  try {
+  const refused = async () => new Response(null, REFUSED);
+  const cases: readonly [string, () => void][] = [
+    ["the blocks", () => (readBlocks = refused)],
+    ["the names", () => (names = refused)],
+    ["the tree", () => (tree = refused)],
+  ];
+  for (const [name, refuse] of cases) {
+    readBlocks = async () => Response.json(blocks);
+    names = async () => undefined;
+    tree = async () => viewNodes();
+    refuse();
     const page = openPlan();
-    await waitFor(() => expect(part()).not.toBeNull());
-    layout.resize();
-    expect(layout.scrolled()).toBe(0);
-    await planWords(page);
-    layout.resize();
-    expect(layout.scrolled()).toBe(0);
+    const written = await planWords(page);
+    await waitFor(() => expect(onScreen(), name).toEqual(["plan"]));
+    await afterFrameAndTasks();
+    expect([...panel().children], name).toEqual([written]);
+    expect(onScreen(), name).toEqual(["plan"]);
+    close();
+  }
+});
+
+test("a page that goes offline before the tree is read shows the written plan alone", async () => {
+  readBlocks = async () => {
+    onlineManager.setOnline(false);
+    return Response.json([planStep("t1", [requirement(VIEW_IDS.r1)])]);
+  };
+  try {
+    const written = await planWords(openPlan());
+    await waitFor(() => expect(onScreen()).toEqual(["plan"]));
+    expect(treeReads).toBe(0);
+    expect([...panel().children]).toEqual([written]);
   } finally {
     close();
     close = () => {};
-    layout.restore();
+    onlineManager.setOnline(true);
+  }
+});
+
+test("beside a written spec, a plan of which no step names a requirement does not wait for the tree, and one of which a step does waits", async () => {
+  issue = WRITTEN_SPEC;
+  const cases: readonly [string, string, readonly string[], readonly string[]][] = [
+    ["a step for the spec", SPEC_BLOCK, ["plan"], ["plan"]],
+    ["a step for a requirement", requirement(VIEW_IDS.r1), [], ["plan", "requirements"]],
+  ];
+  for (const [name, serves, before, after] of cases) {
+    blocks = [planStep("t1", [serves])];
+    const answer = Promise.withResolvers<readonly ConversationNode[]>();
+    tree = () => answer.promise;
+    treeReads = 0;
+    await planWords(openPlan());
+    await waitFor(() => expect(treeReads, name).toBe(1));
+    await afterFrameAndTasks();
+    expect(onScreen(), name).toEqual([...before]);
+    answer.resolve(viewNodes());
+    await waitFor(() => expect(onScreen(), name).toEqual([...after]));
+    close();
+  }
+});
+
+test("where the issue draws no tree, the written plan does not wait for its blocks", async () => {
+  readBlocks = () => new Promise(() => {});
+  openPlan(`/issues/${KEY}/plan?conversation=today`);
+  await waitFor(() => expect(onScreen()).toEqual(["plan"]));
+  expect(screen.getByText("Loading tasks…")).not.toBeNull();
+});
+
+test("a plan on the screen stays there while its first step comes to name a requirement, which comes above it with the step's words", async () => {
+  const nodes = Promise.withResolvers<readonly ConversationNode[]>();
+  tree = () => nodes.promise;
+  const page = openPlan();
+  await planWords(page);
+  await waitFor(() => expect(onScreen()).toEqual(["plan"]));
+  const words = Promise.withResolvers<undefined>();
+  names = () => words.promise;
+  const { seen, stop } = watchTheScreen();
+  await act(async () => {
+    blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
+    await page.client.invalidateQueries({ queryKey: artifactBlocksQuery(PLAN.id).queryKey });
+  });
+  await waitFor(() => expect(treeReads).toBe(1));
+  await afterFrameAndTasks();
+  nodes.resolve(viewNodes());
+  await waitFor(() =>
+    expect(page.client.getQueryData(conversationTreeKey(KEY))).not.toBeUndefined()
+  );
+  await afterFrameAndTasks();
+  expect(onScreen(), "the requirements came without the step's words").toEqual(["plan"]);
+  words.resolve(undefined);
+  await waitFor(() => expect(onScreen()).toContain("requirements"));
+  stop();
+  expect(seen).toEqual(["plan", "plan and requirements"]);
+  expect(part()?.textContent).toContain(STEP_WORDS.t1);
+});
+
+test("an address that names a step scrolls to its runs once the written plan is on the screen", async () => {
+  blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
+  const answer = Promise.withResolvers<readonly ConversationNode[]>();
+  tree = () => answer.promise;
+  const landed: boolean[] = [];
+  const into = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
+    this: Element
+  ) {
+    if (this instanceof HTMLDetailsElement) landed.push(this.closest("[hidden]") === null);
+  });
+  try {
+    await planWords(openPlan(`/issues/${KEY}/plan?task=t1`));
+    await waitFor(() => expect(runs).toHaveBeenCalled());
+    await afterFrameAndTasks();
+    expect(landed).not.toContain(true);
+    answer.resolve(viewNodes());
+    await waitFor(() => expect(landed.at(-1)).toBe(true));
+  } finally {
+    into.mockRestore();
   }
 });

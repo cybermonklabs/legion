@@ -164,21 +164,7 @@ function BulletMark({
 
 const BULLET_LINK = "grid h-[22px] w-5 place-items-center rounded-full hover:bg-page-guide";
 
-function Line({
-  bullet,
-  children,
-  ...part
-}: {
-  readonly bullet: ReactNode;
-  readonly children: ReactNode;
-} & DataPart): ReactNode {
-  return (
-    <div className="grid min-w-0 grid-cols-[20px_minmax(0,1fr)] gap-x-1" {...part}>
-      {bullet}
-      <div className="min-w-0">{children}</div>
-    </div>
-  );
-}
+const LINE = "grid min-w-0 grid-cols-[20px_minmax(0,1fr)] gap-x-1";
 
 export function Item({
   row,
@@ -189,23 +175,21 @@ export function Item({
   readonly children: ReactNode;
 } & DataPart): ReactNode {
   const { tree } = useView();
-  const bullet = (
-    <OpenLink
-      className={BULLET_LINK}
-      id={row.id}
-      label={VIEW_WORDS.open(firstLineIn(tree, row.text || row.chosen.join(", "), 60))}
-    >
-      <BulletMark
-        hollow={isProposalKind(row.kind) && row.state === "proposed"}
-        row={row}
-        tone={toneOf(row)}
-      />
-    </OpenLink>
-  );
   return (
-    <Line bullet={bullet} {...part}>
-      {children}
-    </Line>
+    <div className={LINE} {...part}>
+      <OpenLink
+        className={BULLET_LINK}
+        id={row.id}
+        label={VIEW_WORDS.open(firstLineIn(tree, row.text || row.chosen.join(", "), 60))}
+      >
+        <BulletMark
+          hollow={isProposalKind(row.kind) && row.state === "proposed"}
+          row={row}
+          tone={toneOf(row)}
+        />
+      </OpenLink>
+      <div className="min-w-0">{children}</div>
+    </div>
   );
 }
 
@@ -219,21 +203,19 @@ export function StepItem({
   const { plan } = useView();
   const words = plainHeadlineText(useMarkdownHeadline(step.tree, 60, WHOLE_TEXT, step.text));
   if (plan === undefined) return null;
-  const bullet = (
-    <PressLink
-      className={BULLET_LINK}
-      data-view-open-step={step.id}
-      href={plan.hrefOf(step.id)}
-      label={VIEW_WORDS.openStep(words || step.id)}
-      onPress={() => plan.onOpen(step.id)}
-    >
-      <span aria-hidden className="block size-[7px] rounded-xs bg-page-step" />
-    </PressLink>
-  );
   return (
-    <Line bullet={bullet} data-view-step={step.id}>
-      {children}
-    </Line>
+    <div className={LINE} data-view-step={step.id}>
+      <PressLink
+        className={BULLET_LINK}
+        data-view-open-step={step.id}
+        href={plan.hrefOf(step.id)}
+        label={VIEW_WORDS.openStep(words || step.id)}
+        onPress={() => plan.onOpen(step.id)}
+      >
+        <span aria-hidden className="block size-[7px] rounded-xs bg-page-step" />
+      </PressLink>
+      <div className="min-w-0">{children}</div>
+    </div>
   );
 }
 

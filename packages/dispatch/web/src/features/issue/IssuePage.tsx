@@ -210,6 +210,7 @@ function RoleDocumentPanel({
   onEditorHandle,
   onVersionChange,
   tab,
+  waits = false,
 }: {
   // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's standing results do not change
   Tab: (props: RoleDocumentTabProps) => ReactNode;
@@ -222,16 +223,17 @@ function RoleDocumentPanel({
   onEditorHandle?: ProofDocumentProps["onEditorHandle"];
   onVersionChange: (artifact: Artifact, version: number | null) => void;
   tab: "verification" | "plan";
+  waits?: boolean;
 }): ReactNode {
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
-    <KeptView className="space-y-6" id={`issue-${tab}-panel`} shown={active}>
+    <KeptView className="space-y-6" id={`issue-${tab}-panel`} shown={active && !waits}>
       {children}
       {activated ? (
         <Tab
           active={active}
           artifact={artifact}
-          documentHasWords={documentHasWords}
+          documentHasWords={waits ? undefined : documentHasWords}
           issueKey={issueKey}
         >
           {artifact === undefined ? null : (
@@ -365,6 +367,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
   const planEditor = useRef<EditorHandle | undefined>(undefined);
+  const [knownPlan, setKnownPlan] = useState<string>();
   const theBoxThatScrollsIt = useCallback(
     () => (page.current === null ? null : whatScrolls(page.current)),
     []
@@ -610,7 +613,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     navigate(planStepHref(stepId), { replace: hash === blockFragment(stepId) });
     planEditor.current?.focusBlock(stepId);
   };
-  const treeView = (view: TreeViewName, plan?: ViewPlan) =>
+  const treeView = (view: TreeViewName, plan?: ViewPlan, onDrawn?: () => void) =>
     activatedTabs[view] && (treeViews === "tree" || besideTree) ? (
       <React.Suspense fallback={null}>
         <TreeViewTab
@@ -621,6 +624,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             panelScroll.current[view] = whereTheReaderIs(theBoxThatScrollsIt());
             navigate(treeRowHref(rowId));
           }}
+          onDrawn={onDrawn}
           plan={plan}
           view={view}
           visible={activeTab === view}
@@ -767,10 +771,19 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           }}
           onVersionChange={selectDocumentVersion}
           tab="plan"
+          waits={treeViews !== "today" && drawn.plan !== undefined && knownPlan !== drawn.plan.id}
         >
-          {drawn.plan === undefined ? null : (
-            <ServingSteps artifact={drawn.plan} issueKey={issueKey}>
-              {(steps) => treeView("plan", { hrefOf: planStepHref, onOpen: openPlanStep, steps })}
+          {drawn.plan === undefined || !activatedTabs.plan ? null : (
+            <ServingSteps
+              artifact={drawn.plan}
+              inTree={treeViews !== "today"}
+              issueKey={issueKey}
+              key={drawn.plan.id}
+              onKnown={setKnownPlan}
+            >
+              {(steps, onDrawn) =>
+                treeView("plan", { hrefOf: planStepHref, onOpen: openPlanStep, steps }, onDrawn)
+              }
             </ServingSteps>
           )}
         </RoleDocumentPanel>

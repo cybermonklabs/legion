@@ -40,13 +40,20 @@ const PLAN = [
 type Planned = NonNullable<NonNullable<IssueSteps["tasks"]>[number]["planned"]>[number]["state"];
 
 function runsOf(states: readonly Planned[], ...runs: readonly Partial<StepRecord>[]): StepTaskRows {
-  return stepTaskRows({
-    document: null,
-    needs: null,
-    planned: states.map((state, index) => ({ name: `Step ${index + 1}`, state, step: index + 1 })),
-    steps: runs.map((run, index) => stepRecord({ id: `run-${index}`, ...run })),
-    task: "t-rows",
-  });
+  return stepTaskRows(
+    {
+      document: null,
+      needs: null,
+      planned: states.map((state, index) => ({
+        name: `Step ${index + 1}`,
+        state,
+        step: index + 1,
+      })),
+      steps: runs.map((run, index) => stepRecord({ id: `run-${index}`, ...run })),
+      task: "t-rows",
+    },
+    new Set()
+  );
 }
 
 function stepsUnder(view: DrawnView, requirement: string): readonly string[] {
