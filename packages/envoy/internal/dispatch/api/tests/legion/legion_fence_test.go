@@ -533,7 +533,7 @@ func TestOnlyTheProjectsDaemonRaisesItsFence(t *testing.T) {
 		refused++
 	}
 
-	response := rig.serveDaemonHoldingPerson(t, "PUT /api/v2/projects/{key}/legion/fence",
+	response := rig.serveDaemonHoldingPerson(t, fenceRaiseRoute,
 		rig.raiseRequest(t, fenceTestProject, fenceDaemonTokenOf(fenceTestProject), 3, ""))
 	requireFenceRefusal(t, "FENCEA's daemon on a credential that holds person", response, http.StatusForbidden, apicode.FenceWriter.Name(), "")
 	refused++
