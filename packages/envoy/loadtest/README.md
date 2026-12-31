@@ -335,6 +335,7 @@ On an unrestored database outside the pod, `--recovery-point` and `--build-start
 Finish each of them with the same `-copy-id` and its own `-multiple N` (1 or more, once), by a build with the same scrub, before a server runs on it.
 Its times count from the start of that second run; *copy.json* keeps the scrub's start as `scrub_started_at`.
 Until that run ends, the database still holds production's session titles, session group names and origin directories: keep it and each copy of its disk as closed as the dump.
+Each part ends by emptying PostgreSQL's statistics of every table and analyzing it, since they hold values that the scrub and the shift replaced; `-check-complete` requires that step.
 Before its scrub's first write, a copy records digests of the scrub's code and rules, its seed and its `--private-projects`.
 A resumed or reused copy whose scrub left no such record, or was made with others, is refused: restore the dump afresh and copy it under a new copy id.
 Any change to the scrub's code, paused triggers or kept words, other than to a comment, makes earlier copies refuse.

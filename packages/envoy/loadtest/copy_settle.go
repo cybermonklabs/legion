@@ -218,8 +218,8 @@ func copyTreeShards() []copyTreeShard {
 
 const copyVacuumWorkers = 8
 
-// vacuumLarge gives the planner and the visibility map what the multiply left out, before the
-// server's migrate step and first passes read the tables it filled.
+// vacuumLarge gives the visibility map what the multiply left out, before the server's migrate step and
+// first passes read the tables it filled.
 func (mp *copyMultiplier) vacuumLarge(ctx context.Context, logger *log.Logger) error {
 	if done, err := mp.progress.done(ctx, copyStepVacuum, "", 0); err != nil || done {
 		return err
@@ -250,7 +250,7 @@ func (mp *copyMultiplier) runVacuum(ctx context.Context, table string) (bool, er
 	if done, err := mp.progress.done(ctx, copyStepVacuum, table, 0); err != nil || done {
 		return false, err
 	}
-	if _, err := mp.db.Pool.Exec(ctx, "vacuum (analyze) "+quoteIdent(table)); err != nil {
+	if _, err := mp.db.Pool.Exec(ctx, "vacuum "+quoteIdent(table)); err != nil {
 		return false, fmt.Errorf("vacuum %s: %w", table, err)
 	}
 	return mp.runStep(ctx, copyStepVacuum, table, 0, func(pgx.Tx) error { return nil })

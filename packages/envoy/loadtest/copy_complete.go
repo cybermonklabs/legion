@@ -118,6 +118,7 @@ func checkCopyComplete(ctx context.Context, database *store.Store, copyID string
 		need(copyStepSearch, "", 0)
 	}
 	need(copyStepVacuum, "", 0)
+	need(copyStepStatistics, "", 0)
 
 	if missing != nil {
 		return copyIncompleteError(copyID, *missing)

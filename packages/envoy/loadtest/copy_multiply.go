@@ -901,6 +901,9 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.vacuumLarge(ctx, logger); err != nil {
 		return err
 	}
+	if err := mp.renewStatistics(ctx, copyStepStatistics, logger); err != nil {
+		return err
+	}
 	logger.Printf("the schema %s is gone, which the title check left out of its count as it holds the multiply's snapshots of rows from before the shift", copyScratchSchema)
 	return nil
 }

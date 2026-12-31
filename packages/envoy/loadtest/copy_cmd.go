@@ -434,6 +434,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		logger.Printf("wrote census markdown: %s", censusPath)
 	}
 	if opts.ScrubOnly {
+		if err := (&copyMultiplier{db: database, progress: progress}).renewStatistics(ctx, copyStepScrubStatistics, logger); err != nil {
+			return nil, err
+		}
 		if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
 			return nil, err
 		}
