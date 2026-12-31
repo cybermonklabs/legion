@@ -465,7 +465,7 @@ func (r *WindowReconcile) readTargetedReadinessBatch(ctx context.Context, repo w
 					continue
 				}
 			}
-			if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil || !sent || errors.Is(err, ErrHeadNotStored) {
+			if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil || !sent || errors.Is(err, errReadinessHeadNotStored) {
 				confirmationErr = errors.Join(err, ctx.Err())
 				continue
 			}
@@ -537,6 +537,8 @@ func (r *WindowReconcile) reserveReadinessHeadRepair(ctx context.Context, repo s
 	return err
 }
 
+var errReadinessHeadNotStored = errors.New("the confirmed head of the pull request was not stored")
+
 func (r *WindowReconcile) repairReadinessHead(ctx context.Context, repo windowReadinessRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) (bool, bool, error) {
 	repositoryID, repoErr := p.Repository.DatabaseID.Int64()
 	pullID, pullErr := p.PullDatabaseID.Int64()
@@ -550,6 +552,9 @@ func (r *WindowReconcile) repairReadinessHead(ctx context.Context, repo windowRe
 	read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.broker, nil,
 		repo.gitHubName(), p.Number, started, mode)
 	if err != nil || !read.answered {
+		if read.notStored {
+			err = fmt.Errorf("%w: %w", errReadinessHeadNotStored, err)
+		}
 		return false, sent, errors.Join(err, read.refusal)
 	}
 	var current bool
