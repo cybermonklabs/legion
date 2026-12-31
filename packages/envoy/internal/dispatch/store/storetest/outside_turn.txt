@@ -17,7 +17,7 @@ internal/dispatch/api/access.(*Server).writeProjectAccess
 internal/dispatch/api/checks.(*Server).deleteArchitectureSourceAs
 internal/dispatch/api/checks.(*Server).deleteSpecSource
 internal/dispatch/api/checks.(*Server).putArchitectureSourceFrom
-internal/dispatch/api/checks.(*Server).putSpecSource
+internal/dispatch/api/checks.(*Server).putSpecSourceFrom
 internal/dispatch/api/checks.(*Server).recordResultSupersession
 internal/dispatch/api/checks.(*Server).retractCheckResultAs
 internal/dispatch/api/conversations.(*Server).SettleRelayIntent
