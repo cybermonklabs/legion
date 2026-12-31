@@ -194,6 +194,13 @@ func DispatchReplyPrefix(machineID string) string {
 	return ReplyRoot + ".dispatch." + bus.ListenerSpelling(machineID)
 }
 
+// DispatchEndpointsReplyPrefix is where the listener's endpoints for Dispatch answer that Dispatch's
+// requests. It lies beside the outbox's inbox, which takes any message under it as the stream's
+// answer.
+func DispatchEndpointsReplyPrefix(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".endpoints"
+}
+
 func EdgeRelayReplyPrefix(machineID string) string {
 	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
 }
@@ -605,15 +612,20 @@ func DispatchOutboxInbox(machineID string) string {
 // so that start is refused the read of the first other consumer it lists, and returns the
 // refusal), the session-access replies and requests, the writes of the privacy answer and
 // session-use floor, the sessions' presence records' two leader reads (KVRead) and batched direct
-// get, which lists every session without a consumer, since a create under a free name would cover
-// fan-out's reader of that bucket too, the control store's two leader reads (DispatchControlReads),
-// and last the read of the held roles from the role service (native.RoleHoldersSubject) under its own
-// machine id in the listener's spelling. The presence and control reads are allows with no deny
-// beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: the account
-// replies of the listener beside envoy-dispatch, for storeWords as Listener takes them, every
-// session's agent stream frames, the document-room subjects, the session-access requests and replies,
-// the server's answers about the stored privacy answer and session-use floor, and every subject under
-// Dispatch's reply prefix (DispatchReplyPrefix). Only Dispatch subscribes bus.SessionUseFloorReplyPrefix.
+// get, which lists every session without a consumer, since a create under a free name would cover fan-out's reader of
+// that bucket too, the requests to the listener's endpoints for this Dispatch and their answers
+// (native.DispatchEndpoints, DispatchEndpointsReplyPrefix), since envoy-dispatch asks and the
+// listener beside it can answer as this one user, the control store's two leader reads
+// (DispatchControlReads), and last the read of the held roles from the role service
+// (native.RoleHoldersSubject) under its own machine id in the listener's spelling. The presence
+// and control reads are allows with no deny beside them, so a hub takes them by a reload and no
+// deny digest changes. Subscribe: the account replies of the listener beside envoy-dispatch, for
+// storeWords as Listener takes them, every session's agent stream frames, the document-room
+// subjects, the session-access requests and replies, the server's answers about the stored privacy
+// answer and session-use floor, every subject under Dispatch's reply prefix (DispatchReplyPrefix),
+// and each endpoint's requests in the endpoints' queue group alone (bus.DispatchEndpointsQueue), since a plain
+// subscription would take a second copy of each. Only Dispatch subscribes
+// bus.SessionUseFloorReplyPrefix.
 // Dispatch also serves session-access requests on DispatchSessionAccessQueue, of the listeners in
 // the cluster and of each edge listener on its own subject, and publishes their replies. Its
 // co-located listener can ask the same service as one of the cluster's.
@@ -722,11 +734,16 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish = append(publish, kvSubjects+bus.PrivacyAnswerBucket+"."+bus.SessionUseFloorKey)
 	publish = append(publish, KVRead(native.PresenceBucket)...)
 	publish = append(publish, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
+	subscribe := append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.SessionUseFloorReplyPrefix+">", DispatchReplyPrefix(machineID)+".>")
+	publish = append(publish, dispatchEndpointSubjects(machineID)...)
+	served := dispatchEndpointsServed(machineID)
+	publish = append(publish, served.Publish...)
+	subscribe = append(subscribe, served.Subscribe...)
 	publish = append(publish, DispatchControlReads()...)
 	publish = append(publish, roleCall(native.RoleHoldersSubject(bus.ListenerSpelling(machineID)))...)
 	return built(Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.SessionUseFloorReplyPrefix+">", DispatchReplyPrefix(machineID)+".>"),
+		Subscribe:   subscribe,
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
 }
@@ -742,8 +759,10 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 //
 // It adds the origin record of a direct send, which Dispatch makes through this listener, the read of
 // the stream's consumer names, which a start that owns the stream makes (migrationNames), the
-// address of the server's answers about the stored privacy answer, and its own account replies, for
-// storeWords as Listener takes them. It holds no call on a session's presence record: no session
+// address of the server's answers about the stored privacy answer, its own account replies, for
+// storeWords as Listener takes them, and the listener's side of the endpoints for the Dispatch of its
+// machine id: their requests in the endpoints' queue group and the answers, but no request, which
+// Dispatch alone makes. It holds no call on a session's presence record: no session
 // registers at this listener, and no program ends one through it.
 //
 // Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
@@ -760,8 +779,27 @@ func DispatchListener(machineID string, storeWords []string) Permissions {
 	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames})
 	grant.Subscribe = append(grant.Subscribe, bus.PrivacyAnswerReplyPrefix+">")
 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
+	served := dispatchEndpointsServed(machineID)
+	grant.Publish = append(grant.Publish, served.Publish...)
+	grant.Subscribe = append(grant.Subscribe, served.Subscribe...)
 	grant.PublishDeny = append(grant.PublishDeny, resumeLane)
 	return built(grant)
+}
+
+func dispatchEndpointSubjects(machineID string) []string {
+	var subjects []string
+	for _, endpoint := range native.DispatchEndpoints() {
+		subjects = append(subjects, native.DispatchEndpointPrefix(endpoint)+bus.ListenerSpelling(machineID))
+	}
+	return subjects
+}
+
+func dispatchEndpointsServed(machineID string) Permissions {
+	served := Permissions{Publish: []string{DispatchEndpointsReplyPrefix(machineID) + ".>"}}
+	for _, subject := range dispatchEndpointSubjects(machineID) {
+		served.Subscribe = append(served.Subscribe, subject+" "+bus.DispatchEndpointsQueue)
+	}
+	return served
 }
 
 func session(sessionID, replies string) Permissions {
@@ -1302,17 +1340,31 @@ func operatorHeld() []string {
 	return append(publish, operatorHeldRows()...)
 }
 
+// Operator is the grant of the administrator's login in phase, a phase of the writer hold. A phase
+// outside the three, as while the hold row cannot be read, gets the released grant without the
+// deletes of the role service's stores (RoleServiceStores), since a hold may stand then.
 func Operator(phase OperatorPhase) Permissions {
 	var publish []string
 	switch phase {
+	case OperatorPhaseReleased:
+		publish = append(operatorReleased(), roleServiceStoreDeletes()...)
 	case OperatorPhasePrepare:
-		publish = operatorPrepare()
+		publish = append(operatorPrepare(), roleServiceStoreDeletes()...)
 	case OperatorPhaseHeld:
 		publish = operatorHeld()
 	default:
 		publish = operatorReleased()
 	}
 	return operatorGrant(phase, publish)
+}
+
+// HeldClientsOperator is the grant of the administrator's login in the account CLIENTS while the hold
+// row reads held at a layout step: Operator(prepare) without the deletes of the role service's stores
+// (RoleServiceStores). The two differ because a hold must not let this login delete a store that a
+// move reads: under a hold, the operator user of the account that holds the store has the deletes
+// (OperatorHeldIn).
+func HeldClientsOperator() Permissions {
+	return operatorGrant(OperatorPhasePrepare, operatorPrepare())
 }
 
 func operatorGrant(phase OperatorPhase, publish []string) Permissions {
