@@ -526,7 +526,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
     },
   )
 
-  test.each(EACH_RETURN)(
+  test.each(Array.from({ length: 25 }, () => EACH_RETURN).flat())(
     "on %s, a message that Claude Code already had stays away after %s, and a Retry shows once",
     async (host, way) => {
       const raw = personMail()
