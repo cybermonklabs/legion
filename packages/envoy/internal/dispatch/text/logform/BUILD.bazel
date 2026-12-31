@@ -16,6 +16,8 @@ go_library(
 
 go_test(
     name = "logform_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "paths_test.go",
         "text_test.go",
