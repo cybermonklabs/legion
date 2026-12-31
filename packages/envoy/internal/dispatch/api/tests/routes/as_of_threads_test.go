@@ -902,12 +902,15 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 			apitest.RunCutBulk(t, database, "write the posts of another agent", unindexedWrites([]string{"comments", "messages", "comment_deliveries", "events"},
 				apitest.CutBulkStatement{Text: deliveredPosts, Arguments: []any{other, added, from, "another-agent", true}}))
 		}
+	}
+	lengthen()
+	apitest.RequireNoMoreWork(t, targets, 0, read, func() {
+		t.Helper()
+		lengthen()
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
-	}
-	lengthen()
-	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
+	})
 }
 
 const askedQuestions = apitest.AskedQuestions
