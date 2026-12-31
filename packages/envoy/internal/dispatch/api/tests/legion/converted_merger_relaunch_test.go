@@ -25,11 +25,12 @@ import (
 )
 
 // TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead imports a converted merger with
-// launch 1 on acme/widgets#73 at HeadCommit. The daemon ends launch 1 at a handoff, and the pull
-// request's head moves to LifecycleNextHead. Launch 2 at the old head or on another pull request is
-// refused. Launch 2 at the present head is placed there when the converted plan's implementer
-// reported that head on the pull request. With no implementer's report on the pull request, nothing
-// approved that head, and launch 2 there is refused too.
+// launch 1 in an imported worktree on acme/widgets#73 at HeadCommit. The daemon ends launch 1 at a
+// handoff, and the pull request's head moves to LifecycleNextHead. Launch 2 at the old head or on
+// another pull request is refused. Launch 2 at the present head is placed there, in launch 1's
+// worktree, when the converted plan's implementer reported that head on the pull request. With no
+// implementer's report on the pull request, nothing approved that head, and launch 2 there is
+// refused too.
 func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -66,10 +67,11 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 						"pull_request": map[string]any{"repository": repo, "number": pull}}})
 			}
 			tasks = append(tasks, map[string]any{"id": task, "role": "merger", "merges": false, "repository": repo, "pull_request": pull})
+			worktree := report.Placement{Workspace: "worktree", PlaceKey: "legion/" + issue + ".default", Repository: repo,
+				PullRequest: pull, Revision: apitest.HeadCommit}
 			attempts = append(attempts, map[string]any{"id": attempt, "task": task, "team_run": team, "current": true, "legacy_task": "default",
 				"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-converted-merger").Token,
-					"binding_id": uuid.NewString(), "agent_key": "legion-converted-merger",
-					"placement": map[string]any{"workspace": "issue", "place_key": "legion/work", "repository": repo, "pull_request": pull}}}})
+					"binding_id": uuid.NewString(), "agent_key": "legion-converted-merger", "placement": worktree}}})
 			apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
 				"import_id": importID, "team_run": team,
 				"plan":     map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": tasks},
@@ -100,8 +102,10 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 			if tc.want != http.StatusOK {
 				return
 			}
-			if p := confirmed.Placement; p == nil || p.Revision != apitest.LifecycleNextHead || p.PullRequest != pull || p.Repository != repo {
-				t.Fatalf("the converted merger's launch 2 is placed at %+v, want %s#%d at %s", p, repo, pull, apitest.LifecycleNextHead)
+			if p := confirmed.Placement; p == nil || p.Workspace != worktree.Workspace || p.PlaceKey != worktree.PlaceKey ||
+				p.Revision != apitest.LifecycleNextHead || p.PullRequest != pull || p.Repository != repo {
+				t.Fatalf("the converted merger's launch 2 is placed at %+v, want launch 1's worktree %s on %s#%d at %s",
+					p, worktree.PlaceKey, repo, pull, apitest.LifecycleNextHead)
 			}
 		})
 	}
@@ -110,10 +114,13 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 // TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport imports a converted plan
 // on o/r#73: an implementer whose pass at the commit approved binds the pull request, a reviewer of
 // another agent and session whose pass at approved is the implementer's independent pass, and an
-// open converted merger with launch 1 on the pull request at approved. At approved the merge gate
-// (GateReader.ResultsAt) passes, and the merge bot (mergebot.Ready, on a pull request whose GitHub
-// facts all pass) takes the pull request: the control. The daemon ends the merger's launch 1 at a
-// handoff, and the pull request's head moves.
+// open converted merger with launch 1 in an imported worktree on the pull request at approved. At
+// approved the merge gate (GateReader.ResultsAt) passes, and the merge bot (mergebot.Ready, on a
+// pull request whose GitHub facts all pass) takes the pull request: the control. The daemon ends
+// the merger's launch 1 at a handoff.
+//
+// While the head stays at approved, the merger's launch 2 is placed in launch 1's worktree at
+// approved.
 //
 // When the head moves to an ordinary commit on approved that no delivery reported and nobody
 // approved, the merger's launch 2 there is refused: the gate sends the implementer back to that
@@ -122,15 +129,14 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 // alone), and the bot leaves the pull request out.
 //
 // When the head moves to a merge of a newer main into approved, the gate passes there and carries
-// the implementer's report to that head, and the merger's launch 2 is placed at it.
+// the implementer's report to that head, and the merger's launch 2 is placed in launch 1's worktree
+// at that head.
 func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		forward bool
-	}{
-		{name: "an ordinary commit that nobody approved"},
-		{name: "a merge of a newer main into the approved head", forward: true},
+	for _, tc := range []struct{ name, next string }{
+		{name: "the head that launch 1 had", next: "unchanged"},
+		{name: "an ordinary commit that nobody approved", next: "ordinary"},
+		{name: "a merge of a newer main into the approved head", next: "forward"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -170,6 +176,8 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 
 			team, work, review, attempt := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 			importID, planID, workReceipt := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			worktree := report.Placement{Workspace: "worktree", PlaceKey: "legion/" + issue + ".default", Repository: repo,
+				PullRequest: pull, Revision: approved}
 			passed := func(id, receiptID, task, session, agent string, output bool, inputs ...map[string]any) map[string]any {
 				receipt := map[string]any{"id": receiptID, "issue": issue, "run": id, "launch": 1, "session": session,
 					"status": report.Applied, "summary": "Converted " + task, "verdict": "pass", "commit": approved}
@@ -198,8 +206,7 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 						map[string]any{"attempt": work, "attests": true}),
 					{"id": attempt, "task": merger, "team_run": team, "current": true, "legacy_task": "default",
 						"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-converted-merger").Token,
-							"binding_id": uuid.NewString(), "agent_key": "legion-converted-merger",
-							"placement": map[string]any{"workspace": "issue", "place_key": "legion/work", "repository": repo, "pull_request": pull, "revision": approved}}}},
+							"binding_id": uuid.NewString(), "agent_key": "legion-converted-merger", "placement": worktree}}},
 				},
 			}), importID, planID, 1)
 			if results, readiness := read("control, at the approved head", approved, base); !results.Read || !results.AcceptancePassed ||
@@ -219,8 +226,20 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 						Repository: repo, PullRequest: pull, Revision: head, ReadinessRevision: rig.LaunchRevision(t, attempt),
 					}), want)
 			}
+			launchInWorktree := func(stage, head string) {
+				t.Helper()
+				confirmed := apitest.DecodeBody[report.Confirmation](t, launch(stage, head, http.StatusOK))
+				if p := confirmed.Placement; p == nil || p.Workspace != worktree.Workspace || p.PlaceKey != worktree.PlaceKey ||
+					p.Revision != head || p.PullRequest != pull || p.Repository != repo {
+					t.Fatalf("%s: the converted merger's launch 2 is placed at %+v, want launch 1's worktree %s on %s#%d at %s",
+						stage, p, worktree.PlaceKey, repo, pull, head)
+				}
+			}
 
-			if !tc.forward {
+			switch tc.next {
+			case "unchanged":
+				launchInWorktree("the converted merger's launch 2 at the head that launch 1 had", approved)
+			case "ordinary":
 				ordinary := h.Origin.Commit(t, clone, approved, "A commit that no delivery reported and nobody approved",
 					map[string]string{"unapproved.txt": "unapproved\n"})
 				h.Push(pull, ordinary)
@@ -238,29 +257,25 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 				if readiness.Ready || readiness.Reason != mergebot.LeftOutIssueAcceptanceNotPassed {
 					t.Fatalf("at the unapproved head %s the bot reads %+v; want it left out for %s", ordinary, readiness, mergebot.LeftOutIssueAcceptanceNotPassed)
 				}
-				return
-			}
-
-			newer := h.Origin.Commit(t, clone, base, "A newer main", map[string]string{"main.txt": "newer main\n"})
-			h.Origin.Git(t, clone, "push", "--quiet", "origin", newer+":refs/heads/main")
-			h.PushMain(base, newer)
-			h.Origin.Git(t, clone, "checkout", "--quiet", "--detach", approved)
-			h.Origin.Git(t, clone, "merge", "--quiet", "--no-ff", "--no-edit", newer)
-			forward := h.Origin.Git(t, clone, "rev-parse", "HEAD")
-			h.Origin.Push(t, clone, forward)
-			h.Push(pull, forward)
-			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
-			h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, newer, repo)
-			if results, _ := read("at the merge of main", forward, newer); !results.Read || !results.AcceptancePassed || len(results.Failing) != 0 {
-				t.Fatalf("at the merge of main %s the gate answers %+v; want acceptance passed and no failure", forward, results)
-			}
-			if carried := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_carried_heads
-				where issue_key = $1 and receipt_id = $2::uuid and head_sha = $3 and base_sha = $4`, issue, workReceipt, forward, newer); carried != 1 {
-				t.Fatalf("the gate carried the implementer's report %s to the merge of main %s %d times, want once", workReceipt, forward, carried)
-			}
-			confirmed := apitest.DecodeBody[report.Confirmation](t, launch("the converted merger's launch 2 at the merge of main", forward, http.StatusOK))
-			if p := confirmed.Placement; p == nil || p.Revision != forward || p.PullRequest != pull || p.Repository != repo {
-				t.Fatalf("the converted merger's launch 2 is placed at %+v, want %s#%d at %s", p, repo, pull, forward)
+			case "forward":
+				newer := h.Origin.Commit(t, clone, base, "A newer main", map[string]string{"main.txt": "newer main\n"})
+				h.Origin.Git(t, clone, "push", "--quiet", "origin", newer+":refs/heads/main")
+				h.PushMain(base, newer)
+				h.Origin.Git(t, clone, "checkout", "--quiet", "--detach", approved)
+				h.Origin.Git(t, clone, "merge", "--quiet", "--no-ff", "--no-edit", newer)
+				forward := h.Origin.Git(t, clone, "rev-parse", "HEAD")
+				h.Origin.Push(t, clone, forward)
+				h.Push(pull, forward)
+				apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
+				h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, newer, repo)
+				if results, _ := read("at the merge of main", forward, newer); !results.Read || !results.AcceptancePassed || len(results.Failing) != 0 {
+					t.Fatalf("at the merge of main %s the gate answers %+v; want acceptance passed and no failure", forward, results)
+				}
+				if carried := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_carried_heads
+					where issue_key = $1 and receipt_id = $2::uuid and head_sha = $3 and base_sha = $4`, issue, workReceipt, forward, newer); carried != 1 {
+					t.Fatalf("the gate carried the implementer's report %s to the merge of main %s %d times, want once", workReceipt, forward, carried)
+				}
+				launchInWorktree("the converted merger's launch 2 at the merge of main", forward)
 			}
 		})
 	}
