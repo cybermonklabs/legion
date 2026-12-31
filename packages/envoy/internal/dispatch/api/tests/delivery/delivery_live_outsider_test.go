@@ -31,27 +31,28 @@ import (
 // That member and another hold the timeline, the measures and the pipeline over real sockets, and so
 // does an agent of the listed member whose token names HUB alone. The listed member's timeline shows
 // VAULT's issue, its unowned P0, its component, its session, the group of that session and one of
-// HUB's, that session as the first or the last writer of two groups of HUB's sessions, the issue of
-// its pull request that waited for a deploy as the window began, and twelve pull requests that VAULT
+// HUB's, that session as the first or the last writer of two groups of HUB's sessions, the issue of its
+// pull request that waited for a deploy as the window began, and sixteen pull requests that VAULT
 // hides: by the issue of the delivery, of the stored head or of both, beside one of HUB's too, by a
-// link of VAULT's issue, alone, beside a link of HUB's or on a pull request of HUB's, or by a key in
-// the pull request's own title or branch, also one that no issue has, in small letters in a branch, or
-// beside a link of HUB's. Its pipeline counts the runs of three of those, by the run's pull request
-// number, by its commit alone, by its branch alone, or by one of these beside the other of a pull
-// request of HUB's, one of the three with its head stored under other letters of the repository's
+// link of VAULT's issue, alone, beside a link of HUB's or on a pull request of HUB's, to the pull
+// request itself, also with a slash at its end, to its files or to a comment or a review of it, or by a
+// key in the pull request's own title or branch, also one that no issue has, in small letters in a
+// branch, or beside a link of HUB's. Its pipeline counts the runs of three of those, by the run's pull
+// request number, by its commit alone, by its branch alone, or by one of these beside the other of a
+// pull request of HUB's, one of the three with its head stored under other letters of the repository's
 // name; two of no known pull request, by the commit and by the number; and two whose own branch names
 // VAULT's issue: in small letters on the commit of a pull request of HUB's, and with the number of one
 // that is not stored and that HUB's issue links. Each view tells the listed member the last error,
-// which names VAULT's issue. The outsider's and the agent's views show none of that, nor the key of
-// the VAULT parent that HUB's Fig repair has its priority from: they keep what HUB holds or alone
-// links, the group of HUB's session alone, the two groups that VAULT's session wrote to, without its
-// title and with that of HUB's session, the pull request of HUB's session in the other group under
-// that session's own title, HUB's pull request by VAULT's session without that session's title, the
-// pull request that names no issue, the runs of HUB's pull requests, by the number, the commit or the
-// branch, a failing job of both projects with HUB's run alone, HUB's slowest job alone, and that there
-// is an error. Another error of VAULT's, a P0, a merge, a new title of its session and a failed run
-// then reach the listed member, and no frame that the two others are sent up to HUB's next P0 and
-// failed run names them.
+// which names VAULT's issue. The outsider's and the agent's views show none of that, nor the key of the
+// VAULT parent that HUB's Fig repair has its priority from: they keep what HUB holds or alone links,
+// the group of HUB's session alone, the two groups that VAULT's session wrote to, without its title and
+// with that of HUB's session, the pull request of HUB's session in the other group under that session's
+// own title, HUB's pull request by VAULT's session without that session's title, the pull request that
+// names no issue, the runs of HUB's pull requests, by the number, the commit or the branch, a failing
+// job of both projects with HUB's run alone, HUB's slowest job alone, and that there is an error.
+// Another error of VAULT's, a P0, a merge, a new title of its session and a failed run then reach the
+// listed member, and no frame that the two others are sent up to HUB's next P0 and failed run names
+// them.
 func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T) {
 	t.Parallel()
 	world := newOutsiderViewWorld(t)
@@ -65,6 +66,9 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 	requireAllOf(t, "the listed member's timeline", listed.bodies["timeline"], append([]string{"no such session", "Mirabelle notes", `"priority_from":"` + world.outage + `"`}, world.shownToListed...))
 	requireAllOf(t, "the listed member's measures", listed.bodies["measures"], []string{`"key":"` + world.outage + `"`, "Axolotl", "no such session"})
 	requireAllOf(t, "the listed member's pipeline", listed.bodies["pipeline"], []string{"no such session"})
+	for view, body := range listed.bodies {
+		requireAllOf(t, "the listed member's "+view, body, []string{`"last_event_at":"`})
+	}
 	requireChecks(t, "the listed member's pipeline", listed.bodies["pipeline"], 2*measures.SlowestMinResults+12, []string{
 		"bilby suite: 1 of 1, last in " + outsiderRunURL(7103),
 		"degu suite: 1 of 1, last in " + outsiderRunURL(7106),
@@ -172,6 +176,23 @@ func TestAnErrorOfAProjectThatStartsWhileAPageIsOpenReachesNoOneOutsideIt(t *tes
 			}
 		})
 	}
+}
+
+func TestAReaderWhoSeesEveryProjectKeepsTheEventTimeWhileTheirAccessIsReadAgain(t *testing.T) {
+	t.Parallel()
+	world := newOutsiderViewWorld(t)
+	checks := pauseNotes(world.hub.Hub)
+	listed, _ := world.openAll(t)
+	world.hub.SettlePastQuiet(t)
+	listed.takeWhatWasSent(t)
+
+	check := checks.At(testserver.NoteIs("access check begin"))
+	world.makeVault(t, model.ProjectPrivate)
+	check.Wait(t, "of the check that VAULT's change owes")
+	apitest.SeedExec(t, world.rig.Database, "a GitHub event, and no error any more", `update delivery_settings set last_error = null, last_event_at = now()`)
+	listed.takeUntil(t, "freshness without the error", func(page *outsiderPage) bool { return page.frames[""] > 0 })
+	requireAllOf(t, "the listed member's freshness without the error", listed.taken[len(listed.taken)-1].sent, []string{`"last_event_at":"`, `"last_error":null`})
+	check.proceed()
 }
 
 // TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen: the members and the listed member's
@@ -494,7 +515,9 @@ func TestAPullRequestThatMovesBeforeItIsJudgedStaysOut(t *testing.T) {
 	world.makeVault(t, model.ProjectPrivate)
 	world.hearNotices(t)
 	moved := make(chan error, 1)
-	gate.Arm(func(query pgx.TraceQueryStartData) bool { return strings.Contains(query.SQL, "as given(number)") },
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.Contains(query.SQL, "split_part(substring(lower(link.url)")
+	},
 		func(ctx context.Context, _ *pgx.Conn) {
 			var deliveries, heads int
 			err := world.rig.Database.Pool.QueryRow(ctx, `
@@ -683,6 +706,33 @@ func TestARunningReadOfAProjectThatTurnsPrivateReachesNoOneOutsideIt(t *testing.
 			}
 		})
 	}
+}
+
+// TestAReaderWhoLeavesAPrivateProjectWhileACheckMovesThemIsSentNothingOfIt: VAULT is private and the listed member's
+// three views are made. The outsider comes onto VAULT's list, and the check that this owes has read what they see now
+// when they are taken off it again. That check then moves them into the listed member's views, and none of the bodies
+// kept there reaches them.
+func TestAReaderWhoLeavesAPrivateProjectWhileACheckMovesThemIsSentNothingOfIt(t *testing.T) {
+	t.Parallel()
+	world := newOutsiderViewWorld(t)
+	pause := pauseNotes(world.hub.Hub)
+	world.makeVault(t, model.ProjectPrivate)
+	_, outsiders := world.openAll(t)
+	world.hub.SettlePastQuiet(t)
+	outsider := outsiders[0]
+	outsider.takeWhatWasSent(t)
+
+	check := pause.At(testserver.NoteIs("readers read"))
+	world.listForVault(t, outsideMember)
+	check.Wait(t, "of the check that the outsider's place on VAULT's list owes")
+	epoch := api.ServerSocketAccessForTest(world.rig.Served).Epoch()
+	apitest.AccessWrite(t, world.rig.Database, "take the outsider off VAULT's list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, world.hub.Deps.Events, "VAULT", access.PrincipalPerson, outsideMember, model.Actor{Kind: "user", ID: listedMember})
+		return err
+	})
+	testwait.Receive(t, "the access notice to invalidate the socket epoch", epoch)
+	check.proceed()
+	outsider.takeWithout(t, world.vaultMarkers, "views after they left VAULT's list", cameEach)
 }
 
 // TestASessionFindsItselfInItsOwnDeliveryViewsAndNoOtherReaderDoes: VAULT is private, and one of its
