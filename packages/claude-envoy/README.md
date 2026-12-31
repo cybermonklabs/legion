@@ -1202,8 +1202,9 @@ the socket is: a Legion pane under tmux, whose `CLAUDE_CONFIG_DIR` is
 together are longer than 54 bytes, and its socket goes under its home's `.claude`. A session
 whose every base passes the bound gets no link, with the reason on stderr, never a base other
 users share. One link serves one mod: the first mod instance to name itself holds it, and a
-second Claude Code process booted on the same session id is refused and stops, so one
-conversation is in the live view and a person's Send has one place to go.
+second Claude Code process on the same session id is refused and does not ask there again while
+it stays in that session, so one conversation is in the live view and a person's Send has one
+place to go.
 
 The mod starts separate event and request workers from `session.start`.
 Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.
@@ -1213,10 +1214,28 @@ An event over the limit alone goes without the bytes of its pictures and documen
 An event that is still over the limit keeps the first 65,536 and the last 1,024 characters of each long text, with the count of the characters left out between them.
 If even that is too large, the event carries one text that names its size.
 Both workers share one reconnect attempt.
-After about half a minute without a server the mod drops its queued events, and a person's words enter the conversation without waiting for a record.
+Words that a person types in the terminal need no record, so they enter the conversation with or without a server.
+They wait only while the mod writes a held message again, and without a server for about half a minute at most.
+The line of a message from Dispatch or Envoy waits until the server answers that it may enter.
+After about half a minute without a server a fixed text enters in place of its words, and the mod or the next server brings the message again (`UNSAVED_ROW`).
+For a guarded Send that text says that the session could not take the message (`UNTAKEN_ROW`).
 In a terminal the mod then looks for a server every 5 s (`AWAY_PROBE_MS`), since a person can start the plugin's server again at any time.
+Its events wait for that server in order, the newest 2,048 of them (`EVENT_QUEUE_MAX`).
+While no server is there, a new snapshot of a step takes the place of the one queued just before it, so a long answer pushes nothing else out.
 It takes a server that it finds twice in a row, so a server of another Claude Code process on the same session goes to the mod of that process first.
-A headless session stops looking, since a wait of the mod could hold its exit.
+A server binds the socket of the session in which Claude Code is when the server starts, and it stays there when Claude Code goes on to another session.
+So the mod looks at the socket of each session that it has been in.
+The server's answer to that look names the session in which its own Claude Code is now (`sessionId`), read each time from the `session-id` file that the SessionStart hook writes.
+On the socket of its present session the mod takes any server.
+On each other socket it takes only a server that names the mod's present session, since a server of another terminal can be there.
+A server that cannot read that file names no session.
+A mod that a server refuses leaves that socket out of its search, and with no other socket left it waits for the next session.
+A wait that is cut off does not end the search: the mod looks and waits again, and after two such waits in a row it looks again only at the session's next event.
+Each new connection begins with a `session-id` event that names the session of the oldest waiting event, or the current session where none waits, since the server can be new and the event of a `/clear` can be gone.
+A server leaves out a `session-id` that names the session it already has.
+A headless session stops looking and drops its queued events, since a wait of the mod could hold its exit.
+The end of a session stops the search and its wait at once; a `/clear` or a resume goes on with it.
+What the mod gives back names the token of each delivery (`tokens`), so a server that started since then does not take it for its own delivery of the same message.
 The request worker consumes each poll response before starting another poll, without abandoning requests or repeating session operations.
 The server holds a poll it has nothing to hand out for 5 s (`MOD_POLL_HOLD_MS`).
 Claude Code run headless (`claude -p`) waits for the poll in flight before it starts a turn queued behind another and before it exits.

@@ -32,6 +32,7 @@ import {
   startModLink,
 } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
+import { writeSessionHandoff } from "../src/session-identity"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
@@ -354,6 +355,24 @@ test("refuses a socket a live link already answers, and leaves that link serving
     status: 200,
     body: { link: MOD_HEALTH_MARKER },
   })
+})
+
+test("the liveness answer names the session of the handoff file at each probe, and none where that file is not there or can't be read", async () => {
+  const dir = await directory()
+  const handoffFile = join(dir, "session-id")
+  const env = { XDG_RUNTIME_DIR: dir }
+  const link = await startModLink({ sessionId: "s16", env, handoffFile })
+  links.push(link)
+  const probed = () => call(link.socketPath, "GET", MOD_ROUTE_HEALTH)
+  const unnamed = { status: 200, body: { link: MOD_HEALTH_MARKER } }
+  expect(await probed()).toEqual(unnamed)
+  for (const sessionId of ["s16", "s17"]) {
+    await writeSessionHandoff(handoffFile, sessionId)
+    expect(await probed()).toEqual({ status: 200, body: { link: MOD_HEALTH_MARKER, sessionId } })
+  }
+  await rm(handoffFile)
+  await mkdir(handoffFile)
+  expect(await probed()).toEqual(unnamed)
 })
 
 test("a request is handed to the next poll and resolves with the value the mod answers", async () => {

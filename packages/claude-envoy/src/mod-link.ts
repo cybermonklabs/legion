@@ -36,6 +36,7 @@ import {
   type ModRowAttributionAnswer,
   resolveModSocketPath,
 } from "../hooks/mod-protocol"
+import { readSessionHandoff } from "./session-identity"
 import { shorterInterval } from "./shorter-interval"
 
 const MOD_REQUEST_TIMEOUT_MS = 30_000
@@ -79,6 +80,7 @@ export interface ModLink {
 export interface ModLinkOptions {
   readonly sessionId: string
   readonly env: Readonly<Record<string, string | undefined>>
+  readonly handoffFile?: string
   readonly warn?: (text: string) => void
   readonly attribute?: (row: ModRowAttribution) => Promise<ModRowAttributionAnswer>
 }
@@ -357,7 +359,11 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   const serve = async (incoming: IncomingMessage, response: ServerResponse): Promise<void> => {
     const route = (incoming.url ?? "").split("?")[0]
     if (route === MOD_ROUTE_HEALTH && incoming.method === "GET") {
-      answerJson(response, 200, { link: MOD_HEALTH_MARKER } satisfies ModHealthBody)
+      const sessionId =
+        options.handoffFile === undefined
+          ? undefined
+          : await readSessionHandoff(options.handoffFile).catch(() => undefined)
+      answerJson(response, 200, { link: MOD_HEALTH_MARKER, sessionId } satisfies ModHealthBody)
       return
     }
     if (
@@ -376,7 +382,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       instance ??= mod
       if (instance !== mod) {
         warn(
-          `a second Claude Code mod (${mod}) posted to a link mod ${instance} holds, so two processes booted on one session id; it is refused and stops (${socketPath})`,
+          `a second Claude Code mod (${mod}) posted to a link mod ${instance} holds, so two processes booted on one session id; it is refused (${socketPath})`,
         )
         answerJson(response, MOD_STATUS_TAKEN, {
           error: `this session's link belongs to mod ${instance}`,
@@ -411,6 +417,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
         return
       }
       for (const event of events) {
+        if (event.kind === "session-id" && event.sessionId === reportedSessionId) continue
         if (event.kind === "hello" || event.kind === "session-id") reportSessionId(event.sessionId)
         if (event.kind === "turn-complete") turnEnded()
         stream.push(event)

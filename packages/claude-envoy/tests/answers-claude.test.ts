@@ -1753,10 +1753,9 @@ describe("over NATS", () => {
     await host.end()
   }
 
-  test.skipIf(skipped).each([
-    "once the turn has ended",
-    "while the model's next request is open",
-  ] as const)(
+  test
+    .skipIf(skipped)
+    .each(["once the turn has ended", "while the model's next request is open"] as const)(
     "a person's message whose line comes while the plugin's server is dead, and that comes again to a new server %s, stands in the conversation once",
     async (when) => {
       const setup = await realSetUp()
