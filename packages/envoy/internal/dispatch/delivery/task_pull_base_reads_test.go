@@ -349,9 +349,8 @@ func assertTaskBoundMergedPullBaseRetry(t *testing.T, repo string, number int, r
 			values (lower($1), $2)`, repo, number); err != nil {
 			t.Fatalf("mark the settled head as carrying result-read IDs: %v", err)
 		}
-		key := fmt.Sprintf("%s#%d", repo, number)
-		version := rowVersions(t, ctx, pool)[key]
-		if err := UpsertPullRequestHead(withReceivedAt(ctx, readAt.Add(time.Second)), pool, nil, envelope); err != nil {
+		written, err := upsertPullRequestHead(withReceivedAt(ctx, readAt.Add(time.Second)), pool, nil, envelope)
+		if err != nil {
 			t.Fatalf("replay the exact event against the settled head: %v", err)
 		}
 		var marked bool
@@ -359,9 +358,10 @@ func assertTaskBoundMergedPullBaseRetry(t *testing.T, repo string, number int, r
 			where repo = lower($1) and number = $2)`, repo, number).Scan(&marked); err != nil || marked {
 			t.Fatalf("the exact settled event did not confirm the stored IDs: mark remains %t, err = %v", marked, err)
 		}
-		if got := rowVersions(t, ctx, pool)[key]; got != version {
-			t.Fatalf("confirming the settled event rewrote the head: version %s became %s", version, got)
+		if written.applied || written.overtaken || written.refused {
+			t.Fatalf("the settled replay should confirm the stored IDs without applying a head observation: %+v", written)
 		}
+		requirePullProviderIDs(t, ctx, pool, repo, number, repositoryID, testPullRequestID(repo, number))
 	}
 	assertStored(knownNumber, "main", knownIssue)
 	if after := rowVersions(t, ctx, pool)[knownKey]; after != knownVersion {
