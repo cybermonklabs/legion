@@ -526,13 +526,26 @@ impl Reads {
         if self.taken.insert(maker, taken) == Some(taken) {
             return;
         }
-        // The paths are at hand here, as this goes through all of them.
-        match records.windows(2).all(|two| left::leaves_nothing(&two[0].outputs, &two[1].outputs)) {
-            true => self.unlike.remove(&maker),
-            false => self.unlike.insert(maker),
+        // Nearly all results of a unit have their outputs at the same places, and of those that follow each other and do so one says
+        // it all. The paths are at hand here, as this goes through all of them.
+        let (mut newer, mut is_unlike, mut is_taken): (Option<&BTreeMap<String, Kept>>, _, _) = (None, false, false);
+        let mut done = Vec::new();
+        for record in records {
+            if let Some(newer) = newer.replace(&record.outputs)
+                && !left::are_alike(newer, &record.outputs)
+            {
+                is_unlike = is_unlike || !left::leaves_nothing(newer, &record.outputs);
+                is_taken = false;
+            }
+            if record.ended == Ended::Done && !std::mem::replace(&mut is_taken, true) {
+                done.push(&record.outputs);
+            }
+        }
+        match is_unlike {
+            false => self.unlike.remove(&maker),
+            true => self.unlike.insert(maker),
         };
-        let done = records.iter().filter(|record| record.ended == Ended::Done);
-        for kept in done.flat_map(|record| record.outputs.values()) {
+        for kept in done.into_iter().flat_map(BTreeMap::values) {
             let Kept::Path(path, _) = kept else { continue };
             if let Some((places, name)) = dirs.of(&mut self.made, path) {
                 for dir in places {
@@ -682,6 +695,7 @@ impl Reads {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Record;
 
     const PATHS: [&str; 7] = ["a", "a/b", "a/b/c", "a-b", "a-b/c", "ab", "d/e"];
 
@@ -740,6 +754,72 @@ mod tests {
         assert!(reads.of_answers(&store, &world, [unit].iter(), &rests).is_empty() && reads.left_out);
         drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Four results of a unit in each order, each with one of these outputs, whole or not. What is taken of them is what each whole
+    /// one has, also where one between two alike ones has something else or is not whole.
+    #[test]
+    fn of_results_with_the_same_places_nothing_is_lost() {
+        let root = std::env::temp_dir().join(format!("incremental-reads-alike-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = |path: &str, content: &str| (path.to_owned(), Kept::Path(path.into(), content.to_owned()));
+        let kinds = [
+            vec![path("out/a", "1")],
+            vec![path("out/a", "2"), path("out/b", "1")],
+            vec![path("out/b", "1")],
+            vec![("text".to_owned(), Kept::Text("1".to_owned()))],
+        ];
+        let count = kinds.len() * 2;
+        let mut unlike = 0;
+        for number in 0..count.pow(4) {
+            let dir = root.join(number.to_string());
+            let (mut store, world) = (Store::open(&dir).unwrap(), World::new(&root));
+            let maker = Rc::new(crate::store::Maker::default());
+            let may = Question::MayKeep("a".to_owned());
+            let first: Rc<[NoteNo]> = [may, Question::Asks("a".to_owned())]
+                .map(|question| store.facts.note(question, crate::message::Answer::Absent))
+                .into();
+            let results: Vec<(usize, bool)> =
+                (0..4).map(|turn| number / count.pow(turn) % count).map(|one| (one / 2, one % 2 == 0)).collect();
+            for (kind, is_whole) in &results {
+                let record = Record {
+                    id: String::new(),
+                    of: None,
+                    unit: "a".to_owned(),
+                    maker: maker.clone(),
+                    at_ms: 0,
+                    standpoint: None,
+                    under: 0,
+                    took_ms: 0,
+                    ended: if *is_whole { Ended::Done } else { Ended::Failed },
+                    complete: crate::message::Complete::Yes,
+                    observed_by: None,
+                    outputs: kinds[*kind].iter().cloned().collect(),
+                    notes: vec![first.clone()],
+                    sees: None,
+                    carried: Vec::new(),
+                };
+                store.write(&maker, vec![record]).unwrap();
+            }
+            let mut reads = Reads::default();
+            reads.take_all(&store, &world, ["a"].into_iter());
+            let outputs = |kind: usize| -> BTreeMap<String, Kept> { kinds[kind].iter().cloned().collect() };
+            for name in ["out/a", "out/b"] {
+                let has = results.iter().any(|(kind, is_whole)| *is_whole && outputs(*kind).contains_key(name));
+                assert_eq!(
+                    !reads.made.at(root.join(name).as_os_str().as_bytes()).is_empty(),
+                    has,
+                    "{name} {results:?}"
+                );
+            }
+            // The newest is the last one that was written.
+            let leaves = results.windows(2).any(|two| !left::leaves_nothing(&outputs(two[1].0), &outputs(two[0].0)));
+            assert_eq!(reads.last_of_equals(&store, "a").is_none(), leaves, "{results:?}");
+            unlike += usize::from(leaves);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(unlike > 1000 && unlike < 4096, "{unlike}");
     }
 
     /// Three outputs at each of these paths in each order, of two makers. All is asked after each of them, so that what was
