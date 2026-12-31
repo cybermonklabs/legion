@@ -663,6 +663,7 @@ export function useAskAnswerForm({
     mutation.reset();
     setChanging(false);
     setCancelled(true);
+    submitGuard.cancelled();
   };
   useEffect(() => {
     if (!initiallyChanging || initialChangeConsumed.current) return;
@@ -801,6 +802,7 @@ export function useAskAnswerForm({
   };
 
   const clearChoice = () => {
+    submitGuard.cancelled();
     setQuestionChoice(false);
     setSelected([]);
     setOtherSelected(false);
