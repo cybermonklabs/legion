@@ -1,14 +1,20 @@
 import type { Fragment, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import { Selection, TextSelection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { initProseMirrorDoc, updateYFragment, ySyncPluginKey } from "y-prosemirror";
+import {
+  initProseMirrorDoc,
+  updateYFragment,
+  ySyncPluginKey,
+  yXmlFragmentToProsemirrorJSON,
+} from "y-prosemirror";
 import type * as Y from "yjs";
 
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { fragmentDiff } from "./fragment-diff";
 import { DOCUMENT_LOAD_META } from "./table-editing";
+import { publishUndrawnBlocks, type UndrawnNode, undrawnBlocksChanged } from "./undrawn-blocks";
 
-// biome-ignore lint/suspicious/noExplicitAny: y-prosemirror's own key type, for the reason above.
+// biome-ignore lint/suspicious/noExplicitAny: y-prosemirror's own key type.
 export type ProsemirrorMapping = Map<Y.AbstractType<any>, ProseMirrorNode | ProseMirrorNode[]>;
 
 interface BindingMetadata {
@@ -368,6 +374,7 @@ export async function buildTheDocumentInBatches({
     transaction: Y.Transaction
   ): void => {
     if (transaction.origin === ySyncPluginKey || view.isDestroyed) return;
+    undrawnBlocksChanged(view);
     writing = true;
     try {
       readThePage(view);
@@ -395,9 +402,17 @@ export async function buildTheDocumentInBatches({
     if (!watching) return;
     watching = false;
     fragment.unobserveDeep(applyTheirChange);
+    publishUndrawnBlocks(view, null);
     view.dispatch = dispatch;
   };
 
+  publishUndrawnBlocks(
+    view,
+    () =>
+      yXmlFragmentToProsemirrorJSON(
+        windowOnto(fragment, fragment.slice(built) as Block[])
+      ) as UndrawnNode
+  );
   fragment.observeDeep(applyTheirChange);
   try {
     let take = FIRST_BATCH_BLOCKS;
@@ -411,6 +426,7 @@ export async function buildTheDocumentInBatches({
       const content = convert(batch);
       built += content.childCount;
       place(content, batchesDone === 0);
+      undrawnBlocksChanged(view);
       if (batch.length > 0 && !open) {
         open = true;
         installTheWritePath();

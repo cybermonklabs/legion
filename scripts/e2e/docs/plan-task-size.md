@@ -78,7 +78,7 @@ for version in 18 19; do
     '{Replace: {($source): $replacement}}' > "$scratch/overlay-$version.json"
   go -C packages/envoy build -tags testhooks -overlay "$scratch/overlay-$version.json" -o "$scratch/dispatch-$version" ./cmd/dispatch
 done
-go -C packages/daemon test -c -tags e2e -o "$scratch/size.test" ./internal/daemon
+go -C packages/daemon test -c $(packages/envoy/scripts/nats-server-stamp.sh) -tags e2e -o "$scratch/size.test" ./internal/daemon
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   LEGION_E2E_SIZE_V16_BINARY="$scratch/v16-dispatch" \
   LEGION_E2E_SIZE_READER_BINARY="$scratch/dispatch-18" \
