@@ -563,7 +563,7 @@ func capCompletionSnapshots(c *capChoices, scenario string) (mergewindow.Snapsho
 			queue := slices.Clone(entries)
 			prs := []mergewindow.PullRequest{known(10)}
 			for k, place := range places {
-				p := pull(11+k, issueAt("ACME", place), func(p *mergewindow.PullRequest) { p.Approvals = nil })
+				p := pull(11+k, issueAt("ACME", place), capNoApproval.apply)
 				switch {
 				case read:
 					p.Unread = []string{mergewindow.UnreadQueue}
@@ -725,7 +725,7 @@ func checkCapPlaceTrials(t *testing.T, trials []capPlaceTrial, first int) {
 			if wrong && oracle.wrongPass+oracle.wrongWait < 3 {
 				var prs []string
 				for _, p := range s.PullRequests {
-					prs = append(prs, fmt.Sprintf("#%d %s %s<-%s %s approved=%t unread=%v", p.Number, p.Head, p.BaseRef, p.HeadRef, p.Rank.IssueKey, len(p.Approvals) > 0, p.Unread))
+					prs = append(prs, fmt.Sprintf("#%d %s %s<-%s %s approved=%t unread=%v", p.Number, p.Head, p.BaseRef, p.HeadRef, p.Rank.IssueKey, p.GitHubReadiness != nil && p.GitHubReadiness.Review == "APPROVED", p.Unread))
 				}
 				t.Logf("trial %d: cap %d, queue %v, conflicts %v, pull requests %q", iter, s.QueueCap, s.Queue, c.edges, prs)
 			}

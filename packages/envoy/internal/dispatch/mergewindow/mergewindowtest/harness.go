@@ -1872,8 +1872,6 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// installationPermissions is the fake App installation's grant. The caller holds g.mu.
-
 func (g *GitHub) latestCheckName(id int64) string {
 	for _, run := range g.posted {
 		if run.Method == http.MethodPost && run.ID == id {

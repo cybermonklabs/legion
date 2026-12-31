@@ -1049,7 +1049,7 @@ func TestQueueCapReadsTheUnreadQueuePlaceOfAPullRequestWithNoPlace(t *testing.T)
 	t.Parallel()
 	subject := pull(10, issueAt("ACME", 25))
 	other := func(n int, edit func(*mergewindow.PullRequest)) mergewindow.PullRequest {
-		return pull(n, issueAt("ACME", n), func(p *mergewindow.PullRequest) { p.Approvals = nil }, edit)
+		return pull(n, issueAt("ACME", n), reviewRequired, edit)
 	}
 	moving := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} }
 	replays := func(t *testing.T, s mergewindow.Snapshot, want ...string) {
