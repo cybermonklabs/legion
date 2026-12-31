@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -79,6 +80,7 @@ type AppContext struct {
 	now                            func() time.Time
 	cspReports, cspReportsRefused  *metrics.Counter
 	conversationFrame              string
+	conversationTreeOff            bool
 	rumScript                      []byte
 	rumIntakeURL                   url.URL
 }
@@ -142,6 +144,7 @@ type AppContextOptions struct {
 	Telemetry                *telemetry.Reader
 	TrustedProxyRanges       []netip.Prefix
 	ConversationFrameOrigins []string
+	ConversationTreeOff      bool
 	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
 	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
 	// answer.
@@ -278,32 +281,33 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		rumIntakeURL = url.URL{Scheme: opts.RUM.IntakeOrigin.Scheme, Host: opts.RUM.IntakeOrigin.Host, Path: rumIntakePath}
 	}
 	return &AppContext{
-		SigningKey:        opts.SigningKey,
-		WebDistDir:        opts.WebDistDir,
-		AssetStore:        opts.AssetStore,
-		Sessions:          opts.Sessions,
-		People:            opts.People,
-		Identity:          opts.Identity,
-		Store:             opts.Store,
-		SignIn:            opts.SignIn,
-		SignInRule:        opts.SignInRule,
-		GitHubLink:        opts.GitHubLink,
-		gitHubFacts:       opts.GitHubFacts,
-		principals:        principals,
-		InsecureCookie:    opts.InsecureCookie,
-		devSignInHost:     devSignInHost,
-		devSignInOrigin:   devSignInOrigin,
-		hosts:             hosts,
-		trustedProxies:    opts.TrustedProxyRanges,
-		apiDeps:           apiDeps,
-		eventHead:         eventHead,
-		lifetime:          opts.Lifetime,
-		apiV1End:          opts.APIV1End,
-		cspReports:        cspReports,
-		cspReportsRefused: cspReportsRefused,
-		conversationFrame: conversationFrame,
-		rumScript:         rumScript,
-		rumIntakeURL:      rumIntakeURL,
+		SigningKey:          opts.SigningKey,
+		WebDistDir:          opts.WebDistDir,
+		AssetStore:          opts.AssetStore,
+		Sessions:            opts.Sessions,
+		People:              opts.People,
+		Identity:            opts.Identity,
+		Store:               opts.Store,
+		SignIn:              opts.SignIn,
+		SignInRule:          opts.SignInRule,
+		GitHubLink:          opts.GitHubLink,
+		gitHubFacts:         opts.GitHubFacts,
+		principals:          principals,
+		InsecureCookie:      opts.InsecureCookie,
+		devSignInHost:       devSignInHost,
+		devSignInOrigin:     devSignInOrigin,
+		hosts:               hosts,
+		trustedProxies:      opts.TrustedProxyRanges,
+		apiDeps:             apiDeps,
+		eventHead:           eventHead,
+		lifetime:            opts.Lifetime,
+		apiV1End:            opts.APIV1End,
+		cspReports:          cspReports,
+		cspReportsRefused:   cspReportsRefused,
+		conversationFrame:   conversationFrame,
+		conversationTreeOff: opts.ConversationTreeOff,
+		rumScript:           rumScript,
+		rumIntakeURL:        rumIntakeURL,
 	}, nil
 }
 
@@ -604,16 +608,21 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
-	core.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+	core.WriteJSON(w, http.StatusOK, okAnswer{OK: true})
+}
+
+type okAnswer struct {
+	OK bool `json:"ok"`
 }
 
 type whoamiAnswer struct {
-	EventHead    string   `json:"event_head"`
-	Former       bool     `json:"former,omitempty"`
-	Kind         string   `json:"kind"`
-	Login        string   `json:"login"`
-	Origins      []string `json:"origins,omitempty"`
-	PrincipalKey string   `json:"principal_key,omitempty"`
+	ConversationTreeOff bool     `json:"conversation_tree_off,omitempty"`
+	EventHead           string   `json:"event_head"`
+	Former              bool     `json:"former,omitempty"`
+	Kind                string   `json:"kind"`
+	Login               string   `json:"login"`
+	Origins             []string `json:"origins,omitempty"`
+	PrincipalKey        string   `json:"principal_key,omitempty"`
 }
 
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
@@ -626,7 +635,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
-	answer := whoamiAnswer{Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	answer := whoamiAnswer{ConversationTreeOff: r.ctx.conversationTreeOff, Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
 	if signIn {
 		principal, verified, err := r.principalOf(req, email)
 		if err != nil {
@@ -1047,16 +1056,21 @@ func contentType(path string) string {
 }
 
 func writeNoRoute(w http.ResponseWriter, req *http.Request) {
-	code, status, hint := apicode.NotFound.V1Name(), apicode.NotFound.V1Status(), "GET /api/v1 lists every route"
-	if isReservedPath(filepath.Clean("/"+req.URL.Path), apiV2Roots) {
-		code, status, hint = apicode.NoRoute.Name(), apicode.NoRoute.Status(), "GET /api/v2 lists every route"
+	form := routeRefusalForm(req)
+	code, hint := apicode.NotFound, "GET /api/v1 lists every route"
+	if form == apirefusal.V2 {
+		code, hint = apicode.NoRoute, "GET /api/v2 lists every route"
 	}
 	w.Header().Set("Connection", "close")
-	core.WriteJSON(w, status, map[string]string{
-		"code":  code,
-		"error": "no route for " + req.Method + " " + req.URL.Path,
-		"hint":  hint,
+	apirefusal.WriteBody(w, req, form, code, 0, func(name string) any {
+		return hintedBody{Code: name, Error: "no route for " + req.Method + " " + req.URL.Path, Hint: hint}
 	})
+}
+
+type hintedBody struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
+	Hint  string `json:"hint"`
 }
 
 func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
@@ -1179,11 +1193,14 @@ func writeCodeError(w http.ResponseWriter, status int, message, code string) {
 }
 
 func writeAPIRefusal(w http.ResponseWriter, req *http.Request, code apicode.Code, message string) {
-	name, status := code.V1Name(), code.V1Status()
+	apirefusal.Write(w, req, routeRefusalForm(req), code, message)
+}
+
+func routeRefusalForm(req *http.Request) apirefusal.Form {
 	if isReservedPath(filepath.Clean("/"+req.URL.Path), apiV2Roots) {
-		name, status = code.Name(), code.Status()
+		return apirefusal.V2
 	}
-	writeCodeError(w, status, message, name)
+	return apirefusal.V1
 }
 
 var apiV1DeprecatedAt = time.Date(2026, time.November, 28, 0, 0, 0, 0, time.UTC)

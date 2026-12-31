@@ -1,6 +1,5 @@
 ["TestACommentDeleteMadeForARunNamesTheCommentChangedByIt"]	300
 ["TestAFrameOfARunWithNoNodeWritesTheNodeFirst"]	300
-["TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay"]	300
 ["TestAGoingRequestRecordsItsWindowAndReadsBack"]	300
 ["TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner"]	300
 ["TestAGoingRunTakesNoFrameOnceItHasEnded"]	300
@@ -65,5 +64,5 @@
 ["TestThePassageIsCutToRunes"]	300
 ["TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas"]	300
 ["TestTheSweepReadsOfTheRunsPastTheHourAreBounded"]	300
-["TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2"]	300
+["TestTheV2ClaimFollowAndResolveCallsRunAgainstV2"]	300
 ["TestTwoWritersAppendingFramesOfOneRunTakeGaplessSequences"]	300

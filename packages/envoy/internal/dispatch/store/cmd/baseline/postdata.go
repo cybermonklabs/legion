@@ -15,10 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func dumpPostData(ctx context.Context, databaseURL string, recompute []string) (string, error) {
+func dumpPostData(ctx context.Context, databaseURL string, recompute []string) (objects, rights string, err error) {
 	scratch, err := os.MkdirTemp("", "baseline-post-data-*")
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	archive := filepath.Join(scratch, "post-data.dump")
@@ -26,35 +26,38 @@ func dumpPostData(ctx context.Context, databaseURL string, recompute []string) (
 		Program: "pg_dump", Shown: "--section=post-data --format=custom of the database", DatabaseURL: databaseURL,
 		Args: append(slices.Clone(dumpFlags), "--section=post-data", "--format=custom", "--file="+archive),
 	}); err != nil {
-		return "", err
+		return "", "", err
 	}
 	list, err := dbcompare.Client(ctx, dbcompare.Command{Program: "pg_restore", Shown: "--list of the post-data archive", Args: []string{"--list", archive}})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	built, err := indexesBuilt(ctx, databaseURL)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	builders, rest, err := splitPostData(list, built)
+	lists, err := splitPostData(list, built)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	first, err := restoreText(ctx, archive, filepath.Join(scratch, "builders.list"), builders)
+	builders, err := restoreText(ctx, archive, filepath.Join(scratch, "builders.list"), lists.builders)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	second, err := restoreText(ctx, archive, filepath.Join(scratch, "rest.list"), rest)
+	rest, err := restoreText(ctx, archive, filepath.Join(scratch, "rest.list"), lists.rest)
 	if err != nil {
-		return "", err
+		return "", "", err
+	}
+	if rights, err = restoreText(ctx, archive, filepath.Join(scratch, "rights.list"), lists.rights); err != nil {
+		return "", "", err
 	}
 	var text strings.Builder
-	text.WriteString(first)
+	text.WriteString(builders)
 	for _, statement := range recompute {
 		text.WriteString(statement + "\n")
 	}
-	text.WriteString(second)
-	return text.String(), nil
+	text.WriteString(rest)
+	return text.String(), rights, nil
 }
 
 func restoreText(ctx context.Context, archive, listFile, list string) (string, error) {
@@ -71,27 +74,33 @@ func restoreText(ctx context.Context, archive, listFile, list string) (string, e
 	return withoutSessionLines(text)
 }
 
-func splitPostData(list string, built map[catalogRow]uint32) (builders, rest string, err error) {
+type postDataLists struct{ builders, rest, rights string }
+
+func splitPostData(list string, built map[catalogRow]uint32) (postDataLists, error) {
 	type entry struct {
 		line  string
 		index uint32
 	}
-	var first, second strings.Builder
+	var first, second, third strings.Builder
 	var found []entry
 	for line := range strings.Lines(list) {
 		if strings.HasPrefix(line, ";") || strings.TrimSpace(line) == "" {
 			first.WriteString(line)
 			second.WriteString(line)
+			third.WriteString(line)
 			continue
 		}
 		var id int
 		var row catalogRow
-		if _, err := fmt.Sscanf(line, "%d; %d %d", &id, &row.catalog, &row.row); err != nil {
-			return "", "", fmt.Errorf("read the archive's list line %q: %w", strings.TrimSpace(line), err)
+		var kind string
+		if _, err := fmt.Sscanf(line, "%d; %d %d %s", &id, &row.catalog, &row.row, &kind); err != nil {
+			return postDataLists{}, fmt.Errorf("read the archive's list line %q: %w", strings.TrimSpace(line), err)
 		}
 		if index, ok := built[row]; ok {
 			found = append(found, entry{line, index})
-		} else {
+		} else if kind == "ACL" {
+			third.WriteString(line)
+		} else if row.catalog != pgDefaultACL {
 			second.WriteString(line)
 		}
 	}
@@ -99,10 +108,12 @@ func splitPostData(list string, built map[catalogRow]uint32) (builders, rest str
 	for _, e := range found {
 		first.WriteString(e.line)
 	}
-	return first.String(), second.String(), nil
+	return postDataLists{builders: first.String(), rest: second.String(), rights: third.String()}, nil
 }
 
 type catalogRow struct{ catalog, row uint32 }
+
+const pgDefaultACL = 826
 
 func indexesBuilt(ctx context.Context, databaseURL string) (map[catalogRow]uint32, error) {
 	conn, err := testdb.Connect(ctx, urlFlag, databaseURL)

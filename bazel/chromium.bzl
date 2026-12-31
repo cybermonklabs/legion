@@ -23,7 +23,7 @@ filegroup(
         "runtime/lib/x86_64-linux-gnu/**",
         "runtime/usr/lib/x86_64-linux-gnu/**",
         "{fonts}/**/*.ttf",
-    ] + {data}),
+    ] + {data}, exclude = {excluded}) + {included},
     target_compatible_with = [
         "@platforms//cpu:x86_64",
         "@platforms//os:linux",
@@ -61,6 +61,7 @@ unset FONTCONFIG_PATH FONTCONFIG_SYSROOT
 """
 
 _DEBIAN_FONTS = "runtime/usr/share/fonts"
+_GSTREAMER_PLUGINS = "runtime/usr/lib/x86_64-linux-gnu/gstreamer-1.0"
 
 def _extract_deb(rctx, package, archive):
     digest = archive["sha256"]
@@ -116,8 +117,19 @@ def _playwright_browsers_impl(rctx):
         rctx.rename(_DEBIAN_FONTS, fonts)
     rctx.file("fonts.conf", _FONTS_CONF.format(fonts = fonts), executable = False)
     directories = ["%s/**" % directory for directory in sorted(rctx.attr.archives.keys())]
-    data = ["%s/**" % path for path in sorted(rctx.attr.env.values())]
-    rctx.file("BUILD.bazel", _BUILD.format(directories = json.encode(directories), data = json.encode(data), fonts = fonts))
+    plugins = rctx.attr.plugin_files
+    data = [
+        "%s/**" % path
+        for path in sorted(rctx.attr.env.values())
+        if not (plugins and path == _GSTREAMER_PLUGINS)
+    ]
+    rctx.file("BUILD.bazel", _BUILD.format(
+        directories = json.encode(directories),
+        data = json.encode(data),
+        fonts = fonts,
+        excluded = json.encode([_GSTREAMER_PLUGINS + "/**"] if plugins else []),
+        included = json.encode([_GSTREAMER_PLUGINS + "/" + name for name in plugins]),
+    ))
 
 _playwright_browsers = repository_rule(
     implementation = _playwright_browsers_impl,
@@ -134,6 +146,9 @@ _playwright_browsers = repository_rule(
         ),
         "library_path_scripts": attr.string_list(
             doc = "Programs that are the archive's own shell launchers and assign LD_LIBRARY_PATH; each assignment keeps the declared library path after the archive's directories.",
+        ),
+        "plugin_files": attr.string_list(
+            doc = "Exact GStreamer plugins to include instead of scanning unrelated plugins.",
         ),
         "programs": attr.string_list(
             mandatory = True,
@@ -228,10 +243,24 @@ def _webkit_impl(module_ctx):
             ],
         }),
         env = {
+            "GST_PLUGIN_PATH_1_0": _GSTREAMER_PLUGINS,
+            "GST_PLUGIN_SYSTEM_PATH_1_0": _GSTREAMER_PLUGINS,
             "LIBGL_DRIVERS_PATH": "runtime/usr/lib/x86_64-linux-gnu/dri",
             "__EGL_VENDOR_LIBRARY_DIRS": "runtime/usr/share/glvnd/egl_vendor.d",
         },
         library_path_scripts = ["webkit-2370/minibrowser-wpe/MiniBrowser"],
+        plugin_files = [
+            "libgstapp.so",
+            "libgstaudioconvert.so",
+            "libgstaudioparsers.so",
+            "libgstaudioresample.so",
+            "libgstautodetect.so",
+            "libgstcoreelements.so",
+            "libgstplayback.so",
+            "libgsttypefindfunctions.so",
+            "libgstvolume.so",
+            "libgstwavparse.so",
+        ],
         programs = ["webkit-2370/minibrowser-wpe/MiniBrowser"],
         runtime_lock = Label("//bazel:webkit-runtime.lock.json"),
     )

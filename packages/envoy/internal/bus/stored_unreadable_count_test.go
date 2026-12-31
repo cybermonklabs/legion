@@ -56,6 +56,7 @@ type unreadableLine struct {
 	SessionID         string `json:"session_id"`
 	PreviousSessionID string `json:"previous_session_id"`
 	Read              string `json:"read"`
+	Sequence          uint64 `json:"sequence"`
 	FromSequence      uint64 `json:"from_sequence"`
 	NewestSequence    uint64 `json:"newest_sequence"`
 	Since             string `json:"since"`
@@ -114,6 +115,11 @@ func TestEachStoredReadTheLeaderCannotServeLogsOneErrorLine(t *testing.T) {
 	}{
 		{"NextStoredMessage of an agent subject", bustest.NextRead, agent, func(subject string) error {
 			_, err := s.client.NextStoredMessage(testwait.Context(t), subject, first)
+			return err
+		}, unreadableLine{Kind: "agent", SessionID: session, Read: "next", FromSequence: first, NewestSequence: first}},
+		{"StoredCopyAt of a message on the second subject that its caller names", bustest.NextRead, agent, func(subject string) error {
+			s.reads.Fail(bustest.SequenceRead, "", -1)
+			_, err := s.client.StoredCopyAt(testwait.Context(t), first, contracts.LegacyAgentSubject(successor), subject)
 			return err
 		}, unreadableLine{Kind: "agent", SessionID: session, Read: "next", FromSequence: first, NewestSequence: first}},
 		{"FirstStoredMessageSince of an agent subject", bustest.SinceRead, agent, func(subject string) error {

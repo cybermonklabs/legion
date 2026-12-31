@@ -14,10 +14,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads/githubreadstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -139,7 +139,7 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 
 	answer := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
 		var missing []string
-		for _, read := range githubreads.Reads() {
+		for _, read := range githubreadstest.Reads() {
 			if read == githubreads.CIReconcile {
 				if entry := answer.reads[string(read)]; entry.State != "off" {
 					missing = append(missing, fmt.Sprintf("%s is %q, not off", read, entry.State))
@@ -156,10 +156,10 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	if answer.status != http.StatusOK || !answer.OK {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
 	}
-	lines := testwait.Until(t, "Dispatch to log the architecture read of its source as JSON", func() ([]dispatchlog.Line, bool) {
-		lines := process.linesMatching(logLine("dispatch architecture: read a source", "repo", "acme/arch"))
-		return lines, slices.ContainsFunc(lines, func(line dispatchlog.Line) bool { return json.Valid([]byte(line.Raw)) })
-	})
+	source := logLine("dispatch architecture: read a source", "repo", "acme/arch")
+	process.awaitLoggedLine(t, source)
+	process.awaitLinesQueuedSoFar(t)
+	lines := process.linesMatching(source)
 	// GitHub answers every request 503, so the read records a failure on the source's row: stored is
 	// true, and answered is false, since GitHub gave the read no answer.
 	var read struct {
@@ -168,8 +168,7 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 		Stored   bool   `json:"stored"`
 		Answered *bool  `json:"answered"`
 	}
-	first := lines[slices.IndexFunc(lines, func(line dispatchlog.Line) bool { return json.Valid([]byte(line.Raw)) })]
-	if json.Unmarshal([]byte(first.Raw), &read) != nil || read.Project != "ARCH" || read.Requests != 1 || !read.Stored || read.Answered == nil || *read.Answered {
+	if len(lines) == 0 || json.Unmarshal([]byte(lines[0].Raw), &read) != nil || read.Project != "ARCH" || read.Requests != 1 || !read.Stored || read.Answered == nil || *read.Answered {
 		t.Fatalf("Dispatch logged %v for the architecture read; want a structured read line for ARCH with one GitHub request that GitHub did not answer and a recorded failure", rawLines(lines))
 	}
 	names := map[githubreads.Read][]string{
