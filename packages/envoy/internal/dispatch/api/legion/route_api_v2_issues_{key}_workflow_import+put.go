@@ -183,7 +183,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return nil, err
 	}
-	before, failed := workflow.TaskNoticeBasis(), false
+	before, failed, waiting := workflow.TaskNoticeBasis(), false, false
 	for _, converted := range imported {
 		attempt := workflow.Attempt(converted.ID)
 		if converted.LegacyReviewID != 0 {
@@ -251,8 +251,9 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			return nil, err
 		}
 		failed = failed || result.Decision == report.TaskFail
+		waiting = waiting || result.Decision == report.TaskWaiting
 	}
-	if !failed {
+	if !failed && !waiting {
 		return nil, nil
 	}
 	after, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
@@ -263,7 +264,12 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	if err != nil {
 		return nil, err
 	}
-	return apiMoveCore.AppendTaskNotices(ctx, tx, broker, issue, messages)
+	// An imported failure that traces to no attested input waits; the architect hears of it once.
+	untraced, err := apiMoveCore.TaskUntracedTestNotices(ctx, tx, issue, after)
+	if err != nil {
+		return nil, err
+	}
+	return apiMoveCore.AppendTaskNotices(ctx, tx, broker, issue, append(messages, untraced...))
 }
 
 func importedReturnTarget(attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt, imported []workflowstore.TaskImportAttempt, place int) string {

@@ -156,10 +156,11 @@ func TestTaskInputFailureFromCheckSettlementOwesOneNotice(t *testing.T) {
 // notice is sent.
 func TestTaskTracedTesterFailureOwesNoticeToTheFailedInputsDependents(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewTaskSettlementFixture(t,
+	f := testserver.NewTaskSettlementFixture(t)
+	f.SetPlan(t,
 		map[string]any{"id": "left", "role": "implementer", "merges": false},
 		map[string]any{"id": "right", "role": "implementer", "merges": false},
-		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}, "pull_request": apitest.SettlementPull},
 		map[string]any{"id": "dependent", "role": "reviewer", "needs": []string{"left"}})
 	producer := f.Worker(t, "session-implementer")
 	inputs := map[string]string{}
