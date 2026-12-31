@@ -167,11 +167,13 @@ func TestTheAgentReadsACommandAtItsNextTurn(t *testing.T) {
 		wantPrompts(t, r)
 		writer.prompt("m-3", "/compact")
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "no"}}
+			if strings.HasPrefix(turn.Text(), "Go on.") {
+				return agentruntest.Outcome{Error: &acp.RequestError{Code: -32603, Message: "no"}}
+			}
+			turn.Show()
+			return agentruntest.Outcome{}
 		}
 		writer.prompt("m-4", "Go on.")
-		pass(time.Second)
-		r.agent.Play = nil
 		pass(time.Hour)
 		writer.prompt("m-5", "And now?")
 		pass(time.Second)
