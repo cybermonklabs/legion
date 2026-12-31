@@ -2,6 +2,9 @@
  * The Inbox's phone navigation, reading controls, keyboard reachability and focus.
  * Phone-only rows use the whole screen; the Firefox Tab-stop row sets a short viewport.
  */
+import { gotoIssue } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
+import { safariPress } from "./safari-press";
 import { CONTROL } from "../web/src/components/control-names";
 import { setLiveSessions } from "./agents";
 import {
@@ -786,6 +789,32 @@ test("on a phone an open question another session withdraws brings the list back
     await expect(inboxRow(page, seed.shortId)).toHaveCount(0);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
     await expectStillOnBody(page, offsets, before, "the open question's view went with it");
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a scratch test, not for main.
+test("scratch: Open navigation in the new issue page's header, pressed as Safari presses it, gets the focus back @webkit @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A page of its own" });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await phonePage(alice);
+    await gotoIssue(page, `/issues/${issue.key}`);
+    const button = page
+      .locator("[data-issue-page] [data-issue-header]")
+      .getByRole("button", { exact: true, name: "Open navigation" });
+    await expect(button, "the new issue page's header has the button").toHaveCount(1);
+    await safariPress(button);
+    const close = page.getByRole("button", { name: "Close navigation" });
+    await expect(close).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(close).toHaveCount(0);
+    await expect(button, "the focus did not come back to the header's button").toBeFocused();
   } finally {
     await alice.close();
   }
