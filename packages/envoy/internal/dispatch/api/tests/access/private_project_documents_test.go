@@ -372,8 +372,7 @@ func TestAMarkOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) 
 
 // TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument: a Define of words in a document,
 // named by its id, answers the unlisted person a private project's document exactly as a document
-// that does not exist, before any model call, at both versions; the owner's Define of it is not
-// refused as one.
+// that does not exist, before any model call; the owner's Define of it is not refused as one.
 // If this test fails because it is brittle, delete it.
 func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T) {
 	t.Parallel()
@@ -381,26 +380,25 @@ func TestADefineOfAPrivateProjectsDocumentAnswersAsAMissingDocument(t *testing.T
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
 		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
-	define := func(path, document, login string) *httptest.ResponseRecorder {
+	const path = "/api/v2/definitions"
+	define := func(document, login string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"document": document, "words": []string{"handbook"}}, login)
 	}
-	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
-		before := len(stand.Requests())
-		hidden, missing := define(path, rig.Private.Document, apitest.UnlistedPerson), define(path, apitest.MissingDocument, apitest.UnlistedPerson)
-		for _, difference := range apitest.AnswerDifferences(hidden, missing, rig.Private.MissingAs(apitest.MissingComment)) {
-			t.Errorf("POST %s of the private project's document: %s", path, difference)
-		}
-		if asked := len(stand.Requests()) - before; asked != 0 {
-			t.Errorf("POST %s of the private project's document asked the model %d times, want none", path, asked)
-		}
-		owned := apitest.WantStatus(t, "the owner's Define of the private document",
-			define(path, rig.Private.Document, apitest.BrokerTestPerson), http.StatusCreated)
-		id := apitest.DecodeBody[core.DefinitionReadForTest](t, owned).ID
-		apitest.PollUntil(t, 20*time.Second, "the owner's Define completes before the next privacy check", func() bool {
-			read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path+"/"+id, nil, apitest.BrokerTestPerson)
-			return read.Code == http.StatusOK && apitest.DecodeBody[core.DefinitionReadForTest](t, read).State != core.DefinitionDefiningForTest
-		})
+	before := len(stand.Requests())
+	hidden, missing := define(rig.Private.Document, apitest.UnlistedPerson), define(apitest.MissingDocument, apitest.UnlistedPerson)
+	for _, difference := range apitest.AnswerDifferences(hidden, missing, rig.Private.MissingAs(apitest.MissingComment)) {
+		t.Errorf("POST %s of the private project's document: %s", path, difference)
 	}
+	if asked := len(stand.Requests()) - before; asked != 0 {
+		t.Errorf("POST %s of the private project's document asked the model %d times, want none", path, asked)
+	}
+	owned := apitest.WantStatus(t, "the owner's Define of the private document",
+		define(rig.Private.Document, apitest.BrokerTestPerson), http.StatusCreated)
+	id := apitest.DecodeBody[core.DefinitionReadForTest](t, owned).ID
+	apitest.PollUntil(t, 20*time.Second, "the owner's Define completes before the next privacy check", func() bool {
+		read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path+"/"+id, nil, apitest.BrokerTestPerson)
+		return read.Code == http.StatusOK && apitest.DecodeBody[core.DefinitionReadForTest](t, read).State != core.DefinitionDefiningForTest
+	})
 }
 
 func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.T) {
@@ -409,7 +407,7 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
 		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
-	const path = "/api/v1/definitions"
+	const path = "/api/v2/definitions"
 	const key = "define-before-project-revocation"
 	input := map[string]any{"document": rig.Private.Document, "words": []string{"handbook"}}
 	posted := apitest.WantStatus(t, "the listed person's Define",
@@ -458,7 +456,7 @@ func TestADefinitionStreamRefusesAReaderWhoseProjectAccessWasRemoved(t *testing.
 		t.Errorf("denied resumption changed the attempt count from 1 to %d", attempts)
 	}
 	listed := apitest.WantStatus(t, "read the removed person's definition list",
-		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/me/definitions", nil, apitest.ListedPerson), http.StatusOK)
+		apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/me/definitions", nil, apitest.ListedPerson), http.StatusOK)
 	if strings.Contains(listed.Body.String(), id) {
 		t.Errorf("the list includes the removed person's private definition")
 	}

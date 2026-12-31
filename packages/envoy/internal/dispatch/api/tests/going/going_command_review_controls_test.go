@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -235,7 +236,7 @@ func TestKeyedCommandReplayChecksProjectVisibility(t *testing.T) {
 				run := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 				apitest.RequireCommandStatus(t, "the same cookie still reads its own run", run, http.StatusOK)
 				checkNoPrivateData(t, run)
-				owned := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, run)
+				owned := apitest.DecodeBody[going.GoingRunWithPlanForTest](t, run)
 				if owned.Run.ID != plan.Run || owned.Plan != nil {
 					t.Fatalf("the signed-in owner must still see the run without its private plan: %s", run.Body)
 				}
@@ -354,7 +355,7 @@ func TestAKeyedCommandProblemReplaysWithoutReadingItAsAReceipt(t *testing.T) {
 			apirefusal.WriteAt(marked, req, apirefusal.V2Problem, apicode.AnswerNotKept,
 				http.StatusOK, "the original command answer is not kept")
 			api.ServerSettleRequestKeyForTest(w.Server, t.Context(), req,
-				testserver.ReadSeededRequestKeyClaim(t, w.Db, apitest.CommandWitnessAlice, key, 1), marked, true, false)
+				testserver.ReadSeededRequestKeyClaim(t, w.Db, apitest.CommandWitnessAlice, key, 1), marked, api.KeySettlementForTest{KeepsAnswer: true})
 			beforeProblemReplay := len(apitest.AccessLines(t, logged))
 			repeat := send()
 			if repeat.Code != http.StatusOK || !apitest.Replayed(repeat) ||

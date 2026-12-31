@@ -206,7 +206,7 @@ func (s *server) readableGoingPlanCounts(ctx context.Context, caller model.Actor
 	if len(runs) == 0 {
 		return nil
 	}
-	refused, err := s.refusedGoingPlans(ctx, caller, runs)
+	refused, err := s.RefusedGoingPlans(ctx, caller, runs)
 	if err != nil {
 		return err
 	}

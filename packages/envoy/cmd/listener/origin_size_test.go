@@ -599,6 +599,7 @@ func TestTheRoleLaneRefusesAMessageWhoseSubjectAloneNamesItsProject(t *testing.T
 		{"from a session, to a role nobody holds", "agent", sizedSender, "", false},
 		{"from no session", "agent", "", "", true},
 		{"under a publisher's source", "dispatch", sizedSender, "", true},
+		{"under a program's source", "program", sizedSender, "", true},
 		{"with a role mark whose project no reader finds", "agent", sizedSender, "PRIV." + role + ".x", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {

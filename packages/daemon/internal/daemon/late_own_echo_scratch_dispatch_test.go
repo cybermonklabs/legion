@@ -105,7 +105,7 @@ func newLateEchoScratch(t *testing.T) *lateEchoScratch {
 	}
 	client := daemonDispatchClient(cfg, transport, "", quietLogger())
 	s := &lateEchoScratch{t: t, board: board, issue: key, client: client, pool: pool, records: records, engine: engine, admission: admission,
-		runner: &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission},
+		runner: &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, closeState: client.ReadCloseState, handlers: []intake.Handler{engine, admission},
 			now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
 	shown := s.shown()
 	s.applied = shown.LastSeq
