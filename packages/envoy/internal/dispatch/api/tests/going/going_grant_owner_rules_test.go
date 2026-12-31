@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -145,7 +146,7 @@ func TestARunKeepsItsTokensListOfProjects(t *testing.T) {
 	requireOutOfReach := func(t *testing.T, w testserver.CommandWitness, token, issue, title string) {
 		t.Helper()
 		_, _, err := proposeRename(t, w, token, issue, "Must not be written")
-		apitest.RequireAgentCode(t, err, agentwire.CodeCallRefused)
+		apitest.RequireAgentCode(t, err, apicode.AgentCallRefused.FrameName())
 		apitest.E4IssueTitle(t, w.Alice, issue, "", title)
 	}
 	t.Run("a full member's run reaches a private project only where its token lists it", func(t *testing.T) {

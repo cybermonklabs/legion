@@ -146,7 +146,7 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 	}
 	if facts.Held {
 		standing, _ := identity.DecideFromRow(true, facts)
-		return refuse(core.HeldRefusal(person, standing))
+		return refuse(core.PersonHeldRefusal(person, standing))
 	}
 	if pre.brokerHeld {
 		return refuse(core.BrokerReportedHold(person))
@@ -168,14 +168,14 @@ func (s *server) beginPersonCredentialWrite(r *http.Request, actor model.Actor, 
 			latest = identity.DecideFromRowWithoutRefresh(facts, canRefresh)
 		}
 		if latest.Held {
-			return refuse(core.HeldRefusal(person, latest))
+			return refuse(core.PersonHeldRefusal(person, latest))
 		}
 		if presented == core.CredentialPersonalToken && !decided {
 			if pre.observationErr != nil {
 				return refuse(pre.observationErr)
 			}
 			if pre.observed.Held {
-				return refuse(core.HeldRefusal(person, pre.observed))
+				return refuse(core.PersonHeldRefusal(person, pre.observed))
 			}
 		}
 	}
@@ -249,7 +249,7 @@ func (s *server) preparePersonCredential(ctx context.Context, r *http.Request, p
 		}
 		caller, err := s.Deps.BrokerTokens.FreshCaller(ctx, r, keyThumbprint)
 		if err != nil {
-			return pre, s.VerifyRefusal(ctx, err)
+			return pre, s.VerifyRefusal(r.WithContext(ctx), err)
 		}
 		if model.CanonicalLogin(caller.Person) != person {
 			return pre, core.Errorf(apicode.Unauthorized, "the broker token no longer names this person")

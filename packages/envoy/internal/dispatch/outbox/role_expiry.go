@@ -112,9 +112,7 @@ func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, wri
 	} else if !mine {
 		return errNotTheHolder
 	}
-	if deps.holdRead != nil {
-		deps.holdRead()
-	}
+	deps.runAfterHoldRead()
 	written, err := write(tx)
 	if err != nil {
 		return err
@@ -125,9 +123,7 @@ func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, wri
 		} else if !mine {
 			return errNotTheHolder
 		}
-		if deps.holdLocked != nil {
-			deps.holdLocked()
-		}
+		deps.runAfterHoldLocked()
 		return nil
 	}
 	if written.commitComment != nil {
@@ -356,7 +352,7 @@ type cannotKeep struct {
 }
 
 func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder string) (event *batchEvent, taken bool, err error) {
-	read, err := readEvents(ctx, deps.Store.Pool, []int64{held.eventID})
+	read, err := readEvents(ctx, deps, []int64{held.eventID})
 	if err != nil || len(read) == 0 {
 		return nil, false, err
 	}
@@ -374,7 +370,8 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 		return nil, false, err
 	}
 	if targets := intentTargetsOf(found.intentsOfEvent(held.eventID)); len(targets) > 0 {
-		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, payloadString(event.event.Payload, "id"), held.eventID, held.role, holder, targets)
+		comment, _ := commentOf(event.event)
+		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, comment.ID, held.eventID, held.role, holder, targets)
 	}
 	return event, taken, err
 }

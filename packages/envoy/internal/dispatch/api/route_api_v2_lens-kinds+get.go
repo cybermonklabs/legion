@@ -17,7 +17,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"catalogue; limit (1 or more) and offset select a page. Answers {items, total, limit, offset}.",
 		Handler: (&server{Server: s}).listLensKindsV2, Resource: "lens-kinds", Kind: core.KindCollectionForAPI,
 		Query: lensKindsQuery{}, List: core.ListBoundsForAPI{Whole: true},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: lensKindsRead{}},
-		Refusals: core.ListRefusals(core.ServiceTokenOffRouteRefusal),
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: lensKindsRead{}},
+		Refusals:    core.ListRefusals(core.ServiceTokenOffRouteRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

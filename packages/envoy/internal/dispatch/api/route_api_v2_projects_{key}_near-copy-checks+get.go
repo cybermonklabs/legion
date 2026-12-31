@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -32,10 +33,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.DuplicateCandidateLimit, core.NearCopyChecksPageMax, core.NearCopyChecksPageMax),
 		Handler:  (&server{Server: s}).listNearCopyChecksV2,
 		Resource: "near-copy-checks", Kind: core.KindCollectionForAPI, Key: "{id}",
-		TimeFields: []string{"created_at"},
-		Query:      nearCopyChecksV2Query{},
-		Shape:      core.RouteShape{Status: http.StatusOK, Response: core.Page[model.NearCopyCheck]{}},
-		List:       core.ListBoundsForAPI{Default: core.NearCopyChecksPageMax, Max: core.NearCopyChecksPageMax},
-		Refusals:   core.ListRefusals(core.ProjectMissingRefusal),
+		TimeFields:  []string{"created_at"},
+		Query:       nearCopyChecksV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.NearCopyCheck]{}},
+		List:        core.ListBoundsForAPI{Default: core.NearCopyChecksPageMax, Max: core.NearCopyChecksPageMax},
+		Refusals:    core.ListRefusals(core.ProjectMissingRefusal, apicode.Refusal{Condition: apicode.NearCopyCheckWindowInvalid, Code: apicode.InvalidQuery}),
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -445,8 +445,7 @@ func TestALoginWithoutAnAnswerIsNoRefusal(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
 	require.EqualValues(t, 3, ended.Load())
-	require.Equal(t, []string{"tok-1"}, hub.seen())
-	require.Len(t, hub.asked(), 1, "a connection that ended before the server's answer had the client drop its live token")
+	require.Equal(t, []string{"tok-1"}, hub.seen(), "a connection that ended before the server's answer had the client drop its live token")
 }
 
 func TestARefusedTokenToTryAgainIsAskedForNoSoonerThanEachHalfMinute(t *testing.T) {

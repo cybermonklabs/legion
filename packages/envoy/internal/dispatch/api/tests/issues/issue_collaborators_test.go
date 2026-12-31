@@ -23,28 +23,7 @@ import (
 )
 
 type collaboratorsAnswer struct {
-	IssueKey string `json:"issue_key"`
-	People   []struct {
-		Kind    string   `json:"kind"`
-		Login   string   `json:"login"`
-		Reasons []string `json:"reasons"`
-		LastAt  *string  `json:"last_at"`
-	} `json:"people"`
-	Agents []struct {
-		Kind      string   `json:"kind"`
-		SessionID string   `json:"session_id"`
-		Title     *string  `json:"title"`
-		Reasons   []string `json:"reasons"`
-		LastAt    *string  `json:"last_at"`
-		Legion    *struct {
-			Role       string  `json:"role"`
-			RoleToken  string  `json:"role_token"`
-			StartedAt  string  `json:"started_at"`
-			ReplacedBy *string `json:"replaced_by"`
-			ReplacedAt *string `json:"replaced_at"`
-		} `json:"legion"`
-	} `json:"agents"`
-	LegionRegistry string `json:"legion_registry"`
+	api.IssueCollaboratorsForTest
 }
 
 func (a collaboratorsAnswer) person(t *testing.T, login string) (reasons []string, lastAt *string) {
@@ -95,7 +74,7 @@ func readCollaborators(t *testing.T, handler http.Handler, key string) collabora
 	if response.Code != http.StatusOK {
 		t.Fatalf("read collaborators: status=%d body=%s", response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[collaboratorsAnswer](t, response)
+	answer := collaboratorsAnswer{apitest.DecodeBody[api.IssueCollaboratorsForTest](t, response)}
 	if answer.IssueKey != key {
 		t.Fatalf("collaborators issue_key = %q, want %q", answer.IssueKey, key)
 	}
@@ -475,12 +454,12 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionOfForTest(key)}
 		t1 := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
 		t2 := t1.Add(50 * time.Millisecond)
-		a := api.IssueRoleHolderRecordForTest{Role: "implementer", Session: "ses-a", RecordedAt: t2}
-		b := api.IssueRoleHolderRecordForTest{Role: "implementer", Session: "ses-b", RecordedAt: t1}
+		a := model.IssueRoleHolderRecord{Role: "implementer", Session: "ses-a", RecordedAt: t2}
+		b := model.IssueRoleHolderRecord{Role: "implementer", Session: "ses-b", RecordedAt: t1}
 		apitest.InsertEventAt(t, database, key, "issue.role_holders_changed", daemon,
-			api.IssueRoleHoldersChangeForTest{Key: key, Holders: []api.IssueRoleHolderRecordForTest{a}, PreviousHolders: []api.IssueRoleHolderRecordForTest{}}, t2)
+			model.IssueRoleHoldersChangedEventPayload{Key: key, Holders: []model.IssueRoleHolderRecord{a}, PreviousHolders: []model.IssueRoleHolderRecord{}}, t2)
 		apitest.InsertEventAt(t, database, key, "issue.role_holders_changed", daemon,
-			api.IssueRoleHoldersChangeForTest{Key: key, Holders: []api.IssueRoleHolderRecordForTest{b}, PreviousHolders: []api.IssueRoleHolderRecordForTest{a}}, t2.Add(time.Millisecond))
+			model.IssueRoleHoldersChangedEventPayload{Key: key, Holders: []model.IssueRoleHolderRecord{b}, PreviousHolders: []model.IssueRoleHolderRecord{a}}, t2.Add(time.Millisecond))
 		if _, err := database.Pool.Exec(context.Background(), `
 			insert into issue_role_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
 		`, key, b.Role, b.Session, b.RecordedAt); err != nil {

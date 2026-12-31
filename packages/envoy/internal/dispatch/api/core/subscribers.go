@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
@@ -257,7 +258,7 @@ func (s *Server) SubscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	asTheSession, noted, sessionErr := s.ResolveBearerSession(r, caller, named)
 	switch {
 	case CredentialProvesSession(caller) && sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
-		noteActorSession(r, noted, named)
+		NoteActorSession(r, noted, named)
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, err := s.actingPersonFrom(r, caller)
@@ -287,14 +288,6 @@ func (s *Server) SubscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (
 		return model.Actor{}, false
 	}
 	return s.SubscriptionRemover(w, r, input.Actor)
-}
-
-type SubscriptionRemovedPayload struct {
-	SessionID      string      `json:"session_id"`
-	By             model.Actor `json:"by"`
-	Topics         []string    `json:"topics"`
-	RequestEventID int64       `json:"request_event_id,omitempty"`
-	Reported       bool        `json:"reported,omitempty"`
 }
 
 type UnsubscribeAnswer struct{}
@@ -378,8 +371,8 @@ func (s *Server) recordUnsubscribeRequest(
 	if refusal != nil {
 		return model.Event{}, refusal
 	}
-	request, err := s.AppendEvent(ctx, tx, own.Event("subscription.remove_requested", actor,
-		SubscriptionRemovedPayload{SessionID: sessionID, By: actor, Topics: topics}))
+	request, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoveRequested.New(own.Event("", actor, nil), actor,
+		model.SubscriptionRemovedEventPayload{SessionID: sessionID, By: actor, Topics: topics}))
 	if err != nil {
 		return model.Event{}, err
 	}
@@ -413,12 +406,14 @@ func (s *Server) UnsubscribeSession(
 	s.Publish(ctx, request)
 	if refusal != nil && !namesNoTopicToRemove(refusal) {
 		s.Log().WarnContext(ctx, "dispatch: the Envoy listener's record of an unsubscribed session could not be read; the request stands",
-			"session_id", sessionID, "event_id", request.ID, "error", refusal)
+			append([]any{"operation", RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID},
+				apirefusal.LogFields(refusal)...)...)
 	}
 	if len(listed) > 0 {
 		if err := s.unlistUnlessReported(ctx, actor, own, request.ID, sessionID, listed); err != nil {
 			s.Log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",
-				"session_id", sessionID, "event_id", request.ID, "topics", listed, "error", err)
+				append([]any{"operation", RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID, "topics", listed},
+					apirefusal.LogFields(err)...)...)
 		}
 	}
 	WriteJSON(w, http.StatusAccepted, UnsubscribeAnswer{})
@@ -456,6 +451,8 @@ func (s *Server) unsubscribeRequestOpen(ctx context.Context, own Owner, requestI
 	}), nil
 }
 
+const listenerUnansweredMessage = "the Envoy listener did not answer"
+
 func (s *Server) WriteEnvoyError(w http.ResponseWriter, r *http.Request, err error) {
 	var refilling *envoy.RefillingError
 	if errors.As(err, &refilling) {
@@ -463,7 +460,9 @@ func (s *Server) WriteEnvoyError(w http.ResponseWriter, r *http.Request, err err
 		return
 	}
 	if errors.Is(err, envoy.ErrUnavailable) {
-		WriteError(w, r, apicode.EnvoyUnavailable, err.Error())
+		s.Log().Warn("dispatch: the Envoy listener did not answer",
+			append([]any{"operation", RouteName(r.Context()), "code", apicode.EnvoyUnavailable.Name()}, apirefusal.LogFields(err)...)...)
+		WriteError(w, r, apicode.EnvoyUnavailable, listenerUnansweredMessage)
 		return
 	}
 	s.WriteHandlerError(w, r, err)

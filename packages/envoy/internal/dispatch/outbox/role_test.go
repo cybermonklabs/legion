@@ -274,7 +274,7 @@ func routedEvents(t *testing.T, database *store.Store, broker *events.Broker, ke
 	for index := range count {
 		written = append(written, model.Event{
 			IssueKey: new(key), Type: "message.created", Actor: actor,
-			Payload: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-%04x-%012d", 0x9c1e+index, number), IssueKey: new(key), Body: "for the role"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-%04x-%012d", 0x9c1e+index, number), IssueKey: new(key), Body: "for the role"}},
 		})
 	}
 	return appendEvents(t, database, broker, written...)
@@ -904,7 +904,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 		key := fmt.Sprintf("T-%d", i+1)
 		written[i] = model.Event{
 			IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d", i+1), IssueKey: new(key), Body: "for the role"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d", i+1), IssueKey: new(key), Body: "for the role"}},
 		}
 	}
 	seedRoleHolders(t, client, holders)

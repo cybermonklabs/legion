@@ -19,6 +19,8 @@ refuse() {
 . "$dgv_root/scripts/e2e/lib/port-range.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/github-verified-store.sh
 . "$dgv_root/scripts/e2e/lib/github-verified-store.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$dgv_root/scripts/e2e/lib/nats-server.sh"
 
 dispatch_commit=''
 listener_commit=''
@@ -429,6 +431,12 @@ static_build() {
   CGO_ENABLED=0 go build -ldflags='-s -w' -o "$1" "${@:2}"
 }
 
+static_server_build() {
+  local stamp
+  mapfile -t stamp < <(nats_server_stamp . -s -w)
+  CGO_ENABLED=0 go build "${stamp[@]}" -o "$1" "${@:2}"
+}
+
 static_dispatch() {
   CGO_ENABLED=0 go build -tags testhooks -ldflags='-s -w' -o "$1" ./cmd/dispatch
 }
@@ -437,9 +445,10 @@ verified_binaries() {
   set -euo pipefail
   mkdir -p "$dgv_verified_dir"
   static_dispatch "$dgv_verified_dir/"
-  static_build "$dgv_verified_dir/" ./cmd/dev-oidc-issuer ./internal/testnats/cmd/natsd
+  static_build "$dgv_verified_dir/" ./cmd/dev-oidc-issuer
+  static_server_build "$dgv_verified_dir/" ./internal/testnats/cmd/natsd
   if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
-    static_build "$dgv_verified_dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+    static_server_build "$dgv_verified_dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   else
     echo "this commit holds no ./internal/testnats/cmd/fixturebuckets: none is built"
   fi
@@ -457,7 +466,7 @@ listener_build() {
     return 0
   fi
   if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
-    static_build "$dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+    static_server_build "$dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
     echo "fixturebuckets: built from the listener commit"
   elif [ -x "$dgv_verified_dir/fixturebuckets" ]; then
     cp "$dgv_verified_dir/fixturebuckets" "$dir/fixturebuckets"
@@ -473,7 +482,8 @@ static_binaries() {
   set -euo pipefail
   mkdir -p "$dgv_static_dir"
   static_dispatch "$dgv_static_dir/"
-  static_build "$dgv_static_dir/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+  static_build "$dgv_static_dir/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed
+  static_server_build "$dgv_static_dir/" ./internal/testnats/cmd/natsd
   static_build "$dgv_static_dir/broker" ./cmd/cipherd
   (cd "$dgv_static_dir" && sha256sum ./*)
 }
@@ -526,7 +536,7 @@ chromium_launch() {
 go_tests() {
   set -uo pipefail
   local status=0
-  DISPATCH_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable" go test -tags testhooks "$@" || status=$?
+  DISPATCH_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable" go test $(nats_server_stamp .) -tags testhooks "$@" || status=$?
   awk -v judge="$dgv_work/judge" '
     /^--- PASS: / { passed++ }
     /^--- FAIL: / { failed++ }
@@ -636,7 +646,8 @@ export dgv_static_dir dgv_listener_bin dgv_store_dir dgv_filer_collection dgv_st
 export dgv_pg_socket_dir dgv_pw_root
 export dgv_s3_port dgv_s3_grpc_port dgv_master_port dgv_master_grpc_port dgv_filer_port
 export dgv_filer_grpc_port dgv_volume_port dgv_volume_grpc_port
-export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard static_build static_dispatch
+export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard static_build static_server_build static_dispatch
+export -f nats_server_stamp
 export -f verified_binaries listener_build static_binaries read_connections postgres_start
 export -f file_store_start file_store_ready file_store_endpoint chromium_launch go_tests profile_env
 export -f playwright_test pw_list pw_run
@@ -687,7 +698,7 @@ step chromium "$every" "$web" chromium_launch
 store_tests=(./internal/dispatch/store/)
 [ ! -d "$envoy/internal/dispatch/store/integration" ] || store_tests+=(./internal/dispatch/store/integration/)
 step go-store 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v -timeout 300s \
-  -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
+  -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
   -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' "${store_tests[@]}"
 step go-store-locale 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v \
   -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/

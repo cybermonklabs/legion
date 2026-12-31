@@ -399,7 +399,7 @@ export function RefPickerList({
   return (
     <div
       aria-label={words.label}
-      className={`max-h-52 overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
+      className={`max-h-[var(--picker-limit,13rem)] overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
       data-testid="ref-picker"
       id={id}
       role="listbox"

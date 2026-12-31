@@ -209,10 +209,7 @@ func TestTheRolesAnAnswerNamesAreRolesItsEventAddresses(t *testing.T) {
 	t.Parallel()
 	event := model.Event{
 		ID: 41, IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"id":            "ask-1",
-			"named_targets": []any{"session:session-named", "role:answer-reviewer"},
-		},
+		Payload: answeredPayload(model.Ask{ID: "ask-1"}, "session:session-named", "role:answer-reviewer"),
 	}
 	if roles := addressedRoles(event); !slices.Equal(roles, []string{"answer-reviewer"}) {
 		t.Fatalf("the answer addresses the roles %#v, want answer-reviewer alone", roles)

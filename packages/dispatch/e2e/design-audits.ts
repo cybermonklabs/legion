@@ -22,8 +22,11 @@ export async function coveredPresses(page: Page, roots: string): Promise<string[
 
 export const wordsUnder = (note: Locator): Promise<string[]> =>
   note.evaluate((element, nothingRead) => {
+    element.scrollIntoView({ behavior: "instant", block: "nearest" });
     const box = element.getBoundingClientRect();
     if (box.width === 0 || box.height === 0) return [`${nothingRead} the note draws no box`];
+    const out = Math.max(-box.left, -box.top, box.right - innerWidth, box.bottom - innerHeight);
+    if (out > 1) return [`${nothingRead} the note stands outside the window`];
     const found: string[] = [];
     let read = 0;
     const range = document.createRange();

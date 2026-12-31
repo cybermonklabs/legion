@@ -53,7 +53,7 @@ func TestOnlyACheckThatCannotFinishReopensASocket(t *testing.T) {
 		{"check past bound", errCheckPastBound, core.ErrCredentialExpired},
 		{"no identity", identity.ErrNoIdentity, context.Canceled},
 		{"sign-in unavailable", identity.ErrSignInUnavailable, context.Canceled},
-		{"held person", core.HeldRefusal("a.person@d.example", identity.Standing{Held: true}), context.Canceled},
+		{"held person", core.PersonHeldRefusal("a.person@d.example", identity.Standing{Held: true}), context.Canceled},
 		{"revoked token", core.Errorf(apicode.TokenRevoked, "agent token has been revoked"), context.Canceled},
 	} {
 		t.Run(row.name, func(t *testing.T) {

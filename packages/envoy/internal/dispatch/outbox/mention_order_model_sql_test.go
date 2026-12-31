@@ -35,7 +35,7 @@ func TestTheModelsCopyRuleIsTheSQLRule(t *testing.T) {
 		message := func(id, body string) model.Event {
 			return appendEvent(t, database, broker, model.Event{
 				IssueKey: new(key), Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: id, IssueKey: new(key), Body: body},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: id, IssueKey: new(key), Body: body}},
 			})
 		}
 		first := message("6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0201", "first")

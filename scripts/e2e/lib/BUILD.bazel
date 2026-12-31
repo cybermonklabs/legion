@@ -30,6 +30,7 @@ bun_test(
         "broker-boot-recovery-preflight.go.txt",
         "live-daemon-proof.sh",
         "module-reader-fixture.ts",
+        "nats-server.sh",
         "script-functions.ts",
         "two-tree-completion.sh",
         ":target_go",

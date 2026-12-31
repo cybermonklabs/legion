@@ -19,6 +19,7 @@ const (
 	typeGoogleServiceAccount = "google-service-account"
 	typeAzureLogin           = "azure-login"
 	typeAnthropicFederation  = "anthropic-federation"
+	typeTailscaleFederation  = "tailscale-federation"
 	typeSlackLogin           = "slack-login"
 	typeUserData             = "userdata"
 )
@@ -31,6 +32,7 @@ type Value struct {
 	GoogleServiceAccount GoogleServiceAccountValue
 	AzureLogin           AzureLoginValue
 	AnthropicFederation  AnthropicFederationValue
+	TailscaleFederation  TailscaleFederationValue
 	SlackLogin           SlackLoginValue
 	UserData             UserDataValue
 }
@@ -68,6 +70,10 @@ type AnthropicFederationValue struct {
 	WorkspaceID      string
 }
 
+type TailscaleFederationValue struct {
+	ClientID string
+}
+
 type SlackLoginValue struct{ ClientID, TokenURL, Resource, RefreshToken, ClientSecret string }
 
 const (
@@ -84,10 +90,10 @@ type UserDataValue struct {
 }
 
 // githubAppSecret, githubAppKMSSecret, googleLoginSecret, googleServiceAccountSecret,
-// azureLoginSecret, anthropicFederationSecret, slackLoginSecret and userDataSecret are the JSON
-// objects each type stores, as ParseValue decodes them. githubAppKMSSecret's PrivateKey is read
-// only to refuse a value that holds one, under its name in any case, as encoding/json matches a
-// field.
+// azureLoginSecret, anthropicFederationSecret, tailscaleFederationSecret, slackLoginSecret and
+// userDataSecret are the JSON objects each type stores, as ParseValue decodes them.
+// githubAppKMSSecret's PrivateKey is read only to refuse a value that holds one, under its name in
+// any case, as encoding/json matches a field.
 type (
 	githubAppSecret struct {
 		AppID      string `json:"app_id"`
@@ -117,6 +123,9 @@ type (
 		ServiceAccountID string `json:"service_account_id"`
 		ServiceAccount   string `json:"service_account"`
 		WorkspaceID      string `json:"workspace_id"`
+	}
+	tailscaleFederationSecret struct {
+		ClientID string `json:"client_id"`
 	}
 	slackLoginSecret struct {
 		ClientID     string          `json:"client_id"`
@@ -155,6 +164,9 @@ func ParseValue(secretType, value string) (Value, error) {
 	case typeAnthropicFederation:
 		parsed, err := parseAnthropicFederation(value)
 		return Value{AnthropicFederation: parsed}, err
+	case typeTailscaleFederation:
+		parsed, err := parseTailscaleFederation(value)
+		return Value{TailscaleFederation: parsed}, err
 	case typeSlackLogin:
 		parsed, err := parseSlackLogin(value)
 		return Value{SlackLogin: parsed}, err
@@ -301,6 +313,33 @@ func parseAnthropicFederation(value string) (AnthropicFederationValue, error) {
 		OrganizationID: secret.OrganizationID, FederationRuleID: secret.FederationRuleID,
 		ServiceAccountID: secret.ServiceAccountID, ServiceAccount: secret.ServiceAccount, WorkspaceID: secret.WorkspaceID,
 	}, nil
+}
+
+var (
+	tailscaleFederationRule = &keyRule{keys: []string{"client_id"}}
+	tailscaleClientID       = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+)
+
+// tailscaleKeyPrefix opens each secret Tailscale issues, an OAuth client's among them:
+// https://tailscale.com/docs/reference/key-prefixes
+const tailscaleKeyPrefix = "tskey-"
+
+func ValidTailscaleClientID(id string) bool {
+	return tailscaleClientID.MatchString(id) && !strings.HasPrefix(id, tailscaleKeyPrefix)
+}
+
+func parseTailscaleFederation(value string) (TailscaleFederationValue, error) {
+	var secret tailscaleFederationSecret
+	if json.Unmarshal([]byte(value), &secret) != nil {
+		return TailscaleFederationValue{}, fmt.Errorf("%w: decode Tailscale federation secret: not one JSON object of client_id", ErrMintStoredValue)
+	}
+	if why := walkKeys(json.NewDecoder(strings.NewReader(value)), tailscaleFederationRule); why != "" {
+		return TailscaleFederationValue{}, fmt.Errorf("%w: Tailscale federation secret holds client_id alone, as written, and once: %s", ErrMintStoredValue, why)
+	}
+	if !ValidTailscaleClientID(secret.ClientID) {
+		return TailscaleFederationValue{}, fmt.Errorf("%w: Tailscale federation secret must name its federated identity's client id, which is no tskey- key, in client_id", ErrMintStoredValue)
+	}
+	return TailscaleFederationValue{ClientID: secret.ClientID}, nil
 }
 
 var userDataBucket = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]$`)

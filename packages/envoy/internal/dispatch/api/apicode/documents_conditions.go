@@ -140,7 +140,7 @@ var (
 	// it ends.
 	AnchorMarkMissing = Condition{"anchor mark missing"}
 	// AnchorDocumentMissing is an anchor whose artifact names, by id or slug, no document of the
-	// issue the write is on.
+	// issue the write is on, or the stored anchor of a comment whose document has no row left.
 	AnchorDocumentMissing = Condition{"anchor document missing"}
 )
 

@@ -16,7 +16,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { chipOfLostAction } from "./approval-chip-box";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
-import type { IssueAction } from "./IssueActionsMenu";
+import { ISSUE_ACTIONS_BUTTON, type IssueAction } from "./IssueActionsMenu";
 import type { IssueField } from "./IssueFieldForms";
 import { IssueIdentityRow } from "./IssueIdentityRow";
 import { IssuePropertiesRow } from "./IssuePropertiesRow";
@@ -29,8 +29,7 @@ import { useIssuePalette } from "./useIssuePalette";
 
 const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
   chipOfLostAction,
-  ({ root }) =>
-    root.querySelector<HTMLElement>(`button[aria-label="${CONTROL_LABELS.issue_actions}"]`),
+  ({ root }) => root.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON),
   ({ root }) => root.querySelector<HTMLElement>(EDIT_TITLE_BUTTON),
 ];
 
@@ -69,11 +68,7 @@ export function IssueHeader({
     {
       disabled: writes.pin.isPending,
       id: "pin",
-      pressed: state.pinned,
-      run: () =>
-        writes.pinGuard.guard(() =>
-          writes.pin.mutate({ issueKey: issue.key, pinned: !state.pinned })
-        ),
+      run: writes.togglePin,
       text: state.pinned ? CONTROL_LABELS.unpin_issue : CONTROL_LABELS.pin_issue,
     },
     isClosed
@@ -93,8 +88,9 @@ export function IssueHeader({
           text: pendingStatus === "done" ? ANSWER_LINES.saving_close : CONTROL_LABELS.close_issue,
         },
     {
-      disabled: isClosed,
       id: "parent",
+      opensField: true,
+      refused: isClosed ? STATE_LINES.closed : undefined,
       run: () => onOpenField("parent"),
       text: issue.parent === null ? CONTROL_LABELS.set_parent : CONTROL_LABELS.edit_parent,
     },

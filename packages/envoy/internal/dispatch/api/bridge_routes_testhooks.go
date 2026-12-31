@@ -36,24 +36,6 @@ type BoundaryMaskFieldsForTest struct {
 
 var BoundaryMaskFlushForTest = (*boundaryMask).flush
 
-var BrokerDecisionCallForTest = brokerDecisionCall
-
-var BrokerDismissalCallForTest = brokerDismissalCall
-
-var BrokerGrantsCallForTest = brokerGrantsCall
-
-var BrokerMachineLoginsCallForTest = brokerMachineLoginsCall
-
-var BrokerPendingCallForTest = brokerPendingCall
-
-var BrokerRevokeGrantCallForTest = brokerRevokeGrantCall
-
-var BrokerRevokeMachineLoginCallForTest = brokerRevokeMachineLoginCall
-
-var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
-
-var BrokerSignInsCallForTest = brokerSignInsCall
-
 var BuildGoingCatalogueWithForTest = buildGoingCatalogueWith
 
 var CallerKindNameForTest = callerKindName
@@ -220,8 +202,6 @@ func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.Rout
 
 var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 
-var ServerSettleRequestKeyForTest = (*server).settleRequestKey
-
 var ServerThroughLayersForTest = (*server).throughLayers
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
@@ -250,9 +230,9 @@ var TakeSuccessorValuesForTest = takeSuccessorValues
 
 var UndecidedIDRoutesForTest = undecidedIDRoutes
 
-var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
+type UserStateForTest = userState
 
-var WithMountForTest = withMount
+var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 
 var WithinHandlerScopeForTest = withinHandlerScope
 
