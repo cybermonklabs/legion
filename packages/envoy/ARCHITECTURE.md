@@ -359,6 +359,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A new reply ends a dismissal for the person whether they may read it or not, because a trigger does that (`user_agent_thread_dismissed_clear`).
   An answer that the daemon writes in the name of the addressed agent is in the lists, and `GET /messages/{id}` holds it back while a project is private, because it goes by the session of the daemon's credential.
   A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as it was at the commit (`access.AttemptClause`) and name no recipient, because the result of the attempt can hold the agent's title.
+  Another agent can answer or report a failure in the place of the one that was asked: a reader who may not see it gets a null `reply_id`, or `the delivery failed` for its words, in the attempt, its event and each kept answer.
+  On an issue such a reason goes by the issue, as every other word of an agent there does.
   A stop for such an agent is not sent.
   The answers of a session are the exception: they close only for a session that `session_projects`, `session_reached_projects`, a credential that it used (`agent_sessions`) or the listener's stored list places in a private project hidden from the reader, and never for the session itself.
   A personal token proves a person and not a session, so a stricter rule would take its own answers from an agent that works with one.

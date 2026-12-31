@@ -77,13 +77,14 @@ var withheldAttemptsSQL = `
 var hiddenAnswerSQL = `(reply_id is not null and ` + access.ViewerFlag(attemptVisibility, "private") + ` and not exists (
 			select 1 from messages answer where answer.id = reply_id and ` + access.MessageClause("answer", attemptVisibility) + `))`
 
-var hiddenReasonSQL = `(error is not null and error_author->>'kind' is not distinct from 'session' and ` + access.ViewerFlag(attemptVisibility, "private") + `
+var hiddenReasonSQL = `(error_author->>'kind' is not distinct from 'session' and ` + access.ViewerFlag(attemptVisibility, "private") + `
 			and not ` + access.SessionClause(`error_author->>'id'`, attemptVisibility) + ` and exists (
 			select 1 from messages failed where failed.id = message_id and failed.issue_key is null))`
 
 // attemptSight is what a caller may not read of an attempt: what became of it (access.AttemptClause), and the answer to it or the
 // reason of its failure, which another agent than the one that they wrote to can have given in its place. What an agent says of a
-// message on an issue goes by the issue.
+// message on an issue goes by the issue. The reason goes by who gave it also once an answer took it out of the attempt, since an
+// attempt that was read or kept before still holds it.
 type attemptSight struct{ withheld, answerHidden, reasonHidden bool }
 
 var attemptSightSQL = `message_id in (select id from withheld), ` + hiddenAnswerSQL + `, ` + hiddenReasonSQL
@@ -101,7 +102,7 @@ func (sight attemptSight) shown(attempt model.MessageDelivery) (model.MessageDel
 	if sight.answerHidden {
 		attempt.ReplyID = nil
 	}
-	if sight.reasonHidden {
+	if sight.reasonHidden && attempt.Error != nil {
 		reason := frameprojects.HiddenDeliveryError
 		attempt.Error = &reason
 	}
