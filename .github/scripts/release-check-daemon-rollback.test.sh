@@ -2,12 +2,23 @@
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-script=$here/release-check-daemon-rollback.sh
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
+# The check runs from a copy in a root of its own, which holds the PostgreSQL image entry that its docker branch reads.
+script=$work/root/.github/scripts/release-check-daemon-rollback.sh
+mkdir -p "${script%/*}" "$work/root/bazel/images"
+cp -- "$here/release-check-daemon-rollback.sh" "$script"
+image=ghcr.io/cybermonklabs/legion/ci@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+cat > "$work/root/bazel/images/images.MODULE.bazel" <<BZL
+oci.pull(
+    name = "ci_pgvector_textsearch",
+    digest = "${image#*@}",
+    image = "${image%@*}",
+)
+BZL
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export LEGION_TEST_PG_DSN=postgres://replay.invalid/unused
-export CHECKER_CALLS=$work/checker-calls
+export CHECKER_CALLS=$work/checker-calls DOCKER_CALLS=$work/docker-calls REPLAY_DSN=$work/replay-dsn
 export RECORDED=packages/daemon/internal/store/migrations/20990101000000_recorded.up.sql
 mkdir -p "$work/bin" "$work/tmp" "$work/rm-fails"
 # On PATH for one case at a time (RM_FAILS): an rm that removes nothing.
@@ -17,6 +28,29 @@ echo "rm stub: cannot remove $*" >&2
 exit 1
 SH
 chmod +x "$work/rm-fails/rm"
+# Records the docker commands that the check runs. DOCKER_RUN_FAILS and DOCKER_RM_FAILS make those commands fail.
+cat > "$work/bin/docker" <<'SH'
+#!/usr/bin/env bash
+case $1 in
+  run)
+    for word; do [[ $word != ghcr.io/* ]] || echo "run $word" >> "$DOCKER_CALLS"; done
+    if [[ -n ${DOCKER_RUN_FAILS:-} ]]; then
+      echo 'docker stub: the container did not start' >&2
+      exit 125
+    fi
+    echo cid-test ;;
+  exec) echo "exec $2" >> "$DOCKER_CALLS" ;;
+  port) echo "port $2 $3" >> "$DOCKER_CALLS"; echo 127.0.0.1:55432 ;;
+  rm)
+    echo "$*" >> "$DOCKER_CALLS"
+    if [[ -n ${DOCKER_RM_FAILS:-} ]]; then
+      echo 'docker stub: the container was not removed' >&2
+      exit 1
+    fi ;;
+  *) echo "docker stub: unexpected arguments: $*" >&2; exit 2 ;;
+esac
+SH
+chmod +x "$work/bin/docker"
 cat > "$work/bin/go" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -42,9 +76,12 @@ if [[ $1 == --records ]]; then
   echo "record names $RECORDED, which candidate $3 does not have as a regular file" >&2
   exit 1
 fi
-if [[ $1 == --replay && -n ${REPLAY_REFUSES:-} ]]; then
-  echo 'Daemon rollback check: the previous release tests fail on the candidate-migrated schema' >&2
-  exit 1
+if [[ $1 == --replay ]]; then
+  printf '%s\n' "$LEGION_TEST_PG_DSN" > "$REPLAY_DSN"
+  if [[ -n ${REPLAY_REFUSES:-} ]]; then
+    echo 'Daemon rollback check: the previous release tests fail on the candidate-migrated schema' >&2
+    exit "$REPLAY_REFUSES"
+  fi
 fi
 CHECKER
 chmod +x "$5"
@@ -63,19 +100,32 @@ g tag legion-v1.0.0
 
 failures=0
 no_verdict='Daemon rollback check gave no verdict: '
-# Runs the check with the arguments in the repository. The check's TMPDIR is emptied after each run.
+# Runs the check of case $1 with the other arguments in the repository. Fails the case when the check leaves anything
+# in its TMPDIR (unless RM_FAILS), or runs other docker commands than WANT_DOCKER, and then empties that TMPDIR.
 run_check() {
-  local path=$PATH
+  local name=$1 path=$PATH leftover
+  shift
   [[ -z ${RM_FAILS:-} ]] || path=$work/rm-fails:$PATH
   status=0
   : > "$CHECKER_CALLS"
+  : > "$DOCKER_CALLS"
+  : > "$REPLAY_DSN"
   (cd "$repo" && PATH=$path TMPDIR=$work/tmp bash "$script" "$@") > "$work/output" 2>&1 || status=$?
+  leftover=$(ls -A "$work/tmp")
+  if [[ -n $leftover && -z ${RM_FAILS:-} ]]; then
+    printf 'FAIL %s: the check left %s in its TMPDIR\n%s\n' "$name" "$leftover" "$(<"$work/output")"
+    failures=$((failures + 1))
+  fi
   rm -rf -- "$work/tmp" && mkdir "$work/tmp"
+  if [[ $(<"$DOCKER_CALLS") != "${WANT_DOCKER:-}" ]]; then
+    printf 'FAIL %s: docker ran\n%s\nwant\n%s\n' "$name" "$(<"$DOCKER_CALLS")" "${WANT_DOCKER:-}"
+    failures=$((failures + 1))
+  fi
 }
 expect() {
   local name=$1 want_status=$2 want_output=$3 want_calls=$4 reserved=${5:-} candidate
   candidate=$(g rev-parse HEAD)
-  run_check 1.0.0 "$candidate" "$reserved"
+  run_check "$name" 1.0.0 "$candidate" "$reserved"
   local calls=${want_calls//CANDIDATE/$candidate}
   if [[ $status != "$want_status" ]]; then
     printf 'FAIL %s: the wrapper exited %s, want %s\n%s\n' "$name" "$status" "$want_status" "$(<"$work/output")"
@@ -115,29 +165,52 @@ g tag legion-v1.0.3
 expect 'a release of main, a new migration' 0 '' $'--records --release CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE' legion-v1.0.3
 REPLAY_REFUSES=1 expect 'a new migration that the replay refuses' 1 'fail on the candidate-migrated schema' \
   $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
+REPLAY_REFUSES=3 expect 'a replay that exits 3' 3 'fail on the candidate-migrated schema' \
+  $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
 
+# With no LEGION_TEST_PG_DSN, the check starts PostgreSQL in docker for the replay and removes the container at exit.
+docker_calls="run $image"$'\nexec cid-test\nport cid-test 5432/tcp\nrm -f cid-test'
+LEGION_TEST_PG_DSN='' WANT_DOCKER=$docker_calls expect 'a new migration, replayed in a PostgreSQL container' 0 '' \
+  $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
+if [[ $(<"$REPLAY_DSN") != 'postgres://legion:legion@127.0.0.1:55432/legion?sslmode=disable' ]]; then
+  printf 'FAIL a new migration, replayed in a PostgreSQL container: the replay used the database %s\n' "$(<"$REPLAY_DSN")"
+  failures=$((failures + 1))
+fi
+LEGION_TEST_PG_DSN='' DOCKER_RM_FAILS=1 WANT_DOCKER=$docker_calls expect 'a pass whose container docker rm cannot remove' 0 '' \
+  $'--records CANDIDATE\n--replay refs/tags/legion-v1.0.0 CANDIDATE'
+
+# The case fails unless the check exits with the status, prints exactly one no-verdict line and exactly one ::error::
+# line, each naming the reason, and runs the checker as WANT_CALLS says (by default, not at all).
 expect_no_verdict() {
-  local name=$1 want_status=$2 reason=$3
+  local name=$1 want_status=$2 reason=$3 lines errors calls
   shift 3
-  run_check "$@"
+  run_check "$name" "$@"
+  calls=${WANT_CALLS:-}
+  calls=${calls//CANDIDATE/${2:-}}
   if [[ $status != "$want_status" ]]; then
     printf 'FAIL %s: the wrapper exited %s, want %s\n%s\n' "$name" "$status" "$want_status" "$(<"$work/output")"
     failures=$((failures + 1))
   fi
-  if ! grep -F -- "$no_verdict" "$work/output" | grep -v '^::error::' | grep -F -- "$reason" > /dev/null; then
-    printf 'FAIL %s: the output lacks a line that starts %q and names %q\n%s\n' \
+  lines=$(awk -v prefix="$no_verdict" 'index($0, prefix) == 1' "$work/output")
+  errors=$(awk -v prefix="::error::$no_verdict" 'index($0, prefix) == 1' "$work/output")
+  if [[ -z $lines || $lines == *$'\n'* || $lines != *"$reason"* ]]; then
+    printf 'FAIL %s: the output lacks exactly one line that starts %q and names %q\n%s\n' \
       "$name" "$no_verdict" "$reason" "$(<"$work/output")"
     failures=$((failures + 1))
   fi
-  if ! grep -- "^::error::$no_verdict" "$work/output" | grep -F -- "$reason" > /dev/null; then
-    printf 'FAIL %s: the output lacks an ::error:: annotation that says the check gave no verdict and names %q\n%s\n' \
+  if [[ -z $errors || $errors == *$'\n'* || $errors != *"$reason"* ]]; then
+    printf 'FAIL %s: the output lacks exactly one ::error:: annotation that says the check gave no verdict and names %q\n%s\n' \
       "$name" "$reason" "$(<"$work/output")"
     failures=$((failures + 1))
   fi
-  if [[ -s $CHECKER_CALLS ]]; then
-    printf 'FAIL %s: the checker ran with\n%s\n' "$name" "$(<"$CHECKER_CALLS")"
+  if [[ $(<"$CHECKER_CALLS") != "$calls" ]]; then
+    printf 'FAIL %s: the checker ran with\n%s\nwant\n%s\n' "$name" "$(<"$CHECKER_CALLS")" "$calls"
     failures=$((failures + 1))
   fi
+}
+# The line of the check's source that holds the text.
+lineof() {
+  grep -nF -- "$1" "$script" | cut -d: -f1
 }
 head=$(g rev-parse HEAD)
 expect_no_verdict 'a missing previous version' 1 'previous published Legion version'
@@ -152,6 +225,11 @@ expect_no_verdict 'a reserved tag at another commit' 1 "Reserved daemon tag legi
 expect_no_verdict 'an image commit without the previous release' 1 \
   "Image commit $head does not contain the published daemon release legion-v1.0.2" 1.0.2 "$head" ''
 GO_BUILD_FAILS=1 expect_no_verdict 'a checker build that fails' 1 'go -C "$root" build -o' 1.0.0 "$head" ''
+expect_no_verdict 'a reserved tag that does not exist' 128 \
+  "line $(lineof 'tag_object=$(git show-ref') stopped with exit status 128: tag_object=\$(git show-ref" \
+  1.0.0 "$head" legion-v9.9.9
+LEGION_TEST_PG_DSN='' DOCKER_RUN_FAILS=1 WANT_DOCKER="run $image" WANT_CALLS='--records CANDIDATE' \
+  expect_no_verdict 'a PostgreSQL container that does not start' 125 'container=$(docker run' 1.0.0 "$head" ''
 
 # A failure in the check's own cleanup or output keeps the status.
 RM_FAILS=1 expect 'a pass whose scratch directory rm cannot remove' 0 '' \
