@@ -935,9 +935,11 @@ function treeDispatch(block?: AskBlock) {
           document(ANCESTOR_VERIFICATION, "verification-md", "verification.md", false, 5),
         ],
       },
-      [`/api/v1/artifacts/${ROOT_SPEC}/blocks`]:
-        block === undefined ? [] : [{ id: "b-1", type: "ask", from: 0, to: 90 }],
-      [`/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`]: [],
+      [`/api/v2/artifacts/${ROOT_SPEC}`]: {
+        id: ROOT_SPEC,
+        blocks: block === undefined ? [] : [{ id: "b-1", type: "ask", from: 0, to: 90 }],
+      },
+      [`/api/v2/artifacts/${ROOT_VERIFICATION}`]: { id: ROOT_VERIFICATION, blocks: [] },
       ...(block === undefined
         ? {}
         : {
@@ -1071,7 +1073,7 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
 
   expect(await register("spec", 4, "spec", "dispatch://LEGION-100/spec", 3)).toEqual([
     ROOT_READ,
-    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
+    `/api/v2/artifacts/${ROOT_SPEC}?include=blocks`,
     ANCESTOR_READ,
   ]);
   expect(
@@ -1082,10 +1084,10 @@ test("register_gate resolves a basis reference on the issue it names, and sends 
       "dispatch://LEGION-100/artifact/verification-md@v5",
       5
     )
-  ).toEqual([ROOT_READ, `/api/v1/artifacts/${ROOT_VERIFICATION}/blocks`, ANCESTOR_READ]);
+  ).toEqual([ROOT_READ, `/api/v2/artifacts/${ROOT_VERIFICATION}?include=blocks`, ANCESTOR_READ]);
   expect(await register(ROOT_SPEC, 4, "spec", ANCESTOR_SPEC, 3)).toEqual([
     ROOT_READ,
-    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
+    `/api/v2/artifacts/${ROOT_SPEC}?include=blocks`,
   ]);
 
   const registered = { grantId: "grant-208", issue: "LEGION-208", reason };
@@ -1151,7 +1153,7 @@ test("register_gate refuses a basis reference whose artifact id is no document o
   expect(calls).toEqual([]);
   expect(paths).toEqual([
     ROOT_READ,
-    `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
+    `/api/v2/artifacts/${ROOT_SPEC}?include=blocks`,
     ANCESTOR_READ,
     "/api/v1/issues/LEGION-100/artifacts?include_deleted=true",
   ]);
@@ -1247,7 +1249,7 @@ test("register_gate refuses a basis while the root's document holds an open ask 
   expect([...paths].sort()).toEqual(
     [
       ROOT_READ,
-      `/api/v1/artifacts/${ROOT_SPEC}/blocks`,
+      `/api/v2/artifacts/${ROOT_SPEC}?include=blocks`,
       "/api/v1/issues/LEGION-208/asks",
       `/api/v1/artifacts/${ROOT_SPEC}/versions/4`,
     ].sort()
