@@ -30,7 +30,8 @@ A live pod that started with another server, or with the setting since removed, 
 An unreadable source or invalid certificate data stops the launch and reports the file or ConfigMap.
 Both volumes are read-only in `workspace-init` and in the roles container.
 In a pod that uses Lattice, `runtime.kubernetes.pod` cannot name a volume `lattice-token` or `lattice-ca`, and cannot mount at, under or above `/var/run/secrets/lattice` or `/etc/lattice`.
-The launch of an issue that the setting selects refuses such a pod overlay and names the volume or the mount.
+The launch of an issue that the setting selects refuses such a pod overlay before it writes a Sandbox or pod for the issue, and names the volume or the mount.
+A live pod that started with a Git checkout keeps it after its issue joins the setting, so a role resumes in that pod with the overlay; the refusal comes when a launch would make the pod's replacement.
 Pods that do not use Lattice accept that overlay, also in a project that has a `lattice` block.
 
 The standalone Jujutsu repository lives at `/legion/workspaces/<owner>/<repo>/<issue lower>`, on the issue's disk.

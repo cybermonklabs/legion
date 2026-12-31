@@ -581,9 +581,6 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		}
 		l.microVM = l.microVM.retainingVolume()
 	}
-	if l.lattice != nil && r.latticePodRefusal != nil {
-		return launch{}, refuse("runtime.kubernetes.sandbox.lattice selects this issue, so its pod carries the Lattice credentials: %v", r.latticePodRefusal)
-	}
 	if l.lattice != nil && !l.runsOMP() && !l.runsClaude() {
 		return launch{}, refuse("runtime.kubernetes.sandbox.lattice selects this issue, and the %s backend has no save hook: it cannot send the Lattice save request that a Lattice workspace needs after each tool that can write; run the role on Oh My Pi or Claude Code, or leave the issue out of the Lattice selection",
 			runtime.Of(spec.Backend))
@@ -653,6 +650,18 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("%w", err)
 	}
 	return l, nil
+}
+
+// latticeRenderRefusal refuses a pod that the launch renders with a Lattice workspace when the
+// operator's pod collides with the Lattice credential volumes and mounts that such a pod carries
+// (CheckPod). It applies where a launch writes a pod of its own: a new Sandbox, a relabel that ends
+// the previous tree's pod, and a replacement. A launch that keeps a live pod renders none, so a live
+// Git pod keeps its Git workspace after its issue joins the Lattice selection.
+func (r *Runtime) latticeRenderRefusal(l launch) error {
+	if l.lattice == nil || r.latticePodRefusal == nil {
+		return nil
+	}
+	return fmt.Errorf("sandbox launch %s: runtime.kubernetes.sandbox.lattice selects this issue, so its pod carries the Lattice credentials: %v", l.spec.Claim, r.latticePodRefusal)
 }
 
 func (r *Runtime) workspaceCache(l *launch) {

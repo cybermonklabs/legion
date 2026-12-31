@@ -461,6 +461,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				})
 			}
 		}
+		// A kept live pod renders nothing, so a live Git pod resumes in Git mode after its issue
+		// joins Lattice; the pod a replacement renders is refused here, before its first write.
+		if err := r.latticeRenderRefusal(l); err != nil {
+			return runtime.Locator{}, err
+		}
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
@@ -1214,6 +1219,10 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			if strings.HasPrefix(l.name, poolNamePrefix) {
 				return nil, fmt.Errorf("the warm pod %s the issue adopted is gone; the next try makes the issue's own Sandbox", l.name)
 			}
+			// A Sandbox this launch makes gets a pod rendered from this launch.
+			if err := r.latticeRenderRefusal(l); err != nil {
+				return nil, err
+			}
 			if err := l.checkIssueVolume(nil); err != nil {
 				return nil, err
 			}
@@ -1259,6 +1268,14 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			if s.Labels[labelPool] == poolGuest && s.Labels[labelTree] == "" && s.Labels[labelIssue] == labelValue(l.spec.Issue) {
 				return r.patch(ctx, s, jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: s.ResourceVersion},
 					jsonPatchOp{Op: "add", Path: labelPatchPath(labelTree), Value: tree})
+			}
+			// A relabel ends the previous tree's pod, so the pod in its place is rendered from this
+			// launch. A Sandbox that owns a scoped volume keeps its Git checkout (relaunch drops
+			// the Lattice workspace for it), so its relabel renders no Lattice pod.
+			if !ownsScopedVolume(s) {
+				if err := r.latticeRenderRefusal(l); err != nil {
+					return nil, err
+				}
 			}
 			if refused != nil && s.ResourceVersion == refusedAt {
 				return nil, fmt.Errorf("relabel sandbox %s for tree %s: %w", l.name, tree, refused)

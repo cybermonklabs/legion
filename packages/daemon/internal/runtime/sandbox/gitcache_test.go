@@ -25,6 +25,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -472,6 +473,56 @@ func TestALiveLatticePodKeepsItsWorkspaceWhenTheSettingIsRemoved(t *testing.T) {
 	pod = g.pod(next.Sandbox.Name)
 	if pod.Labels["legion.dev/workspace"] != "lattice" || envOf(pod.Spec.Containers[0])["LEGION_LATTICE_SERVER"] != "https://lattice.example:8443" {
 		t.Error("the kept roles container lost its lattice address")
+	}
+}
+
+// The other direction of the test above: a live Git pod whose operator overlay mounts over the
+// Lattice CA keeps its Git workspace through a role resume after its issue joins the Lattice
+// selection, since a kept pod renders nothing. The Lattice pod that would replace it carries that
+// CA mount, so its launch is refused before it writes anything.
+func TestALiveGitPodKeepsItsWorkspaceWhenItsIssueJoinsLattice(t *testing.T) {
+	t.Parallel()
+	spec := rootSpec(t)
+	overlay := func(opts *Options) {
+		opts.Pod.Volumes = []corev1.Volume{{Name: "operator-ca", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "operator-ca"}}}}
+		opts.Pod.VolumeMounts = []corev1.VolumeMount{{Name: "operator-ca", MountPath: "/etc/lattice/ca.crt", SubPath: "ca.crt", ReadOnly: true}}
+	}
+	g := newRig(t, []k8sruntime.Object{latticeClient(newCertificate(t, true))}, withOptions(overlay))
+	loc := g.spawn(spec)
+	if pod := g.pod(loc.Sandbox.Name); pod == nil || pod.Labels["legion.dev/workspace"] == "lattice" {
+		t.Fatal("the fixture did not start a Git pod")
+	}
+	secondRuntime(t, g, func(opts *Options) {
+		overlay(opts)
+		opts.Sandbox.Lattice = latticeFor(spec.Repository)
+	})()
+	g.launcher(spec.Claim)
+	next := g.resumeNext(loc, &spec)
+	if next.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("the resume after the issue joined Lattice replaced pod %s with %s", loc.Sandbox.PodUID, next.Sandbox.PodUID)
+	}
+	pod := g.pod(next.Sandbox.Name)
+	if pod.Labels["legion.dev/workspace"] == "lattice" || envOf(pod.Spec.Containers[0])["LEGION_LATTICE_SERVER"] != "" {
+		t.Error("the kept roles container gained a Lattice workspace")
+	}
+
+	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &next}, stillDue); err != nil {
+		t.Fatalf("ReplacePod: %v", err)
+	}
+	g.clearActions()
+	spec = nextGeneration(spec, spec.Generation+1)
+	resumed := spec
+	resumed.ResumeSessionFile = resumeSession
+	if _, err := g.r.Resume(g.ctx, &next, resumed); err == nil || !strings.Contains(err.Error(), "Lattice") || !strings.Contains(err.Error(), "/etc/lattice") {
+		t.Fatalf("the launch that replaces the Git pod with a Lattice pod = %v, want a refusal naming Lattice and /etc/lattice", err)
+	}
+	for _, w := range g.writes() {
+		if w.resource == "sandboxes" || w.resource == "pods" || (w.resource == "secrets" && strings.HasPrefix(w.name, next.Sandbox.Name)) {
+			t.Errorf("the refused Lattice launch wrote %s", w)
+		}
+	}
+	if s := g.sandbox(next.Sandbox.Name); s == nil || s.mode() != modeSuspended {
+		t.Errorf("after the refused launch the issue's Sandbox is %+v, want it still suspended", s)
 	}
 }
 

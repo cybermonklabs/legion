@@ -315,8 +315,14 @@ func TestOnlyAPodThatUsesLatticeReservesTheLatticeNames(t *testing.T) {
 			} else if l.lattice != nil {
 				t.Errorf("the launch of %s uses Lattice, want a Git checkout", sibling.Issue)
 			}
-			if _, err := on.prepare(selected); err == nil || !strings.Contains(err.Error(), "Lattice") || !strings.Contains(err.Error(), tc.word) {
-				t.Errorf("the launch of %s, which the Lattice block selects, = %v, want a refusal naming Lattice and %s", selected.Issue, err, tc.word)
+			// prepare accepts the selected issue, since a launch that keeps a live Git pod renders
+			// no Lattice pod; the refusal applies to a pod the launch renders.
+			l, err := on.prepare(selected)
+			if err != nil {
+				t.Fatalf("prepare of %s, which the Lattice block selects, = %v; want the refusal left to the pod a launch renders", selected.Issue, err)
+			}
+			if err := on.latticeRenderRefusal(l); err == nil || !strings.Contains(err.Error(), "Lattice") || !strings.Contains(err.Error(), tc.word) {
+				t.Errorf("the Lattice pod of %s, which the Lattice block selects, = %v, want a refusal naming Lattice and %s", selected.Issue, err, tc.word)
 			}
 		})
 	}
