@@ -2,7 +2,7 @@ package core
 
 import (
 	"context"
-
+	"errors"
 	"fmt"
 
 	"net/http"
@@ -213,7 +213,8 @@ func (s *Server) blockWithText(ctx context.Context, who model.Actor, address str
 		return node, true, err
 	}
 	text, held, err := s.owedBlockText(ctx, node.Parent.ID, node.ChangedVersion, node.BlockID)
-	if err != nil {
+	var unreadable *refs.UnreadableVersionError
+	if err != nil && !errors.As(err, &unreadable) {
 		return model.GraphNode{}, false, err
 	}
 	if !held {

@@ -1621,13 +1621,19 @@ func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 
 func ReadStoredVersion(stored versions.Stored) (*pmdoc.Node, error) {
 	tree, err := stored.Tree()
-	if errors.Is(err, pmdoc.ErrUnknownElement) {
-		return nil, newerContent(err)
-	}
 	if err != nil {
-		return nil, err
+		return nil, StoredVersionError(err)
 	}
 	return tree, nil
+}
+
+// StoredVersionError is why a stored version does not read back. Where a newer build wrote the version, that is
+// ErrDocNewerContent.
+func StoredVersionError(err error) error {
+	if errors.Is(err, pmdoc.ErrUnknownElement) {
+		return newerContent(err)
+	}
+	return err
 }
 
 var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a64560898")

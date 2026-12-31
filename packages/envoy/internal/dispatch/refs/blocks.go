@@ -278,8 +278,8 @@ func textSince(ctx context.Context, q store.Queryer, form versions.Form, artifac
 // for the block index (versionBlockOffsets). A version that does not read back, or declares a
 // schema version this build does not read, holds no block textSince can match.
 func versionBlockTexts(stored versions.Stored) map[string]struct{} {
-	rendered, offsets, read := versionBlockOffsets(stored)
-	if !read {
+	rendered, offsets, err := versionBlockOffsets(stored)
+	if err != nil {
 		return nil
 	}
 	texts := make(map[string]struct{}, len(offsets))
@@ -291,22 +291,18 @@ func versionBlockTexts(stored versions.Stored) map[string]struct{} {
 
 // versionBlockOffsets is a version's stored text as the renderer cuts it for the block index: the
 // version read back (versions.Stored.Tree, which admits it by the schema version it declares
-// before the parse) and rendered with its block offsets, which index that rendering; false for a
-// file version, which holds no text, for a version whose declared schema version this build does
-// not read, and for a version that does not read back.
-func versionBlockOffsets(stored versions.Stored) (string, []pmdoc.BlockOffset, bool) {
+// before the parse) and rendered with its block offsets, which index that rendering. A file version
+// holds no text, and so no block. The error says why this build cannot read a version: its declared
+// schema version is one this build does not read, or it does not read back.
+func versionBlockOffsets(stored versions.Stored) (string, []pmdoc.BlockOffset, error) {
 	if stored.File {
-		return "", nil, false
+		return "", nil, nil
 	}
 	tree, err := stored.Tree()
 	if err != nil {
-		return "", nil, false
+		return "", nil, err
 	}
-	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	if err != nil {
-		return "", nil, false
-	}
-	return rendered, offsets, true
+	return pmdoc.RenderWithBlockOffsets(tree)
 }
 
 // IndexedVersion is what a version's own row and its document's row say of its block index: the

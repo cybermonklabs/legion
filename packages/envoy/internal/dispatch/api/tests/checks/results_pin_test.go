@@ -736,6 +736,27 @@ func TestAResultPinCanNameCurrentWordsAcrossADeferredIndexPass(t *testing.T) {
 
 // A check that an edit reworded or added takes no result until the block index holds it, and a check whose ID an owed
 // document adds is not taken for the check of another issue. Each other check answers at once.
+// postResult moves the clock on where the request waits for an owed index, which it does once at most.
+func postResult(t *testing.T, handler http.Handler, clock *resultRetryClock, issue, login, named string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/results",
+		apitest.ResultBody(named, "pass", apitest.HeadCommit, nil), login).
+		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
+	done := apitest.StartResultRequest(handler, request)
+	select {
+	case <-clock.waits:
+		at := clock.Now().Add(time.Second)
+		clock.AwaitArmedAt(t, "the result's index retry", at)
+		clock.Set(at)
+		return testwait.Receive(t, "the result after its retry", done)
+	case response := <-done:
+		return response
+	case <-testwait.Context(t).Done():
+	}
+	t.Fatalf("the result of %q neither waited for its index nor answered", named)
+	return nil
+}
+
 func TestAResultWithoutAVersionWhileAnIndexIsOwed(t *testing.T) {
 	t.Parallel()
 	const blockBound = 20
@@ -752,21 +773,7 @@ func TestAResultWithoutAVersionWhileAnIndexIsOwed(t *testing.T) {
 
 	post := func(named string) (code string, recorded apitest.RecordedResult) {
 		t.Helper()
-		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+child.Key+"/results",
-			apitest.ResultBody(named, "pass", apitest.HeadCommit, nil), "alice").
-			WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
-		done := apitest.StartResultRequest(handler, request)
-		var response *httptest.ResponseRecorder
-		select {
-		case <-clock.waits:
-			at := clock.Now().Add(time.Second)
-			clock.AwaitArmedAt(t, "the result's index retry", at)
-			clock.Set(at)
-			response = testwait.Receive(t, "the result after its retry", done)
-		case response = <-done:
-		case <-testwait.Context(t).Done():
-			t.Fatalf("the result of %q neither waited for its index nor answered", named)
-		}
+		response := postResult(t, handler, clock, child.Key, "alice", named)
 		if response.Code == http.StatusCreated {
 			return "", apitest.DecodeBody[apitest.RecordedResult](t, response)
 		}

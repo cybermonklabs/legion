@@ -128,6 +128,16 @@ func TestAnOwedSpecsBlockIsNotFoundForACallerWhoMayNotSeeIt(t *testing.T) {
 		apitest.WriteStateAs(t, rig.Handler, other, rig.Address("r1"), graphstore.StateProposed, "alice"))
 }
 
+func TestAnOwedDecisionWhoseVersionCannotBeReadAsksForARetry(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOwedSpecRig(t)
+	if _, err := rig.Database.Pool.Exec(t.Context(), `update artifact_versions set markdown = $3 where artifact_id = $1 and number = $2`,
+		rig.SpecID, rig.Owed, apitest.TourNewerContentVersion); err != nil {
+		t.Fatalf("leave a version of a newer build: %v", err)
+	}
+	rig.RequireOwed("a read of the owed version's decision d1", apitest.ReferencesAt(t, rig.Handler, "to", rig.Address("d1"), "alice"))
+}
+
 func TestTheSettleSettlesAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOwedSpecRig(t)

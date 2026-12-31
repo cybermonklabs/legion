@@ -54,14 +54,12 @@ const ApprovedCheckHistorySQL = `
 	) held
 	where held.present`
 
-type UnreadableCheckVersion struct{ cause error }
-
-func (e *UnreadableCheckVersion) Error() string { return e.cause.Error() }
-func (e *UnreadableCheckVersion) Unwrap() error { return e.cause }
-
 func storedCheckVersionTree(ctx context.Context, q versions.Querier, artifactID string, version int, onlyUnindexed bool) (*pmdoc.Node, bool, error) {
 	var markdown *string
 	stored := versions.Stored{Number: version}
+	unreadable := func(cause error) error {
+		return &refs.UnreadableVersionError{ArtifactID: artifactID, Version: version, Cause: cause}
+	}
 	var indexed bool
 	err := q.QueryRow(ctx, `
 		select case when not $3 or not i.indexed then `+versions.TextOf("v")+` end,
@@ -72,7 +70,7 @@ func storedCheckVersionTree(ctx context.Context, q versions.Querier, artifactID 
 		where v.artifact_id = $1 and v.number = $2
 	`, artifactID, version, onlyUnindexed).Scan(&markdown, &stored.SchemaVersion, &indexed)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, &UnreadableCheckVersion{fmt.Errorf("Verification %s has no stored version %d", artifactID, version)}
+		return nil, false, unreadable(errors.New("Dispatch stores no such version"))
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("read Verification %s version %d: %w", artifactID, version, err)
@@ -81,7 +79,7 @@ func storedCheckVersionTree(ctx context.Context, q versions.Querier, artifactID 
 		return nil, true, nil
 	}
 	if markdown == nil {
-		return nil, indexed, &UnreadableCheckVersion{fmt.Errorf("Verification %s version %d has no stored Markdown", artifactID, version)}
+		return nil, indexed, unreadable(errors.New("it has no stored Markdown"))
 	}
 	stored.Text = *markdown
 	if !indexed {
@@ -89,7 +87,7 @@ func storedCheckVersionTree(ctx context.Context, q versions.Querier, artifactID 
 	}
 	tree, err := docs.ReadStoredVersion(stored)
 	if err != nil {
-		return nil, indexed, &UnreadableCheckVersion{fmt.Errorf("read the check blocks of document %s: %w", artifactID, err)}
+		return nil, indexed, unreadable(err)
 	}
 	return tree, indexed, nil
 }
@@ -112,7 +110,7 @@ func ApprovedCheckBlocks(ctx context.Context, q Queryer, artifactID string, vers
 	}
 	if !indexed {
 		if err := stampChecksFromStoredVersion(tree, checks, version); err != nil {
-			return nil, &UnreadableCheckVersion{fmt.Errorf("stamp the checks of Verification %s version %d: %w", artifactID, version, err)}
+			return nil, &refs.UnreadableVersionError{ArtifactID: artifactID, Version: version, Cause: fmt.Errorf("stamp its checks: %w", err)}
 		}
 	}
 	ids := make([]string, len(checks))

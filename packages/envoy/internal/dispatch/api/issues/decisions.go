@@ -45,7 +45,7 @@ var decisionsIndexOwedSQL = `
 	)
 	select ` + refs.IndexOwed(`(select * from behind where `+refs.MayHoldBlocks("behind.id", "$3::text[]")+`)`)
 
-// decisionsIndexOwed is read before the lists that it is about. A pass that ends between the two then leaves whole
+// DecisionsIndexOwed is read before the lists that it is about. A pass that ends between the two then leaves whole
 // lists that say they can lack something, and never lists that lack something and do not say so.
 func (s *Server) DecisionsIndexOwed(ctx context.Context, who model.Actor, key string) (*displaymodel.IndexOwed, error) {
 	types := append([]string{refs.DecisionSupertag}, pmdoc.WaitingTypes()...)
