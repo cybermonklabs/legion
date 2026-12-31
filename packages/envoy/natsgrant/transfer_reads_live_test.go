@@ -165,7 +165,7 @@ func TestEachListenerReadsTheRecordsOfMoves(t *testing.T) {
 		}
 		require.NoError(t, err, row.name)
 		require.Equal(t, "two", string(last.Data), row.name)
-		require.WithinRange(t, last.Stored, before.Add(-time.Second), time.Now().Add(time.Second), row.name)
+		require.WithinRange(t, last.StoredAt, before.Add(-time.Second), time.Now().Add(time.Second), row.name)
 		next, err := bus.NextValue(ctx, api, stream, "$KV."+native.TransfersBucket+".>", 1)
 		require.NoError(t, err, row.name)
 		require.Equal(t, last, next, row.name)

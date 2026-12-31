@@ -27,27 +27,80 @@ type StreamSummary struct {
 // ReadStreamSummary reads the summary of stream from its leader. For a stream without an identity it
 // returns the last sequence beside ErrNoStreamID.
 func ReadStreamSummary(ctx context.Context, api JetStreamAPI, stream string) (StreamSummary, error) {
+	info, err := ReadStreamInfo(ctx, api, stream)
+	if err != nil {
+		return StreamSummary{LastSeq: info.State.LastSeq}, err
+	}
+	return StreamSummary{ID: info.ID, FirstSeq: info.State.FirstSeq, LastSeq: info.State.LastSeq}, nil
+}
+
+// StreamInfo is one leader-confirmed snapshot of a store's identity, settings and bounds.
+type StreamInfo struct {
+	ID     string
+	Config jetstream.StreamConfig
+	State  jetstream.StreamState
+}
+
+// ReadStreamInfo reads the stream's present state and settings from its leader. For a stream without an
+// identity it returns them beside ErrNoStreamID.
+func ReadStreamInfo(ctx context.Context, api JetStreamAPI, stream string) (StreamInfo, error) {
 	info, err := leaderInfo(ctx, api, stream, nil)
 	if err != nil {
-		return StreamSummary{}, fmt.Errorf("bus: read stream %s's state: %w", stream, err)
+		return StreamInfo{}, fmt.Errorf("bus: read stream %s's state: %w", stream, err)
 	}
 	id := info.Config.Metadata[StreamIDMetadataKey]
 	if id == "" {
-		return StreamSummary{LastSeq: info.State.LastSeq}, fmt.Errorf("bus: stream %s: %w", stream, ErrNoStreamID)
+		return StreamInfo{Config: info.Config, State: info.State}, fmt.Errorf("bus: stream %s: %w", stream, ErrNoStreamID)
 	}
-	return StreamSummary{ID: id, FirstSeq: info.State.FirstSeq, LastSeq: info.State.LastSeq}, nil
+	return StreamInfo{ID: id, Config: info.Config, State: info.State}, nil
 }
 
-// StreamValue is one stored message of a key-value stream. Stored is when the server took it. Marker
+// ErrWrongSequence means that a server returned another number instead of the requested message.
+var ErrWrongSequence = errors.New("bus: the stream returned a different sequence")
+
+// ErrStreamIdentityChanged means that a read spanned two different stores.
+var ErrStreamIdentityChanged = errors.New("bus: the stream identity changed during the read")
+
+// ExactReading carries an exact-number result and the leader's bounds after that read.
+// A missing number proves no loss. ReturnedSequence records a server's substitute without its body.
+type ExactReading struct {
+	Value            StreamValue
+	Info             StreamInfo
+	ReturnedSequence uint64
+}
+
+// ReadExactValue requests only seq, without a search or an identity reading. Its caller must
+// validate the store's identity and bounds around the read before using the returned value.
+func ReadExactValue(ctx context.Context, api JetStreamAPI, stream string, seq uint64) (ExactReading, error) {
+	if seq == 0 {
+		return ExactReading{}, errors.New("bus: an exact read needs a sequence above zero")
+	}
+	value, err := storedValue(ctx, api, stream, struct {
+		Seq uint64 `json:"seq"`
+	}{seq})
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		return ExactReading{}, ErrNoMessage
+	}
+	if err != nil {
+		return ExactReading{}, err
+	}
+	if value.Seq != seq {
+		return ExactReading{ReturnedSequence: value.Seq}, ErrWrongSequence
+	}
+	return ExactReading{Value: value}, nil
+}
+
+// StreamValue is one stored message of a key-value stream. StoredAt is when the server took it. Marker
 // reports a deleted key, whose Data is nil. FromServer says that the server can have written the message:
 // its header block is none that a client writes (WrittenByClient). A message without a header says nothing
 // of it. The zero StreamValue is a subject that holds nothing.
 type StreamValue struct {
-	Subject string
-	Seq     uint64
-	Stored  time.Time
-	Marker  bool
-	Data    []byte
+	Subject  string
+	Seq      uint64
+	Marker   bool
+	Data     []byte
+	Header   []byte
+	StoredAt time.Time
 
 	FromServer bool
 }
@@ -102,18 +155,40 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 // ListSubjects returns the subjects under filter that the leader of stream lists, in order. The index
 // lists a message also where the server cannot read it.
 func ListSubjects(ctx context.Context, api JetStreamAPI, stream, filter string) ([]string, error) {
+	subjects, _, err := listSubjects(ctx, api, stream, filter, false)
+	return subjects, err
+}
+
+// ListSubjectsInfo returns the subject index with the identity and bounds of its leader reading.
+// All pages must name the same store and last number, so a partial index never counts as whole.
+func ListSubjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter string) ([]string, StreamInfo, error) {
+	return listSubjects(ctx, api, stream, filter, true)
+}
+
+func listSubjects(ctx context.Context, api JetStreamAPI, stream, filter string, identified bool) ([]string, StreamInfo, error) {
 	subjects := map[string]struct{}{}
+	var snapshot StreamInfo
 	for offset := 0; ; {
 		info, err := subjectsInfo(ctx, api, stream, filter, offset)
 		if err != nil {
-			return nil, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, filter, err)
+			return nil, StreamInfo{}, fmt.Errorf("bus: read stream %s's index of %s: %w", stream, filter, err)
+		}
+		if identified {
+			id := info.Config.Metadata[StreamIDMetadataKey]
+			if id == "" {
+				return nil, StreamInfo{}, fmt.Errorf("bus: stream %s: %w", stream, ErrNoStreamID)
+			}
+			if offset != 0 && (snapshot.ID != id || snapshot.State.LastSeq != info.State.LastSeq) {
+				return nil, StreamInfo{}, errors.New("bus: stream changed while its subject index was read")
+			}
+			snapshot = StreamInfo{ID: id, Config: info.Config, State: info.State}
 		}
 		for subject := range info.State.Subjects {
 			subjects[subject] = struct{}{}
 		}
 		offset += len(info.State.Subjects)
 		if offset >= info.Total || len(info.State.Subjects) == 0 {
-			return slices.Sorted(maps.Keys(subjects)), nil
+			return slices.Sorted(maps.Keys(subjects)), snapshot, nil
 		}
 	}
 }
@@ -204,9 +279,9 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 		Message *struct {
 			Subject  string    `json:"subject"`
 			Sequence uint64    `json:"seq"`
-			Time     time.Time `json:"time"`
 			Header   []byte    `json:"hdrs,omitempty"`
 			Data     []byte    `json:"data,omitempty"`
+			StoredAt time.Time `json:"time"`
 		} `json:"message,omitempty"`
 	}
 	if err := json.Unmarshal(answer.Data, &got); err != nil {
@@ -219,7 +294,10 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 	if got.Message == nil {
 		return StreamValue{}, errors.New("the stream's answer holds no message")
 	}
-	value := StreamValue{Subject: got.Message.Subject, Seq: got.Message.Sequence, Stored: got.Message.Time}
+	value := StreamValue{
+		Subject: got.Message.Subject, Seq: got.Message.Sequence,
+		Header: got.Message.Header, StoredAt: got.Message.StoredAt,
+	}
 	if len(got.Message.Header) > 0 {
 		value.FromServer = !WrittenByClient(got.Message.Header)
 		header, err := nats.DecodeHeadersMsg(got.Message.Header)
@@ -229,7 +307,10 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 		value.Marker = kvOperation(header) != nats.KeyValuePut
 	}
 	if !value.Marker {
-		value.Data = append([]byte{}, got.Message.Data...)
+		value.Data = got.Message.Data
+		if value.Data == nil {
+			value.Data = []byte{}
+		}
 	}
 	return value, nil
 }

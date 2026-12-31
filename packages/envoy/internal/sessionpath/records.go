@@ -224,7 +224,7 @@ func foundIn(sessionID string, stored bus.StreamValue) found {
 	if stored.Seq == 0 || stored.Marker {
 		return found{read: Read{Found: NoRecord}, record: stored.Marker, seq: stored.Seq}
 	}
-	got := found{record: true, seq: stored.Seq, since: stored.Stored}
+	got := found{record: true, seq: stored.Seq, since: stored.StoredAt}
 	record, err := native.DecodeTransfer(stored.Data)
 	if err != nil || record.SessionID != sessionID {
 		return got
