@@ -98,7 +98,7 @@ func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) (
 		}
 		for _, run := range listed {
 			k := key{run.Name, run.AppID}
-			if earlier, found := newest[k]; found && earlier.id > run.ID {
+			if earlier, found := newest[k]; found && earlier.id < run.ID {
 				continue
 			}
 			class := cievidence.Conclusion(run.Conclusion).Class()
