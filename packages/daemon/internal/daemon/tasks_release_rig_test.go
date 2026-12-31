@@ -59,13 +59,6 @@ type leftIssueRig struct {
 	sessions map[claim.Role]string
 }
 
-func newLeftIssueRig(t *testing.T, left leftIssue) *leftIssueRig {
-	t.Helper()
-	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), left)
-	r.boot()
-	return r
-}
-
 func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, left leftIssue) *leftIssueRig {
 	t.Helper()
 	st, dsn := storeOfTheReleaseBefore(t)

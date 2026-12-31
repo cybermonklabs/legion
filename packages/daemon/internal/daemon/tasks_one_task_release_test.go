@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -92,13 +95,23 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newLeftIssueRig(t, tc.left)
+			r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), tc.left)
+			var kept workspaceState
+			if tc.left.held {
+				kept = r.podWithAnEditInProgress()
+			}
+			r.boot()
 			r.meet(claim.RoleArchitect)
 			r.resumedInItsSession(claim.RoleArchitect)
-			r.meet(tc.left.role())
-			r.resumedInItsSession(tc.left.role())
+			if !tc.left.held {
+				r.meet(tc.left.role())
+				r.resumedInItsSession(tc.left.role())
+			}
 			r.resumedStep("the first resumed step of " + r.key)
 			r.wentOnFromItsStep()
+			if tc.left.held {
+				r.retriedByOneNewWorker(kept)
+			}
 		})
 	}
 }
@@ -201,14 +214,58 @@ func (r *leftIssueRig) wentOnFromItsStep() {
 	for _, step := range r.walked {
 		taken = append(taken, fmt.Sprintf("%s step %d by %s", step.phase, step.place, step.token))
 	}
-	if first := r.walked[0]; first.task != left.task || first.phase != string(left.stands()) || first.place != left.place || first.token != r.token(left.role()) {
-		r.t.Fatalf("%s, left at its step %d (%s) by the release before, went on from %s step %d of task %s by %s: want from its step %d. The steps taken: %v",
-			r.key, left.place, left.stands(), first.phase, first.place, first.task, first.token, left.place, taken)
+	// The release before's worker goes on in its own claim. A held issue's worker failed before the
+	// release, so its claim has no live session to keep, and its attempt goes on with a new worker.
+	first, worker := r.walked[0], r.token(left.role())
+	byWorker, want := first.token == worker, "by "+string(worker)
+	if left.held {
+		byWorker, want = first.token != worker, "by a new worker, not by the failed claim "+string(worker)
+	}
+	if first.task != left.task || first.phase != string(left.stands()) || first.place != left.place || !byWorker {
+		r.t.Fatalf("%s, left at its step %d (%s) by the release before, went on from %s step %d of task %s by %s: want from its step %d %s. The steps taken: %v",
+			r.key, left.place, left.stands(), first.phase, first.place, first.task, first.token, left.place, want, taken)
 	}
 	for _, step := range r.walked {
 		if step.place != 0 && step.place < left.place {
 			r.t.Fatalf("%s, left at its step %d by the release before, started again at its step %d (%s): want it to go on from its step %d. The steps taken: %v",
 				r.key, left.place, step.place, step.phase, left.place, taken)
 		}
+	}
+}
+
+// heldRetryQuiet is how long the daemon must start no other worker after the new worker's step
+// began: ten of the rig's outbox sweeps (tasksRig.boot).
+const heldRetryQuiet = 10 * time.Second
+
+// retriedByOneNewWorker checks how a held issue goes on after the release. Its worker's claim failed
+// before the release, so the import keeps the attempt but no session of it, and the wanted attempt
+// is tried again. One new worker starts, once and in a new session, in the issue's pod, whose
+// workspace still holds the work the failed worker did not push. The failed claim's own session is
+// not resumed.
+func (r *leftIssueRig) retriedByOneNewWorker(kept workspaceState) {
+	r.t.Helper()
+	worker, failed := r.walked[0].token, r.token(r.left.role())
+	starts := func() []string {
+		var got []string
+		for _, call := range r.rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim != r.token(claim.RoleArchitect) {
+				got = append(got, strings.TrimSpace(call.Method+" "+string(call.Spec.Claim)+" "+call.Spec.ResumeSessionFile))
+			}
+		}
+		return got
+	}
+	want := []string{"Spawn " + string(worker)}
+	if got := starts(); !slices.Equal(got, want) {
+		r.t.Fatalf("the daemon started %v for %s, whose %s's claim %s failed before the release: want %v alone, one new worker in a new session, and no start of the failed claim or of its session %s",
+			got, r.key, r.left.role(), failed, want, r.sessions[r.left.role()])
+	}
+	if testwait.Holds(heldRetryQuiet, 100*time.Millisecond, func() bool { return !slices.Equal(starts(), want) }) {
+		r.t.Fatalf("after %s's step began, the daemon started %v for %s: want %v alone, no second start", worker, starts(), r.key, want)
+	}
+	if got := r.workspaceState(); got != kept {
+		r.t.Fatalf("the issue's workspace of %s holds %+v after %s's step began, want %+v, the work the failed worker left", r.key, got, worker, kept)
+	}
+	if _, created := r.podLaunches(); len(created) != 1 {
+		r.t.Fatalf("the pods of %s are %v, want only the one the release before left", r.key, created)
 	}
 }
