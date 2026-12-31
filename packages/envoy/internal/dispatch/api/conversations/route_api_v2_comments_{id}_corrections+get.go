@@ -24,9 +24,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:        postCorrectionsV2Query{},
 		List:         core.ListBoundsForAPI{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
-		IDs:          v2CommentIDs(),
+		IDs:          V2CommentIDs(),
 		AbsentFields: []asof.AbsentField{},
-		Refusals:     core.ListRefusals(core.PositionRefusal, commentMissingRefusal),
+		Refusals:     core.ListRefusals(core.PositionRefusal, CommentMissingRefusal),
 		RefusalForm:  core.RefusalProblem,
 	}
 })
