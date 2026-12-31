@@ -13,7 +13,7 @@ name: Dispatch test graph
 
 on:
   push:
-    branches: [main]
+    branches: [main, scratch/ci-dispatch-graph-base]
 
 permissions:
   contents: read
