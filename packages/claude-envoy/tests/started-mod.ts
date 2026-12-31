@@ -80,11 +80,18 @@ export function startClock(): EngineInterface["clock"] {
     time.mockRestore()
   })
   return {
-    sleep(ms) {
-      const { promise, resolve } = Promise.withResolvers<void>()
+    sleep(ms, { signal } = {}) {
+      const { promise, resolve, reject } = Promise.withResolvers<void>()
       const due = now + ms
-      const later = waits.findIndex((wait) => wait.due > due)
-      waits.splice(later === -1 ? waits.length : later, 0, { due, wake: resolve })
+      const wait: Wait = { due, wake: resolve }
+      const later = waits.findIndex((each) => each.due > due)
+      waits.splice(later === -1 ? waits.length : later, 0, wait)
+      signal?.addEventListener("abort", () => {
+        const at = waits.indexOf(wait)
+        if (at === -1) return
+        waits.splice(at, 1)
+        reject(new Error("the wait was aborted"))
+      })
       setImmediate(() => {
         const next = waits.shift()
         if (next === undefined) return
@@ -263,10 +270,14 @@ export async function startMod({
   let box: PromptBox = { text: "", cursor: 0 }
   const store = new Map<string, unknown>()
   const hooks = new Map<string, unknown>()
+  let named = STARTED_SESSION
   const unused = (): Promise<never> => Promise.reject(new Error("no call of this test"))
   const engine: EngineInterface = {
     session: {
-      id: async () => sessionId(),
+      id: async () => {
+        named = sessionId()
+        return named
+      },
       version: async () => ({ version }),
       model: async () => MODEL,
       append: async (args) => await append(args, hooks),
@@ -303,8 +314,10 @@ export async function startMod({
   }
   const mod: { readonly register: typeof register } = await import(`${OWN_MOD}-${++mods}`)
   mod.register(collect)
-  const run = async (pattern: string, e: unknown) =>
-    await (hooks.get(pattern) as Hook)(engine, e, async (passed) => passed)
+  const run = async (pattern: string, e: unknown) => {
+    const event = pattern === "session.end" ? { sessionId: named, ...(e as object) } : e
+    return await (hooks.get(pattern) as Hook)(engine, event, async (passed) => passed)
+  }
   const enters: ClaudeHooks["enters"] = async ({
     door = "prompt",
     origin = OWN,
