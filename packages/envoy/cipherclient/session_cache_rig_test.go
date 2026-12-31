@@ -25,7 +25,7 @@ func TestSessionCacheRigSharesTradeAndFollowsProjectedIdentity(t *testing.T) {
 	env := environment{
 		"AGENT_SECRETS_URL": rig.URL, "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes",
 		"AGENT_SECRETS_MACHINE_TOKEN_FILE": path, "AGENT_SECRETS_KEY_DIR": keyDir,
-		"HOME": t.TempDir(), "XDG_RUNTIME_DIR": t.TempDir(), "CACHE_RIG_ORIGIN": o.server.URL,
+		"HOME": t.TempDir(), "XDG_RUNTIME_DIR": cacheRigRuntimeDir(t), "CACHE_RIG_ORIGIN": o.server.URL,
 	}
 	binary, err := os.Executable()
 	if err != nil {
@@ -100,7 +100,7 @@ func TestSessionCacheRigRefusesReplacedDeviceLogin(t *testing.T) {
 	o := newOrigin(t)
 	env := environment{
 		"AGENT_SECRETS_URL": rig.URL, "AGENT_SECRETS_MACHINE_IDENTITY": "device-login",
-		"AGENT_SECRETS_DEVICE_LOGIN_FILE": original.path, "HOME": t.TempDir(), "XDG_RUNTIME_DIR": t.TempDir(),
+		"AGENT_SECRETS_DEVICE_LOGIN_FILE": original.path, "HOME": t.TempDir(), "XDG_RUNTIME_DIR": cacheRigRuntimeDir(t),
 	}
 	credential, err := cipherclient.NewSessionCredential(cipherclient.SessionCredentialConfig{Getenv: env.getenv, Origin: o.server.URL})
 	if err != nil {
@@ -126,6 +126,15 @@ func TestSessionCacheRigRefusesReplacedDeviceLogin(t *testing.T) {
 	if seen := o.taken(); len(seen) != 0 {
 		t.Errorf("origin saw %d requests after login replacement, want none", len(seen))
 	}
+}
+
+func cacheRigRuntimeDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(t.TempDir(), "runtime-")
+	if err != nil {
+		t.Fatal("create owner-only session runtime directory")
+	}
+	return dir
 }
 
 func cacheRigRequest(t *testing.T, transport http.RoundTripper, origin string) (int, error) {
