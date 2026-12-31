@@ -297,6 +297,7 @@ func (w *TaskWorkflow) joinedBasisForPlacement(attempt *TaskAttempt, placement *
 }
 
 // ResolveAttestationJoins projects a local input ID without exposing the intervening plans.
+// It also projects the selected checkout repository for older daemons while the authored plan retains its repository fields.
 func (w *TaskWorkflow) ResolveAttestationJoins(ctx context.Context, q store.Queryer) error {
 	if !w.Plan.TaskForm() {
 		return nil
@@ -332,8 +333,6 @@ func (w *TaskWorkflow) projectJoinedCheck(check *TaskAttempt, joined, repository
 	check.JoinedInputAttempt = joined
 	if check.Definition.Repository == "" && check.Authority.Capability == nil &&
 		!strings.EqualFold(repository, w.TaskSourceRepository(PlanTask(check.Definition))) {
-		// Older daemons read the attempt's repository before falling back to the issue default.
-		// The attempt projection supplies the checkout. The authored plan retains its own fields.
 		check.Definition.Repository = repository
 	}
 }

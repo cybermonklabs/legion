@@ -641,7 +641,6 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	switch {
 	case basis.Attempt != "":
-		// The join's own report chose the revision and pull scope.
 	case assigned != nil:
 		if !strings.EqualFold(place.Repository, assigned.Repository) ||
 			input.PullRequest != 0 && input.PullRequest != assigned.Number ||
