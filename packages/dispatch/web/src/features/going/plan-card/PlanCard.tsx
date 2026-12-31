@@ -142,6 +142,7 @@ export interface RunModel {
   readonly waitsForChanges: boolean;
   readonly words: string;
   readonly worked: number | undefined;
+  readonly writing: string | undefined;
   readonly approve: () => void;
   readonly edit: (row: number, words: string) => void;
   readonly reject: () => void;
@@ -1204,6 +1205,19 @@ function RunWords({
   );
 }
 
+function saidNow({ phase, reply, writing }: RunModel): string | undefined {
+  switch (phase) {
+    case "question":
+      return reply;
+    case "working":
+      return reply ?? writing;
+    case "failure":
+      return reply === undefined ? writing : undefined;
+    default:
+      return undefined;
+  }
+}
+
 export interface RunViewProps {
   readonly children?: ReactNode;
   readonly model: RunModel;
@@ -1212,6 +1226,7 @@ export interface RunViewProps {
 
 export function RunView({ children, model, viewRef }: RunViewProps): ReactNode {
   const { plan, phase } = model;
+  const said = saidNow(model);
   return (
     <div
       className={`flex min-h-20 min-w-0 flex-1 flex-col gap-3 overflow-y-auto border-t p-3 ${borderDefault}`}
@@ -1243,9 +1258,7 @@ export function RunView({ children, model, viewRef }: RunViewProps): ReactNode {
         <PlanList model={model} now plan={plan} />
       )}
       {hiddenShown(model) ? <HiddenPlan model={model} /> : null}
-      {phase === "question" && model.reply !== undefined ? (
-        <RunWords model={model} words={model.reply} />
-      ) : null}
+      {said === undefined ? null : <RunWords model={model} words={said} />}
       {(phase === "failure" || phase === "result") && model.failure !== undefined ? (
         <div
           className={`flex min-w-0 flex-wrap items-center gap-2 rounded-md px-3 py-2 ${

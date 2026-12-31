@@ -74,6 +74,7 @@ export type RunEvent =
       readonly running: boolean;
     }
   | { readonly kind: "reply"; readonly text: string; readonly beforePlan: boolean }
+  | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "block"; readonly block: GoingBlockData }
   | { readonly kind: "replace"; readonly blocks: boolean }
   | { readonly kind: "plan" }
@@ -254,6 +255,8 @@ export function runEvent(event: StreamEvent): RunEvent | undefined {
         kind: "reply",
         text: textOf(data, "text"),
       };
+    case "text":
+      return { kind: "text", text: textOf(data, "text") };
     case "block":
       return blockOf(data);
     case "replace":
