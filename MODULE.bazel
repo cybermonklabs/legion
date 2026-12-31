@@ -674,6 +674,10 @@ dispatch_release_sources.release(
     name = "dispatch_composed_source",
     commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
 )
+dispatch_release_sources.release(
+    name = "dispatch_upkeep_expanded_source",
+    commit = "14607803e07e9c5fcbd8e69c7b49a65dbf7c75bf",
+)
 use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
@@ -682,6 +686,7 @@ use_repo(
     "dispatch_previous_release_source",
     "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",
+    "dispatch_upkeep_expanded_source",
 )
 
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")

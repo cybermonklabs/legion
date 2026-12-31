@@ -272,6 +272,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261230170000_comments_direct_posts": {
 			"comments": {"AccessExclusiveLock"},
 		},
+		"20261230232000_search_upkeep_switch_functions": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

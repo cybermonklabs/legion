@@ -341,34 +341,32 @@ func (a *afterGateRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tr
 	}
 }
 
-// A process of the release before turns the search upkeep off right after a round has read which
-// counts answer. The kept counts are empty, as a restore leaves them, and no recount of them has
-// ended. The round still reports the counts it chose, and the next one says that no recount has
-// ended: neither reports the empty counts as a whole report.
+// A reset clears the activation right after a round has read which counts answer. The kept counts are
+// empty, as a restore leaves them, and no recount of them has ended. The round still reports the
+// counts it chose, and the next one says that the counts are not filled: neither reports the empty
+// counts as a whole report.
 func TestARoundChoosesAndReadsItsCountsInOneSnapshot(t *testing.T) {
 	t.Parallel()
 	database := openCoverageBesideKeptCounts(t)
 	seedIssue(t, database, "QUILLHID", "QUILLHID-1", "Marrowglass")
 	mustExec(t, database.Pool, `truncate search_coverage_counts, search_coverage_deltas`)
-	registers := &afterGateRead{do: func() {
-		if _, err := database.Pool.Exec(context.Background(), `
-			insert into server_processes (instance, signing_keys, schema_version, schema_creatable, embedder_identity, file_store, started_at, heartbeat_at, owner_lock_protocol)
-			values (gen_random_uuid(), '{older}', 1, 1, '', false, now(), now() + make_interval(secs => $1), $2)`, stagedAhead.Seconds(), store.OwnerLockProtocol); err != nil {
-			t.Errorf("register a process of the release before: %v", err)
+	resets := &afterGateRead{do: func() {
+		if _, err := database.Pool.Exec(context.Background(), `update search_upkeep_state set activated_at = null where id`); err != nil {
+			t.Errorf("clear the activation: %v", err)
 		}
 	}}
 	ticks := clocktest.New(reportStart)
-	worker := startReport(t, ticks, database, storetest.TracedStore(t, database, registers))
+	worker := startReport(t, ticks, database, storetest.TracedStore(t, database, resets))
 	ticks.AwaitArmedAt(t, "the round after the first", reportStart.Add(ReportInterval))
 	first := worker.logs.String()
 	if worker.reported() != 1 || linesFound(refusedRule, first) != 0 || !strings.Contains(first, `"kind":"issue","items":1,"current":0,"lacking":1,"failed":0,`) {
-		t.Errorf("the round beside the registration wrote\n%s\nwant one whole report whose one issue lacks its vector", first)
+		t.Errorf("the round beside the reset wrote\n%s\nwant one whole report whose one issue lacks its vector", first)
 	}
 	ticks.Advance(ReportInterval)
 	ticks.AwaitArmedAt(t, "the round after the second", reportStart.Add(2*ReportInterval))
 	second := strings.TrimPrefix(worker.logs.String(), first)
-	if linesFound(wholeRule, second) != 0 || linesFound(refusedRule, second) != 1 || !strings.Contains(second, `"cause":"no recount of the counts has ended yet"`) {
-		t.Errorf("the round after the registration wrote\n%s\nwant one error that no recount has ended", second)
+	if linesFound(wholeRule, second) != 0 || linesFound(refusedRule, second) != 1 || !strings.Contains(second, `"cause":"the search coverage counts are not filled yet"`) {
+		t.Errorf("the round after the reset wrote\n%s\nwant one error that the counts are not filled", second)
 	}
 }
 
