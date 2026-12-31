@@ -610,6 +610,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		where connamespace = current_schema()::regnamespace
 	`, []string{"artifacts_issue_key_slug_key"})
 
+	tag, err := store.Pool.Exec(ctx, "delete from schema_migrations where version = (select max(version) from schema_migrations)")
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("remove one version from the migrated ledger: %v %v", tag, err)
+	}
 	assertRecordsEveryVersion(t, store, want)
 }
 
