@@ -46,10 +46,10 @@ func (e *NoSignInClientError) Error() string {
 // ReadSettingsFile reads the command's settings after checking that only its owner or root can change them.
 func ReadSettingsFile(getenv func(string) string, owner func(os.FileInfo) (int, bool)) (map[string]string, error) {
 	path := settingsFilePath(getenv)
-	return readSettingsFile(path, path, owner)
+	return readSettingsFile(path, path, owner, (*os.File).Close)
 }
 
-func readSettingsFile(path, shown string, owner func(os.FileInfo) (int, bool)) (map[string]string, error) {
+func readSettingsFile(path, shown string, owner func(os.FileInfo) (int, bool), closeFile func(*os.File) error) (map[string]string, error) {
 	if path == "" {
 		return nil, nil
 	}
@@ -67,7 +67,7 @@ func readSettingsFile(path, shown string, owner func(os.FileInfo) (int, bool)) (
 	if err != nil {
 		return nil, fmt.Errorf("read the settings file %s: %w", shown, redact.File(err))
 	}
-	defer file.Close()
+	defer closeFile(file)
 	info, err := file.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("read the settings file %s: %w", shown, redact.File(err))
@@ -175,7 +175,7 @@ func signInFlowFromSettings(getenv func(string) string) (*DeviceFlow, error) {
 	if strings.TrimSpace(getenv(SignInClientIDVar)) != "" || strings.TrimSpace(getenv(SignInClientSecretFileVar)) != "" {
 		return SignInFlow(getenv)
 	}
-	settings, err := readSettingsFile(settingsFilePath(getenv), settingsFileShown, fileowner.Of)
+	settings, err := readSettingsFile(settingsFilePath(getenv), settingsFileShown, fileowner.Of, (*os.File).Close)
 	if err != nil {
 		return nil, err
 	}

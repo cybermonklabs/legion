@@ -162,6 +162,7 @@ go_test(
         "sessionclient_test.go",
         "sessioncredential_test.go",
         "signinauthority_test.go",
+        "signinsettings_test.go",
         "signinstore_test.go",
         "stub_test.go",
         "testhooks_test.go",
