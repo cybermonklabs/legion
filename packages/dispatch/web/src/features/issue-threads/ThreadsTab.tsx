@@ -33,7 +33,7 @@ import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../li
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
-import { putTheBoxAt, whereTheReaderIs } from "../doc/readers-place";
+import { nearestScroll, putTheBoxAt, whereTheReaderIs } from "../doc/readers-place";
 import { AskShortRow } from "../inbox/AskShortRow";
 import { outsideAskCard } from "../inbox/ask-card";
 import { InAskRowContext } from "../inbox/ask-writes";
@@ -186,6 +186,20 @@ function offsetIn(scroller: HTMLElement, row: HTMLElement): number {
   return row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
 }
 
+function showTheRow(scroller: HTMLElement | null, row: HTMLElement): void {
+  const port = scroller?.getBoundingClientRect();
+  const view = {
+    bottom: Math.min(port?.bottom ?? window.innerHeight, window.innerHeight),
+    top: Math.max(port?.top ?? 0, 0),
+  };
+  const at = row.getBoundingClientRect();
+  if (scroller === null || at.height > view.bottom - view.top) {
+    row.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  scroller.scrollTop += nearestScroll(at, view);
+}
+
 function useSingleView(
   box: HTMLDivElement | null,
   phone: boolean,
@@ -222,7 +236,7 @@ function useSingleView(
     const was = left.current;
     left.current = record;
     if (record === undefined) {
-      const covered = single && placed.current !== undefined;
+      const covered = single && placed.current !== undefined && box.getClientRects().length > 0;
       placed.current = undefined;
       const back = listPlace.current;
       listPlace.current = undefined;
@@ -248,10 +262,11 @@ function useSingleView(
       if (!single) return;
       const id = rowOfNow.current(was);
       const row =
-        (id === undefined
+        id === undefined
           ? null
-          : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`)) ?? listOf(box);
-      row?.focus({ preventScroll: true });
+          : box.querySelector<HTMLElement>(`[data-inbox-row="${CSS.escape(id)}"]`);
+      (row ?? listOf(box))?.focus({ preventScroll: true });
+      if (covered && row !== null) showTheRow(scroller, row);
       return;
     }
     if (phone && placed.current !== record) {

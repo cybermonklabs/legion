@@ -1180,8 +1180,8 @@ test("on a phone Back shows the opened row where it stood, though a thread arriv
   }
 });
 
-// SLOW(>=2s): it seeds two threads and opens one by its address twice, once scrolled by hand and reloaded, once from its row and again with Forward, and New thread on a phone.
-test("on a phone the back arrow of a thread its address opened, also scrolled by hand and reloaded, of a thread Forward brought back, and of New thread, shows the list under the issue's title and the shell's header, as the list's own load does, and the focus it lands moves nothing @phone", async ({
+// SLOW(>=2s): it seeds two threads and opens one by its address twice, once scrolled by hand and reloaded, once from its row and again with Forward, and New thread twice on a phone.
+test("on a phone the back arrow of a thread its address opened, also scrolled by hand and reloaded, of a thread Forward brought back, and of New thread, shows the list under the issue's title and the shell's header, as the list's own load does, or where New thread was pressed, and the focus it lands moves nothing @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1255,6 +1255,123 @@ test("on a phone the back arrow of a thread its address opened, also scrolled by
     await shut("New thread");
     await expect(newThread, "New thread takes the focus back").toBeFocused();
     expect(await scrollY(), "the page's place once New thread has the focus").toBe(0);
+
+    await page.evaluate(() => window.scrollTo({ top: 80 }));
+    await expect.poll(scrollY, "the page's place scrolled by hand above the list").toBe(80);
+    await newThread.click();
+    await expect(page.getByRole("region", { exact: true, name: "New thread" })).toBeVisible();
+    await expect(title, "New thread pressed at 80 covers the issue's title").not.toBeInViewport();
+    await back.click();
+    await expect(newThread, "New thread pressed at 80 takes the focus back").toBeFocused();
+    await expect
+      .poll(scrollY, "the page's place after Back from New thread pressed at 80")
+      .toBe(80);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads, so that the Activity tab is longer than the window, and opens one twice on a phone.
+test("on a phone a switch to another tab while a thread is open leaves the page where the reader put it, for a thread a row opened and for one its address opened @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const ids: string[] = [];
+  for (let index = 1; index <= 30; index += 1) {
+    const written = await createComment(issue.key, {
+      body: `Mirror ${index} caught up after the restart.`,
+    });
+    ids.push(written.id);
+  }
+  const newest = ids[29] ?? "";
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const activity = page
+      .getByRole("tablist", { name: "Issue detail" })
+      .getByRole("tab", { name: "Activity" });
+    const words = pane(page).getByText("Mirror 30 caught up after the restart.").first();
+    const scrollY = () => page.evaluate(() => window.scrollY);
+    const putThePageAt = async (top: number) => {
+      await page.evaluate((at) => window.scrollTo({ top: at }), top);
+      await expect.poll(scrollY, `the page's place scrolled by hand to ${top}`).toBe(top);
+    };
+    const switchTo = async (opened: string, top: number) => {
+      await activity.click();
+      await expect(activity).toHaveAttribute("aria-selected", "true");
+      await nextFrames(page);
+      expect(await scrollY(), `the page's place after Activity from ${opened}`).toBe(top);
+    };
+
+    await page.goto(threadsAt(issue.key));
+    await expect(row(page, newest)).toBeVisible();
+    await putThePageAt(120);
+    await row(page, newest).locator("time").first().click();
+    await expectAt(page, threadsAt(issue.key, newest));
+    await expect(words).toBeVisible();
+    await putThePageAt(0);
+    await switchTo("the thread a row opened", 0);
+
+    await page.goto(threadsAt(issue.key, newest));
+    await expect(words).toBeVisible();
+    await putThePageAt(266);
+    await switchTo("the thread its address opened", 266);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it seeds 30 threads and opens one by its address at two window shapes on a phone.
+test("on a phone, upright or sideways, the back arrow of a thread its address opened shows the row that takes the focus, under the issue's title and the shell's header wherever both fit @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const ids: string[] = [];
+  for (let index = 1; index <= 30; index += 1) {
+    const written = await createComment(issue.key, {
+      body: `Mirror ${index} caught up after the restart.`,
+    });
+    ids.push(written.id);
+  }
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const title = page.getByRole("heading", { level: 1, name: ISSUE_TITLE });
+    const home = page.getByRole("link", { exact: true, name: "Dispatch" });
+    const back = page.getByRole("button", { name: "Back to the issue's threads" });
+    const inWindow = async (threadId: string) => {
+      const at = await row(page, threadId).boundingBox();
+      const height = page.viewportSize()?.height ?? 0;
+      return at !== null && at.y >= -1 && at.y + at.height <= height + 1;
+    };
+    const shut = async (number: number) => {
+      const threadId = ids[number - 1] ?? "";
+      await page.goto(threadsAt(issue.key, threadId));
+      await expect(
+        pane(page).getByText(`Mirror ${number} caught up after the restart.`).first()
+      ).toBeVisible();
+      await back.click();
+      await expectAt(page, threadsAt(issue.key));
+      await expect(
+        row(page, threadId),
+        `the row of thread ${number} takes the focus`
+      ).toBeFocused();
+      await expect(row(page, threadId), `the row of thread ${number} after Back`).toBeInViewport();
+      await expect
+        .poll(() => inWindow(threadId), `the row of thread ${number} stands whole in the window`)
+        .toBe(true);
+    };
+
+    await page.setViewportSize({ height: 390, width: 844 });
+    await shut(30);
+
+    await page.setViewportSize({ height: 844, width: 390 });
+    await shut(15);
+    await expect(title, "the issue's title over the 16th row").toBeInViewport();
+    await expect(home, "the shell's header over the 16th row").toBeInViewport();
   } finally {
     await alice.close();
   }
