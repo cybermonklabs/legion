@@ -764,13 +764,32 @@ class CheckedUploadTest(LocalBuildStep):
         self.assertEqual(holding(runner / "bazel-bep", self.MARKER), ["marker.json"])
         self.assertEqual(self.uploaded_markers(runner), [])
 
-    def test_an_older_recorder_uploads_its_files_as_before(self):
-        """A pull request's run takes the recorder from its base, which may have no check-records."""
-        runner = self.plant("older recorder")
-        ran = self.step("Record failed targets and how Bazel ended", runner, ("checked-dir", "no-such-command"))
-        self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.assertEqual(self.uploaded_markers(runner), ["marker.json"])
-        self.assertFalse((runner / "bazel-bep").exists())
+    def recorder(self, name, body):
+        """A checkout whose ci-build-and-test.sh runs body (a bash snippet) before anything else."""
+        checkout = self.temp / f"{name}, checkout"
+        (checkout / ".github/scripts").mkdir(parents=True)
+        if body is not None:
+            (checkout / ".github/scripts/ci-build-and-test.sh").write_text(
+                body + f'\nexec bash {shlex.quote(str(ROOT / ".github/scripts/ci-build-and-test.sh"))} "$@"\n')
+        return str(checkout)
+
+    def test_no_recorder_with_check_records_uploads_an_unchecked_file(self):
+        """A pull request's run takes the recorder from its base, which may have no check-records, or no recorder at all,
+        or a recorder that is stopped: no unchecked file goes up on any of these paths."""
+        for name, body in (
+            ("older recorder", '[[ $# == 3 && $1 == record ]] || { echo "usage: ci-build-and-test.sh record" >&2; exit 2; }'),
+            ("missing recorder", None),
+            ("recorder stopped after the record", '[[ $1 == record ]] || kill -KILL $$'),
+        ):
+            with self.subTest(name):
+                runner = self.plant(name)
+                ran = self.step("Record failed targets and how Bazel ended", runner,
+                                GITHUB_WORKSPACE=self.recorder(name, body))
+                self.assertNotEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(holding(runner / "bazel-bep", self.MARKER), ["marker.json"], "control: the marker was there")
+                self.assertEqual(self.uploaded_markers(runner), [])
+                self.assertEqual([path for path in (runner / UPLOAD).rglob("*") if path.is_file()]
+                                 if (runner / UPLOAD).exists() else [], [], "no file goes up")
 
     def test_main_cache_records_and_uploads_as_ci_does(self):
         self.assertEqual(UPLOAD, "bazel-bep-checked")
@@ -975,10 +994,11 @@ class RecorderTest(LocalBuildStep):
         self.assertIn("usage: ci-build-and-test.sh record", ran.stderr)
         with (records / "bep.json").open("a") as late:
             late.write(events(summary("//:after_cleanup", "FAILED")) + "\n")
-        for step in ("Collect test reports", "Record failed targets and how Bazel ended"):
-            ran = self.step(step, runner, GITHUB_WORKSPACE=str(old))
-            self.assertEqual(ran.returncode, 0, ran.stderr)
-        records = runner / UPLOAD
+        self.assertEqual(self.step("Collect test reports", runner, GITHUB_WORKSPACE=str(old)).returncode, 0)
+        ran = self.step("Record failed targets and how Bazel ended", runner, GITHUB_WORKSPACE=str(old))
+        self.assertEqual(ran.returncode, 2, "this base has no check-records: " + ran.stderr)
+        self.assertFalse((runner / UPLOAD).exists() and any(path.is_file() for path in (runner / UPLOAD).rglob("*")),
+                         "nothing unchecked goes up")
         self.assertEqual(json.loads((records / "test-xml-index.json").read_text()), {})
         record = json.loads((records / "ci-failed-targets.json").read_text())
         self.assertEqual((record["termination"], record["events_read"], record["stopped_at"]), ("interrupted", True, len(stream)))

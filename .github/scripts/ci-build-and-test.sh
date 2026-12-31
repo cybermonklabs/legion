@@ -439,10 +439,8 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
       record "$2" "$3"
       ;;
     1:check-records) check_records ;;
-    # The record step asks this first: a recorder that does not know it (a pull request's base) uploads $BEP_DIR.
-    1:checked-dir) printf '%s\n' "$checked_dir" ;;
     *)
-      echo 'usage: ci-build-and-test.sh sizes | publish | record <producer> <run-id> | check-records | checked-dir' >&2
+      echo 'usage: ci-build-and-test.sh sizes | publish | record <producer> <run-id> | check-records' >&2
       exit 2
       ;;
   esac
