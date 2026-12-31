@@ -356,9 +356,9 @@ func TestASettlementReadsOnlyTheUnplacedClosedRowsWhoseMarksStandOnSeveralTexts(
 		edit             onePlaceEdit
 		statements, rows int64
 	}{
-		{"each mark on one text", changeWords(4, "Tail", "End"), 0, 0},
+		{"each mark on one text", changeWords(4, "Tail", "End"), 1, 0},
 		{"the two marks of one paragraph on its copy too", copyBlock(1, 0, freshBlockID), 2, 4},
-		{"those marks taken off", changeWords(5, "End", "Tail"), 0, 0},
+		{"those marks taken off", changeWords(5, "End", "Tail"), 1, 0},
 	} {
 		d.peerEdits(t, step.edit)
 		counter.reset()

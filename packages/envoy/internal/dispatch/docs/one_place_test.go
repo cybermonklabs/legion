@@ -2,6 +2,8 @@ package docs
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -469,4 +471,144 @@ func TestAClosedRowWhoseDeletedBlockComesBackTwiceIsAnOrphan(t *testing.T) {
 			t.Errorf("%s is an orphan = false, want true: %s", anchor.name, row.raw)
 		}
 	}
+}
+
+func (d *onePlaceDocument) forgetBlocks(t *testing.T) {
+	t.Helper()
+	for _, anchor := range d.anchors {
+		if _, err := d.service.store.Pool.Exec(context.Background(),
+			fmt.Sprintf(`update %s set anchor = anchor - 'block_id' where id = $1`, anchor.table), anchor.id); err != nil {
+			t.Fatalf("take the block off the row of %s: %v", anchor.name, err)
+		}
+	}
+}
+
+func markOn(at int, words string, into *[]pmdoc.Mark) onePlaceEdit {
+	return func(t *testing.T, tree *pmdoc.Node) {
+		*into = slices.Clone(takeRuns(t, onePlaceTextblocks(tree)[at], words)[0].Marks)
+	}
+}
+
+func TestAClosedOrphanThatNamesNoBlockStandsAgainWhereItsMarkComesBack(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		kind   onePlaceKind
+		reopen string
+	}{
+		{onePlaceResolvedComment, ""},
+		{onePlaceAnsweredAsk, ""},
+		{onePlaceResolvedComment, `update comments set resolved = false, resolved_by = null, resolved_at = null where id = $1`},
+		{onePlaceAnsweredAsk, `update asks set state = 'open', answer = null where id = $1`},
+	} {
+		t.Run(fmt.Sprintf("%s, reopened %t", row.kind.name, row.reopen != ""), func(t *testing.T) {
+			t.Parallel()
+			d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nblue then , done.\n\nTail.\n", "blue", row.kind)
+			d.forgetBlocks(t)
+			var held []pmdoc.Mark
+			d.peerEdits(t, markOn(1, "blue", &held), copyWords(1, "blue", 1, "then "))
+			d.settle(t)
+			d.requireDrawn(t, "after the copy", "Intro. | blue then blue, done. | Tail.")
+			if stored := d.row(t, d.anchors[0]); !stored.orphaned {
+				t.Fatalf("%s is no orphan after the copy: %s", row.kind.name, stored.raw)
+			}
+			if row.reopen != "" {
+				if _, err := d.service.store.Pool.Exec(context.Background(), row.reopen, d.anchors[0].id); err != nil {
+					t.Fatalf("reopen %s: %v", row.kind.name, err)
+				}
+			}
+			d.peerEdits(t, putMark(1, "blue", &held))
+			d.settle(t)
+			d.requireDrawn(t, "after the mark came back", "Intro. | [blue] then blue, done. | Tail.")
+			if stored := d.row(t, d.anchors[0]); stored.orphaned || stored.quote != "blue" {
+				t.Errorf("after the mark came back the row of %s reads %s, want no orphan and the quote %q", row.kind.name, stored.raw, "blue")
+			}
+		})
+	}
+}
+
+func TestARowOverSeveralBlocksWhoseJoinedQuoteStandsInOneOfThemEndsAsAnOrphan(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nblue\n\nred green\n\nMiddle.\n\ngreen\n\nTail.\n", "blue", onePlaceOpenComment)
+	var held []pmdoc.Mark
+	var gone *pmdoc.Node
+	d.peerEdits(t, markOn(1, "blue", &held), putMark(2, "red", &held), putMark(4, "green", &held), cutBlock(1, &gone))
+	for _, settlement := range []struct {
+		drawn, quote string
+		orphaned     bool
+	}{
+		{"Intro. | [red] green | Middle. | [green] | Tail.", "red green", false},
+		{"Intro. | red green | Middle. | green | Tail.", "red green", true},
+		{"Intro. | red green | Middle. | green | Tail.", "red green", true},
+	} {
+		settleCurrentGeneration(t, d.service, d.artifactID)
+		drawn, stored := drawPlaces(liveTree(t, d.service, d.artifactID), d.anchors[0].mark, d.anchors[0].id), d.row(t, d.anchors[0])
+		if drawn != settlement.drawn || stored.quote != settlement.quote || stored.orphaned != settlement.orphaned {
+			t.Errorf("the settlement leaves %q with the row %s, want %q, the quote %q and orphaned %t",
+				drawn, stored.raw, settlement.drawn, settlement.quote, settlement.orphaned)
+		}
+	}
+}
+
+func typeMarked(at int, after, words string, marks *[]pmdoc.Mark) onePlaceEdit {
+	return func(t *testing.T, tree *pmdoc.Node) {
+		putRuns(t, onePlaceTextblocks(tree)[at], after, []*pmdoc.Node{{Type: "text", Text: words, Marks: slices.Clone(*marks)}})
+	}
+}
+
+func TestAnOrphanStandsAgainOnlyOnWordsOfItsQuote(t *testing.T) {
+	t.Parallel()
+	const text = "Intro.\n\nAlpha beta one.\n\nTail.\n"
+	orphanOf := func(quote string) onePlaceWant {
+		return onePlaceWant{drawn: "Intro. | Alpha  one. | Tail.", quote: quote, keeps: "Alpha  one."}
+	}
+	onWord := func(word string) onePlaceWant {
+		return onePlaceWant{drawn: "Intro. | Alpha [" + word + "] one. | Tail.", quote: word}
+	}
+	var late, pieces, letters, together, changed []pmdoc.Mark
+	runOnePlaceRows(t, []onePlaceKind{onePlaceOpenComment, onePlaceOpenAsk, onePlaceResolvedComment, onePlaceAnsweredAsk}, []onePlaceRow{
+		{"a letter typed inside the words arrives after they went", text, "beta", []onePlaceStep{
+			{[]onePlaceEdit{markOn(1, "beta", &late), deleteWords(1, "beta")}, orphanOf("beta")},
+			{[]onePlaceEdit{typeMarked(1, "Alpha ", "X", &late)}, onePlaceWant{drawn: "Intro. | Alpha X one. | Tail.", quote: "beta", keeps: "Alpha X one."}},
+		}},
+	})
+	runOnePlaceRows(t, []onePlaceKind{onePlaceOpenComment, onePlaceOpenAsk}, []onePlaceRow{
+		{"an undo brings the word back in two pieces", text, "beta", []onePlaceStep{
+			{[]onePlaceEdit{markOn(1, "beta", &pieces), deleteWords(1, "beta")}, orphanOf("beta")},
+			{[]onePlaceEdit{typeMarked(1, "Alpha ", "be", &pieces)}, onWord("be")},
+			{[]onePlaceEdit{typeMarked(1, "Alpha be", "ta", &pieces)}, onWord("beta")},
+		}},
+		{"the word goes letter by letter, and one undo brings it back", text, "beta", []onePlaceStep{
+			{[]onePlaceEdit{markOn(1, "beta", &letters), changeWords(1, "beta", "bet")}, onWord("bet")},
+			{[]onePlaceEdit{changeWords(1, "bet", "be")}, onWord("be")},
+			{[]onePlaceEdit{changeWords(1, "be", "b")}, onWord("b")},
+			{[]onePlaceEdit{deleteWords(1, "b")}, orphanOf("b")},
+			{[]onePlaceEdit{typeMarked(1, "Alpha ", "beta", &letters)}, onWord("beta")},
+		}},
+		{"the words go and the letter arrives before one settlement", text, "beta", []onePlaceStep{
+			{[]onePlaceEdit{markOn(1, "beta", &together), deleteWords(1, "beta"), typeMarked(1, "Alpha ", "X", &together)}, onWord("X")},
+		}},
+		{"one of two words comes back beside another", "Intro.\n\nAlpha beta gamma one.\n\nTail.\n", "beta gamma", []onePlaceStep{
+			{[]onePlaceEdit{markOn(1, "beta gamma", &changed), deleteWords(1, "beta gamma")}, orphanOf("beta gamma")},
+			{[]onePlaceEdit{typeMarked(1, "Alpha ", "delta gamma", &changed)}, onWord("delta gamma")},
+		}},
+	})
+}
+
+func TestAWriteBesideALateLetterLeavesTheOrphan(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nAlpha beta one.\n\nTail.\n", "beta", onePlaceOpenComment, onePlaceOpenAsk)
+	var held []pmdoc.Mark
+	d.peerEdits(t, markOn(1, "beta", &held), deleteWords(1, "beta"))
+	d.settle(t)
+	d.peerEdits(t, typeMarked(1, "Alpha ", "X", &held))
+	if _, err := joinedApplyOps(d.service, d.artifactID, []model.EditOp{{Op: "replace", Find: "Tail.", With: "End."}}, model.Actor{Kind: "user", ID: "bob"}, nil); err != nil {
+		t.Fatalf("write beside the late letter: %v", err)
+	}
+	for _, anchor := range d.anchors {
+		if row := d.row(t, anchor); !row.orphaned || row.quote != "beta" {
+			t.Errorf("after the write the row of %s reads %s, want an orphan with the quote %q", anchor.name, row.raw, "beta")
+		}
+	}
+	d.settle(t)
+	d.require(t, onePlaceWant{drawn: "Intro. | Alpha X one. | End.", quote: "beta", keeps: "Alpha X one."})
 }
