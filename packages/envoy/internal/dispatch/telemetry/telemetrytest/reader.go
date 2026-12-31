@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -65,12 +66,13 @@ var binaryReaders struct {
 	kept []*Store
 }
 
-// storesStarted counts the stores Start has made in this test binary. A test that goes on from a
-// store an earlier test left (Continue) reads it to tell that no store has been started since:
-// a new store resets the same servers, so the store the earlier test left is no longer there.
+// storesStarted counts the stores Start has begun in this test binary, each before Start changes
+// the servers. A test that goes on from a store an earlier test left (Continue) reads it to tell
+// that no store has been started since: a new store resets the same servers, so the store the
+// earlier test left is no longer there.
 var storesStarted atomic.Uint64
 
-// StoresStarted answers how many stores Start has made in this test binary.
+// StoresStarted answers how many stores Start has begun in this test binary.
 func StoresStarted() uint64 { return storesStarted.Load() }
 
 // readerDir gives the store its own directory, under the one directory the test binary owns, for
@@ -105,7 +107,6 @@ func (s *Store) KeepReader(t testing.TB) {
 	if s.keepsReader {
 		return
 	}
-	s.keepsReader = true
 	dir := readerDir(t)
 	log := filepath.Join(dir, "reader.log")
 	// A reader that already runs writes to an open file: a rename keeps its writes, and gives the
@@ -119,6 +120,9 @@ func (s *Store) KeepReader(t testing.TB) {
 	binaryReaders.Lock()
 	defer binaryReaders.Unlock()
 	binaryReaders.kept = append(binaryReaders.kept, s)
+	// Only a reader StopKeptReaders will end gives up the test's cleanup: a step above that fails
+	// leaves the reader to that cleanup.
+	s.keepsReader = true
 }
 
 // StopKeptReaders stops every reader a store kept (KeepReader) and removes the readers' files, so
@@ -336,8 +340,8 @@ func (s *Store) startReaderProcess(t testing.TB, config, clickHouse string, log 
 	command := exec.Command(s.reader.binary, "run", config)
 	// A kept reader outlives the test that started it, so the kernel, not a cleanup, is what
 	// ends it when the test binary dies without running TestMain's StopKeptReaders: a panic, a
-	// signal, or a kill (setParentDeathSignal, Linux only).
-	setParentDeathSignal(command)
+	// signal, or a kill (procgroup.EndWithParent: SIGKILL, Linux only).
+	procgroup.EndWithParent(command)
 	command.Env = os.Environ()
 	for name, value := range s.readerEnv(t, address, clickHouse) {
 		command.Env = append(command.Env, name+"="+value)
