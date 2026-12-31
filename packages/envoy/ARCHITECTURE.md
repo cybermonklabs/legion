@@ -2757,6 +2757,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A reader refuses a member that it does not know, because a digest over a part of the object is another digest; so a member added later, and sent to every client, leaves every session of an older client without a send to a role.
   `member` is therefore sent only to a client that asks for it in the token request (`envoy_member=true`), and the rights and the context id of every other token are without it.
   Its word, `full` or `limited`, is no proof: a sign-in at the hub compares a `full` with Dispatch's answer about the person, and nobody acts on the word before that.
+  A sign-in lasts at most ten minutes, and the answer that it compares with can be 30 seconds old.
+  While Dispatch cannot be asked, the sign-in takes a kept `full` that is up to an hour old.
+  So a session acts on an old `full` for up to ten and a half minutes, and for up to an hour and ten minutes while Dispatch cannot be asked.
   Whoever takes the word straight from the check of a token compares it himself.
   `on_behalf_of` is personal data, and no log line that is written from an `authority` holds its text.
 
