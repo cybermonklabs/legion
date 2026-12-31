@@ -92,6 +92,7 @@ import {
   claudeStepsFail,
   claudeWaitsBehindALine,
 } from "./host-records-claude-early-end";
+import { claudeCardBeforeTheStep } from "./host-records-claude-before-the-step";
 import { claudeLateCards } from "./host-records-claude-late-cards";
 import { claudeRetriedThenStopped, claudeStoppedOnItsLine } from "./host-records-claude-retry-stop";
 import { claudeKilledAfterAcceptBeforeNote } from "./host-records-claude-accepted-before-note";
@@ -1073,6 +1074,7 @@ export class Scenarios {
       "escaped-before-a-switch": claudeEscapedBeforeASwitch,
       "steps-fail": claudeStepsFail,
       "late-cards": claudeLateCards,
+      "card-before-the-step": claudeCardBeforeTheStep,
       "two-terminals-one-command": claudeTwoTerminals,
       "two-terminals-open": claudeTwoTerminalsOpen,
       "side-question-unanswered": claudeSideQuestionUnanswered,

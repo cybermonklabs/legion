@@ -12,7 +12,7 @@ export const SECOND_PLUGIN = "second-plugin";
 const moduleOf = (url: string): string => `
 const url = ${JSON.stringify(`${url}/second-plugin`)};
 let known = "";
-let state = { refusesLines: [], keepsPrompts: [], keepsLines: [], failsSteps: null };
+let state = { refusesLines: [], keepsPrompts: [], keepsLines: [], keepsTurns: [], failsSteps: null };
 const failed = new Map();
 let isFollowing = false;
 const kept = [];
@@ -60,7 +60,18 @@ export function register(on) {
       return isRefused ? { deny: "another plugin refused this line" } : await next(e);
     });
   }
+  const waitsAt = async (at, turnId) => {
+    if (!names(state.keepsTurns, at)) return;
+    said.push({ kind: "kept-turn", place: at, turnId });
+    await new Promise((letGo) => kept.push({ by: "keepsTurns", text: at, letGo }));
+    said.push({ kind: "let-turn-go", place: at, turnId });
+  };
+  on("turn.start", async (_, e, next) => {
+    await waitsAt("its-start", e.turnId);
+    return await next(e);
+  });
   on("turn.step", async function* (_, e, next) {
+    if (e.index === 0) await waitsAt("its-first-step", e.turnId);
     const asked = state.failsSteps;
     const before = failed.get(asked?.name) ?? 0;
     if (asked !== null && before < asked.times) {
@@ -87,7 +98,11 @@ export function register(on) {
 }
 `;
 
-export function addSecondPlugin(host: Host, url: string): void {
+/** Named in the plugin's own folder when it loads before the plugin under test. */
+export const LOADS_FIRST = "loads-first";
+
+export function addSecondPlugin(host: Host, url: string, loads: "first" | "last" = "last"): void {
+  if (loads === "first") host.files[`${SECOND_PLUGIN}/${LOADS_FIRST}`] = "";
   host.files[`${SECOND_PLUGIN}/.claude-plugin/plugin.json`] = JSON.stringify({
     name: "host-records-second",
     description: "Another plugin of the same session, made for this proof",

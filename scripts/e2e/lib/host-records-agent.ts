@@ -115,6 +115,12 @@ writeFileSync(
   }),
   { mode: 0o600 }
 );
+const secondPlugin = `${root}/second-plugin`;
+const pluginFolders = !existsSync(secondPlugin)
+  ? [plugin]
+  : existsSync(`${secondPlugin}/loads-first`)
+    ? [secondPlugin, plugin]
+    : [plugin, secondPlugin];
 const argv = [
   claude,
   ...(terminal
@@ -135,9 +141,7 @@ const argv = [
   "--strict-mcp-config",
   "--mcp-config",
   `${config}/mcp.json`,
-  "--plugin-dir",
-  plugin,
-  ...(existsSync(`${root}/second-plugin`) ? ["--plugin-dir", `${root}/second-plugin`] : []),
+  ...pluginFolders.flatMap((folder) => ["--plugin-dir", folder]),
   ...(launch.forkFrom
     ? ["--resume", launch.forkFrom, "--fork-session", "--session-id", session]
     : [resume ? "--resume" : "--session-id", session]),
