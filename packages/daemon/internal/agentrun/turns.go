@@ -36,7 +36,7 @@ type turn struct {
 	looking      bool
 	sent         bool
 	stopped      bool
-	settled      bool // is work that a stop before it had ended
+	settled      bool // was there when a stop came
 	shown        bool
 	resulted     bool
 	result       *journal.Ending
@@ -320,7 +320,7 @@ func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest, wait time
 	again := t.stopped
 	t.stopped, r.halted = true, true
 	for _, waits := range r.queue {
-		waits.settled = waits.settled || waits.result == nil || waits.result.Reason != launcherwire.EndReasonCompleted
+		waits.settled = true
 	}
 	running := t.sent || t.kind == journal.KindProgram
 	session := r.session

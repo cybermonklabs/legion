@@ -1426,6 +1426,29 @@ func TestOweKeepsWhatTheJournalKnowsOfAMessage(t *testing.T) {
 	}
 }
 
+func TestATurnThatCompletedBeforeAStopFreesNoMessage(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	stopped := r.begin("message-1")
+	r.must(r.Stop(stopped))
+	r.end(stopped, launcherwire.EndReasonStopped)
+	for _, before := range []bool{true, false} {
+		own, err := r.BeginTurn(KindProgram, "", "", 0, false)
+		r.must(err)
+		if before {
+			r.must(r.Settle(own.ID))
+		}
+		end, err := r.EndTurn(own.ID, Ending{Reason: launcherwire.EndReasonCompleted}, nil)
+		r.must(err)
+		if end.Reason != launcherwire.EndReasonCompleted {
+			t.Errorf("before the stop %t: it ended as %q, want that it completed", before, end.Reason)
+		}
+		if got := r.Message("message-1").Dropped; got != before {
+			t.Errorf("before the stop %t: the stop holds the message: %t", before, got)
+		}
+	}
+}
+
 func TestWorkThatAStopHadEndedStartsNoWork(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
