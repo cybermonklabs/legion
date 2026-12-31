@@ -166,43 +166,43 @@ type impossibleOrder struct {
 // impossibleOrders are the orders that cannot happen. The first reason that fits an order leaves it out, and
 // orders is how many each leaves out.
 var impossibleOrders = []impossibleOrder{
-	{"the first try settled the post, so nothing of it is left to try or to run out, and only copies that are still owed to turn", orderCounts{}, func(o order) bool {
+	{"the first try settled the post, so nothing of it is left to try or to run out, and only copies that are still owed to turn", orderCounts{ofMessages: 960, besideFollower: 960, besideRoute: 960, beforeFollower: 768, beforeRoute: 768, endedFollower: 768, endedRoute: 768}, func(o order) bool {
 		turns := o.next == nextTurn && (o.copies == copiesSecond || o.copies == copiesLast)
 		return o.ends() && !turns && o.next != nextTry && o.next != nextRetry && o.next != nextReply
 	}},
-	{"nothing was kept for a to read", orderCounts{}, func(o order) bool {
+	{"nothing was kept for a to read", orderCounts{ofMessages: 478, besideFollower: 206, besideFollowerLost: 272, besideRoute: 206, besideRouteLost: 272, beforeFollower: 232, beforeFollowerLost: 272, beforeRoute: 232, beforeRouteLost: 272, endedFollower: 232, endedFollowerLost: 272, endedRoute: 232, endedRouteLost: 272}, func(o order) bool {
 		return o.then == thenReads && (o.try != tryKept && o.try != stoppedKept || o.read == readsNoMode)
 	}},
-	{"a session that is gone or away replies to nothing", orderCounts{}, func(o order) bool {
+	{"a session that is gone or away replies to nothing", orderCounts{ofMessages: 264, besideFollower: 144, besideFollowerLost: 120, besideRoute: 144, besideRouteLost: 120, beforeFollower: 144, beforeFollowerLost: 120, beforeRoute: 144, beforeRouteLost: 120, endedFollower: 144, endedFollowerLost: 120, endedRoute: 144, endedRouteLost: 120}, func(o order) bool {
 		return o.next == nextReply && (o.then == thenLeaves || o.then == thenReplaced || o.then == thenAway)
 	}},
-	{"a session that has nothing replies to nothing, and one that has replied has no more to say", orderCounts{}, func(o order) bool {
+	{"a session that has nothing replies to nothing, and one that has replied has no more to say", orderCounts{ofMessages: 116, besideFollower: 74, besideFollowerLost: 42, besideRoute: 74, besideRouteLost: 42, beforeFollower: 74, beforeFollowerLost: 42, beforeRoute: 74, beforeRouteLost: 42, endedFollower: 74, endedFollowerLost: 42, endedRoute: 74, endedRouteLost: 42}, func(o order) bool {
 		reads := (o.then == thenStays || o.then == thenReads) && (o.try == tryKept || o.try == stoppedKept) && o.read != readsNoMode
 		return o.next == nextReply && !slices.Contains([]orderTry{tryDelivered, tryLost, stoppedDelivered}, o.try) && !reads
 	}},
-	{"f does not hold the role, so it has no post to reply to", orderCounts{}, func(o order) bool {
+	{"f does not hold the role, so it has no post to reply to", orderCounts{ofMessages: 168, besideFollower: 48, besideFollowerLost: 120, besideRoute: 48, besideRouteLost: 120, beforeFollower: 48, beforeFollowerLost: 120, beforeRoute: 48, beforeRouteLost: 120, endedFollower: 48, endedFollowerLost: 120, endedRoute: 48, endedRouteLost: 120}, func(o order) bool {
 		return o.next == nextAnswered && (o.then == thenStays || o.then == thenLeaves || o.then == thenAway)
 	}},
-	{"an order that stays at listener is not this rule's", orderCounts{}, func(o order) bool {
+	{"an order that stays at listener is not this rule's", orderCounts{ofMessages: 833, besideFollower: 356, besideFollowerLost: 477, besideRoute: 356, besideRouteLost: 477, beforeFollower: 356, beforeFollowerLost: 477, beforeRoute: 356, beforeRouteLost: 477, endedFollower: 356, endedFollowerLost: 477, endedRoute: 356, endedRouteLost: 477}, func(o order) bool {
 		return o.fromListener && !o.turns()
 	}},
-	{"a reply before the listener's answer is not this rule's", orderCounts{}, func(o order) bool {
+	{"a reply before the listener's answer is not this rule's", orderCounts{beforeFollower: 40, beforeRoute: 40, endedFollower: 40, endedRoute: 40}, func(o order) bool {
 		return o.fromListener && (o.try == repliedDelivered || o.try == repliedLost)
 	}},
-	{"the listener keeps a post for a role that nobody holds, and a holds this one", orderCounts{}, func(o order) bool {
+	{"the listener keeps a post for a role that nobody holds, and a holds this one", orderCounts{ofMessages: 46, besideFollowerLost: 46, besideRouteLost: 46, beforeFollower: 23, beforeFollowerLost: 46, beforeRoute: 23, beforeRouteLost: 46, endedFollower: 23, endedFollowerLost: 46, endedRoute: 23, endedRouteLost: 46}, func(o order) bool {
 		return o.fromListener && (o.try == tryKept || o.try == stoppedKept)
 	}},
-	{"the listener's way ends or keeps a post at a read that finds no mode or nobody, with no send, so only copies that are still owed are left to turn", orderCounts{}, func(o order) bool {
+	{"the listener's way ends or keeps a post at a read that finds no mode or nobody, with no send, so only copies that are still owed are left to turn", orderCounts{ofMessages: 120, besideFollower: 40, besideFollowerLost: 80, besideRoute: 40, besideRouteLost: 80, beforeFollower: 40, beforeFollowerLost: 80, beforeRoute: 40, beforeRouteLost: 80, endedFollower: 40, endedFollowerLost: 80, endedRoute: 40, endedRouteLost: 80}, func(o order) bool {
 		turns := o.try == tryNothing && o.next == nextTurn && (o.copies == copiesSecond || o.copies == copiesLast)
 		return o.fromListener && (o.read == readsNoMode || o.read == readsNobody) && !turns
 	}},
-	{"the listener is asked nothing after a read without an answer, so Dispatch stops at no answer of it", orderCounts{}, func(o order) bool {
+	{"the listener is asked nothing after a read without an answer, so Dispatch stops at no answer of it", orderCounts{ofMessages: 10, besideFollowerLost: 10, besideRouteLost: 10, beforeFollowerLost: 10, beforeRouteLost: 10, endedFollowerLost: 10, endedRouteLost: 10}, func(o order) bool {
 		return o.fromListener && o.read == readsNoAnswer && o.try == stoppedNothing
 	}},
-	{"the listener's way ends or keeps a post at a try that finds a gone, or nobody, so that try cannot take nothing", orderCounts{}, func(o order) bool {
+	{"the listener's way ends or keeps a post at a try that finds a gone, or nobody, so that try cannot take nothing", orderCounts{ofMessages: 17, besideFollower: 6, besideFollowerLost: 11, besideRoute: 6, besideRouteLost: 11, beforeFollower: 6, beforeFollowerLost: 11, beforeRoute: 6, beforeRouteLost: 11, endedFollower: 6, endedFollowerLost: 11, endedRoute: 6, endedRouteLost: 11}, func(o order) bool {
 		return o.fromListener && o.next == nextTurnEmpty && (o.then == thenLeaves || o.then == thenReplaced && o.read == readsHolder)
 	}},
-	{"the listener sends to the session that Dispatch read, and to none where it read none", orderCounts{}, func(o order) bool {
+	{"the listener sends to the session that Dispatch read, and to none where it read none", orderCounts{ofMessages: 27, besideFollowerLost: 27, besideRouteLost: 27, beforeFollower: 5, beforeFollowerLost: 27, beforeRoute: 5, beforeRouteLost: 27, endedFollower: 5, endedFollowerLost: 27, endedRoute: 5, endedRouteLost: 27}, func(o order) bool {
 		return o.fromListener && o.read != readsHolder && o.try != tryNothing && o.try != stoppedBefore && o.try != stoppedNothing
 	}},
 }
@@ -244,7 +244,7 @@ var orderLimits = []struct {
 	ends orderCounts
 	is   func(o order, wrong string) bool
 }{
-	{"a turn after a kept post or an answer that nobody knows can show the post, or its comment, once more to the session that has it, since each way of sending has keys of its own", orderCounts{}, func(o order, wrong string) bool {
+	{"a turn after a kept post or an answer that nobody knows can show the post, or its comment, once more to the session that has it, since each way of sending has keys of its own", orderCounts{ofMessages: 60, besideFollowerLost: 104, besideRouteLost: 96, beforeFollower: 17, beforeFollowerLost: 104, beforeRoute: 17, beforeRouteLost: 96, endedFollower: 17, endedFollowerLost: 128, endedRoute: 17, endedRouteLost: 96}, func(o order, wrong string) bool {
 		has := "a"
 		if (o.try == tryKept || o.try == stoppedKept) && (o.then == thenGives || o.then == thenReplaced) {
 			has = "f"
@@ -253,46 +253,46 @@ var orderLimits = []struct {
 		again := wrong == has+" is shown the comment again as a copy" || o.then == thenAway && shownBoth(wrong)
 		return o.turns() && (o.try == tryKept || mayRepeat) && again || o.turns() && mayRepeat && wrong == has+" is shown the post twice"
 	}},
-	{"after a lost answer and a turn to listener only the session that may have the post is asked, and a comment says that Dispatch does not know", orderCounts{}, func(o order, wrong string) bool {
+	{"after a lost answer and a turn to listener only the session that may have the post is asked, and a comment says that Dispatch does not know", orderCounts{ofMessages: 2, besideFollowerLost: 2, besideRouteLost: 2, beforeFollowerLost: 2, beforeRouteLost: 2, endedFollowerLost: 2, endedRouteLost: 2}, func(o order, wrong string) bool {
 		return !o.fromListener && o.turns() && o.try == tryVanished && o.read == readsHolder && o.then == thenReplaced && strings.HasPrefix(wrong, "nobody has the post")
 	}},
-	{"after a turn the listener hands a post that names one session to the session that holds the role by then: the named one gets no copy, and the other gets its own copy too", orderCounts{}, func(o order, wrong string) bool {
+	{"after a turn the listener hands a post that names one session to the session that holds the role by then: the named one gets no copy, and the other gets its own copy too", orderCounts{besideFollowerLost: 2, besideRouteLost: 2, beforeFollowerLost: 6, beforeRouteLost: 6, endedFollowerLost: 6, endedRouteLost: 6}, func(o order, wrong string) bool {
 		handsOn := !o.fromListener && o.turns() && o.read == readsHolder && o.then == thenGives
 		return handsOn && (o.try == tryVanished && wrong == "a misses the comment" ||
 			(o.try == tryLost || o.try == tryVanished) && wrong == "f is shown the comment again as a copy")
 	}},
-	{"a refusal of the listener ends a post, and stands on the attempt's line alone where no answer of the role service was lost", orderCounts{}, func(o order, wrong string) bool {
+	{"a refusal of the listener ends a post, and stands on the attempt's line alone where no answer of the role service was lost", orderCounts{ofMessages: 24, besideFollower: 8, besideRoute: 8, beforeFollower: 15, beforeRoute: 15, endedFollower: 15, endedRoute: 15}, func(o order, wrong string) bool {
 		if o.fromListener {
 			return o.turns() && o.read == readsNoMode && (strings.Contains(wrong, "and 0 comments tell of it") || wrong == "nobody has the post, and f holds the role")
 		}
 		return o.turns() && !o.answerLost() && strings.Contains(wrong, "and 0 comments tell of it")
 	}},
-	{"a mention that is kept for its role and the copy for the issue's role are two messages, and a session that holds both roles is shown both", orderCounts{}, func(o order, wrong string) bool {
+	{"a mention that is kept for its role and the copy for the issue's role are two messages, and a session that holds both roles is shown both", orderCounts{besideRoute: 53, besideRouteLost: 9, beforeRoute: 49, beforeRouteLost: 9, endedRoute: 49, endedRouteLost: 9}, func(o order, wrong string) bool {
 		kept := o.try == tryKept || o.try == stoppedKept || o.fromListener && o.read == readsNobody ||
 			o.then == thenAway && (o.try == tryNothing || o.try == stoppedBefore)
 		return kept && o.reader == aHoldsRoute && shownBoth(wrong)
 	}},
-	{"after a lost answer too, a mention that is then kept and the copy for the issue's role are two messages", orderCounts{}, func(o order, wrong string) bool {
+	{"after a lost answer too, a mention that is then kept and the copy for the issue's role are two messages", orderCounts{besideRouteLost: 34, beforeRouteLost: 34, endedRouteLost: 34}, func(o order, wrong string) bool {
 		return o.answerLost() && o.try != stoppedKept && o.then == thenAway && o.reader == aHoldsRoute && shownBoth(wrong)
 	}},
-	{"where Dispatch stops before it records that the post is kept, and the attempt ends by its age or a Retry, a copy goes under the post's key, so a session that takes the copy first has the text alone, without the mode and the way to reply", orderCounts{}, func(o order, wrong string) bool {
+	{"where Dispatch stops before it records that the post is kept, and the attempt ends by its age or a Retry, a copy goes under the post's key, so a session that takes the copy first has the text alone, without the mode and the way to reply", orderCounts{besideFollowerLost: 3, besideRouteLost: 6, beforeFollowerLost: 3, beforeRouteLost: 6, endedFollowerLost: 3, endedRouteLost: 6}, func(o order, wrong string) bool {
 		unknown := o.try == stoppedKept && o.then == thenAway && (o.next == nextAge || o.next == nextRetry && o.reader == aHoldsRoute)
 		return unknown && wrong == "a has the text of the post alone, by a copy"
 	}},
-	{"after a lost answer the copy of a follower goes under the post's key, and where the follower takes the role later, it has the text alone, without the mode and the way to reply", orderCounts{}, func(o order, wrong string) bool {
+	{"after a lost answer the copy of a follower goes under the post's key, and where the follower takes the role later, it has the text alone, without the mode and the way to reply", orderCounts{besideFollowerLost: 2, besideRouteLost: 1, beforeFollowerLost: 73, beforeRouteLost: 74, endedFollowerLost: 52, endedRouteLost: 52}, func(o order, wrong string) bool {
 		return o.answerLost() && o.then == thenLeaves && wrong == "f has the text of the post alone, by a copy"
 	}},
-	{"nothing tells Dispatch which session read a kept post, so that session cannot reply once it gave the role up", orderCounts{}, func(o order, wrong string) bool {
+	{"nothing tells Dispatch which session read a kept post, so that session cannot reply once it gave the role up", orderCounts{ofMessages: 3, besideFollower: 3, besideRoute: 3, beforeFollower: 3, beforeRoute: 3, endedFollower: 3, endedRoute: 3}, func(o order, wrong string) bool {
 		return o.try == tryKept && o.then == thenReads && o.next == nextReply && strings.HasSuffix(wrong, "its reply is refused with 403")
 	}},
-	{"nothing names the session that has the post, where Dispatch stopped during the send or its own read had not found that session, so it cannot reply once it gave the role up", orderCounts{}, func(o order, wrong string) bool {
+	{"nothing names the session that has the post, where Dispatch stopped during the send or its own read had not found that session, so it cannot reply once it gave the role up", orderCounts{ofMessages: 10, besideFollowerLost: 10, besideRouteLost: 10, beforeFollowerLost: 10, beforeRouteLost: 10, endedFollowerLost: 10, endedRouteLost: 10}, func(o order, wrong string) bool {
 		unnamed := o.try == stoppedDelivered || o.try == stoppedKept || o.try == tryLost && o.read != readsHolder
 		return unnamed && (o.then == thenGives || o.then == thenReads) && o.next == nextReply && strings.HasSuffix(wrong, "its reply is refused with 403")
 	}},
-	{"a session that is away while the mention is kept for its role gets no copy, and none later where the role goes to another session", orderCounts{}, func(o order, wrong string) bool {
+	{"a session that is away while the mention is kept for its role gets no copy, and none later where the role goes to another session", orderCounts{besideFollower: 6}, func(o order, wrong string) bool {
 		return o.try == tryKept && o.reader == aFollows && o.then == thenGives && wrong == "a misses the comment"
 	}},
-	{"nothing tells Dispatch that a session read a kept mention, so a copy that goes after it gave the role up shows it the comment again, and the role's next holder gets no copy", orderCounts{}, func(o order, wrong string) bool {
+	{"nothing tells Dispatch that a session read a kept mention, so a copy that goes after it gave the role up shows it the comment again, and the role's next holder gets no copy", orderCounts{beforeFollower: 15, beforeRoute: 6, endedFollower: 15, endedRoute: 6}, func(o order, wrong string) bool {
 		return o.try == tryKept && o.then == thenReads &&
 			(wrong == "a is shown the comment again as a copy" || wrong == "f misses the comment")
 	}},
@@ -378,7 +378,7 @@ func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswe
 	playEveryOrder(t, endedRouteLost)
 }
 
-var ordersPlayed = orderCounts{}
+var ordersPlayed = orderCounts{ofMessages: 1185, besideFollower: 470, besideFollowerLost: 715, besideRoute: 470, besideRouteLost: 715, beforeFollower: 568, beforeFollowerLost: 715, beforeRoute: 568, beforeRouteLost: 715, endedFollower: 568, endedFollowerLost: 715, endedRoute: 568, endedRouteLost: 715}
 
 // playEveryOrder plays the orders of part side by side in a few worlds. It fails where another number of orders
 // ran, or where a reason leaves out or a limit excuses another number than it says, so that no change of them
