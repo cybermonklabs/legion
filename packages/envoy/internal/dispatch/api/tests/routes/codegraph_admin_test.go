@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -93,41 +94,60 @@ func TestCodegraphEnrollmentRequiresMeasuredBuildPair(t *testing.T) {
 	post("/api/v2/codegraph-engine-retries", selection, http.StatusBadRequest)
 }
 
-func TestCodegraphEnrollmentRefusesSettingsOutsideQualifiedEngineHash(t *testing.T) {
+// The engine route holds a registration's settings to the engine's setting names and refuses a NUL
+// byte, and reads no setting's value: the engine alone canonicalizes settings, and the builder and
+// the release gate run it with the recorded settings and compare its hash with the row's. So the
+// route takes the engine JSON as the engine composes it (ambiguousNameCeiling at the top, the other
+// two settings under settings), a setting written at its default, a setting left unset where the
+// engine JSON holds a value the image sets, and values that are not the defaults.
+func TestCodegraphEnrollmentJudgesSettingNamesAndNoValue(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Admins: []string{"alice"}, CodegraphOwnerProject: "CGB", GithubTestOptions: codegraphFixtureGitHub(t),
 	})
 	apitest.CreateTestProject(t, handler, "CGB")
-	source := codegraphSourceInput{Repo: codegraphAdminFixtureRepo, Test: true}
-	assertCodegraphStatus(t, apitest.DispatchRequest(t, handler, "POST", "/api/v2/codegraph-sources", source, "alice"), http.StatusNoContent)
-	engine := codegraphTestEngine(true)
-	served.Deps.CodegraphBuildProfile = func(repositoryID int64, hash string) error {
-		if repositoryID != codegraphAdminFixtureID || hash != engine.Hash {
-			return fmt.Errorf("%w: wrong repository or engine for the measured disk pair", codegraphsched.ErrInvalid)
-		}
-		return nil
-	}
-	const path = "/api/v2/codegraph-engines"
-	for _, setting := range []struct{ name, value string }{
-		{"CODEGRAPH_PARSE_TIMEOUT_MS", "20000"},
-		{"CODEGRAPH_AMBIGUOUS_NAME_CEILING", "501"},
-		{"CODEGRAPH_VALUE_REFS", "0"},
-		{"CODEGRAPH_UNKNOWN_SETTING", "1"},
+	for search, row := range []struct {
+		name             string
+		ceiling, timeout int
+		valueRefs        bool
+		settings         map[string]string
+		refusal          string
+	}{
+		{name: "the composed engine JSON with no setting", ceiling: 500, timeout: 10000, valueRefs: true, settings: map[string]string{}},
+		{name: "each setting written at its default", ceiling: 500, timeout: 10000, valueRefs: true, settings: map[string]string{
+			"CODEGRAPH_AMBIGUOUS_NAME_CEILING": "500", "CODEGRAPH_PARSE_TIMEOUT_MS": "10000", "CODEGRAPH_VALUE_REFS": "1",
+		}},
+		{name: "a value the image sets, which the registration leaves unset", ceiling: 500, timeout: 20000, valueRefs: true, settings: map[string]string{}},
+		{name: "each setting at a value that is not its default", ceiling: 501, timeout: 20000, valueRefs: false, settings: map[string]string{
+			"CODEGRAPH_AMBIGUOUS_NAME_CEILING": "501", "CODEGRAPH_PARSE_TIMEOUT_MS": "20000", "CODEGRAPH_VALUE_REFS": "0",
+		}},
+		{name: "an unknown setting", ceiling: 500, timeout: 10000, valueRefs: true, settings: map[string]string{"CODEGRAPH_UNKNOWN_SETTING": "1"}, refusal: "CODEGRAPH_UNKNOWN_SETTING"},
+		{name: "a NUL byte", ceiling: 500, timeout: 10000, valueRefs: true, settings: map[string]string{"CODEGRAPH_PARSE_TIMEOUT_MS": "10000\x00"}, refusal: "NUL"},
 	} {
-		t.Run(setting.name, func(t *testing.T) {
-			engine.Settings = map[string]string{setting.name: setting.value}
-			assertCodegraphStatus(t, apitest.DispatchRequest(t, handler, "POST", path, engine, "alice"), http.StatusBadRequest)
+		t.Run(row.name, func(t *testing.T) {
+			body := json.RawMessage(fmt.Sprintf(`{"cli":"1.2.3-fork.1","extraction":3,"schema":4,"search":%d,"resolutionInputs":4,"overlay":2,"baseFormat":2,"retirementContent":2,"ambiguousNameCeiling":%d,"settings":{"CODEGRAPH_PARSE_TIMEOUT_MS":%d,"CODEGRAPH_VALUE_REFS":%t}}`,
+				search+1, row.ceiling, row.timeout, row.valueRefs))
+			engine := codegraphEngineInput{
+				Hash: fmt.Sprintf("%x", sha256.Sum256(body)), Release: "v1.2.3-fork.1",
+				ArchiveSHA256: strings.Repeat("b", 64), Engine: body, Settings: row.settings, Test: true,
+			}
+			reply := apitest.DispatchRequest(t, handler, "POST", "/api/v2/codegraph-engines", engine, "alice")
+			stored, err := codegraphsched.ReadEngineRegistration(t.Context(), database.Pool, engine.Hash, true)
+			if row.refusal != "" {
+				assertCodegraphStatus(t, reply, http.StatusBadRequest)
+				if !strings.Contains(reply.Body.String(), row.refusal) {
+					t.Errorf("the route refused %v without naming %s: %s", row.settings, row.refusal, reply.Body)
+				}
+				if err == nil {
+					t.Errorf("the refused registration stored %+v", stored)
+				}
+				return
+			}
+			assertCodegraphStatus(t, reply, http.StatusNoContent)
+			if err != nil || !maps.Equal(stored.Settings, row.settings) {
+				t.Fatalf("registered engine settings = %+v, %v; want %v", stored, err, row.settings)
+			}
 		})
-	}
-	if count := apitest.CountRows(t, database, `select count(*) from codegraph_engines where test`); count != 0 {
-		t.Fatalf("mismatched settings enrolled %d engine rows", count)
-	}
-	engine.Settings = map[string]string{"CODEGRAPH_PARSE_TIMEOUT_MS": "10000"}
-	assertCodegraphStatus(t, apitest.DispatchRequest(t, handler, "POST", path, engine, "alice"), http.StatusNoContent)
-	stored, err := codegraphsched.ReadEngineRegistration(t.Context(), database.Pool, engine.Hash, true)
-	if err != nil || !reflect.DeepEqual(stored.Settings, engine.Settings) {
-		t.Fatalf("verified engine settings = %+v, %v; want %v", stored, err, engine.Settings)
 	}
 }
 
@@ -184,7 +204,7 @@ func TestCodegraphEngineSettingGatesAgree(t *testing.T) {
 			}{
 				{"Admin.AddEngine", adminErr == nil, fmt.Sprint(adminErr)},
 				{"builder.PrepareEngine", builderAccepted, fmt.Sprint(builderErr)},
-				{"the engine route (verifySettings, then Admin.AddEngine)", reply.Code == http.StatusNoContent, reply.Body.String()},
+				{"the engine route (Admin.AddEngine)", reply.Code == http.StatusNoContent, reply.Body.String()},
 			}
 			for _, answer := range answers {
 				if answer.accepted != want {
@@ -249,7 +269,7 @@ func TestCodegraphEnrollmentDistinguishesEffectiveEngineIdentity(t *testing.T) {
 		engine        codegraphEngineInput
 		oldJSONReason string
 	}{
-		{"non-default-timeout", nondefault, "engine JSON does not match CODEGRAPH_PARSE_TIMEOUT_MS"},
+		{"non-default-timeout", nondefault, ""},
 		{"new-release", newRelease, "engine CLI version does not match the release tag"},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
@@ -262,10 +282,12 @@ func TestCodegraphEnrollmentDistinguishesEffectiveEngineIdentity(t *testing.T) {
 			if !strings.Contains(refusal.Body.String(), "hash does not match the engine JSON") {
 				t.Fatalf("replacement failed before verifying engine identity: %s", refusal.Body.String())
 			}
-			oldHash.Engine = original.Engine
-			refusal = post(oldHash, http.StatusBadRequest)
-			if !strings.Contains(refusal.Body.String(), arm.oldJSONReason) {
-				t.Fatalf("changed input with the original JSON failed for a different reason: %s", refusal.Body.String())
+			if arm.oldJSONReason != "" {
+				oldHash.Engine = original.Engine
+				refusal = post(oldHash, http.StatusBadRequest)
+				if !strings.Contains(refusal.Body.String(), arm.oldJSONReason) {
+					t.Fatalf("changed input with the original JSON failed for a different reason: %s", refusal.Body.String())
+				}
 			}
 			old, err := codegraphsched.ReadEngineRegistration(t.Context(), database.Pool, original.Hash, true)
 			if err != nil || old.Release != equivalent.Release || !reflect.DeepEqual(old.Settings, equivalent.Settings) {

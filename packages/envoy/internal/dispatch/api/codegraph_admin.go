@@ -7,14 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
@@ -254,10 +251,6 @@ func (s *server) addCodegraphEngine(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidBody, "settings must be an object")
 		return
 	}
-	if err := identity.verifySettings(input.Settings); err != nil {
-		core.WriteError(w, r, apicode.InvalidBody, err.Error())
-		return
-	}
 	s.mutateCodegraph(w, r, func(ctx context.Context, admin *codegraphsched.Admin) error {
 		return admin.AddEngine(ctx, codegraphsched.Engine{
 			Hash: input.Hash, Release: input.Release, ArchiveSHA256: input.ArchiveSHA256,
@@ -267,53 +260,7 @@ func (s *server) addCodegraphEngine(w http.ResponseWriter, r *http.Request) {
 }
 
 type codegraphEngineIdentity struct {
-	CLI                  string `json:"cli"`
-	AmbiguousNameCeiling uint64 `json:"ambiguousNameCeiling"`
-	ParseTimeoutMS       uint64 `json:"parseTimeoutMs"`
-	ValueReferences      *bool  `json:"valueReferences"`
-}
-
-func (identity codegraphEngineIdentity) verifySettings(settings map[string]string) error {
-	// These are the fork's defaults for an unset setting in base engine-id.
-	ambiguousNameCeiling, parseTimeoutMS := uint64(500), uint64(10000)
-	valueReferences := true
-	for setting, value := range settings {
-		if strings.ContainsRune(value, 0) {
-			return errors.New("settings must contain no NUL bytes")
-		}
-		if err := codegraphbases.CheckEngineSetting(setting); err != nil {
-			return err
-		}
-		var target *uint64
-		switch setting {
-		case codegraphbases.AmbiguousNameCeilingSetting:
-			target = &ambiguousNameCeiling
-		case codegraphbases.ParseTimeoutSetting:
-			target = &parseTimeoutMS
-		case codegraphbases.ValueReferencesSetting:
-			valueReferences = value != "0"
-			continue
-		default:
-			return fmt.Errorf("engine setting %q has no engine JSON field to check", setting)
-		}
-		if value != "" {
-			parsed, err := strconv.ParseUint(strings.TrimSpace(value), 10, 53)
-			if err != nil || parsed == 0 {
-				return fmt.Errorf("%s must be a positive decimal integer or empty", setting)
-			}
-			*target = parsed
-		}
-	}
-	if identity.AmbiguousNameCeiling != ambiguousNameCeiling {
-		return errors.New("engine JSON does not match CODEGRAPH_AMBIGUOUS_NAME_CEILING")
-	}
-	if identity.ParseTimeoutMS != parseTimeoutMS {
-		return errors.New("engine JSON does not match CODEGRAPH_PARSE_TIMEOUT_MS")
-	}
-	if identity.ValueReferences == nil || *identity.ValueReferences != valueReferences {
-		return errors.New("engine JSON does not match CODEGRAPH_VALUE_REFS")
-	}
-	return nil
+	CLI string `json:"cli"`
 }
 
 func (s *server) changeCodegraphEngine(change func(*codegraphsched.Admin, context.Context, string, bool) error) http.HandlerFunc {
