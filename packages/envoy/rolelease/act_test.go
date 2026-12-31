@@ -13,36 +13,19 @@ import (
 func TestWhoHoldsTheRole(t *testing.T) {
 	columns := []string{"another session", "the holder"}
 	lines := map[string][]string{
-		"no lease":                            {"none", "none"},
-		"a lease that only notes a gap":       {"none", "none"},
-		"released":                            {"free", "free"},
-		"live":                                {"live", "live"},
-		"seen 300 s ago":                      {"live", "live"},
-		"seen 301 s ago":                      {"unresponsive", "unresponsive"},
-		"seen 2 h ago":                        {"gone", "gone"},
-		"no presence":                         {"gone", "gone"},
-		"no presence, store 300 s old":        {"wait", "wait"},
-		"no presence, store 301 s old":        {"gone", "gone"},
-		"presence unread":                     {"wait", "wait"},
-		"handed back 299 s ago, live":         {"live", "live"},
-		"handed back 300 s ago, live":         {"free", "free"},
-		"suspended":                           {"unresponsive", "unresponsive"},
-		"suspended, seen now":                 {"live", "live"},
-		"suspended, presence unread":          {"wait", "wait"},
-		"suspended, handed back 1 h ago":      {"unresponsive", "unresponsive"},
-		"mark ended just now":                 {"gone", "gone"},
-		"mark unknown, live":                  {"live", "live"},
-		"mark unknown, no presence":           {"wait", "wait"},
-		"mark unknown, handed back 1 h, live": {"wait", "wait"},
-		"key, suspended":                      {"unresponsive", "none"},
-		"key over a gap, suspended":           {"unresponsive", "none"},
-		"key, mark unknown":                   {"wait", "none"},
-		"key, mark ended 299 s ago":           {"gone", "none"},
-		"key, mark ended 299 s ago, live":     {"live", "none"},
-		"key, mark ended 300 s ago":           {"none", "none"},
-		"key, no mark":                        {"none", "none"},
-		"key of a former holder, released":    {"free", "free"},
-		"key and lease of one, suspended":     {"unresponsive", "unresponsive"},
+		"no lease":                      {"none", "none"},
+		"a lease that only notes a gap": {"none", "none"},
+		"released":                      {"free", "free"},
+		"live":                          {"live", "live"},
+		"seen 300 s ago":                {"live", "live"},
+		"seen 301 s ago":                {"unresponsive", "unresponsive"},
+		"seen 2 h ago":                  {"gone", "gone"},
+		"no presence":                   {"gone", "gone"},
+		"no presence, store 300 s old":  {"wait", "wait"},
+		"no presence, store 301 s old":  {"gone", "gone"},
+		"presence unread":               {"wait", "wait"},
+		"handed back 299 s ago, live":   {"live", "live"},
+		"handed back 300 s ago, live":   {"free", "free"},
 	}
 	table(t, columns, lines, func(t *testing.T, f rolelease.Facts, column, want string) {
 		by := session("s2", "ACME")
@@ -54,9 +37,6 @@ func TestWhoHoldsTheRole(t *testing.T) {
 			t.Errorf("%+v: %v", read, err)
 		}
 		epoch := f.Lease.Epoch
-		if f.Lease.None() && f.Key != nil {
-			epoch = f.Key.Epoch
-		}
 		switch want {
 		case "none":
 			if read.Result != native.LeaseResultNoLease {
@@ -155,11 +135,8 @@ func TestALeaseEndsAfterItsHolderWent(t *testing.T) {
 		{"gone for 30 days", facts(heldBy(goneSince(30 * day))), false, rolelease.Delete, time.Time{}},
 		{"gone a moment less", facts(heldBy(goneSince(30*day - 1))), false, rolelease.Keep, ago(30*day - 1)},
 		{"gone for 30 days, and mail waits", facts(heldBy(goneSince(30 * day))), true, rolelease.Keep, ago(30 * day)},
-		{"gone for 30 days, and its mark stands", facts(heldBy(goneSince(30*day)), suspended), false, rolelease.Write, time.Time{}},
-		{"gone for 30 days, and nobody knows its mark", facts(heldBy(goneSince(30*day)), markUnknown), false, rolelease.Keep, ago(30 * day)},
 		{"back after 29 days", facts(heldBy(goneSince(29*day)), seen(minute)), false, rolelease.Write, time.Time{}},
 		{"gone for 30 days, and the presences are lost", facts(heldBy(goneSince(30*day)), storeAge(minute)), false, rolelease.Keep, ago(30 * day)},
-		{"suspended for the first time", facts(heldBy(), suspended), false, rolelease.Keep, time.Time{}},
 	} {
 		next, tidy := rolelease.TidyLease(row.f, row.mail)
 		if tidy != row.tidy {

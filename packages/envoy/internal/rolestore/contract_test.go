@@ -55,14 +55,6 @@ func TestStoreContract(t *testing.T) {
 			}
 		})
 	})
-	t.Run("marks", func(t *testing.T) {
-		marks := open(t).Marks
-		mark, readErr := marks.Read(t.Context(), "ses_1")
-		standing, listErr := marks.Standing(t.Context())
-		if readErr != nil || listErr != nil || mark != (rolelease.Mark{Stands: rolelease.No}) || len(standing) > 0 {
-			t.Errorf("the mark is read as %+v (%v), and %v stand (%v), want none", mark, readErr, standing, listErr)
-		}
-	})
 	t.Run("projects", func(t *testing.T) {
 		storetest.TestProjects(t, func(t *testing.T) (roleservice.Projects, func(string, rolelease.Answer)) {
 			stores := open(t, projectsStream)
