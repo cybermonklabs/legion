@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An `/api/v2` route that answers `500 INTERNAL` for a document outside the document schema no longer logs an error that says the refusal code is not declared by its route.
+time: 2026-12-31T18:40:00Z
+custom:
+  Issue: INFRA-10464

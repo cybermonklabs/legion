@@ -63,15 +63,15 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 		},
 		code: "DOCUMENT_RETIRED",
 	}, {
-		what: "an edit of the issue's decisions document by its slug",
+		what: "an edit of the issue's decisions document",
 		document: func(t *testing.T) model.Artifact {
 			id := apitest.SeedDecisionsDocument(t, database, deps.Docs.(*docs.Service), issue.Key, "# Decisions\n\n## Transport\n\nHTTP it is.\n")
 			return model.Artifact{ID: id, Name: "decisions.md", Slug: "decisions-md"}
 		},
 		write: func(document model.Artifact) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/"+document.Slug+"/edits", ops, "alice")
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", ops, "alice")
 		},
-		code: apicode.DecisionsAreNodes.V1Name(),
+		code: apicode.DecisionsAreNodes.Name(),
 	}, {
 		what: "an upload of a project document",
 		document: func(t *testing.T) model.Artifact {

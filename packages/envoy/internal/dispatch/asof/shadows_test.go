@@ -1281,6 +1281,62 @@ func TestAPastReadLooksUpNoFirstVersionOfADocumentMadeLongAfterIt(t *testing.T) 
 	}
 }
 
+func TestAnArtifactIsTheFileThatItWasBeforeAnUploadMadeItADocument(t *testing.T) {
+	w := newWorld(t)
+	made, converted := when(t, "2026-11-10T09:00:00Z"), when(t, "2026-11-10T12:00:00Z")
+	const key = "ASOK-1"
+	w.project("ASOK", "carol", made.Add(-time.Hour))
+	issue := newIssue(key, "ASOK", 1, "Files that became documents", made.Add(-time.Hour))
+	w.insertIssue(issue)
+	w.issueEvent("issue.created", issue, issue.CreatedAt)
+	for _, row := range []struct {
+		name, kind string
+		role       any
+		file       string
+		content    []byte
+		document   bool
+		then       string
+		roleThen   any
+	}{
+		{name: "plan.md", kind: "doc", role: "plan", file: "text/plain; charset=utf-8", content: []byte("The plan.\n"), document: true, then: "file"},
+		{name: "verification.md", kind: "doc", role: "verification", file: "image/png", document: true, then: "image"},
+		{name: "notes.md", kind: "doc", document: true, then: "doc"},
+		{name: "decisions.md", kind: "doc", role: "decisions", document: true, then: "doc", roleThen: "decisions"},
+		{name: "draft.txt", kind: "file", file: "text/plain", content: []byte("A draft.\n"), then: "file"},
+		{name: "chart.png", kind: "image", file: "image/png", then: "image"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var id string
+			if err := w.database.Pool.QueryRow(context.Background(), `
+				insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by, created_at)
+				values ($1, 'ASOK', $2, $3, $4, $5, $6, $7) returning id::text`,
+				key, model.ArtifactSlug(row.name), row.name, row.kind, row.role, w.encode(alice), made).Scan(&id); err != nil {
+				t.Fatalf("insert %s: %v", row.name, err)
+			}
+			number := 0
+			if row.file != "" {
+				number++
+				w.exec(`insert into artifact_versions (artifact_id, number, content, mime, size, sha256, created_at) values ($1, $2, $3, $4, 10, $5, $6)`,
+					id, number, row.content, row.file, strings.Repeat("a", 64), made)
+			}
+			if row.document {
+				number++
+				w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, $2, 'A text.', $3)`, id, number, converted)
+			}
+			for _, read := range []struct {
+				cut  time.Time
+				kind string
+				role any
+			}{{converted.Add(-time.Microsecond), row.then, row.roleThen}, {converted, row.kind, row.role}} {
+				rows, err := w.database.Pool.Query(atCut(t, read.cut.Format(time.RFC3339Nano)), `select kind, role from artifacts where id = $1`, id)
+				if got := scanAll(t, rows, err); len(got) != 1 || got[0]["kind"] != read.kind || got[0]["role"] != read.role {
+					t.Errorf("%s at %s = %v, want the kind %s and the role %v", row.name, read.cut.Format(time.RFC3339Nano), got, read.kind, read.role)
+				}
+			}
+		})
+	}
+}
+
 func TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
