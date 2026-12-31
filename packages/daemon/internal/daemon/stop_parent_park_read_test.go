@@ -406,6 +406,100 @@ func TestAnExplicitStopAfterAManagingParentsParkHoldsAcrossLaterWrites(t *testin
 	}
 }
 
+func TestAnExplicitBacklogAfterAManagingParentsParkLeavesWorkThatJoinedAfterItRunning(t *testing.T) {
+	t.Parallel()
+	for _, writer := range []struct {
+		name      string
+		write     gcLaterWrite
+		actorWant string
+	}{
+		{name: "a person's explicit backlog", write: gcLaterWrite{actor: gcPerson, statusRights: true}, actorWant: "user:" + gcPerson.ID},
+		{name: "the controller's explicit backlog", write: gcLaterWrite{actor: gcController, role: "controller", statusRights: true},
+			actorWant: record.StopActorController},
+	} {
+		for _, route := range []string{"delivered", "the daemon's walk", "the listing", "a numbered reload"} {
+			for _, recorded := range []bool{false, true} {
+				where := "Dispatch alone"
+				if recorded {
+					where = "Dispatch and the records"
+				}
+				t.Run(writer.name+"/"+route+"/moved in "+where, func(t *testing.T) {
+					t.Parallel()
+					r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
+					r.queue.lifecycleHandlers = r.admitted
+					r.runningRoot(sjaLate, "", "Y4")
+					move, notices := r.localStop(gcLocalPark)
+					r.read(move)
+					r.readAll(notices)
+					r.joinAfterStop(sjaLate, gcStopped, recorded)
+					explicit := r.localEdit(writer.write)
+					if route == "delivered" {
+						r.read(explicit)
+					} else {
+						r.readFirstBy(route)
+					}
+					stage := fmt.Sprintf("after the managing parent's park, %s moved beneath %s in %s, and %s read by %s",
+						sjaLate, gcStopped, where, writer.name, route)
+					r.requireStoppedBy(stage, gcStopped, gcStopped)
+					if got := backlogStopActor(t, r.pool, gcStopped); got != writer.actorWant {
+						t.Errorf("%s: the stop of %s keeps the actor %q, want %q", stage, gcStopped, got, writer.actorWant)
+					}
+					r.requireGrandchildStopped(stage)
+					r.requireJoinedUntouched(stage, sjaLate)
+					r.requireBystandersUntouched(stage)
+				})
+			}
+		}
+	}
+}
+
+func TestAParkWhoseNamedWriterIsAnotherSessionIsTakenAsAParkWithoutProof(t *testing.T) {
+	t.Parallel()
+	gcOther := dispatch.Actor{Kind: "session", ID: "ses-gc-other-architect"}
+	view := func(r *gcRig) string {
+		r.t.Helper()
+		child, grandchild := readIssue(r.t, r.pool, gcStopped), readIssue(r.t, r.pool, gcGrandchild)
+		if child == nil || grandchild == nil {
+			r.t.Fatalf("%s is %+v and %s is %+v, want both recorded", gcStopped, child, gcGrandchild, grandchild)
+		}
+		fences := map[string]int64{}
+		for by, seen := range r.stopsSeen(gcStopped) {
+			fences[by] = seen.BySeq
+		}
+		return fmt.Sprintf("%s stopped by %q at %d by %q, at %v/%s, fences %v; %s stopped by %q, at %v/%s, %d session ends",
+			gcStopped, child.StoppedBy, child.StopSeq, backlogStopActor(r.t, r.pool, gcStopped), child.Phase, child.Status, fences,
+			gcGrandchild, grandchild.StoppedBy, grandchild.Phase, grandchild.Status, r.sessionEnds(gcGrandchild, 0))
+	}
+	for _, route := range []string{"the daemon's walk", "the listing", "a numbered reload", "a reload with no revision"} {
+		for _, admitted := range []bool{false, true} {
+			handlers := "the engine alone"
+			if admitted {
+				handlers = "production's handlers"
+			}
+			t.Run(route+"/"+handlers, func(t *testing.T) {
+				t.Parallel()
+				read := func(proof gcProof, named dispatch.Actor) string {
+					r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
+					if admitted {
+						r.queue.lifecycleHandlers = r.admitted
+					}
+					r.board.setProof(gcManager, proof)
+					move, _ := r.localStop(gcLocalPark)
+					r.board.nameStatusWriter(gcStopped, move, named, "managing_parent")
+					r.readFirstBy(route)
+					r.requireStoppedBy("after "+route+" read the park", gcStopped, gcStopped)
+					return view(r)
+				}
+				want := read(gcProofFalse, gcManager)
+				if got := read(gcProven, gcOther); got != want {
+					t.Errorf("after %s read a proven park whose named writer is another session: %s; want it as the park its proof denies leaves it: %s",
+						route, got, want)
+				}
+			})
+		}
+	}
+}
+
 func TestAManagingParentsParkCountsOnlyWithItsProofHoweverItIsRead(t *testing.T) {
 	t.Parallel()
 	gcOther := dispatch.Actor{Kind: "session", ID: "ses-gc-other-architect"}
