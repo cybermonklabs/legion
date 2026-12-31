@@ -2,14 +2,16 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import ts from "typescript";
-import { everyFile, root } from "../../shared/package-files.fixture";
+import {
+  bunTestExtensions,
+  bunTestForms,
+  everyFile,
+  root,
+  runByBun,
+} from "../../shared/package-files.fixture";
 
 const readsDocumentOnLoad =
   /^(?:@base-ui\/|@floating-ui\/react|react-dom\/client$|@testing-library\/react$)/;
-// The names `bun test` runs, in any case, outside hidden folders and node_modules: Bun 1.4.4's
-// TEST_NAME_SUFFIXES and JavaScript-like loaders (src/runtime/cli/test/Scanner.rs).
-const bunTestName = /(?:\.test|_test|\.spec|_spec)\.(?:[cm]?[jt]s|[jt]sx)$/i;
-const runByBun = (path: string) => bunTestName.test(path) && !/(?:^|\/)\.[^/]*\//.test(path);
 const loaders = {
   js: "jsx",
   jsx: "jsx",
@@ -165,6 +167,8 @@ test("the scan follows a page module through the design system and passes over a
 
 test("the scan reads every file name that bun test runs", () => {
   const forms = [".test", "_test", ".spec", "_spec"];
+  expect(bunTestForms).toEqual(forms);
+  expect(bunTestExtensions.toSorted()).toEqual(Object.keys(loaders).toSorted());
   const run = forms.flatMap((form) => Object.keys(loaders).map((ext) => `web/a${form}.${ext}`));
   expect(run).toHaveLength(32);
   expect([...run, "web/A.SPEC.TSX", "web/.a.test.ts"].filter((path) => !runByBun(path))).toEqual(

@@ -41,9 +41,48 @@ _FOLDER_LANES = {
     "web": "web/",
 }
 
-_TEST_PATTERNS = [
-    "**/*.test.ts",
-    "**/*.test.tsx",
+_OUTPUTS = [
+    "**/node_modules/**",
+    "preview/**",
+    ".preview-bundle/**",
+    "dist/**",
+    "web/dist/**",
+    ".codegraph/**",
+]
+
+# The files `bun test` runs: Bun 1.4.4 runs a name, in any case, that ends in one of these forms and
+# a JavaScript-like extension, outside hidden folders and node_modules. Each target's `bun run test`
+# runs every such file in its runfiles, so each is in the srcs of one target and in no data.
+# shared/test-names.test.ts checks these lists against the names web/test/dom-load.test.ts reads.
+_BUN_TEST_FORMS = [
+    ".test",
+    "_test",
+    ".spec",
+    "_spec",
+]
+
+_BUN_TEST_EXTENSIONS = [
+    "js",
+    "jsx",
+    "mjs",
+    "cjs",
+    "ts",
+    "tsx",
+    "mts",
+    "cts",
+]
+
+_BUN_TESTS = [
+    path
+    for path in glob(
+        ["**/*"],
+        exclude = _OUTPUTS,
+    )
+    if path.lower().endswith(tuple([
+        form + "." + extension
+        for form in _BUN_TEST_FORMS
+        for extension in _BUN_TEST_EXTENSIONS
+    ])) and not any([folder.startswith(".") for folder in path.split("/")[:-1]])
 ]
 
 _SURFACE_FOLDERS = [
@@ -60,14 +99,11 @@ _SURFACE_NAMES = [
 ]
 
 _SURFACE_TESTS = {
-    name: glob(
-        [
-            folder + "/" + name + "/" + pattern
-            for folder in _SURFACE_FOLDERS
-            for pattern in _TEST_PATTERNS
-        ],
-        allow_empty = True,
-    )
+    name: [
+        path
+        for path in _BUN_TESTS
+        if any([path.startswith(folder + "/" + name + "/") for folder in _SURFACE_FOLDERS])
+    ]
     for name in _SURFACE_NAMES
 }
 
@@ -121,11 +157,16 @@ _SURFACE_LANES = {
     for name, paths in _SURFACE_TESTS.items()
 }
 
-_UNLISTED_TESTS = glob(
-    _TEST_PATTERNS,
-    allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _MARKER_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS,
-)
+_LISTED_TESTS = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _MARKER_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS
+
+_UNLISTED_TESTS = [path for path in _BUN_TESTS if path not in _LISTED_TESTS]
+
+# A file that two lists give, which would run in two targets.
+_TWICE_LISTED_TESTS = [
+    path
+    for path in _BUN_TESTS
+    if len([listed for listed in _LISTED_TESTS if listed == path]) > 1
+]
 
 _UNASSIGNED_SURFACE_TESTS = [
     path
@@ -165,7 +206,7 @@ _CONFIG = [
 _TEST_DATA = glob(
     _SOURCES,
     allow_empty = True,
-    exclude = ["web/dist/**"] + _TEST_PATTERNS,
+    exclude = ["web/dist/**"] + _BUN_TESTS,
 ) + _CONFIG
 
 _APP = glob(
@@ -177,17 +218,8 @@ _APP = glob(
 _PERF_SCRIPTS = glob(
     ["perf/**"],
     allow_empty = True,
-    exclude = _TEST_PATTERNS,
+    exclude = _BUN_TESTS,
 )
-
-_OUTPUTS = [
-    "**/node_modules/**",
-    "preview/**",
-    ".preview-bundle/**",
-    "dist/**",
-    "web/dist/**",
-    ".codegraph/**",
-]
 
 _OTHER_FILES = glob(
     ["**/*"],
@@ -206,7 +238,7 @@ _OTHER_FILES = glob(
         "bunfig.toml",
         "package.json",
         "tsconfig.json",
-    ] + [pattern for pattern in _SOURCES if pattern.endswith("/**")],
+    ] + [pattern for pattern in _SOURCES if pattern.endswith("/**")] + _BUN_TESTS,
 )
 
 _TYPECHECK_DATA = _APP + glob(
@@ -230,7 +262,10 @@ bun_test(
         "Surface tests need a matching server/surfaces/<name>/index.ts. Files without one include " +
         ", ".join(_UNASSIGNED_SURFACE_TESTS),
     ),
-    data = _UNLISTED_DATA,
+    data = _UNLISTED_DATA if not _TWICE_LISTED_TESTS else fail(
+        "Each file that bun test runs needs one bun_test target. Lists above give these more than once: " +
+        ", ".join(_TWICE_LISTED_TESTS),
+    ),
 )
 
 [

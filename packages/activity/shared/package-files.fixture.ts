@@ -2,6 +2,16 @@ import { readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 export const root = resolve(import.meta.dir, "..");
+// The names `bun test` runs, in any case, outside hidden folders and node_modules: Bun 1.4.4's
+// TEST_NAME_SUFFIXES and JavaScript-like loaders (src/runtime/cli/test/Scanner.rs). BUILD.bazel
+// lists the same forms and extensions to give each such file one target.
+export const bunTestForms = [".test", "_test", ".spec", "_spec"];
+export const bunTestExtensions = ["js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"];
+const bunTestName = new RegExp(
+  `(?:${bunTestForms.map((form) => form.replace(".", "\\.")).join("|")})\\.(?:${bunTestExtensions.join("|")})$`,
+  "i"
+);
+export const runByBun = (path: string) => bunTestName.test(path) && !/(?:^|\/)\.[^/]*\//.test(path);
 export const outputs = new Set(["preview", ".preview-bundle", "dist", "web/dist", ".codegraph"]);
 const codeFile = /\.(?:[cm]?[jt]sx?|html)$/;
 const configFile = /\.(?:json|toml)$/;
