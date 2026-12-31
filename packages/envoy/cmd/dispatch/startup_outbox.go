@@ -71,7 +71,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
 			return roles.WatchControllerClaims(ctx, startup.natsClient, wake)
 		}
-		deps.QueueUndelivered = startup.background.QueueUndelivered
+		deps.Undelivered = startup.background.Undelivered
 		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeys
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures

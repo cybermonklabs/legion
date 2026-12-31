@@ -136,11 +136,10 @@ type Row struct {
 const (
 	// OwnerLockNamespace, "OWNR" in ASCII, is the first of the owner lock's two keys:
 	// pg_advisory_xact_lock(OwnerLockNamespace, hashtext('<kind>:<key>')) (store.Owner.LockKey).
-	OwnerLockNamespace            int32 = 0x4F574E52
-	PersonMarksNamespace          int32 = 0x4D41524B
-	TestHookNamespace             int32 = 0x484F4F4B
-	ConditionalEditQueueNamespace int32 = 0x51554555
-	ProjectCopiesNamespace        int32 = 0x434F5059
+	OwnerLockNamespace     int32 = 0x4F574E52
+	PersonMarksNamespace   int32 = 0x4D41524B
+	TestHookNamespace      int32 = 0x484F4F4B
+	ProjectCopiesNamespace int32 = 0x434F5059
 	// LeaseNamespace, "LOOP" in ASCII, is the first key of a duty lease (DutyLease).
 	// packages/dispatch/e2e/acceptance/graph-sizing.sh reads its value off this line by pattern
 	// (check C10): keep the name, the type and the hexadecimal literal on one line, with no
@@ -224,7 +223,6 @@ const (
 	deployProgramSetSQL      = `select pg_advisory_xact_lock(hashtextextended('deploy-program-set:' || $1, 0))`
 	deployProgramSetShared   = `select pg_advisory_xact_lock_shared(hashtextextended('deploy-program-set:' || $1, 0))`
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
-	conditionalEditQueueSQL  = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesTry         = `select pg_try_advisory_xact_lock($1, hashtext($2))`
 	decisionStepExclusive    = `select pg_advisory_lock($1)`
@@ -408,11 +406,10 @@ var (
 		KeyCapturedAt: "4a975a39f108",
 		Statements:    []Statement{{Exclusive, Transaction, dependencyTreeExclusive}, {Shared, Transaction, dependencyTreeShared}},
 	}
-	// An ordinary move takes one project's IssueRank key, waiting; a create, after its project's
-	// owner lock, only tries its project's key, and a move between equal neighbours, after its owner
-	// locks, tries the keys of the moved issue's project and of each project of the run it renumbers
-	// (boardrank.TryRankKeys), tries added after the row's keys were captured. A create of release
-	// 59.7.2 or earlier still waits for the key.
+	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
+	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
+	// project of the run it renumbers (boardrank.TryRankKeys), a try added after the row's keys
+	// were captured.
 	IssueRank = Row{
 		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A project's place in the one board order across every project: the rank a create or a move gives an issue of the project, and the ranks a move between equal neighbours gives the run it renumbers.", ChanceMeeting: chance32,
@@ -487,11 +484,6 @@ var (
 		Guards:     "The title rule for delivery sessions and the commit order of group updates.",
 		Why:        "A group write reads other groups; two concurrent changes could together strand a titled session.",
 		Statements: []Statement{{Exclusive, Transaction, deliverySessionGroupsSQL}},
-	}
-	ConditionalEditQueue = Row{
-		Name: "conditional-edit-queue", Key: pair(literal(int64(ConditionalEditQueueNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards: "Admission to a document's conditional edit queue.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, conditionalEditQueueSQL}},
 	}
 	ProjectCopies = Row{
 		Name: "project-copies", Key: pair(literal(int64(ProjectCopiesNamespace)), hashInput("")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
@@ -738,14 +730,15 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, textTreePartitionSQL}, {Tried, Session, textTreePartitionTry}}, unlockSQL: textTreePartitionUnlock,
 	}
 	// No take of this registry takes MeaningVectorsOwner's key: the functions that take it run in the
-	// triggers of embeddings and in the fill's batch, meaning_vectors_fill_batch, which
-	// FillMeaningVectorsBatch calls, and a move of a project's vectors and the owner repair each try it
+	// triggers of embeddings, in the fill's batch, meaning_vectors_fill_batch, which
+	// FillMeaningVectorsBatch calls, and in the marking of repeats, meaning_vectors_set_repeats, and
+	// a move of a project's vectors, the owner repair, the repeat pass and the stale sweep each try it
 	// in a statement of their own.
 	MeaningVectorsOwner = Row{
 		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they copy, move or compare the owner's vectors.",
+		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they copy, move or compare the owner's vectors, as the marking of repeats does while it marks the owner's copies.",
 		ChanceMeeting: chance64,
-		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs and its owner repair does for its owner.",
+		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs, its owner repair and repeat pass for their owner, its stale sweep for each owner of a batch and meaning_vectors_set_repeats for each owner whose marks it changes.",
 		KeyCapturedAt: "297b4489",
 	}
 	GitHubSnippetCache = Row{
@@ -851,7 +844,7 @@ var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &SessionTie, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
-	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
+	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
 	&ProjectCopies, &DecisionStep, &DecisionRestore,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
@@ -872,6 +865,7 @@ var SQLFunctions = map[string][]*Row{
 	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},
 	"meaning_vectors_fill_batch":            {&MeaningVectorsOwner},
+	"meaning_vectors_set_repeats":           {&MeaningVectorsOwner},
 	"meaning_vectors_sync":                  {&MeaningVectorsOwner},
 	"owner_lock":                            {&OwnerIssue, &OwnerArtifact, &OwnerProject},
 	"priority_members_lock":                 {&PriorityMembers},
