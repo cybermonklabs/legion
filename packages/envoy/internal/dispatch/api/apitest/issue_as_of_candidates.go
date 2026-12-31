@@ -91,8 +91,9 @@ func CutBulkInsert(insert CutBulkStatement, keys string) []CutBulkStatement {
 	}
 }
 
-// EnqueueIssueEmbeddings writes, in one statement, the embeddings rows issues_embeddings_enqueue
-// writes for the issues keys names, for a bulk insert that turns that trigger off.
+// EnqueueIssueEmbeddings returns the statement that writes the embeddings rows which
+// issues_embeddings_enqueue writes for the issues that keys names. A bulk insert that turns that
+// trigger off runs it.
 func EnqueueIssueEmbeddings(keys string) string {
 	return `with enqueued as (
 			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)

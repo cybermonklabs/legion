@@ -244,9 +244,8 @@ func TestNoRequestReadsOrChangesWhenSessionHistoryIsComplete(t *testing.T) {
 		`delete from public.session_history_complete`,
 		`select public.dispatch_session_reader_person('carol', now(), false)`,
 	} {
-		if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-			t.Errorf("%s in a request: %v, want SQLSTATE 42501", statement, err)
-		}
+		_, err := request.Exec(ctx, statement)
+		wantInsufficientPrivilege(t, statement+" in a request", err)
 	}
 
 	tx, err := database.Pool.Begin(t.Context())

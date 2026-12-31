@@ -16,7 +16,7 @@
 // append keeps them for the events it writes (events.Broker.QueueAppend), and an issue's task
 // progress as the boot's reconciliation leaves it (issueColumns). Tenth, Scale, Sized and AccessTree
 // fill issue_resolved and priority_members through the functions their triggers call, in batches, and
-// session_titles in one statement, and the three hold the rows the triggers would write. The
+// session_titles in one statement, and the four hold the rows the triggers would write. The
 // fixture freezes the SQL and JSON shapes shared with the base server, without importing its
 // domain packages, so the same corpus builds against both versions.
 //

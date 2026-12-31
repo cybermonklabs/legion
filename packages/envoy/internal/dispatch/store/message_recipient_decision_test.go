@@ -4,7 +4,6 @@ import (
 	"flag"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -211,9 +210,8 @@ func TestMessageRecipientHelpersRetainTheirPrivilegeBoundary(t *testing.T) {
 		`select * from public.dispatch_writer_keys('{}'::jsonb, null, null, false, 'deployment', 'session:recipient-hidden', false, null, null)`,
 		`select * from public.dispatch_writer_keys('{}'::jsonb, null, null, false, 'deployment', 'session:recipient-hidden', false, null, null, null)`,
 	} {
-		if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-			t.Errorf("%s: %v, want SQLSTATE 42501", statement, err)
-		}
+		_, err := request.Exec(ctx, statement)
+		wantInsufficientPrivilege(t, statement, err)
 	}
 	for _, session := range []string{"recipient-hidden", "recipient-missing"} {
 		var project *string

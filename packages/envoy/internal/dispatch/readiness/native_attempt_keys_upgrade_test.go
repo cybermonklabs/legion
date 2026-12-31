@@ -230,7 +230,7 @@ func TestNativeAttemptKeysUpgrade(t *testing.T) {
 					return nil, false
 				}
 			})
-			if refusal.Code != pgerrcode.LockNotAvailable || !strings.HasPrefix(refusal.Message, "could not obtain lock") {
+			if !store.ReadSQLState(refusal).Is(pgerrcode.LockNotAvailable) || !strings.HasPrefix(refusal.Message, "could not obtain lock") {
 				t.Fatalf("the batch rolled back after %s: %s, want immediate 55P03 refusal", refusal.Code, refusal.Message)
 			}
 			t.Logf("fill rolled back after %s: %s", refusal.Code, refusal.Message)
