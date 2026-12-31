@@ -1,5 +1,6 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
 import {
+  DELETED_POST_DELIVERY_ERROR,
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
@@ -134,6 +135,35 @@ export function takenLater(row: TargetAttempt, rows: readonly TargetAttempt[]): 
       later.attempt > row.attempt &&
       (later.state === "sent" || later.state === "queued")
   );
+}
+
+interface MentionAttemptRow {
+  readonly attempt: number;
+  readonly error: string | null;
+  readonly state: string;
+  readonly target: string;
+}
+
+export function failedMentions<Row extends MentionAttemptRow>(rows: readonly Row[]): Row[] {
+  const newest = new Map<string, Row>();
+  for (const row of rows) {
+    const held = newest.get(row.target);
+    if (held === undefined || row.attempt > held.attempt) newest.set(row.target, row);
+  }
+  return [...newest.values()].filter(
+    (row) => row.state === "failed" && row.error !== DELETED_POST_DELIVERY_ERROR
+  );
+}
+
+export function withAnswer<Row extends MentionAttemptRow>(
+  rows: readonly Row[],
+  answer: Row
+): Row[] {
+  const sameTarget = rows.filter((row) => row.target === answer.target);
+  if (sameTarget.some((row) => row.attempt > answer.attempt)) return [...rows];
+  const held = sameTarget.find((row) => row.attempt === answer.attempt);
+  if (held === undefined) return [...rows, answer];
+  return held.state === "pending" ? rows.map((row) => (row === held ? answer : row)) : [...rows];
 }
 
 const unlessRestarted = "unless the session restarted since it was sent";

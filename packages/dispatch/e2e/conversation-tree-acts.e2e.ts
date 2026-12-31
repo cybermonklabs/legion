@@ -3,10 +3,10 @@
  *  option and send it, Ctrl+Z takes back the person's own post, Delete and Ctrl+Z open the
  *  person's own question and post again as they stood, no state word is cut seven levels down at
  *  800 and 390 px, a session's own title names its rows, the tree mode's views carry no margin,
- *  a tab pulled up the tab bar by an answer moves nothing under it, and a row's open menu is
- *  drawn whole and takes a real pointer */
+ *  a tab pulled up the tab bar by an answer moves nothing under it, a row's open menu is
+ *  drawn whole and takes a real pointer, and a post whose mention failed says so with Retry */
 
-import { setLiveSessions } from "./agents";
+import { boxSession, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
   baseUrl,
   createIssue,
@@ -42,6 +42,7 @@ interface ReadNode {
     readonly origin?: { readonly session_title?: string };
   }[];
   readonly answer?: { readonly selected?: readonly string[]; readonly text?: string } | null;
+  readonly failed_deliveries?: readonly { readonly target: string; readonly state: string }[];
 }
 
 let made = false;
@@ -1104,4 +1105,62 @@ test("tree-answer-words: no word of an answer that chose three options and wrote
     if (words.length > 0) broken.push(`${width} px: ${words.join(" ")}`);
   }
   expect(broken, "widths where a word of the note is drawn in two pieces").toEqual([]);
+});
+
+// SLOW(>=2s): two page loads, at 1440 and 800 px, of a post whose mention the session refused, then its Retry.
+test("tree-failed-mention: a post whose mention failed says so on its row with Retry, at 1440 and 800 px, and Retry sends it again", async ({
+  page,
+}) => {
+  const marlin = boxSession("marlin-session", "Marlin", { capabilities: ["steer"] });
+  await setLiveSessions([marlin]);
+  await setSessionSendStatus(marlin.session_id, 404);
+  const key = await newIssue("A mention the session refused");
+  const post = await comment(
+    key,
+    `dispatch://${key}`,
+    `Is the rollout green? [@${marlin.title}](dispatch://agent/${marlin.session_id})`
+  );
+  await expect
+    .poll(async () => (await readNodes(key)).find((node) => node.id === post)?.failed_deliveries, {
+      message: "the tree read carries the failed mention",
+    })
+    .toEqual([
+      expect.objectContaining({ state: "failed", target: `session:${marlin.session_id}` }),
+    ]);
+  const row = rowOf(page, `comment/${post}`);
+  const line = row.getByRole("list", { name: "Mention deliveries" });
+  for (const width of [1440, 800]) {
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    await expect(line, `${width} px: the row names the failure`).toContainText(
+      `${marlin.title} · failed · `
+    );
+    await expect(line.getByRole("button", { name: "Retry" })).toBeVisible();
+    expect(await cutWords(row), `${width} px: nothing in the row's lines is cut`).toEqual([]);
+    const hidden = await line.evaluate((element) =>
+      [element, ...element.querySelectorAll("*")].flatMap((each) => {
+        const style = getComputedStyle(each);
+        return style.textOverflow === "ellipsis" || each.scrollWidth > each.clientWidth + 1
+          ? [each.textContent ?? ""]
+          : [];
+      })
+    );
+    expect(hidden, `${width} px: no part of the failure is cut or hidden`).toEqual([]);
+    const ends = await line.evaluate((element) => {
+      const item = element.querySelector("li");
+      const retry = item?.querySelector("button");
+      if (item === null || item === undefined || retry === null || retry === undefined) return 999;
+      return Math.abs(item.getBoundingClientRect().bottom - retry.getBoundingClientRect().bottom);
+    });
+    expect(ends, `${width} px: Retry stands on the last line of the words`).toBeLessThanOrEqual(2);
+  }
+  await setSessionSendStatus(marlin.session_id, 200);
+  const retried = page.waitForRequest(
+    (request) =>
+      request.method() === "POST" &&
+      new URL(request.url()).pathname === `/api/v1/comments/${post}/deliveries`
+  );
+  await line.getByRole("button", { name: "Retry" }).click();
+  await retried;
+  await expect(line, "the line goes once the session takes the mention").toHaveCount(0);
 });
