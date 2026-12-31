@@ -763,7 +763,7 @@ The four share one module, which pins their dependency versions, and one image; 
   No rule looks for hidden names in its words: they can quote what the request sent, so the sender would learn from the difference which names exist.
   A refused result, carry or dry run answers such a caller `ANSWER_NOT_KEPT` with its status (`refuseRefusedResult`), because its code alone can tell that a check stands on a hidden parent.
   A `404` keeps its words, because the answer for a missing row has them too.
-  A refused change of an issue leaves out only the hidden issues that it names (`ProjectKeptIssueKeys`).
+  A refused change of an issue leaves out the hidden issues that it lists, and its whole reason where it names one outside a list (`ProjectKeptIssueKeys`).
   A result's check can stand on the issue's parent, in another project, so its kept answer needs the caller's sight of the check's issue too.
 
 - A repeat under an `Idempotency-Key` leaves out each related item, near copy and design gate its caller may no longer read, and finds them by the member names in `keptMembers` (`internal/dispatch/api/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.

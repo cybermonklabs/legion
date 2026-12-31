@@ -244,7 +244,7 @@ func TestAKeptPlanNamesNoHiddenIssue(t *testing.T) {
 	hidden, key := tour.Issue(t).Key, uuid.NewString()
 	first := tour.Send(t, route, request, key)
 	requireWritten(t, "a plan", first, http.StatusOK)
-	whole := strings.TrimSpace(first.Body.String())
+	whole := first.Body.String()
 	held := `{"later_member":true,` + strings.Replace(whole[1:], `"tasks":[{`, `"tasks":[{"child_issue":"`+hidden+`",`, 1)
 	apitest.SeedExec(t, tour.Database, "the kept plan holds a child issue of another project",
 		`update request_keys set response = convert_to($2, 'UTF8') where idempotency_key = $1`, key, held)
@@ -253,7 +253,7 @@ func TestAKeptPlanNamesNoHiddenIssue(t *testing.T) {
 	}
 	apitest.SeedExec(t, tour.Database, "the other project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
 		where key = split_part($1, '-', 1)`, hidden)
-	if again, want := tour.Send(t, route, request, key), `{"later_member":true,`+whole[1:]; !isKeptAnswer(again, http.StatusOK) || strings.TrimSpace(again.Body.String()) != want {
-		t.Errorf("the repeat answers %d %s, want the kept plan without %s and with every other member, %s", again.Code, again.Body.String(), hidden, want)
+	if again, want := tour.Send(t, route, request, key), `{"later_member":true,`+whole[1:]; !isKeptAnswer(again, http.StatusOK) || again.Body.String() != want {
+		t.Errorf("the repeat answers %d %q, want the kept plan without %s and with every other byte, %q", again.Code, again.Body.String(), hidden, want)
 	}
 }

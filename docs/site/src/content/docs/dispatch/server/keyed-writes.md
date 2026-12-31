@@ -31,7 +31,7 @@ Any other kept refusal of a write whose path names an item comes back whole only
 Anyone else gets its status and its code, and in place of the reason the advice to send the request under a new key.
 The kept refusal of a result, a carry or a dry run of one gives them its status with the code `ANSWER_NOT_KEPT`, because its own code alone can tell that a hidden parent has such a check.
 A kept `404` keeps its words for everybody.
-A kept refusal of a change of an issue leaves out only the hidden issues that it names.
+A kept refusal of a change of an issue leaves out the hidden issues that it lists, and its whole reason where it names one outside a list.
 A limited member never sees every project, so these rules hold for them while no project is private too.
 A repeat of a result answers `ANSWER_NOT_KEPT` too once its sender no longer sees the issue whose check it is, such as the parent.
 
