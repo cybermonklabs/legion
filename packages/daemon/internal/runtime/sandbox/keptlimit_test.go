@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -485,6 +486,52 @@ func TestARefusedLimitEventLeavesTheLaunchItsLogLineAndItsCount(t *testing.T) {
 		t.Errorf("KeptVolumes after a refused Event = %+v, want 1 refusal", got)
 	}
 	awaitTold(t, g, limited.Name)
+}
+
+func TestARefusalWhoseEventFailedOnlyForNowStaysUntoldUntilALaterDaemonTellsIt(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]error{
+		"a 503":     apierrors.NewServiceUnavailable("the API server is not ready"),
+		"a 429":     apierrors.NewTooManyRequests("the API server is busy", 1),
+		"a 408":     apierrors.NewGenericServerResponse(http.StatusRequestTimeout, "create", corev1.Resource("events"), "", "", 0, true),
+		"no answer": errLostAnswer,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var logs, later testlog.Buffer
+			var failing atomic.Bool
+			failing.Store(true)
+			g := newRig(t, nil, withOptions(keptLimit(0)), withJSONLog(&logs), withHeldEventWrites(func(context.Context) error {
+				if failing.Load() {
+					return answer
+				}
+				return nil
+			}))
+			limited := g.spawn(rootSpec(t)).Sandbox.Name
+			g.eventually("the warning that the limit's Event failed", func() bool {
+				return slices.ContainsFunc(allLines(t, &logs), func(l logLine) bool {
+					return l.str("reason") == "KeptVolumeLimitReached" && l.str("sandbox") == limited && strings.Contains(l.str("err"), answer.Error())
+				})
+			})
+			if testwait.Holds(testwait.Bounded(t, 2*time.Second, time.Second), testwait.Poll, func() bool { return refusalTold(g.sandbox(limited)) }) {
+				t.Fatalf("Sandbox %s records its refusal as told although its Event failed with %s, which is not for good", limited, name)
+			}
+			if events := limitEvents(t, g); len(events) != 0 {
+				t.Fatalf("the failed Event left %d Events, so this case proves nothing", len(events))
+			}
+			failing.Store(false)
+			secondRuntime(t, g, func(o *Options) {
+				keptLimit(0)(o)
+				jsonLog(&later)(o)
+			})()
+			g.spawn(workerSpec(t))
+			if lines := limitLines(t, &later); len(lines) != 1 || lines[0].str("sandbox") != limited {
+				t.Fatalf("the later daemon wrote the limit's log lines %v, want one naming %s, whose Event failed only for now", lines, limited)
+			}
+			awaitLimitEvents(t, g, 1)
+			awaitTold(t, g, limited)
+		})
+	}
 }
 
 func TestAStalledLimitEventLeavesTheLaunchItsPod(t *testing.T) {
@@ -1197,5 +1244,36 @@ func TestTheIssuesDiskEndsWithItsPodOnlyWhereItsSandboxOwnsNoKeptClaim(t *testin
 	}
 	if g.r.IssueDiskEndsWithPod(thirdIssue) {
 		t.Error("an issue with no Sandbox reads as one whose disk ends with its pod, want no reading")
+	}
+}
+
+func TestTheIssuesDiskHasNoReadingWhereItsSandboxsClaimTemplatesCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for name, templates := range map[string]string{
+		"an entry that is not an object":      `["an entry"]`,
+		"an entry whose spec does not decode": `[{"metadata":{"name":"issue"},"spec":{"accessModes":"ReadWriteOnce"}}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withOptions(keptLimit(0)))
+			limited := g.spawn(rootSpec(t)).Sandbox.Name
+			awaitTold(t, g, limited)
+			g.eventually("the limited issue's disk to read as one that ends with its pod", func() bool { return g.r.IssueDiskEndsWithPod(testTree) })
+			if _, err := g.dyn.Resource(sandboxGVR).Namespace(testNamespace).Patch(g.ctx, limited, types.MergePatchType,
+				[]byte(`{"spec":{"volumeClaimTemplates":`+templates+`}}`), metav1.PatchOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			g.eventually("the Sandbox store to hold claim templates it cannot read", func() bool {
+				u, err := g.r.storedObject(limited)
+				if err != nil || u == nil {
+					return false
+				}
+				_, readable := storedClaimTemplates(u)
+				return !readable
+			})
+			if g.r.IssueDiskEndsWithPod(testTree) {
+				t.Errorf("the issue whose Sandbox holds claim templates with %s reads as one whose disk ends with its pod, want no reading", name)
+			}
+		})
 	}
 }
