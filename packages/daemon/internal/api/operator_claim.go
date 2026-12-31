@@ -64,6 +64,7 @@ func operatorClaimFor(view OperatorClaim) legacyOperatorClaim {
 }
 
 func (s *server) writeOperatorClaim(w http.ResponseWriter, r *http.Request, status int, view OperatorClaim) {
+	view.Locator = operatorClaimLocator(r, view.Locator)
 	if !operatorClaimWords(r) {
 		s.writeUnparsedAnswer(w, r, status, operatorClaimFor(view))
 		return
