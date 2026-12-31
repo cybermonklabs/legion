@@ -1126,7 +1126,7 @@ func (a *answer) readComments(ctx context.Context, issue issueRead, path string)
 		}
 	}
 	for at, comment := range comments {
-		text := comment.whole(issue.Key, a.request.Now)
+		text := comment.whole(issue.Key, a.authorNamed(comment.Author), a.request.Now)
 		switch {
 		case newest < 0:
 		case at == newest:
@@ -1153,7 +1153,7 @@ func (a *answer) readAsks(ctx context.Context, issue issueRead, path string) err
 	}
 	for _, ask := range asks {
 		a.cite(Item{Kind: "ask", ID: ask.ID, Title: "an ask on " + issue.Key,
-			Href: "dispatch://" + issue.Key + "/ask/" + ask.ID}, cut(ask.whole(issue.Key, a.request.Now), itemChars))
+			Href: "dispatch://" + issue.Key + "/ask/" + ask.ID}, cut(ask.whole(issue.Key, a.authorNamed(ask.Author), a.request.Now), itemChars))
 	}
 	return nil
 }
@@ -1172,7 +1172,7 @@ func (a *answer) readMessages(ctx context.Context, issue issueRead, path string)
 func (a *answer) citeMessage(key string, message messageRead) {
 	a.heard(message.Author, spoken{kind: "message", owner: key, at: message.CreatedAt, body: message.Body})
 	a.cite(Item{Kind: "message", ID: message.ID, Title: "a message on " + key,
-		Href: "dispatch://" + key + "/message/" + message.ID}, cut(message.whole(key, a.request.Now), itemChars))
+		Href: "dispatch://" + key + "/message/" + message.ID}, cut(message.whole(key, a.authorNamed(message.Author), a.request.Now), itemChars))
 	for _, reply := range message.Replies {
 		a.citeMessage(key, reply)
 	}
@@ -1639,7 +1639,7 @@ func (a *answer) readWork(ctx context.Context) error {
 			continue
 		}
 		a.cite(Item{Kind: "ask", ID: ask.ID, Title: "an ask on " + *ask.IssueKey, Href: "dispatch://" + *ask.IssueKey + "/ask/" + ask.ID},
-			cut(ask.whole(*ask.IssueKey, a.request.Now), itemChars))
+			cut(ask.whole(*ask.IssueKey, a.authorNamed(ask.Author), a.request.Now), itemChars))
 	}
 	return nil
 }
