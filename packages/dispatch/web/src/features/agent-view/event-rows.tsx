@@ -257,6 +257,7 @@ export function EventMessage({ turn }: { turn: string }): ReactNode {
       data-testid="agent-message-event"
     >
       <MessagePrimitive.Parts components={EVENT_PARTS} />
+      {turn === "e:apps" ? <div data-message-id={turn} data-testid="agent-message-event" /> : null}
     </div>
   );
 }
