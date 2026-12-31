@@ -76,6 +76,8 @@ export const CONTROL_ROWS = [
   "icons",
   "icons-more",
   "icons-solid",
+  "icons-signs",
+  "icons-marks",
   "icons-bar",
   "choices",
   "radios",
@@ -227,6 +229,17 @@ export async function targetsKeepOff(page: Page): Promise<string[]> {
       }
       return false;
     };
+    const shown = (line: DOMRect, holder: Element) => {
+      let [left, top, right, bottom] = [line.left, line.top, line.right, line.bottom];
+      for (let at: Element | null = holder; at !== null; at = at.parentElement) {
+        const style = getComputedStyle(at);
+        if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+        const box = at.getBoundingClientRect();
+        [left, right] = [Math.max(left, box.left), Math.min(right, box.right)];
+        [top, bottom] = [Math.max(top, box.top), Math.min(bottom, box.bottom)];
+      }
+      return new DOMRect(left, top, Math.max(0, right - left), Math.max(0, bottom - top));
+    };
     const drawn = (element: Element) =>
       element.getClientRects().length > 0 &&
       getComputedStyle(element).visibility === "visible" &&
@@ -265,7 +278,8 @@ export async function targetsKeepOff(page: Page): Promise<string[]> {
       if (parent.closest("button, a[href], label, svg, option") !== null) continue;
       if (!drawn(parent)) continue;
       range.selectNodeContents(node);
-      for (const rect of range.getClientRects()) {
+      for (const line of range.getClientRects()) {
+        const rect = shown(line, parent);
         if (rect.width <= 0 || rect.height <= 0) continue;
         for (const one of areas) {
           if (one.control.contains(node)) continue;

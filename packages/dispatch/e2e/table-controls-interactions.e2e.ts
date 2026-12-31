@@ -1394,10 +1394,10 @@ test("a panel with no room under its trigger opens over it, and one with room on
 
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/projects/CORE/issues?group=epic");
-  const actions = page.getByRole("button", { name: "Epic actions ▾" }).first();
+  const actions = page.getByRole("button", { name: "Epic actions" }).first();
   await shortenUnder(actions);
   await actions.click();
-  const actionsPanel = page.getByRole("dialog", { name: "Epic actions ▾" });
+  const actionsPanel = page.getByRole("dialog", { name: "Epic actions" });
   await expect.poll(place(actions, actionsPanel)).toBe("over its trigger, whole, in the window");
   await actions.click();
   await expect(actionsPanel, "a press on the open panel's trigger left it open").toHaveCount(0);
@@ -1472,6 +1472,58 @@ test("a panel with room for no row on either side of its trigger opens with its 
       return `${whole ? "whole" : "cut"}, ${inWindow ? "in" : "past"} the window, ${clear ? "beside" : "over"} its trigger`;
     })
     .toBe("whole, in the window, beside its trigger");
+});
+
+// SLOW(>=2s): a person signs in first, and a list opens before the page has its people.
+test("a list whose rows come after it opens in a low window shows the first one whole, as the page scrolls to give it that, at 390 @firefox @webkit", async ({
+  browser,
+  page,
+}) => {
+  await (await asUser(browser, "bea@example.com")).close();
+  await page.setViewportSize({ height: 664, width: 390 });
+  await createProject({ key: "CORE", name: "Core" });
+  const people = Promise.withResolvers<void>();
+  await page.route(/\/api\/v1\/users(?:\?|$)/u, async (route) => {
+    await people.promise;
+    await route.continue();
+  });
+  await page.goto("/projects/CORE/access");
+  const button = page.getByRole("button", { exact: true, name: "Add people" });
+  const drawn = await button.boundingBox();
+  if (drawn === null) throw new Error("the button is not on screen");
+  const side = 65;
+  const height = Math.ceil(drawn.height + 2 * side);
+  await resizeTo(page, { height, width: 390 });
+  await button.evaluate((node: HTMLElement, above) => {
+    window.scrollBy(0, node.getBoundingClientRect().top - above);
+    node.focus({ preventScroll: true });
+  }, side);
+  await expect.poll(async () => Math.round((await button.boundingBox())?.y ?? 0)).toBe(side);
+  await page.keyboard.press("Enter");
+  const search = page.getByRole("combobox", { name: "Search people" });
+  await expect(search).toBeFocused();
+  const row = page.getByRole("option", { name: "bea@example.com" });
+  await expect(row).toHaveCount(0);
+
+  people.resolve();
+  await expect(row).toHaveCount(1);
+  await expect
+    .poll(() =>
+      page
+        .getByRole("option")
+        .first()
+        .evaluate((first) => {
+          const panel = first.closest("[data-anchored-panel]");
+          const head = panel?.querySelector("label");
+          if (panel === null || head === null || head === undefined) return "not drawn";
+          const [line, box] = [first.getBoundingClientRect(), panel.getBoundingClientRect()];
+          const whole =
+            line.top >= head.getBoundingClientRect().bottom - 1 && line.bottom <= box.bottom + 1;
+          const inWindow = box.top >= 7 && box.bottom <= window.innerHeight - 7;
+          return `${whole ? "whole" : "cut"}, ${inWindow ? "in" : "past"} the window`;
+        })
+    )
+    .toBe("whole, in the window");
 });
 
 // SLOW(>=2s): twenty issues seeded, and a panel opened, scrolled past its trigger and closed.
@@ -2088,7 +2140,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
         await page
           .getByRole("row")
           .filter({ has: page.getByRole("button", { name: /Lease epic/ }) })
-          .getByRole("button", { name: "Epic actions ▾" })
+          .getByRole("button", { name: "Epic actions" })
           .click();
       },
       trigger: mergeInto,
@@ -3051,7 +3103,7 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
       const sourceName = `${source} · Table epic`;
       const targetName = `${target} · Other epic`;
       const sourceLine = lineOf(sourceName);
-      const sourceActions = sourceLine.getByRole("button", { name: "Epic actions ▾" });
+      const sourceActions = sourceLine.getByRole("button", { name: "Epic actions" });
       await page.setViewportSize(size);
       await page.goto(`/projects/${key}/issues?group=epic`);
       if (merge.drawn === "first") {
@@ -3093,14 +3145,14 @@ test("an epic group's Merge hands the focus from its Epic actions to the Epic ac
         page.getByRole("region", { name: "Project issues" }).getByRole("status")
       ).toContainText("Merged “Table epic” into “Other epic”.");
       await expect(
-        lineOf(targetName).getByRole("button", { name: "Epic actions ▾" })
+        lineOf(targetName).getByRole("button", { name: "Epic actions" })
       ).not.toHaveAttribute("aria-disabled", "true");
       await nextFrames(page);
       await nextFrames(page);
       // One read is the answer: the merge and the read after it are over, and nothing moves now.
       const now = await landing();
       const said = `the focus is on ${now.name}${now.line === null ? "" : ` in the heading line of ${now.line}`}`;
-      if (now.inHead || now.name !== "Epic actions ▾" || now.line !== targetName) {
+      if (now.inHead || now.name !== "Epic actions" || now.line !== targetName) {
         wrong.push(`${where}: ${said}, not on the Epic actions of ${targetName}`);
       } else if (!now.whole) {
         wrong.push(`${where}: ${said}, not wholly in sight`);

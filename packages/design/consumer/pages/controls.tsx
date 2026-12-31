@@ -2,6 +2,7 @@ import {
   Badge,
   Button,
   Checkbox,
+  CONTROL_CLEARANCE,
   CONTROL_ROW,
   CONTROL_WRAP,
   Collapsible,
@@ -29,6 +30,8 @@ const NAMED_ICON_ROWS = [
   ["icons", ["clock", "chevron-down", "more", "order"]],
   ["icons-more", ["assign", "decline", "close-issue", "copy", "chevron-right"]],
   ["icons-solid", ["dots", "funnel", "info", "sliders"]],
+  ["icons-signs", ["check", "check-box", "pencil", "square-plus", "warning"]],
+  ["icons-marks", ["arrow-up-right", "grip", "rows", "shift"]],
 ] as const satisfies readonly (readonly [string, readonly IconName[]])[];
 
 const IN_A_NAMED_ROW = new Set<IconName>(NAMED_ICON_ROWS.flatMap(([, names]) => [...names]));
@@ -37,6 +40,9 @@ const ICON_ROWS: readonly (readonly [string, readonly IconName[]])[] = [
   ...NAMED_ICON_ROWS,
   ["icons-bar", ICON_NAMES.filter((name) => !IN_A_NAMED_ROW.has(name))],
 ];
+
+const LONG_ANSWER =
+  "The importer reads each file in turn and keeps its header row, so a column that moved still lands in the right field. It then writes the rows it could read and names the ones it could not.";
 
 const LONG_CHOICE =
   "release:read_every_build_of_the_shared_pipeline_and_each_of_its_records:with_the_artifacts_and_the_reports_each_of_them_kept";
@@ -125,6 +131,57 @@ export function Page() {
           </Button>
         </div>
       </Section>
+      <Section heading="Small buttons">
+        <div className={CONTROL_ROW} data-row="small">
+          <Button onClick={press} variant="secondary-compact">
+            +3
+          </Button>
+          <Button onClick={press} variant="secondary-compact">
+            Undo the send
+          </Button>
+          <Button onClick={press} variant="secondary-small">
+            Details
+          </Button>
+          <Button onClick={press} pending variant="secondary-compact">
+            Unfollowing
+          </Button>
+        </div>
+      </Section>
+      <Section heading="Small buttons beside their neighbours">
+        <div className="flex flex-col gap-8" data-row="small-neighbours">
+          <div className={`w-28 ${CONTROL_WRAP}`} data-case="wrapped">
+            <Button onClick={press} variant="secondary-compact">
+              Retry
+            </Button>
+            <Button onClick={press} variant="secondary-compact">
+              Throw away
+            </Button>
+          </div>
+          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`}>
+            <div
+              className={`flex h-16 flex-col items-start overflow-y-auto px-1 py-3 text-sm ${CONTROL_CLEARANCE}`}
+            >
+              <Button onClick={press} variant="link">
+                Open the importer
+              </Button>
+              <p>{LONG_ANSWER}</p>
+            </div>
+            <div className={CONTROL_ROW}>
+              <Button onClick={press} variant="secondary-compact">
+                Stop
+              </Button>
+            </div>
+          </div>
+          <div className={`flex w-64 flex-col ${CONTROL_CLEARANCE}`}>
+            <div className={CONTROL_WRAP}>
+              <Button onClick={press} variant="secondary-small">
+                Restore draft
+              </Button>
+            </div>
+            <p className="text-sm">Your draft is kept until you sign in again as alice.</p>
+          </div>
+        </div>
+      </Section>
       <Section heading="Text buttons">
         <div className="flex w-64 flex-col gap-4">
           <div className={CONTROL_ROW}>
@@ -149,6 +206,14 @@ export function Page() {
             </TextButton>
             <Button onClick={press}>Clear</Button>
           </div>
+        </div>
+      </Section>
+      <Section heading="Wrapped link">
+        <div className="flex w-32">
+          <span className="w-full shrink-0">No room beside</span>
+          <Button onClick={press} variant="link" wrap>
+            Show references
+          </Button>
         </div>
       </Section>
       <Section heading="Icons">
