@@ -172,34 +172,38 @@ func TestARepeatLeavesOutAQuestionThatItsReaderMayNotSee(t *testing.T) {
 }
 
 func TestAnotherSessionNeitherReadsNorChangesAComparison(t *testing.T) {
-	w := newWorld(t)
-	w.Finder, w.Judge = finds(w.own()), names(0)
-	id := w.compared()
-	before := w.row(id)
-	for what, read := range map[string][2]string{
-		"another session's read":      {id, "another-session"},
-		"a read of no known id":       {uuid.NewString(), session},
-		"a read of what is no id":     {"no-id", session},
-		"a read of an id's beginning": {id[:8], session},
-	} {
-		if _, err := w.Read(context.Background(), read[0], read[1], everyone); !errors.Is(err, ErrNotFound) {
-			t.Errorf("%s gave %v, want ErrNotFound", what, err)
-		}
-	}
-	for _, unread := range []bool{false, true} {
-		ask := uuid.NewString()
-		tied := w.create(Tie{Session: "another-session", Comparison: id, Unread: unread, Ask: ask})
-		if tied.ID == id || tied.Outcome != "not_made" || tied.Reason != "start" {
-			t.Fatalf("another session's create left %+v, want a row of its own", tied)
-		}
-		if stored, want := w.row(tied.ID), (row{Session: "another-session", Outcome: "not_made", Reason: "start", Ask: ask}); stored != want {
-			t.Errorf("another session's create left the row %+v, want %+v", stored, want)
-		}
-	}
-	if forced := w.create(Tie{Session: "another-session", Comparison: id, Force: true, Ask: uuid.NewString()}); !forced.RefusalUnknown {
-		t.Errorf("another session forced past the refusal: %+v", forced)
-	}
-	if after := w.row(id); after != before {
-		t.Errorf("another session changed the row from %+v to %+v", before, after)
+	for outcome, judge := range map[string]judgeFunc{"refused": names(0), "no_match": names()} {
+		t.Run(outcome, func(t *testing.T) {
+			w := newWorld(t)
+			w.Finder, w.Judge = finds(w.own()), judge
+			id := w.compared()
+			before := w.row(id)
+			for what, read := range map[string][2]string{
+				"another session's read":      {id, "another-session"},
+				"a read of no known id":       {uuid.NewString(), session},
+				"a read of what is no id":     {"no-id", session},
+				"a read of an id's beginning": {id[:8], session},
+			} {
+				if _, err := w.Read(context.Background(), read[0], read[1], everyone); !errors.Is(err, ErrNotFound) {
+					t.Errorf("%s gave %v, want ErrNotFound", what, err)
+				}
+			}
+			for _, unread := range []bool{false, true} {
+				ask := uuid.NewString()
+				tied := w.create(Tie{Session: "another-session", Comparison: id, Unread: unread, Ask: ask})
+				if tied.ID == id || tied.Outcome != "not_made" || tied.Reason != "start" {
+					t.Fatalf("another session's create left %+v, want a row of its own", tied)
+				}
+				if stored, want := w.row(tied.ID), (row{Session: "another-session", Outcome: "not_made", Reason: "start", Ask: ask}); stored != want {
+					t.Errorf("another session's create left the row %+v, want %+v", stored, want)
+				}
+			}
+			if forced := w.create(Tie{Session: "another-session", Comparison: id, Force: true, Ask: uuid.NewString()}); !forced.RefusalUnknown {
+				t.Errorf("another session forced past the refusal: %+v", forced)
+			}
+			if after := w.row(id); after != before {
+				t.Errorf("another session changed the row from %+v to %+v", before, after)
+			}
+		})
 	}
 }
