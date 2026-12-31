@@ -81,6 +81,7 @@ type Config struct {
 	launcherExecutable                                   func() (string, error)
 	resumeLookup                                         resumeLookup
 	keeperSaved                                          func()
+	runAgent                                             func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error
 	leakCheckTag                                         string
 	credentialPoll                                       time.Duration
 	redialClock                                          redialClock
@@ -296,7 +297,7 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 			cfg: cfg, role: cfg.Role, token: cfg.Token, private: cfg.PrivateDir, launcherID: randomID(),
 			stderr: redact.Writer(cfg.Stderr), requests: map[string]request{}, check: check, guard: guard,
 			acknowledged: make(chan struct{}),
-			clock:        cfg.redialClock,
+			clock:        cfg.redialClock, runAgent: cfg.runAgent,
 		}}, nil
 	}
 	log := &roleLog{stdout: redact.Writer(cfg.Stdout), stderr: redact.Writer(cfg.Stderr)}
@@ -316,7 +317,7 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 			private: filepath.Join(cfg.RolesDir, role, RolePrivateDir), launcherID: randomID(),
 			log: log, stderr: own, requests: map[string]request{}, check: check, guard: guard,
 			acknowledged: make(chan struct{}),
-			clock:        cfg.redialClock,
+			clock:        cfg.redialClock, runAgent: cfg.runAgent,
 		})
 	}
 	return managers, nil

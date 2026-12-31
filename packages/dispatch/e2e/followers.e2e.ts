@@ -11,7 +11,7 @@ import {
   getIssueEvents,
   listAskFollowers,
 } from "./api";
-import { openAskRecipients } from "./ask-card";
+import { openCardRecipients } from "./ask-card";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -48,8 +48,10 @@ test("the ask card lists every session that wrote to the ask and a human can unf
     await page.clock.install();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    await expect(card.getByRole("region", { name: "Recipients" })).toHaveCount(0);
-    const followers = await openAskRecipients(card);
+    const shut = card.locator("[data-held-foot]").getByRole("region", { name: "Recipients" });
+    await expect(shut.locator("[data-ask-reaches]")).toHaveAttribute("aria-expanded", "false");
+    await expect(shut.getByRole("list")).toHaveCount(0);
+    const followers = await openCardRecipients(card);
     await expect(followers).toContainText("Reaches 2");
     await expect(followers.getByText("Asker (e2e)", { exact: true })).toBeVisible();
     await expect(followers.getByText("Replier (e2e)", { exact: true })).toBeVisible();
@@ -121,7 +123,7 @@ test("the ask card lists the issue's subscribers and marks one whose unsubscribe
   try {
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const recipients = await openAskRecipients(card);
+    const recipients = await openCardRecipients(card);
     await expect(recipients).toContainText("Reaches 2");
     await expect(
       recipients.getByRole("list", { name: "Followers" }).locator(`[title='${asker.id}']`)
