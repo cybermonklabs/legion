@@ -271,8 +271,46 @@ func (h *hubStack) partitioned(_ context.Context, args *pulumi.ResourceTransform
 	if !ok || args.Type != "kubernetes:apps/v1:StatefulSet" {
 		return nil
 	}
+	if scratchAwait {
+		return h.scratchShape(args)
+	}
 	spec, props := maps.Clone(spec), maps.Clone(args.Props)
 	spec["updateStrategy"] = pulumi.Map{"type": pulumi.String("RollingUpdate"), "rollingUpdate": pulumi.Map{"partition": pulumi.Int(h.partition)}}
+	props["spec"] = spec
+	return &pulumi.ResourceTransformResult{Props: props, Opts: args.Opts}
+}
+
+var scratchAwait, scratchGate bool
+
+func (h *hubStack) scratchShape(args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
+	inner := func(of pulumi.Map, key string) pulumi.Map {
+		if of[key] == nil {
+			return pulumi.Map{}
+		}
+		return maps.Clone(of[key].(pulumi.Map))
+	}
+	props := maps.Clone(args.Props)
+	spec := maps.Clone(args.Props["spec"].(pulumi.Map))
+	if h.partition > 0 {
+		strategy := inner(spec, "updateStrategy")
+		strategy["type"] = pulumi.String("RollingUpdate")
+		rolling := inner(strategy, "rollingUpdate")
+		rolling["partition"] = pulumi.Int(h.partition)
+		strategy["rollingUpdate"], spec["updateStrategy"] = rolling, strategy
+		metadata := inner(props, "metadata")
+		annotations := inner(metadata, "annotations")
+		annotations["pulumi.com/skipAwait"] = pulumi.String("true")
+		metadata["annotations"], props["metadata"] = annotations, metadata
+	}
+	if scratchGate {
+		template := inner(spec, "template")
+		metadata, pod := inner(template, "metadata"), inner(template, "spec")
+		annotations := inner(metadata, "annotations")
+		annotations["scratch.example/new"] = pulumi.String("yes")
+		metadata["annotations"] = annotations
+		pod["readinessGates"] = pulumi.Array{pulumi.Map{"conditionType": pulumi.String("scratch.example/never")}}
+		template["metadata"], template["spec"], spec["template"] = metadata, pod, template
+	}
 	props["spec"] = spec
 	return &pulumi.ResourceTransformResult{Props: props, Opts: args.Opts}
 }
@@ -280,6 +318,9 @@ func (h *hubStack) partitioned(_ context.Context, args *pulumi.ResourceTransform
 func withoutAwait(_ context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
 	metadata, ok := args.Props["metadata"].(pulumi.Map)
 	if !ok || args.Type != "kubernetes:apps/v1:StatefulSet" && args.Type != "kubernetes:core/v1:Service" && args.Type != "kubernetes:policy/v1:PodDisruptionBudget" {
+		return nil
+	}
+	if args.Type == "kubernetes:apps/v1:StatefulSet" && scratchAwait {
 		return nil
 	}
 	metadata, props := maps.Clone(metadata), maps.Clone(args.Props)
