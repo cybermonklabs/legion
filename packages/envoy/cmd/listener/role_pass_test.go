@@ -14,16 +14,21 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -98,6 +103,8 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 		{name: "a mode that the holder does not take", payload: `{"delivery":{"mode":"steer"}}`,
 			arrange: func(t *testing.T, rig *passRig) { rig.claimed(t, passHolder, passRole, "INFRA") }, status: http.StatusForbidden, says: `"reason":"capability"`},
 		{name: "a reserved key", key: roleForwardDedupePrefix + "own-", status: http.StatusBadRequest},
+		{name: "a listener whose stop waits for no more sends", arrange: func(t *testing.T, rig *passRig) { rig.deps.delivery.reports.raising.CloseAdmission() },
+			status: http.StatusServiceUnavailable, says: errListenerStopping.Error(), hides: listenerwire.CodeMaybeStored},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -158,6 +165,9 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 			}
 			if !strings.Contains(passed.body, row.says) || row.hides != "" && strings.Contains(passed.body, row.hides) {
 				t.Fatalf("the hand-over answered %s, want it to say %q and never %q", passed.body, row.says, row.hides)
+			}
+			if passed.retryAfterMS != routed.retryAfterMS || row.status == http.StatusServiceUnavailable && passed.retryAfterMS == 0 {
+				t.Fatalf("the hand-over is to be sent again after %d ms and the publish route's send after %d ms, want one time, and one with every 503", passed.retryAfterMS, routed.retryAfterMS)
 			}
 			copies := rig.copies(t, row.subject)
 			if len(copies) != row.stored {
@@ -317,6 +327,26 @@ func TestAMessageThatFitsTheHandOverAndNotTheStreamIsRefusedAsTooLarge(t *testin
 	rig.send(t, request).require(t, "the message", http.StatusRequestEntityTooLarge)
 	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
 		t.Fatalf("the lane holds %d messages, want none", len(copies))
+	}
+}
+
+func TestASendHandedOverPastTheFinishedBodyLimitIsRefusedAndCountedOnce(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	met := metrics.New()
+	rig.deps.finishedBodyLimit, rig.deps.finishedBodyRefused = true, newFinishedBodyRefusedCounter(met)
+	item := passEnvelope(passRole, "agent", passSender, "finished-"+id.New(), "past the limit")
+	item.Payload = strings.Repeat("p", copyrules.MaxFinishedBody)
+	request := passOf(t, passSession(passSender, "INFRA"), item)
+	if size, limit := len(encodedPass(t, request)), int(rig.service.MaxPayload()); size > limit {
+		t.Fatalf("the hand-over has %d bytes, over the server's limit of %d", size, limit)
+	}
+	rig.send(t, request).require(t, "the message", http.StatusRequestEntityTooLarge)
+	if count := counterValue(t, string(met.Text(finishedBodyRefusedMetric)), finishedBodyRefusedMetric); count != 1 {
+		t.Errorf("%s reads %d, want 1", finishedBodyRefusedMetric, count)
+	}
+	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
+		t.Errorf("the lane holds %d messages, want none", len(copies))
 	}
 }
 
@@ -584,8 +614,8 @@ func TestAHandOverPastTheBoundIsAnsweredBusyAndStoresNothing(t *testing.T) {
 	first := rig.start(t, passOf(t, caller, passEnvelope(waitingRole, "agent", passSender, "place-"+id.New(), "takes the one place")))
 	testwait.Receive(t, "the first send to take the one place", held)
 	next := passOf(t, caller, passEnvelope(passRole, "agent", passSender, "past-"+id.New(), "past the bound"))
-	if busy := rig.send(t, next).require(t, "the send past the bound", http.StatusServiceUnavailable); busy.retryAfterMS != 1000 || busy.refusal.Error == "" {
-		t.Fatalf("the send past the bound answered %s, again after %d ms; want a reason and 1000 ms", busy.body, busy.retryAfterMS)
+	if busy := rig.send(t, next).require(t, "the send past the bound", http.StatusServiceUnavailable); busy.retryAfterMS != 1000 || busy.refusal.Error == "" || busy.refusal.Code != listenerwire.CodeRolePassBusy {
+		t.Fatalf("the send past the bound answered %s, again after %d ms; want a reason, the code %s and 1000 ms", busy.body, busy.retryAfterMS, listenerwire.CodeRolePassBusy)
 	}
 	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
 		t.Fatalf("the send past the bound stored %+v, want nothing", copies)
@@ -602,30 +632,85 @@ func TestAHandOverPastTheBoundIsAnsweredBusyAndStoresNothing(t *testing.T) {
 
 func TestAStopTakesNoNewHandOverAndAnswersEachThatRuns(t *testing.T) {
 	t.Parallel()
-	rig := newPassRig(t)
-	rig.claimed(t, passHolder, passRole, "INFRA")
-	held, release := rig.holdForwards(t, func(item contracts.Envelope) bool { return item.PayloadSummary == "runs at the stop" })
-	caller := passSession(passSender, "INFRA")
-	running := rig.start(t, passOf(t, caller, passEnvelope(passRole, "agent", passSender, "running-"+id.New(), "runs at the stop")))
-	testwait.Receive(t, "the send to run", held)
+	const runs = "runs at the stop"
+	for _, row := range []struct {
+		name   string
+		hold   func(t *testing.T, rig *passRig) (held <-chan struct{}, release func())
+		status int
+		kept   int
+	}{
+		{"to the role's holder", func(t *testing.T, rig *passRig) (<-chan struct{}, func()) {
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			return rig.holdForwards(t, func(item contracts.Envelope) bool { return item.PayloadSummary == runs })
+		}, http.StatusOK, 0},
+		{"kept for the next holder, with a wake to report", func(t *testing.T, rig *passRig) (<-chan struct{}, func()) {
+			stored, gate := make(chan struct{}), make(chan struct{})
+			delivery := *rig.deps.delivery
+			keep := delivery.keepPublish
+			delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, kept bus.Keep) (bus.StoredAck, error) {
+				ack, err := keep(ctx, subject, item, msgID, kept)
+				close(stored)
+				<-gate
+				return ack, err
+			}
+			rig.deps.delivery = &delivery
+			release := sync.OnceFunc(func() { close(gate) })
+			t.Cleanup(release)
+			return stored, release
+		}, http.StatusAccepted, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			reports := rig.deps.delivery.reports
+			rig.deps.wakes = newWakeReporter(reports, rig.harness.client)
+			held, release := row.hold(t, rig)
+			caller := passSession(passSender, "INFRA")
+			running := rig.start(t, passOf(t, caller, passEnvelope(passRole, "agent", passSender, "running-"+id.New(), runs)))
+			testwait.Receive(t, "the send to run", held)
 
-	parts := listenerParts{server: &http.Server{}, client: rig.harness.client, rolePass: rig.pass,
-		lane: roleLane{forwards: newRoleForwarder(*rig.deps.delivery), stopWatch: func() {}}}
-	past, stopped := make(chan struct{}, 1), make(chan struct{}, 1)
-	go func() {
-		stopListener(rig.harness.config.logger, parts, listenerLoops{beforeKVLoopsWait: func() { past <- struct{}{} }})
-		stopped <- struct{}{}
-	}()
-	testwait.Eventually(t, "a new send to find no listener", func() bool {
-		late := encodedPass(t, passOf(t, caller, passEnvelope(passRole, "agent", passSender, "late-"+id.New(), "after the stop")))
-		_, err := rig.ask(testwait.Context(t), late)
-		return errors.Is(err, natsgo.ErrNoResponders)
-	})
-	testwait.Quiet(t, "the stop to go past its hand-overs", past, 200*time.Millisecond, "a send still runs")
-	release()
-	receivePassed(t, "the send that ran at the stop", running).require(t, "the send that ran at the stop", http.StatusOK)
-	testwait.Receive(t, "the stop to go past its hand-overs", past)
-	testwait.Receive(t, "the stop to end", stopped)
+			parts := listenerParts{server: &http.Server{}, client: rig.harness.client, rolePass: rig.pass, reports: reports,
+				lane: roleLane{forwards: newRoleForwarder(*rig.deps.delivery), stopWatch: func() {}}}
+			past, stopped := make(chan struct{}, 1), make(chan struct{}, 1)
+			go func() {
+				stopListener(rig.harness.config.logger, parts, listenerLoops{receiver: &durableReceiver{}, beforeKVLoopsWait: func() { past <- struct{}{} }})
+				stopped <- struct{}{}
+			}()
+			waits := testwait.Until(t, "the stop to wait for its hand-overs, or to go past them", func() (bool, bool) {
+				admits := rig.pass.running.TryAdd()
+				if admits {
+					rig.pass.running.Done()
+				}
+				return !admits, !admits || len(past) > 0
+			})
+			if !waits {
+				t.Fatal("the stop went past its hand-overs while a send still ran")
+			}
+			late := encodedPass(t, passOf(t, caller, passEnvelope(passRole, "agent", passSender, "late-"+id.New(), "after the stop")))
+			if answer, err := rig.ask(testwait.Context(t), late); !errors.Is(err, natsgo.ErrNoResponders) {
+				t.Fatalf("a send after the stop was answered %+v (%v), want no listener to take it", answer, err)
+			}
+			if len(past)+len(stopped) > 0 {
+				t.Fatal("the stop did not wait for the send that still runs")
+			}
+			release()
+			receivePassed(t, "the send that ran at the stop", running).require(t, "the send that ran at the stop", row.status)
+			testwait.Receive(t, "the stop to go past its hand-overs", past)
+			testwait.Receive(t, "the stop to end", stopped)
+
+			reader := rigWakeClient(t, rig.url)
+			kept, err := readStored(testwait.Context(t), reader, bus.KeptRoleSubject(passRole))
+			if err != nil || len(kept) != row.kept {
+				t.Fatalf("the stream holds %d kept copies (%v), want %d", len(kept), err, row.kept)
+			}
+			wakes := storedWakeCopies(t, reader, wakeKindRole, passRole)
+			for _, subject := range []string{bus.LegionWakeTopic, contracts.LegionWakeSubject("infra")} {
+				if len(wakes[subject]) != row.kept {
+					t.Errorf("the stream holds %v on %s, want %d wakes of %s", wakes[subject], subject, row.kept, passRole)
+				}
+			}
+		})
+	}
 }
 
 func TestAStopAfterTheSubscriptionWasSentAgainAnswersNewHandOversBusy(t *testing.T) {
@@ -639,7 +724,9 @@ func TestAStopAfterTheSubscriptionWasSentAgainAnswersNewHandOversBusy(t *testing
 	}
 	request := passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "again-"+id.New(), "over the later subscription"))
 	rig.pass.drain()
-	rig.send(t, request).require(t, "a send after the stop", http.StatusServiceUnavailable)
+	if late := rig.send(t, request).require(t, "a send after the stop", http.StatusServiceUnavailable); late.refusal.Code != listenerwire.CodeListenerStopping {
+		t.Fatalf("the send after the stop answered %s, want the code %s", late.body, listenerwire.CodeListenerStopping)
+	}
 	if !rig.pass.await(testwait.Context(t)) {
 		t.Fatal("the stop waited for a subscription that is gone")
 	}
@@ -985,7 +1072,9 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		if held := rig.one(t, contracts.LegacyAgentSubject(passHolder)); held.PayloadSummary != "the second sender's words" {
 			t.Fatalf("%s holds %q, want the send that was answered maybe_stored", passHolder, held.PayloadSummary)
 		}
-		takenFromTheHoldersMail := func(item contracts.Envelope) bool { return strings.HasPrefix(item.DedupeKey, takenFrameKeyPrefix) }
+		takenFromTheHoldersMail := func(item contracts.Envelope) bool {
+			return strings.HasPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix)
+		}
 		if sent := slices.DeleteFunc(rig.copies(t, bus.KeptRoleSubject(passRole)), takenFromTheHoldersMail); len(sent) != 1 || sent[0].PayloadSummary != "the first sender's words" {
 			t.Fatalf("the sends kept %+v, want the first sender's message alone", sent)
 		}
@@ -1018,8 +1107,9 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		request := passOf(t, passSession(passSender, "INFRA"), words("kept already"))
 		rig.send(t, request).require(t, "the first send", http.StatusAccepted)
 		rig.logsRead = rig.harness.logs.Len()
-		reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
+		rig.failRead(t, reads, bustest.SequenceRead, bus.KeptRoleSubject(passRole))
 		rig.requireMaybeStored(t, "the same send again", request, rig.send(t, request), outcomeStoredCopyUnreadable, sendFailed)
+		requireRefusedRead(t, reads)
 		reads.Heal()
 		rig.one(t, bus.KeptRoleSubject(passRole))
 	})
@@ -1057,8 +1147,8 @@ func TestDispatchTriesAgainAfterAKeepThatStoredNothing(t *testing.T) {
 				answering := rig.deps.delivery
 				rig.keepAnswers(func() (bus.StoredAck, error) { return bus.StoredAck{}, err })
 				request := passOf(t, passDispatch(), item)
-				if answer := rig.send(t, request).require(t, "the send", http.StatusServiceUnavailable); answer.refusal.Code != "" {
-					t.Fatalf("the send answered %s, want a 503 that says nothing is stored", answer.body)
+				if answer := rig.send(t, request).require(t, "the send", http.StatusServiceUnavailable); answer.refusal.Code == listenerwire.CodeMaybeStored {
+					t.Fatalf("the send answered %s, want a 503 that does not say that the message may be stored", answer.body)
 				}
 				rig.deps.delivery = answering
 				rig.send(t, request).require(t, "the same send again", http.StatusAccepted)
@@ -1109,5 +1199,72 @@ func TestTheStoredCopyOfAHandOverNamesItsRolesTopicAsItsOrigin(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAHandOverIsCountedOnItsOwnPathUnderItsCaller(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Listener, "role-pass-callers", time.Hour)
+	rig := newPassRig(t)
+	roleSends := func(t *testing.T, request native.RolePassRequest, status int) []string {
+		t.Helper()
+		before := len(lines.Entries(t))
+		rig.send(t, request).require(t, "the hand-over", status)
+		var sent []string
+		for _, entry := range lines.Entries(t)[before:] {
+			if entry["event"] == "envoy.role_send" {
+				sent = append(sent, fmt.Sprint(entry["path"], " ", entry["role"], " ", entry["caller_class"], " ", entry["caller"]))
+			}
+		}
+		return sent
+	}
+	for _, row := range []struct {
+		name         string
+		caller       native.VerifiedDelegatedCaller
+		item         contracts.Envelope
+		status       int
+		class, named string
+	}{
+		{"a session", passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "counted-"+id.New(), "from a session"), http.StatusAccepted, "session", passSender},
+		{"the daemon", passDaemon("INFRA"), passEnvelope(passRole, "agent", "", "counted-"+id.New(), "from the daemon"), http.StatusNotFound, "daemon", ciphertoken.LegionDaemonSessionPrefix + "INFRA"},
+		{"a post of Dispatch's", passDispatch(), passPost(passRole), http.StatusAccepted, "dispatch", "dispatch"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			want := "role_service " + passRole + " " + row.class + " " + row.named
+			if sent := roleSends(t, passOf(t, row.caller, row.item), row.status); !slices.Equal(sent, []string{want}) {
+				t.Fatalf("the hand-over wrote the role sends %q, want %q", sent, want)
+			}
+		})
+	}
+
+	const dispatchs = "role_service " + passRole + " dispatch dispatch"
+	altered := func(caller native.VerifiedDelegatedCaller, item contracts.Envelope, publicationID string) native.RolePassRequest {
+		request := passOf(t, caller, item)
+		request.PublicationID = publicationID
+		return request
+	}
+	post, event, words, elsewhere := passPost(passRole), passEvent(passRole), passEvent(passRole), passEvent(passRole)
+	words.SourceEventID, elsewhere.Topic = "an event", contracts.LegacyAgentSubject(passHolder)
+	for _, row := range []struct {
+		name    string
+		request native.RolePassRequest
+		status  int
+		want    []string
+	}{
+		{"an event, which Dispatch's outbox counts", passOf(t, passDispatch(), event), http.StatusAccepted, nil},
+		{"that event under a wrong id", altered(passDispatch(), event, "another-id"), http.StatusBadRequest, nil},
+		{"a post that Dispatch keeps again", altered(passDispatch(), post, bus.KeptAttemptMsgID(post.DedupeKey, passRole, 2)), http.StatusAccepted, nil},
+		{"a post under a wrong id", altered(passDispatch(), post, "another-id"), http.StatusBadRequest, []string{dispatchs}},
+		{"an event that no outbox sends", passOf(t, passDispatch(), words), http.StatusBadRequest, []string{dispatchs}},
+		{"that event under the id of a later attempt", altered(passDispatch(), words, bus.KeptAttemptMsgID(words.DedupeKey, passRole, 2)), http.StatusBadRequest, []string{dispatchs}},
+		{"a session's message under a wrong id", altered(passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "refused-"+id.New(), "refused"), "another-id"),
+			http.StatusBadRequest, []string{"role_service " + passRole + " session " + passSender}},
+		{"a message to no role", passOf(t, passDispatch(), elsewhere), http.StatusBadRequest, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if sent := roleSends(t, row.request, row.status); !slices.Equal(sent, row.want) {
+				t.Fatalf("the hand-over wrote the role sends %q, want %q", sent, row.want)
+			}
+		})
 	}
 }

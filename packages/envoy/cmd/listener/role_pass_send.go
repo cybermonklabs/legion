@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -42,7 +42,7 @@ func withPassedCaller(ctx context.Context, caller native.VerifiedDelegatedCaller
 		if scope.Scope != native.RoleScopeAll {
 			return nil, errors.New("Dispatch sends to every project, and the hand-over's caller does not")
 		}
-		return ctx, nil
+		return context.WithValue(ctx, dispatchPrivateKey{}, true), nil
 	case native.RoleCallerSession:
 		if caller.Session != caller.Identity || scope.Scope == native.RoleScopeAll {
 			return nil, errors.New("the hand-over's session is not its caller, or holds a service's scope")
@@ -68,13 +68,13 @@ func passedRepeat(ctx context.Context, item contracts.Envelope) func(held contra
 		}
 	case native.RoleCallerSession:
 		return func(held contracts.Envelope) bool {
-			return item.SourceSession == "" && held.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameMessage(item, held)
+			return item.SourceSession == "" && held.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameSend(item, held)
 		}
 	}
 	return nil
 }
 
-func sameMessage(item, held contracts.Envelope) bool {
+func sameSend(item, held contracts.Envelope) bool {
 	return held.Source == item.Source &&
 		held.PayloadSummary == item.PayloadSummary && held.Payload == item.Payload &&
 		held.InReplyTo == item.InReplyTo && held.Supersedes == item.Supersedes &&
@@ -90,18 +90,22 @@ func namesMention(item contracts.Envelope, key string) bool {
 	return false
 }
 
-func readPassedSend(pass native.RolePassRequest) (listenerwire.PublishRequest, *vouchedSend, error) {
-	refuse := func(format string, args ...any) (listenerwire.PublishRequest, *vouchedSend, error) {
-		return listenerwire.PublishRequest{}, nil, fmt.Errorf(format, args...)
-	}
-	envelope, err := listenerwire.DecodeEnvelope(pass.Envelope)
+func readPassedEnvelope(pass native.RolePassRequest) (envelope contracts.Envelope, lane string, err error) {
+	envelope, err = listenerwire.DecodeEnvelope(pass.Envelope)
 	if err != nil {
-		return refuse("the envelope cannot be read: %w", err)
+		return contracts.Envelope{}, "", fmt.Errorf("the envelope cannot be read: %w", err)
 	}
 	envelope.Format = 0
 	lane, isRole := strings.CutPrefix(envelope.Topic, contracts.RoleTopicPrefix)
 	if !isRole {
-		return refuse("only a message to a role's topic (%s<role>) is handed over, not one to %q", contracts.RoleTopicPrefix, envelope.Topic)
+		return contracts.Envelope{}, "", fmt.Errorf("only a message to a role's topic (%s<role>) is handed over, not one to %q", contracts.RoleTopicPrefix, envelope.Topic)
+	}
+	return envelope, lane, nil
+}
+
+func readPassedSend(pass native.RolePassRequest, envelope contracts.Envelope, lane string) (listenerwire.PublishRequest, *vouchedSend, error) {
+	refuse := func(format string, args ...any) (listenerwire.PublishRequest, *vouchedSend, error) {
+		return listenerwire.PublishRequest{}, nil, fmt.Errorf(format, args...)
 	}
 	request, err := passedPublishRequest(envelope)
 	if err != nil {
@@ -117,23 +121,47 @@ func readPassedSend(pass native.RolePassRequest) (listenerwire.PublishRequest, *
 		}
 		return request, nil, nil
 	}
-	vouched := &vouchedSend{envelope: envelope, attempt: 1}
-	switch kind := bus.ClassifyKeptCopy(envelope); {
-	case kind == bus.KeptCopyOutbox && namesDispatchEvent(envelope):
+	vouched := &vouchedSend{envelope: envelope, attempt: passedAttempt(pass, envelope, lane)}
+	switch {
+	case isOutboxEvent(envelope):
 		request.Handoff = new(false)
-	case kind == bus.KeptCopyDispatchDelivery:
+	case bus.ClassifyKeptCopy(envelope) == bus.KeptCopyDispatchDelivery:
 	default:
 		return refuse("the envelope is neither a post of Dispatch's nor an event of an issue: its source is %q, its dedupe_key %q and its source_event_id %q",
 			envelope.Source, envelope.DedupeKey, envelope.SourceEventID)
 	}
-	if pass.PublicationID != envelope.DedupeKey {
+	if vouched.attempt == 0 {
 		claim, _ := contracts.RoleClaimOf(lane)
-		vouched.attempt = bus.KeptCopyAttempt(pass.PublicationID, envelope.DedupeKey, claim.Key)
-		if vouched.attempt < 2 || pass.PublicationID != bus.KeptAttemptMsgID(envelope.DedupeKey, claim.Key, vouched.attempt) {
-			return refuse("publication_id %q is neither the envelope's dedupe_key nor the id of a later attempt to keep it for role %s", pass.PublicationID, claim.Key)
-		}
+		return refuse("publication_id %q is neither the envelope's dedupe_key nor the id of a later attempt to keep it for role %s", pass.PublicationID, claim.Key)
 	}
 	return request, vouched, nil
+}
+
+// passedAttempt is the attempt that publication_id names, or 0 where it names none.
+func passedAttempt(pass native.RolePassRequest, envelope contracts.Envelope, lane string) int {
+	if pass.PublicationID == envelope.DedupeKey {
+		return 1
+	}
+	claim, _ := contracts.RoleClaimOf(lane)
+	attempt := bus.KeptCopyAttempt(pass.PublicationID, envelope.DedupeKey, claim.Key)
+	if attempt < 2 || pass.PublicationID != bus.KeptAttemptMsgID(envelope.DedupeKey, claim.Key, attempt) {
+		return 0
+	}
+	return attempt
+}
+
+// countedElsewhere reports whether another line stands for this send: Dispatch's outbox writes one for
+// each of its events, and a later attempt of a post keeps again what the first one sent.
+func countedElsewhere(pass native.RolePassRequest, envelope contracts.Envelope, lane string) bool {
+	if pass.Caller.Kind != native.RoleCallerDispatch {
+		return false
+	}
+	keptAgain := bus.ClassifyKeptCopy(envelope) == bus.KeptCopyDispatchDelivery && passedAttempt(pass, envelope, lane) > 1
+	return keptAgain || isOutboxEvent(envelope)
+}
+
+func isOutboxEvent(envelope contracts.Envelope) bool {
+	return bus.ClassifyKeptCopy(envelope) == bus.KeptCopyOutbox && namesDispatchEvent(envelope)
 }
 
 func namesDispatchEvent(envelope contracts.Envelope) bool {
@@ -206,8 +234,12 @@ func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
 				return nil, fmt.Errorf("read role %s's kept messages: %w", s.role, err)
 			}
 			after = stored.Sequence
-			frame, err := roleframe.Read(stored.Data)
-			if err != nil || keptCopyExpired(cfg.now(), stored) {
+			admitted, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
+			if refusal != "" || keptCopyExpired(cfg.now(), stored) {
+				continue
+			}
+			frame, err := admitted.RoleFrame()
+			if err != nil {
 				continue
 			}
 			if held := frame.Envelope(); held.DedupeKey == s.item.DedupeKey && s.sender.repeats(held) {
@@ -260,7 +292,7 @@ func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
 	if err != nil {
 		return nil, err
 	}
-	if frame, err := roleframe.Read(stored.Data); err == nil && bus.MsgIDKey(frame.Envelope()) == bus.MsgIDKey(s.item) {
+	if checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data); refusal == "" && bus.MsgIDKey(checked.Envelope()) == bus.MsgIDKey(s.item) {
 		return nil, nil
 	}
 	return &olderKept{stored: stored, claimed: head.cursor.ClaimOutstanding(head.written, s.d.delivery.now)}, nil
@@ -287,8 +319,8 @@ func (s *roleSend) reportOlderKept() {
 			append(attrs, slog.String("error", s.older.err.Error()))...)
 		return
 	}
-	if frame, err := roleframe.Read(s.older.stored.Data); err == nil {
-		attrs = append(attrs, slog.String("older_event_id", frame.Envelope().EventID))
+	if checked, refusal := copyrules.ReadStoredFrame(s.older.stored.Subject, s.older.stored.Data); refusal == "" {
+		attrs = append(attrs, slog.String("older_event_id", checked.Envelope().EventID))
 	}
 	logger.LogEvent(slog.LevelWarn, "listener role send ended behind an older message that is kept for its role",
 		append(attrs, slog.Uint64("older_sequence", s.older.stored.Sequence),

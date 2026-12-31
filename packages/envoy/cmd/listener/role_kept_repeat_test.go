@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -28,18 +29,19 @@ func TestAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T) {
 	t.Parallel()
 	subject := contracts.LegacyAgentSubject(passHolder)
 	type agent struct {
-		rig   *passRig
-		event contracts.Envelope
-		read  func() *sessionStandIn
+		rig      *passRig
+		event    contracts.Envelope
+		storedOn string
+		read     func() *sessionStandIn
 	}
 	write := func(t *testing.T, a agent) (sequence uint64) {
 		t.Helper()
 		written := a.event
 		written.DedupeKey = contracts.RoleForwardDedupeKey(a.event, passHolder)
-		if err := a.rig.harness.client.PublishStoredAs(testwait.Context(t), subject, written, bus.KeyedMsgID(written, subject)); err != nil {
+		if err := a.rig.harness.client.PublishStoredAs(testwait.Context(t), a.storedOn, written, bus.KeyedMsgID(written, subject)); err != nil {
 			t.Fatalf("write the event to the agent as Dispatch does: %v", err)
 		}
-		stored, err := a.rig.harness.client.LastStoredMessage(testwait.Context(t), subject)
+		stored, err := a.rig.harness.client.LastStoredMessage(testwait.Context(t), a.storedOn)
 		if err != nil {
 			t.Fatalf("read the event that Dispatch wrote: %v", err)
 		}
@@ -103,22 +105,27 @@ func TestAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T) {
 			return seen
 		}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			a := agent{rig: newPassRig(t), event: passEvent(passRole)}
-			a.event.IssuedAt = time.Now().Add(-5 * time.Hour).UnixMilli()
-			a.read = func() *sessionStandIn { return startSessionStandIn(t, a.rig.url, passHolder, answerDone) }
-			reader := row.run(t, a)
-			a.rig.awaitLaneDrained(t)
-			marker, _ := a.rig.storeEvent(t, subject)
-			var seen []string
-			for frame := reader.receive(t, 1)[0]; frame.item.EventID != marker.EventID; frame = reader.receive(t, 1)[0] {
-				seen = append(seen, frame.item.EventID)
-			}
-			if !slices.Equal(seen, []string{a.event.EventID}) {
-				t.Fatalf("the agent was given the events %q, want %s once", seen, a.event.EventID)
-			}
-		})
+		for _, place := range []struct{ name, subject string }{
+			{"on the agent's subject", subject},
+			{"on Dispatch's form for the agent", formSubject(t, formProject, passHolder)},
+		} {
+			t.Run(row.name+", "+place.name, func(t *testing.T) {
+				t.Parallel()
+				a := agent{rig: newPassRig(t), event: passEvent(passRole), storedOn: place.subject}
+				a.event.IssuedAt = time.Now().Add(-5 * time.Hour).UnixMilli()
+				a.read = func() *sessionStandIn { return startSessionStandIn(t, a.rig.url, passHolder, answerDone) }
+				reader := row.run(t, a)
+				a.rig.awaitLaneDrained(t)
+				marker, _ := a.rig.storeEvent(t, subject)
+				var seen []string
+				for frame := reader.receive(t, 1)[0]; frame.item.EventID != marker.EventID; frame = reader.receive(t, 1)[0] {
+					seen = append(seen, frame.item.EventID)
+				}
+				if !slices.Equal(seen, []string{a.event.EventID}) {
+					t.Fatalf("the agent was given the events %q, want %s once", seen, a.event.EventID)
+				}
+			})
+		}
 	}
 }
 
@@ -134,8 +141,10 @@ func TestAPublishersOwnMarkOfACallersKeyIsNotBelieved(t *testing.T) {
 	}
 	var kept []bus.StoredMessage
 	testwait.Eventually(t, "the relay to copy the message to the role's lane", func() bool {
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 3*time.Second)
+		defer cancel()
 		var err error
-		kept, err = readStored(testwait.Context(t), rig.harness.client, bus.KeptRoleSubject(passRole))
+		kept, err = readStored(ctx, rig.harness.client, bus.KeptRoleSubject(passRole))
 		return err == nil && len(kept) == 1
 	})
 	if kept[0].Keep.Keyed {
@@ -614,7 +623,7 @@ func TestAKeptMessageWaitsWhileNobodyCanReadWhetherTheHolderTookIt(t *testing.T)
 	rig.sendsItsOwn(t, &again, http.StatusAccepted)
 	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
 	agent := contracts.LegacyAgentSubject(passHolder)
-	reads.FailAt(agent, rig.stored(t, agent)[1].Sequence)
+	reads.Damage(agent, rig.stored(t, agent)[1].Sequence)
 	rig.comesBack(t)
 	if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the drain ended with %v, want the read of the holder's copy that failed", err)
@@ -627,6 +636,35 @@ func TestAKeptMessageWaitsWhileNobodyCanReadWhetherTheHolderTookIt(t *testing.T)
 		t.Fatalf("drain once the holder's copy can be read: %v", err)
 	}
 	requireInOrder(t, "the holder", rig.forwards(t, passHolder), first, second)
+}
+
+func TestAKeptMessageLetsItsRoleGoWhileNobodyCanReadTheCopyThatADuplicateNames(t *testing.T) {
+	t.Parallel()
+	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	rig := newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{url: reads.URL()})
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	first := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message that comes twice")
+	rig.sendsItsOwn(t, &first, http.StatusOK)
+	rig.goesSilent()
+	again := first
+	rig.sendsItsOwn(t, &again, http.StatusAccepted)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	rig.forgetsItsForwards(t)
+	agent := contracts.LegacyAgentSubject(passHolder)
+	reads.Damage(agent, rig.stored(t, agent)[0].Sequence)
+	rig.comesBack(t)
+	if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); !errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the drain ended with %v, want the read of the copy that the duplicate names", err)
+	}
+	if head, err := readKeptLaneHead(testwait.Context(t), rig.harness.client, keptLane{role: passRole}); err != nil || !head.left {
+		t.Fatalf("the drain left the lane %+v (%v), want the message still kept", head, err)
+	}
+	requireRefusedRead(t, reads)
+	reads.Heal()
+	if err := drainKeptRole(testwait.Context(t), *rig.deps.delivery, passRole, time.Now); err != nil {
+		t.Fatalf("drain once the copy can be read: %v", err)
+	}
+	requireInOrder(t, "the holder", rig.forwards(t, passHolder), first)
 }
 
 func TestAKeptMessageIsHandedOverWhereTheHoldersCopyIsGone(t *testing.T) {
@@ -691,11 +729,13 @@ func TestAKeptMessageReachesTheHolderWhoseCopyWasWithdrawn(t *testing.T) {
 				t.Helper()
 				requireStatus(t, rig.claimAs(t, token, passHolder, role), http.StatusOK, "the holder's claim of "+role)
 			}
+			everything := rig.holderReads(t)
 			rig.registersTaking(t, "steer")
 			claim(passRole)
 			first := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message whose copy is withdrawn")
 			first.Payload = `{"delivery":{"mode":"steer"}}`
 			rig.sendsItsOwn(t, &first, http.StatusOK)
+			everything()
 			copied := rig.stored(t, agent)[0]
 			storedLate := func(_ string, seq uint64, at time.Time) time.Time {
 				if seq == copied.Sequence {

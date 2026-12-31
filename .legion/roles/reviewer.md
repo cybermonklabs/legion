@@ -16,13 +16,16 @@
 
   1. You have read the change and have no open finding.
   2. It has no conflict with `main`.
-  3. It compiles together with today's `main`: one green run of the vets of each Go module it changes (for Envoy `//packages/envoy:go_vet_linux`, `:go_vet_darwin` and `:code_rules_vet`), or of the type check of the web code.
-  4. The tests of the packages that it changes pass at this head. A test that `main` alone breaks too does not count. A new head that only merges `main` keeps the runs of point 4, unless that merge changed those packages.
+  3. It compiles together with today's `main`: one green run of the vets of each Go module it changes (for Envoy `//packages/envoy:go_vet_linux` and `:go_vet_darwin`), or of the type check of the web code.
+  4. The tests of the packages that it changes pass at this head. A test that `main` alone breaks too does not count. A new head that only merges `main` keeps the runs of point 4 for this approval, unless program code or a test was solved by hand in that merge: then the packages of those files run again. A `deps` list in a `BUILD.bazel` file is neither. A head that keeps its runs in this way merges only with a green `ci` of its own. It keeps no result of a Dispatch Verification check.
 
   Do not wait for `ci`, and check no selection, no whole build and no list of older heads: all of that runs beside the merge. Whoever breaks `main` repairs it at once or takes the change back. In this repository these terms replace the CI rules of step 5, "Check evidence at this head", of the shared reviewer role: a failed, queued or running `ci` job blocks no approval and needs no declared wait.
 
 - **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
   Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
+
+- **Where test evidence ran:** Ask that a pull request's test evidence names where each run happened.
+  Where a test is sensitive to its environment and a reading is in dispute, a run of [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md), `"$LEGION_REMOTE_TEST"` or `ci` settles it.
 
 - **Architecture records.** `ARCHITECTURE.md` records what the code cannot show: the component's purpose, boundaries and what crosses them, invariants, decisions behind them, and how to build and run it.
   - A change to any of those updates the package's `ARCHITECTURE.md` in the same pull request.
@@ -30,5 +33,11 @@
   - Report a missing update. Delete new file inventories or lines that restate the code under the role's neutral-cleanup rules.
 
 - **Daemon API changes** add one contract entry and edit no contract number. See `CONTRIBUTING.md` for the entry and its fixture.
+
+- **Edits of merged migrations.** Before you accept a change to a statement or a `-- pgmigrate:` line of a merged Dispatch migration, check that the migration has not run on a deployed database, or that it failed there.
+  Where it has run on others but not in production, check that the edit keeps its first identity, that a later migration restores each such database, and that a test reaches the same end from every history.
+  One that has run in production is not edited, whatever ran elsewhere.
+  A file that a baseline covers has run on every deployed database.
+  "Migration guardrails" in the [store's README](../../packages/envoy/internal/dispatch/store/README.md#migration-guardrails) says how to see that.
 
 - **Changelog fragments.** A change adds the fragments that `CONTRIBUTING.md` asks for and edits no `CHANGELOG.md`.

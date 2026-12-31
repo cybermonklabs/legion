@@ -13,6 +13,8 @@ SERVICES = (
 USER_KEY = "U" + "A" * 55
 AUTH_CONF = f"""authorization {{
   users: [
+    # example-auth
+    {{"nkey": "{USER_KEY}", "permissions": {{"publish": {{"allow": ["$SYS._INBOX.>"]}}, "subscribe": {{"allow": ["$SYS.REQ.USER.AUTH envoy-auth"]}}}}}}
   ]
   auth_callout {{
     issuer: "A{'A' * 55}"

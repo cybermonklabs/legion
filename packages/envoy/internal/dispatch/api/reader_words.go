@@ -5,8 +5,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -15,8 +18,8 @@ var (
 )
 
 type readerWordsQuery struct {
-	pageQuery
-	Reader string `query:"reader"`
+	core.PageQuery `dispatch:"private"`
+	Reader         string `query:"reader"`
 }
 
 func readsWordsOf(caller model.Actor, human bool, login string) bool {
@@ -24,24 +27,28 @@ func readsWordsOf(caller model.Actor, human bool, login string) bool {
 }
 
 func (s *server) getReaderWords(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
-	query := v2Query[readerWordsQuery](r)
+	query := core.V2Query[readerWordsQuery](r)
 	login := model.CanonicalLogin(strings.TrimSpace(query.Reader))
 	if login == "" {
-		writeError(w, r, apicode.InvalidQuery, "reader names the person whose words are read, by their login")
+		core.WriteError(w, r, apicode.InvalidQuery, "reader names the person whose words are read, by their login")
 		return
 	}
 	if !readsWordsOf(actor, human, login) {
-		writeError(w, r, apicode.ReaderWordsForbidden, "a person reads their own recorded words alone; an agent's token reads any reader's")
+		core.WriteError(w, r, apicode.ReaderWordsForbidden, "a person reads their own recorded words alone; an agent's token reads any reader's")
 		return
 	}
-	words, total, err := s.deps.Store.ReaderWordsPage(r.Context(), login, time.Time{}, query.Limit, query.Offset)
+	seen := store.WordsSeen{}
+	if viewer, held := core.ViewerFrom(r.Context()); held && !access.SeesEveryRow(viewer) {
+		seen = store.WordsSeen{Clause: core.DefinitionVisible, Viewer: access.VisibilityArgument(viewer)}
+	}
+	words, total, err := s.Deps.Store.ReaderWordsPage(r.Context(), login, time.Time{}, seen, query.Limit, query.Offset)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, newPage(words, total, query.pageQuery))
+	core.WriteJSON(w, http.StatusOK, core.NewPage(words, total, query.PageQuery))
 }

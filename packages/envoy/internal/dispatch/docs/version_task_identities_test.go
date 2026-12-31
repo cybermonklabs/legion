@@ -78,7 +78,7 @@ func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
 		artifactID, string(versions.Encode(steady, steady)), sum[:], len(steady)); err != nil {
 		t.Fatalf("store version 20 as a delta of version 21: %v", err)
 	}
-	_, listed, err := VersionBlocks(versions.Stored{Text: steady + "\n" + fresh})
+	_, listed, err := VersionBlocks(artifactID, versions.Stored{Text: steady + "\n" + fresh})
 	if err != nil {
 		t.Fatalf("list the blocks of version 40: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 	for number := 1; number <= versionCount; number++ {
 		indexTaskVersion(t, database, artifactID, number, markdownOf(number))
 	}
-	_, listed, err := VersionBlocks(versions.Stored{Text: markdownOf(versionCount)})
+	_, listed, err := VersionBlocks(artifactID, versions.Stored{Text: markdownOf(versionCount)})
 	if err != nil {
 		t.Fatalf("list the blocks of version %d: %v", versionCount, err)
 	}
@@ -248,7 +248,7 @@ func indexTaskVersion(t *testing.T, database *store.Store, artifactID string, nu
 	}
 	defer tx.Rollback(ctx)
 	_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, artifactID, number, time.Now().UTC(),
-		rendered, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+		rendered, blockOffsetsOf(blocks), nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version %d: %v", number, err)
 	}

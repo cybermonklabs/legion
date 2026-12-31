@@ -12,11 +12,22 @@ The broker's proxy signs `https://` and the bound host, with no port, also where
 A socket's repeated credential check cannot replay the upgrade's single-use proof.
 That check spends none of the source address's introspection bucket, so a stranger who empties a shared proxy's bucket cannot close open sockets.
 An open document's socket also reads every 15 seconds (`roomReadInterval`) whether its credential still reads the document's project, and closes once it does not.
+A write whose body, GitHub read or archive check ends after its credential did is refused as that credential's next request is, and writes nothing.
+The same holds for a write that waited for an issue, a document or another row in use: just before it commits, it asks about its credential again if the last answer is more than four seconds old, or one second for a broker token.
+The broker gets one second to answer there, and without an answer the write is refused with `503 BROKER_UNAVAILABLE` and writes nothing.
+An event stream whose caller no longer resolves ends with no `end` event.
 A session named only in a request body is not proof of its author, so take the session of a broker-token write from the credential; for a run report that the project's daemon sends, Dispatch requires the session of the run's launch instead.
 Compare the session that a path names with the one that the credential proves, whatever actor the body names, unless the route lets a credential that holds `person` act for another session: else a body that names the path's session could authorize another session, or replay its kept answer.
 A message to a session, or a stop of its turn, needs `person` and is the person's own, so Dispatch does not compare the sessions.
 An agent mark on `/api/v2` and an upload into a conversation are still held to the proven session.
 A session that is itself the actor carries `proven: true` only where its credential proves it.
+A personal token proves no session, so a request under it names the session that acts for its owner: in the body's `actor`, in `session=` on a route that acts as the person or, without the person scope, reads a direct conversation, in the path of a session's answers when it lacks the person scope (they carry the session's direct messages), or, when it holds the person scope, in the path of a follower or subscriber route.
+Dispatch records the person of each session a secrets-broker token proves (`session_owners`), and a session acts for the person whose broker token proved it last.
+A personal token that names a session acting for another person is `403 ACTOR_SESSION_MISMATCH`, which names neither the session nor its person and points at `GET /api/v1/whoami`.
+A session of the token's own person is taken from any machine, and so is a session no broker token proved.
+The events of a direct conversation carry its words, so the event log (`GET /api/v1/events/log`, `GET /api/v2/events`) and the events view of `GET /ws/live` follow the same rule for a credential that names a person and lacks the person scope: they leave out each event of a direct conversation with a session that acts for another person, with no refusal.
+A secrets-broker token still reads the events its own session took part in: a conversation with that session, an event the session wrote, or a message delivered to it.
+The shared token and a service-account token name no person, so this rule does not judge them.
 
 Do not copy a sign-in's file unless you intend to give its holder that sign-in's authority.
 On a broker that serves no approve capability, Dispatch refuses a process holding the file each route that creates or approves a credential, since such a credential would outlive the sign-in's revoke.
@@ -70,12 +81,14 @@ A rate limit GitHub already answered still ends at its own time, whichever undo 
 
 Keep a results job behind the broker's proxy placeholder, because the job must not hold a reusable Dispatch credential.
 
+A caller-introspection route also admits the read-only token of the `dispatch-judge` or `legion-full-suite-publisher` service, although each of these two services may otherwise call only the few reads whose declarations state `Judge` or `PublisherReads`.
+
 ## Deploy tokens
 
 For a deployment recorder, configure `BROKER_EXCHANGE_DEPLOY_WORKFLOWS` for the reusable recorder, not a direct job in the caller workflow.
 The [broker configuration reference](/legion/broker/reference/config/) gives the entry's required identity fields.
 Give the recorder a fixed session with no `=`, since no row can name one that holds it, and grant its verified caller service and that session the repository and program pairs it records through `DISPATCH_DEPLOY_RECORDER_ROWS` in the [Dispatch configuration reference](/legion/dispatch/reference/configuration/).
-For the permitted routes, read the `DeploysScope` declarations under [`internal/dispatch/api`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api); the generated [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) give their contracts.
+For the permitted routes, read the `DeploysScope` declarations and the caller-introspection routes, which declare `CallerIntrospection`, under [`internal/dispatch/api`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api); the generated [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) give their contracts.
 
 ## Approve-only tokens
 
@@ -84,6 +97,9 @@ Keep the approve-only ask-kind check outside keyed replay, so a token cannot rec
 
 Keep delegated request keys separate by subject session and acting session, so neither an ordinary token nor another delegated subject of the same owner can replay the recorded actor.
 Refuse a delegated comment on an issue or a document whose body names a session or role outside code, because Dispatch would deliver the comment to that party; the reply to the token's own delivery delivers to nobody that its body names.
+A delegated JSON write accepts only the members its operation permits.
+A delegated body that is not one JSON object, such as a list, a string or an object with more text after it, is refused with `400 INVALID_JSON` before that rule applies.
+`null` counts as an object with no members, so the operation refuses it for what it lacks.
 Keep each GET whose read class writes state closed to a delegated token, because what it writes is none of the text answers that the token may write.
 
 For command-plan review and reversal, use your own current sign-in in a browser, including when retrying a keyed request.

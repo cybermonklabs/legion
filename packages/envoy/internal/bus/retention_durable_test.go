@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -205,28 +206,48 @@ func TestTheRetentionDurableKeepsCIReferencesAndReceiptsWithoutFollowers(t *test
 	}
 }
 
-func TestThePassedOverCountWorksOnAThreeCopyInterestStream(t *testing.T) {
+func TestNarrowingAThreeCopyInterestStreamRequiresNoCountingConsumer(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithInterestRetention(true))...)
+	owner := startHoldingRetention(t, cluster, answered(t, WithReplicas(3), WithInterestRetention(true))...)
+	const session = "ses_cluster_narrowing"
 	const subject = "notifications.team.narrowed"
-	publishStored(t, owner, subject, "one")
-	publishStored(t, owner, subject, "two")
 	consumers, err := ConnectSessionConsumers(cluster.URLs(), 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(consumers.Close)
-	count, counted, err := consumers.pendingOn(testwait.Context(t), "s-test", []string{subject}, 1)
-	if err != nil || !counted || count != 2 {
-		t.Fatalf("pendingOn = %d, %v; want two messages", count, err)
+	var dropped []string
+	consumers.SetNarrowed(func(_ string, topics []string, _ bool) { dropped = topics })
+	ctx := testwait.Context(t)
+	conn := testnats.Connect(t, consumers.client.Connection().ConnectedUrl())
+	t.Cleanup(conn.Close)
+	creates := testnats.FollowConsumerCreates(t, conn, Stream)
+	if _, err := consumers.Ensure(ctx, session, []string{subject}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if requests := creates.Take(t); len(requests) == 0 {
+		t.Fatal("the observer missed the session's initial consumer create")
+	}
+	publishStored(t, owner, subject, "one")
+	publishStored(t, owner, subject, "two")
+	if err := consumers.UpdateFilter(ctx, session, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(dropped, []string{subject}) {
+		t.Fatalf("dropped subjects %v, want only %s", dropped, subject)
+	}
+	for _, request := range creates.Take(t) {
+		if strings.HasPrefix(request.Subject, "$JS.API.CONSUMER.CREATE."+Stream+".p-") {
+			t.Errorf("narrowing created a counting consumer: %s", request.Subject)
+		}
 	}
 }
 
 func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	limits := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithKeepInterval(testKeepInterval))...)
+	limits := startHoldingRetention(t, cluster, answered(t, WithReplicas(3), WithKeepInterval(testKeepInterval))...)
 	js := cluster.JetStream(t)
 	if got := readStream(t, js, Stream).Config.Retention; got != nats.LimitsPolicy {
 		t.Fatalf("default retention = %s, want limits", got)
@@ -234,7 +255,7 @@ func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
 	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
 		t.Fatalf("the retention durable is missing before the switch: %v", err)
 	}
-	interest := startOnCluster(t, cluster, answered(t, WithReplicas(3), withRetentionDurable(), WithKeepInterval(testKeepInterval), WithInterestRetention(true))...)
+	interest := startHoldingRetention(t, cluster, answered(t, WithReplicas(3), WithKeepInterval(testKeepInterval), WithInterestRetention(true))...)
 	if got := readStream(t, js, Stream).Config.Retention; got != nats.InterestPolicy {
 		t.Fatalf("opted-in retention = %s, want interest", got)
 	}

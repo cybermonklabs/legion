@@ -20,7 +20,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -33,7 +33,7 @@ const budgetTakeOverWithin = 15 * time.Second
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which the standby must bind both durables), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which the standby must bind the delivery durable), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
 func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *testing.T) {
 	phase := time.Now()
 	ctx := context.Background()
@@ -88,13 +88,13 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		t.Logf("process %d start preparation and launch took %v", i, time.Since(started).Round(time.Millisecond))
 		return process
 	}
-	const bound = `msg="dispatch delivery: NATS consumer bound"`
+	const bound = "dispatch delivery: NATS consumer bound"
 	processes := make([]*dispatchProcess, testlimits.MaxProcessesAtOnce)
 	processes[0] = start(0, app)
 	phase = time.Now()
 	processes[0].waitHealthy(t)
-	for _, durable := range append(slices.Clone(deliveryDurables), bus.DispatchLegionStateDurable) {
-		processes[0].awaitLog(t, bound, "name="+durable)
+	for _, durable := range append(slices.Clone(deliveryDurables), envoybustest.DispatchLegionStateDurable) {
+		processes[0].awaitLoggedLine(t, logLine(bound, "name", durable))
 	}
 	t.Logf("process 0 became healthy and bound its initial durables in %v after start", time.Since(phase).Round(time.Millisecond))
 	processes[1] = start(1, app)
@@ -104,10 +104,10 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	phase = time.Now()
 	for _, process := range processes {
 		process.waitHealthy(t)
-		process.awaitLog(t, "dispatch: pools scaled to the test connection budget", "budget="+strconv.Itoa(budget))
+		process.awaitLoggedLine(t, logLine("dispatch: pools scaled to the test connection budget", "budget", strconv.Itoa(budget)))
 	}
 	for _, durable := range deliveryDurables {
-		processes[1].awaitLog(t, `msg="dispatch delivery: NATS consumer held by another process; standing by"`, "name="+durable)
+		processes[1].awaitLoggedLine(t, logLine("dispatch delivery: NATS consumer held by another process; standing by", "name", durable))
 	}
 	t.Logf("all %d processes passed health and budget checks and process 1 reached delivery standby in %v after all starts", len(processes), time.Since(phase).Round(time.Millisecond))
 
@@ -189,6 +189,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	load.Wait()
 	t.Logf("the processes served their load in %v", time.Since(loaded).Round(time.Millisecond))
 
+	processes[0].awaitLinesQueuedSoFar(t)
 	phase = time.Now()
 	if err := processes[0].Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the intakes' holder: %v", err)
@@ -215,27 +216,27 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		holderExited.Sub(phase).Round(time.Millisecond), time.Since(holderExited).Round(time.Millisecond))
 	phase = time.Now()
 	storetest.WaitForLockWaiters(t, locker, len(holds))
-	t.Logf("both takeover attempts queued behind the hold-row locks in %v", time.Since(phase).Round(time.Millisecond))
+	t.Logf("the takeover attempt queued behind the hold-row lock in %v", time.Since(phase).Round(time.Millisecond))
 	if err := locker.Rollback(ctx); err != nil {
 		t.Fatalf("let the standby's takings of the holds go: %v", err)
 	}
 	released := time.Now()
 	for _, durable := range deliveryDurables {
-		for !processes[1].logged(bound, "name="+durable) {
+		for !processes[1].loggedLine(logLine(bound, "name", durable)) {
 			if time.Since(released) > budgetTakeOverWithin {
-				t.Fatalf("the standby did not bind %s within %v of taking its hold, with both durables' take-overs under way at once\n%s",
+				t.Fatalf("the standby did not bind %s within %v of taking its hold\n%s",
 					durable, budgetTakeOverWithin, processes[1].Output.String())
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	t.Logf("the standby bound both durables %v after it took both holds at once", time.Since(released).Round(time.Millisecond))
+	t.Logf("the standby bound the delivery durable %v after it took the hold", time.Since(released).Round(time.Millisecond))
 	phase = time.Now()
 	waitForEveryEventPublished(t, database)
 	outboxDrained := time.Now()
 
 	byProcess, total, samples := peaks()
-	t.Logf("outbox drained in %v after both takeover binds", outboxDrained.Sub(phase).Round(time.Millisecond))
+	t.Logf("outbox drained in %v after the takeover bind", outboxDrained.Sub(phase).Round(time.Millisecond))
 	failures.Range(func(request, failure any) bool {
 		t.Errorf("%s answered %s, want 200", request, failure)
 		return true
@@ -252,6 +253,9 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		if peak > budget {
 			t.Errorf("process %d held %d connections to Postgres at once, over its budget of %d", i, peak, budget)
 		}
+	}
+	for _, survivor := range processes[1:] {
+		survivor.awaitLinesQueuedSoFar(t)
 	}
 	for i, process := range processes {
 		if output := process.Output.String(); outOfConnections(output) {

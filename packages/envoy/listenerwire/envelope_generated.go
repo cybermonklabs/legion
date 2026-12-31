@@ -5,6 +5,7 @@ package listenerwire
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -171,9 +172,9 @@ func (e Envelope) Validate() error {
 		return err
 	}
 	switch e.Source {
-	case "agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon":
+	case "agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon", "program":
 	default:
-		return fmt.Errorf("source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, dispatch-repair, legion-daemon")
+		return fmt.Errorf("source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, dispatch-repair, legion-daemon, program")
 	}
 	if e.Urgency != "" {
 		switch e.Urgency {
@@ -244,15 +245,18 @@ const WorkerTextSHA256Pattern = "^[0-9a-f]{64}$"
 
 // EnvelopeSources is every source an envelope may carry, as the envelope's schema lists them.
 func EnvelopeSources() []string {
-	return []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon"}
+	return []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon", "program"}
 }
+
+// ErrEnvelopeFormat is the refusal of a format that is no JSON integer of at least one. It names no value.
+var ErrEnvelopeFormat = errors.New("envelope format must be a JSON integer of at least 1")
 
 // EnvelopeFormat is a JSON integer of at least one; zero represents an omitted field in a typed envelope.
 type EnvelopeFormat float64
 
 func (f EnvelopeFormat) Validate() error {
 	if f != 0 && (f < 1 || math.IsNaN(float64(f)) || math.IsInf(float64(f), 0) || math.Trunc(float64(f)) != float64(f)) {
-		return fmt.Errorf("envelope format must be a JSON integer of at least 1")
+		return ErrEnvelopeFormat
 	}
 	return nil
 }
@@ -260,7 +264,7 @@ func (f EnvelopeFormat) Validate() error {
 func (f *EnvelopeFormat) UnmarshalJSON(raw []byte) error {
 	var value float64
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &value) != nil || value < 1 || math.Trunc(value) != value {
-		return fmt.Errorf("envelope format must be a JSON integer of at least 1")
+		return ErrEnvelopeFormat
 	}
 	*f = EnvelopeFormat(value)
 	return nil

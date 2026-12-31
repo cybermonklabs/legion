@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/yuin/goldmark/ast"
+	gmtext "github.com/yuin/goldmark/text"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/stacktest"
@@ -295,6 +297,27 @@ const (
 	quoteGrowthStep  = 16
 	quoteGrowthSlack = 3
 )
+
+// TestALineSeekersValueIsGoldmarks compares every value of a block's lines. The lines leave out
+// what a quote writes before them, and one holds the columns that its tab has left.
+func TestALineSeekersValueIsGoldmarks(t *testing.T) {
+	t.Parallel()
+	source := []byte("ab\n> cd\n>\tef\ngh")
+	lines := gmtext.NewSegments()
+	lines.AppendAll([]gmtext.Segment{
+		gmtext.NewSegment(0, 3), gmtext.NewSegment(5, 8), gmtext.NewSegmentPadding(10, 13, 2), gmtext.NewSegment(13, 15),
+	})
+	goldmarks := gmtext.NewBlockReader(source, lines)
+	ours := lineSeeker{Reader: goldmarks, lines: lines}
+	for start := range source {
+		for stop := start; stop <= len(source); stop++ {
+			segment := gmtext.NewSegment(start, stop)
+			if want, got := goldmarks.Value(segment), ours.Value(segment); !bytes.Equal(want, got) {
+				t.Errorf("the value from %d to %d is %q, and goldmark's is %q", start, stop, got, want)
+			}
+		}
+	}
+}
 
 func TestParseRefusesAMebibyteOfQuotesInBoundedTime(t *testing.T) {
 	t.Parallel()

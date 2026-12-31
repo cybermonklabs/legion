@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 )
 
-func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time, forwarded contracts.Envelope, msgID string, ack bus.StoredAck) (answered bool, past *pastWithdrawn) {
+func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time, forwarded contracts.Envelope, msgID string, sent bus.Keep, ack bus.StoredAck) (answered bool, past *pastWithdrawn) {
 	if ack.Duplicate && !ack.Resent {
 		return false, nil
 	}
@@ -46,7 +46,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 		s.maybeStored(fmt.Errorf("%w: %v, and its withdrawal could not be confirmed: %v", errLateFrameUnsettled, late, err))
 		return true, nil
 	case withdrawn:
-		return false, &pastWithdrawn{frame: frame, holder: s.holder, msgID: withdrawnForwardMsgID(msgID, seq), keep: bus.ForwardKeep(s.item.Topic, stored.Keep)}
+		return false, &pastWithdrawn{frame: frame, holder: s.holder, msgID: withdrawnForwardMsgID(msgID, seq), keep: keepPastWithdrawn(*s.d.delivery, originCopyRoute, sent, stored)}
 	}
 	return false, nil
 }
@@ -76,6 +76,16 @@ func sentAgain(frame contracts.Envelope, keep bus.Keep, at time.Time) (contracts
 		keep.Since = at
 	}
 	return frame, keep
+}
+
+func keepPastWithdrawn(cfg listenerDeliveryHandlerConfig, path string, sent bus.Keep, withdrawn bus.StoredMessage) bus.Keep {
+	keep := withdrawn.Keep
+	if _, onForm := contracts.PerSessionFormOf(keep.Origin); onForm {
+		keep.OriginDropped = originDropReport(cfg, path, keep.Origin)
+		return keep
+	}
+	keep.Origin, keep.OriginDropped = sent.Origin, sent.OriginDropped
+	return keep
 }
 
 func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, stored bus.StoredMessage, withdrawn, answered bool) {
@@ -127,7 +137,7 @@ func frameStoredLate(frame contracts.Envelope, stored bus.StoredMessage) bool {
 	return stored.Time.Sub(sentAt) >= lateFrameAge-streamClockAllowance
 }
 
-func readStoredFrame(ctx context.Context, reader storedReader, hooks *takeoverFaultHooks, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
+func readStoredFrame(ctx context.Context, reader copyReader, hooks *takeoverFaultHooks, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	frame, stored, err := storedCopy(ctx, reader, subject, item, seq)
 	if err != nil {
 		return frame, stored, err

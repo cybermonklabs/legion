@@ -182,14 +182,19 @@ func TestAClaimReadsTheCopiesTheSweepSawWaitWithNoWalk(t *testing.T) {
 		t.Fatal("the claim's drain did not let go of the role")
 	}
 	release()
-	sent := wire.count(client)
-	for _, start := range searchesOf(sent.nexts, bus.KeptTopicPrefix+">") {
-		if !slices.Contains(seen, start) {
-			t.Errorf("the claim read the kept messages from %d, want only the walk's end and the two copies, at %v: the sweep had seen each waiting copy", start, seen)
+	reads := wire.count(client)
+	for _, read := range reads.nexts {
+		if bus.SubjectContains(bus.KeptTopicPrefix+">", read.filter) {
+			t.Errorf("the claim searched %s from %d, want no search: the sweep had seen each waiting copy", read.filter, read.seq)
 		}
 	}
-	if sent.leaders != len(keys) {
-		t.Errorf("the claim asked %d times who leads the stream for %d copies, want once for each and never at the lane's end", sent.leaders, len(keys))
+	slices.Sort(seen)
+	slices.Sort(reads.sequences)
+	if read, want := slices.Compact(reads.sequences), slices.Compact(seen); !slices.Equal(read, want) {
+		t.Errorf("the claim read the messages at %v, want the walk's end and the two copies, at %v", read, want)
+	}
+	if reads.leaders != len(keys) {
+		t.Errorf("the claim asked %d times who leads the stream for %d copies, want once for each and never at the lane's end", reads.leaders, len(keys))
 	}
 }
 
@@ -461,7 +466,7 @@ func TestASweepWhoseStreamLosesItsTailAtItsStartHidesNoCopy(t *testing.T) {
 	var begun atomic.Int32
 	reads.Before(func(read bustest.StoredRead) {
 		newest := read.Kind == bustest.LastRead && read.Subject == bus.KeptTopicPrefix+">"
-		mark := read.Kind == bustest.NextRead && read.Seq == waiting
+		mark := read.Kind == bustest.SequenceRead && read.Seq == waiting
 		if (newest || mark) && begun.Add(1) == 2 {
 			restoreNotificationStream(t, direct, snap)
 			keepUnended(t, direct, role)

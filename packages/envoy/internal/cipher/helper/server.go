@@ -5,6 +5,7 @@ package helper
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -298,9 +299,9 @@ func resultAttrs(resp Response) []any {
 	return attrs
 }
 
-const sessionHeldMsg = "session %s is already registered as pid %d; a second process may not take its broker identity"
+const sessionHeldMsg = "session %q is already registered as pid %d; a second process may not take its broker identity"
 
-const sessionAlreadyNamedMsg = "this process is in session %s, which cannot become session %s"
+const sessionAlreadyNamedMsg = "this process is in session %q, which cannot become session %q"
 
 const sessionGoneMsg = "the session this process was in ended before this register could answer for it; run: agent-secrets register"
 
@@ -309,7 +310,9 @@ const noLauncherMsg = "pid %d is in no registered session and no session launche
 const coversMsg = "pid %d is above the live session rooted at pid %d, so a session rooted at it would hold that session's processes too; register from inside that session, or relaunch this one under agent-secrets register --exec -- omp …"
 
 // register makes pid a session root — unless pid is already inside a session, whose reply it
-// then gets — generating the key and starting enrollment in the background. Registry.Root and
+// then gets — generating the key and starting enrollment in the background. A service of an omp
+// session is inside the session that asked for it, and one that names no live session is refused
+// (Registry.Signer). Registry.Signer and
 // Registry.AdmitRoot both walk /proc ancestry from pid while peer's pidfd stays open; the kernel
 // can still reuse the pid number meanwhile (Peer's doc comment), so each walk's result is
 // trusted only once peer.PID() is re-read here and still names pid — otherwise this answers
@@ -334,13 +337,18 @@ const coversMsg = "pid %d is above the live session rooted at pid %d, so a sessi
 // never publishes a session another request or a Save beside it could see. An identity taken
 // by a registration that then fails is an identity nothing can ever reclaim, and a session
 // published before it is certain is one a restart could re-pin for a stranger.
-func (s *Server) register(ctx context.Context, peer *Peer, pid int, sessionID string, projects []string, attach bool, rootPID int, wait time.Duration) Response {
-	if existing := s.Registry.Root(pid); existing != nil {
+func (s *Server) register(ctx context.Context, peer *Peer, pid int, sessionID string, projects []string, attach bool, rootPID int, wait time.Duration) (resp Response) {
+	existing, service, refused := s.Registry.Signer(pid)
+	defer func() { resp.Service = service }()
+	if existing != nil || refused != nil {
 		if peer.PID() != pid {
 			peer.Close()
 			return Response{Code: CodeUnidentified, Error: "the peer no longer matches the identified pid"}
 		}
 		peer.Close()
+		if refused != nil {
+			return Response{Code: CodeServiceSession, Error: refused.Error()}
+		}
 		if resp, refused := projectsDiffer(existing, projects); refused {
 			return resp
 		}
@@ -385,10 +393,14 @@ func (s *Server) register(ctx context.Context, peer *Peer, pid int, sessionID st
 		orphans = takeLapsed(sess, got.Revoke, got.Blocking)
 		return sess, nil
 	}, func() bool { return peer.PID() == pid })
+	service = service || adm.Service
 	switch {
 	case adm.Draining:
 		peer.Close()
 		return drainingResponse
+	case adm.Refused != nil:
+		peer.Close()
+		return Response{Code: CodeServiceSession, Error: adm.Refused.Error()}
 	case adm.Err != nil:
 		peer.Close()
 		return Response{Code: CodeKeygen, Error: adm.Err.Error()}
@@ -503,7 +515,7 @@ func (s *Server) adoptSessionID(ctx context.Context, sess *Session, sessionID st
 		return Response{Code: CodeBadRequest, Error: fmt.Sprintf(sessionHeldMsg, sessionID, got.Held.PID)}, true
 	}
 	if got.Gone {
-		return Response{Code: CodeNotASession, Error: fmt.Sprintf("the session this process was in ended before it could be named %s; run: agent-secrets register", sessionID)}, true
+		return Response{Code: CodeNotASession, Error: fmt.Sprintf("the session this process was in ended before it could be named %q; run: agent-secrets register", sessionID)}, true
 	}
 	if !got.Named {
 		now := sess.identity()
@@ -575,7 +587,7 @@ func (s *Server) notEnrolled(st enrollmentState) Response {
 }
 
 func (s *Server) resolveDescendant(peer *Peer, pid int, notASession string) (*Session, Response, bool) {
-	sess, refused := s.Registry.Signer(pid)
+	sess, _, refused := s.Registry.Signer(pid)
 	if sess == nil && refused == nil {
 		peer.Close()
 		return nil, Response{Code: CodeNotASession, Error: notASession}, false
@@ -589,6 +601,13 @@ func (s *Server) resolveDescendant(peer *Peer, pid int, notASession string) (*Se
 		return nil, Response{Code: CodeServiceSession, Error: refused.Error()}, false
 	}
 	return sess, Response{}, true
+}
+
+func (s *Server) signerBinding(cur identity) string {
+	if !cur.Confirmed {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(s.Broker.URL.Raw()+"\x00"+cur.RuntimeID+"\x00"+cur.Thumbprint+"\x00"+cur.EnrollmentID)))
 }
 
 func (s *Server) sign(peer *Peer, pid int, method, url string) Response {
@@ -610,7 +629,7 @@ func (s *Server) sign(peer *Peer, pid int, method, url string) Response {
 	if err != nil {
 		return Response{Code: CodeSign, Error: err.Error()}
 	}
-	return Response{OK: true, Proof: compact, EnrollmentID: id, RuntimeID: cur.RuntimeID}
+	return Response{OK: true, Proof: compact, EnrollmentID: id, RuntimeID: cur.RuntimeID, SignerBinding: s.signerBinding(cur)}
 }
 
 func (s *Server) signRequest(peer *Peer, pid int, req Request) Response {
@@ -622,14 +641,16 @@ func (s *Server) signRequest(peer *Peer, pid int, req Request) Response {
 	if !ok {
 		return resp
 	}
-	if st := sess.snapshot(); st.EnrollmentID == "" {
+	cur := sess.identity()
+	st := sess.snapshot()
+	if cur.EnrollmentID == "" || st.EnrollmentID != cur.EnrollmentID {
 		return s.notEnrolled(st)
 	}
-	compact, err := record.SignAgentRequest(sess.identity().Key, s.Broker.URL.Raw(), req.Secrets, req.Reason, req.LifetimeSeconds, req.Locations, time.Now(), req.SessionLabel)
+	compact, err := record.SignAgentRequest(cur.Key, s.Broker.URL.Raw(), req.Secrets, req.Reason, req.LifetimeSeconds, req.Locations, time.Now(), req.SessionLabel)
 	if err != nil {
 		return Response{Code: CodeSign, Error: err.Error()}
 	}
-	return Response{OK: true, RequestObject: compact}
+	return Response{OK: true, RequestObject: compact, SignerBinding: s.signerBinding(cur)}
 }
 
 func (s *Server) signLauncher(peer *Peer, pid int, method, url string) Response {
@@ -641,12 +662,16 @@ func (s *Server) signLauncher(peer *Peer, pid int, method, url string) Response 
 		peer.Close()
 		return Response{Code: CodeBadRequest, Error: s.operatorRouteRefusal(url)}
 	}
-	sess, unknown := s.Registry.RootOrUnknown(pid)
+	sess, _, refused := s.Registry.Signer(pid)
+	if refused != nil {
+		peer.Close()
+		return Response{Code: CodeInSession, Error: fmt.Sprintf("%v; run machine and grant commands from your own shell", refused)}
+	}
 	if sess != nil {
 		peer.Close()
 		return Response{Code: CodeInSession, Error: fmt.Sprintf("pid %d is inside a registered machine session, which acts on itself alone; run machine and grant commands from your own shell", pid)}
 	}
-	if unknown != nil {
+	if _, unknown := s.Registry.RootOrUnknown(pid); unknown != nil {
 		peer.Close()
 		return Response{Code: CodeInSession, Error: fmt.Sprintf("pid %d may be inside a registered machine session: %v; run machine and grant commands from your own shell", pid, unknown)}
 	}
@@ -786,13 +811,41 @@ func sessionHeld(err error) bool {
 	return errors.As(err, &be) && be.Status == http.StatusForbidden && be.Code == "SESSION_HELD"
 }
 
-func restrictedMemberRefusal(err error) (*BrokerError, bool) {
+// finalRefusal is a refusal of the broker's that no retry of an enrollment changes
+// (finalEnrollRefusal): the session's last error reads reason, and the helper logs line once and
+// asks no more for the session.
+type finalRefusal struct {
+	broker       *BrokerError
+	reason, line string
+}
+
+func (r *finalRefusal) Error() string { return r.broker.Error() }
+
+func (r *finalRefusal) Unwrap() []error { return []error{r.broker, errFinal} }
+
+// finalEnrollRefusal reports whether err is a refusal the broker answers again on every ask, so
+// that no retry of the enrollment changes it: a restricted member's machine login (403
+// RESTRICTED_MEMBER_ENROLLS_NOTHING), and, until the session takes another, its name, which
+// breaks the broker's rule for one (400 SESSION_INVALID) or opens the prefix of a person's pod
+// (400 SESSION_RESERVED).
+func finalEnrollRefusal(err error) (*finalRefusal, bool) {
 	var be *BrokerError
-	if errors.As(err, &be) && be.Status == http.StatusForbidden && be.Code == "RESTRICTED_MEMBER_ENROLLS_NOTHING" {
-		return be, true
+	if !errors.As(err, &be) {
+		return nil, false
+	}
+	switch {
+	case be.Status == http.StatusForbidden && be.Code == "RESTRICTED_MEMBER_ENROLLS_NOTHING":
+		return &finalRefusal{broker: be, reason: be.Error(),
+			line: "session cannot enroll: the broker refuses every enrollment under this machine login, whose person Dispatch calls a restricted member, and releases no secret to that person's agents. The helper asks no more for this session"}, true
+	case be.Status == http.StatusBadRequest && (be.Code == "SESSION_INVALID" || be.Code == "SESSION_RESERVED"):
+		return &finalRefusal{broker: be, reason: be.Error() + "; " + sessionNameRemedy,
+			line: "session cannot enroll: the broker refuses this session's name, and refuses it again until the session takes another. The helper asks no more for this session; " + sessionNameRemedy}, true
 	}
 	return nil, false
 }
+
+// sessionNameRemedy is what a session the broker refused by its name does instead of waiting.
+const sessionNameRemedy = "start the session again under a session id the broker's rule takes: agent-secrets register --session-id <name> --exec -- <agent>"
 
 const (
 	heldRetryCap   = time.Hour
@@ -992,10 +1045,11 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 			if renamed {
 				return
 			}
-			if refusal, final := restrictedMemberRefusal(err); final {
-				sess.refuse(refusal.Error())
-				s.Log.Error("session cannot enroll: the broker refuses every enrollment under this machine login, whose person Dispatch calls a restricted member, and releases no secret to that person's agents. The helper asks no more for this session",
-					"runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "code", refusal.Code, "error", refusal)
+			var refusal *finalRefusal
+			if errors.As(err, &refusal) {
+				sess.refuse(refusal.reason)
+				s.save()
+				s.Log.Error(refusal.line, "runtime_id", sess.RuntimeID(), "session_id", sess.SessionID(), "code", refusal.broker.Code, "error", refusal.broker)
 				return
 			}
 			sess.setError(err.Error())
@@ -1028,8 +1082,8 @@ func (s *Server) enrollLoop(ctx context.Context, sess *Session) {
 			var err error
 			installed, signedIn = s.Broker.CredentialInstalled(), s.signedIn()
 			id, lease, err = s.Broker.EnrollIdentity(ctx, cur)
-			if _, final := restrictedMemberRefusal(err); final {
-				return fmt.Errorf("%w: %w", err, errFinal)
+			if refusal, final := finalEnrollRefusal(err); final {
+				return refusal
 			}
 			return err
 		})
