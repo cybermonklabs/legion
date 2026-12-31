@@ -21,7 +21,11 @@ const HOLD_CATEGORIES = new Set([
   "waiting-legion-root",
 ]);
 
-export const FIRST_PROMPT = `Judge this item using the owner's proxy skill. Call owner_proxy_facts, dispatch_decision_support, then owner_proxy_instructions. Follow each tool result's artifact:// continuation with read until you have the full result. Return JSON with verdict (act or hold) and evidence (objects with link and quote). For act include action and act_text. Use approve or request_changes for approvals, and answer in your own words for questions. For hold include hold_reason, the exact always_ask entry or one of ${[...HOLD_CATEGORIES].join(", ")}.`;
+export const FIRST_PROMPT = `Judge this item using the owner's proxy skill. Call owner_proxy_facts, dispatch_decision_support, then owner_proxy_instructions. Follow each tool result's artifact:// continuation with read until you have the full result.
+Return one JSON object with verdict (act or hold) and evidence (objects with link and quote). For act include action and act_text. Use approve or request_changes for approvals.
+For a question's first verdict, the asker's wording and options are sealed for the later read. Use the dated issue or document and the owner's instructions, principles and earlier decisions to answer the decision topic. Use action answer and write the answer in your own words. If the evidence supports a conditional answer, state its condition.
+Use hold only when the evidence matches an exact always_ask entry or one of ${[...HOLD_CATEGORIES].join(", ")}. Put that exact entry or category in hold_reason.
+The runtime records cannot_judge for an established unreadable required fact or a gap in the fixed deployment rule.`;
 
 type ConfirmedCannotJudge =
   | { unreadableFact: string; deploymentRuleHasNoClause?: never }
