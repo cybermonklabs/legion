@@ -107,8 +107,7 @@ func (w *workflowRuntime) prepareTaskWorkflow(ctx context.Context, issue string)
 			return err
 		}
 	}
-	if err := store.CompleteTaskWorkflowImport(ctx, w.pool, issue, stage.ID, receiptBody, source.processes(issue, input),
-		source.openedUncountedRuns(issue, input)...); err != nil {
+	if err := store.CompleteTaskWorkflowImport(ctx, w.pool, issue, stage.ID, receiptBody, source.processes(issue, input)); err != nil {
 		return err
 	}
 	return w.forwardTaskWorkflowReports(ctx, issue, stage.Payload)
