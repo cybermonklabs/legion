@@ -1392,6 +1392,22 @@ const CASES: readonly {
     ],
     what: "words refused outright, then emptied so that the row shows its saved words, and typed again are not sent again and the row says they are not saved",
   },
+  {
+    kind: "post",
+    sent: [{ body: "T2" }],
+    steps: [
+      "type:T2",
+      "leave",
+      "lose",
+      "remountCached",
+      "reopen",
+      "type:",
+      "leave",
+      "reopen",
+      "type:T1 ",
+    ],
+    what: "an edit whose answer was lost stays held when the person empties the row back to its saved words, so a read that shows it stored is not taken for somebody else's change",
+  },
 ];
 
 for (const { what, kind, start = "saved", steps, sent, line, row } of CASES) {

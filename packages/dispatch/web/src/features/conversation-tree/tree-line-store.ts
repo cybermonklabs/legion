@@ -570,16 +570,17 @@ function createStore(login: string, issueKey: string): HeldStore {
     const text = line.savedText ?? "";
     const more = saysMore(line, { negative: line.savedNegative, text: "" });
     const { edit, refused } = line;
+    const unanswered = edit !== undefined && !flying.has(key);
     patch(key, {
       text,
       ...(more
         ? { refused: refused?.flatMap((words) => [words, { ...words, text }]) }
         : {
             clashed: undefined,
-            edit: undefined,
-            failed: undefined,
+            ...(unanswered
+              ? {}
+              : { edit: undefined, failed: undefined, putBack: edit?.key ?? line.putBack }),
             negative: line.savedNegative,
-            putBack: edit?.key ?? line.putBack,
           }),
     });
   };
