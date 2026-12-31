@@ -1,13 +1,17 @@
 package question
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 )
 
 const (
@@ -48,7 +52,19 @@ const (
 	aspectCount      = "count"
 	pickSubject      = "subject"
 	pickScope        = "scope"
+	aspectGeneral    = "general"
 )
+
+const (
+	sentenceAsk     = "general:"
+	sentencesJudged = 32
+)
+
+type sentenceState struct {
+	Request   string   `json:"request"`
+	Earlier   []Turn   `json:"earlier,omitempty"`
+	Sentences []string `json:"sentences"`
+}
 
 const pickOther = "other"
 
@@ -67,11 +83,13 @@ var aspects = map[string]string{
 	aspectChart:      "Does `request` ask for a chart, a graph or a plot?",
 	aspectTable:      "Does `request` ask for a table, or for a breakdown of how many there are of each kind?",
 	aspectCount:      "Does `request` ask how many of something there are?",
+	aspectGeneral: "Does `request`, read with the `earlier` turns of its conversation that it follows on from, ask in whole or in part for what general knowledge answers and no record of Dispatch or GitHub holds, such as what a term or an idea means, how something works or a fact about the world, " +
+		"or for text written for the person to read, such as a draft, a rewrite or a translation? Answer no when it asks only what Dispatch or GitHub holds or how the person's work goes.",
 }
 
 type firstLook struct {
 	this, children, discussion, document, asks, work, history, blockers bool
-	listing, askListing, chart, table, count                            bool
+	listing, askListing, chart, table, count, general                   bool
 	subject, scope                                                      string
 	listingNoul, askListingNoul                                         float64
 }
@@ -117,7 +135,7 @@ func readFirstLook(found decisions) firstLook {
 		document: found.yes(aspectDocument), asks: found.yes(aspectAsks), work: found.yes(aspectWork),
 		history: found.yes(aspectHistory), blockers: found.yes(aspectBlockers), listing: found.yes(aspectListing),
 		askListing: found.yes(aspectAskListing) || found.yes(aspectAsksNamed), chart: found.yes(aspectChart), table: found.yes(aspectTable),
-		count: found.yes(aspectCount), subject: found.pick(pickSubject), scope: found.pick(pickScope),
+		count: found.yes(aspectCount), general: found.yes(aspectGeneral), subject: found.pick(pickSubject), scope: found.pick(pickScope),
 		listingNoul: found[aspectListing].Noul, askListingNoul: max(found[aspectAskListing].Noul, found[aspectAsksNamed].Noul),
 	}
 }
@@ -141,4 +159,59 @@ func misanswered(questions map[string]agentloop.Question, found decisions) strin
 		}
 	}
 	return ""
+}
+
+// judgeGeneral keeps the sentences of an answer that speak of general knowledge alone, where the
+// question asks for some: a number of theirs needs no item. Only a sentence with a number is
+// judged, since its number is all that the checks would refuse.
+func (a *answer) judgeGeneral(ctx context.Context, text string) error {
+	a.general = nil
+	if !a.look.general {
+		return nil
+	}
+	years := a.years()
+	var judged, said []string
+	for _, written := range sentences(listMarker.ReplaceAllString(text, "")) {
+		says := markdownLink.ReplaceAllString(written, "$2")
+		for number := range going.AnswerNumbers(says) {
+			if !years[number] {
+				judged, said = append(judged, written), append(said, says)
+				break
+			}
+		}
+		if len(judged) == sentencesJudged {
+			break
+		}
+	}
+	if len(judged) == 0 {
+		return nil
+	}
+	questions := make(map[string]agentloop.Question, len(judged))
+	for at := range judged {
+		questions[sentenceAsk+strconv.Itoa(at)] = noul("Does sentence %d of `sentences`, counted from 0, speak only of general knowledge, such as what a term means, how something works or a fact about the world, "+
+			"and of nothing that Dispatch or GitHub holds: no issue, project, pull request, person, agent, count, status, date or link of their work?", at)
+	}
+	state, err := json.Marshal(sentenceState{Request: a.request.Words, Earlier: a.request.Earlier, Sentences: said})
+	if err != nil {
+		return err
+	}
+	found, err := a.run.Decide(ctx, state, questions)
+	if err != nil {
+		return err
+	}
+	a.general = map[string]bool{}
+	for at, written := range judged {
+		if decisions(found).yes(sentenceAsk + strconv.Itoa(at)) {
+			a.general[written] = true
+		}
+	}
+	return nil
+}
+
+// ofRecords is the text without the sentences of general knowledge alone.
+func (a *answer) ofRecords(text string) string {
+	for _, written := range slices.Sorted(maps.Keys(a.general)) {
+		text = strings.ReplaceAll(text, written, "")
+	}
+	return text
 }
