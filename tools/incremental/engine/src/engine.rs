@@ -158,6 +158,9 @@ pub struct Engine<'a> {
     touched: Makers,
     /// Those paths by the unit that wrote them, for [`Engine::reads`]. A unit that ran twice has them once.
     touched_by: BTreeMap<String, Vec<PathBuf>>,
+    /// Of each unit that ended since [`Engine::take_wrote_over`] was called last, the settled units with an output at a path that
+    /// its run wrote, above it or below it, where no output of its own stands for that path ([`Ran::touched`]).
+    wrote_over: Vec<WroteOver>,
     /// How many decisions there were.
     turn: u64,
     /// The units that run whatever holds.
@@ -317,6 +320,17 @@ pub struct Later {
     pub starts: bool,
     /// What is known of the change behind that.
     pub news: News,
+}
+
+/// That a unit wrote where a settled unit has an output, and does not have one there itself ([`Engine::take_wrote_over`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WroteOver {
+    /// The unit that wrote.
+    pub writer: String,
+    /// The unit whose output is there.
+    pub owner: String,
+    /// Where it wrote, below the root of the project where it is in that.
+    pub path: String,
 }
 
 /// When something became another thing than a unit found there that ran.
@@ -728,6 +742,7 @@ impl<'a> Engine<'a> {
             gone: Makers::default(),
             touched: Makers::default(),
             touched_by: BTreeMap::new(),
+            wrote_over: Vec::new(),
             turn: 0,
             forced: BTreeSet::new(),
             forces_all: false,
@@ -3895,6 +3910,32 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Notes each settled unit that has an output at one of these paths that this unit wrote, or above or below one, for
+    /// [`crate::drive`] ([`Engine::take_wrote_over`]).
+    fn note_wrote_over(&mut self, unit: &str, touched: &[Below]) {
+        let mut ways = Ways::new(&self.world);
+        let mut over: BTreeMap<&str, PathBuf> = BTreeMap::new();
+        for at in touched.iter().filter_map(|path| self.world.places().at(path)) {
+            for place in ways.of_output(at).as_output() {
+                for owner in self.made.around(place).into_iter().filter(|owner| *owner != unit) {
+                    over.entry(owner).or_insert_with(|| place.to_owned());
+                }
+            }
+        }
+        let over: Vec<WroteOver> = over
+            .into_iter()
+            .map(|(owner, at)| WroteOver { writer: unit.to_owned(), owner: owner.to_owned(), path: self.shown(&at) })
+            .collect();
+        self.wrote_over.extend(over);
+    }
+
+    /// The units of which a unit that ended since the last call wrote over an output, with the writer and the path. Only what a
+    /// run says that it wrote counts, where no output of its own stands for that path ([`Ran::touched`]), and only an output of
+    /// a unit that was settled then: kept, put back or run.
+    pub fn take_wrote_over(&mut self) -> Vec<WroteOver> {
+        std::mem::take(&mut self.wrote_over)
+    }
+
     /// Notes that this unit makes what is at these places ([`Engine::ats_of`]).
     fn note_made(&mut self, unit: &str, ats: &[Option<At>]) {
         let unit: Rc<str> = unit.into();
@@ -5899,6 +5940,7 @@ impl<'a> Engine<'a> {
             ran.said_at = None;
         }
         self.note_touched(&unit, &ran.touched);
+        self.note_wrote_over(&unit, &ran.touched);
         if let Some(wrote) = &mut self.wrote_first
             && let Some(first) = ran.touched.iter().find_map(|path| self.world.places().at(path))
         {
