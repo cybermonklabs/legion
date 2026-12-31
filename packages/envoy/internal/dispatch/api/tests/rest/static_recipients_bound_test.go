@@ -212,7 +212,7 @@ func (rig *longRoles) claimForAGoneHolder(t *testing.T, role string) {
 	if _, _, err := rig.claims.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim the role of %d bytes: %v", len(role), err)
 	}
-	if err := rig.sessions.Put(holder, roleresolution.SessionEntry{SelfSubscribed: true}); err != nil {
+	if err := rig.sessions.Put(holder, roleresolution.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register the role's holder as gone: %v", err)
 	}
 }
