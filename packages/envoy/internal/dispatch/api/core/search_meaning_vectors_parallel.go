@@ -168,19 +168,18 @@ func (role meaningRole) String() string {
 }
 
 type meaningItem struct {
-	kind       meaningItemKind
-	arm        *meaningVectorArmKind
-	project    string
-	projects   []string
-	copies     int64
-	cold       bool
-	cost       float64
-	walked     int
-	sentByWalk bool
-	own        []any
-	filtered   *meaningFilteredSlice
-	pass       *meaningFilteredPassState
-	whole      meaningSlice
+	kind     meaningItemKind
+	arm      *meaningVectorArmKind
+	project  string
+	projects []string
+	copies   int64
+	cold     bool
+	cost     float64
+	walked   int
+	own      []any
+	filtered *meaningFilteredSlice
+	pass     *meaningFilteredPassState
+	whole    meaningSlice
 }
 
 type meaningItemSeen struct {
@@ -231,7 +230,6 @@ type meaningItemAnswer struct {
 	exhausted  bool
 	timeout    time.Duration
 	left       time.Duration
-	ended      time.Time
 	elapsed    time.Duration
 	rolledBack bool
 }
@@ -268,6 +266,8 @@ type meaningQueue struct {
 	running, takers, held   int
 	firstHeld               bool
 	coldFrom                time.Time
+	coldSpent               time.Duration
+	coldRunning             int
 	mergedAt                time.Time
 	slowestWalk             time.Duration
 	slowestExact            time.Duration
@@ -579,7 +579,7 @@ func meaningUndo(ctx context.Context, conn meaningConn, savepoint string) error 
 func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	q.built, q.coldFrom = true, q.clock.Now()
+	q.built = true
 	if failed {
 		q.causes = append(q.causes, SearchCauseReachFailed)
 	}
@@ -746,8 +746,7 @@ func (q *meaningQueue) serve(ctx context.Context, conn meaningConn, state *meani
 		if ok {
 			started := q.clock.Now()
 			answer, err := q.runItem(ctx, conn, state, item)
-			answer.ended = q.clock.Now()
-			answer.elapsed = answer.ended.Sub(started)
+			answer.elapsed = q.clock.Now().Sub(started)
 			ok = !q.settle(ctx, state.role, item, answer, err)
 		}
 		if !ok {
@@ -773,6 +772,9 @@ func (q *meaningQueue) next(role meaningRole) (*meaningItem, bool) {
 		}
 		if item := q.pick(role); item != nil {
 			q.running++
+			if item.cold {
+				q.countCold(1)
+			}
 			return item, true
 		}
 		if q.idle() {
@@ -843,6 +845,19 @@ func (q *meaningQueue) shareLocked(now time.Time) time.Duration {
 	return min((left-reserve)/time.Duration((waiting+takers-1)/takers), left)
 }
 
+func (q *meaningQueue) coldTimeSpent(now time.Time) time.Duration {
+	if q.coldRunning > 0 {
+		return q.coldSpent + now.Sub(q.coldFrom)
+	}
+	return q.coldSpent
+}
+
+func (q *meaningQueue) countCold(walks int) {
+	now := q.clock.Now()
+	q.coldSpent, q.coldFrom = q.coldTimeSpent(now), now
+	q.coldRunning += walks
+}
+
 func (q *meaningQueue) coldTimeout() (time.Duration, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -853,7 +868,7 @@ func (q *meaningQueue) coldTimeout() (time.Duration, bool) {
 	}
 	timeout := q.shareLocked(now)
 	if budget := cmp.Or(q.s.MeaningColdBudget, meaningColdBudget); budget > 0 {
-		timeout = min(timeout, q.coldFrom.Add(budget).Sub(now))
+		timeout = min(timeout, budget-q.coldTimeSpent(now))
 	}
 	return timeout, timeout > 0
 }
@@ -1064,8 +1079,8 @@ func (q *meaningQueue) settle(ctx context.Context, role meaningRole, item *meani
 	defer q.mu.Unlock()
 	defer q.changed.Broadcast()
 	q.running--
-	if item.kind != meaningWalkItem && !item.sentByWalk && answer.ended.After(q.coldFrom) {
-		q.coldFrom = answer.ended
+	if item.cold {
+		q.countCold(-1)
 	}
 	if !answer.dropped && !answer.exhausted {
 		switch item.kind {
@@ -1161,7 +1176,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 				q.causes = append(q.causes, SearchCauseGraphHeld)
 				return nil
 			}
-			q.queue(&meaningItem{kind: meaningExactItem, arm: item.arm, project: item.project, copies: item.copies, sentByWalk: true})
+			q.queue(&meaningItem{kind: meaningExactItem, arm: item.arm, project: item.project, copies: item.copies})
 			return nil
 		}
 		rows.walks[item.project] = read
@@ -1170,7 +1185,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 			rows.marked = append(rows.marked, item.project)
 		}
 		if item.arm.exactWhenShort && len(read) < q.walkDepth(item.arm) {
-			q.queue(&meaningItem{kind: meaningShortItem, arm: item.arm, project: item.project, copies: item.copies, walked: len(read), sentByWalk: true})
+			q.queue(&meaningItem{kind: meaningShortItem, arm: item.arm, project: item.project, copies: item.copies, walked: len(read)})
 		}
 	case meaningShortItem:
 		if answer.flag {

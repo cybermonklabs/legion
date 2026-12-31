@@ -832,7 +832,9 @@ func MeaningQueueCancelsForTest(v *meaningQueue) *[]context.CancelFunc { return 
 
 func MeaningQueueChangedForTest(v *meaningQueue) **sync.Cond { return &v.changed }
 
-func MeaningQueueColdFromForTest(v *meaningQueue) *time.Time { return &v.coldFrom }
+func MeaningQueueColdSpentForTest(v *meaningQueue) *time.Duration { return &v.coldSpent }
+
+var MeaningQueueColdTimeoutForTest = (*meaningQueue).coldTimeout
 
 var MeaningQueueDegradedForTest = (*meaningQueue).degraded
 
@@ -846,7 +848,11 @@ var MeaningQueueMergeForTest = (*meaningQueue).merge
 
 func MeaningQueueMuForTest(v *meaningQueue) *sync.Mutex { return &v.mu }
 
+var MeaningQueueNextForTest = (*meaningQueue).next
+
 var MeaningQueueOpenHelperForTest = (*meaningQueue).openHelper
+
+var MeaningQueueQueueForTest = (*meaningQueue).queue
 
 var MeaningQueueRecordColdDropsForTest = (*meaningQueue).recordColdDrops
 
@@ -952,14 +958,13 @@ func NewMeaningItemForTest(f MeaningItemFieldsForTest) *meaningItem {
 }
 
 type MeaningItemAnswerFieldsForTest struct {
-	Flag  bool
-	Rows  string
-	Held  bool
-	Ended time.Time
+	Flag bool
+	Rows string
+	Held bool
 }
 
 func NewMeaningItemAnswerForTest(f MeaningItemAnswerFieldsForTest) *meaningItemAnswer {
-	return &meaningItemAnswer{flag: f.Flag, rows: f.Rows, held: f.Held, ended: f.Ended}
+	return &meaningItemAnswer{flag: f.Flag, rows: f.Rows, held: f.Held}
 }
 
 type MeaningItemArmFieldsForTest struct {
