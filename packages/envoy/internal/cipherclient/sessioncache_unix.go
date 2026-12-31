@@ -307,14 +307,6 @@ func (c *lockedSessionCache) reclaim(now time.Time) {
 		}
 		name := file.Name()
 		stem, temporary := strings.CutSuffix(name, ".tmp")
-		if temporary && strings.HasPrefix(name, ".token-") {
-			info, err := file.Info()
-			c.lookup.failed("stat interrupted cache write", err)
-			if err == nil && privateSessionCacheFile(info) && now.Sub(info.ModTime()) > 30*time.Minute {
-				c.remove(name)
-			}
-			continue
-		}
 		if !temporary {
 			stem = strings.TrimSuffix(stem, ".lock")
 		}

@@ -178,7 +178,7 @@ func TestSessionCacheAuditReclaimsInterruptedAndDeadEntries(t *testing.T) {
 	stale := time.Now().Add(-time.Hour)
 	entry.Token.RenewsAt, entry.Token.Expiry = stale, stale
 	writeCacheAuditEntry(t, path, entry)
-	temporary := filepath.Join(filepath.Dir(path), ".token-interrupted.tmp")
+	temporary := filepath.Join(filepath.Dir(path), strings.Repeat("ab", 32)+".tmp")
 	writeTradeFixture(t, temporary, []byte("incomplete"))
 	if err := os.Chtimes(temporary, stale, stale); err != nil {
 		t.Fatal("age the interrupted write")

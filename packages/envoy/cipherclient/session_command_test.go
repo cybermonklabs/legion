@@ -71,7 +71,7 @@ func (run commandRun) checkHTTPResult(t *testing.T, status, exit int) {
 	}
 }
 
-func TestTheInstalledCommandWithholdsAnEchoedCredential(t *testing.T) {
+func TestTheSessionRequestCommandPrintsNoResponseBody(t *testing.T) {
 	t.Parallel()
 	binary := buildSessionRequest(t)
 	const token = "fixture-origin-echo-credentials"
