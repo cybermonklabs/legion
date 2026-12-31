@@ -366,7 +366,7 @@ func applyReadmitTaskMove(t *testing.T, queue *taskIssueQueue, board *readmitTas
 		t.Fatalf("%s is not recorded", key)
 	}
 	snapshot, hint := board.move(t, *issue, status)
-	if _, err := queue.applyLifecycle(t.Context(), snapshot, hint); err != nil {
+	if _, err := queue.applyLifecycle(t.Context(), snapshot, hint, queue.work.dispatch.IssueEvent); err != nil {
 		t.Fatalf("apply a person's move of %s to %s: %v", key, status, err)
 	}
 }
