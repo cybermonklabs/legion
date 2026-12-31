@@ -11,6 +11,10 @@ _SOURCE_WALK = [
     "TestTheVocabularyNamesEveryFactType",
 ]
 
+_PARENT_CHANGE_HINT = [
+    "TestTaskIssueHintNamesAParentChange",
+]
+
 go_library(
     name = "intake",
     srcs = [
@@ -208,7 +212,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(CHECK_STATES_TESTS + _SOURCE_WALK),
+        anchored(CHECK_STATES_TESTS + _SOURCE_WALK + _PARENT_CHANGE_HINT),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/intake/intake_test.tsv",
     data = _INTAKE_TEST_DATA,  # keep
@@ -318,6 +322,23 @@ go_test_part(
         "go",
         "source_tree",
     ],
+)
+
+# keep
+go_test_part(
+    name = "intake_parent_change_hint_test",
+    size = "small",
+    timeout = "short",
+    of = "intake_test",
+    args = [
+        "-test.run",
+        anchored(_PARENT_CHANGE_HINT),
+    ],
+    data = [],
+    deadline = 60,
+    env = {},
+    services = [],
+    tags = [],
 )
 
 # keep
