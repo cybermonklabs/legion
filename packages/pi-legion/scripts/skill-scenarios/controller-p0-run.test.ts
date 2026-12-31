@@ -13,7 +13,7 @@ import {
 import path from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { bazelDeadlineEndMs, useRowGuard } from "@legion/test-fixtures/deadline";
 import { spawnWithinAsync, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
@@ -89,8 +89,17 @@ interface RigBuild {
   readonly program: (programs: string) => string;
 }
 
+function natsServerStamp(): string[] {
+  const helper = path.join(root, "packages/envoy/scripts/nats-server-stamp.sh");
+  const result = Bun.spawnSync([helper], { stdout: "pipe", stderr: "pipe" });
+  if (result.exitCode !== 0)
+    throw new Error(`cannot read the stamp rule's flags from ${helper}: ${result.stderr.toString()}`);
+  return result.stdout.toString().trim().split("\n");
+}
+
 function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
   const tags = pkg === "./cmd/dispatch" ? ["-tags", "testhooks"] : [];
+  const stamp = pkg === "./internal/testnats/cmd/fixturebuckets" ? natsServerStamp : () => [];
   return {
     name,
     wait: {
@@ -104,6 +113,7 @@ function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
       "-o",
       path.join(programs, path.basename(pkg)),
       ...tags,
+      ...stamp(),
       pkg,
     ],
     program: (programs) => path.join(programs, path.basename(pkg)),
@@ -133,6 +143,7 @@ const rigBuilds: readonly RigBuild[] = [
       "go",
       "test",
       "-c",
+      ...natsServerStamp(),
       "-tags",
       "e2e",
       "-o",
@@ -184,12 +195,10 @@ const FAILURE_PRINT_MS = 500;
 const LOOP_REPORT_MS = 1_000;
 
 function shellTime(): { readonly leftMs: number; readonly cleanupMs: number } {
-  const end = process.env.LEGION_DEADLINE_END;
-  if (!end) return { leftMs: timeLeft(), cleanupMs: 30_000 };
-  if (!/^[1-9][0-9]*$/.test(end))
-    throw new Error(`LEGION_DEADLINE_END is '${end}', not whole epoch seconds`);
+  const end = bazelDeadlineEndMs("controller-p0's shell");
+  if (end === undefined) return { leftMs: timeLeft(), cleanupMs: 30_000 };
   const cleanupMs = 1_000;
-  const targetTerm = Number(end) * 1_000 + TARGET_TERM_AFTER_END_MS;
+  const targetTerm = end + TARGET_TERM_AFTER_END_MS;
   return { leftMs: targetTerm - cleanupMs - FAILURE_PRINT_MS - Date.now(), cleanupMs };
 }
 

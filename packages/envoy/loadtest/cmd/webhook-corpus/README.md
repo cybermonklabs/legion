@@ -412,7 +412,11 @@ tar -xzf prom.tgz
 . "$SRC/scripts/e2e/lib/merge-base.sh"
 fetch_base_commit "$SRC" "$LISTENER_SHA"
 git -C "$SRC" worktree add -q "$W/listener-src" "$LISTENER_SHA"
-(cd "$W/listener-src/packages/envoy" && go build -o "$W/listener" ./cmd/listener && go build -o "$W/natsd" ./internal/testnats/cmd/natsd)
+(cd "$W/listener-src/packages/envoy" &&
+  stamp=() &&
+  { [ ! -x scripts/nats-server-stamp.sh ] || mapfile -t stamp < <(scripts/nats-server-stamp.sh); } &&
+  go build -o "$W/listener" ./cmd/listener &&
+  go build "${stamp[@]}" -o "$W/natsd" ./internal/testnats/cmd/natsd)
 
 # The bootstrap mix and its corpus, from the head under test.
 python3 - "$SRC/packages/envoy/loadtest/cmd/webhook-corpus/mix/provisional-2026-12-07.json" "$W/bootstrap-mix.json" <<'PY'
