@@ -4,6 +4,8 @@ package search_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -407,9 +409,12 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	d := r3Open(t, clients.Restore(t, clients.Dump(t, b)), "D")
 	built := time.Since(began)
 
+	trace := &testserver.SpeedTrace{Settings: true}
+	tracedB := *b
+	tracedB.Pool = storetest.Traced(t, b.Pool, trace, nil)
 	databases := []r3Database{
 		{"A (filled, no sweep)", r3Served(t, a)},
-		{"B (filled and swept)", r3Served(t, b)},
+		{"B (filled and swept)", r3Served(t, &tracedB)},
 		{"C (filled and swept at half its events, then at its end)", &w.searchAtCutWorld},
 		{"D (B dumped with pg_dump -Fc and restored with pg_restore)", r3Served(t, d)},
 	}
@@ -501,6 +506,13 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Errorf("no answer of A holds the issue versions %s, want each one the keyword table holds in an answer", strings.Join(missed, ", "))
 	}
 
+	var samples = map[string]r3SplitInput{}
+	worldB := databases[1].world
+	handlerB := worldB.handler
+	worldB.handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := context.WithValue(r.Context(), apitest.CountedRead{}, true)
+		handlerB.ServeHTTP(w, r.WithContext(ctx))
+	})
 	routed := 0
 	for _, index := range []int{0, len(cuts) / 2, len(cuts) - 1} {
 		at := cuts[index]
@@ -512,6 +524,12 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 					t.Errorf("at the cut %s, of event %d, the search route with as_of for %q on %s answered\n%v\nwant A's\n%v",
 						at.cut, at.event, query, database.name, got, want)
 				}
+				if database.world == worldB {
+					sent, _ := trace.Take()
+					if index == len(cuts)-1 {
+						r3CaptureSplit(last.cut, query, sent, samples)
+					}
+				}
 			}
 		}
 	}
@@ -521,6 +539,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		time.Since(began).Round(time.Millisecond), written.Round(time.Millisecond), (built - written).Round(time.Millisecond),
 		statementsFrom.Sub(began.Add(built)).Round(time.Millisecond), statementsRan.Round(time.Millisecond),
 		time.Since(statementsFrom.Add(statementsRan)).Round(time.Millisecond))
+	r3MeasureSplits(t, b, last.cut, samples)
 }
 
 func r3CountSent(queries []r3Query) int {
@@ -806,4 +825,204 @@ func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 	testcleanup.Add(t, database.Pool.Close)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	return database
+}
+
+type r3SplitInput struct {
+	query     string
+	statement apitest.SpeedStatement
+	settings  []apitest.SpeedStatement
+}
+
+func r3CaptureSplit(cut asof.Cut, query string, sent []apitest.SpeedStatement, samples map[string]r3SplitInput) {
+	var settings []apitest.SpeedStatement
+	for _, statement := range sent {
+		head := strings.ToLower(strings.TrimSpace(statement.Sql))
+		if strings.HasPrefix(head, "begin") || head == "commit" || head == "rollback" {
+			settings = settings[:0]
+			continue
+		}
+		if apitest.SettingSelect.MatchString(statement.Sql) || strings.HasPrefix(head, "set local ") {
+			settings = append(settings, statement)
+			continue
+		}
+		var shape string
+		switch {
+		case strings.Contains(statement.Sql, asof.Shadows(cut, "events", "issues")) &&
+			strings.Contains(statement.Sql, "public.search_text_versions") && strings.Contains(statement.Sql, "@@"):
+			shape = "search"
+		case strings.HasPrefix(head, "with issues as not materialized") &&
+			strings.Contains(statement.Sql, asof.Shadows(cut, "issues")):
+			shape = "issue"
+		default:
+			continue
+		}
+		if _, already := samples[shape]; !already {
+			samples[shape] = r3SplitInput{query: query, statement: statement, settings: slices.Clone(settings)}
+		}
+	}
+}
+
+func r3MeasureSplits(t *testing.T, b *store.Store, cut asof.Cut, samples map[string]r3SplitInput) {
+	t.Helper()
+	if len(samples) != 2 {
+		t.Fatalf("R3SPLIT UNKNOWN: found shapes %v, want search and issue from B at the last cut %s", slices.Sorted(maps.Keys(samples)), cut)
+	}
+	ctx := t.Context()
+	conn, err := b.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	t.Logf("R3SPLIT backend=%d cut=%s", conn.Conn().PgConn().PID(), cut)
+	for _, shape := range []string{"search", "issue"} {
+		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		r3MeasureSplit(t, tx, cut, shape, samples[shape])
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Log("R3SPLIT complete")
+}
+
+type r3SplitVariant struct {
+	name, sql                 string
+	planning, execution, wall []float64
+}
+
+func r3MeasureSplit(t *testing.T, tx pgx.Tx, cut asof.Cut, shape string, input r3SplitInput) {
+	t.Helper()
+	ctx := t.Context()
+	for _, setting := range input.settings {
+		if _, err := tx.Exec(ctx, setting.Sql, setting.Arguments...); err != nil {
+			t.Fatalf("R3SPLIT %s replay route setting %q: %v", shape, setting.Sql, err)
+		}
+	}
+	var timeout, readOnly string
+	if err := tx.QueryRow(ctx, `select current_setting('statement_timeout'), current_setting('transaction_read_only')`).Scan(&timeout, &readOnly); err != nil {
+		t.Fatal(err)
+	}
+	if readOnly != "on" || len(input.settings) == 0 {
+		t.Fatalf("R3SPLIT %s UNKNOWN: read_only=%s, captured %d route settings", shape, readOnly, len(input.settings))
+	}
+	t.Logf("R3SPLIT %s query=%q statement_timeout=%s settings=%d", shape, input.query, timeout, len(input.settings))
+	if code := r3ShadowProbe(t, tx, `select * from (select 1 where (1/0)=1) x`, nil); code != "22012" {
+		t.Fatalf("R3SPLIT %s UNKNOWN: read shadow control SQLSTATE %q, want 22012", shape, code)
+	}
+	if code := r3ShadowProbe(t, tx, `with x as not materialized (select 1 where (1/0)=1) select 1`, nil); code != "" {
+		t.Fatalf("R3SPLIT %s UNKNOWN: named-only control SQLSTATE %q, want success", shape, code)
+	}
+	t.Logf("R3SPLIT %s controls read=22012 named-only=success", shape)
+
+	bound := input.statement.Sql
+	var named, read, unused []string
+	for _, table := range asof.ShadowedTables() {
+		if strings.Contains(bound, asof.Shadows(cut, table)) {
+			named = append(named, table)
+		}
+	}
+	list := asof.Shadows(cut, named...)
+	if len(named) == 0 || strings.Count(bound, list) != 1 {
+		t.Fatalf("R3SPLIT %s UNKNOWN: could not identify the shadow list (named %v)", shape, named)
+	}
+	bare := strings.Replace(bound, "with "+list+"\n", "", 1)
+	if bare == bound {
+		bare = strings.Replace(bound, " "+list+",", "", 1)
+	}
+	rebound, err := asof.Bind(bare, cut)
+	if bare == bound || err != nil || rebound != bound {
+		t.Fatalf("R3SPLIT %s UNKNOWN: binding the bare statement did not reconstruct the trace: %v", shape, err)
+	}
+	for _, table := range named {
+		replacement := table + " as not materialized (select * from public." + table + " where (1/0) = 1)"
+		probe := strings.Replace(bound, asof.Shadows(cut, table), replacement, 1)
+		switch code := r3ShadowProbe(t, tx, probe, input.statement.Arguments); code {
+		case "22012":
+			read = append(read, table)
+		case "":
+			unused = append(unused, table)
+		default:
+			t.Fatalf("R3SPLIT %s UNKNOWN: %s returned SQLSTATE %s", shape, table, code)
+		}
+	}
+	t.Logf("R3SPLIT %s Bind round-trip identical; read=%v named-only=%v", shape, read, unused)
+	variants := []r3SplitVariant{{name: "bare", sql: bare}, {name: "bound", sql: bound}}
+	add := func(name string, tables ...string) {
+		sql := bare
+		if len(tables) != 0 {
+			sql = strings.Replace(bound, list, asof.Shadows(cut, tables...), 1)
+		}
+		variants = append(variants, r3SplitVariant{name: name, sql: sql})
+	}
+	add("read-shadows", read...)
+	for _, table := range read {
+		without := slices.DeleteFunc(slices.Clone(read), func(other string) bool { return other == table })
+		add("leave-out-"+table, without...)
+		add("add-"+table, table)
+	}
+
+	for round := 0; round <= 15; round++ {
+		for i := range variants {
+			v := &variants[(i+round)%len(variants)]
+			var raw []byte
+			start := time.Now()
+			err := tx.QueryRow(ctx, "explain (analyze, timing off, summary, format json) "+v.sql,
+				append([]any{pgx.QueryExecModeExec}, input.statement.Arguments...)...).Scan(&raw)
+			wall := float64(time.Since(start)) / float64(time.Millisecond)
+			if err != nil {
+				t.Fatalf("R3SPLIT %s %s round %d: %v", shape, v.name, round, err)
+			}
+			var plan []struct {
+				Planning  *float64 `json:"Planning Time"`
+				Execution *float64 `json:"Execution Time"`
+			}
+			if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 || plan[0].Planning == nil || plan[0].Execution == nil {
+				t.Fatalf("R3SPLIT %s %s round %d: no planning and execution summary: %v", shape, v.name, round, err)
+			}
+			if round != 0 {
+				v.planning = append(v.planning, *plan[0].Planning)
+				v.execution = append(v.execution, *plan[0].Execution)
+				v.wall = append(v.wall, wall)
+				t.Logf("R3SPLIT sample %s %s round=%d planning=%.3f execution=%.3f wall=%.3f", shape, v.name, round, *plan[0].Planning, *plan[0].Execution, wall)
+			}
+		}
+	}
+	for _, v := range variants {
+		t.Logf("R3SPLIT summary %s %s bytes=%d n=%d planning=%s execution=%s wall=%s", shape, v.name, len(v.sql),
+			len(v.planning), r3SplitStats(v.planning), r3SplitStats(v.execution), r3SplitStats(v.wall))
+	}
+}
+
+func r3ShadowProbe(t *testing.T, tx pgx.Tx, sql string, args []any) string {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := tx.Exec(ctx, "savepoint r3_shadow_probe"); err != nil {
+		t.Fatal(err)
+	}
+	var plan []byte
+	err := tx.QueryRow(ctx, "explain (format json) "+sql, append([]any{pgx.QueryExecModeExec}, args...)...).Scan(&plan)
+	if err != nil {
+		if _, rollback := tx.Exec(ctx, "rollback to savepoint r3_shadow_probe"); rollback != nil {
+			t.Fatalf("R3SPLIT probe: %v; roll back savepoint: %v", err, rollback)
+		}
+	}
+	if _, release := tx.Exec(ctx, "release savepoint r3_shadow_probe"); release != nil {
+		t.Fatal(release)
+	}
+	if err == nil {
+		return ""
+	}
+	var pgError interface{ SQLState() string }
+	if !errors.As(err, &pgError) {
+		t.Fatalf("R3SPLIT UNKNOWN: no SQLSTATE from probe: %v", err)
+	}
+	return pgError.SQLState()
+}
+
+func r3SplitStats(samples []float64) string {
+	slices.Sort(samples)
+	return fmt.Sprintf("%.3f[%.3f,%.3f]", samples[len(samples)/2], samples[0], samples[len(samples)-1])
 }
