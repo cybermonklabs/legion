@@ -75,7 +75,7 @@ func measure(ctx context.Context, serverURL string) (record calibration.Record, 
 	record.Replay.Files, record.Newest.Files = len(files), tailFiles
 	through := func(version int) func(*store.Store) error {
 		return func(s *store.Store) error {
-			_, err := s.MigrateLoaded(ctx, func() ([]pgmigrate.Migration, error) { return files, nil }, pgmigrate.Through(version))
+			_, err := s.MigrateLoaded(ctx, func() ([]pgmigrate.Migration, error) { return pgmigrate.LoadBuilt(replay, "migrations") }, pgmigrate.Through(version))
 			return err
 		}
 	}
