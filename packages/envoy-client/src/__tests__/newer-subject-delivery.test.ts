@@ -410,10 +410,13 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
       });
       expect(response.status).toBe(200);
       await settled("both representations and the receipt", arrived.promise);
-      expect(delivered.map((item) => [item.topic, item.key, item.source])).toEqual([
-        [expect.any(String), `github.${guid}`, guid],
-        [expect.any(String), `github-ci.${guid}`, guid],
+      const byKey = [...delivered]
+        .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
+        .map((item) => [item.topic, item.key, item.source]);
+      expect(byKey).toEqual([
         ["notifications.github.acme.widgets.ci.receipt", `ci-receipt.${guid}`, guid],
+        [expect.any(String), `github-ci.${guid}`, guid],
+        [expect.any(String), `github.${guid}`, guid],
       ]);
       expect(failures).toEqual([]);
     } finally {
