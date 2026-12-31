@@ -272,8 +272,9 @@ func (r *batchedIssues) pass(ctx context.Context) error {
 	r.t.Helper()
 	service := docs.New(docs.Deps{
 		Store: r.traced, Origins: apitest.TestOrigins, Settle: time.Hour, Logger: apitest.TestServerLogger(r.t),
-		ShutdownLeavesOwedSettlements: true, DeferBlockIndexBlocks: rowsOfABatch, BlockIndexBatch: rowsOfABatch,
+		DeferBlockIndexBlocks: rowsOfABatch, BlockIndexBatch: rowsOfABatch,
 	})
+	service.LeaveOwedSettlementsAtStopForTest()
 	testcleanup.Add(r.t, func() { _ = docstest.Shutdown(r.t, context.Background(), service) })
 	_, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil)
 	return err

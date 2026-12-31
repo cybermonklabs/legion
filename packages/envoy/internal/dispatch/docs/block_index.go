@@ -522,9 +522,7 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 }
 
 func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
-	if s.beforeIndexCheck != nil {
-		s.beforeIndexCheck(owner)
-	}
+	s.serviceSeams.runBeforeIndexCheck(owner)
 	return pmdoc.ServedSchema() != schema
 }
 
