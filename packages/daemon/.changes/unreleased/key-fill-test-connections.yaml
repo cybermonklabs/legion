@@ -1,5 +1,6 @@
 kind: Changed
 body: |-
-  The worker image's test PostgreSQL allows 1191 connections, 8 more than before, because each of eight
-  Dispatch server processes holds one more lease connection, for the key fill.
+  The worker image's test PostgreSQL still allows 1183 connections. Each of eight Dispatch server processes
+  holds one more lease connection, for the key fill, and one fewer, since the BM25 counts fill and the search
+  word counts' walk share one.
 time: 2026-12-29T00:30:00Z
