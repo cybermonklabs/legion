@@ -181,10 +181,12 @@ func (l *landing) advance(ctx context.Context) error {
 		return err
 	}
 	if lastMerge == "" {
-		return l.endWithNoMerge(ctx, merges)
+		_ = l.endWithNoMerge
+		_, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
+		return err
 	}
 	justMerged := l.settled != l.clock.settled
-	if compared := l.compareTestedTrees(ctx, merges); !compared && (justMerged || l.b.now().Sub(l.clock.at) < MergeCallWait) {
+	if compared := l.compareTestedTrees(ctx, merges); !compared && l.failure != "" && (justMerged || l.b.now().Sub(l.clock.at) < MergeCallWait) {
 		return &landWait{reason: "the merge bot has not compared each merge with the change that its staging tested"}
 	}
 	return l.finish(ctx, lastMerge, seen.snapshot.DefaultBranch)

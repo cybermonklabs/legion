@@ -581,7 +581,7 @@ func (s *Store) RecordLandingDepartures(ctx context.Context, left []mergebot.Sta
 				return err
 			}
 		}
-		return nil
+		return appendFinishedMainIntent(ctx, tx, left[0].Repo, left[0].Staging)
 	})
 }
 

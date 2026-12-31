@@ -52,7 +52,7 @@ func (l *landing) withTestedTrees(ctx context.Context, merged []MergeLayer) ([]M
 		}
 		tree, err := l.testedTree(ctx, at, layers[i])
 		if err != nil {
-			unread = append(unread, err)
+			return nil, err
 		}
 		layers[i].TestedTree = tree
 	}

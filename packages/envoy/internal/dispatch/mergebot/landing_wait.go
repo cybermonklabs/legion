@@ -249,7 +249,6 @@ func refusalsOf(merges []MergeAction, unit []Member) (int, MergeAction) {
 
 func mergeCallNotSent(top Member, cause error) *landWait {
 	wait := memberWait(top, fmt.Sprintf("the merge call of #%d did not reach GitHub", top.Number), cause)
-	wait.stays = true
 	return wait
 }
 

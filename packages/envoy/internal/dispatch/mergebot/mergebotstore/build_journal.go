@@ -82,7 +82,7 @@ const boundMainBuildIntent = `i.kind='main_intent' and i.job='' and i.push>1 and
 
 func appendConfirmedMainIntent(ctx context.Context, tx pgx.Tx, id int64, at time.Time) error {
 	return appendMainIntent(ctx, tx, at, `from merge_bot_merges confirmed join merge_bot_stagings s on (s.repo,s.id)=(confirmed.repo,confirmed.staging)`,
-		`confirmed.id=$1 and `+everyStagingMemberMerged, id)
+		`confirmed.id=$1 and `+everyStagingMemberSettled, id)
 }
 
 func appendFinishedMainIntent(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUID) error {
@@ -90,8 +90,7 @@ func appendFinishedMainIntent(ctx context.Context, tx pgx.Tx, repo string, stagi
 	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
 		return err
 	}
-	return appendMainIntent(ctx, tx, at, `from merge_bot_stagings s`, openSuccessfulLanding+` and not (`+everyStagingMemberMerged+`)
-		and landed.commit<>'' and landed.parent<>'' and landed.tree<>'' and landed.commit<>landed.parent`, repo, staging)
+	return appendMainIntent(ctx, tx, at, `from merge_bot_stagings s`, openSuccessfulLanding+` and not (`+everyStagingMemberMerged+`)`, repo, staging)
 }
 
 func appendMainIntent(ctx context.Context, tx pgx.Tx, at time.Time, from, where string, args ...any) error {
