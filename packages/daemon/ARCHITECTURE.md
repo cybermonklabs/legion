@@ -266,7 +266,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A reason that Dispatch refuses for good is the exception: the architect's `message-refused` notice tells it.
   A close reason waits until Dispatch confirms the close, then takes the close row's id and creation time, so two runs that finish one close find the same post.
   Such a reason replaces a row that another run still holds, because that run can end without queuing the reason.
-  Before each request, and before a run ends without asking, the daemon reads the newest close request Dispatch holds for the issue: where it is this row's own and it closed the issue, the reason is posted and nothing is asked, even after a person moved the issue again.
+  Before each request, and before a run that still holds its row ends without asking, the daemon reads the newest close request Dispatch holds for the issue: where it is this row's own and it closed the issue, the reason is posted and nothing is asked, even after a person moved the issue again.
+  A run that lost its lease while it waited for the issue's lock ends at once: it reads and asks nothing, and it leaves every close request of the issue queued.
   A run of a close request that a step, a second `close_root` or a move of the issue dropped before it started asks for no close, so a person who takes the issue back is not overruled; a run that is already past its check of the lease can still close the issue.
   Its row stays only to look: under the same id, it posts its reason where that request had closed the issue before its answer was lost, and otherwise it ends.
   That row is due at once, because the issue's later status rows wait behind it.
@@ -658,7 +659,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
   A replacement check that finds the project paused holds the round.
   The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
-  An architect's operations name a task or an issue, and some reach its agents that way: `stop_task` stops the worker of the task's running step, and an operation that ends an issue's work, such as `close_root`, stops the issue's agents, except those that a retro or a production check keeps.
+  Moving an issue to Backlog in Dispatch stops its local team.
+  An operation that ends an issue's work, such as `close_root`, stops its agents except those that a retro or a production check keeps.
 
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.

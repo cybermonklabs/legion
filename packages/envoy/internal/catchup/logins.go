@@ -21,8 +21,8 @@ import (
 )
 
 const (
-	renewEarliest = 6 * time.Minute
-	renewLatest   = 4 * time.Minute
+	renewEarliest = 8 * time.Minute
+	renewLatest   = 6 * time.Minute
 	renewLimit    = 10 * time.Second
 	renewAgain    = 5 * time.Second
 	overlap       = time.Second

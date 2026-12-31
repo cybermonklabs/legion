@@ -17,6 +17,7 @@ import {
   dangerText,
   linkHoverText,
   linkText,
+  pressClearanceAbove,
   textMutedOnSurface,
 } from "../../../theme/shell-classes";
 import { ItemChip } from "../../refs/ItemChip";
@@ -158,7 +159,7 @@ export function ShortAnswerPanel({
         </AnswerBody>
       </div>
       {actions ? (
-        <div className="flex justify-end gap-2 px-3 pt-1 pb-3">
+        <div className={`flex justify-end gap-2 px-3 pt-1 pb-3 ${pressClearanceAbove}`}>
           {onStop === undefined ? null : (
             <Button
               data-testid="going-answer-stop"
