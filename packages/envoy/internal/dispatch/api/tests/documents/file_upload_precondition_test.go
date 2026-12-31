@@ -221,22 +221,19 @@ func TestReferenceReadsStateAFileVersionsToken(t *testing.T) {
 		t.Fatalf("create the citing issue: status=%d body=%s", created.Code, created.Body.String())
 	}
 	citingIssue := apitest.DecodeBody[model.Issue](t, created)
-	citing := testserver.SeedUploadedDocument(t, handler, citingIssue.Key, "cites.md", "# Cites\n\nSee dispatch://"+issue.Key+"/artifact/notes-txt for the notes.\n")
+	testserver.SeedUploadedDocument(t, handler, citingIssue.Key, "cites.md", "# Cites\n\nSee dispatch://"+issue.Key+"/artifact/notes-txt for the notes.\n")
 
-	for _, route := range []string{
-		"/api/v1/artifacts/" + citing + "/references",
-		"/api/v1/issues/" + citingIssue.Key + "/references",
-	} {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
-		if read.Code != http.StatusOK {
-			t.Fatalf("GET %s: status=%d body=%s", route, read.Code, read.Body.String())
-		}
-		if !strings.Contains(read.Body.String(), `"sha256":"`+strings.TrimPrefix(token, "sha256:")+`"`) {
-			t.Fatalf("GET %s does not list %s's version: %s", route, file.Name, read.Body.String())
-		}
-		if !strings.Contains(read.Body.String(), `"token":"`+token+`"`) {
-			t.Fatalf("GET %s lists %s's version with no token %s: %s", route, file.Name, token, read.Body.String())
-		}
+	route := "/api/v1/issues/" + citingIssue.Key + "/references"
+
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, route, nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", route, read.Code, read.Body.String())
+	}
+	if !strings.Contains(read.Body.String(), `"sha256":"`+strings.TrimPrefix(token, "sha256:")+`"`) {
+		t.Fatalf("GET %s does not list %s's version: %s", route, file.Name, read.Body.String())
+	}
+	if !strings.Contains(read.Body.String(), `"token":"`+token+`"`) {
+		t.Fatalf("GET %s lists %s's version with no token %s: %s", route, file.Name, token, read.Body.String())
 	}
 }
 

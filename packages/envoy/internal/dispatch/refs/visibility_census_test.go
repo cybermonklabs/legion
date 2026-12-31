@@ -398,12 +398,6 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 			return err
 		})
 	})
-	family("Outgoing", func(recorder *recordingQueryer, record recordCall) {
-		record("Outgoing", "Outgoing of a document", func() error {
-			_, err := Outgoing(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
-			return err
-		})
-	})
 	family("OutgoingRows", func(recorder *recordingQueryer, record recordCall) {
 		record("OutgoingRows", "OutgoingRows of a document", func() error {
 			_, err := OutgoingRows(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")

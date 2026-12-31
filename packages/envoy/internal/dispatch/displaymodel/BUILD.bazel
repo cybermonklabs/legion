@@ -22,7 +22,6 @@ go_library(
         "priorities.go",
         "reference_questions.go",
         "reference_targets.go",
-        "references.go",
         "replies.go",
         "search.go",
         "session_answers.go",
