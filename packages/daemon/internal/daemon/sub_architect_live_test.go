@@ -300,15 +300,18 @@ func (r *subArchitectLive) failureStep() {
 	r.childArchitect.end()
 	r.rt.Emit(runtime.Observation{Locator: *booted.Locator, Kind: runtime.Gone, Detail: "the driver ended the process"})
 	r.note("drove the end of %s's process: its shim's connection closed and the runtime's report of it gone, with every relaunch of it refused", architect)
-	r.waitClaim(architect, "failed", func(held api.OperatorClaim) bool { return claimHeldIn(held, supervise.StateFailed, nil) })
-	failed := r.d.claim(architect)
-	if failed.Session != booted.Session || failed.SessionFile != booted.SessionFile || failed.Budgets.LaunchFailures != r.cfg.LaunchFailureLimit {
-		t.Fatalf("%s failed as %+v, want its session %s kept with %d launch failures", architect, failed, booted.Session, r.cfg.LaunchFailureLimit)
+	launchHeld := func(held api.OperatorClaim) bool {
+		return claimHeldIn(held, supervise.StateLaunching, nil) && held.Locator == nil && held.Budgets.LaunchFailures == r.cfg.LaunchFailureLimit
+	}
+	r.waitClaim(architect, "launching with no process after its refused relaunches", launchHeld)
+	waiting := r.d.claim(architect)
+	if waiting.Session != booted.Session || waiting.SessionFile != booted.SessionFile || !launchHeld(waiting) {
+		t.Fatalf("%s waits as %+v, want its session %s kept with %d launch failures and no process", architect, waiting, booted.Session, r.cfg.LaunchFailureLimit)
 	}
 	r.rt.allowResumes(architect)
-	r.note("read back: %s is failed after %d refused relaunches, %d launch failures of %d, session %s kept",
-		architect, r.rt.refused(architect), failed.Budgets.LaunchFailures, r.cfg.LaunchFailureLimit, failed.Session)
-	diedReason := c + "'s own architect failed"
+	r.note("read back: the launch of %s is held after %d refused relaunches, %d launch failures of %d, session %s kept",
+		architect, r.rt.refused(architect), waiting.Budgets.LaunchFailures, r.cfg.LaunchFailureLimit, waiting.Session)
+	diedReason := fmt.Sprintf("The last %d launches of the architect of %s failed.", r.cfg.LaunchFailureLimit, c)
 	died := r.waitTold(r.tree, "the worker-died of "+c+"'s architect", func(n record.Notice) bool {
 		return n.Kind == "worker-died" && n.Role == claim.RoleArchitect && strings.HasPrefix(n.Reason, diedReason)
 	})
@@ -334,14 +337,17 @@ func (r *subArchitectLive) failureStep() {
 	}
 	r.rt.allowResumes(plannerToken)
 	lostReason := fmt.Sprintf("The %s of %s lost the session it recorded", claim.RolePlanner, c)
-	lost := r.waitTold(r.tree, "the session-lost notice of "+c+"'s planner", func(n record.Notice) bool {
+	plannerLost := func(n record.Notice) bool {
 		return n.Kind == "session-lost" && n.Role == claim.RolePlanner && strings.HasPrefix(n.Reason, lostReason)
-	})
-	if slices.ContainsFunc(r.told(c), func(n record.Notice) bool { return n.Kind == "session-lost" }) {
-		t.Fatalf("%s's own failed architect was told its planner's session-lost, want it told to the architect above", c)
 	}
-	r.note("read back: the planner relaunched fresh (launch %d, empty resume file %q); its session-lost notice on %s's architect topic, none on %s's — %s",
-		fresh.Generation, fresh.ResumeSessionFile, r.tree, c, firstLine(lost.Reason))
+	waits := r.waitNoticeWaits(c, "session-lost", claim.RolePlanner, "waits for "+string(architect)+"'s launch")
+	for _, key := range []string{r.tree, c} {
+		if slices.ContainsFunc(r.told(key), plannerLost) {
+			t.Fatalf("%s's architect was told that %s's planner lost its session while the launch of %s is held, want the notice to wait for that launch", key, c, architect)
+		}
+	}
+	r.note("read back: the planner relaunched fresh (launch %d, empty resume file %q); its session-lost notice is on no architect topic and stays in the outbox — %s",
+		fresh.Generation, fresh.ResumeSessionFile, waits)
 
 	planner = r.register(c, claim.RolePlanner, "ses_c_planner_fresh", mark)
 	task = planner.awaitPlanningTask()
@@ -349,10 +355,10 @@ func (r *subArchitectLive) failureStep() {
 	if launches := launchesSince(r.rt.Runtime, architect, mark); len(launches) != 0 {
 		t.Fatalf("%s's architect was launched %v before the operator asked it to retry, want nothing", c, launches)
 	}
-	if again := r.d.claim(architect); !claimHeldIn(again, supervise.StateFailed, nil) {
-		t.Fatalf("%s is %s before the operator asked it to retry, want still failed", architect, again.State)
+	if again := r.d.claim(architect); !launchHeld(again) {
+		t.Fatalf("%s is %+v before the operator asked it to retry, want its launch still held", architect, again)
 	}
-	r.note("read back: no launch of %s since its failure, and it is still failed", architect)
+	r.note("read back: no launch of %s since its refused relaunches, and its launch is still held", architect)
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
 	r.built.mu.Lock()
@@ -384,13 +390,18 @@ func (r *subArchitectLive) failureStep() {
 		t.Fatalf("the operator retry launched %s %+v, want one resume of its session file %s", architect, launches, booted.SessionFile)
 	}
 	r.waitClaim(architect, "relaunched on its session with fresh budgets", func(held api.OperatorClaim) bool {
-		return !claimHeldIn(held, supervise.StateFailed, nil) && held.Session == booted.Session && held.Budgets == (api.BudgetsView{})
+		return held.Locator != nil && held.Session == booted.Session && held.Budgets == (api.BudgetsView{})
 	})
 	retried := r.d.claim(architect)
 	r.note("read back: the fake runtime was asked to resume %s from %s (launch %d), the claim %s on session %s with budgets %+v",
 		architect, relaunch.ResumeSessionFile, relaunch.Generation, retried.State, retried.Session, retried.Budgets)
 	r.childArchitect = r.register(c, claim.RoleArchitect, booted.Session, mark)
 	r.note("registered and readied the relaunched %s's architect as its session %s", c, booted.Session)
+	lost := r.waitTold(c, "the session-lost notice of "+c+"'s planner", plannerLost)
+	if slices.ContainsFunc(r.told(r.tree), plannerLost) {
+		t.Fatalf("%s's architect was told that %s's planner lost its session, want it told to %s's own architect alone", r.tree, c, c)
+	}
+	r.note("read back: the session-lost notice that waited is on %s's architect topic, none on %s's — %s", c, r.tree, firstLine(lost.Reason))
 	r.catchUpNames(c, r.waitCatchUp(c, r.childArchitect.launch), c, r.grandchild)
 	r.catchUpOnItsOwnTopicAlone(c)
 }
@@ -604,6 +615,20 @@ func (r *subArchitectLive) waitTold(key, what string, want func(record.Notice) b
 		return true
 	})
 	return found
+}
+
+func (r *subArchitectLive) waitNoticeWaits(key string, kind record.NoticeKind, role claim.Role, waitsFor string) string {
+	r.t.Helper()
+	return testwait.Until(r.t, fmt.Sprintf("the %s of %s's %s to stay in the outbox because it %s", kind, key, role, waitsFor), func() (string, bool) {
+		var cause string
+		err := r.st.Pool().QueryRow(context.Background(), `select last_error from outbox
+			where issue = $1 and kind = $2 and payload->>'kind' = $3 and payload->>'role' = $4`,
+			key, string(record.OutboxKindNotice), string(kind), string(role)).Scan(&cause)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			r.t.Fatalf("read the outbox row of the %s of %s's %s: %v", kind, key, role, err)
+		}
+		return cause, strings.Contains(cause, waitsFor)
+	})
 }
 
 func (r *subArchitectLive) waitCatchUp(key string, launch uint64) record.Notice {
