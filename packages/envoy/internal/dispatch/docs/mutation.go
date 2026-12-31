@@ -1474,20 +1474,25 @@ func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string
 }
 
 func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
+	_, markdown, blocks, hasState, err = s.loadedRead(ctx, artifactID)
+	return markdown, blocks, hasState, err
+}
+
+func (s *Service) loadedRead(ctx context.Context, artifactID string) (loaded DocumentStamp, markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
 	case err != nil:
-		return "", nil, false, err
+		return DocumentStamp{}, "", nil, false, err
 	case read != nil:
-		return read.markdown, artifactBlockOffsets(read.blocks), true, nil
+		return read.stamp, read.markdown, artifactBlockOffsets(read.blocks), true, nil
 	case tree == nil:
-		return "", nil, false, nil
+		return DocumentStamp{}, "", nil, false, nil
 	}
 	rendered, err := renderDocumentTree(tree)
 	if err != nil {
-		return "", nil, false, err
+		return DocumentStamp{}, "", nil, false, err
 	}
-	return rendered.markdown, rendered.offsets, true, nil
+	return DocumentStamp{}, rendered.markdown, rendered.offsets, true, nil
 }
 
 func artifactBlockOffsets(blocks []model.ArtifactBlock) []pmdoc.BlockOffset {

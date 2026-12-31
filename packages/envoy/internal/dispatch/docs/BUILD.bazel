@@ -410,6 +410,7 @@ go_test(
         "block_index_replaced_read_test.go",
         "block_index_roll_owner_lock_test.go",
         "block_index_test.go",
+        "block_index_unchanged_document_test.go",
         "block_index_writers_test.go",
         "block_path_visits_test.go",
         "block_pointer_links_test.go",

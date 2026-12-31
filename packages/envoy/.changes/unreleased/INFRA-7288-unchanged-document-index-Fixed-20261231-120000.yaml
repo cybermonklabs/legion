@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The block index finishes a document whose newest version an older build wrote in another way, such as a line break in a field as `\n`. Until now it compared the document's text with the version's text, found a difference that no edit had made, and loaded the document again in each later pass. Now it takes the document as that version where the stored updates after the version changed no content. A document with a later change of content still waits for its next version.
+time: 2026-12-31T12:00:00Z
+custom:
+  Issue: INFRA-7288
