@@ -43,10 +43,11 @@ var (
 )
 
 type linkifyBlock struct {
-	parent       ast.Node
-	asked        int
-	head         int
-	cut, cutHead int
+	parent                                       ast.Node
+	asked                                        int
+	head                                         int
+	cut, cutHead                                 int
+	literalStart, literalStop, lastLiteralMarker int
 }
 
 func linkifyBlockOf(pc parser.Context, parent ast.Node) *linkifyBlock {
@@ -66,7 +67,7 @@ func (linkifyGuard) Parse(parent ast.Node, block text.Reader, pc parser.Context)
 	last, isText := parent.LastChild().(*ast.Text)
 	ended := isText && last.Segment.Stop == at && last.Segment.Start <= state.asked
 	state.asked, state.cut = at, -1
-	if !pc.IsInLinkLabel() {
+	if !pc.IsInLinkLabel() && state.mayReadLiteralAddress(block.Source(), segment) {
 		if link := readLiteralAddress(parent, block, pc, segment); link != nil {
 			return link
 		}
@@ -81,6 +82,33 @@ func (linkifyGuard) Parse(parent ast.Node, block text.Reader, pc parser.Context)
 	}
 	state.cut, state.cutHead = at, state.head
 	return nil
+}
+
+// A direct literal address needs an @, a scheme colon, or the dot in www.
+// Search for that bound once per source line segment, including when the parser
+// moves back before the start of the previous search.
+func (state *linkifyBlock) mayReadLiteralAddress(source []byte, segment text.Segment) bool {
+	if state.literalStop != segment.Stop || state.literalStart > segment.Start {
+		state.literalStart, state.literalStop = segment.Start, segment.Stop
+		state.lastLiteralMarker = segment.Start + lastLiteralMarker(source[segment.Start:segment.Stop])
+	}
+	return segment.Start <= state.lastLiteralMarker
+}
+
+func lastLiteralMarker(line []byte) int {
+	last := max(bytes.LastIndexByte(line, '@'), bytes.LastIndexByte(line, ':'))
+	for end := len(line); end > last+1; {
+		dot := bytes.LastIndexByte(line[last+1:end], '.')
+		if dot < 0 {
+			break
+		}
+		dot += last + 1
+		if dot >= 3 && literalURLPrefix(line[dot-3:dot+1]) {
+			return dot
+		}
+		end = dot
+	}
+	return last
 }
 
 func (state *linkifyBlock) settle() {
