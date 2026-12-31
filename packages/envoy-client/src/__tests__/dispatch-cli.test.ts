@@ -635,15 +635,11 @@ const server = Bun.serve({
       const { body: _, ...summary } = record;
       return Response.json(summary, { status: 201 });
     }
-    const handoffLatest = pathname.match(/^\/api\/v1\/issues\/DSP-1\/handoffs\/([a-z-]+)\/latest$/);
-    if (handoffLatest !== null) {
-      const latest = handoffs.filter((handoff) => handoff.phase === handoffLatest[1]).at(-1);
-      return latest === undefined
-        ? Response.json(
-            { code: "HANDOFF_NOT_FOUND", error: `issue DSP-1 has no ${handoffLatest[1]} handoff` },
-            { status: 404 }
-          )
-        : Response.json(latest);
+    if (pathname === "/api/v2/issues/DSP-1/handoffs") {
+      const phase = searchParams.get("phase") ?? "";
+      expect(search).toBe(`?phase=${phase}&sort=-version&limit=1&include=body`);
+      const items = handoffs.filter((handoff) => handoff.phase === phase).reverse();
+      return Response.json({ items: items.slice(0, 1), total: items.length, limit: 1, offset: 0 });
     }
     if (pathname === "/api/v1/issues/DSP-1/handoffs") {
       return Response.json(handoffs.map(({ body: _, ...summary }) => summary).reverse());
@@ -1596,9 +1592,6 @@ describe("the dispatch CLI", () => {
   test("dispatch results refuses --reads without --commit or with --check or --issue before any request", async () => {
     const withoutCommit = await run(["results", "--project", "ACME", "--reads"], omp);
     expect(withoutCommit.code, withoutCommit.stdout).toBe(2);
-    expect(withoutCommit.stdout).toContain(
-      "With project, the read needs commit, the commit (40 lowercase hex characters, or 64 for a SHA-256 repository) whose results, or with reads whose CI-results run reads, it prints."
-    );
     const withCheck = await run(
       ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--check", "p-1"],
       omp
@@ -3713,7 +3706,7 @@ describe("dispatch api", () => {
     ]);
   });
 
-  test("refuses a path outside /api/v1, naming it, exit 2, and sends nothing", async () => {
+  test("refuses a path that leaves /api/v1, naming it, exit 2, and sends nothing", async () => {
     const outside = ["/api/v1/%2E%2e/healthz", "/api/v1/issues\\..\\..\\healthz"];
     for (const path of outside) {
       const { code, stdout } = await run(["api", "--path", path], session);

@@ -12,7 +12,6 @@ import { isArtifactDeleted } from "./client";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
-  architectureSourcesQuery,
   artifactReviewsQuery,
   inboxKey,
   inboxThreadsKey,
@@ -481,6 +480,12 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
     targets.push({ queryKey: ["comment", id] });
     if (event.type === "comment.edited" || event.type === "comment.deleted") {
       targets.push(...itemBlockReads("comment", id));
+    }
+    if (event.type === "comment.delivery") {
+      targets.push({
+        queryKey: ["comment"],
+        when: (data) => rowsOf(field(data, "replies")).some((reply) => field(reply, "id") === id),
+      });
     }
   }
   const found =
@@ -1342,7 +1347,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       throw new Error("project event is missing its project");
     }
     return [
-      { queryKey: architectureSourcesQuery().queryKey },
       { queryKey: projectArchitectureSourcesQuery(event.project).queryKey },
       { queryKey: ["components", event.project] },
       { queryKey: ["architecture", event.project] },

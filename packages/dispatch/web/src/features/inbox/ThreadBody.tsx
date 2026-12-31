@@ -111,6 +111,7 @@ import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ApprovalLines } from "./ReadingPaneHead";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
+import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
 import { UnreadDot } from "./UnreadDot";
@@ -679,7 +680,10 @@ function CommentThreadBody({
         : { artifact: owner.artifactId },
     (read?.replies?.at(-1) ?? read?.comment)?.created_at
   );
-  const replies = useMemo(() => (read?.replies ?? []).map(commentTurn), [read?.replies]);
+  const replies = useMemo(
+    () => (read?.replies ?? []).map((reply) => commentTurn(reply, thread.thread_id)),
+    [read?.replies, thread.thread_id]
+  );
   const root = read?.comment;
   return (
     <QuotableReplyThread
@@ -718,7 +722,7 @@ function CommentThreadBody({
       markNewest={markNewest}
       openAtFirstUnread={openAtFirstUnread}
       replies={replies}
-      root={root === undefined ? undefined : commentTurn(root)}
+      root={root === undefined ? undefined : commentTurn(root, thread.thread_id)}
       sending={sending}
       thread={thread}
       turnActions={turnActions}
@@ -726,7 +730,9 @@ function CommentThreadBody({
   );
 }
 
-function commentTurn(comment: CommentWithTrees): ThreadTurn {
+function commentTurn(comment: CommentWithTrees, threadId: string): ThreadTurn {
+  const suggestion = comment.suggestion === null ? null : <TurnSuggestion comment={comment} />;
+  const failures = threadMentionFailures(comment, { reads: [commentQuery(threadId).queryKey] });
   return {
     author: comment.author,
     body: comment.body,
@@ -738,7 +744,18 @@ function commentTurn(comment: CommentWithTrees): ThreadTurn {
     kind: "comment",
     questionDocument: comment.question_document,
     tree: comment.body_tree,
-    ...(comment.suggestion === null ? {} : { note: <TurnSuggestion comment={comment} /> }),
+    ...(failures === null
+      ? suggestion === null
+        ? {}
+        : { note: suggestion }
+      : {
+          note: (
+            <>
+              {suggestion}
+              {failures}
+            </>
+          ),
+        }),
   };
 }
 

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import type { Actor, AgentStateRow, MessageDeliveryMode } from "../../api/types";
+import type { Actor, MessageDeliveryMode } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
@@ -13,6 +13,7 @@ import { type AgentPart, AgentParts } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
 import {
+  capabilitiesForTarget,
   duplicateText,
   isSafeRetry,
   MODE_LABELS,
@@ -23,23 +24,6 @@ import {
 import { deliveryHeadline, failedText, type TargetedMessageAttempt } from "./delivery-headline";
 import { ReplyButton } from "./ReplyButton";
 import { useTabAgents } from "./tab-values";
-
-export function capabilitiesForTarget(
-  target: string | null | undefined,
-  agents: readonly Pick<AgentStateRow, "capabilities" | "roles" | "session_id">[] | undefined
-): readonly string[] | undefined {
-  if (target === null || target === undefined || agents === undefined) return undefined;
-  if (target.startsWith("session:")) {
-    const held = agents.find((agent) => `session:${agent.session_id}` === target);
-    return held === undefined ? undefined : (held.capabilities ?? []);
-  }
-  if (target.startsWith("role:")) {
-    const role = target.slice("role:".length);
-    const held = agents.find((agent) => (agent.roles ?? []).includes(role));
-    return held === undefined ? undefined : (held.capabilities ?? []);
-  }
-  return undefined;
-}
 
 export type RetryCapabilities =
   | { readonly judged: readonly string[] | undefined }
@@ -246,7 +230,7 @@ export function TargetedMessageCard({
         {header}
         <div className="min-w-0 flex-1">{body}</div>
         {onReply === undefined || deleted !== null ? null : (
-          <ReplyButton className="self-start" disabled={replyDisabled} onClick={onReply} />
+          <ReplyButton disabled={replyDisabled} onClick={onReply} />
         )}
       </div>
       <DeliveryStatus

@@ -42,6 +42,7 @@ type ComparisonReader struct {
 	server            *Server
 	words             CheckWordsMemo
 	readOnly          bool
+	resultBases       bool
 	at                string
 	repos             map[string]RepositoryAnswer
 	defaults          map[string]defaultBranchAnswer
@@ -57,11 +58,11 @@ type ComparisonReader struct {
 	afterMerges       map[[2]string]afterMergeSelection
 	containingMerges  map[[2]string][]workflowstore.ContainingMerge
 	landingSets       map[[2]string]mergeSet
-	merges            map[[3]string]mergeAnswer
 	holdAnswers       map[[3]string]delivery.HoldAnswer
 	readThroughs      map[[3]string]struct{}
 	commits           map[[3]string]comparedBranchCommit
 	exactCommits      map[[3]string]delivery.BranchAnswer
+	recordedBranches  map[[2]string]recordedBranchHead
 	branchFetches     map[[3]string]*delivery.BranchComparison
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
 	wholeReads        []delivery.CIWholeRead
@@ -159,7 +160,6 @@ func NewComparisonReader(s *Server, at string, readOnly bool, repos map[string]R
 		mergeSets:      map[[2]string]mergeSet{},
 		afterMerges:    map[[2]string]afterMergeSelection{},
 		landingSets:    map[[2]string]mergeSet{},
-		merges:         map[[3]string]mergeAnswer{},
 		holdAnswers:    map[[3]string]delivery.HoldAnswer{},
 		readThroughs:   map[[3]string]struct{}{},
 		commits:        map[[3]string]comparedBranchCommit{},
@@ -306,7 +306,6 @@ func (c *ComparisonReader) clearHeadComparisons() {
 	clear(c.mergeSets)
 	clear(c.afterMerges)
 	clear(c.landingSets)
-	clear(c.merges)
 	c.headGeneration = c.fills.generation
 }
 
@@ -452,7 +451,7 @@ func (c *ComparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 		merge.state = mergeNotAsked
 	case len(set.pulls) == 0:
 	default:
-		merge = c.mergeOn(ctx, check.IssueKey, repo, defaultBranch, linked)
+		merge = c.defaultBranchMerge(ctx, check.IssueKey, repo, defaultBranch, linked, set.pulls)
 	}
 	compared := branchComparison(defaultBranch, merge)
 	if linked {

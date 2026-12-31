@@ -727,10 +727,11 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
 	if s.Deps.ResultsGitHubForAPI() != nil {
-		if err := s.TakeResultsRead(ctx); err != nil {
+		release, err := s.checkReads.take(ctx)
+		if err != nil {
 			return nil, err
 		}
-		defer func() { <-s.ResultsReads }()
+		defer release()
 	}
 	var repo *string
 	if inputs.basis.repo != "" {
