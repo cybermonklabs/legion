@@ -14,6 +14,14 @@ load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
 harness_test(
+    name = "dispatch_build_test_test",
+    size = "small",
+    src = "dispatch-build-test.test.sh",
+    data = ["dispatch-build-test.sh"],
+    tags = ["block-network"],
+)
+
+harness_test(
     name = "scoped_daemon_proof_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",

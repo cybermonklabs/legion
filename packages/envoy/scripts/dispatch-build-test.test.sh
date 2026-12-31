@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script=$PWD/packages/envoy/scripts/dispatch-build-test.sh
+work=${TEST_TMPDIR:?Bazel sets TEST_TMPDIR}/dispatch-build-test
+rm -rf "$work"
+mkdir -p "$work/srcdir" "$work/tmpdir"
+record=$work/record
+failed=0
+passed=0
+
+cat > "$work/wrapper" <<'EOF'
+#!/usr/bin/env bash
+{
+  echo "total=${TEST_TOTAL_SHARDS-unset} index=${TEST_SHARD_INDEX-unset}"
+  printf '%s\n' "$@"
+} > "$RECORD"
+EOF
+cat > "$work/inner" <<'EOF'
+#!/usr/bin/env bash
+[[ $1 == -test.list && $# == 2 ]] || exit 3
+[[ -z ${TEST_TOTAL_SHARDS+set}${TEST_SHARD_INDEX+set}${TEST_SHARD_STATUS_FILE+set} ]] || exit 4
+for name in TestDedicated TestPartner TestOther; do
+  [[ ! $name =~ $2 ]] || echo "$name"
+done
+EOF
+chmod +x "$work/wrapper" "$work/inner"
+
+tagged=(--tagged tagged-tests twobuild packages/envoy/cmd/dispatch)
+inner_args=()
+run() {
+  local -a environment=()
+  while [[ $1 == *=* ]]; do
+    environment+=("$1")
+    shift
+  done
+  rm -f "$record"
+  env -i PATH="$PATH" RECORD="$record" TEST_SRCDIR="$work/srcdir" TEST_TMPDIR="$work/tmpdir" ${environment[@]+"${environment[@]}"} \
+    bash "$script" --wrapper "$work/wrapper" "$@" "$work/inner" ${inner_args[@]+"${inner_args[@]}"} -test.v > "$work/out" 2>&1
+}
+
+sharded() {
+  local dedicated=$1 index=$2 total=$3
+  shift 3
+  run DISPATCH_TWOBUILD_DEDICATED_TESTS="$dedicated" TEST_TOTAL_SHARDS="$total" TEST_SHARD_INDEX="$index" \
+    TEST_SHARD_STATUS_FILE="$work/status" "$@" "${tagged[@]}"
+}
+
+fail() {
+  echo "FAIL $1: $2" >&2
+  sed 's/^/  | /' "$work/out" >&2
+  failed=1
+}
+
+expect_run() {
+  local name=$1 shards=$2 filter=$3 status=$4 actual
+  if ((status != 0)); then
+    fail "$name" "exit $status, want 0"
+    return
+  fi
+  actual=$(sed -n 1p "$record")
+  if [[ $actual != "$shards" ]]; then
+    fail "$name" "the wrapper saw $actual, want $shards"
+    return
+  fi
+  actual=$(tail -n 3 "$record" | paste -sd ' ')
+  if [[ $actual != "$filter -test.v" ]]; then
+    fail "$name" "the wrapper's last arguments are $actual, want $filter -test.v"
+    return
+  fi
+  if (($(grep -cx -- -test.skip "$record") > 1)); then
+    fail "$name" "the wrapper got more than one -test.skip, and Go keeps only the last"
+    return
+  fi
+  echo "ok $name"
+  passed=$((passed + 1))
+}
+
+expect_refusal() {
+  local name=$1 status=$2 message=$3 code=$4
+  if ((code != status)); then
+    fail "$name" "exit $code, want $status"
+  elif ! grep -qF -- "$message" "$work/out"; then
+    fail "$name" "the output does not say: $message"
+  elif [[ -e $record ]]; then
+    fail "$name" "the wrapper ran"
+  else
+    echo "ok $name"
+    passed=$((passed + 1))
+  fi
+}
+
+code=0
+inner_args=(-test.skip '^(TestOne|TestTwo)$')
+run "${tagged[@]}" || code=$?
+expect_run an-unsharded-run-passes-the-inners-skip-on "total=unset index=unset" "-test.skip ^(TestOne|TestTwo)\$" "$code"
+
+code=0
+inner_args=(-test.skip '^(TestSkipped)$')
+run DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated "${tagged[@]}" || code=$?
+expect_run an-unsharded-run-ignores-the-dedicated-tests "total=unset index=unset" "-test.skip ^(TestSkipped)\$" "$code"
+
+code=0
+inner_args=()
+run "${tagged[@]}" || code=$?
+expect_run a-run-without-a-skip-skips-nothing "total=unset index=unset" "packages/envoy/cmd/dispatch $work/inner" "$code"
+
+inner_args=(-test.skip '^(TestSkipped)$')
+code=0
+sharded TestDedicated 2 3 || code=$?
+expect_run an-undedicated-shard-skips-the-dedicated-and-the-inners-skipped-tests "total=2 index=1" \
+  "-test.skip ^(TestDedicated|TestSkipped)\$" "$code"
+
+inner_args=(--test.skip '^(TestSkipped)$')
+code=0
+sharded TestDedicated 2 3 || code=$?
+expect_run an-undedicated-shard-merges-a-two-dash-skip-too "total=2 index=1" \
+  "-test.skip ^(TestDedicated|TestSkipped)\$" "$code"
+inner_args=(-test.skip '^(TestSkipped)$')
+
+code=0
+sharded TestDedicated 1 3 || code=$?
+expect_run the-first-undedicated-shard-is-the-pools-first "total=2 index=0" \
+  "-test.skip ^(TestDedicated|TestSkipped)\$" "$code"
+
+code=0
+sharded TestDedicated 0 3 || code=$?
+expect_run a-dedicated-shard-runs-its-test-alone "total=unset index=unset" "-test.run ^(TestDedicated)\$" "$code"
+
+code=0
+sharded TestOther,TestDedicated+TestPartner 1 4 || code=$?
+expect_run a-dedicated-group-runs-each-of-its-tests-in-one-shard "total=unset index=unset" \
+  "-test.run ^(TestDedicated|TestPartner)\$" "$code"
+
+code=0
+sharded TestDedicated+TestPartner,TestOther 3 4 || code=$?
+expect_run an-undedicated-shard-skips-every-test-of-every-group "total=2 index=1" \
+  "-test.skip ^(TestDedicated|TestPartner|TestOther|TestSkipped)\$" "$code"
+
+code=0
+sharded TestDedicated+TestMissing 0 4 || code=$?
+expect_refusal a-group-naming-a-test-the-inner-lacks-runs-nothing 1 \
+  "declares no dedicated test named TestMissing" "$code"
+
+usage="usage: dispatch-build-test.sh"
+refuse() {
+  local name=$1 code=0
+  shift
+  run "$@" || code=$?
+  expect_refusal "$name" 2 "$usage" "$code"
+}
+shard=(TEST_TOTAL_SHARDS=3 TEST_SHARD_INDEX=2 TEST_SHARD_STATUS_FILE="$work/status")
+inner_args=(-test.skip '^(TestDedicated)$')
+refuse a-name-both-dedicated-and-skipped "${shard[@]}" DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated "${tagged[@]}"
+inner_args=(-test.skip '^(TestSkipped)$')
+refuse a-skipped-name-in-a-group "${shard[@]}" DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated+TestSkipped "${tagged[@]}"
+inner_args=()
+refuse a-name-in-two-groups "${shard[@]}" DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated,TestPartner+TestDedicated "${tagged[@]}"
+refuse an-empty-name-in-a-group "${shard[@]}" DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated++TestPartner "${tagged[@]}"
+refuse no-shard-left-for-the-other-tests "${shard[@]}" DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated,TestPartner,TestOther "${tagged[@]}"
+refuse an-index-past-the-last-shard TEST_TOTAL_SHARDS=3 TEST_SHARD_INDEX=3 TEST_SHARD_STATUS_FILE="$work/status" \
+  DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated "${tagged[@]}"
+refuse a-sharded-run-of-one-named-test "${shard[@]}" DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated --check check --test TestOne
+for skip in "-test.skip ^(TestOne)\$ -test.skip ^(TestTwo)\$" "-test.skip ^(TestOne)\$ --test.skip ^(TestTwo)\$" "-test.skip=^(TestOne)\$" "--test.skip=^(TestOne)\$" "-test.skip TestOne" "-test.skip ^(TestOne|)\$" "-test.skip"; do
+  read -r -a inner_args <<< "$skip"
+  refuse "a-sharded-run-refuses-the-inner-skip:$skip" "${shard[@]}" DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated "${tagged[@]}"
+done
+
+echo "$passed checks passed"
+exit "$failed"

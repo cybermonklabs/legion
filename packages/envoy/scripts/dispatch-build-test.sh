@@ -93,37 +93,52 @@ fi
 filter=()
 [[ -z "$test" ]] || filter=(-test.run "^$test\$")
 
-skipped=${DISPATCH_TWOBUILD_SKIPPED_TESTS:-}
-if [[ -n "$skipped" ]]; then
-  [[ -z "$test" && $skipped =~ ^Test[A-Za-z0-9_]+(,Test[A-Za-z0-9_]+)*$ ]] || usage
-  filter=(-test.skip "^(${skipped//,/|})\$")
-fi
-
 dedicated=${DISPATCH_TWOBUILD_DEDICATED_TESTS:-}
 if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
-  [[ -z "$test" && $dedicated =~ ^Test[A-Za-z0-9_]+(,Test[A-Za-z0-9_]+)*$ &&
+  [[ -z "$test" && $dedicated =~ ^Test[A-Za-z0-9_]+([,+]Test[A-Za-z0-9_]+)*$ &&
     $TEST_TOTAL_SHARDS =~ ^[1-9][0-9]*$ && ${TEST_SHARD_INDEX:-} =~ ^(0|[1-9][0-9]*)$ ]] || usage
-  IFS=, read -r -a cases <<< "$dedicated"
-  count=${#cases[@]}
+  skip_pattern='^\^[(](Test[A-Za-z0-9_]+([|]Test[A-Za-z0-9_]+)*)[)][$]$'
+  skipped=
+  arguments=()
+  while (($# > 0)); do
+    case "$1" in
+      -test.skip | --test.skip)
+        (($# >= 2)) && [[ -z "$skipped" && $2 =~ $skip_pattern ]] || usage
+        skipped=${BASH_REMATCH[1]}
+        shift 2
+        ;;
+      -test.skip=* | --test.skip=*) usage ;;
+      *)
+        arguments+=("$1")
+        shift
+        ;;
+    esac
+  done
+  set -- ${arguments[@]+"${arguments[@]}"}
+  IFS=, read -r -a groups <<< "$dedicated"
+  count=${#groups[@]}
   ((TEST_TOTAL_SHARDS > count && TEST_SHARD_INDEX < TEST_TOTAL_SHARDS)) || usage
   declare -A seen=()
-  for name in "${cases[@]}"; do
-    [[ ! -v seen[$name] && ,$skipped, != *,$name,* ]] || usage
+  for name in ${dedicated//[,+]/ }; do
+    [[ ! -v seen[$name] && "|$skipped|" != *"|$name|"* ]] || usage
     seen[$name]=1
   done
   : > "${TEST_SHARD_STATUS_FILE:?Bazel requires a shard status file}"
   if ((TEST_SHARD_INDEX < count)); then
-    name=${cases[TEST_SHARD_INDEX]}
+    names=${groups[TEST_SHARD_INDEX]//+/|}
     unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
-    listed=$(GO_TEST_WRAP=0 "$inner" -test.list "^$name\$")
-    if [[ $'\n'$listed$'\n' != *$'\n'$name$'\n'* ]]; then
-      echo "dispatch-build-test.sh: the inner declares no dedicated test named $name" >&2
-      exit 1
-    fi
-    filter=(-test.run "^$name\$")
+    listed=$(GO_TEST_WRAP=0 "$inner" -test.list "^($names)\$")
+    for name in ${names//|/ }; do
+      if [[ $'\n'$listed$'\n' != *$'\n'$name$'\n'* ]]; then
+        echo "dispatch-build-test.sh: the inner declares no dedicated test named $name" >&2
+        exit 1
+      fi
+    done
+    filter=(-test.run "^($names)\$")
   else
     export TEST_TOTAL_SHARDS=$((TEST_TOTAL_SHARDS - count)) TEST_SHARD_INDEX=$((TEST_SHARD_INDEX - count))
-    filter=(-test.skip "^(${dedicated//,/|}${skipped:+|${skipped//,/|}})\$")
+    names=${dedicated//[,+]/|}
+    filter=(-test.skip "^($names${skipped:+|$skipped})\$")
   fi
 fi
 exec "$wrapper" ${wrapper_args[@]+"${wrapper_args[@]}"} "$inner" ${filter[@]+"${filter[@]}"} "$@"

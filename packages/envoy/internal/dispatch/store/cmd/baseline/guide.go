@@ -649,7 +649,9 @@ var testsOfACut = []string{
 	"//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test",
 	"//packages/envoy/cmd/dispatch:dispatch_basebuild_test",
 	"//packages/envoy/cmd/dispatch:dispatch_previous_schema_test",
+	"//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_documents_test",
 	"//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
+	"//packages/envoy/cmd/dispatch:dispatch_twobuild_same_documents_test",
 	"//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
 	storeTest,
 }

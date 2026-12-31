@@ -1804,13 +1804,66 @@ dispatch_planted_migration_builds(
 )
 
 # keep
-_TWOBUILD_LONG_CASES = [
-    "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
-    "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
-    "TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone",
-    "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
-    "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
-    "TestTwoBuildsPassMessagesBothWays",
+_TWOBUILD_PREVIOUS_DEDICATED = [
+    [
+        "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
+        "TestTheRegistrationTriggerReadsBothBuildsRegistrations",
+        "TestTheReleaseBeforesScannerAndTheHeadsHoldStoreEachResultOnce",
+    ],
+    ["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"],
+    ["TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration"],
+    ["TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll"],
+    ["TestTwoBuildsPassMessagesBothWays"],
+    ["TestADeadMarkOfTheHeadStaysFailedAfterARollback"],
+    [
+        "TestARollbackToTheReleaseBeforeKeepsEveryItem",
+        "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
+        "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
+    ],
+    [
+        "TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce",
+        "TestTwoReleasesEditAPictureAfterEachOther",
+        "TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime",
+    ],
+    [
+        "TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone",
+        "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
+    ],
+    [
+        "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
+        "TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource",
+    ],
+    [
+        "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
+        "TestTheActivationReconcilesTheQueueWithTheOldShape",
+    ],
+    ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
+    [
+        "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
+        "TestTwoBuildsRoomWritersExcludeEachOther",
+    ],
+]
+
+# keep
+_TWOBUILD_SAME_DEDICATED = [
+    ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
+    ["TestTwoBuildsRoomWritersExcludeEachOther"],
+    ["TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt"],
+    [
+        "TestTwoReleasesEditAPictureAfterEachOther",
+        "TestADeadMarkOfTheHeadStaysFailedAfterARollback",
+        "TestARollbackToTheReleaseBeforeKeepsEveryItem",
+        "TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce",
+        "TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime",
+        "TestTheActivationReconcilesTheQueueWithTheOldShape",
+        "TestTheRegistrationTriggerReadsBothBuildsRegistrations",
+        "TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource",
+        "TestTheReleaseBeforesScannerAndTheHeadsHoldStoreEachResultOnce",
+    ],
+    [
+        "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
+        "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
+    ],
 ]
 
 # keep
@@ -1820,6 +1873,10 @@ _TWOBUILD_DOCUMENTS = "TestTwoBuildsReadAndEditEachOthersDocuments"
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     size = "medium",
+    args = [
+        "-test.skip",
+        anchored([_TWOBUILD_DOCUMENTS]),
+    ],
     builds = {
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
         "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
@@ -1831,17 +1888,7 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
-            "TestADeadMarkOfTheHeadStaysFailedAfterARollback",
-            "TestARollbackToTheReleaseBeforeKeepsEveryItem",
-            "TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce",
-            "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
-            "TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource",
-            "TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone",
-            "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
-            "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
-        ]),
-        DISPATCH_TWOBUILD_SKIPPED_TESTS = _TWOBUILD_DOCUMENTS,
+        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(["+".join(group) for group in _TWOBUILD_PREVIOUS_DEDICATED]),
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres_dispatch_cold_start"],
@@ -1962,6 +2009,10 @@ dispatch_build_test(
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",
     size = "medium",
+    args = [
+        "-test.skip",
+        anchored([_TWOBUILD_DOCUMENTS]),
+    ],
     builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_test.tsv",
     data = _CURRENT_DATA,
@@ -1970,8 +2021,7 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
-        DISPATCH_TWOBUILD_SKIPPED_TESTS = _TWOBUILD_DOCUMENTS,
+        DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(["+".join(group) for group in _TWOBUILD_SAME_DEDICATED]),
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres_dispatch_cold_start"],
