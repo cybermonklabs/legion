@@ -240,6 +240,30 @@ test("the highlighted row stays in the list's view when agents that come later m
   await waitFor(() => expect(shown).toHaveBeenCalledWith({ block: "nearest" }));
 });
 
+test("as the window changes its height, a list keeps the highlighted row in its view, and a list that the person scrolled by hand stays where it is", async () => {
+  const user = userOnFakeClock();
+  await type(user, renderThread(), "@");
+  await waitFor(() => expect(drawnRows()).toContain("Agents: Planner"));
+  const list = screen.getByRole("listbox", { name: "References" });
+  const chosen = screen.getByRole("option", { selected: true });
+  let foot = 208;
+  const seen = () =>
+    Math.max(0, Number.parseFloat(list.style.getPropertyValue("--available-height")));
+  Object.defineProperty(list, "clientHeight", { get: seen });
+  list.getBoundingClientRect = () => new DOMRect(0, foot - seen(), 300, seen());
+  chosen.getBoundingClientRect = () =>
+    new DOMRect(0, foot - seen() + 150 - list.scrollTop, 300, 40);
+  const resizeTo = (next: number) => {
+    foot = next;
+    fireEvent(window, new Event("resize"));
+    return { height: seen(), scrolled: list.scrollTop };
+  };
+  expect(resizeTo(208)).toEqual({ height: 200, scrolled: 0 });
+  expect(resizeTo(108)).toEqual({ height: 100, scrolled: 90 });
+  list.scrollTop = 0;
+  expect(resizeTo(128)).toEqual({ height: 120, scrolled: 0 });
+});
+
 test("this box offers an issue's message as every box does, and asks the search for every kind", async () => {
   const user = userOnFakeClock();
   const input = renderThread();

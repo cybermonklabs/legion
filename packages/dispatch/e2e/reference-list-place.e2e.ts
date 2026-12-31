@@ -67,7 +67,24 @@ async function newIssueSpec(page: Page): Promise<Locator> {
     .getByRole("textbox", { name: "Spec (optional)" });
 }
 
+const LONG_QUESTION = Array.from({ length: 40 }, (_, at) => `Reason ${at + 1}.`).join("\n\n");
+
 const lastRow = (list: Locator) => list.getByRole("option").last();
+
+const topOf = (box: Locator) =>
+  box.evaluate((node) => Math.round(node.getBoundingClientRect().top));
+
+async function whereItRests(box: Locator): Promise<number> {
+  let last = await topOf(box);
+  await expect
+    .poll(async () => {
+      const before = last;
+      last = await topOf(box);
+      return last === before;
+    })
+    .toBe(true);
+  return last;
+}
 
 function seenOfTheField(field: Locator): Promise<{ lastLine: boolean; whole: boolean }> {
   return field.evaluate((node: HTMLTextAreaElement) => {
@@ -203,13 +220,11 @@ test("rows that come late bring the longer list into the window, but not once th
   const release = () => {
     for (const go of held.splice(0)) go();
   };
-  const question = Array.from({ length: 40 }, (_, at) => `Reason ${at + 1}.`).join("\n\n");
-  const card = await answerCard(page, question);
+  const card = await answerCard(page, LONG_QUESTION);
   const lamps = await createIssue({ project: "CORE", title: "Quayside lamps" });
   await searchable("quayside", "issue", lamps.key);
   await page.setViewportSize({ height: 700, width: 1280 });
   const field = card.getByLabel("Your answer");
-  const top = () => field.evaluate((node) => Math.round(node.getBoundingClientRect().top));
   for (const { away, late, text } of [
     { away: false, late: "Hal", text: "@" },
     { away: true, late: "Hal", text: "@" },
@@ -218,25 +233,59 @@ test("rows that come late bring the longer list into the window, but not once th
     await page.reload();
     const list = await openFresh(field, text);
     await expect(list.getByRole("option", { name: late })).toHaveCount(0);
-    const opened = await top();
+    const opened = await topOf(field);
     if (away) {
       await page.mouse.move(640, 200);
       await page.mouse.wheel(0, -500);
-      await expect.poll(top).toBeGreaterThan(opened + 400);
+      await expect.poll(() => topOf(field)).toBeGreaterThan(opened + 400);
       await expect(list).not.toBeInViewport();
     }
-    let last = await top();
-    await expect
-      .poll(async () => {
-        const before = last;
-        last = await top();
-        return last === before;
-      })
-      .toBe(true);
+    const rests = await whereItRests(field);
     release();
     await expect(list.getByRole("option", { name: late })).toBeAttached();
-    if (away) expect(await top(), text).toBe(last);
+    if (away) expect(await topOf(field), text).toBe(rests);
     else await expect(list).toBeInViewport({ ratio: 0.99 });
+  }
+});
+
+// SLOW(>=2s): in each of two windows the list is opened twice, and scrolled out of the window each time.
+test("an arrow key brings the chosen row of an answer box's list back into sight once the reader has scrolled it out of the window, where the Comment form stays at the top", async ({
+  page,
+}) => {
+  const { issue } = await seedAsk(LONG_QUESTION);
+  const ask = await createAsk(issue.key, { question: "Which release path?" }, asSession(ada));
+  await createAsk(issue.key, { question: LONG_QUESTION }, asSession(ada));
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const field = page
+    .locator("#issue-conversation-panel")
+    .getByTestId(`ask-${ask.id}`)
+    .getByLabel("Your answer");
+  await expect(field).toBeVisible();
+  const chosen = highlightedRow(refPicker(page));
+  const hidden = () => hiddenParts(chosen);
+  for (const { font, height, width } of [
+    { font: 16, height: 390, width: 844 },
+    { font: 32, height: 700, width: 1280 },
+  ]) {
+    await page.setViewportSize({ height, width });
+    await setDefaultFont(page, font);
+    await page.mouse.move(width / 2, 20);
+    for (const { by, to } of [
+      { by: -700, to: "below the window" },
+      { by: 700, to: "above the window" },
+    ]) {
+      const where = `${width}x${height}, ${font} px, ${to}`;
+      const list = await openFresh(field, "@");
+      await expect(list.getByRole("option", { name: "Hal" }), where).toBeAttached();
+      await expect.poll(hidden, { message: where }).toEqual([]);
+      await page.mouse.wheel(0, by);
+      await expect.poll(hidden, { message: where }).toEqual(["foot", "head", "middle"]);
+      await whereItRests(field);
+      for (const key of ["ArrowDown", "ArrowUp"]) {
+        await page.keyboard.press(key);
+        await expect.poll(hidden, { message: `${where}, ${key}` }).toEqual([]);
+      }
+    }
   }
 });
 

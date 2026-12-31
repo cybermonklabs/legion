@@ -63,12 +63,19 @@ const WRITING = dispatchWritingBox("agent-live-composer", "agent-message");
 
 const EDGE_PX = 8;
 
+function isSeenIn(list: HTMLElement, row: HTMLElement): boolean {
+  const { bottom, top } = list.getBoundingClientRect();
+  const at = row.getBoundingClientRect();
+  return at.bottom > top && at.top < bottom;
+}
+
 function keepInSight(list: HTMLElement | null): (() => void) | undefined {
   if (list === null) return undefined;
   const fit = () => {
-    list.style.setProperty("--available-height", `${roomOver(list) - EDGE_PX}px`);
     const chosen = list.querySelector<HTMLElement>('[role="option"][aria-selected="true"]');
-    if (chosen !== null) showInList(chosen);
+    const seen = chosen !== null && isSeenIn(list, chosen);
+    list.style.setProperty("--available-height", `${roomOver(list) - EDGE_PX}px`);
+    if (seen) showInList(chosen);
   };
   fit();
   const sizes = new ResizeObserver(fit);

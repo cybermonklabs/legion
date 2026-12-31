@@ -154,8 +154,7 @@ export function useListUnderField({
     const last = shown.current;
     if (
       last === undefined ||
-      last.layoutAbove !== layoutAbove ||
-      (last.height !== box.offsetHeight && !readerLeft())
+      ((last.layoutAbove !== layoutAbove || last.height !== box.offsetHeight) && !readerLeft())
     )
       show();
   });
@@ -185,7 +184,10 @@ export function useListUnderField({
     };
   }, [field, list, open, readerLeft]);
   return useCallback(
-    (moved) => shown.current?.whole === true && (moved || !readerLeft()),
+    (moved) => {
+      const last = shown.current;
+      return last !== undefined && (readerLeft() ? moved : last.whole);
+    },
     [readerLeft]
   );
 }
