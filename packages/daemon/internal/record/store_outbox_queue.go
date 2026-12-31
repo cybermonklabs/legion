@@ -260,6 +260,20 @@ func (s *Postgres) DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue
 	return nil
 }
 
+// DropWaitingLeftHandOver deletes the hand-over of issue at tree and linger that a root's done
+// queued for a member whose Dispatch parent was outside the tree (StatusWrite.HandOverLeft), where
+// no lane holds the row to write it. It reports whether it deleted one.
+func (s *Postgres) DropWaitingLeftHandOver(ctx context.Context, tx pgx.Tx, issue, tree string, linger uint64) (bool, error) {
+	tag, err := tx.Exec(ctx, `delete from outbox where `+statusRowsSQL+` and payload->>'kind' = $3 and payload->>'handOverLeft' = 'true'
+		and payload->>'handOverTree' = $4 and (payload->>'handOverLinger')::bigint = $5
+		and (lease_until is null or lease_until <= now())`,
+		string(OutboxKindDispatchStatus), issue, string(HandOverStatusRow), tree, int64(linger))
+	if err != nil {
+		return false, fmt.Errorf("drop the waiting close-time hand-over of %s at %s, linger %d: %w", issue, tree, linger, err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 const statusRowsSQL = "kind = $1 and issue = $2 and (" + onlyLooksSQL + ") is not true"
 
 func (s *Postgres) dropStatusRows(ctx context.Context, tx pgx.Tx, which, issue string, args ...any) error {
