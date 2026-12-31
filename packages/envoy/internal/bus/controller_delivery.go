@@ -240,6 +240,8 @@ func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, eff
 			ack, sendErr = c.readDeliveryEffect(record, previous.Sequence+1, effect, true)
 		} else if !errors.Is(err, nats.ErrMsgNotFound) {
 			sendErr = errors.Join(ErrUnacknowledged, sendErr, err)
+		} else if storedByAnotherWrite(sendErr) {
+			ack, sendErr = c.readStoredDuplicate(record, effect, sendErr)
 		}
 	}
 	if result == DeliveryPermitCanceled && errors.Is(sendErr, ErrDeliveryPermitLost) {
@@ -372,4 +374,36 @@ func (c *Client) publishAutomaticEnvelope(ctx context.Context, session, subject 
 	return c.storeAutomaticDelivery(ctx, session, nats.Msg{Subject: subject, Header: header, Data: data}, item.ControllerDelivery == ControllerDeliveryArchitect, func(message *nats.Msg) error {
 		return c.fitForward(message, item, keep.OriginDropped)
 	}, forwardDeadline, beforePublish)
+}
+
+const jsAtomicPublishContainsDuplicateMessage = 10201
+
+const automaticDuplicateProbe = ControllerDeliveryDuplicates + "probe"
+
+func storedByAnotherWrite(err error) bool {
+	var apiErr *nats.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode == jsAtomicPublishContainsDuplicateMessage
+}
+
+func (c *Client) readStoredDuplicate(ctx context.Context, effect nats.Msg, refusal error) (StoredAck, error) {
+	messageID := effect.Header.Get(nats.MsgIdHdr)
+	probe := nats.Header{}
+	probe.Set(nats.MsgIdHdr, messageID)
+	probe.Set(nats.ExpectedStreamHdr, Stream)
+	probe.Set(nats.ExpectedLastMsgIdHdr, automaticDuplicateProbe+"."+uuid.NewString())
+	held, err := c.publishStoredRaw(ctx, automaticDuplicateProbe, nil, probe)
+	if err != nil || !held.Duplicate {
+		return StoredAck{}, errors.Join(refusal, err)
+	}
+	stored, err := c.storedMessage(ctx, struct {
+		Sequence uint64 `json:"seq"`
+	}{Sequence: held.Sequence}, leaderReadTry)
+	if err != nil {
+		return StoredAck{}, errors.Join(refusal, err)
+	}
+	header, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
+	if err != nil || stored.Subject != effect.Subject || stored.MsgID != messageID || header.Get(ControllerDeliveryEpochHeader) != "" {
+		return StoredAck{}, errors.Join(refusal, err)
+	}
+	return StoredAck{Sequence: stored.Sequence, Duplicate: true}, nil
 }

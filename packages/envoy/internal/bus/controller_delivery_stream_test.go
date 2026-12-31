@@ -198,3 +198,75 @@ func TestGuardedDeliveryRetryNeedsTheSameStoredEffectAndEpoch(t *testing.T) {
 		t.Fatalf("guarded retry changed the last stored copy: %+v, %v", last, err)
 	}
 }
+
+// TestAnAutomaticCopyTheStreamHoldsFromAPlainWriteIsADuplicate holds that an automatic copy whose
+// message ID the stream already holds for a copy no admission stored - a deliberate copy of the
+// same message to the same session, under the same key - is answered as a duplicate of that
+// stored copy, as a plain publish's duplicate is: the stream stores nothing again, and the copy's
+// permit is canceled, since it stored nothing.
+func TestAnAutomaticCopyTheStreamHoldsFromAPlainWriteIsADuplicate(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	ctx := testwait.Context(t)
+	client, err := ConnectOwningStream([]string{url}, answered(t, WithEnvironment(func(key string) (string, bool) {
+		if key == ControllerDeliveryGateEnvVar {
+			return "on", true
+		}
+		return "", false
+	}))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeClient(t, client) })
+	finished := make(chan DeliveryPermitResult, 4)
+	_, err = client.ServeControllerDelivery(ctx, func(_ context.Context, operation string, request []byte) ControllerDeliveryAnswer {
+		switch operation {
+		case ControllerDeliveryStateOperation:
+			encoded, _ := json.Marshal(listenerwire.ControllerDeliveryState{Epoch: 1})
+			return ControllerDeliveryAnswer{Value: encoded}
+		case ControllerDeliveryReserveOperation:
+			return ControllerDeliveryAnswer{Value: json.RawMessage(`{}`)}
+		case ControllerDeliveryFinishOperation:
+			var finish ControllerDeliveryFinishRequest
+			if err := json.Unmarshal(request, &finish); err != nil {
+				return ControllerDeliveryAnswer{Error: err.Error()}
+			}
+			finished <- finish.Result
+			return ControllerDeliveryAnswer{Value: json.RawMessage(`{}`)}
+		default:
+			return ControllerDeliveryAnswer{Error: "unexpected operation"}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Connection().Flush(); err != nil {
+		t.Fatal(err)
+	}
+	const recipient = "ses_holds_a_deliberate_copy"
+	subject := contracts.LegacyAgentSubject(recipient)
+	key := contracts.AgentSendDedupeKey(recipient, "c1:role:reviewer:steer")
+	messageID := ForwardMsgID(key, subject)
+	deliberate := contracts.Envelope{Topic: subject, Source: "dispatch", SourceEventID: "52", DedupeKey: key, EventID: "dispatch-52", Payload: "comment", IssuedAt: 1}
+	deliberate.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	if err := client.PublishStoredAs(ctx, subject, deliberate, messageID); err != nil {
+		t.Fatal(err)
+	}
+	held, err := client.LastStoredMessage(ctx, subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routine := deliberate
+	routine.Topic, routine.ControllerDelivery = contracts.RoleTopicPrefix+"reviewer", ControllerDeliveryRoutine
+	ack, err := client.PublishAutomaticEnvelope(ctx, recipient, subject, routine, messageID, Keep{})
+	if err != nil || !ack.Duplicate || ack.Sequence != held.Sequence {
+		t.Fatalf("the routine copy whose message ID %q the stream holds at %d was answered %+v, %v; want a duplicate of that copy",
+			messageID, held.Sequence, ack, err)
+	}
+	if last, err := client.LastStoredMessage(ctx, subject); err != nil || last.Sequence != held.Sequence {
+		t.Fatalf("the routine copy stored a second copy: the last is %+v, %v; want the deliberate copy at %d", last, err, held.Sequence)
+	}
+	if result := testwait.Receive(t, "the routine copy's permit result", finished); result != DeliveryPermitCanceled {
+		t.Fatalf("the routine copy's permit was settled %q, want %q: it stored nothing", result, DeliveryPermitCanceled)
+	}
+}
