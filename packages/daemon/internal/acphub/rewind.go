@@ -3,7 +3,6 @@ package acphub
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -63,7 +62,6 @@ func (h *Hub) Rewound(back Rewind, point Point) (messages []string) {
 	}
 	h.messages = slices.DeleteFunc(h.messages, func(m spoken) bool { return m.line >= from })
 	maps.DeleteFunc(h.cursors, func(_ string, place spoken) bool { return place.line >= from })
-	h.asking = asking{}
 	meta := metaOf(legionacp.KeyFrom, from)
 	maps.Copy(meta, writtenBy(back.Actor))
 	h.say(legionacp.SessionRewound{SessionUpdate: legionacp.UpdateSessionRewound, Cursor: back.Cursor, Meta: meta})
@@ -107,7 +105,7 @@ func (h *Hub) named(params json.RawMessage) json.RawMessage {
 func (h *Hub) placeOf(line aboutLine) (place spoken, found bool) {
 	after := func(m spoken) bool { return m.delivery != "" && m.delivery == h.asking.message }
 	if anchor := line.Update.Anchor; anchor.Kind == "user_message" && anchor.Position == "before" {
-		after = func(m spoken) bool { return m.session == line.Session && m.id == anchor.Message }
+		after = func(m spoken) bool { return m.id == anchor.Message }
 	}
 	for _, m := range h.messages {
 		if after(m) {
@@ -126,11 +124,7 @@ func (c *client) rewind(ctx context.Context, asked request) (any, *acp.RequestEr
 		return nil, invalid(err)
 	}
 	back := Rewind{Cursor: params.Cursor}
-	head, found := params.Meta[legionacp.KeyHeadSeq]
-	if !found {
-		return nil, invalid(errors.New(legionacp.KeyHeadSeq + " is missing"))
-	}
-	if err := json.Unmarshal(head, &back.Head); err != nil {
+	if err := json.Unmarshal(params.Meta[legionacp.KeyHeadSeq], &back.Head); err != nil {
 		return nil, invalid(fmt.Errorf("%s: %w", legionacp.KeyHeadSeq, err))
 	}
 	var refusal *acp.RequestError

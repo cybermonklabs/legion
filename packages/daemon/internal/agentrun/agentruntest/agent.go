@@ -435,7 +435,13 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			copied.Settings[first.Option] = first.Value
 		}
 		l.agent.Copies(copied)
-		l.reply(id, map[string]any{"sessionId": copied.ID, "configOptions": optionsOf(copied.Settings)})
+		answer := map[string]any{"sessionId": copied.ID, "configOptions": optionsOf(copied.Settings)}
+		if mode, set := copied.Settings["mode"]; set {
+			answer["modes"] = map[string]any{"currentModeId": mode, "availableModes": []any{
+				map[string]any{"id": mode, "name": "Now"}, map[string]any{"id": "plan", "name": "Plan"},
+			}}
+		}
+		l.reply(id, answer)
 	case acp.AgentMethodSessionDelete:
 		l.reply(id, map[string]any{})
 	case acp.AgentMethodSessionPrompt:
@@ -475,7 +481,11 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
 			return
 		}
-		l.steer(id, asked.Prompt)
+		if l.agent.Steered == nil {
+			l.steer(id, asked.Prompt)
+			return
+		}
+		l.turns.Go(func() { l.steer(id, asked.Prompt) })
 	case legionacp.MethodRewind:
 		l.rewind(id, asked.Cursor)
 	default:
@@ -484,14 +494,19 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 }
 
 func (l *live) rewind(id json.RawMessage, cursor string) {
-	l.mu.Lock()
-	busy := l.turn != nil
-	l.mu.Unlock()
-	if busy {
+	busy := func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.turn != nil
+	}
+	if busy() {
 		l.reply(id, legionacp.RewindResult{Reason: "busy"})
 		return
 	}
 	reason, refusal := l.agent.Rewinds(cursor)
+	if busy() {
+		reason = "busy"
+	}
 	rows, _ := l.store.rows()
 	message := strings.TrimPrefix(cursor, "before:")
 	switch {

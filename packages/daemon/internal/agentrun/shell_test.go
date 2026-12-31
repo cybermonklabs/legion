@@ -132,6 +132,7 @@ func TestHowACommandEnds(t *testing.T) {
 		"before it started":       {prints("", errors.New("no bash")), 0, false, `{"output":"","ended":"unknown"}`},
 		"after more than fits":    {prints(strings.Repeat("é", 9_000), nil), 0, false, `{"output":"` + strings.Repeat("é", 8_000) + `","exitCode":0,"ended":"exit"}`},
 		"after far more":          {prints(strings.Repeat("a", 1<<20), nil), 0, false, `{"output":"` + strings.Repeat("a", 8_000) + `","exitCode":0,"ended":"exit"}`},
+		"after unseen characters": {prints(strings.Repeat("\x00", 32_000)+"late", nil), 0, false, `{"output":"","exitCode":0,"ended":"exit"}`},
 		"after control sequences": {prints("a\x1b[1m\tb\r\nc\x00 \n\n", nil), 0, false, `{"output":"a[1m\tb\nc","exitCode":0,"ended":"exit"}`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -169,6 +170,8 @@ func TestTheAgentReadsACommandAtItsNextTurn(t *testing.T) {
 		writer.asksShell("m-1", "cat notes")
 		r.host.shell = prints("", &agentrun.ExitError{Code: 2, Err: errors.New("exit 2")})
 		writer.asksShell("m-2", "false")
+		r.host.shell = prints(strings.Repeat("y", 9_000), nil)
+		writer.asksShell("m-6", "yes")
 		pass(time.Hour)
 		wantPrompts(t, r)
 		writer.prompt("m-3", "/compact")
@@ -189,7 +192,7 @@ func TestTheAgentReadsACommandAtItsNextTurn(t *testing.T) {
 			t.Errorf("the command of the program came with more words: %q", got[0])
 		}
 		for _, prompt := range got[1:3] {
-			for _, part := range []string{"!cat notes\n\n````\n```\n````", "!false\n\nThe command printed nothing.\n\nThe command ended with exit status 2."} {
+			for _, part := range []string{"!cat notes\n\n````\n```\n````", "!false\n\nThe command printed nothing.\n\nThe command ended with exit status 2.", "y\n```\n\nThe output was cut at 8000 characters."} {
 				if !strings.Contains(prompt, part) {
 					t.Errorf("the prompt %q does not tell %q", prompt, part)
 				}
@@ -254,9 +257,54 @@ func TestACommandThatRanInACrashHasNoKnownEnd(t *testing.T) {
 	})
 }
 
-func TestAMessageThatCarriedACommandGoesInOnceOverARestart(t *testing.T) {
+type exact struct {
+	agentrun.Program
+	agent *agentruntest.Agent
+}
+
+func (e exact) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+	whole := func(shown string) bool { return len(sought.Blocks) > 0 && shown == sought.Blocks[0].Text.Text }
+	if sought.ID == "" && !sought.More && !slices.ContainsFunc(e.agent.Shown(conversation), whole) {
+		return false, nil
+	}
+	return e.Program.Shows(conversation, sought)
+}
+
+func TestAMessageThatCarriedACommandIsSaved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.wrap = func(program agentrun.Program) agentrun.Program { return namesNoPrompt{exact{program, r.agent}} }
+		r.launch()
+		r.agent.Play = holdsOn("Do it.")
+		r.host.shell = prints("ok\n", nil)
+		writer := r.viewAs(ana, "write")
+		writer.asksShell("m-1", "true")
+		writer.prompt("m-2", "Do it.")
+		pass(time.Second)
+		writer.saw("m-2: Do it., by "+ana, "m-2 is saved")
+	})
+}
+
+func TestAnotherConversationDoesNotReadOfACommand(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := start(t)
+		r.host.shell = prints("ok\n", nil)
+		r.viewAs(ana, "write").asksShell("m-1", "true")
+		if err := r.end(); err != nil {
+			t.Fatal(err)
+		}
+		r.opened = ""
+		r.launch()
+		r.viewAs(ana, "write").prompt("m-2", "Do it.")
+		wantTexts(t, r, "Do it.")
+	})
+}
+
+func TestAMessageThatCarriedACommandGoesInOnceOverARestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.wrap = func(program agentrun.Program) agentrun.Program { return exact{program, r.agent} }
+		r.launch()
 		writer := r.viewAs(ana, "write")
 		r.host.shell = prints("ok\n", nil)
 		writer.asksShell("m-1", "true")

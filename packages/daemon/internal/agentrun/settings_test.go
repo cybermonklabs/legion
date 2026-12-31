@@ -20,7 +20,10 @@ func settingsIn(raw json.RawMessage) string {
 			ID      string `json:"id"`
 			Value   string `json:"currentValue"`
 			Options []struct {
-				Value string `json:"value"`
+				Value   string `json:"value"`
+				Options []struct {
+					Value string `json:"value"`
+				} `json:"options"`
 			} `json:"options"`
 		} `json:"configOptions"`
 	}
@@ -33,6 +36,11 @@ func settingsIn(raw json.RawMessage) string {
 		for _, value := range option.Options {
 			if value.Value == "plan" {
 				text += " or plan"
+			}
+			for _, grouped := range value.Options {
+				if grouped.Value == "plan" {
+					text += " or plan"
+				}
 			}
 		}
 		texts = append(texts, text)
@@ -176,6 +184,37 @@ func TestNoClientChoosesThePlanMode(t *testing.T) {
 		}
 		if got := writer.sets(acp.AgentMethodSessionSetConfigOption, "effort", "plan"); got != settingsAre("plan or plan", "bypassPermissions", "haiku") {
 			t.Errorf("another setting with a value of that name got %q", got)
+		}
+		r.agent.Send(map[string]any{"sessionUpdate": "config_option_update", "configOptions": []any{map[string]any{
+			"id": "mode", "name": "mode", "category": "mode", "type": "select", "currentValue": "auto",
+			"options": []any{map[string]any{"group": "g-1", "name": "Modes", "options": []any{
+				map[string]any{"name": "Auto", "value": "auto"}, map[string]any{"name": "Plan", "value": "plan"},
+			}}},
+		}}})
+		if got := writer.settings(); !slices.Contains(got, "mode=auto") {
+			t.Errorf("a list in groups came as %q", got)
+		}
+	})
+}
+
+func TestTheLaunchersQuestionDoesNotUndoAChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := settable(t)
+		writer, watcher := r.viewAs(ana, "write"), r.view("watch")
+		goes := make(chan struct{})
+		r.agent.Answer = func() *acp.RequestError {
+			<-goes
+			return nil
+		}
+		writer.sets(acp.AgentMethodSessionSetConfigOption, "mode", "default")
+		pass(25 * time.Second)
+		close(goes)
+		pass(time.Second)
+		if got := watcher.settings(); len(got) == 0 || got[len(got)-1] != settingsAre("low", "default", "haiku") {
+			t.Fatalf("a question during the change left the settings %q", got)
+		}
+		if asked := r.got(acp.AgentMethodSessionSetConfigOption); len(asked) != 3 {
+			t.Fatalf("the program got %d requests, want the one of the start, the change and the question", len(asked))
 		}
 	})
 }

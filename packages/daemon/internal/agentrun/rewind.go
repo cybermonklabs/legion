@@ -19,6 +19,7 @@ import (
 const (
 	rewindAgain   = 100 * time.Millisecond
 	rewindTimeout = 10 * time.Second
+	latestWrite   = 5 * time.Second
 	reasonBusy    = "busy"
 )
 
@@ -34,11 +35,7 @@ func (a asked) Rewind(ctx context.Context, back acphub.Rewind) (legionacp.Rewind
 	case point.Newer:
 		return legionacp.RewindResult{Reason: legionacp.ReasonNewerMessage}, nil
 	}
-	result, err := a.stopAndRewind(back.Cursor)
-	var refusal *acp.RequestError
-	if errors.As(err, &refusal) && refusal.Code == acp.NewInvalidParams(nil).Code && a.neverWentIn(point.Message) {
-		result, err = legionacp.RewindResult{Rewound: true}, nil
-	}
+	result, err := a.stopAndRewind(back.Cursor, point.Message)
 	if err != nil {
 		return result, refusalOf(err)
 	}
@@ -76,13 +73,24 @@ func (r *runner) releaseTurns() {
 	r.notify()
 }
 
-func (r *runner) stopAndRewind(cursor string) (legionacp.RewindResult, error) {
+func (r *runner) stopAndRewind(cursor, message string) (legionacp.RewindResult, error) {
+	var refused time.Time
 	for last := time.Now().Add(rewindTimeout); ; {
 		if !r.stopTurns() {
 			return legionacp.RewindResult{Reason: reasonBusy}, nil
 		}
+		unwritten := r.unwritten(message)
 		result, err := r.openSession().Rewind(r.life, cursor)
-		if err != nil || result.Reason != reasonBusy || time.Now().After(last) {
+		var refusal *acp.RequestError
+		switch {
+		case unwritten && errors.As(err, &refusal) && refusal.Code == acp.NewInvalidParams(nil).Code:
+			if refused.IsZero() {
+				refused = time.Now()
+			}
+			if time.Since(refused) >= latestWrite {
+				return legionacp.RewindResult{Rewound: true}, nil
+			}
+		case err != nil || result.Reason != reasonBusy || time.Now().After(last):
 			return result, err
 		}
 		_ = backoff.Sleep(r.life, rewindAgain)
@@ -107,15 +115,12 @@ func (r *runner) stopTurns() bool {
 	}
 }
 
-func (r *runner) neverWentIn(message string) bool {
+func (r *runner) unwritten(message string) bool {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	t := r.unshown[message]
-	r.mu.Unlock()
-	if last, _ := r.journal.LastEnd(); t == nil || last.Turn != t.id {
-		return false
-	}
-	shown, _ := r.lookForPrompt(t)
-	return !shown
+	last, _ := r.journal.LastEnd()
+	return t != nil && !t.shown && last.Turn == t.id
 }
 
 func (r *runner) tookBack(back acphub.Rewind, point acphub.Point) {

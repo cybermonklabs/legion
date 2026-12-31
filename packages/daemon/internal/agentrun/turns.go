@@ -277,13 +277,12 @@ func (r *runner) absent(q launcherwire.TurnRequest, message journal.Message, act
 
 func (r *runner) promptFor(q launcherwire.TurnRequest) []acp.ContentBlock {
 	blocks := r.taken(q.Blocks)
-	more := r.toldShells(r.journal.Message(q.Message).Turn)
 	var place Place
 	if q.Existing != nil && q.Existing.Row != "" {
 		place = r.place(Sought{ID: q.Existing.Row})
 	}
 	if since, waits := r.journal.WaitsSince(q.Message); waits && place.Row == "" {
-		place = r.place(Sought{Blocks: blocks, More: more, Since: since})
+		place = r.place(Sought{Blocks: blocks, Since: since})
 	}
 	if place.Row == "" && q.Existing == nil {
 		return blocks

@@ -112,7 +112,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When somebody else wrote since the last line that the client had, the answer says so and nothing stops.
   Otherwise the runner holds every new turn back, stops the turn that runs, and lets the program take the message and all after it out of the conversation.
   The journal keeps the ID of each message that went, so none of them goes in again, and the launcher owes nothing more for their turns.
-  When the stop came before the program wrote the message down, the program refuses the cursor, and the message counts as taken back too.
+  When the stop came before the program wrote the message down, the program refuses the cursor.
+  Claude Code can still write it about a second later, so the runner asks again for five seconds; a message that is not written by then counts as taken back too.
   The agent reads again of a `!` command that only a taken-back prompt told it of.
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.

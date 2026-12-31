@@ -97,3 +97,22 @@ func TestTheOutputOfACommandHasNoWordsOfRoleInit(t *testing.T) {
 		t.Errorf("the runner heard %q, want what the command wrote", heard)
 	}
 }
+
+type lateContext struct{ context.Context }
+
+func (c lateContext) Done() <-chan struct{} {
+	time.Sleep(time.Millisecond)
+	return c.Context.Done()
+}
+
+func TestACommandThatEndsAtTheEndOfItsContextWasEnded(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for range 20 {
+		err := awaitRoleCommand(lateContext{ctx}, roleCommand{Argv: []string{"/bin/bash"}}, func() error { return errors.New("exit status 137") }, func() {})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the command returned %v, want that its context ended", err)
+		}
+	}
+}

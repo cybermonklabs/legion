@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -50,6 +53,12 @@ func (v *viewer) takesBack(message string) string {
 
 func (v *viewer) takesBackAfter(message string, head int64) string {
 	v.r.t.Helper()
+	v.send(v.takeBack(message, head))
+	return fmt.Sprint(v.asked)
+}
+
+func (v *viewer) takeBack(message string, head int64) map[string]any {
+	v.r.t.Helper()
 	v.mu.Lock()
 	cursor := v.cursors[message]
 	v.mu.Unlock()
@@ -57,10 +66,9 @@ func (v *viewer) takesBackAfter(message string, head int64) string {
 		v.r.t.Fatalf("no cursor came for %s", message)
 	}
 	v.asked++
-	v.send(map[string]any{"id": v.asked, "method": legionacp.MethodRewind, "params": map[string]any{
+	return map[string]any{"id": v.asked, "method": legionacp.MethodRewind, "params": map[string]any{
 		"sessionId": v.r.opened, "cursorId": cursor, "_meta": map[string]any{legionacp.KeyHeadSeq: head},
-	}})
-	return fmt.Sprint(v.asked)
+	}}
 }
 
 func (v *viewer) gets(asked, want string) {
@@ -80,19 +88,30 @@ func (v *viewer) gets(asked, want string) {
 func (v *viewer) isTakenBack(messages ...string) {
 	v.r.t.Helper()
 	for _, message := range messages {
-		v.asked++
-		v.send(map[string]any{"id": v.asked, "method": legionacp.MethodSteering, "params": written(v, message, "Again.", nil)})
-		v.gets(fmt.Sprint(v.asked), `-32600 {"reason":"taken_back"}`)
+		v.gets(v.steers(message, "Again."), `-32600 {"reason":"taken_back"}`)
 		v.gets(v.prompt(message, "Again."), `-32600 {"reason":"taken_back"}`)
 	}
 }
 
+func (v *viewer) steers(message, text string) string {
+	v.r.t.Helper()
+	v.asked++
+	v.send(map[string]any{"id": v.asked, "method": legionacp.MethodSteering, "params": written(v, message, text, nil)})
+	return fmt.Sprint(v.asked)
+}
+
 func rewindable(t *testing.T) *rig {
+	t.Helper()
+	r := rewinding(t)
+	r.launch()
+	return r
+}
+
+func rewinding(t *testing.T) *rig {
 	t.Helper()
 	r := newRig(t)
 	r.agent.Steering, r.agent.Unshown = true, true
 	r.agent.Rewinds = func(string) (string, *acp.RequestError) { return "", nil }
-	r.launch()
 	return r
 }
 
@@ -296,6 +315,174 @@ func TestAMessageThatTheProgramNeverWroteDownIsTakenBack(t *testing.T) {
 	}
 }
 
+func TestAMessageThatTheProgramWritesDownAfterItsStop(t *testing.T) {
+	for name, tc := range map[string]struct {
+		refusal *acp.RequestError
+		want    string
+	}{
+		"is taken back": {nil, rewound},
+		"is not taken back when the program cannot": {&acp.RequestError{Code: -32602, Data: json.RawMessage(`"no"`)}, `-32602 "no"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := rewindable(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if !strings.Contains(turn.Text(), "m-2") {
+						return turn.Reply("OK")
+					}
+					outcome := turn.Hold()
+					time.AfterFunc(950*time.Millisecond, turn.Show)
+					return outcome
+				}
+				r.agent.Rewinds = func(string) (string, *acp.RequestError) { return "", tc.refusal }
+				writer := r.viewAs(ana, "write")
+				writer.sends("m-1")
+				writer.prompt("m-2", "Do m-2.")
+				asked := writer.takesBack("m-2")
+				pass(time.Hour)
+				writer.gets(asked, tc.want)
+				saw, shown := []string{"m-1: Do m-1., by " + ana, "m-1 is saved", "m-2: Do m-2., by " + ana}, []string{"Do m-1."}
+				if tc.want == rewound {
+					writer.isTakenBack("m-2")
+				} else {
+					writer.steer("m-2", "Do m-2.", legionacp.OutcomeInjected)
+					saw, shown = append(saw, "m-2 is saved"), append(shown, "Do m-2.")
+				}
+				if got := r.agent.Shown(r.opened); !slices.Equal(got, shown) {
+					t.Errorf("the conversation shows %q, want %q", got, shown)
+				}
+				writer.mu.Lock()
+				defer writer.mu.Unlock()
+				states := slices.DeleteFunc(slices.Clone(writer.states), func(text string) bool { return strings.HasPrefix(text, "answer ") })
+				if got := slices.Compact(states); !slices.Equal(got, saw) {
+					t.Errorf("the client saw %q, want %q", got, saw)
+				}
+			})
+		})
+	}
+}
+
+func TestATakeBackWaitsForAMessageThatIsOnItsWayIn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := rewindable(t)
+		r.agent.Play = holdsOn("m-2")
+		goes := make(chan struct{})
+		r.agent.Steered = func(string) string {
+			<-goes
+			return legionacp.OutcomeInjected
+		}
+		writer := r.viewAs(ana, "write")
+		writer.sends("m-1", "m-2")
+		steered, asked := writer.steers("m-3", "Do m-3."), writer.takesBack("m-2")
+		pass(time.Minute)
+		if cancels(r) != 0 || len(r.got(legionacp.MethodRewind)) != 0 {
+			t.Fatalf("while m-3 is on its way in the program got %d stops and %s", cancels(r), r.got(legionacp.MethodRewind))
+		}
+		close(goes)
+		pass(time.Minute)
+		writer.gets(steered, `{"outcome":"injected"}`)
+		writer.gets(asked, rewound)
+		writer.isTakenBack("m-2", "m-3")
+	})
+}
+
+func TestATakeBackWaitsForATurnThatIsStarting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := rewindable(t)
+		ends := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if !strings.Contains(turn.Text(), "m-2") {
+				return turn.Reply("OK")
+			}
+			turn.Show()
+			<-ends
+			return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
+		}
+		writer, other := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+		writer.sends("m-1", "m-2")
+		r.host.stops = make(chan struct{})
+		release := sync.OnceFunc(func() { close(r.host.stops) })
+		defer release()
+		writer.stop(r.running())
+		close(ends)
+		pass(time.Second)
+		head := writer.head
+		other.asked++
+		other.write(map[string]any{"id": other.asked, "method": acp.AgentMethodSessionPrompt, "params": written(other, "m-3", "Do m-3.", nil)})
+		for !promptWaits(t) {
+			runtime.Gosched()
+		}
+		writer.write(writer.takeBack("m-2", head))
+		for !waitsIn(t, "holdTurns", "select") && !waitsIn(t, "stopTurns", "select") {
+			runtime.Gosched()
+		}
+		release()
+		pass(time.Minute)
+		writer.gets(fmt.Sprint(writer.asked), `{"rewound":false,"reason":"newer_message"}`)
+		other.gets(fmt.Sprint(other.asked), `{"stopReason":"end_turn"}`)
+		wantPrompts(t, r, "Do m-1.", "Do m-2.", "Do m-3.")
+	})
+}
+
+func TestAMessageDoesNotGoIntoATurnThatATakeBackStops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := rewindable(t)
+		goes := make(chan struct{})
+		r.agent.Rewinds = func(string) (string, *acp.RequestError) {
+			<-goes
+			return "", nil
+		}
+		writer, other := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+		writer.sends("m-1", "m-2")
+		asked := writer.takesBack("m-2")
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			r.agent.Work((*agentruntest.Turn).Hold)
+		}()
+		pass(time.Second)
+		if r.running() == "" {
+			t.Fatal("the turn that the program began does not run")
+		}
+		steered := other.steers("m-3", "Do m-3.")
+		close(goes)
+		<-ended
+		pass(time.Second)
+		writer.gets(asked, rewound)
+		other.gets(steered, `{"outcome":"promptRequired","reason":"no_running_turn"}`)
+		if got := r.got(legionacp.MethodSteering); len(got) != 0 {
+			t.Fatalf("m-3 went to the program before the end of the take-back: %s", got)
+		}
+	})
+}
+
+func TestAMessageThatTheEndedTurnDidNotReadIsTakenBackToo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log logged
+		r := rewinding(t)
+		r.settings.Log = slog.New(slog.NewTextHandler(&log, nil))
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if !strings.Contains(turn.Text(), "m-2") {
+				return turn.Reply("OK")
+			}
+			turn.Show()
+			<-turn.Steers()
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		writer := r.viewAs(ana, "write")
+		writer.sends("m-1", "m-2")
+		writer.steer("m-3", "Do m-3.", legionacp.OutcomeInjected)
+		writer.gets(writer.takesBack("m-2"), rewound)
+		writer.isTakenBack("m-2", "m-3")
+		pass(time.Hour)
+		wantPrompts(t, r, "Do m-1.", "Do m-2.")
+		if strings.Contains(log.String(), "did not start") {
+			t.Fatalf("the launcher tries to start a turn for a message that was taken back:\n%s", log.String())
+		}
+	})
+}
+
 func TestAFailedTurnThatWasTakenBackGetsNoNewTry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := rewindable(t)
@@ -309,11 +496,12 @@ func TestAFailedTurnThatWasTakenBackGetsNoNewTry(t *testing.T) {
 		writer := r.viewAs(ana, "write")
 		writer.sends("m-1", "m-2")
 		writer.gets(writer.takesBack("m-2"), rewound)
+		writer.sends("m-3")
 		pass(time.Hour)
 		r.crash()
 		r.launch()
 		pass(time.Hour)
-		wantPrompts(t, r, "Do m-1.", "Do m-2.")
+		wantPrompts(t, r, "Do m-1.", "Do m-2.", "Do m-3.")
 	})
 }
 
@@ -330,11 +518,14 @@ func TestTheAgentReadsOfACommandAgainWhenThatWasTakenBack(t *testing.T) {
 		r.launch()
 		writer = r.viewAs(ana, "write")
 		writer.sends("m-5", "m-6")
+		r.crash()
+		r.launch()
+		r.viewAs(ana, "write").sends("m-7")
 		var told []bool
 		for _, prompt := range r.prompts() {
 			told = append(told, strings.Contains(prompt, "On branch main"))
 		}
-		if want := []bool{false, true, false, true, false}; !slices.Equal(told, want) {
+		if want := []bool{false, true, false, true, false, false}; !slices.Equal(told, want) {
 			t.Fatalf("the prompts that tell of the command are %v, want %v", told, want)
 		}
 		if ran := r.host.ran("/bin/bash"); len(ran) != 1 {
@@ -366,12 +557,21 @@ func TestTheEndOfAJobThatWasTakenBackDoesNotComeAgain(t *testing.T) {
 		r := withJobs(t)
 		r.agent.Steering, r.agent.Unshown = true, true
 		r.agent.Rewinds = func(string) (string, *acp.RequestError) { return "", nil }
-		r.agent.Play = holdsOn("m-2")
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if !strings.Contains(turn.Text(), "m-2") {
+				return turn.Reply("OK")
+			}
+			turn.Show()
+			job := <-turn.Steers()
+			time.Sleep(1600 * time.Millisecond)
+			turn.Write(job)
+			return turn.Hold()
+		}
 		r.launch()
 		writer := r.viewAs(ana, "write")
 		writer.sends("m-1", "m-2")
 		r.jobEnds("job-1", "The job is done.")
-		pass(time.Second)
+		pass(1700 * time.Millisecond)
 		asked := writer.takesBack("m-2")
 		pass(time.Hour)
 		writer.gets(asked, rewound)

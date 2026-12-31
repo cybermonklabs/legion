@@ -150,6 +150,7 @@ func TestAMessageThatSomebodyElseSentMeanwhile(t *testing.T) {
 				r.hub.Message(acphub.Message{ID: "m-2", Actor: writer, Blocks: []acp.ContentBlock{acp.TextBlock("Wait.")}})
 				r.wantBefore(acphub.Rewind{Cursor: "before:1", Head: 3, Actor: ana}, fmt.Sprint("m-1 ", want))
 				r.wantBefore(acphub.Rewind{Cursor: "before:1", Head: 4, Actor: ana}, "m-1 false")
+				r.wantBefore(acphub.Rewind{Cursor: "before:1", Head: 3}, "m-1 true")
 			})
 		})
 	}

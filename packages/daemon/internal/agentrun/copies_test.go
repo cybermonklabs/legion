@@ -101,6 +101,30 @@ func TestASideQuestionChangesNothingInTheAgent(t *testing.T) {
 	})
 }
 
+func TestACopyDoesNotOfferThePlanMode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Settings = map[string]string{"model": "haiku", "mode": "auto"}
+		r.agent.Copies = func(*agentruntest.Copy) {}
+		r.launch()
+		asker := r.view("write")
+		asker.forks()
+		answer := asker.answers[fmt.Sprint(asker.asked)]
+		var offered struct {
+			Modes acp.SessionModeState `json:"modes"`
+		}
+		if err := json.Unmarshal(answer, &offered); err != nil {
+			t.Fatal(err)
+		}
+		if mode, _, _ := strings.Cut(settingsIn(answer), ", "); !strings.HasPrefix(mode, "mode=") || strings.Contains(mode, "plan") {
+			t.Errorf("the copy offers the setting %q", mode)
+		}
+		if modes := offered.Modes.AvailableModes; len(modes) != 1 || modes[0].Id == "plan" {
+			t.Errorf("the copy offers the modes %+v", modes)
+		}
+	})
+}
+
 func TestAProgramWithoutForkOffersNoSideQuestion(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
