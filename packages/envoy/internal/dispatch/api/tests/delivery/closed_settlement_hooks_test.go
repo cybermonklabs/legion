@@ -4,7 +4,6 @@ package delivery_test
 
 import (
 	"context"
-	"net/http"
 	"strings"
 	"testing"
 
@@ -47,9 +46,7 @@ func TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen(t *testing.
 	live := apitest.LiveTree(t, documentService, spec)
 
 	updates := apitest.StoredUpdateCount(t, database, spec)
-	if reopened := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, issue.Key, map[string]string{"status": "todo"}, "alice")
 	if after := apitest.LiveTree(t, documentService, spec); after == "" || after != live {
 		t.Fatalf("the reopen's ask-state write changed the document:\n%s\nwant it as it was:\n%s", after, live)
 	}

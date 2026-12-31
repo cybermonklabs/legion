@@ -27,12 +27,14 @@ NATS_MUTANT_PACKAGES=(
 	internal/cipher/oauth
 	internal/cipher/projectaccess
 	internal/ciphertoken
+	internal/visible
 	internal/cipherclient
 	natscred
 	internal/bus
 	internal/catchup/mailrules
 	internal/catchup/stores
 	scripts/testdata/revocation-probe
+	internal/topology
 	infra/core
 	infra/gcp
 	infra/barrierread
@@ -74,6 +76,7 @@ still pass in both runs on the unpatched copy and must fail in the named run on 
 copy. The script refuses any other value, more than one `# fails in:` line, or a `# fails in:`
 line in a policy-*.patch or requests-*.patch. The PASS line says which runs caught the mutant.
 
+A nats-*.patch in internal/topology/testdata/mutants plants a fault in the topology step.
 A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
 natslayout/verify, natscensus, natsproof, listenerwire/native, internal/cipher/natscallout, internal/cipher/closer,
 internal/cipher/ends, internal/cipher/sessionlist,
@@ -100,6 +103,7 @@ infra module; ./infra/core/'s tests get the calloutd built from their own tree, 
 ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
 render the hub with Helm take the program that CLUSTERED_HUB_HELM names, else the pinned Helm, which
 the script downloads; without either, a mutant that names such a test is UNKNOWN and the others run.
+A nats-*.patch also lives in the testdata/mutants of internal/visible.
 
   --skip-database-mutants   choose not to run the requests-*, nats-session-path-*,
                             nats-session-list-*, nats-cut-* and nats-daemon-projects-* mutants

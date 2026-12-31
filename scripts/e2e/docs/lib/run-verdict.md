@@ -37,6 +37,11 @@ Its `EXIT` trap ignores `HUP` once it starts, so a second signal does not cut it
 Unlike those body-level traps, [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) installs INT and TERM handlers only after EXIT cleanup begins.
 During proof work it leaves both signals untrapped.
 During cleanup, it records a signal without skipping either cleanup attempt; an existing proof failure keeps its original status.
+The kind proofs that source [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh) and set no body-level trap also set an empty trap for INT and TERM as their cleanup's second step, so that bash ignores a second signal and it does not cut their cleanup short.
+A second TERM that comes before that step can still end the proof with no cleanup, since bash 5.2 ends a shell at once on a second terminating signal it does not trap while it runs the `EXIT` trap of the first.
+Two TERMs sent back to back, as `timeout` sends them, did so in 2 of 150 runs when the first came during a builtin, and in none of 150 during a call of `lib/kind-sandbox.sh`;
+[that library's page](./kind-sandbox.md#libkind-sandboxsh) gives the numbers before this change and for a burst.
+These proofs accept that loss rather than a body-level trap that would hold a killed proof behind its driver.
 
 Each item below names a function, then what it does.
 
