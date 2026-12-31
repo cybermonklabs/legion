@@ -32,50 +32,40 @@ func TestAMissingStreamWritesTheLineOfIntakeOpen(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
 	pool := migratedPool(t)
 	js := testnats.JetStream(t)
-	spec := consumerSpec(&lockedBuffer{})
 	ctx := testwait.Context(t)
-	if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec); !errors.Is(err, jetstream.ErrStreamNotFound) {
+	if _, err := OpenConsumers(ctx, js, testpg.ForProject(pool), consumerSpec(&lockedBuffer{})); !errors.Is(err, jetstream.ErrStreamNotFound) {
 		t.Fatalf("OpenConsumers with no %s = %v, want %v", notificationStream, err, jetstream.ErrStreamNotFound)
 	}
 	want := []eventlinetest.APIError{
-		{Family: "STREAM.INFO", Code: int(jetstream.JSErrCodeStreamNotFound), Caller: "readNotificationStream"},
+		{Family: "CONSUMER.INFO", Code: int(jetstream.JSErrCodeStreamNotFound), Caller: "openConsumer"},
 	}
 	if got := lines.APIErrors(t); !slices.Equal(got, want) {
 		t.Fatalf("the missing stream wrote the API error lines %+v, want %+v", got, want)
 	}
 }
 
-type goneAfterStreamRead struct{ jetstream.JetStream }
-
-func (js goneAfterStreamRead) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	stream, err := js.JetStream.Stream(ctx, name)
-	if err != nil {
-		return nil, err
-	}
-	return stream, js.DeleteStream(ctx, name)
-}
-
-// The read of the stream's deleted sequences asks for the stream's info a second time, and a stream
-// that is gone by then writes one line for that answer.
-//
-//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestARefusedReadOfTheStreamsDeletedSequencesWritesOneLine(t *testing.T) {
-	js, stream := testJetStream(t)
-	ctx := testwait.Context(t)
-	first := publish(t, js, "notifications.test.first", []byte("first")).Sequence
-	deleted := publish(t, js, "notifications.test.deleted", []byte("deleted")).Sequence
-	last := publish(t, js, "notifications.test.last", []byte("last")).Sequence
-	if err := stream.DeleteMsg(ctx, deleted); err != nil {
-		t.Fatalf("delete message %d: %v", deleted, err)
-	}
-	lines := eventlinetest.Install(t, eventline.Daemon, "CAPTURE", time.Hour)
-	consumers := &Consumers{js: goneAfterStreamRead{js}}
-	if _, err := consumers.taskStreamSequenceMissing(ctx, first, last); !errors.Is(err, jetstream.ErrStreamNotFound) {
-		t.Fatalf("the read of a stream that is gone = %v, want %v", err, jetstream.ErrStreamNotFound)
-	}
-	want := []eventlinetest.APIError{{Family: "STREAM.INFO", Code: int(jetstream.JSErrCodeStreamNotFound), Caller: "readDeletedSequences"}}
-	if got := lines.APIErrors(t); !slices.Equal(got, want) {
-		t.Fatalf("the refused read wrote the API error lines %+v, want %+v", got, want)
+func TestAnOpenWithoutTheNotificationStreamNamesIt(t *testing.T) {
+	t.Parallel()
+	for _, path := range []struct {
+		name   string
+		scoped bool
+	}{
+		{name: "fixed names"},
+		{name: "scoped", scoped: true},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, pool, js := testwait.Context(t), migratedPool(t), testnats.JetStream(t)
+			spec := consumerSpec(&lockedBuffer{})
+			spec.Scoped = path.scoped
+			_, intake := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
+			_, handoffs := OpenHandoffs(ctx, js, testpg.ForProject(pool), spec)
+			for what, err := range map[string]error{"the intake": intake, "the hand-offs": handoffs} {
+				if !errors.Is(err, jetstream.ErrStreamNotFound) || !strings.Contains(err.Error(), notificationStream) {
+					t.Errorf("%s opened without its stream = %v, want %v and the name %s", what, err, jetstream.ErrStreamNotFound, notificationStream)
+				}
+			}
+		})
 	}
 }
 

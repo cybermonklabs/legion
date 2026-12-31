@@ -126,16 +126,27 @@ var (
 	transferReads = []string{"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
 )
 
+func accountReplies(machineID string) []string {
+	var replies []string
+	for _, word := range natslayout.StoreAccountWords() {
+		replies = append(replies, natsgrant.ListenerAccountReplyPrefix(machineID, word)+".>")
+	}
+	return replies
+}
+
 // With no layout step the render is default-render-main.golden but the barrier deny, the two reads
 // of the records of moves and their reply prefix, Dispatch's two reads of the control store, its
-// reply prefix and the callout's timeout: the render of defaultRenderInput differs from that frozen text only by the
-// entries of its publish denies that name a barrier, by the reads of the records, in the publish
-// allow list of each listener's user, the edge listener's and Dispatch's and no other's, by the
-// subscribe of their reply prefix in the same lists but the edge listener's, by the control store's, which end the publish allow list of the user built on natsgrant.Dispatch and no
-// other user's, by that user's subscribe of its reply prefix, and by the line `timeout: 2` of its
-// authorization block. It declares no account and carries no step tag, and no rendered grant takes a
-// flow-control entry. no-roll: the render with those reads and that subscribe and the render without
-// them carry the same pod-template annotations, so they roll no pod.
+// reply prefix, the listeners' account replies and the callout's timeout: the render of
+// defaultRenderInput differs from that frozen text only by the entries of its publish denies that
+// name a barrier, by the reads of the records, in the publish allow list of each listener's user, the
+// edge listener's and Dispatch's and no other's, by the subscribe of their reply prefix in the same
+// lists but the edge listener's, by the control store's, which end the publish allow list of the user
+// built on natsgrant.Dispatch and no other user's, by that user's subscribe of its reply prefix, by
+// the subscribes of its own replies from each store account that each of the two listeners, the
+// webhook listener and Dispatch's user holds, and by the line `timeout: 2` of its authorization
+// block. It declares no account and carries no step tag, and no rendered grant takes a flow-control
+// entry. no-roll: the render with those reads and subscribes and the render without them carry the
+// same pod-template annotations, so they roll no pod.
 func TestTheDefaultRenderIsMainsButTheBarrierDenyAndTheLeaderReads(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
@@ -161,7 +172,18 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndTheLeaderReads(t *testing.T)
 	require.Equal(t, 1, strings.Count(withoutBarriers, reads), "the render's lists that end in the two reads")
 	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
 	require.Equal(t, 1, strings.Count(withoutBarriers, replies), "the render's subscribes of Dispatch's reply prefix")
-	requireSameText(t, main, strings.Replace(strings.NewReplacer(reads, "]", replies, "").Replace(withoutBarriers), "  timeout: 2\n", "", 1))
+	listeners := []string{"example-listener", "example-listener-host", "example-webhook", "example-dispatch"}
+	for _, listener := range listeners {
+		own := `, "` + strings.Join(accountReplies(listener), `", "`) + `"`
+		require.Equal(t, 1, strings.Count(withoutBarriers, own), "the render's subscribes of %s's account replies", listener)
+		withoutBarriers = strings.Replace(withoutBarriers, own, "", 1)
+	}
+	defaultText := strings.Replace(strings.NewReplacer(reads, "]", replies, "").Replace(withoutBarriers), "  timeout: 2\n", "", 1)
+	if *updateStepGoldens {
+		require.NoError(t, os.WriteFile(filepath.Join("testdata", defaultRenderGolden), []byte(defaultText), 0o644))
+		main = defaultText
+	}
+	requireSameText(t, main, defaultText)
 	users, err := core.ConfUsers([]byte(text))
 	require.NoError(t, err)
 	for _, u := range users {
@@ -205,13 +227,18 @@ func TestTheDefaultRenderIsMainsButTheBarrierDenyAndTheLeaderReads(t *testing.T)
 			require.Len(t, publish.Allow, len(u.Publish.Allow)-len(transferReads), "%s holds the reads of the records of moves", u.Name)
 			subscribe := *u.Subscribe
 			subscribe.Allow = slices.DeleteFunc(slices.Clone(subscribe.Allow), func(s string) bool { return s == bus.TransferReplyPrefix+">" })
+			if slices.Contains(listeners, u.Name) {
+				own, held := accountReplies(u.Name), len(subscribe.Allow)
+				subscribe.Allow = slices.DeleteFunc(subscribe.Allow, func(s string) bool { return slices.Contains(own, s) })
+				require.Len(t, subscribe.Allow, held-len(own), "%s subscribes its account replies", u.Name)
+			}
 			without.Users[i].Publish, without.Users[i].Subscribe = &publish, &subscribe
 		}
 		with, err := core.PodTemplateAnnotations(defaultRenderInput(t))
 		require.NoError(t, err)
 		bare, err := core.PodTemplateAnnotations(without)
 		require.NoError(t, err)
-		require.Equal(t, bare, with, "the pod-template annotations with the reads and the reply prefix and without them")
+		require.Equal(t, bare, with, "the pod-template annotations with the reads, the reply prefix and the account replies and without them")
 	})
 }
 

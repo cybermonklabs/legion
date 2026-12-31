@@ -212,7 +212,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 	projects, machines := []string{"INFRA", "AB2"}, []string{"hub-a", "host.example"}
 	pc, err := natsgrant.NewProtectedConsumers(projects, machines)
 	require.NoError(t, err)
-	grants, err := natsgrant.Grants("ses_a", machines, []string{"AB2", "INFRA"}, tableDaemonAccount)
+	grants, err := natsgrant.Grants("ses_a", machines, []string{"AB2", "INFRA"}, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
 	current := protectedTestGeneration(t, bus.RetentionDurable)
 	for label, grant := range grants {
@@ -338,7 +338,7 @@ func TestProtectedConsumerGrantsCoverTheNextRetentionGeneration(t *testing.T) {
 func TestProtectedConsumerGrantsCheckNamesEachDroppedDeny(t *testing.T) {
 	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a", "host.example"})
 	require.NoError(t, err)
-	grant := natsgrant.Listener("hub-a")
+	grant := natsgrant.Listener("hub-a", storeWords)
 	got := pc.Deny(grant, natsgrant.SessionListenerOwner("hub-a"))
 	added := got.PublishDeny[len(grant.PublishDeny):]
 	want := protectedTestExpected(grant, "session-listener", "hub-a", protectedTestGeneration(t, bus.RetentionDurable))

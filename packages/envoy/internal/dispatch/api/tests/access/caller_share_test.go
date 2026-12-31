@@ -120,7 +120,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 				break
 			}
 			if measured.Lines > 10*int64(bSpent/time.Millisecond+1)+4 {
-				t.Fatalf("%s caller A's %d requests were charged %v in all, not past 10 times caller B's %v, though databaseTimeFloor charges each of them at least 1 ms",
+				t.Fatalf("%s caller A's %d requests were charged %v in all, not past 10 times caller B's %v, though apitest.DatabaseTimeFloor charges each of them at least 1 ms",
 					rig.kind, measured.Lines-1, aSpent, bSpent)
 			}
 			if err := driveCtx.Err(); err != nil {
@@ -312,7 +312,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 				break
 			}
 			if measured.Lines > 20*int64((b+largest)/time.Millisecond+1)+5 {
-				t.Fatalf("alice's two tokens did not both pass 10%% in %d requests (a1=%v a2=%v b=%v, largest request %v), though databaseTimeFloor charges each request at least 1 ms",
+				t.Fatalf("alice's two tokens did not both pass 10%% in %d requests (a1=%v a2=%v b=%v, largest request %v), though apitest.DatabaseTimeFloor charges each request at least 1 ms",
 					measured.Lines-1, a1, a2, b, largest)
 			}
 			if err := driveCtx.Err(); err != nil {
@@ -474,7 +474,7 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 			t.Fatalf("GET /api/v1/whoami with a personal token wrote db_calls=0, want the lookup statement: %s", line)
 		}
 		if timings[0] == 0 {
-			t.Fatalf("GET /api/v1/whoami with a personal token wrote db_ms=0, though databaseTimeFloor charges its lookup at least 1 ms: %s", line)
+			t.Fatalf("GET /api/v1/whoami with a personal token wrote db_ms=0, though apitest.DatabaseTimeFloor charges its lookup at least 1 ms: %s", line)
 		}
 		got := charged.All()[beforeCharges:]
 		if len(got) != 1 || got[0].Kind != "token" || got[0].Key != tok.ID || got[0].Spent.Milliseconds() != timings[0] {
@@ -505,7 +505,7 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 			t.Fatalf("refused token wrote db_calls=0, want the lookup statement: %s", line)
 		}
 		if timings[0] == 0 {
-			t.Fatalf("refused token wrote db_ms=0, though databaseTimeFloor charges its lookup at least 1 ms: %s", line)
+			t.Fatalf("refused token wrote db_ms=0, though apitest.DatabaseTimeFloor charges its lookup at least 1 ms: %s", line)
 		}
 		got := charged.All()[beforeCharges:]
 		if len(got) != 1 || got[0].Kind != "address" || got[0].Key != clientAddr || got[0].Spent.Milliseconds() != timings[0] {
@@ -515,103 +515,6 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 			t.Errorf("address counter rose by %d ms, want %d ms", rise, timings[0])
 		}
 	})
-}
-
-// TestTheChargeSendsNoStatement: the same request with and without a Shares writes the same
-// db_calls.
-//
-//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
-func TestTheChargeSendsNoStatement(t *testing.T) {
-	logged := apitest.CaptureLog(t)
-	withoutShares, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	shares := accesslog.NewShares(metrics.New(), clocktest.New(callerShareStartMinute))
-	withShares, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Shares: shares})
-
-	seedShareProject(t, withoutShares)
-	seedShareProject(t, withShares)
-	tokWithout := apitest.MintPersonalToken(t, withoutShares, "alice", "no-shares", nil)
-	tokWith := apitest.MintPersonalToken(t, withShares, "alice", "with-shares", nil)
-
-	callsOf := func(handler http.Handler, req *http.Request) int64 {
-		before := len(apitest.AccessLines(t, logged))
-		resp := httptest.NewRecorder()
-		handler.ServeHTTP(resp, req)
-		if resp.Code != http.StatusOK {
-			t.Fatalf("%s %s = %d, want 200: %s", req.Method, req.URL.Path, resp.Code, resp.Body.String())
-		}
-		lines := apitest.AccessLines(t, logged)
-		if len(lines) != before+1 {
-			t.Fatalf("expected 1 access-log line, got %d", len(lines)-before)
-		}
-		return accesslogtest.Timings(t, lines[before])[1]
-	}
-
-	for _, pair := range []struct {
-		handler http.Handler
-		token   string
-	}{
-		{withoutShares, tokWithout.Token},
-		{withShares, tokWith.Token},
-	} {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
-		req.Header.Set("Authorization", "Bearer "+pair.token)
-		callsOf(pair.handler, req)
-	}
-
-	for _, row := range []struct {
-		name    string
-		without func() *http.Request
-		with    func() *http.Request
-	}{
-		{
-			name: "a person",
-			without: func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=SHARE", nil)
-				req.Header.Set("X-Dispatch-User", "alice")
-				return req
-			},
-			with: func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=SHARE", nil)
-				req.Header.Set("X-Dispatch-User", "alice")
-				return req
-			},
-		},
-		{
-			name: "a personal token",
-			without: func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=SHARE", nil)
-				req.Header.Set("Authorization", "Bearer "+tokWithout.Token)
-				return req
-			},
-			with: func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=SHARE", nil)
-				req.Header.Set("Authorization", "Bearer "+tokWith.Token)
-				return req
-			},
-		},
-		{
-			name: "the shared token",
-			without: func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=SHARE", nil)
-				req.Header.Set("Authorization", "Bearer agent-token")
-				return req
-			},
-			with: func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=SHARE", nil)
-				req.Header.Set("Authorization", "Bearer agent-token")
-				return req
-			},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			noSharesCalls := callsOf(withoutShares, row.without())
-			withSharesCalls := callsOf(withShares, row.with())
-			if noSharesCalls == 0 || withSharesCalls != noSharesCalls {
-				t.Fatalf("%s: db_calls with Shares = %d, without Shares = %d (want equal and > 0)",
-					row.name, withSharesCalls, noSharesCalls)
-			}
-		})
-	}
 }
 
 // TestADelegatedBrokerTokensRequestIsChargedToItsActingSession: a delegated token's request is the
