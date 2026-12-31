@@ -505,6 +505,7 @@ func restoreBackup(ctx context.Context, endpoint, dir string) (err error) {
 	for _, view := range boot.Refresh {
 		statements = append(statements, "SYSTEM WAIT VIEW "+view)
 	}
+	statements = append(statements, "INSERT INTO events.tree_fact_rows (snapshot_at, snapshot_id, snapshot_rows, project, issue_key) VALUES (now64(3, 'UTC'), 'plant', 1, 'PL', 'PL-1')")
 	for _, statement := range statements {
 		if err := admin.Exec(ctx, statement); err != nil {
 			return err
