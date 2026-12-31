@@ -19,7 +19,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -35,7 +34,7 @@ func keyedClient(t *testing.T, url string) *envoybustest.Client {
 		t.Fatalf("write the message id key: %v", err)
 	}
 	client, err := envoybustest.Connect([]string{url}, envoybustest.WithEnvironment(func(name string) (string, bool) {
-		if name == bus.MessageIDKeyFileEnvVar {
+		if name == envoybustest.MessageIDKeyFileEnvVar {
 			return path, true
 		}
 		return "", false
@@ -110,7 +109,7 @@ func expiryNoticeOf(t *testing.T, role string, stored envoybustest.StoredMessage
 		DedupeKey: item.DedupeKey, Sequence: stored.Sequence,
 		KeptAt: stored.Time.UnixMilli(), DroppedAt: stored.Time.Add(time.Hour).UnixMilli(),
 	}
-	if attempt, _, known := bus.ValidatedKeptAttempt(stored, item, role); known {
+	if attempt, _, known := envoybustest.ValidatedKeptAttempt(stored, item, role); known {
 		notice.Attempt = attempt
 	}
 	if stored.Keep.For > 0 {
@@ -406,7 +405,7 @@ type failingKeepsWindow struct {
 	keeps failingKeeps
 }
 
-func (w failingKeepsWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *bus.KeptCopyIdentity) <-chan error {
+func (w failingKeepsWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
 	if subject == envoybustest.KeptRoleSubject(w.keeps.role) {
 		return answered(fmt.Errorf("test window: %w", w.keeps.err))
 	}
