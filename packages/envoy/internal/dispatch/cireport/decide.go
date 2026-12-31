@@ -114,6 +114,7 @@ cross join lateral (
 ) scope
 where lower(r.repository) = lower($1) and r.commit_sha = $2
   and ($5 = '' or r.project = $5)
+  and (r.run_kind <> 'pull_request' or $8::bigint = 0 or r.pull_request = $8)
 order by r.run_id desc, r.run_attempt desc, r.id desc, b.test_id, b.revision, b.outcome, b.branch`
 
 type attemptKey struct {
@@ -136,7 +137,7 @@ type observedReport struct {
 
 func readObservations(ctx context.Context, q Querier, issueKey, checkID string, revision int, basis Basis) ([]observedReport, error) {
 	rows, err := q.Query(ctx, observationsAt, basis.repository, basis.commit, issueKey, checkID, basis.project,
-		basis.repositoryID, basis.repositoryOwnerID)
+		basis.repositoryID, basis.repositoryOwnerID, basis.pullRequest)
 	if err != nil {
 		return nil, err
 	}
@@ -203,13 +204,16 @@ func appendTest(tests []Test, test Test) []Test {
 
 // Decide answers from one report at a time. The inventory belongs to the exact checkout, so
 // another report can expose a missing declaration, but only a single complete report can pass.
-// Stale declarations stay in the inventory, but their failures cannot veto another report.
+// Stale declarations stay in the inventory, but their failures cannot veto another report. A
+// report that a later list of the same basis contradicts by leaving out one of its declarations
+// passes nothing, and neither does that later report.
 func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision int, basis Basis) (Answer, error) {
 	reports, err := readObservations(ctx, q, issueKey, checkID, revision, basis)
 	if err != nil {
 		return Answer{}, fmt.Errorf("read test reports at %s: %w", basis.commit, err)
 	}
 
+	omitted := omissionConflicts(reports, basis)
 	expected := map[string]struct{}{}
 	conflictsWithCheck := map[attemptKey]struct{}{}
 	for _, r := range reports {
@@ -241,6 +245,8 @@ func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision i
 		reason := stateReason(state)
 		if r.AttemptConflict {
 			state, reason = "unknown", "different reports were received for the same run attempt"
+		} else if state == "pass" && omitted[r.ReportID] {
+			state, reason = "unknown", "a later declaration list of this basis leaves out a declaring test of the check and does not show that its declaring file changed"
 		}
 		if stateOrder(state) > stateOrder(answer.State) {
 			answer.State, answer.Reason = state, reason
@@ -255,8 +261,6 @@ func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision i
 	}
 	if answer.State == "pass" && failedAtRevision {
 		answer.State, answer.Reason = "unknown", "an applicable report at the same commit failed the current check revision"
-	} else if answer.State == "pass" && sameFileOmission(reports) {
-		answer.State, answer.Reason = "unknown", "another declaration list at the same commit holds the declaring file unchanged and omits the check"
 	} else if answer.State != "pass" && answer.RunID != 0 {
 		for _, test := range answer.Tests {
 			delete(expected, test.TestID)
@@ -272,24 +276,35 @@ func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision i
 	return answer, nil
 }
 
-// sameFileOmission answers whether a report at the commit omits the check while another declares
-// it from a file that the first report's list holds at the same blob: the two lists conflict on
-// the check, so neither passes it.
-func sameFileOmission(reports []observedReport) bool {
-	for _, declaring := range reports {
-		for _, test := range declaring.scoped {
-			path, blob := declaring.files.blobOf(test.TestID)
-			if blob == "" {
+// omissionConflicts names each report of the basis that a later one contradicts, and that later
+// one: the earlier report holds an applicable declaration of the check that the later list leaves
+// out, and the later list does not show that the declaring file changed. Two payloads of one
+// attempt are the attempt conflict instead.
+func omissionConflicts(reports []observedReport, basis Basis) map[int64]bool {
+	conflicted := map[int64]bool{}
+	for _, earlier := range reports {
+		if !earlier.compatible || !basis.matches(earlier.Observation) {
+			continue
+		}
+		for _, later := range reports {
+			if !later.compatible || !basis.matches(later.Observation) || !later.after(earlier.Observation) {
 				continue
 			}
-			for _, other := range reports {
-				if other.compatible && len(other.Tests) == 0 && other.files.blobs[path] == blob {
-					return true
+			for _, test := range earlier.scoped {
+				held := slices.ContainsFunc(later.Tests, func(other Test) bool { return other.TestID == test.TestID })
+				if !held && !fileChanged(earlier.files, later.files, test.TestID) {
+					conflicted[earlier.ReportID], conflicted[later.ReportID] = true, true
+					break
 				}
 			}
 		}
 	}
-	return false
+	return conflicted
+}
+
+// after answers whether o is of a later run, or a later attempt of the same run, than earlier.
+func (o Observation) after(earlier Observation) bool {
+	return o.RunID > earlier.RunID || o.RunID == earlier.RunID && o.RunAttempt > earlier.RunAttempt
 }
 
 func testState(tests []Test, expected int) (state string, freshFailure bool) {
