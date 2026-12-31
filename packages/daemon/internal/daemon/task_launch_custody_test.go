@@ -293,7 +293,7 @@ func checkTaskReleaseBeforeIssueSuspension(t *testing.T, status string, open boo
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
 			Definition: dispatch.WorkflowTask{ID: "build", Role: string(role)},
-			Launches:   []dispatch.WorkflowLaunch{{Number: 1}}}}}
+			Launches:   []dispatch.WorkflowLaunch{{Number: 1}}, StartedAt: new(time.Unix(0, 0))}}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
@@ -835,7 +835,7 @@ func (c *taskReleaseTestClient) EventsPage(_ context.Context, issue string, afte
 	if issue != custodyTestIssue || after != 0 {
 		return dispatch.EventPage{Last: after}, nil
 	}
-	parked, err := json.Marshal(map[string]any{"seq": 1, "issue_key": issue, "type": "issue.updated", "created_at": time.Unix(0, 0).UTC(),
+	parked, err := json.Marshal(map[string]any{"seq": 1, "issue_key": issue, "type": "issue.updated", "created_at": time.Unix(1, 0).UTC(),
 		"payload": map[string]any{"key": issue, "status": "backlog", "labels": []string{"legion"}, "changed": []string{"status"}}})
 	return dispatch.EventPage{Events: []json.RawMessage{parked}, Last: 1}, err
 }

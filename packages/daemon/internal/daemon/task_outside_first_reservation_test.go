@@ -859,7 +859,7 @@ func TestAnOutsideTaskReleasedOnAClosedSourceOpensOnceTheSourceOpens(t *testing.
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
-	work.taskIssues = &taskIssueQueue{client: client}
+	work.taskIssues = &taskIssueQueue{client: client, work: work}
 	if err := work.releaseExecutingTeamTasks(ctx, record.OutboxRow{Issue: custodyTestIssue}, true); err != nil || closed.Load() == nil || opens.Load() != 0 {
 		t.Fatalf("the team's stop on a closed source = %v, closed %v, %d opens; want the close and no open", err, closed.Load(), opens.Load())
 	}

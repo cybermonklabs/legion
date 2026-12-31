@@ -33,14 +33,27 @@ const backlogReopenTask = "check"
 
 func newBacklogReopenRig(t *testing.T) *backlogReopenRig {
 	t.Helper()
+	return newBacklogReopenRigOf(t, false)
+}
+
+func newBacklogReopenRigOf(t *testing.T, child bool) *backlogReopenRig {
+	t.Helper()
 	const project = "LEGION"
 	ctx := t.Context()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": project, "name": "Backlog reopen proof"}, nil, asPerson)
+	created := map[string]any{"project": project, "title": "Started task", "labels": []string{"legion"}}
+	var parent scratchIssue
+	if child {
+		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": project, "title": "Parent", "labels": []string{"legion"}}, &parent, asPerson)
+		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+parent.Key,
+			map[string]string{"status": "in_progress"}, nil, asPerson)
+		created = map[string]any{"project": project, "title": "Started task", "parent": parent.Key}
+	}
 	var issue scratchIssue
-	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": project, "title": "Started task", "labels": []string{"legion"}}, &issue, asPerson)
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", created, &issue, asPerson)
 	dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue.Key,
 		map[string]string{"status": "in_progress"}, nil, asPerson)
 	cfg := config.Config{Project: project, DispatchURL: board.base, DispatchTokenBroker: true}
@@ -73,6 +86,15 @@ func newBacklogReopenRig(t *testing.T) *backlogReopenRig {
 	w := &workflowRuntime{pool: pool, bootStore: st, dispatch: client, dispatchProject: project, projectID: "legion",
 		log: quietLogger(), now: time.Now, records: record.NewStore()}
 	r := &backlogReopenRig{t: t, ctx: ctx, board: board, client: client, w: w, issue: issue.Key}
+	if child {
+		if _, err := client.PutTaskPlan(ctx, parent.Key, workflow.PlanID(parent.Key, 1), dispatch.TaskPlanWrite{
+			Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{
+				{ID: "delegate", Role: "implementer", ChildIssue: issue.Key, Needs: []string{}},
+			},
+		}); err != nil {
+			t.Fatalf("bind the child to its parent's plan: %v", err)
+		}
+	}
 	r.restart()
 	return r
 }
@@ -485,5 +507,50 @@ func TestAClosedIssuesReleaseLeavesItsTaskClosed(t *testing.T) {
 	refusal.Store("TASK_STALE")
 	if err := release(true); err == nil {
 		t.Fatal("another refusal of the open counted as done")
+	}
+}
+
+// On a child that its parent's plan binds, which needs no legion label, a task closed for itself under
+// a name Dispatch chose stays closed. The same close after a Backlog move and a todo opens: a stop lies
+// between the attempt's start and the close.
+func TestAnUnlabeledChildsClosedTaskOpensOnlyAfterAStopSinceItsStart(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		opens bool
+		stop  bool
+	}{
+		{name: "closed for itself"},
+		{name: "parked and resumed before the close", opens: true, stop: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBacklogReopenRigOf(t, true)
+			r.reconcile("to start the task")
+			snapshot, _ := r.read()
+			_, original, _ := r.attempts()
+			if original == "" || snapshot.Labeled || snapshot.Parent == nil {
+				t.Fatalf("premise: the unlabeled child's task must start: attempt %q, labeled %t, bound %t", original, snapshot.Labeled, snapshot.Parent != nil)
+			}
+			r.reconcile("to launch the task")
+			if row.stop {
+				r.move("backlog")
+				r.move("todo")
+			}
+			_, slot := r.read()
+			closed, err := r.client.CloseTaskRelease(r.ctx, r.issue, slot.Key, dispatch.TaskReleaseClose{TeamRun: slot.TeamRun, Attempt: slot.Attempt})
+			if err != nil || closed.ClosedAt == nil || !dispatchNamedRelease(closed.ReleaseID) {
+				t.Fatalf("close the task under a name Dispatch chooses: %+v, %v", closed, err)
+			}
+			if _, err := r.w.pool.Exec(r.ctx, `update task_agent_launches set execution_ended_at = date_trunc('milliseconds', now())
+				where attempt = $1::uuid and execution_ended_at is null`, original); err != nil {
+				t.Fatal(err)
+			}
+			r.reconcile("after the close")
+			r.reconcile("again")
+			if _, slot := r.read(); (slot.ClosedAt == nil) != row.opens {
+				t.Fatalf("the closed task of the unlabeled child: closed at %v by release %s, want open %t", slot.ClosedAt, slot.ReleaseID, row.opens)
+			}
+		})
 	}
 }

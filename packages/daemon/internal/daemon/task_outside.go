@@ -291,6 +291,9 @@ func (w *workflowRuntime) releaseExecutingTeamTasks(ctx context.Context, row rec
 			if err := w.bootStore.RecordOutsideTaskRelease(ctx, outsideTaskGrantOf(source, attempt), receipt.ReleaseID); err != nil {
 				return err
 			}
+			if !snapshot.Open {
+				w.taskIssues.wakeOutsideIssue(source)
+			}
 		}
 	}
 	return nil

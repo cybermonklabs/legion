@@ -1563,12 +1563,12 @@ func (w *workflowRuntime) releaseSelectedTask(ctx context.Context, snapshot disp
 		return err
 	}
 	release := ""
-	if slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired && snapshot.Open {
+	if slot.ClosedAt == nil && !slot.Cancelled && !slot.ReleaseRequired {
 		local, err := w.readLocalTaskIssueFacts(ctx, snapshot.Issue)
 		if err != nil {
 			return err
 		}
-		if local.stoppedBy != "" || dispatch.Parked(snapshot.Status) {
+		if local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !snapshot.Open {
 			release = stopTaskReleaseID(snapshot.Issue, slot)
 		}
 	}
@@ -1674,13 +1674,15 @@ func (w *workflowRuntime) closedByTheIssuesStop(ctx context.Context, snapshot di
 	}
 	if imported {
 		why = "the workflow import closed the task, which stood stopped before it"
+	} else if attempt, found := taskAttemptOf(snapshot, slot.Attempt); !found || attempt.StartedAt == nil {
+		why = "Dispatch gives no start of the closed attempt, so no stop can be placed between its start and the close"
 	} else {
-		held, err := w.issueHeldAt(ctx, snapshot.Issue, *slot.ClosedAt)
+		stopped, err := w.issueStoppedBetween(ctx, snapshot.Issue, *attempt.StartedAt, *slot.ClosedAt)
 		if err != nil {
 			return false, err
 		}
-		if !held {
-			why = "the issue's Dispatch log shows no stop holding the issue when the task closed, so the task was closed for itself"
+		if !stopped {
+			why = "the issue's Dispatch log shows no stop between the attempt's start and the close, so the task was closed for itself"
 		}
 	}
 	if why != "" {
@@ -1704,48 +1706,43 @@ func (w *workflowRuntime) importStoppedTask(ctx context.Context, issue string, s
 	}), nil
 }
 
-func (w *workflowRuntime) issueHeldAt(ctx context.Context, issue string, at time.Time) (bool, error) {
-	parked, labeled, closed, notice := false, true, false, false
+func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string, started, closed time.Time) (bool, error) {
+	labeled := false
 	for after := int64(0); ; {
 		page, err := w.dispatch.EventsPage(ctx, issue, after)
 		if err != nil {
-			return false, fmt.Errorf("read the event log of %s for the stop that closed its task: %w", issue, err)
+			return false, fmt.Errorf("read the event log of %s for a stop before its task closed: %w", issue, err)
 		}
 		for _, raw := range page.Events {
 			var event struct {
 				Type      string    `json:"type"`
 				CreatedAt time.Time `json:"created_at"`
 				Payload   struct {
-					Status   string     `json:"status"`
-					Labels   *[]string  `json:"labels"`
-					Changed  []string   `json:"changed"`
-					ClosedAt *time.Time `json:"closed_at"`
+					Status  string   `json:"status"`
+					Labels  []string `json:"labels"`
+					Changed []string `json:"changed"`
+					Parent  any      `json:"parent"`
 				} `json:"payload"`
 			}
 			if err := json.Unmarshal(raw, &event); err != nil {
-				return false, fmt.Errorf("decode an event of %s for the stop that closed its task: %w", issue, err)
+				return false, fmt.Errorf("decode an event of %s for a stop before its task closed: %w", issue, err)
 			}
-			if event.CreatedAt.After(at) {
-				return parked || !labeled || closed || notice, nil
+			if event.CreatedAt.After(closed) {
+				return false, nil
 			}
-			switch {
-			case intake.IsIssueEvent(event.Type):
-				if event.Payload.Status != "" {
-					parked = intake.TaskIssueParked(event.Payload.Status)
-				}
-				if event.Payload.Labels != nil {
-					labeled = dispatch.CarriesLegionLabel(*event.Payload.Labels)
-				}
-				closed = event.Type == "issue.closed" || event.Payload.ClosedAt != nil
-				if event.Type == "issue.updated" && slices.Contains(event.Payload.Changed, "status") && !parked && !closed {
-					notice = false
-				}
-			case event.Type == intake.StopReachedEventType:
-				notice = true
+			stop := event.Type == intake.StopReachedEventType || event.Type == "issue.closed"
+			if intake.IsIssueEvent(event.Type) {
+				now := dispatch.CarriesLegionLabel(event.Payload.Labels)
+				stop = stop || labeled && !now && event.Payload.Parent == nil ||
+					slices.Contains(event.Payload.Changed, "status") && intake.TaskIssueParked(event.Payload.Status)
+				labeled = now
+			}
+			if stop && event.CreatedAt.After(started) {
+				return true, nil
 			}
 		}
 		if !page.More {
-			return parked || !labeled || closed || notice, nil
+			return false, nil
 		}
 		after = page.Last
 	}
