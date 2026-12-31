@@ -155,6 +155,7 @@ var loadgenCommands = []struct {
 	{"replay-verify-bundle", "Verify a bundle's SHA-256 checksums and print counts", runReplayVerifyBundle},
 	{"replay-seed", "Recreate a replay bundle's state through the Dispatch API", runReplaySeed},
 	{"replay-creator-sql", "Print the statement that gives a replay seed's project the creation replay-seed writes", runReplayCreatorSQL},
+	{"replay-seed-named", "Refuse a replay manifest whose seed none of the repository's manifests names", runReplaySeedNamed},
 	{"replay-check-seed", "Compare a replay seed's documents with the bundle", runReplayCheckSeed},
 	{"replay-checksum", "Print row counts and content checksums for a replay seed", runReplayChecksum},
 	{"replay-logical-dump", "Dump replay documents and comments with IDs and timestamps masked", runReplayLogicalDump},
