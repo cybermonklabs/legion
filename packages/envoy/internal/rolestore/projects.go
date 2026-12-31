@@ -78,7 +78,11 @@ func (p *projects) Named(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(keys, func(key string) bool { return key == bus.PrivateProjectsSyncedKey }), nil
+	synced := slices.Index(keys, bus.PrivateProjectsSyncedKey)
+	if synced < 0 {
+		return nil, errListNotWhole
+	}
+	return slices.Delete(keys, synced, synced+1), nil
 }
 
 func (p *projects) whole(ctx context.Context) (bus.SubjectRead, error) {
