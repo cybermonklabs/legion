@@ -87,8 +87,9 @@ const (
 // taskEndCloseFreedMarks is the source of the processed mark that records, under a task end's
 // mark, that the close the end held is freed. The mark outlives the row: a copy queued later from
 // bytes offered before the free reads it, and holds nothing either. The way back of the
-// first-attempt column (store migration 20261231013533) unspends it with the end's own mark, so
-// the end the roll-forward tells again is a fresh end, whose row and copies hold the close anew.
+// first-attempt column (store migration 20261231013533) leaves it spent, as it leaves the end's own
+// mark: it parks the end's row, whose payload keeps its freed close, and the roll-forward puts that
+// row back as it was.
 const taskEndCloseFreedMarks = "task-finished-close-freed"
 
 // keepTaskEnd settles the attempt of a task end. An attempt that proved the end held settles, and

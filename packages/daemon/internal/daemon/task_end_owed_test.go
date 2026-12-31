@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -807,16 +806,18 @@ func (r *taskFinishedBoundRig) closeFreedOf(id int64) bool {
 	return freed == "true"
 }
 
-// TestATaskEndToldAgainAfterTheWayBackIsAFreshEnd holds a task end whose bound freed its close, then
-// rolls back over the first-attempt column and forward again. The way back deletes the end's row,
-// unspends the mark the end spent when it was queued and, under the same key, the mark that its
-// close was freed. The release before runs the teardowns the end freed. The roll-forward tells the
-// end again in a row of its own, which spends the end's mark in the commit that queues it, as
-// task_finished.go does. That row is a fresh end: it holds the teardowns queued after it, a copy
-// that a stored notice of its send queues, while its first attempt holds the row, carries the close
-// the row carries, and the bound frees the close again, once, with a comment of its own. A freed
-// mark that outlived the way back would give that copy a freed close its row does not have.
-func TestATaskEndToldAgainAfterTheWayBackIsAFreshEnd(t *testing.T) {
+// TestATaskEndWhoseCloseWasFreedKeepsItFreedAcrossTheWayBackAndTheRollForward holds a task end whose
+// bound freed its close, then rolls back over the first-attempt column and forward again, with the
+// way back the migration's header holds and the roll-forward the daemon's boot runs. The way back
+// parks the end's row whole, its freed close with it, and leaves spent both the mark the end spent
+// when it was queued and, under the same key, the mark that its close was freed. The release before
+// runs the three teardowns the end freed, and its outbox finishes each by deleting its row, which is
+// all this test does to them. The roll-forward puts the end's row back as it was parked, so the end
+// is still the one whose close was freed: the teardowns queued after the roll-forward go on, a copy
+// that a stored notice of its send queues carries the freed close its row carries, and an attempt
+// past the bound frees nothing and posts nothing more, so the issue holds one comment for the end.
+// A way back that deleted the row would leave no end to deliver.
+func TestATaskEndWhoseCloseWasFreedKeepsItFreedAcrossTheWayBackAndTheRollForward(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	rig := newTaskFinishedBoundRig(t)
@@ -839,81 +840,50 @@ func TestATaskEndToldAgainAfterTheWayBackIsAFreshEnd(t *testing.T) {
 		t.Fatalf("at the bound the end's freed mark is spent=%t and its own mark spent=%t, want both spent: the case's premise",
 			spent(taskEndCloseFreedMarks), spent("dispatch-task-finished"))
 	}
+	before := outboxRowWhole(t, rig.pool, rig.notice)
 
-	back, err := migrations.WayBack(20261231013533)
-	if err != nil {
-		t.Fatal(err)
-	}
-	connection, err := pgx.ConnectConfig(ctx, rig.pool.Config().ConnConfig.Copy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = connection.Close(context.Background()) }()
-	if _, err := connection.Exec(ctx, back, pgx.QueryExecModeSimpleProtocol); err != nil {
-		t.Fatalf("run the way back: %v", err)
-	}
-	if rows := rig.noticeRows(); rows != 0 || spent("dispatch-task-finished") {
-		t.Fatalf("after the way back %d task ends are queued and the end's mark is spent=%t, want the end deleted and its mark unspent",
-			rows, spent("dispatch-task-finished"))
+	warned := parkedWarnings(runFirstAttemptWayBack(t, rig.pool))
+	if parked := parkedRowWhole(t, rig.pool, rig.notice); len(warned) != 1 || rig.noticeRows() != 0 || parked != before ||
+		!spent(taskEndCloseFreedMarks) || !spent("dispatch-task-finished") {
+		t.Errorf("after the way back it warned %q, %d notice rows are queued, the parked row reads %q, the end's freed mark is spent=%t and its own mark spent=%t; want one warning, the row parked whole as %s and both marks spent",
+			warned, rig.noticeRows(), parked, spent(taskEndCloseFreedMarks), spent("dispatch-task-finished"), before)
 	}
 	// The release before holds no teardown behind a task end, so it runs the three this end freed.
 	if _, err := rig.pool.Exec(ctx, `delete from outbox where id in ($1, $2, $3)`, rig.closing, rig.suspending, rig.ending); err != nil {
 		t.Fatalf("run the teardowns of %s as the release before does: %v", taskFinishedBoundIssue, err)
 	}
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if applied, err := rig.pool.PG().Migrate(ctx, all); err != nil || applied != 1 {
-		t.Fatalf("roll forward: %d migrations (%v), want the first-attempt migration alone", applied, err)
+	rollForwardOverFirstAttempt(t, rig.pool)
+	if back := outboxRowWhole(t, rig.pool, rig.notice); back != before {
+		t.Fatalf("the roll-forward put the end's row back as %q, want it as it was parked, %s", back, before)
 	}
 
-	// The roll-forward's read tells the end again, as task_finished.go does: a row of its own under
-	// the end's mark, and the mark spent in the same commit. The teardowns of the issue queued after
-	// it are the close it holds.
-	rig.notice = rig.queue(mustOutboxRow(t, taskFinishedBoundIssue, record.Notice{
-		Kind: record.TaskFinishedNotice, Role: claim.RoleArchitect, Reason: "Task work of " + taskFinishedBoundIssue + " is done.",
-		TaskFinished: &record.NoticeTaskFinished{Task: "work", Generation: 1, Ended: "done", Mark: taskFinishedBoundMark}}, rig.clock))
-	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := rig.records.MarkProcessed(ctx, tx, "dispatch-task-finished", taskFinishedBoundMark)
-		return err
-	}); err != nil {
-		t.Fatalf("spend the mark of the end told again: %v", err)
-	}
+	// The issue's teardowns queued after the roll-forward go on: the end's row holds no close.
 	rig.closing = rig.queue(mustOutboxRow(t, taskFinishedBoundIssue, record.LingerClose{Generation: 1}, rig.clock))
 	rig.suspending = rig.queue(mustOutboxRow(t, taskFinishedBoundIssue,
 		record.IssueSuspend{Tree: taskFinishedBoundIssue, Generation: 1, TreeGeneration: 1}, rig.clock))
 	rig.ending = rig.queue(mustOutboxRow(t, taskFinishedBoundIssue,
 		record.SuperviseRequest{Op: "end_session", Tree: taskFinishedBoundIssue, Role: claim.RoleArchitect,
 			Generation: 1, Reason: taskFinishedBoundIssue + " is done"}, rig.clock))
-	if rig.closeIsDue() {
-		t.Fatalf("after the roll-forward the teardowns of %s are due, want the end told again holding the close:\n%s",
+	if !rig.closeIsDue() {
+		t.Fatalf("after the roll-forward the teardowns of %s are held, want them going on: the end put back holds its freed close:\n%s",
 			taskFinishedBoundIssue, rig.outboxRows())
 	}
 
-	again := rig.clock
-	rig.runWhileStoredNoticeEndsItsSend("at the told-again end's first attempt", listenerwire.ReasonExpired)
-	copied := rig.onlyCopy("after a stored notice of the told-again end's send", 1)
-	if row := rig.closeFreedOf(rig.notice); (copied.freed == "true") != row {
-		t.Fatalf("the copy of the end told again is marked closeFreed=%q and its row carries a freed close=%t, want them alike: the way back made it a fresh end:\n%s",
-			copied.freed, row, rig.outboxRows())
+	if due := rig.noticeNextAt(); due.After(rig.clock) {
+		rig.clock = due
 	}
-	if spent(taskEndCloseFreedMarks) || rig.closeIsDue() {
-		t.Fatalf("before its bound the end told again has its freed mark spent=%t and the teardowns of %s due=%t, want the mark unspent and the close held",
-			spent(taskEndCloseFreedMarks), taskFinishedBoundIssue, rig.closeIsDue())
+	rig.runWhileStoredNoticeEndsItsSend("at the first attempt after the roll-forward", listenerwire.ReasonExpired)
+	copied := rig.onlyCopy("after a stored notice of the send after the roll-forward", 1)
+	if copied.freed != "true" || !rig.closeFreedOf(rig.notice) || !rig.closeIsDue() {
+		t.Fatalf("the copy of the end put back is marked closeFreed=%q, its row carries a freed close=%t and the teardowns of %s are due=%t, want both freed and the teardowns going on:\n%s",
+			copied.freed, rig.closeFreedOf(rig.notice), taskFinishedBoundIssue, rig.closeIsDue(), rig.outboxRows())
 	}
-
-	rig.clock = again.Add(taskFinishedUndeliveredAge)
-	rig.run("at the told-again end's bound")
-	if !rig.closeIsDue() {
-		t.Fatalf("at the told-again end's bound the teardowns of %s are held, want the close freed again:\n%s", taskFinishedBoundIssue, rig.outboxRows())
+	rig.clock = rig.clock.Add(taskFinishedUndeliveredAge)
+	rig.run("past the bound after the roll-forward")
+	if posted := rig.comments(); len(posted) != 1 {
+		t.Fatalf("after the roll-forward the outbox holds the comments %q, want the one the bound posted before the way back", posted)
 	}
-	if copied := rig.onlyCopy("at the told-again end's bound", 1); copied.freed != "true" || !rig.closeFreedOf(rig.notice) {
-		t.Fatalf("at the told-again end's bound its copy is marked closeFreed=%q and its row freed=%t, want both freed", copied.freed, rig.closeFreedOf(rig.notice))
-	}
-	if posted := rig.comments(); len(posted) != 2 {
-		t.Fatalf("after the told-again end's bound the outbox holds the comments %q, want one for each bound that freed the close", posted)
-	}
+	rig.wantLine("past the bound after the roll-forward", taskFinishedUndeliveredLine, 1)
 }
 
 // TestATaskEndGoesToTheArchitectOfThePlanThatHoldsTheTask routes the end of a task of a nested

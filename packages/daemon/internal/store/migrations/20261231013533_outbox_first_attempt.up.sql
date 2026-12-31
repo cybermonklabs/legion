@@ -7,62 +7,123 @@
 -- before the first attempt is time the daemon asked no one, as a pause of the project, a daemon
 -- that was down, a backlog of due rows or a stalled runner leave it.
 --
--- It is null on every row the table holds now, also on a row that has attempts. Such a row's next
--- claim writes that claim's time, so from then on a bound counts its asking from its first attempt
--- under this release. While it is still null, the bound falls back to the row's created_at, the
--- earliest its first attempt could have been, so the row reads the longest age it could honestly
--- have: a legacy row whose holder is already unresponsive frees its close at its first failure
--- after the deploy rather than holding one for good. A null is never read as the zero time, and a
--- row with neither a first attempt nor a created_at keeps its hold rather than being freed by a
--- time that was never recorded.
+-- It is null on every row the table holds now, also on a row that has attempts. The claim writes
+-- it only on a row that has made no attempt, so a row that has attempts keeps the null rather than
+-- a time later than the attempt it really made, and a bound reads the row's created_at in its
+-- place, the earliest its first attempt could have been, so the row reads the longest age it could
+-- honestly have: a legacy row whose holder is already unresponsive frees its close at its first
+-- failure after the deploy rather than holding one for good. A null is never read as the zero time,
+-- and a row with neither a first attempt nor a created_at keeps its hold rather than being freed by
+-- a time that was never recorded.
 --
 -- The release before this one names each column of outbox it reads and writes (record's
 -- outboxColumns and its statements), so it neither reads nor writes this one.
 --
+-- The two tables that keep removed outbox rows whole, task_branch_rows_removed
+-- (20261224031758_task_preparation_removed) and daemon_task_writes_removed
+-- (20261224031636_daemon_task_writes_removed), get the column too, null on every row. The way back
+-- of each puts its rows back into outbox under every column that outbox has when it runs, and the
+-- release before runs those ways back without this one, which its migrations do not hold: the
+-- release check (cmd/migration-rollback-check --replay) runs the release before's tests, those ways
+-- back among them, over a database this release migrated. A kept table without the column would
+-- fail that insert. A database that applied an earlier text of 20261224031758 has no
+-- task_branch_rows_removed, and that way back then reads none, so each statement passes over an
+-- absent table. This way back drops the column from both again, so a rollback leaves the schema of
+-- the release before.
+--
 -- The release before has no task-finished notice. Its outbox decodes a payload with unknown fields
 -- refused (record's decodeOutboxJSON) and knows no notice kind task-finished, so it can neither
--- read nor deliver such a row: it fails the row at each attempt and retries it for good. Every such
--- row is this release's (internal/daemon's task_finished.go), a fresh one or a re-held copy, still
--- queued because no session has taken it, and the close it held is a close only this release
--- holds. So the way back deletes each one, and unspends the mark its end spent when it was queued
--- (source dispatch-task-finished, keyed as the notice's taskFinished.mark): the roll-forward then
--- reads that end as one it has not told, and tells it again while Dispatch still shows the slot in
--- that end. Under the same key it unspends the mark that the close of that end was freed (source
--- task-finished-close-freed, internal/daemon's taskEndCloseFreedMarks), so the end told again is a
--- fresh end: its row holds the close for at most one more bound, and a copy queued from that row
--- carries the close the row carries. A rollback delays an undelivered end; it does not lose it. An
--- end the slot left during the rollback, by a restore and a new run, is no longer shown, and is not
--- told again. Each deleted row is named in a warning, with its issue, task, end and mark, so whoever
--- rolls back has a record of what waited; a row that carries no mark is named as one the
--- roll-forward does not tell again.
+-- read nor deliver such a row: it would fail the row at each attempt and retry it for good. Every
+-- such row is this release's (internal/daemon's task_finished.go), a fresh one or a re-held copy,
+-- still queued because no session has taken it. So the way back moves each one, whole, out of
+-- outbox into the table outbox_task_finished_parked, which it creates only where there is a row to
+-- move and which no code of the release before names. It leaves spent the two marks of each end:
+-- the mark its end spent when it was queued (source dispatch-task-finished, keyed as the notice's
+-- taskFinished.mark) and, under the same key, the mark that the close of that end was freed (source
+-- task-finished-close-freed, internal/daemon's taskEndCloseFreedMarks). The release before reads,
+-- writes and deletes processed_events only under sources it names, and names neither of these, so
+-- both marks outlive the rollback. Each parked row is named in a warning, with its issue, task,
+-- end and mark, so whoever rolls back has a record of what waits. While the release before runs,
+-- a parked end is not delivered and holds no close: that release runs the issue's teardowns, as it
+-- holds none behind a task end.
 -- The way back does not refuse while an end waits: an end waits for the next session to hold its
 -- role, which may never come, and a way back that waited for it could wait for good.
+--
+-- The roll-forward runs this file again, which adds the column to the same three tables and writes
+-- no row. The rows come back at the daemon's boot: after its migrations and before any outbox
+-- runner starts, the boot (internal/daemon's restoreParkedTaskEnds, store's
+-- RestoreParkedTaskEndsAtBoot) puts each parked row back into outbox and drops the table, in one
+-- transaction under the migration lock that each daemon's boot takes, so two daemons that boot at
+-- once put each row back once; where the table is absent, as after every roll-forward that follows
+-- no such rollback, it reads the catalog once and does nothing. This file does not put them back
+-- because the release builds only once cmd/migration-rollback-check passes (the daemon_rollback
+-- job of .github/workflows/release.yaml), and that check refuses an up migration that writes rows,
+-- as an insert does, or drops a table.
+-- A row comes back as it was parked: its id, so the key its sends went out under (record's
+-- OutboxPublishKey), a copy's resend_of, a stored notice that names the row and the order of its
+-- issue's rows (record's taskFinishedHoldsClose) name it still; its payload, with its mark and its
+-- closeFreed; its attempts, its retry and its first publish; and its first_attempt_at, so its bound
+-- counts from its first attempt before the rollback. The id came from outbox_id_seq, the sequence of
+-- outbox.id, which no code sets back, so no row queued during the rollback holds it; were an id
+-- taken all the same, the insert would fail on outbox_pkey and the boot would stop before any
+-- outbox runner, with every row still parked, rather than lose or double an end. A row whose pause
+-- is gone comes back unheld. A row whose issue or root is gone comes back as it was, and the boot
+-- goes on; the outbox runs it as any task end that has no architect, which stays queued for the
+-- role (internal/daemon's keepTaskEnd) and is offered again on its backoff. The boot logs one line
+-- for each row it puts back, with its issue, task, end and mark. So after the roll-forward the end
+-- is queued once, in its own row. Its mark is still spent, so a read of Dispatch that still shows
+-- that end, or a replay of one, queues nothing more; an end the slot reached during the rollback,
+-- by a restore and a new run, has a mark of its own, which nothing spent, and is told beside it
+-- where Dispatch still shows it at the roll-forward. An end the slot reached and left while the
+-- release before ran, such as the removal before that restore, was never recorded, and no read
+-- after the roll-forward shows it, so it is not told. A rollback delays an end that was recorded;
+-- it neither loses it nor queues it twice.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
--- release before starts. With the column dropped and this migration's row deleted, store.apply runs
--- this file again at the roll-forward, which adds the column again, null on every row, and the next
--- claim of each row writes it.
+-- release before starts. With the column dropped from outbox and from the two tables that keep
+-- removed rows, and this migration's row deleted, store.apply runs this file again at the
+-- roll-forward, which adds the column again, null on every row; the boot then puts the parked rows
+-- back with theirs, and the next claim of each other row that has made no attempt writes it.
 --
 -- begin;
 -- lock table outbox in exclusive mode;
 -- do $way_back$
 -- declare
---   gone record;
+--   parked record;
 -- begin
---   for gone in delete from outbox where kind = 'notice' and payload->>'kind' = 'task-finished'
---       returning id, issue, payload->'taskFinished'->>'task' as task, payload->'taskFinished'->>'ended' as ended,
---         nullif(payload->'taskFinished'->>'mark', '') as mark loop
---     if gone.mark is null then
---       raise warning 'deleted task-finished notice row % of %: task % ended %, which the release before cannot read; it carries no mark, so the roll-forward does not tell it again: tell its architect by hand', gone.id, gone.issue, gone.task, gone.ended;
---     else
---       delete from processed_events where source in ('dispatch-task-finished', 'task-finished-close-freed') and event_id = gone.mark;
---       raise warning 'deleted task-finished notice row % of %: task % ended %, which the release before cannot read; unspent its mark %, so the roll-forward tells it again', gone.id, gone.issue, gone.task, gone.ended, gone.mark;
---     end if;
---   end loop;
+--   if exists (select 1 from outbox where kind = 'notice' and payload->>'kind' = 'task-finished') then
+--     create table if not exists outbox_task_finished_parked (
+--       id bigint primary key, kind text not null, issue text not null, payload jsonb not null,
+--       attempts integer not null, next_at timestamptz not null, last_error text not null,
+--       created_at timestamptz not null, lease_token text not null, lease_until timestamptz,
+--       held_by_pause bigint, state_seq bigint, state_at timestamptz, state_tx bigint,
+--       awaits_pod_since timestamptz, first_publish jsonb, refusals integer not null, send_fault jsonb,
+--       first_attempt_at timestamptz);
+--     for parked in with moved as (delete from outbox where kind = 'notice' and payload->>'kind' = 'task-finished'
+--           returning *)
+--         insert into outbox_task_finished_parked (
+--           id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
+--           held_by_pause, state_seq, state_at, state_tx, awaits_pod_since, first_publish, refusals, send_fault,
+--           first_attempt_at)
+--         select
+--           id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
+--           held_by_pause, state_seq, state_at, state_tx, awaits_pod_since, first_publish, refusals, send_fault,
+--           first_attempt_at
+--         from moved
+--         returning id, issue, payload->'taskFinished'->>'task' as task, payload->'taskFinished'->>'ended' as ended,
+--           nullif(payload->'taskFinished'->>'mark', '') as mark loop
+--       raise warning 'parked task-finished notice row % of %: task % ended %, under %; the release before cannot read it, and the boot after the roll-forward puts it back, queued once',
+--         parked.id, parked.issue, parked.task, parked.ended, coalesce('mark ' || parked.mark || ', which stays spent', 'no mark');
+--     end loop;
+--   end if;
 -- end $way_back$;
+-- alter table if exists task_branch_rows_removed drop column if exists first_attempt_at;
+-- alter table if exists daemon_task_writes_removed drop column if exists first_attempt_at;
 -- alter table outbox drop column if exists first_attempt_at;
 -- delete from schema_version where version = 20261231013533;
 -- commit;
 alter table outbox add column first_attempt_at timestamptz;
+alter table if exists task_branch_rows_removed add column if not exists first_attempt_at timestamptz;
+alter table if exists daemon_task_writes_removed add column if not exists first_attempt_at timestamptz;

@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -2548,8 +2547,8 @@ func TestASecondEndOfTheSameKindAfterARestoreIsToldAndItsReplayIsNot(t *testing.
 					t.Fatalf("notice %d of the slot is %+v, want %+v with reason %q", i, row, wants[i], reasons[i])
 				}
 			}
-			// Each notice carries the mark its end spent, so a way back that deletes it undelivered
-			// can unspend exactly that mark. Three ends are three marks.
+			// Each notice carries the mark its end spent, which the way back that parks it undelivered
+			// leaves spent and names. Three ends are three marks.
 			marks := map[string]bool{}
 			for i, row := range rows {
 				mark := row.TaskFinished.Mark
@@ -2584,14 +2583,14 @@ func TestASecondEndOfTheSameKindAfterARestoreIsToldAndItsReplayIsNot(t *testing.
 	}
 }
 
-// The way back of the first-attempt column deletes each task end still queued, which the release
-// before cannot read, and unspends the mark that end spent. This rolls back over a done end no
+// The way back of the first-attempt column parks each task end still queued, which the release
+// before cannot read, and leaves the mark that end spent spent. This rolls back over a done end no
 // session has taken and rolls forward again. By then the root has finished: a task end is the last
-// thing a tree tells its architect, so the root that rolls forward over it is often done. The next
-// read of the snapshot that still shows the end tells it again all the same, once and with the same
-// mark, and the architect takes it. A rollback delays the end and does not lose it. A further read
-// tells nothing.
-func TestATaskEndTheWayBackDeletesIsToldAgainAtTheRollForward(t *testing.T) {
+// thing a tree tells its architect, so the root that rolls forward over it is often done. The
+// roll-forward puts the end's row back as it was, under its own id, and reads of the snapshot that
+// still shows the end queue nothing more, since its mark is still spent. The architect takes the end
+// once from that row. A rollback delays the end and does not lose it. A further read tells nothing.
+func TestATaskEndTheWayBackParksIsDeliveredOnceAfterTheRollForwardOverItsDoneRoot(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	d := newArchitectDelivery(t, 12)
@@ -2604,40 +2603,25 @@ func TestATaskEndTheWayBackDeletesIsToldAgainAtTheRollForward(t *testing.T) {
 	mark := queued[0].TaskFinished.Mark
 	spent := func() bool {
 		t.Helper()
-		spent, err := store.ReadOnly(ctx, d.pool, "read the end's mark", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-			return d.records.Processed(ctx, tx, "dispatch-task-finished", mark)
-		})
-		if err != nil {
-			t.Fatalf("read the mark %s: %v", mark, err)
-		}
-		return spent
+		return taskEndMarkSpent(t, d.pool, d.records, mark)
 	}
 	if !spent() {
 		t.Fatalf("the done end's mark %s is not spent, want it spent with its notice", mark)
 	}
+	ids := writtenTaskEndIDs(t, d.pool, d.issue.Key)
+	if len(ids) != 1 {
+		t.Fatalf("the done end wrote the rows %v, want one", ids)
+	}
+	before := outboxRowWhole(t, d.pool, ids[0])
 
-	back, err := migrations.WayBack(20261231013533)
-	if err != nil {
-		t.Fatal(err)
+	warned := parkedWarnings(runFirstAttemptWayBack(t, d.pool))
+	if parked := parkedRowWhole(t, d.pool, ids[0]); len(warned) != 1 || d.pending() != 0 || parked != before || !spent() {
+		t.Errorf("after the way back it warned %q, %d task ends are queued, the parked row reads %q and the mark %s is spent=%t; want one warning, the end parked whole as %s and its mark spent",
+			warned, d.pending(), parked, mark, spent(), before)
 	}
-	connection, err := pgx.ConnectConfig(ctx, d.pool.Config().ConnConfig.Copy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = connection.Close(context.Background()) }()
-	if _, err := connection.Exec(ctx, back, pgx.QueryExecModeSimpleProtocol); err != nil {
-		t.Fatalf("run the way back: %v", err)
-	}
-	if d.pending() != 0 || spent() {
-		t.Fatalf("after the way back %d task ends are queued and the mark %s is spent=%t, want the end deleted and its mark unspent",
-			d.pending(), mark, spent())
-	}
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if applied, err := d.pool.PG().Migrate(ctx, all); err != nil || applied != 1 {
-		t.Fatalf("roll forward: %d migrations (%v), want the first-attempt migration alone", applied, err)
+	rollForwardOverFirstAttempt(t, d.pool)
+	if back := outboxRowWhole(t, d.pool, ids[0]); back != before {
+		t.Errorf("the roll-forward put the end's row back as %q, want it as it was parked, %s", back, before)
 	}
 	if _, err := d.pool.Exec(ctx, `update issues set phase = $2 where key = $1`, d.issue.Key, string(phase.Done)); err != nil {
 		t.Fatalf("finish the root %s: %v", d.issue.Key, err)
@@ -2651,11 +2635,9 @@ func TestATaskEndTheWayBackDeletesIsToldAgainAtTheRollForward(t *testing.T) {
 
 	d.read(finished, finished.Revision)
 	d.read(finished, finished.Revision)
-	told := d.rows()
-	if len(told) != 2 || !sameEnd(told[1].TaskFinished, *queued[0].TaskFinished) || told[1].Reason != queued[0].Reason ||
-		d.pending() != 1 || !spent() {
-		t.Fatalf("after the roll-forward two reads wrote %+v with %d queued and the mark spent=%t, want the end told again once under its mark",
-			told, d.pending(), spent())
+	if written := writtenTaskEndIDs(t, d.pool, d.issue.Key); !slices.Equal(written, ids) || d.pending() != 1 || !spent() {
+		t.Fatalf("after the roll-forward two reads left the rows %v written with %d queued and the mark spent=%t, want only the row %d, put back, queued under its spent mark",
+			written, d.pending(), spent(), ids[0])
 	}
 	d.clock = time.Now().UTC().Add(fault.BackoffMost + time.Second)
 	d.run("after the roll-forward")
@@ -2671,8 +2653,8 @@ func TestATaskEndTheWayBackDeletesIsToldAgainAtTheRollForward(t *testing.T) {
 		t.Fatalf("the architect received %+v, want the end %+v", arrived.TaskFinished, *queued[0].TaskFinished)
 	}
 	d.read(finished, finished.Revision)
-	if again := d.rows(); len(again) != 2 {
-		t.Fatalf("a read after the end was taken wrote %+v, want nothing more", again)
+	if written := writtenTaskEndIDs(t, d.pool, d.issue.Key); !slices.Equal(written, ids) || d.pending() != 0 {
+		t.Fatalf("a read after the end was taken left the rows %v written with %d queued, want nothing more", written, d.pending())
 	}
 }
 

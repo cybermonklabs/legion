@@ -8,8 +8,9 @@ const TaskFinishedNotice NoticeKind = "task-finished"
 // Cancellation names the plan write that cancelled the task. It is set on a cancelled end and on no
 // other. Mark is the key of the processed mark (source dispatch-task-finished) that the commit
 // queueing the notice spent for this end. Every copy carries it, as it carries the rest of the end,
-// so the way back of the release that added task ends can unspend the mark of each end it deletes
-// undelivered, and the roll-forward tells that end again.
+// so a copy reads the freed mark of its end (taskEndCloseFreed in internal/daemon), and the way back
+// of the release that added task ends names it for each end it parks undelivered; that way back
+// leaves the mark spent, so the roll-forward, which puts the end back, does not tell it again.
 type NoticeTaskFinished struct {
 	Task         string              `json:"task"`
 	Generation   uint64              `json:"generation"`
