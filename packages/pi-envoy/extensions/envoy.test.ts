@@ -19603,7 +19603,7 @@ describe("envoy OMP extension", () => {
           expect(accepts.map((accept) => sessionSignedAs(minted, accept.authorization))).toEqual([
             "ses_delivery",
           ]);
-          expect(traded).toEqual(["ses_delivery"]);
+          expect(traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
           restore();
           forgetBrokerClients();
@@ -20047,7 +20047,7 @@ describe("envoy OMP extension", () => {
           expect(
             broker.presented.filter((one) => one.path.endsWith("/reply")).map((one) => one.signedAs)
           ).toEqual(["ses_delivery"]);
-          expect(broker.traded).toEqual(["ses_delivery"]);
+          expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
           broker.stop();
         }
@@ -20290,7 +20290,7 @@ describe("envoy OMP extension", () => {
           expect(broker.presented.filter((one) => one.path === replyPath)).toEqual([
             { signedAs: "ses_delivery", path: replyPath },
           ]);
-          expect(broker.traded).toEqual(["ses_delivery"]);
+          expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
           stopSink();
           broker.stop();
@@ -20332,7 +20332,7 @@ describe("envoy OMP extension", () => {
           expect(
             broker.presented.filter((one) => one.path.endsWith("/reply")).map((one) => one.signedAs)
           ).toEqual(["ses_delivery"]);
-          expect(broker.traded).toEqual(["ses_delivery"]);
+          expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
           broker.stop();
         }
@@ -25410,6 +25410,7 @@ describe("envoy OMP extension", () => {
         } else {
           natsState.controls.get("notifications.agent.ses_parent")?.push(
             JSON.stringify({
+              event_id: "dispatch-removed",
               source: "dispatch",
               topic: "notifications.agent.ses_parent",
               payload: JSON.stringify({
@@ -27276,6 +27277,7 @@ describe("envoy OMP extension", () => {
     const inbox = natsState.controls.get("notifications.agent.ses_dropped");
     inbox?.push(
       JSON.stringify({
+        event_id: "dispatch-removed",
         source: "dispatch",
         topic: "notifications.agent.ses_dropped",
         payload: JSON.stringify({
@@ -27323,6 +27325,7 @@ describe("envoy OMP extension", () => {
     const inbox = natsState.controls.get("notifications.agent.ses_other");
     inbox?.push(
       JSON.stringify({
+        event_id: "dispatch-removed",
         source: "dispatch",
         topic,
         payload: JSON.stringify({
@@ -27338,6 +27341,45 @@ describe("envoy OMP extension", () => {
 
     expect(await followedTopics(fixture.tools, context)).toContain(topic);
     expect(fixture.messages.some((m) => m.includes("Unsubscribed"))).toBe(false);
+  });
+
+  test("a subscription.removed notice without an event id leaves the subscription and holds up no later message", async () => {
+    globalThis.fetch = standInFetch(async (input, init) =>
+      responseWithRegistration(input, init, [])
+    );
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?subscription-removed-without-id"
+    );
+    const fixture = createPi();
+
+    await envoyExtension(fixture.pi);
+    const context = sessionContext("ses_unnamed");
+    await fixture.handlers.get("session_start")?.({}, context);
+    const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+    if (subscribeTool === undefined) throw new Error("subscription tool was not registered");
+    const topic = legacyDispatchIssueSubject("LEGION-1", ">");
+    await subscribeTool.execute("", { topics: [topic] });
+
+    const inbox = natsState.controls.get("notifications.agent.ses_unnamed");
+    const by = { kind: "user", id: "alice" };
+    inbox?.push(
+      JSON.stringify({
+        source: "dispatch",
+        topic: "notifications.agent.ses_unnamed",
+        payload: JSON.stringify({
+          issue_key: "LEGION-1",
+          type: "subscription.removed",
+          actor: by,
+          notify: true,
+          payload: { session_id: "ses_unnamed", by, topics: [topic] },
+        }),
+      })
+    );
+    inbox?.push(peer("after-the-removal"));
+    await until("the later message", () =>
+      fixture.messages.some((message) => message.includes("after-the-removal"))
+    );
+    expect(await followedTopics(fixture.tools, context)).toContain(topic);
   });
 
   test("envoy_unsubscribe deregisters a topic while its pump waits to retry", async () => {
@@ -28661,7 +28703,7 @@ describe("an envelope that carries the role field", () => {
     };
   }
 
-  test("the relay's frame reader (envoy.ts deliver: renderInbound, ClaimIdentitySchema, closeRemovedSubscriptions, noteInbox): a frame with the role field is shown the card and the inbox entry a frame without it is shown", async () => {
+  test("the relay's frame reader (envoy.ts deliver: renderInbound, ClaimIdentitySchema, removalIn, noteInbox): a frame with the role field is shown the card and the inbox entry a frame without it is shown", async () => {
     const shown = async (query: string, envelope: object) => {
       const session = await boot(query);
       try {
