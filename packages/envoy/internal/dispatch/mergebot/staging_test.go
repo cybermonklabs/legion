@@ -54,6 +54,7 @@ type stagingReads struct {
 	noRuns          bool
 	keepHeads       bool
 	onJobs          func(int64)
+	jobsErr         error
 	pull            map[int]mergebot.PullRequestState
 	pullErr         error
 	pullErrs        map[int]error
@@ -66,6 +67,9 @@ func (g *stagingReads) RunJobs(_ context.Context, _ string, run int64) ([]mergeb
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.jobsErr != nil {
+		return nil, g.jobsErr
+	}
 	return g.jobsOf(run), nil
 }
 
