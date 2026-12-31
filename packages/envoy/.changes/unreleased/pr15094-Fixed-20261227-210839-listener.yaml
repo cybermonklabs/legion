@@ -24,9 +24,11 @@ body: |-
   `ENVOY_STREAMS_OPERATOR_MADE` set or not. The gauge `envoy_private_projects_absent` stays for
   dashboards that still read it and always reads 0.
   `envoy-infra buckets create --empty-private-projects`, for a hub that no Dispatch serves, makes
-  `envoy_private_projects` where it is absent and writes a finished list that names no private
-  project with Dispatch's writer; it writes nothing in a bucket that already holds any message.
-  The single-node compose's `buckets` one-shot passes it, so its listener serves sessions as before.
+  `envoy_private_projects` where it is absent and writes in it the completion marker alone, a
+  finished list that names no private project, only where the bucket has never held a message. A
+  bucket that holds the marker alone is left as it is and the run ends at 0; one that holds
+  anything else, such as a project's key, is left as it is and the run fails. The single-node
+  compose's `buckets` one-shot passes it, so its listener serves sessions as before.
 time: 2026-12-27T21:08:39Z
 custom:
     Issue: pr15094

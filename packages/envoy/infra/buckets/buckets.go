@@ -122,10 +122,11 @@ check nothing:
   --replicas N         the copies a bucket is created with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
   --empty-private-projects
                        create's alone, for a hub that no Dispatch serves (single-node compose):
-                       also make envoy_private_projects where it is absent, and write in it a
-                       finished list that names no private project, as Dispatch's writer does; a
-                       bucket that holds any message, a list Dispatch or an earlier run wrote,
-                       is left as it is and nothing is written
+                       also make envoy_private_projects where it is absent, and write in it the
+                       completion marker alone, a finished list that names no private project. The
+                       marker lands only in a bucket that has never held a message; one that holds
+                       the marker alone is left as it is (exit 0), and one that holds anything else,
+                       such as a project's key, is left as it is and refuses the run (exit 1)
 
 create sends a request its user's grant refuses again every 5s, for up to 180s from its start, since
 a grant just applied reaches a hub at its next reload; then the refusal fails the run.
@@ -378,7 +379,7 @@ func createEmptyPrivateProjects(ctx context.Context, clk clock.Clock, stdout, st
 		return 1
 	}
 	defer nc.Close()
-	return emptyPrivateProjects(ctx, stdout, stderr, natsURL, options, nc.JS(), replicas)
+	return emptyPrivateProjects(ctx, stdout, stderr, nc.JS(), replicas)
 }
 
 func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, conn *nats.Conn, js nats.JetStreamContext, buckets []string, replicas int, announce func(bucket string)) int {
