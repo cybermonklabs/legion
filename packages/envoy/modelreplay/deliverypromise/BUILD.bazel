@@ -13,30 +13,39 @@ _OUTCOME_TRACES = [
 ]
 
 # keep
-genrule(
+[
+    genrule(
+        name = "outcome_trace_" + module,
+        srcs = [
+            "outcome-traces.sh",
+            "//tests/models:delivery-promise/delivery_promise.qnt",
+        ],
+        outs = ["outcome-traces/%s.tar" % module],
+        cmd = " ".join([
+            "timeout --verbose --signal=KILL %d bash $(location outcome-traces.sh)" % (300 // len(_OUTCOME_TRACES)),
+            "$(location //packages/envoy/modelreplay/quintrun/quinttrace)",
+            "$(location //bazel/tools:quint)",
+            "$(location //bazel/tools:quint_home)",
+            "$(location //bazel/tools:jq)",
+            "$(location //tests/models:delivery-promise/delivery_promise.qnt)",
+            "0x51a7 300 60 $@",
+        ]),
+        tags = ["block-network"],
+        tools = [
+            "//bazel/tools:jq",
+            "//bazel/tools:quint",
+            "//bazel/tools:quint_evaluator",
+            "//bazel/tools:quint_home",
+            "//packages/envoy/modelreplay/quintrun/quinttrace",
+        ],
+    )
+    for module in _OUTCOME_TRACES
+]
+
+# keep
+filegroup(
     name = "outcome_traces",
-    srcs = [
-        "outcome-traces.sh",
-        "//tests/models:delivery-promise/delivery_promise.qnt",
-    ],
-    outs = ["outcome-traces/%s.tar" % module for module in _OUTCOME_TRACES],
-    cmd = " ".join([
-        "timeout --verbose --signal=KILL 300 bash $(location outcome-traces.sh)",
-        "$(location //packages/envoy/modelreplay/quintrun/quinttrace)",
-        "$(location //bazel/tools:quint)",
-        "$(location //bazel/tools:quint_home)",
-        "$(location //bazel/tools:jq)",
-        "$(location //tests/models:delivery-promise/delivery_promise.qnt)",
-        "0x51a7 300 60 $(OUTS)",
-    ]),
-    tags = ["block-network"],
-    tools = [
-        "//bazel/tools:jq",
-        "//bazel/tools:quint",
-        "//bazel/tools:quint_evaluator",
-        "//bazel/tools:quint_home",
-        "//packages/envoy/modelreplay/quintrun/quinttrace",
-    ],
+    srcs = [":outcome_trace_" + module for module in _OUTCOME_TRACES],
 )
 
 go_test(
