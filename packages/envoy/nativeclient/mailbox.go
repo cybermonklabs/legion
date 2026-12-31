@@ -124,7 +124,7 @@ func (m *mailbox) arrives(c liveCopy, first listNumber, free bool, read uint64, 
 	}
 	m.hears(c.Seq)
 	if !c.isGap {
-		m.isTold(c.id, m.store, c.spot, read)
+		m.hearsOf(c.id, c.spot, read)
 	}
 	return dropped
 }
@@ -147,7 +147,7 @@ func (m *mailbox) page(p native.SessionMailPage, after *uint64, until time.Time,
 	m.moved(p.MailboxID)
 	m.log = p.LogID
 	if named && after == nil {
-		m.reading, m.number = readingStands, through
+		m.reading, m.number, m.began = readingStands, through, read
 		m.standsBelow(p)
 	}
 	if through.Seq > m.number.Seq {
@@ -186,10 +186,13 @@ func (m *mailbox) pageIsDropped(p native.SessionMailPage, after *uint64, read ui
 		if c.Session != m.session {
 			continue
 		}
-		if isPresent {
-			m.hears(c.Seq)
+		at := spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}
+		if !isPresent {
+			m.isTold(c.MessageID, p.MailboxID, at, read)
+			continue
 		}
-		m.isTold(c.MessageID, p.MailboxID, spot{Seq: c.Seq, LogID: c.LogID, LogSeq: c.LogSeq}, read)
+		m.hears(c.Seq)
+		m.hearsOf(c.MessageID, at, read)
 	}
 }
 

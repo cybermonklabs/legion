@@ -56,6 +56,8 @@ func (c *mailCore) disconnect() {
 	c.settles()
 }
 
+func (c *mailCore) settled() uint64 { return c.list.settled + c.box.settled }
+
 func (c *mailCore) stops() { c.box.ending = true }
 
 func (c *mailCore) ends(until time.Time, pause time.Duration) {

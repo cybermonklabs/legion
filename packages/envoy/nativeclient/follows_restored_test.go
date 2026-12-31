@@ -73,7 +73,7 @@ func TestFollows_FO6_WhatProvesThatATopicIsBack(t *testing.T) {
 					case "the saved list":
 						saved.topics, isBack = []string{topicC}, base.isComparable
 					case "the mark of an older wish":
-						c.before = []followChange{{topic: topicC, number: 39, wasFollowed: true}}
+						c.before = []followChange{{topic: topicC, number: 38, wasFollowed: true}, {topic: topicC, ends: true, number: 39}}
 					case "the service's own word":
 						c.wasFollowed, answer.TakenOff = true, map[string][]string{closedWord: {topicC}}
 					}

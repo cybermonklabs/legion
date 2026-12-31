@@ -8,7 +8,7 @@ import (
 // Times are the periods and limits of a session. A zero field has its value of DefaultTimes.
 //
 // Repeat is the wait before a call without an answer goes again. It doubles, and RepeatMost is the longest one, the
-// random part of up to a quarter included. PauseLeast is the shortest wait after an answer that names one.
+// random part of up to a quarter included; for a call about the session's own mail that part comes on top. PauseLeast is the shortest wait after an answer that names one.
 // ClaimMost is the longest wait between two claims of the session's own accord, before a random part of up to a
 // quarter, and ClaimQuiet how long after the last one the next goes at once. ClaimLate is how long a claim can still
 // be on its way, and a heartbeat's time.
@@ -26,7 +26,8 @@ import (
 // answer for a role, before the first item that it has put off comes again.
 //
 // End is how long a release, or an end whose ctx has no deadline, waits for the host's answers and their receipts.
-// Farewell is the longest wait of an end for the answer to the session's last heartbeat.
+// Farewell is the longest wait of an end for the answer to the session's last heartbeat. Where ctx has a deadline, a
+// session with mail of its own waits for that answer, and for the one to the end of its list, as long as time is left.
 type Times struct {
 	Repeat, RepeatMost                        time.Duration
 	PauseLeast                                time.Duration
