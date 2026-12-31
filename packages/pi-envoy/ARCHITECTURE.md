@@ -40,7 +40,8 @@ claude-envoy is the same design for Claude Code.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted or the tool answers that its own one failed; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
   The session's records name a new follow before its registration is sent, so neither a crash nor a failed registration loses it.
   A change of session saves the list without the topics that are still tagged, so returning to a session restores only a topic that the tool's answer named.
-  When another extension cancels that change, the list gets the topic back at the end of its tag, also where the registration failed, since the session goes on following it.
+  The same save names the topic as an owed unfollow, unless a role or a notice still holds it: the registration can land after a restart, and the next start then takes the topic off the row again.
+  When another extension cancels that change, the list gets the topic back and owes nothing for it at the end of its tag, also where the registration failed, since the session goes on following it.
   An unfollow that the agent makes while the session opens is saved as a change of the saved list before its call, since the session does not follow those topics yet.
 
 - A change that the agent makes to its followed topics counts in the session and at the listener without its save: the wait for the save ends at `FOLLOW_SAVE_WAIT_MS` or at a Stop (`src/follow-saves.ts`), the save goes on in the order of the changes, and the tool's answer says that a restart can undo what is not saved.

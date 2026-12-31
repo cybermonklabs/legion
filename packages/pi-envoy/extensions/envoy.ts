@@ -1220,7 +1220,10 @@ interface EnvoyExtensionLater {
   parentFollowSince: Map<string, number>;
   clearSubagentTopics: () => void;
   undoPendingFollows: () => void;
-  pendingFollowSubjects: () => readonly string[];
+  pendingFollowSubjects: () => {
+    readonly undone: readonly string[];
+    readonly owed: readonly string[];
+  };
   leaveOwnFollows: () => void;
   PASS_AFTER_DIAL_MS: number;
   unanswered: Set<SessionInbound>;
@@ -5386,8 +5389,19 @@ function installDelivery(
     pendingFollows.clear();
   };
   later.undoPendingFollows = undoPendingFollows;
-  later.pendingFollowSubjects = () =>
-    [...pendingFollows].flatMap(({ subjects, claimed }) => [...subjects, ...claimed]);
+  later.pendingFollowSubjects = () => {
+    const notices = new Set(later.registrationState.pluginRoleSubjects());
+    const undone = [...pendingFollows].flatMap(({ subjects, claimed }) => [
+      ...subjects,
+      ...claimed,
+    ]);
+    return {
+      undone,
+      owed: undone.filter(
+        (subject) => !notices.has(subject) && !later.roleTopicFollows.has(subject)
+      ),
+    };
+  };
 
   const unfollow = (topic: string): boolean => {
     let dropped = false;
@@ -10433,8 +10447,11 @@ function installSessionLifecycle(
     if (from === "" || vars.sessionID === "") return;
     vars.announced = { from, reason };
   };
-  const lastFollowsSaved = (undone?: readonly string[]): Promise<void> =>
-    settledWithin(Promise.resolve(later.ledger?.leave(undone)), SHUTDOWN_SETTLE_MS);
+  const lastFollowsSaved = ({
+    undone,
+    owed,
+  }: Partial<ReturnType<EnvoyExtensionLater["pendingFollowSubjects"]>> = {}): Promise<void> =>
+    settledWithin(Promise.resolve(later.ledger?.leave(undone, owed)), SHUTDOWN_SETTLE_MS);
   pi.on("session_before_switch", async (event, context) => {
     const saved = lastFollowsSaved(later.pendingFollowSubjects());
     announce(event.reason, context);

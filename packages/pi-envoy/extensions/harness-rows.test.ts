@@ -1799,6 +1799,152 @@ describe("a follow that is still open when its session is left", () => {
       await scheduler.settled("p2's shutdown", host.shutdown());
     }
   });
+
+  test("a topic that was followed before stays followed after a kill and a restart, though a second follow of it is open", async () => {
+    const sessionID = "ses_rows_second_follow_left";
+    const topic = "notifications.team.rows-second-follow-left";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 97 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const first = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    const follow = () => first.tool("envoy_subscribe", { topics: [topic] });
+    await acted(scheduler, first, "follow", follow);
+    const holding = listener.holdNext(
+      ({ op, topics }) => op === "subscribe" && topics.includes(topic),
+      "before-apply"
+    );
+    await act(scheduler, first, "follow-again", follow);
+    await holding.reached;
+    await act(scheduler, first, "leave", () => first.visit(`${sessionID}_other`, "new"));
+    const left = savedIn(entries).state;
+    processes.kill(first.process);
+    const host = await opened(processes, processes.start("p2", { offset: 2_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      holding.release();
+      await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+      await takeDueTimers(scheduler, "p2");
+      const followed = await scheduler.settled("p2's followed topics", host.followed());
+
+      expect({
+        saved: left?.topics.includes(topic),
+        owed: left?.unfollowed,
+        followed: followed.includes(topic),
+        row: registered(listener, sessionID, topic),
+      }).toEqual({ saved: true, owed: undefined, followed: true, row: true });
+    } finally {
+      await scheduler.settled("p2's shutdown", host.shutdown());
+    }
+  });
+
+  test.each([
+    ["a switch", "is accepted", "session_before_switch", undefined],
+    ["a branch", "is accepted", "session_before_branch", undefined],
+    ["a switch", "fails", "session_before_switch", 400],
+    ["a branch", "fails", "session_before_branch", 400],
+  ] as const)(
+    "its topic stays followed when %s is cancelled and its registration %s, also after a kill and a restart",
+    async (_move, _registration, event, status) => {
+      const sessionID = `ses_rows_cancelled_${event}_${status ?? 200}`;
+      const topic = "notifications.team.rows-cancelled-open-follow";
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 98 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const first = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries,
+      });
+      const held = listener.holdNext(
+        ({ op, topics }) => op === "subscribe" && topics.includes(topic),
+        "before-apply"
+      );
+      const { pending: following } = await act(scheduler, first, "follow", () =>
+        first.tool("envoy_subscribe", { topics: [topic] })
+      );
+      await held.reached;
+      await acted(scheduler, first, "cancelled-move", () =>
+        first.handle(event, { reason: "resume" })
+      );
+      const owedMeanwhile = savedIn(entries).state?.unfollowed;
+      if (status === undefined) held.release();
+      else held.fail(status);
+      const { details } = await scheduler.settled("p1's follow", following);
+      const answered = savedIn(entries).state;
+      processes.kill(first.process);
+      const second = await opened(processes, processes.start("p2", { offset: 2_000 }), {
+        sessionID,
+        entries,
+      });
+      try {
+        const followed = await scheduler.settled("p2's followed topics", second.followed());
+
+        expect({
+          owedMeanwhile,
+          added: details.added,
+          saved: answered?.topics.includes(topic),
+          owed: answered?.unfollowed,
+          followed: followed.includes(topic),
+          row: registered(listener, sessionID, topic),
+        }).toEqual({
+          owedMeanwhile: [topic],
+          added: [topic],
+          saved: true,
+          owed: undefined,
+          followed: true,
+          row: true,
+        });
+      } finally {
+        await scheduler.settled("p2's shutdown", second.shutdown());
+      }
+    }
+  );
+
+  test("a role's topic that the agent follows itself is not saved as owed", async () => {
+    const sessionID = "ses_rows_role_open_follow_left";
+    const topic = "notifications.team.rows-role-open-follow";
+    const own = "notifications.team.rows-own-open-follow";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 99 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      await acted(scheduler, host, "claim", () =>
+        host.process.run(() => claimEnvoyRole(sessionID, "reviewer", host.context))
+      );
+      await acted(scheduler, host, "bind", () =>
+        host.process.run(() => subscribeLegionNotice(sessionID, topic, host.context, "reviewer"))
+      );
+      const holding = listener.holdNext(
+        ({ op, topics }) => op === "subscribe" && topics.includes(own),
+        "before-apply"
+      );
+      const { pending } = await act(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [topic, own] })
+      );
+      await holding.reached;
+      await acted(scheduler, host, "cancelled-move", () =>
+        host.handle("session_before_switch", { reason: "resume" })
+      );
+      const owed = savedIn(entries).state?.unfollowed;
+      holding.release();
+      await scheduler.settled("p1's follow", pending);
+
+      expect(owed).toEqual([own]);
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
 });
 
 describe("the saved time of a follow", () => {
