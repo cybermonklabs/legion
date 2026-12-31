@@ -52,6 +52,7 @@ import {
   openDetails,
   openMenu,
   phase,
+  presetToggle,
   viewportAt,
 } from "./issue-page";
 import {
@@ -853,6 +854,30 @@ test("Add's menu opens in view in the page's colours, and End, a name and Tab mo
   });
 });
 
+test("Add's menu keeps its mark on the entry in focus once another person fills in a property above it", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    await addControl(page).focus();
+    await page.keyboard.press("Enter");
+    const entry = (name: string) => openMenu(page).getByRole("menuitem", { exact: true, name });
+    await expect(openMenu(page).getByRole("menuitem").first()).toBeFocused();
+    await expect(entry(PROPERTY_LABELS.labels)).toBeVisible();
+    await page.keyboard.type(PROPERTY_LABELS.repository);
+    await expect(entry(PROPERTY_LABELS.repository)).toBeFocused();
+    await patchIssue(seeded.keys.two, { labels: ["filled-in"] });
+    await expect(entry(PROPERTY_LABELS.labels), "Labels stayed in the menu").toHaveCount(0);
+    await nextFrames(page);
+    await expect(entry(PROPERTY_LABELS.repository), "the focus moved").toBeFocused();
+    await expect(
+      openMenu(page).locator("[data-highlighted]"),
+      "the mark is not on the entry in focus"
+    ).toHaveText(PROPERTY_LABELS.repository);
+  });
+});
+
 for (const width of [1440, 1024]) {
   test(`on a touch screen ${width} px wide each entry of Add's menu is 44 px high and the menu is whole in view`, async ({
     browser,
@@ -1020,7 +1045,10 @@ test("each control in Details saves and reads back", async ({ browser }) => {
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
     const { one, three, two } = seeded.keys;
     const reopen = async (key: string) => {
-      await gotoIssue(page, `/issues/${key}/conversation`);
+      const path = `/issues/${key}/conversation`;
+      await page.goto(path, { waitUntil: "commit" });
+      await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1);
+      await issueRead(page, path);
       await openDetails(page);
     };
 
@@ -1127,7 +1155,8 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await expect(marginShell(page), "Add's Assignee left Details open").toBeHidden();
     await page.keyboard.press("Escape");
     await expect(listOf(assignee)).toHaveCount(0);
-    await reopen(two);
+    await presetToggle(page, "conversation").focus();
+    await openDetails(page);
     await addControl(page).click();
     await openMenu(page)
       .getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.parent })

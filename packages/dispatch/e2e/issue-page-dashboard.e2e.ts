@@ -37,7 +37,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
-import { getComment, getIssue } from "./api";
+import { createMessage, getComment, getIssue, getMessage } from "./api";
 import {
   ASK_TODAY,
   awaitDashboardCheckEvents,
@@ -544,7 +544,29 @@ test("the header counts Dashboard's items on every view and drops one per act", 
 
 // SLOW(>=2s): two loads of Dashboard, each followed by opening an unread thread.
 test("a thread item's link opens the thread", async ({ browser }) => {
-  await phase(browser, seedDashboardThreadIssue, async (page, seed) => {
+  const seed = await seedDashboardThreadIssue();
+  const utc = "2026-03-08T06:30:00Z";
+  const body = `The window opens at ${utc}.`;
+  const { message } = await getMessage(seed.key, seed.threads.message);
+  const sessionReply = await createMessage(
+    seed.key,
+    { body, in_reply_to: message.id },
+    { actor: message.author, as: "agent" }
+  );
+  const humanReply = await createMessage(
+    seed.key,
+    { body, in_reply_to: message.id },
+    { login: "bob" }
+  );
+
+  const context = await asUser(browser, READER, {
+    locale: "en-US",
+    timezoneId: "America/New_York",
+  });
+  try {
+    await withIssuePage(context, READER);
+    const page = await context.newPage();
+    await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
     for (const id of [seed.threads.message, seed.threads.comment]) {
       const thread = {
         address: buildIssuePath({ key: seed.key, kind: "threads", record: id }),
@@ -552,9 +574,19 @@ test("a thread item's link opens the thread", async ({ browser }) => {
       };
       await gotoIssue(page, presetPath(seed.key, "dashboard"));
       await expectDashboard(page, "/dashboard");
-      const link = itemOf(waitingOf(issuePage(page)), { id: thread.id, kind: "thread" }).locator(
-        `a[href$="${thread.address}"]`
-      );
+      const item = itemOf(waitingOf(issuePage(page)), { id: thread.id, kind: "thread" });
+      if (id === message.id) {
+        const sessionBody = item.locator(
+          `[data-thread-entry="${sessionReply.id}"] .dispatch-markdown`
+        );
+        await expect(sessionBody).toBeVisible();
+        await expect(sessionBody).toHaveText("The window opens at 3/8/2026, 1:30:00 AM EST.");
+        await expect(sessionBody.locator("time")).toHaveAttribute("datetime", utc);
+        const humanBody = item.locator(`[data-thread-entry="${humanReply.id}"] .dispatch-markdown`);
+        await expect(humanBody).toBeVisible();
+        await expect(humanBody).toHaveText(body);
+      }
+      const link = item.locator(`a[href$="${thread.address}"]`);
       await expect(link, `the thread item draws no link to ${thread.address}`).not.toHaveCount(0);
       await link.first().click();
       await expect(page).toHaveURL(new RegExp(`${literal(thread.address)}$`));
@@ -564,7 +596,9 @@ test("a thread item's link opens the thread", async ({ browser }) => {
         `${thread.address}, followed from Dashboard, does not open the thread's record`
       ).toHaveAttribute("data-thread-record", thread.id);
     }
-  });
+  } finally {
+    await context.close();
+  }
 });
 
 // SLOW(>=2s): the whole Dashboard seed before one load of Dashboard, every item drawn, and Details
