@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -54,6 +55,9 @@ func TestEachReasonOfATopic(t *testing.T) {
 		{"daemon", "notifications.legion.acme.wake", "private_lane", ""},
 		{"dispatch_form_of_another_session", native.DispatchAgentPrefix + "ACME.ses_b", "private_lane", ""},
 		{"notice_to_another_session", native.NoticePrefix + "ACME.ses_b", "private_lane", ""},
+		{"all_of_envoy", "notifications.envoy.>", "private_lane", ""},
+		{"rate_lane", contracts.GithubRateTopicPrefix + ">", "limited_member", ""},
+		{"rate_of_an_account", contracts.GithubRateTopicPrefix + "acme._", "limited_member", ""},
 		{"another_session", "notifications.agent.ses_b", "name_of_another_session", ""},
 		{"subagent_of_another_session", "notifications.agent.subagent~c2VzX2I~child", "name_of_another_session", ""},
 		{"plain_id_in_a_subagents_name", "notifications.agent.subagent~" + own + "~child", "name_of_another_session", ""},
@@ -61,12 +65,14 @@ func TestEachReasonOfATopic(t *testing.T) {
 		{"own_name", "notifications.agent." + own, "omitted", ""},
 		{"own_subagent", "notifications.agent.subagent~c2VzX2E~child", "omitted", ""},
 		{"own_notice", native.NoticePrefix + "ACME." + own, "omitted", ""},
+		{"own_merge_state", native.GithubMergeStatePrefix + own + ".owner.repo.7", "limited_member", ""},
+		{"own_merge_states", native.GithubMergeStatePrefix + own + ".>", "limited_member", ""},
 		{"private_project", "notifications.dispatch.issue.PRIV.>", "private_project", ""},
 		{"private_issue_in_its_short_form", "notifications.dispatch.issue.PRIV-7.>", "private_project", ""},
 		{"private_issue_behind_a_wildcard", "notifications.dispatch.issue.*.PRIV-7.>", "private_project", ""},
 		{"repository", "notifications.github.owner.repo.>", "limited_member", ""},
 		{"ci_of_a_repository", "notifications.github.owner.repo.ci.>", "limited_member", ""},
-		{"merge_state", native.GithubMergeStatePrefix + "1.owner.repo.7", "limited_member", ""},
+		{"merge_state", native.GithubMergeStatePrefix + "1.owner.repo.7", "private_lane", ""},
 		{"team", "notifications.team.standup", "limited_member", ""},
 		{"every_team", "notifications.team.>", "limited_member", ""},
 		{"meeting", "notifications.ghostwispr.m1.*", "limited_member", ""},
@@ -176,6 +182,15 @@ func TestWhatAFollowedTopicLeavesOut(t *testing.T) {
 				require.Equal(t, mailrules.TopicVerdict{Topic: row.topic, LeavesOut: row.want}, judged(t, every, private, row.topic), "with the list %+v", private)
 			}
 		})
+	}
+}
+
+func TestAFullMemberHearsWhatTheRateLaneLeavesOut(t *testing.T) {
+	t.Parallel()
+	for _, topic := range []string{contracts.GithubRateTopicPrefix + ">", contracts.GithubRateTopicPrefix + "acme._"} {
+		facts := factsOf(topic, own, ofACME, every, whole("PRIV"))
+		facts.Member = "full"
+		require.Equal(t, mailrules.TopicVerdict{Topic: topic, LeavesOut: []string{"private_projects"}}, mailrules.JudgeTopic(topic, facts))
 	}
 }
 
