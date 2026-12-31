@@ -1402,6 +1402,63 @@ fn put_back_lines(owner: &str) -> Vec<String> {
     SAID.lock().unwrap().extract_if(.., |line| line.starts_with(&begin)).collect()
 }
 
+/// Takes what the engine said of starting `owner` again, or of keeping nothing of it, whose name no other test has.
+fn again_lines(owner: &str) -> Vec<String> {
+    said_of(owner);
+    let begin = [format!("{owner} runs again"), format!("{owner} keeps no result")];
+    SAID.lock().unwrap().extract_if(.., |line| begin.iter().any(|one| line.starts_with(one))).collect()
+}
+
+/// The owner and the writer start together, and the writer writes over the owner's output after the owner wrote it and before
+/// the engine hears the owner's end: what the engine reads of that output at that end is the writer's, whether the writer's end
+/// comes after it or before it. That record is not used, and nothing is put back from it: the owner starts again in that run
+/// once the writer has ended, with one line that names both. Its output then holds its own result, and the next run keeps both.
+#[test]
+fn an_output_that_another_unit_wrote_over_while_its_owner_ran_is_made_again_in_that_run() {
+    for (case, writer_ends_first) in [("its end first", false), ("the writer's end first", true)] {
+        let owner = format!("owner of what is written over while it runs, {case}");
+        let writer = format!("writes over it while the owner runs, {case}");
+        again_lines(&owner);
+        put_back_lines(&owner);
+        let scratch = Scratch::new();
+        [&owner, &writer].iter().for_each(|name| scratch.write(&format!("{name}.src"), "0"));
+        let (ran, made) = (RefCell::new(Vec::new()), RefCell::new(None));
+        let at = format!("out/{owner}");
+        let run = |name: &str| {
+            ran.borrow_mut().push(name.to_owned());
+            let mut done = asks(&scratch, name, &file(&format!("{name}.src")));
+            if name == owner {
+                made.borrow_mut().get_or_insert_with(|| scratch.read(&at));
+            } else {
+                scratch.write(&at, "by the writer");
+                done.touched.push(Below { place: String::new(), path: at.clone() });
+            }
+            done
+        };
+        let mut plugin = Closures::new(vec![unit(&owner), unit(&writer)], |_, asked| yes(asked), run);
+        // Two requests at a time, as Pivot with two workers: both start before the engine hears any end
+        plugin.takes = 2;
+        if writer_ends_first {
+            plugin.slowest = Some(owner.clone());
+        }
+        let ends = scratch.drive(&mut plugin);
+        let made = made.borrow().clone().unwrap();
+        assert_eq!(
+            ran.borrow()[..2],
+            [owner.clone(), writer.clone()],
+            "{case}: the scene needs the owner to run first"
+        );
+        assert_eq!(scratch.read(&at), made, "{case}: {ends:?}");
+        assert_eq!(ran.take(), [owner.clone(), writer.clone(), owner.clone()], "{case}: {ends:?}");
+        let line = format!("{owner} runs again: {writer} wrote {at}, which is an output of {owner}, while {owner} ran");
+        assert_eq!(again_lines(&owner), vec![line], "{case}: {ends:?}");
+        assert_eq!(put_back_lines(&owner), Vec::<String>::new(), "{case}");
+        let ends = scratch.drive(&mut plugin);
+        assert!(ends.values().all(|end| *end == KEPT), "{case}: {ends:?}");
+        assert_eq!((ran.take(), scratch.read(&at)), (Vec::new(), made), "{case}");
+    }
+}
+
 /// The writer says that it wrote over the output of the owner, which was kept before the writer ended, and declares nothing
 /// there itself. The owner is put back in that run, with one line, and the next run keeps both.
 #[test]
