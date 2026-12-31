@@ -33,7 +33,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Replay: core.ReplayRecovered(s, s.ReplayComment),
-		Going: goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}"},
+		Going: goingapi.Declared{Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/comments/{id}", Compare: []string{"body", "edited_at"},
+			Held: map[string]goingapi.Undo{"suggestion": {Method: http.MethodPut, Pattern: "/comments/{id}/state", Body: map[string]any{"state": "rejected"},
+				Compare: []string{"body", "edited_at", "suggestion"}}}},
 			Records: map[string]string{"reply_to": "GET /issues/{key}/comments", "ask_id": "GET /issues/{key}/asks"}, Row: "Comment on", Words: map[string]string{"body": "comment", "reply_to": "in reply to", "ask_id": "ask"}},
 		Refusals: core.CommentWriteRefusals(
 			core.IssueMissingRefusal, core.IssueClosedRefusal, core.RetiredDecisionsWrittenRefusal,
