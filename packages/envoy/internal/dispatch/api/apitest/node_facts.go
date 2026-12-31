@@ -173,6 +173,6 @@ func CreateChildIssue(t *testing.T, handler http.Handler, project, parent, spec 
 		"project": project, "title": "Child", "spec": spec, "parent": parent,
 		"force": true,
 	})))
-	Succeeded(t, "rename the child issue as bob", DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"title": "Renamed child"}, "bob"))
+	Succeeded(t, "rename the child issue as bob", DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+child.Key, map[string]any{"title": "Renamed child"}, "bob"))
 	return child
 }

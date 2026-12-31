@@ -137,7 +137,6 @@ type commitScope struct {
 	hooks             []func()
 	unknown           []func()
 	beforeRelease     []func()
-	before            []func(context.Context, pgx.Tx) error
 	releasing         bool
 	tx                pgx.Tx
 	pool              BeginPool
@@ -149,12 +148,6 @@ type commitScope struct {
 func scopeOf(ctx context.Context) *commitScope {
 	scope, _ := ctx.Value(commitHooksKey{}).(*commitScope)
 	return scope
-}
-
-// BeforeCommit registers a write in the current transaction after its body and before its commit.
-func BeforeCommit(ctx context.Context, fn func(context.Context, pgx.Tx) error) {
-	scope := writingScope(ctx, "pg.BeforeCommit")
-	scope.before = append(scope.before, fn)
 }
 
 func OnCommit(ctx context.Context, fn func()) {
@@ -306,11 +299,6 @@ func runWrite(scoped context.Context, scope *commitScope, write func(ctx context
 	if err := write(scoped, scope.tx); err != nil {
 		return err
 	}
-	for _, hook := range scope.before {
-		if err := hook(scoped, scope.tx); err != nil {
-			return err
-		}
-	}
 	if scope.options.AccessMode != pgx.ReadOnly {
 		if pool := layerOf(scope.pool); pool != nil {
 			if hook := pool.beforeCommit.Load(); hook != nil {
@@ -352,9 +340,9 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	if err != nil {
 		return err
 	}
-	registered, first, uncertain, before, final := 0, 0, 0, 0, 0
+	registered, first, uncertain, before := 0, 0, 0, 0
 	if scope != nil {
-		registered, first, uncertain, before, final = len(scope.hooks), len(scope.first), len(scope.unknown), len(scope.beforeRelease), len(scope.before)
+		registered, first, uncertain, before = len(scope.hooks), len(scope.first), len(scope.unknown), len(scope.beforeRelease)
 	}
 	held := treelock.HeldOf(ctx)
 	var mark treelock.Mark
@@ -369,7 +357,6 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 		if scope != nil {
 			scope.hooks, scope.first, scope.unknown = scope.hooks[:registered], scope.first[:first], scope.unknown[:uncertain]
 			scope.beforeRelease = scope.beforeRelease[:before]
-			scope.before = scope.before[:final]
 		}
 		if held != nil {
 			held.Rewind(mark)

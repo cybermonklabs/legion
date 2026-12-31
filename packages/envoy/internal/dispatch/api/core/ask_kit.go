@@ -64,6 +64,18 @@ func (k AskKit) Writer(r *http.Request, supplied *model.Actor) (writer model.Act
 	return k.ResolveRecordedActor(r, caller, human, supplied)
 }
 
+func (k AskKit) WriterOrPerson(r *http.Request, supplied *model.Actor) (writer model.Actor, session string, err error) {
+	caller, human, ok := AdmittedCallerOf(r)
+	if !ok {
+		return model.Actor{}, "", ErrNoAdmittedCaller
+	}
+	if human {
+		return caller.Recorded(), "", nil
+	}
+	actor, noted, err := k.resolveSessionOfAnyLength(r, caller, supplied)
+	return actor.Recorded(), noted, err
+}
+
 func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Actor) error {
 	caller, _, ok := AdmittedCallerOf(r)
 	if !ok {
