@@ -1,11 +1,13 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { renameSync, unlinkSync } from "node:fs";
 import { mkdir, readFile, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Duplex } from "node:stream";
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
+import { errno, now, object } from "./codex-recovery-io.ts";
 
 type Wire = {
   key: string;
@@ -63,6 +65,7 @@ class HTTPError extends Error {
   }
 }
 const env = process.env;
+let cleanupDeadline: number | undefined;
 const idPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const issuePattern = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d*$/;
 const repoPattern = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/;
@@ -82,6 +85,16 @@ const nativeIssueStatuses = [
 
 function requireInput(value: unknown, message: string): asserts value {
   if (!value) throw new InputError(message);
+}
+
+function cleanupTimeRemaining(): number {
+  return cleanupDeadline === undefined ? Infinity : Math.floor((cleanupDeadline - now()) * 1000);
+}
+
+function requireCleanupTime(): number {
+  const remaining = cleanupTimeRemaining();
+  if (remaining < 1) throw new Error("Codex recovery cleanup deadline expired");
+  return remaining;
 }
 
 function origin(value: string | undefined, scratch: boolean, name: string): string {
@@ -193,7 +206,8 @@ async function ordinaryCommand(
     stdin: input === undefined ? "ignore" : Buffer.from(input),
     stdout: "pipe",
     stderr: "pipe",
-    timeout,
+    timeout: Math.min(timeout, requireCleanupTime()),
+    killSignal: cleanupDeadline === undefined ? undefined : "SIGKILL",
   });
   return Promise.all([
     proc.exited,
@@ -209,6 +223,7 @@ async function observedCommand(
   observe: (issue: Wire | null) => Promise<void>
 ) {
   requireInput(program, "missing Dispatch executable");
+  const limit = Math.min(timeout, requireCleanupTime());
   const proc = spawn(program, args, {
     env: childEnv,
     stdio: ["ignore", "pipe", "pipe", "pipe"],
@@ -221,7 +236,7 @@ async function observedCommand(
   const deadline = Promise.withResolvers<never>();
   const timer = setTimeout(
     () => deadline.reject(new Error("Dispatch issue observation command timed out")),
-    timeout
+    Math.max(0, Math.min(limit, cleanupTimeRemaining()))
   );
   async function receive() {
     requireInput(
@@ -234,6 +249,7 @@ async function observedCommand(
       snapshot = JSON.parse(line);
       requireInput(snapshot !== undefined, "invalid Dispatch issue observation");
       await observe(snapshot);
+      requireCleanupTime();
       if (!channel.destroyed) channel.end("1");
     }
     return snapshot;
@@ -271,7 +287,9 @@ async function runRecoveryHook<Phase extends keyof RecoveryHookRequests>(
       toolEnv,
       JSON.stringify(request),
       `recovery hook ${phase}`,
-      phase === "before-refs" ? 180_000 : undefined
+      cleanupDeadline === undefined
+        ? phase === "before-refs" ? 180_000 : undefined
+        : requireCleanupTime()
     );
   } catch {
     throw new Error(`recovery hook ${phase} failed`);
@@ -389,13 +407,32 @@ async function github<T = Wire>(target: Target, path: string, method = "GET", bo
   );
 }
 
-async function save(dir: string, name: string, value: unknown) {
+async function save(
+  dir: string,
+  name: string,
+  value: unknown,
+  publish: (temp: string, destination: string) => void | Promise<void> = rename
+) {
   const temp = join(dir, `.${randomUUID()}`);
   await writeFile(temp, typeof value === "string" ? value : `${JSON.stringify(value, null, 2)}\n`, {
     mode: 0o600,
     flag: "wx",
   });
-  await rename(temp, join(dir, name));
+  await publish(temp, join(dir, name));
+}
+
+function publishRecoveryReceipt(temp: string, destination: string): void {
+  try {
+    requireCleanupTime();
+    renameSync(temp, destination);
+  } catch (error) {
+    try {
+      unlinkSync(temp);
+    } catch (cleanupError) {
+      if (!errno(cleanupError, "ENOENT")) throw cleanupError;
+    }
+    throw error;
+  }
 }
 
 async function beginRecoveryObservation(dir: string) {
@@ -865,6 +902,20 @@ async function main() {
     requireInput(target.mode === "staging", "--recovery-hook requires a staging target");
     requireInput(isAbsolute(recoveryHook), "--recovery-hook requires an absolute path");
   }
+  if (action === "cleanup" && recoveryHook && env.CODEX_RECOVERY_HOOK_REQUEST !== undefined) {
+    let request: unknown;
+    try {
+      request = JSON.parse(env.CODEX_RECOVERY_HOOK_REQUEST);
+    } catch {
+      throw new InputError("invalid Codex recovery cleanup deadline");
+    }
+    requireInput(
+      object(request) && request.operation === "cleanup" &&
+        typeof request.deadline === "number" && Number.isFinite(request.deadline),
+      "invalid Codex recovery cleanup deadline"
+    );
+    cleanupDeadline = request.deadline;
+  }
   requireInput(v["run-dir"], "--run-dir is required");
   const dir = resolve(v["run-dir"]);
   const manifestFile = join(dir, "manifest.json");
@@ -1279,7 +1330,8 @@ async function main() {
           branches: run.branches,
           at: new Date().toISOString(),
         };
-        await save(dir, "cleanup.json", result);
+        requireCleanupTime();
+        await save(dir, "cleanup.json", result, cleanupDeadline === undefined ? undefined : publishRecoveryReceipt);
         break;
       }
     }

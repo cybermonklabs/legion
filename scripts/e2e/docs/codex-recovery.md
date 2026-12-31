@@ -21,7 +21,7 @@ It must give each issue a Pod-owned disk and allocate a new disk for a planned P
 The durable conversation lives outside the worker Pod and must be reachable after replacement.
 Set `STAGING_RUN_TARGET=staging` and configure the [staging runner](staging-run.md) with an isolated repository whose name ends in `-staging-sandbox`.
 Bind `DISPATCH_SESSION_ID` to the staging broker credential that creates issues and can read native v1 and v2 records.
-Put Bun, Python 3 and the selected Lean toolchain on `PATH`.
+Put Bun and the selected Lean toolchain on `PATH`.
 Use the Dispatch client from the same checkout with its workspace dependencies installed.
 If `STAGING_RUN_DISPATCH_BIN` selects a bundle, it must support staging issue observation v1.
 The runner checks that capability before it creates an issue.
@@ -49,6 +49,8 @@ Each passing case writes `result.json` with the observed identities and completi
 Exit 1 reports a failed recovery check, and exit 2 reports an unconfirmed result.
 `fault-restoration.json` records whether the controller confirmed removal of the issue's fault and edit hold.
 
+The driver supplies `--recovery-hook` to the staging runner's `create` and `cleanup` commands for its own staging issue.
+The hook records the create request before Dispatch receives it, verifies the stop fence, and authorizes cleanup of that issue's refs.
 The staging runner requires an authorization for the exact stopped issue and event sequence before it closes an owned pull request or deletes an owned branch.
 Its cleanup receipt records the authorized sequence.
 After a confirmed stop, cleanup may retry the ref operations while the issue remains stopped.
@@ -63,8 +65,10 @@ If a cleanup reply is lost after the ref operations finish, the driver keeps the
 After a lost stop reply, a retry at a newer sequence checks the dense event history for a completed stop and any subsequent reopen.
 Retrying the same fence requires a read started after the 660-second Dispatch write and lease window.
 Cleanup permits three write-capable turns and two ref-only turns per case.
-Each runner call has a 180-second timeout and up to five seconds to reap its leader.
-Reconciliation reads have a 30-second limit.
+Each cleanup turn shares one 180-second deadline across the runner, its hooks, and the stop and ref operations.
+The runner checks the remaining time before each write and before it saves the cleanup receipt.
+Runner calls have up to five additional seconds to reap their leaders.
+Each native reconciliation read has a 30-second limit.
 The driver defers interruption signals during fault restoration and cleanup.
 
 When a create reply is lost, the command checks for one untouched issue whose first event proves that this session created the exact journaled title.
@@ -81,6 +85,7 @@ They first check the selected release, independent reader access, the scoped fau
 Fault preflight also checks that repeating `off` is safe.
 If an adapter uses a Unix socket, preflight checks that endpoint as well.
 Keep the endpoint in a short private path independent of the evidence directory.
+If an adapter preflight fails, the driver retains its output in a private diagnostic beside the requested run directory and prints the diagnostic's path.
 
 `FAULT arm|wait|interrupt|release|off CASE ISSUE RELEASE FILE` operates on the specified issue only.
 `arm` installs `codex-recovery-checkpoint FILE` for that worker before admission.

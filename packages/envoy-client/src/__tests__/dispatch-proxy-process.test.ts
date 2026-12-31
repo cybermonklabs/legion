@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -12,6 +13,9 @@ import {
 } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { Duplex } from "node:stream";
+import { text as streamText } from "node:stream/consumers";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -352,6 +356,232 @@ test(
       }))
     );
     expect((await finish(viaProxy)).code).toBe(0);
+  },
+  TEST_MAIN_GUARD_MS
+);
+
+interface RecoveryUpdate {
+  readonly key: string;
+  readonly sequence: number;
+  readonly status: "todo" | "backlog";
+}
+
+const START_UPDATE = { key: "EXAMPLE-7", sequence: 7, status: "todo" } as const;
+const CLEANUP_UPDATE = { key: "EXAMPLE-11", sequence: 11, status: "backlog" } as const;
+const INTEREST_PATH = `/v1/interests/${SESSION}`;
+
+async function runStagingObservation(update: RecoveryUpdate, reply: "1" | "0" | null) {
+  useRowGuard(TEST_MAIN_GUARD_MS);
+  const before = {
+    key: update.key,
+    project: "EXAMPLE",
+    repo: "example/recovery-staging-sandbox",
+    title: "Recovery issue in triage",
+    status: "triage",
+    last_seq: update.sequence,
+  };
+  const path = `/api/v1/issues/${before.key}`;
+  const observationFile = join(stateDir, "observation.json");
+  const broker = stubBroker(3600);
+  const events: string[] = [];
+  const patches: {
+    readonly keyed: boolean;
+    readonly observation: unknown;
+    readonly status: unknown;
+    readonly expectedSequence: unknown;
+    readonly labels: unknown;
+    readonly labelsAdd: unknown;
+  }[] = [];
+  const dispatch = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      const { pathname } = new URL(request.url);
+      const authorization = request.headers.get("Authorization");
+      const authenticated =
+        Boolean(request.headers.get("DPoP")) &&
+        broker.trades.some(({ token }) => authorization === `DPoP ${token}`);
+      events.push(
+        `${authenticated ? "authenticated" : "unauthenticated"} ${request.method} ${pathname}`
+      );
+      if (!authenticated) return Response.json({ error: "unauthorized" }, { status: 401 });
+      if (request.method === "GET" && pathname === INTEREST_PATH) {
+        return Response.json({
+          session_id: SESSION,
+          machine_id: "fixture-machine",
+          dir: stateDir,
+          topics: [],
+        });
+      }
+      if (pathname !== path) return Response.json({ error: "unknown issue" }, { status: 404 });
+      if (request.method === "GET") return Response.json({ ...before, labels: [] });
+      if (request.method !== "PATCH")
+        return Response.json({ error: "unexpected method" }, { status: 405 });
+
+      const observation: unknown = existsSync(observationFile)
+        ? JSON.parse(readFileSync(observationFile, "utf8"))
+        : null;
+      const key = request.headers.get("Idempotency-Key");
+      const body = (await request.json()) as Record<string, unknown>;
+      patches.push({
+        keyed: Boolean(key?.trim()),
+        observation,
+        status: body.status,
+        expectedSequence: body.expected_sequence,
+        labels: body.labels,
+        labelsAdd: body.labels_add,
+      });
+      return Response.json(
+        {
+          ...before,
+          status: update.status,
+          last_seq: update.sequence + 1,
+          labels: update.status === "todo" ? ["legion"] : [],
+        },
+        { headers: key === null ? {} : { "Idempotency-Key": key } }
+      );
+    },
+  });
+  servers.push(dispatch);
+
+  const child = spawn(
+    process.execPath,
+    [
+      ENTRY,
+      "--staging-observe-issue-update-v1",
+      "issue-update",
+      "--issue",
+      update.key,
+      "--expected-sequence",
+      String(update.sequence),
+      "--status",
+      update.status,
+      ...(update.status === "todo" ? ["--labels-add", "legion"] : []),
+    ],
+    {
+      cwd: stateDir,
+      env: {
+        ...podEnvironment(broker.url, `http://127.0.0.1:${dispatch.port}`),
+        ...bunCacheOff,
+        DISPATCH_HOST: "omp",
+        DISPATCH_SESSION_ID: SESSION,
+        DISPATCH_STATE_DIR: stateDir,
+        DISPATCH_TOKEN_BROKER: "1",
+        TMPDIR: stateDir,
+      },
+      stdio: ["ignore", "pipe", "pipe", reply === null ? "ignore" : "pipe"],
+    }
+  );
+  const exit = Promise.withResolvers<number | null>();
+  child.once("close", exit.resolve);
+  child.once("error", exit.reject);
+  const channel = child.stdio[3];
+  const read = `authenticated GET ${path}`;
+  async function receiveObservation(): Promise<void> {
+    if (reply === null) return;
+    if (!(channel instanceof Duplex)) {
+      throw new Error("missing observation socket on file descriptor 3");
+    }
+    const lines = createInterface({ input: channel });
+    for await (const line of lines) {
+      expect(events).toEqual([read]);
+      const received: unknown = JSON.parse(line);
+      expect(received).toEqual(before);
+      writeFileSync(observationFile, `${line}\n`);
+      events.push("recorded observation");
+      channel.end(reply);
+      events.push(`sent acknowledgement ${reply}`);
+    }
+  }
+
+  try {
+    if (child.stdout === null || child.stderr === null) throw new Error("missing Dispatch output");
+    const [code, stdout, stderr] = await settled(
+      "the staging observation command to exit",
+      Promise.all([
+        exit.promise,
+        streamText(child.stdout),
+        streamText(child.stderr),
+        receiveObservation(),
+      ])
+    );
+    return {
+      before,
+      code,
+      stdout,
+      stderr,
+      events,
+      patches,
+      read,
+      patch: `authenticated PATCH ${path}`,
+    };
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }
+    channel?.destroy();
+    await exit.promise.catch(() => undefined);
+  }
+}
+
+test.each([
+  ["start", START_UPDATE, ["legion"]],
+  ["triage cleanup", CLEANUP_UPDATE, undefined],
+] as const)(
+  "sends the keyed staging %s PATCH after recording and acknowledging the real Dispatch observation",
+  async (_action, update, labelsAdd) => {
+    const { before, code, events, patches, read, patch } = await runStagingObservation(update, "1");
+    expect(events).toEqual([
+      read,
+      "recorded observation",
+      "sent acknowledgement 1",
+      patch,
+      `authenticated GET ${INTEREST_PATH}`,
+    ]);
+    expect(patches).toEqual([
+      {
+        keyed: true,
+        observation: before,
+        status: update.status,
+        expectedSequence: update.sequence,
+        labels: undefined,
+        labelsAdd,
+      },
+    ]);
+    expect(code).toBe(0);
+  },
+  TEST_MAIN_GUARD_MS
+);
+
+test(
+  "refuses the staging start PATCH after a real Dispatch read when the acknowledgement is refused",
+  async () => {
+    const { code, stdout, stderr, events, patches, read } = await runStagingObservation(
+      START_UPDATE,
+      "0"
+    );
+    expect(events).toEqual([read, "recorded observation", "sent acknowledgement 0"]);
+    expect(patches).toHaveLength(0);
+    expect(code).toBe(1);
+    expect(
+      (stdout + stderr).includes("staging runner did not store the Dispatch issue observation")
+    ).toBe(true);
+  },
+  TEST_MAIN_GUARD_MS
+);
+
+test(
+  "refuses a valid fenced staging start before contacting Dispatch without a private channel",
+  async () => {
+    const { code, stderr, events, patches } = await runStagingObservation(START_UPDATE, null);
+    expect(events).toEqual([]);
+    expect(patches).toHaveLength(0);
+    expect(code).toBe(2);
+    expect(
+      stderr.includes("staging issue observation needs a fenced update and a private channel")
+    ).toBe(true);
   },
   TEST_MAIN_GUARD_MS
 );

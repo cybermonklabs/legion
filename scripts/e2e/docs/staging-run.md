@@ -61,6 +61,9 @@ Triage cleanup also passes the stopped read from its status write to `before-ref
 `before-refs` returns the latest verified stopped issue as JSON on standard output.
 With the hook enabled, `cleanup.json` records the `status` and `last_seq` from the last authorization.
 
+The Codex recovery driver shares one 180-second deadline with the staging runner for each cleanup turn.
+That deadline covers the stop and ref authorization hooks, the stop and ref writes, and the cleanup receipt.
+
 The capture index lists saved files and errors by name.
 The run's branches and pull requests are discovered whole or not at all: a read that fails leaves the manifest as it was, records the error under `inventory.json`, and writes no `prs.json`, so a judge never takes part of the run's pull requests for the whole.
 `issue.json`, `events.json`, `steps.json`, `role-holders.json`, `board.json`, `daemon.json`, `results.json`, `results.txt`, `handoffs.json`, and `handoff-bodies/` retain the actual Dispatch responses.
@@ -68,6 +71,11 @@ The run's branches and pull requests are discovered whole or not at all: a read 
 The selected version's native blocks are in `plan-version.json` when the daemon recorded a selected plan; `plan-blocks.txt` is only the current document view.
 `prs.json`, `pr-N-reviews.json`, `pr-N-checks.json`, and `pushes.json` capture the tracked GitHub records.
 Single-node captures also keep `repository.json` and `default-branch-rules.json` so a judge can identify each pull request's required checks at the captured head.
+
+In staging, `CODEX_RECOVERY_OBSERVE_NATIVE=1` records native observations for `start` and `capture`, and for `create` and `cleanup` when a recovery hook is configured.
+The runner requires a Dispatch client that supports staging issue observation v1 and records issue reads, event pages and available workflow revisions in `recovery-observations.jsonl`.
+In this mode, `capture` skips `results.txt`, `plan.md`, and `plan-blocks.txt`.
+It still captures `results.json` and the selected immutable `plan-version.json` when available.
 
 When supplied, `STAGING_RUN_TRANSCRIPT_READER` names an absolute executable that reads one authenticated session as JSON given `--session ID`.
 This is the evidence reader supplied by staging, including subagent records when that reader holds them.
