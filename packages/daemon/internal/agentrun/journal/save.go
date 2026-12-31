@@ -108,15 +108,6 @@ func (s *state) drop(dropped bool) {
 	}
 }
 
-func (s *state) wentInto(turn string) bool {
-	for _, m := range s.Messages {
-		if m.Turn == turn {
-			return true
-		}
-	}
-	return false
-}
-
 func (s *state) lastEnd() (End, bool) {
 	for _, end := range slices.Backward(s.Ends) {
 		if end.Conversation == s.Conversation.ID && end.Number == s.Ended[end.Conversation] {

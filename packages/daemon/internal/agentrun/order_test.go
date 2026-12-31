@@ -142,12 +142,19 @@ func TestATurnOfTheProgramAfterAStopGetsNoNewTry(t *testing.T) {
 			r.agent.Work(func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() })
 		}, launcherwire.EndReasonFailed},
 		"the launcher dies in it": {func(r *rig) { holds(r); r.dies() }, launcherwire.EndReasonInterrupted},
-		"the program dies in it":  {func(r *rig) { holds(r); r.crash(); r.launch() }, launcherwire.EndReasonInterrupted},
+		"a message comes in, and the launcher dies": {func(r *rig) {
+			holds(r)
+			r.view("write").asks("m-2", "And this.") // The adapter refuses it: no prompt runs.
+			pass(time.Second)
+			r.dies()
+		}, launcherwire.EndReasonInterrupted},
+		"the program dies in it": {func(r *rig) { holds(r); r.crash(); r.launch() }, launcherwire.EndReasonInterrupted},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
+				r.agent.Steering = true
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
 					if turn.Text() == "Do it." {

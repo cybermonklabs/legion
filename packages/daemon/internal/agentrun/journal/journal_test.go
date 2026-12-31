@@ -640,20 +640,19 @@ func TestATurnWithASavedStopEndsAsStopped(t *testing.T) {
 	}
 }
 
-// After a stop, nobody owes a new try of a turn that the program started itself, until a turn with a prompt began or a message
-// went into the turn.
+// After a stop, nobody owes a new try of a turn that the program started itself, until a turn with a prompt began. A message
+// that came into such a turn changes nothing: the journal has it before the adapter refuses it.
 func TestATurnOfTheProgramAfterAStopOwesNoNewTry(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		first         []Kind
 		message, owes bool
 	}{
-		"right after the stop":         {},
-		"after a compaction":           {first: []Kind{KindCompact}},
-		"after another one":            {first: []Kind{KindProgram, KindCompact, KindProgram}},
-		"after a turn with a prompt":   {first: []Kind{KindProgram, KindWork}, owes: true},
-		"when a message went into it":  {message: true, owes: true},
-		"when one went into the first": {first: []Kind{KindProgram}, message: true, owes: true},
+		"right after the stop":        {},
+		"after a compaction":          {first: []Kind{KindCompact}},
+		"after another one":           {first: []Kind{KindProgram, KindCompact, KindProgram}},
+		"after a turn with a prompt":  {first: []Kind{KindProgram, KindWork}, owes: true},
+		"when a message came into it": {message: true},
 	} {
 		for _, reason := range []launcherwire.EndReason{launcherwire.EndReasonFailed, launcherwire.EndReasonInterrupted} {
 			t.Run(name+", "+string(reason), func(t *testing.T) {
@@ -665,7 +664,7 @@ func TestATurnOfTheProgramAfterAStopOwesNoNewTry(t *testing.T) {
 				for i, kind := range append(tc.first, KindProgram) {
 					begun, err := r.BeginTurn(kind, "", "", 0, false)
 					r.must(err)
-					if tc.message && i == 0 {
+					if tc.message {
 						r.steer("message-2", "")
 					}
 					if turn = begun.ID; i < len(tc.first) {
