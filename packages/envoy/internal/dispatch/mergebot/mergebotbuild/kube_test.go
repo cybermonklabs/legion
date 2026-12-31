@@ -347,26 +347,39 @@ func TestBuildWorkersWatchStopsOnConsumerError(t *testing.T) {
 
 func TestBuildWorkersWatchOutlivesTheRequestTimeout(t *testing.T) {
 	t.Parallel()
-	k := testKube(t, func(w http.ResponseWriter, r *http.Request) {
+	const limit = 200 * time.Millisecond
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		select {
+		case <-time.After(3 * limit):
+		case <-r.Context().Done():
+			return
+		}
 		if r.URL.Query().Get("watch") != "true" {
 			_, _ = io.WriteString(w, `{"metadata":{"resourceVersion":"list"},"items":[]}`)
 			return
 		}
 		_, _ = io.WriteString(w, `{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"first"}}}`+"\n")
-	})
-	k.client.Timeout = time.Nanosecond
+	}))
+	t.Cleanup(srv.Close)
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	k, err := newKube(Endpoint{Server: srv.URL, CAData: ca}, "builds", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "t"}), limit)
+	if err != nil {
+		t.Fatal(err)
+	}
 	query := mergebot.BuildWatchQuery{Resource: mergebot.BuildWatchJobs, Label: "test.example/attempt"}
 	if _, err := k.ListWatch(t.Context(), query); err == nil {
-		t.Fatal("control: a list outlived a request timeout of one nanosecond")
+		t.Fatalf("control: a list whose body came %s after its headers outlived the call limit of %s", 3*limit, limit)
 	}
 	var versions []string
-	err := k.Watch(t.Context(), query, "list", func(batch mergebot.BuildWatchBatch) error {
+	err = k.Watch(t.Context(), query, "list", func(batch mergebot.BuildWatchBatch) error {
 		versions = append(versions, batch.Version)
 		return nil
 	})
 	if !errors.Is(err, io.EOF) || !slices.Equal(versions, []string{"first"}) {
-		t.Fatalf("a watch under a request timeout of one nanosecond delivered %v and returned %v; want the bookmark, then the stream's end", versions, err)
+		t.Fatalf("a watch whose bookmark came %s after its headers, under a call limit of %s, delivered %v and returned %v; want the bookmark, then the stream's end", 3*limit, limit, versions, err)
 	}
 }
 
