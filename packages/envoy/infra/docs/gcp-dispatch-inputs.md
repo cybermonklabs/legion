@@ -101,11 +101,13 @@ With the three inputs unset, the component mounts no broker certificate and sets
 Each URL must be an absolute HTTP or HTTPS URL with no user, password, query or fragment.
 `brokerUrl` must use HTTPS or loopback HTTP, with no path.
 `brokerCaConfigMap` must be a Kubernetes object name.
-The optional `brokerServiceAccount` identifies the Google service account that the broker already serves as `dispatch-writer`.
+`brokerServiceAccount` identifies the Google service account that the broker already serves as `dispatch-writer`.
 Set it only with all three broker inputs, and use a nonblank value.
 The component trims surrounding whitespace and sets `DISPATCH_BROKER_SERVICE_ACCOUNT` in the app container, not the migration job.
 Omit it to leave that variable unset.
-It grants no permissions and does not change the Dispatch image.
+It grants no permissions.
+The input stays optional for the component, but Dispatch names no default account: while the three broker inputs are set, a merge window that writes with the GitHub App's key refuses to start without `DISPATCH_BROKER_SERVICE_ACCOUNT`, naming the setting, so a deployment that runs such a window sets this input too, on its current image, before it pins an image that requires it.
+The read-only merge window, `dispatch config check` and `dispatch migrate` open no writer session at the broker, so they need no account, and the migration job carries none.
 The component refuses any broker input with `clusterOnly` and reports invalid inputs by name, without their values.
 Dispatch reads and checks the three settings at startup, and the merge bot writes to GitHub only with the broker's profiles: a repository in stage, drain or land mode needs them. Dispatch refuses to start when the broker refuses a profile that its mode needs, and waits, not ready, while the broker does not answer (the merge bot site guide describes the profiles).
 
@@ -524,7 +526,7 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (141), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed, search and meaning-vector index builds, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (49), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (142), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed, search and meaning-vector index builds, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (50), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
 An entry's `poolSizes.shared` is 48 by default (`store.sharedPoolSize`), whatever its roles.
 An entry whose roles include `worker` counts the background index builds' pool in that size, set or not: its shared pool is the size less `store.IndexBuildConnections`, and the component, like `envoy-dispatch`, refuses a size below 8 there.
 An entry whose roles leave out `worker` opens no background index builds' pool, its shared pool is that size, and the floor of the size is 2.
@@ -743,7 +745,7 @@ When splitting an all-role Deployment into separate API/rooms and worker Deploym
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 987 in this build, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
+This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 994 in this build, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
 The other Dispatch connections in this step-off baseline are the migration runner's lock watch (1), each migration run's shared-key session (3, one for each new or surge pod), the backend of each concurrent index build that runs on after its worker process stopped (3: search, meaning-vector and owed), `versions` (1) and the operator's read login (2), which are 10 together.
 With the migrate step on, replace the shared-key session count with 2, for the two migrate Jobs.
 Each shared-key session has a 60-second idle timeout renewed every 20 seconds and ends when the run finishes.
@@ -771,7 +773,7 @@ connectionBudget:
   maxConnections: 900
   otherDatabases: 165
   roles:
-    server: 705 # 5 × dispatchConnectionsPerPod
+    server: 710 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: migration-run-key, count: 3, connections: 1 }
@@ -1223,8 +1225,9 @@ app pod gets a projected volume of its own, `agent-secrets-account-token`, whose
 `agent-secrets-account-token` and mounted read-only into `envoy-dispatch` at
 `/var/run/secrets/dispatch`; `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE` names
 `/var/run/secrets/dispatch/agent-secrets-account-token`. The kubelet rewrites that file in place
-before the token expires and Dispatch reads it on every call, so nothing stores the token, no
-rotation restarts a pod, and no Secret Manager secret, grant or SecretProviderClass exists for it.
+before the token expires and Dispatch reads it again within 30 seconds, so nothing stores the
+token, no rotation restarts a pod, and no Secret Manager secret, grant or SecretProviderClass
+exists for it.
 The URL must be reachable from the app pod's own network, because Dispatch's broker client dials
 it directly, never through the front door's SOCKS5 proxy, which only the NATS clients use and only
 without `natsInCluster`: an Internet host through Cloud NAT, an in-cluster Service, or a name a

@@ -52,6 +52,7 @@ func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.L
 	if err != nil {
 		return nil, err
 	}
+	database.FileSearch = boot.FileSearch
 	if boot.PoolBudget > 0 {
 		sizes := database.Pool.Sizes()
 		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
@@ -136,6 +137,7 @@ func (startup *startupState) openDatabase() {
 	}
 
 	applyStagedSetting(boot)
+	pmdoc.CreateHeldPlanFields(boot.CreateHeldPlanFields)
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		startup.exitBoot()

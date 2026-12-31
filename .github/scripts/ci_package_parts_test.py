@@ -378,8 +378,7 @@ class RoutingTest(unittest.TestCase):
 
     def test_dispatch_api_and_cross_platform_vets(self):
         self.assert_parts(layout=LAYOUT, web=[WEB], programs=[DISPATCH],
-                          vets=['//packages/envoy:code_rules_vet', '//packages/envoy:code_rules_vet_tag_sets',
-                                '//packages/envoy:go_vet_cipher_no_google', '//packages/envoy:go_vet_darwin',
+                          vets=['//packages/envoy:go_vet_cipher_no_google', '//packages/envoy:go_vet_darwin',
                                 '//packages/envoy:go_vet_linux'],
                           other=[API, '//packages/envoy:receiver_image_test'])
 

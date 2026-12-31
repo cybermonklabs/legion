@@ -563,8 +563,8 @@ var (
 	}
 	DeferredIndexBuild = Row{
 		Name: "deferred-index-build", Key: single(literal(DeferredIndexKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "The six index migrations that a process of the release before the owed index build defers: each concurrent build and the record of its version. No process of this release takes it.",
-		Why:           "Such a build can queue for its table's lock with no bound, holding a snapshot that a search index build's last wait would wait for, so a search index build starts nothing while a session holds this key.",
+		Guards:        "The six index migrations that a process of the release before the owed index build defers and builds, in its migrate run or in a step-off process's background startup job: each concurrent build and the record of its version. No process of this release takes the key; a search index build reads it before its first drop or build of each index and defers while a session holds it (store's deferredIndexKey and deferredIndexBuildKey).",
+		Why:           "Such a build can queue for its table's lock with no bound, holding a snapshot that a search index build's last wait would wait for, so a search index build starts nothing while a session holds this key. In that earlier release, this separate key serialized optional index builds while allowing another server to prepare the version table and start.",
 		KeyCapturedAt: "eebcf0e7",
 		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
 	}

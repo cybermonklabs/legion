@@ -52,6 +52,7 @@ type Store struct {
 type storeSettings struct {
 	TextVersionsReachMargin        time.Duration
 	SearchItemsWorkerIdle          time.Duration
+	FileSearch                     FileSearch
 	searchIndexStepTimeout         time.Duration
 	searchIndexStepLockTimeout     time.Duration
 	searchIndexStepIdleTimeout     time.Duration
@@ -80,6 +81,7 @@ func (s *Store) RequestStore(pool *Pool) *Store {
 		Pool: pool,
 		storeSettings: storeSettings{
 			TextVersionsReachMargin: s.TextVersionsReachMargin,
+			FileSearch:              s.FileSearch,
 			locking:                 s.locking,
 		},
 		system: s,
@@ -628,9 +630,9 @@ const migrationLockKey int64 = 8150001
 const migrationKeyName = "the migration key"
 
 // deferredIndexKey is the advisory key under which a process of the release before this one builds
-// the six index migrations that release defers, in its migrate run or after a step-off process
-// serves: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a build's CREATE
-// INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
+// the six index migrations that release defers, in its migrate run or in a step-off process's
+// background startup job: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a
+// build's CREATE INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
 // and no progress row, holding a snapshot that a search index build's last wait would wait for:
 // a search index build reads this key before its first drop or build of each index and defers while a
 // session holds it, which a session does only while a process of that release runs.
@@ -871,7 +873,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 				return executeError{err}
 			}
 		}
-		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
+		if err := quietly(ctx, tx, migration.Version, func() error {
+			return locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect)
+		}); err != nil {
 			return executeError{err}
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)

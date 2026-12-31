@@ -404,11 +404,36 @@ func TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires(t *testing.T) {
 	})
 	t.Run("file by file", func(t *testing.T) {
 		t.Parallel()
-		store := openEmptyTestStore(t)
-		if err := store.migrate(context.Background(), pgmigrate.WithoutBaselines(migrationFiles, "migrations")); err != nil {
-			t.Fatalf("migrate the embedded set's files from empty, file by file: %v", err)
+		const declared = 20261220000107
+		set, err := embeddedMigrations()
+		if err != nil {
+			t.Fatal(err)
 		}
-		if row, ok := held(t, store)["graph_tuples_current_in"]; !ok || row.Version != 20261220000107 || row.Schema != "public" || row.Table != "graph_tuples" || !row.OwedSinceApplied {
+		through, droppedBy := declared, map[string]string{}
+		for _, index := range retiredIndexes {
+			if index.droppedBy == "" {
+				continue
+			}
+			at := slices.IndexFunc(set, func(m pgmigrate.Migration) bool { return m.Name == index.droppedBy+".up.sql" })
+			if at < 0 {
+				t.Fatalf("%s is retired as dropped by %s, which the embedded set does not hold", index.name, index.droppedBy)
+			}
+			through, droppedBy[index.qualified(index.name)] = max(through, set[at].Version), index.droppedBy
+		}
+		store := openEmptyTestStore(t)
+		if err := store.migrateThrough(context.Background(), pgmigrate.WithoutBaselines(migrationFiles, "migrations"), through); err != nil {
+			t.Fatalf("migrate the embedded set's files from empty through %d, file by file: %v", through, err)
+		}
+		for index, migration := range droppedBy {
+			var stands bool
+			if err := store.Pool.QueryRow(context.Background(), "select to_regclass($1) is not null", index).Scan(&stands); err != nil {
+				t.Fatalf("look for %s: %v", index, err)
+			}
+			if stands {
+				t.Errorf("%s stands after the files through %d, want it dropped by %s", index, through, migration)
+			}
+		}
+		if row, ok := held(t, store)["graph_tuples_current_in"]; !ok || row.Version != declared || row.Schema != "public" || row.Table != "graph_tuples" || !row.OwedSinceApplied {
 			t.Errorf("index_build_declarations holds %+v for graph_tuples_current_in (%t), want its version, schema, table, owed since its version's applied_at", row, ok)
 		}
 	})
