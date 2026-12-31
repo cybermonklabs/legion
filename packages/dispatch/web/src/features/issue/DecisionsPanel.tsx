@@ -104,7 +104,7 @@ function Section({
   return (
     <section aria-labelledby={id} className="space-y-3">
       <h2
-        className={`text-xs font-semibold uppercase ${textSecondaryOnSurface}`}
+        className={`text-xs font-semibold ${textSecondaryOnSurface}`}
         id={id}
         {...{ elementtiming: elementTiming }}
       >
@@ -201,6 +201,7 @@ function TabDecision({
   const source = decisionTextSource(decision, documentId, issueKey);
   const path = nodePath(decision.ref);
   const {
+    content,
     reads,
     taskComments,
     tree: headingTree,
@@ -212,6 +213,7 @@ function TabDecision({
     authorLine: false,
     decision: shown,
     heading: {
+      content,
       node: (
         <MarkdownBody
           taskComments={taskComments}
@@ -344,7 +346,7 @@ export function DecisionsPanel({
     return (
       <QueryError
         message="Could not load the decisions."
-        onRetry={() => void view.refetch()}
+        onRetry={() => view.refetch()}
         retrying={view.isFetching}
       />
     );
