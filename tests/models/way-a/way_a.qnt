@@ -861,7 +861,7 @@ module wayA {
     val c = copyAt(mbox.first)
     all {
       allowed("age"), mbox.first <= mbox.last,
-      c == NOCOPY or (if (timed) env.now + HOUR >= c.st + MAXAGE else c.logId != log.id or c.seq < log.first),
+      c == NOCOPY or (if (timed) env.now >= c.st + MAXAGE else c.logId != log.id or c.seq < log.first),
       mbox' = { ...mbox, first: mbox.first + 1 },
       env' = spend("age"),
       log' = log, bkt' = bkt, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest,
