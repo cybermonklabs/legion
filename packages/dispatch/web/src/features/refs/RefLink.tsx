@@ -594,9 +594,9 @@ export function collectReferenceAnchors(
     const holdsPicture =
       anchor.querySelector("img, [data-dispatch-picture], [data-dispatch-doc-picture]") !== null;
     const textUrl = wordsAreAddress(text, href);
-    // The relative address of a word link names no page, whichever page shows it.
-    const base =
-      holdsPicture || href.startsWith("/") || URL.canParse(href) ? anchor.baseURI : appOrigins[0];
+    // DISPATCH_TEXT_REFERENCES: a path or a fragment alone in a word link names no page. A query
+    // alone selects something on the page that shows the link, so it names that page.
+    const base = holdsPicture || href.startsWith("?") ? anchor.baseURI : appOrigins[0];
     const route =
       textUrl && !holdsPicture
         ? referenceRouteFromHref(href, appOrigins)
