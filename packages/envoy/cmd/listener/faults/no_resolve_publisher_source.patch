@@ -1,0 +1,14 @@
+--- a/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
++++ b/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
+@@ -146,11 +146,6 @@
+ 	if refusal, _ := routeSourceRefusal(d.client, request.Envelope.Source, request.Envelope.SourceSession, request.Subject); refusal != "" {
+ 		return "", nil, errBadEndpointRequest(refusal)
+ 	}
+-	if request.Envelope.Source != "dispatch" {
+-		if refusal := publisherSourceRefusal(request.Envelope.Source); refusal != "" {
+-			return "", nil, errBadEndpointRequest(refusal)
+-		}
+-	}
+ 	if err := d.firstCopyTooLarge(request.Envelope, bus.KeyedMsgID(request.Envelope, contracts.LegacyAgentSubject(request.SessionID))); err != nil {
+ 		return "", nil, d.refusedSend(err)
+ 	}
