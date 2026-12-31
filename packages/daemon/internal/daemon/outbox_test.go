@@ -264,6 +264,90 @@ func TestOutboxLandsAnEarlierAttemptsWriteOfAPersonsHandoverWhoseReplyWasLost(t 
 	}
 }
 
+// The first attempt's todo of a person's handover never reached Dispatch, and a person then edited
+// the root, which stays at triage with its label on. Dispatch's events after the first attempt's
+// reading never show the root at todo, so the retry writes the todo.
+func TestOutboxRetriesAPersonsHandoverThatNeverReachedDispatchPastAPersonsEdit(t *testing.T) {
+	t.Parallel()
+	unreached := errors.New("the request did not reach Dispatch")
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", record.PersonHandoverStatusWrite("todo", "triage"), time.Now()))
+	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 2},
+		statusErr: unreached}
+	runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+	if err := runner.execute(t.Context(), row); !errors.Is(err, unreached) {
+		t.Fatalf("the first attempt returned %v, want the request that did not reach Dispatch", err)
+	}
+	client.statusErr = nil
+	client.issue.LastSeq = 3
+	client.events = []json.RawMessage{handoverRootEvent(3, "triage", dispatch.Actor{Kind: "user", ID: "a-person"}, "title")}
+	if err := runner.execute(t.Context(), row); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if !slices.Equal(client.statuses, []string{"todo", "todo"}) {
+		t.Fatalf("status writes = %v, want the todo written again past the person's edit", client.statuses)
+	}
+	if landed := ownWriteLandings(t, pool, "LEGION-208"); !maps.Equal(landed, map[int64]int64{2: 0, 3: 4}) {
+		t.Fatalf("after the retry the own writes of LEGION-208 read and landed at %v, want the first unlanded at 2 and the retry's landed at 4", landed)
+	}
+}
+
+// Dispatch took the first attempt's todo of a person's handover and the reply was lost, and a person
+// then moved the root back to triage with its label on. The retry finds the todo in Dispatch's events
+// after the first attempt's reading, so the person's triage stands: the retry writes no second todo,
+// and it lands the first attempt's record at the todo, so an observation read before that write
+// queues no new handover.
+func TestOutboxWritesNoSecondHandoverOverAPersonsTriageAfterTheReplyToItsTodoWasLost(t *testing.T) {
+	t.Parallel()
+	lost := errors.New("the reply to the status write was lost")
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-208", record.PersonHandoverStatusWrite("todo", "triage"), time.Now()))
+	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 2},
+		statusApplied: true, statusErr: lost}
+	runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+	if err := runner.execute(t.Context(), row); !errors.Is(err, lost) {
+		t.Fatalf("the first attempt returned %v, want the lost reply", err)
+	}
+	if client.issue.Status != "todo" || client.issue.LastSeq != 3 {
+		t.Fatalf("premise: Dispatch holds LEGION-208 at %s at %d after the first attempt, want todo at 3", client.issue.Status, client.issue.LastSeq)
+	}
+	client.statusApplied, client.statusErr = false, nil
+	client.issue.Status, client.issue.LastSeq = "triage", 4
+	client.events = []json.RawMessage{
+		handoverRootEvent(3, "todo", dispatch.Actor{Kind: "session", ID: "ses-daemon"}, "status"),
+		handoverRootEvent(4, "triage", dispatch.Actor{Kind: "user", ID: "a-person"}, "status"),
+	}
+	if err := runner.execute(t.Context(), row); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if !slices.Equal(client.statuses, []string{"todo"}) {
+		t.Fatalf("status writes = %v, want only the first attempt's todo: the person's later triage stands", client.statuses)
+	}
+	if landed := ownWriteLandings(t, pool, "LEGION-208"); !maps.Equal(landed, map[int64]int64{2: 3}) {
+		t.Fatalf("after the retry the own writes of LEGION-208 read and landed at %v, want the first read at 2 and landed at the todo at 3", landed)
+	}
+	var covered bool
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		covered, err = record.OwnWriteLanded(ctx, records, tx, "LEGION-208", "todo", 2)
+		return err
+	}); err != nil {
+		t.Fatalf("read the landed own writes of LEGION-208: %v", err)
+	}
+	if !covered {
+		t.Fatal("an observation of LEGION-208 read at 2 is not older than the daemon's landed todo, want it covered")
+	}
+}
+
+func handoverRootEvent(seq int64, status string, by dispatch.Actor, changed string) json.RawMessage {
+	return issueEvent("LEGION-208", seq, "issue.updated", by, map[string]any{"key": "LEGION-208", "title": "Workflow", "status": status, "rank": "U",
+		"labels": []string{"legion"}, "resolved_repo": "acme/widgets", "changed": []string{changed}})
+}
+
 func TestOutboxFinishesARefusedRetryOfAPersonsHandoverAndLeavesItsWriteUnlandedAtItsReading(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
