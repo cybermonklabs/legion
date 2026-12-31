@@ -216,10 +216,7 @@ type Options struct {
 	LeakCheck                                LeakCheckReader
 	ProjectReleaseHolds                      func() bool
 	Now                                      func() time.Time
-	// CallerIssuer is the iss of the projected ServiceAccount tokens of the project's pods, which a
-	// caller record names (the top-level caller_records.issuer); empty when no record is kept.
-	CallerIssuer string
-	Log          *slog.Logger
+	Log                                      *slog.Logger
 }
 
 type PodResources struct {

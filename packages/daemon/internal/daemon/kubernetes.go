@@ -239,8 +239,6 @@ func kubeClient(k config.Kubernetes) (*rest.Config, error) {
 	return restConfigOf(k.Kubeconfig, k.Context, "runtime.kubernetes")
 }
 
-// restConfigOf reaches the cluster that the block at key names: its kubeconfig and context, or the
-// daemon's own in-cluster credentials where it names no kubeconfig.
 func restConfigOf(kubeconfig, kubeContext, key string) (*rest.Config, error) {
 	if kubeconfig == "" {
 		rc, err := rest.InClusterConfig()
@@ -354,9 +352,6 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		RepositoryCache:        cache,
 		VolumeTrim:             volumeTrim,
 		Log:                    log,
-	}
-	if records := cfg.CallerRecords; records != nil {
-		opts.CallerIssuer = records.Issuer
 	}
 	opts.RetireProjectRulesConfigMap, _ = lookup("LEGION_RETIRE_PROJECT_RULES_CONFIGMAP")
 	if value, ok := lookup("LEGION_RETIRE_PROJECT_RULES_APPLY"); ok {

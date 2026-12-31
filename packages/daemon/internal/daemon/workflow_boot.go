@@ -125,10 +125,6 @@ func (w *workflowRuntime) enqueueGatewayClass(ctx context.Context, targets ...ru
 	})
 }
 
-// startGatewayClassLane runs the gateway-class lane, which writes each row's Sandbox mark through
-// marks and tells callers each row's target, and runs callers' keeper beside it. Either may be nil:
-// a runtime that writes no mark (no GatewayClassWriter) still keeps its caller records, and with no
-// caller_records block the lane writes the marks alone, as before.
 func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runtime.GatewayClassWriter, callers *callerrecord.Keeper) error {
 	if marks != nil {
 		if err := marks.SetGatewayClassBoot(w.bootRecord); err != nil {

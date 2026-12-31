@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// testCallerIssuer is a synthetic issuer: no cluster's.
 const testCallerIssuer = "https://issuer.example/clusters/test"
 
 const callerRecordsBlock = "caller_records:\n  issuer: " + testCallerIssuer + "\n"
@@ -42,8 +41,6 @@ func TestTheCallerRecordsBlockIsReadAtTheTopLevelAndResolvesItsKubeconfig(t *tes
 		t.Fatalf("caller_records = %+v, want %+v", got, want)
 	}
 
-	// The block names no runtime: the loader reads it beside any runtime, and the daemon decides at
-	// boot by whether its runtime tells it its callers.
 	if cfg, err = LoadForValidation(writeConfigFile(t, minimalFile+callerRecordsBlock), noEnv); err != nil {
 		t.Fatal(err)
 	}
@@ -69,14 +66,11 @@ func TestTheCallerRecordsBlockRefusals(t *testing.T) {
 			"carries leading or trailing whitespace"},
 		"a member named twice": {kubernetesFile + "caller_records:\n" + issuer + issuer,
 			key + " names issuer twice"},
-		// The namespace is fixed, since the gateway reads that one alone, so naming one is an
-		// unknown key rather than a setting the reader would not follow.
 		"a namespace": {kubernetesFile + "caller_records:\n" + issuer + "  namespace: model-gateway-callers\n", "unknown key " + key + ".namespace"},
 		"a context with no kubeconfig": {kubernetesFile + "caller_records:\n" + issuer + "  context: records@example\n",
 			key + ".context names a kubeconfig context, so it requires " + key + ".kubeconfig"},
 		"an unknown key": {kubernetesFile + "caller_records:\n" + issuer + "  class: high\n", "unknown key " + key + ".class"},
 		"not a mapping":  {kubernetesFile + "caller_records: yes\n", key + " must be a mapping"},
-		// The block moved out of runtime.kubernetes, so the old place is no key.
 		"the block under runtime.kubernetes": {kubernetesFile + "    caller_records:\n      issuer: " + testCallerIssuer + "\n",
 			"unknown key runtime.kubernetes.caller_records"},
 	} {

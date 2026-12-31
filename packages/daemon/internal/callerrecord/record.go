@@ -1,7 +1,7 @@
-// Package callerrecord writes the caller records that the model gateway reads for a call's class
-// (https://dispatch.theorem.dev/issues/INFRA-9380, spec `d-caller-record`): one ConfigMap for each
-// Legion project, `<project>-callers`, that lists every caller the project's daemon runs, each keyed
-// by the issuer and UID of the caller's verified token, with its class and its issue.
+// Package callerrecord writes the caller records that the model gateway reads for a call's class:
+// one ConfigMap for each Legion project, `<project>-callers`, that lists every caller the project's
+// daemon runs, each keyed by the issuer and UID of the caller's verified token, with its class and
+// its issue.
 package callerrecord
 
 import (
@@ -39,8 +39,6 @@ const (
 	ClassNormal = "normal"
 )
 
-// maxCallersBytes bounds the encoded callers array: a ConfigMap holds at most 1 MiB, and the
-// object's other bytes are far fewer than the room this leaves.
 const maxCallersBytes = 1<<20 - 16<<10
 
 // ObjectName is the name of project's caller record: the project and `-callers`. The name is fixed,
@@ -63,14 +61,13 @@ func NotDeployed(err error) bool {
 	return err != nil && (apierrors.IsForbidden(err) || apierrors.IsNotFound(err))
 }
 
-// Entry is one caller in the record's callers array.
+// Entry is one caller in the record's callers array. Issue is the issue key the caller runs, empty
+// and absent from the JSON for the project's controller.
 type Entry struct {
 	Issuer string `json:"issuer"`
 	UID    string `json:"uid"`
 	Class  string `json:"class"`
-	// Issue is the issue key the caller runs, empty (and absent from the JSON) for the project's
-	// controller.
-	Issue string `json:"issue,omitempty"`
+	Issue  string `json:"issue,omitempty"`
 }
 
 func (e Entry) validate() error {
@@ -152,9 +149,9 @@ func (w *Writer) Read(ctx context.Context) (*corev1.ConfigMap, error) {
 // with read's resourceVersion, so a write that another writer's change overtook is refused with a
 // 409 Conflict. It keeps the object's other metadata as the deployment made it, and sets the two
 // labels the gateway's reader selects by.
-func (w *Writer) Write(ctx context.Context, read *corev1.ConfigMap, callers string, at time.Time) (*corev1.ConfigMap, error) {
+func (w *Writer) Write(ctx context.Context, read *corev1.ConfigMap, callers string, at time.Time) error {
 	if read == nil || read.Name != w.Name() {
-		return nil, fmt.Errorf("caller records: the write of %s/%s needs the object a read returned", Namespace, w.Name())
+		return fmt.Errorf("caller records: the write of %s/%s needs the object a read returned", Namespace, w.Name())
 	}
 	cm := read.DeepCopy()
 	labels := maps.Clone(cm.Labels)
@@ -165,9 +162,8 @@ func (w *Writer) Write(ctx context.Context, read *corev1.ConfigMap, callers stri
 	cm.Labels = labels
 	cm.Data = map[string]string{KeyCallers: callers, KeyWrittenAt: at.UTC().Format(time.RFC3339)}
 	cm.BinaryData = nil
-	written, err := w.configMaps.Update(ctx, cm, metav1.UpdateOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("caller records: write %s/%s: %w", Namespace, w.Name(), err)
+	if _, err := w.configMaps.Update(ctx, cm, metav1.UpdateOptions{}); err != nil {
+		return fmt.Errorf("caller records: write %s/%s: %w", Namespace, w.Name(), err)
 	}
-	return written, nil
+	return nil
 }

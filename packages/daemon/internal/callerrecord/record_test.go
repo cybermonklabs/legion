@@ -21,21 +21,15 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
-// The contract's values, written here and not taken from the code.
 const (
 	testNamespace = "model-gateway-callers"
 	testProject   = "legion"
 	testName      = "legion-callers"
-	// testIssuer is a made-up issuer: no fixture names a real cluster.
-	testIssuer = "https://container.googleapis.com/v1/projects/example/locations/example-1/clusters/example"
+	testIssuer    = "https://container.googleapis.com/v1/projects/example/locations/example-1/clusters/example"
 )
 
 var configMaps = schema.GroupResource{Resource: "configmaps"}
 
-// versioned makes the fake clientset keep resourceVersions as an API server does: each create and
-// update stamps a new one, and an update whose resourceVersion is not the stored object's is
-// refused with 409 Conflict. The plain fake stores no resourceVersion and refuses nothing, so a
-// writer that ignored the version would pass against it.
 func versioned(t *testing.T, objects ...*corev1.ConfigMap) *kubefake.Clientset {
 	t.Helper()
 	client := kubefake.NewSimpleClientset()
@@ -65,8 +59,6 @@ func versioned(t *testing.T, objects ...*corev1.ConfigMap) *kubefake.Clientset {
 	return client
 }
 
-// deployed is the project's record as the deployment makes it: the name, the two labels and an
-// empty callers array, with no writtenAt.
 func deployed() *corev1.ConfigMap {
 	return &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: testName, Namespace: testNamespace, Labels: map[string]string{
@@ -75,7 +67,6 @@ func deployed() *corev1.ConfigMap {
 	}
 }
 
-// stored reads the fake's stored object without a client call, so it records no action.
 func stored(client *kubefake.Clientset, namespace, name string) (*corev1.ConfigMap, bool) {
 	obj, err := client.Tracker().Get(corev1.SchemeGroupVersion.WithResource("configmaps"), namespace, name)
 	if err != nil {
@@ -84,7 +75,6 @@ func stored(client *kubefake.Clientset, namespace, name string) (*corev1.ConfigM
 	return obj.(*corev1.ConfigMap), true
 }
 
-// overtake writes the stored record as another writer does, which gives it a new resourceVersion.
 func overtake(t *testing.T, client *kubefake.Clientset) {
 	t.Helper()
 	current, ok := stored(client, testNamespace, testName)
@@ -124,8 +114,6 @@ func refuse(client *kubefake.Clientset, verb string, err error) {
 	})
 }
 
-// entryJSON is one entry of the callers array as the contract spells it, written here: the issue is
-// absent for the controller.
 func entryJSON(uid, class, issue string) string {
 	if issue == "" {
 		return fmt.Sprintf(`{"issuer":%q,"uid":%q,"class":%q}`, testIssuer, uid, class)
@@ -137,8 +125,6 @@ func TestAWriteSetsTheCallersAndWrittenAtAloneAndKeepsTheDeploymentsMetadata(t *
 	t.Parallel()
 	ctx := context.Background()
 	held := deployed()
-	// What the deployment or a person may add beside the contract: a label, an annotation, a stale
-	// data key and binaryData. A wrong project label and a missing record label are set right.
 	held.Labels["app.kubernetes.io/managed-by"] = "pulumi"
 	held.Labels["legion.dev/project"] = "other"
 	delete(held.Labels, "model-gateway.theorem.dev/caller-record")
@@ -156,7 +142,7 @@ func TestAWriteSetsTheCallersAndWrittenAtAloneAndKeepsTheDeploymentsMetadata(t *
 	}
 	callers := "[" + entryJSON("uid-pod-1", "high", "LEGION-208") + "]"
 	at := time.Date(2026, 12, 31, 5, 0, 0, 0, time.FixedZone("UTC+2", 2*3600))
-	if _, err := w.Write(ctx, read, callers, at); err != nil {
+	if err := w.Write(ctx, read, callers, at); err != nil {
 		t.Fatal(err)
 	}
 	cm, _ := stored(client, testNamespace, testName)
@@ -188,7 +174,7 @@ func TestAWriteAtAnOlderResourceVersionIsRefusedAndChangesNothing(t *testing.T) 
 	}
 	overtake(t, client)
 	before, _ := stored(client, testNamespace, testName)
-	_, err = w.Write(ctx, read, "["+entryJSON("uid-pod-1", "high", "LEGION-208")+"]", time.Now())
+	err = w.Write(ctx, read, "["+entryJSON("uid-pod-1", "high", "LEGION-208")+"]", time.Now())
 	if !apierrors.IsConflict(err) {
 		t.Fatalf("the write at the old resourceVersion = %v, want a 409 Conflict", err)
 	}
@@ -233,7 +219,6 @@ func TestEncodeRefusesAnEntryOutsideTheContractAndAnArrayTooLargeForAConfigMap(t
 			t.Errorf("%s: Encode = %s, want a refusal", name, got)
 		}
 	}
-	// About 165 bytes an entry: 8000 entries are more than a ConfigMap's 1 MiB, 1000 are far less.
 	many := make([]Entry, 8000)
 	for i := range many {
 		many[i] = Entry{Issuer: testIssuer, UID: fmt.Sprintf("uid-%08d", i), Class: "normal", Issue: fmt.Sprintf("LEGION-%d", i)}
@@ -268,7 +253,6 @@ func TestNotDeployedIsAForbiddenOrAMissingObject(t *testing.T) {
 			t.Errorf("%s: NotDeployed(%v) = %v, want %v", name, tc.err, got, tc.want)
 		}
 	}
-	// The writer's own errors keep the API's status for NotDeployed.
 	client := versioned(t)
 	if _, err := newTestWriter(t, client).Read(ctx); !NotDeployed(err) || !strings.Contains(err.Error(), testName) {
 		t.Errorf("the read of a missing object = %v, want a NotDeployed error that names %s", err, testName)
@@ -280,7 +264,7 @@ func TestNotDeployedIsAForbiddenOrAMissingObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.Write(ctx, read, "[]", time.Now()); !NotDeployed(err) {
+	if err := w.Write(ctx, read, "[]", time.Now()); !NotDeployed(err) {
 		t.Errorf("the refused write = %v, want a NotDeployed error", err)
 	}
 }
@@ -296,7 +280,7 @@ func TestNewWriterRefusesAProjectNoObjectNameCanStartWith(t *testing.T) {
 		t.Error("NewWriter with no client gave a writer, want a refusal")
 	}
 	w := newTestWriter(t, versioned(t, deployed()))
-	if _, err := w.Write(context.Background(), nil, "[]", time.Now()); err == nil {
+	if err := w.Write(context.Background(), nil, "[]", time.Now()); err == nil {
 		t.Error("a write with no read object succeeded, want a refusal")
 	}
 }

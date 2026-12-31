@@ -1114,21 +1114,19 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 
 const gatewayClassPace = 5 * time.Second
 
-// callerNotes hears each gateway-class row the lane runs (callerrecord.Keeper.Note), which wakes a
-// pass of the caller record, so each caller's entry takes the class the row's mark takes.
 type callerNotes interface {
-	Note(target runtime.GatewayClassTarget)
+	Wake()
 }
 
 func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload record.GatewayClass) error {
-	target := runtime.GatewayClassTarget(payload)
 	if r.callers != nil {
-		r.callers.Note(target)
+		r.callers.Wake()
 	}
 	if r.marks == nil {
 		r.finishGatewayClass(ctx, row, nil)
 		return nil
 	}
+	target := runtime.GatewayClassTarget(payload)
 	write, err := r.marks.WriteGatewayClass(ctx, target)
 	if err != nil {
 		return fmt.Errorf("outbox row %d: write the gateway-class mark of %+v: %w", row.ID, target, err)

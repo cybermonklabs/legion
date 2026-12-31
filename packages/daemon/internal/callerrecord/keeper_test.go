@@ -11,7 +11,9 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -23,13 +25,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// scriptedSource is a runtime that runs the callers a test sets.
 type scriptedSource struct {
-	mu      sync.Mutex
-	callers []runtime.Caller
-	err     error
-	wake    func()
-	// onCallers runs inside Callers after it took its list, with the number of the call.
+	mu        sync.Mutex
+	callers   []runtime.Caller
+	err       error
+	wake      func()
 	onCallers func(call int)
 	calls     int
 }
@@ -55,7 +55,6 @@ func (s *scriptedSource) WatchCallers(wake func()) {
 	s.wake = wake
 }
 
-// set replaces the running callers, and wakes the watcher as a runtime's informer does.
 func (s *scriptedSource) set(callers ...runtime.Caller) {
 	s.mu.Lock()
 	s.callers = callers
@@ -72,7 +71,6 @@ func (s *scriptedSource) listed() int {
 	return s.calls
 }
 
-// fixedClasses is a store whose issues have the classes a test sets.
 type fixedClasses struct {
 	mu      sync.Mutex
 	classes map[string]runtime.GatewayClass
@@ -121,14 +119,13 @@ var (
 )
 
 func issueCaller(uid, issue string) runtime.Caller {
-	return runtime.Caller{CallerKey: runtime.CallerKey{Issuer: testIssuer, UID: uid}, Issue: issue}
+	return runtime.Caller{UID: uid, Issue: issue}
 }
 
 func controllerCaller(uid string) runtime.Caller {
-	return runtime.Caller{CallerKey: runtime.CallerKey{Issuer: testIssuer, UID: uid}, Controller: true}
+	return runtime.Caller{UID: uid, Controller: true}
 }
 
-// clock gives successive minutes from 2026-12-31T05:00:00Z, one for each call.
 type clock struct {
 	mu   sync.Mutex
 	next time.Time
@@ -144,7 +141,6 @@ func (c *clock) now() time.Time {
 	return at
 }
 
-// logBuffer collects the keeper's JSON log lines; the Run goroutine and the test read it at once.
 type logBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -156,7 +152,6 @@ func (b *logBuffer) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
-// lines are the logged lines whose message is msg.
 func (b *logBuffer) lines(t *testing.T, msg string) []map[string]any {
 	t.Helper()
 	b.mu.Lock()
@@ -189,7 +184,7 @@ type rig struct {
 func newRig(t *testing.T, client *kubefake.Clientset, source *scriptedSource, classes *fixedClasses, every, retry time.Duration) *rig {
 	t.Helper()
 	logs := &logBuffer{}
-	k, err := New(Options{Writer: newTestWriter(t, client), Source: source, Classes: classes,
+	k, err := New(Options{Writer: newTestWriter(t, client), Source: source, Issuer: testIssuer, Classes: classes,
 		Log: slog.New(slog.NewJSONHandler(logs, nil)), Every: every, Retry: retry, Now: newClock().now})
 	if err != nil {
 		t.Fatal(err)
@@ -197,22 +192,24 @@ func newRig(t *testing.T, client *kubefake.Clientset, source *scriptedSource, cl
 	return &rig{client: client, source: source, classes: classes, logs: logs, k: k}
 }
 
-// run runs the keeper until the test ends.
-func (r *rig) run(t *testing.T) {
-	t.Helper()
+func (r *rig) start() (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		r.k.Run(ctx)
 	}()
-	t.Cleanup(func() {
+	return func() {
 		cancel()
 		<-done
-	})
+	}
 }
 
-// writes is the callers value of each update the keeper sent, in order.
+func (r *rig) run(t *testing.T) {
+	t.Helper()
+	t.Cleanup(r.start())
+}
+
 func (r *rig) writes() []string {
 	var written []string
 	for _, action := range actions(r.client, "update") {
@@ -232,8 +229,6 @@ func awaitTrue(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// wantObject checks the whole stored record against the contract's form, written here: the name,
-// the namespace, exactly the two labels, and data of exactly callers and writtenAt.
 func wantObject(t *testing.T, client *kubefake.Clientset, callers, writtenAt string) {
 	t.Helper()
 	cm, ok := stored(client, testNamespace, testName)
@@ -251,7 +246,7 @@ func wantObject(t *testing.T, client *kubefake.Clientset, callers, writtenAt str
 func TestAPassListsEachRunningCallerWithItsClassAndIssue(t *testing.T) {
 	t.Parallel()
 	source := newScriptedSource(
-		issueCaller("uid-4", "LEGION-4"), // no row in the store
+		issueCaller("uid-4", "LEGION-4"),
 		controllerCaller("uid-0"),
 		issueCaller("uid-2", "LEGION-2"),
 		issueCaller("uid-1", "LEGION-1"),
@@ -260,11 +255,10 @@ func TestAPassListsEachRunningCallerWithItsClassAndIssue(t *testing.T) {
 	classes := newClasses(map[string]runtime.GatewayClass{
 		"LEGION-1": p0,
 		"LEGION-2": p2,
-		// Recorded but not high: normal, whatever else the row says.
 		"LEGION-3": {Recorded: true, High: false, Seq: 7},
 	})
 	r := newRig(t, versioned(t, deployed()), source, classes, time.Hour, time.Hour)
-	if result := r.k.pass(context.Background()); result.absent != nil || len(result.errs) > 0 || len(result.leftOut) > 0 {
+	if result := r.k.pass(context.Background()); result.absent != nil || result.err != nil || len(result.leftOut) > 0 {
 		t.Fatalf("pass = %+v, want a clean pass", result)
 	}
 	wantObject(t, r.client, "["+entryJSON("uid-0", "high", "")+","+entryJSON("uid-1", "high", "LEGION-1")+","+
@@ -299,7 +293,6 @@ func TestAnEndedOrReplacedCallerIsAbsentFromTheNextList(t *testing.T) {
 	source := newScriptedSource(issueCaller("uid-a", "LEGION-1"), issueCaller("uid-b", "LEGION-2"))
 	r := newRig(t, versioned(t, deployed()), source, classes, time.Hour, time.Hour)
 	r.k.pass(ctx)
-	// LEGION-1's pod is replaced by a pod of a new UID; LEGION-2's pod ends.
 	source.set(issueCaller("uid-a2", "LEGION-1"))
 	r.k.pass(ctx)
 	wantObject(t, r.client, "["+entryJSON("uid-a2", "high", "LEGION-1")+"]", "2026-12-31T05:01:00Z")
@@ -326,8 +319,6 @@ func TestAConflictStartsThePassAgainFromANewListOfTheCallers(t *testing.T) {
 	classes := newClasses(map[string]runtime.GatewayClass{"LEGION-1": p0, "LEGION-2": p2})
 	source := newScriptedSource(issueCaller("uid-old", "LEGION-1"))
 	client := versioned(t, deployed())
-	// Between the pass's read and its write, another writer writes the object and the callers
-	// change: the first write is refused at the old resourceVersion.
 	var once sync.Once
 	client.PrependReactor("update", "configmaps", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
 		once.Do(func() {
@@ -339,7 +330,7 @@ func TestAConflictStartsThePassAgainFromANewListOfTheCallers(t *testing.T) {
 		return false, nil, nil
 	})
 	r := newRig(t, client, source, classes, time.Hour, time.Hour)
-	if result := r.k.pass(context.Background()); result.absent != nil || len(result.errs) > 0 {
+	if result := r.k.pass(context.Background()); result.absent != nil || result.err != nil {
 		t.Fatalf("pass = %+v, want it to write after the conflict", result)
 	}
 	old, renewed := "["+entryJSON("uid-old", "high", "LEGION-1")+"]", "["+entryJSON("uid-new", "normal", "LEGION-2")+"]"
@@ -359,9 +350,6 @@ func TestAWriteByAnotherWriterDuringTheListMakesThePassStartAgain(t *testing.T) 
 	t.Parallel()
 	source := newScriptedSource(issueCaller("uid-1", "LEGION-1"))
 	client := versioned(t, deployed())
-	// Another writer writes while the pass lists the callers. The pass read the record before its
-	// list, so its write is refused and it lists again; a pass that read after its list would send
-	// its list over the other writer's newer one.
 	source.onCallers = func(call int) {
 		if call == 1 {
 			overtake(t, client)
@@ -380,7 +368,7 @@ func TestAPassThatConflictsEveryTimeFailsAfterAFewAttempts(t *testing.T) {
 	refuse(client, "update", apierrors.NewConflict(configMaps, testName, errors.New("modified")))
 	r := newRig(t, client, newScriptedSource(controllerCaller("uid-0")), newClasses(nil), time.Hour, time.Hour)
 	result := r.k.pass(context.Background())
-	if len(result.errs) != 1 || !apierrors.IsConflict(result.errs[0]) {
+	if !apierrors.IsConflict(result.err) {
 		t.Errorf("pass = %+v, want it to fail with the conflict", result)
 	}
 	if n := len(r.writes()); n < 2 || n > 10 {
@@ -394,7 +382,7 @@ func TestAnIncompleteListIsWrittenAndTheRestReported(t *testing.T) {
 	source.err = fmt.Errorf("sandbox runtime: one Sandbox does not decode: %w", runtime.ErrCallersIncomplete)
 	r := newRig(t, versioned(t, deployed()), source, newClasses(map[string]runtime.GatewayClass{"LEGION-1": p0}), time.Hour, time.Hour)
 	result := r.k.pass(context.Background())
-	if len(result.errs) > 0 || len(result.leftOut) != 1 || !errors.Is(result.leftOut[0], runtime.ErrCallersIncomplete) {
+	if result.err != nil || len(result.leftOut) != 1 || !errors.Is(result.leftOut[0], runtime.ErrCallersIncomplete) {
 		t.Errorf("pass = %+v, want a write with the incomplete list reported", result)
 	}
 	wantObject(t, r.client, "["+entryJSON("uid-1", "high", "LEGION-1")+"]", "2026-12-31T05:00:00Z")
@@ -412,7 +400,7 @@ func TestASourceOutOfStepOrAFailedStoreReadWritesNothing(t *testing.T) {
 		classes := newClasses(map[string]runtime.GatewayClass{"LEGION-1": p0})
 		broken(source, classes)
 		r := newRig(t, versioned(t, deployed()), source, classes, time.Hour, time.Hour)
-		if result := r.k.pass(context.Background()); len(result.errs) != 1 {
+		if result := r.k.pass(context.Background()); result.err == nil {
 			t.Errorf("%s: pass = %+v, want one failure", name, result)
 		}
 		if n := len(r.writes()); n != 0 {
@@ -425,8 +413,7 @@ func TestACallerWithNoEntryIsLeftOutAndOneLineNamesACountAndAtMostThreeErrors(t 
 	t.Parallel()
 	var callers []runtime.Caller
 	for i := range 5 {
-		// A caller that runs neither an issue nor the controller has no entry the keeper can build.
-		callers = append(callers, runtime.Caller{CallerKey: runtime.CallerKey{Issuer: testIssuer, UID: fmt.Sprintf("uid-odd-%d", i)}})
+		callers = append(callers, runtime.Caller{UID: fmt.Sprintf("uid-odd-%d", i)})
 	}
 	callers = append(callers, controllerCaller("uid-0"))
 	r := newRig(t, versioned(t, deployed()), newScriptedSource(callers...), newClasses(nil), time.Hour, time.Hour)
@@ -441,7 +428,7 @@ func TestACallerWithNoEntryIsLeftOutAndOneLineNamesACountAndAtMostThreeErrors(t 
 	}
 }
 
-func TestAnEventOrANoteWakesAPass(t *testing.T) {
+func TestAnEventOrAWakeWakesAPass(t *testing.T) {
 	t.Parallel()
 	source := newScriptedSource(issueCaller("uid-1", "LEGION-1"))
 	r := newRig(t, versioned(t, deployed()), source, newClasses(map[string]runtime.GatewayClass{"LEGION-1": p2}), time.Hour, time.Hour)
@@ -450,8 +437,8 @@ func TestAnEventOrANoteWakesAPass(t *testing.T) {
 	source.set(issueCaller("uid-1", "LEGION-1"), issueCaller("uid-2", "LEGION-1"))
 	awaitTrue(t, "the pass the event wakes", func() bool { return len(r.writes()) == 2 })
 	r.classes.setClass("LEGION-1", p0)
-	r.k.Note(runtime.GatewayClassTarget{Issue: "LEGION-1"})
-	awaitTrue(t, "the pass the note wakes", func() bool { return len(r.writes()) == 3 })
+	r.k.Wake()
+	awaitTrue(t, "the pass the wake wakes", func() bool { return len(r.writes()) == 3 })
 	wantObject(t, r.client, "["+entryJSON("uid-1", "high", "LEGION-1")+","+entryJSON("uid-2", "high", "LEGION-1")+"]", "2026-12-31T05:02:00Z")
 }
 
@@ -460,7 +447,6 @@ func TestAnEventDuringAPassWakesAnotherPassAfterIt(t *testing.T) {
 	source := newScriptedSource(issueCaller("uid-1", "LEGION-1"))
 	source.onCallers = func(call int) {
 		if call == 1 {
-			// The pod ends while the first pass lists; its event comes during the pass.
 			source.set()
 		}
 	}
@@ -474,38 +460,80 @@ func TestAnEventDuringAPassWakesAnotherPassAfterIt(t *testing.T) {
 
 func TestAMissingObjectOrARefusedReadIsNotDeployedWithOneWarningAndPassesAtThePeriod(t *testing.T) {
 	t.Parallel()
-	for name, client := range map[string]*kubefake.Clientset{
-		"no object": versioned(t),
-		"a 403": func() *kubefake.Clientset {
+	for name, deploy := range map[string]func(*testing.T) *kubefake.Clientset{
+		"no object": func(t *testing.T) *kubefake.Clientset { return versioned(t) },
+		"a 403": func(t *testing.T) *kubefake.Clientset {
 			c := versioned(t, deployed())
 			refuse(c, "get", apierrors.NewForbidden(configMaps, testName, errors.New("no grant")))
 			return c
-		}(),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			const every, window = 100 * time.Millisecond, 1200 * time.Millisecond
-			source := newScriptedSource(issueCaller("uid-1", "LEGION-1"))
-			r := newRig(t, client, source, newClasses(map[string]runtime.GatewayClass{"LEGION-1": p0}), every, 10*time.Millisecond)
-			r.run(t)
-			// Events keep coming while the record is not deployed; none brings a pass forward.
-			for end := time.Now().Add(window); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
-				source.set(issueCaller("uid-1", "LEGION-1"))
-			}
-			reads := len(actions(client, "get"))
-			if max := int(window/every) + 2; reads < 2 || reads > max {
-				t.Errorf("%d reads in %s, want from 2 to %d: a pass each period", reads, window, max)
-			}
-			if n := len(r.logs.lines(t, notDeployedLine)); n != 1 {
-				t.Errorf("%d not-deployed warnings, want 1", n)
-			}
-			if n, asked := source.listed(), len(r.classes.reads()); n != 0 || asked != 0 {
-				t.Errorf("%d lists of the callers and %d store reads while the record is not deployed, want none", n, asked)
-			}
-			if n := len(r.writes()) + len(actions(client, "create")); n != 0 {
-				t.Errorf("%d writes or creates, want none", n)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				client := deploy(t)
+				source := newScriptedSource(issueCaller("uid-1", "LEGION-1"))
+				r := newRig(t, client, source, newClasses(map[string]runtime.GatewayClass{"LEGION-1": p0}), 0, 0)
+				stop := r.start()
+				for range 630 {
+					source.set(issueCaller("uid-1", "LEGION-1"))
+					time.Sleep(time.Second)
+				}
+				stop()
+				if reads := len(actions(client, "get")); reads != 11 {
+					t.Errorf("%d reads in 10m30s with an event each second, want 11: one pass a minute, at 0 to 10 minutes", reads)
+				}
+				if n := len(r.logs.lines(t, notDeployedLine)); n != 1 {
+					t.Errorf("%d not-deployed warnings, want 1", n)
+				}
+				if n, asked := source.listed(), len(r.classes.reads()); n != 0 || asked != 0 {
+					t.Errorf("%d lists of the callers and %d store reads while the record is not deployed, want none", n, asked)
+				}
+				if n := len(r.writes()) + len(actions(client, "create")); n != 0 {
+					t.Errorf("%d writes or creates, want none", n)
+				}
+			})
 		})
+	}
+}
+
+func TestAFailedPassWhileNotDeployedLogsNoSecondWarningAndNoDeployedLine(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	client := versioned(t, deployed())
+	var gets atomic.Int64
+	client.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		switch gets.Add(1) {
+		case 1, 3:
+			return true, nil, apierrors.NewForbidden(configMaps, testName, errors.New("no grant"))
+		case 2:
+			return true, nil, apierrors.NewTimeoutError("the request timed out", 1)
+		}
+		return false, nil, nil
+	})
+	r := newRig(t, client, newScriptedSource(controllerCaller("uid-0")), newClasses(nil), time.Hour, time.Hour)
+	for range 3 {
+		r.k.next(r.k.pass(ctx))
+	}
+	if warned, deployedAgain, failed := len(r.logs.lines(t, notDeployedLine)), len(r.logs.lines(t, deployedLine)), len(r.logs.lines(t, passFailedLine)); warned != 1 || deployedAgain != 0 || failed != 1 {
+		t.Fatalf("after a 403, a timeout and a 403: %d not-deployed warnings, %d deployed lines and %d failed-pass warnings; want 1, 0 and 1", warned, deployedAgain, failed)
+	}
+	r.k.next(r.k.pass(ctx))
+	if n := len(r.logs.lines(t, deployedLine)); n != 1 || len(r.writes()) != 1 {
+		t.Errorf("after a pass that wrote: %d deployed lines and %d writes, want 1 and 1", n, len(r.writes()))
+	}
+}
+
+func TestNewRefusesAnEmptyIssuerOrOneWithWhitespace(t *testing.T) {
+	t.Parallel()
+	client := versioned(t, deployed())
+	for _, issuer := range []string{"", " " + testIssuer, testIssuer + "\n"} {
+		if _, err := New(Options{Writer: newTestWriter(t, client), Source: newScriptedSource(), Issuer: issuer, Classes: newClasses(nil)}); err == nil {
+			t.Errorf("New with the issuer %q made a keeper, want a refusal", issuer)
+		}
+	}
+	if _, err := New(Options{Writer: newTestWriter(t, client), Source: newScriptedSource(), Issuer: testIssuer, Classes: newClasses(nil)}); err != nil {
+		t.Errorf("New with the issuer %q: %v, want a keeper", testIssuer, err)
 	}
 }
 
@@ -515,7 +543,6 @@ func TestTheRecordDeployedAgainIsWrittenWithOneInfoLine(t *testing.T) {
 	r := newRig(t, client, newScriptedSource(controllerCaller("uid-0")), newClasses(nil), 50*time.Millisecond, 10*time.Millisecond)
 	r.run(t)
 	awaitTrue(t, "the not-deployed warning", func() bool { return len(r.logs.lines(t, notDeployedLine)) == 1 })
-	// The deployment makes the object.
 	if err := client.Tracker().Add(deployed()); err != nil {
 		t.Fatal(err)
 	}
@@ -528,28 +555,28 @@ func TestTheRecordDeployedAgainIsWrittenWithOneInfoLine(t *testing.T) {
 
 func TestFailedPassesBackOffAndEventsDoNotBringThemForward(t *testing.T) {
 	t.Parallel()
-	const retry, every, window = 10 * time.Millisecond, 320 * time.Millisecond, 1200 * time.Millisecond
-	client := versioned(t, deployed())
-	refuse(client, "update", apierrors.NewInternalError(errors.New("etcd")))
-	source := newScriptedSource(controllerCaller("uid-0"))
-	r := newRig(t, client, source, newClasses(nil), every, retry)
-	r.run(t)
-	for end := time.Now().Add(window); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
-		source.set(controllerCaller("uid-0"))
-	}
-	// Doubling from 10 ms to 320 ms gives about 8 passes in 1.2 s; a constant 10 ms retry, or a
-	// pass for each event, gives over 100.
-	passes := len(r.writes())
-	if passes < 2 || passes > 14 {
-		t.Errorf("%d passes in %s, want from 2 to 14: the backoff doubles up to the period", passes, window)
-	}
-	lines := r.logs.lines(t, passFailedLine)
-	if len(lines) < 2 {
-		t.Fatalf("%d failed-pass warnings, want one for each failed pass", len(lines))
-	}
-	for _, line := range lines {
-		if errs := line["errors"].([]any); line["failed"] != float64(1) || len(errs) != 1 {
-			t.Errorf("a warning gives failed=%v and %d errors, want the pass's one failure", line["failed"], len(errs))
+	synctest.Test(t, func(t *testing.T) {
+		client := versioned(t, deployed())
+		refuse(client, "update", apierrors.NewInternalError(errors.New("etcd")))
+		source := newScriptedSource(controllerCaller("uid-0"))
+		r := newRig(t, client, source, newClasses(nil), 0, 0)
+		stop := r.start()
+		for range 200 {
+			source.set(controllerCaller("uid-0"))
+			time.Sleep(time.Second)
 		}
-	}
+		stop()
+		if passes := len(r.writes()); passes != 7 {
+			t.Errorf("%d passes in 200s with an event each second, want 7: at 0, 5, 15, 35, 75, 135 and 195 seconds", passes)
+		}
+		lines := r.logs.lines(t, passFailedLine)
+		if len(lines) != 7 {
+			t.Fatalf("%d failed-pass warnings, want one for each of the 7 failed passes", len(lines))
+		}
+		for _, line := range lines {
+			if errs := line["errors"].([]any); line["failed"] != float64(1) || len(errs) != 1 {
+				t.Errorf("a warning gives failed=%v and %d errors, want the pass's one failure", line["failed"], len(errs))
+			}
+		}
+	})
 }

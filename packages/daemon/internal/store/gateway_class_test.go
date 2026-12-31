@@ -163,8 +163,6 @@ func TestTheGatewayClassesOfReadIsTheNamedIssuesOfTheProjectAlone(t *testing.T) 
 		t.Fatalf("seed issues: %v", err)
 	}
 
-	// The want of each named issue of the project is the one-issue read's answer, so this test
-	// checks which rows the read takes, and the read's class rule stays the first test's.
 	want := map[string]runtime.GatewayClass{}
 	for _, key := range []string{"LEGION-1", "LEGION-2"} {
 		one, err := st.GatewayClass(ctx, "legion", key)
@@ -176,8 +174,6 @@ func TestTheGatewayClassesOfReadIsTheNamedIssuesOfTheProjectAlone(t *testing.T) 
 	if want["LEGION-1"].High == want["LEGION-2"].High {
 		t.Fatalf("the seeded P0 and P2 issues read %+v and %+v, want one high and one normal", want["LEGION-1"], want["LEGION-2"])
 	}
-	// LEGION-3 is the project's but not named; OTHER-1 and LEGION-888 are named but another
-	// project's; LEGION-999 has no row.
 	got, err := st.GatewayClassesOf(ctx, "legion", []string{"LEGION-2", "LEGION-1", "OTHER-1", "LEGION-888", "LEGION-999"})
 	if err != nil {
 		t.Fatalf("GatewayClassesOf(legion): %v", err)

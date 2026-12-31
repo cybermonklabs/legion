@@ -496,7 +496,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
 		var callers *callerrecord.Keeper
 		if err == nil {
-			callers, err = callerRecordsOf(cfg, s.runtime, st, callerRecordsClient, log)
+			callers, err = callerRecordsOf(cfg, s.runtime, st, plan.callerRecords, log)
 		}
 		if (writesMarks || callers != nil) && err == nil {
 			lane, endLane := context.WithCancel(ctx)

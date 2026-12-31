@@ -170,7 +170,6 @@ type Runtime struct {
 	cacheBearers             map[string]string
 	gatewayClassBoot         atomic.Int64
 	marks                    rest.Interface
-	callerIssuer             string
 	callerWake               atomic.Pointer[callerWake]
 	pool                     *warmPool
 	guestBoots               guestBoots
@@ -407,8 +406,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		originTips: opts.OriginTips,
 		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
-		pool:         newWarmPool(),
-		callerIssuer: opts.CallerIssuer,
+		pool: newWarmPool(),
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
