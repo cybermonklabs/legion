@@ -40,7 +40,11 @@ export interface ReplayStateWriter {
   idle(): Promise<void>
 }
 
-export function replayStateWriter(file: string, restored: ReplayStateFile): ReplayStateWriter {
+export interface ReplayFileWriter extends ReplayStateWriter {
+  state(): ReplayStateFile
+}
+
+export function replayStateWriter(file: string, restored: ReplayStateFile): ReplayFileWriter {
   let current: ReplayStateFile = restored
   let writing: Promise<void> = Promise.resolve()
   const write = (next: ReplayStateFile): Promise<void> => {
@@ -57,6 +61,13 @@ export function replayStateWriter(file: string, restored: ReplayStateFile): Repl
       return undefined
     },
     consumer: (snapshot) => write({ ...current, consumer: snapshot }),
-    idle: () => writing,
+    async idle() {
+      let saved: Promise<void> | undefined
+      while (saved !== writing) {
+        saved = writing
+        await saved
+      }
+    },
+    state: () => current,
   }
 }

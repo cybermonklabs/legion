@@ -103,6 +103,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - An abort during the start, or the launcher's answer that another process has the session, closes the session's records at once; otherwise only `shutdown` closes them after the start, once it has given the last saves their time.
   The last saves and that close share one limit, `SHUTDOWN_SETTLE_MS`: a store step that still runs has that long to finish, whoever called the store, and no step starts after it.
   Codex's rollout files then have the same limit once more to close, since that close waits behind a read or sync that may never return.
+  Of the sessions without host records, `shutdown` waits for the last save of the running one and of each one that the process left (`replayWriters` in `src/envoy-channel-server.ts`), and this wait has no limit.
+  Such a session that is opened again while its save still runs keeps its writer, so no older save lands after a newer one.
   A shutdown waits for no conversation row, since nobody may write it any more: the next start finds a row that came later, and shows the message again where none came.
   A store that has read its records never makes their directory again, so a late look brings no removed directory back.
 

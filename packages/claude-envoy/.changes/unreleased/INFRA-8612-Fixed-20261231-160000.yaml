@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A message that a Claude Code session without host records shows just before a `/clear` no longer
+  shows again when that session is resumed after Claude Code was closed right after the `/clear`.
+time: 2026-12-31T16:00:00Z
+custom:
+  Issue: INFRA-8612

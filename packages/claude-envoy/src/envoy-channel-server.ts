@@ -263,6 +263,7 @@ import { type ModLink, startModLink } from "./mod-link"
 import { type MessageEnd, type ModSession, type ModStopSession, modSession } from "./mod-session"
 import { replyWarning } from "./recorded-user-turns"
 import {
+  type ReplayFileWriter,
   type ReplayStateFile,
   type ReplayStateWriter,
   readReplayState,
@@ -2415,6 +2416,7 @@ interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery>
   registryWrites: Promise<unknown>
   ledgerBound: string | undefined
   stateWriter: ReplayStateWriter | undefined
+  readonly replayWriters: Map<string, ReplayFileWriter>
   removals: (Removals & { readonly end: () => void }) | undefined
   handoffDeliveryPending: boolean
   unopened: RestoredDelivery | undefined
@@ -2461,6 +2463,7 @@ function newChannelSessionState(
     registryWrites: Promise.resolve(),
     ledgerBound: undefined,
     stateWriter: undefined,
+    replayWriters: new Map(),
     removals: undefined,
     handoffDeliveryPending: false,
     unopened: undefined,
@@ -3987,6 +3990,11 @@ function installDeliveryOpening(
     restoreRecords,
   } = scope
   const restoreReplay = async (sessionId: string): Promise<ReplayStateFile> => {
+    const unsaved = vars.replayWriters.get(sessionId)
+    if (unsaved !== undefined) {
+      vars.stateWriter = unsaved
+      return unsaved.state()
+    }
     const file = replayStateFile(options.stateDirectory, sessionId)
     const replay = await readReplayState(file).catch((error: unknown): ReplayStateFile => {
       sessionStderr(
@@ -3994,7 +4002,9 @@ function installDeliveryOpening(
       )
       return { ledger: [] }
     })
-    vars.stateWriter = replayStateWriter(file, replay)
+    const writer = replayStateWriter(file, replay)
+    vars.replayWriters.set(sessionId, writer)
+    vars.stateWriter = writer
     return replay
   }
 
@@ -4339,11 +4349,11 @@ function installSessionAdoption(
     vars.ledgerBound = undefined
     vars.sessionLeft.resolve()
     vars.sessionLeft = Promise.withResolvers<void>()
+    vars.stateWriter = undefined
     if (options.hostRecords !== undefined) {
       vars.recorded = undefined
       vars.recordDelivery = undefined
       vars.tellUntold = undefined
-      vars.stateWriter = undefined
       vars.removals?.end()
       vars.removals = undefined
     }
@@ -4371,6 +4381,10 @@ function installSessionAdoption(
         .then(() => retireRecords(leaving))
         .catch(() => retireRecords(leaving))
     }
+    const left = vars.replayWriters.get(previous)
+    void left?.idle().then(() => {
+      if (vars.stateWriter !== left) vars.replayWriters.delete(previous)
+    })
     if (!closingRelays.has(previous)) forgetBrokerSession(previous)
     vars.handoffDeliveryPending = true
     await restoreTurns()
@@ -4989,6 +5003,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         Math.max(0, answersBy - Date.now()),
       )
       await vars.stateWriter?.idle()
+      await Promise.all(Array.from(vars.replayWriters.values(), (writer) => writer.idle()))
       for (const idle of dispatchIdles({ routers, landing })) await idle
     },
   }

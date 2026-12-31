@@ -23,6 +23,7 @@ import {
 import { modSession } from "../src/mod-session"
 import { type ReplayStateFile, replayStateFile, writeReplayState } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import * as sessionState from "../src/session-state"
 import {
   type FakeClient,
   FakeNats,
@@ -972,6 +973,117 @@ it("a /clear handoff to a new session id starts a fresh delivery state in a file
   } finally {
     await session.shutdown()
   }
+})
+
+interface LeftWhileSaving {
+  readonly session: ChannelSession
+  readonly nats: FakeNats
+  readonly calls: readonly string[]
+  readonly shown: readonly Shown[]
+  readonly before: string
+  readonly release: () => void
+  readonly openAgain: () => Promise<void>
+  readonly fileTurns: () => Promise<void>
+  readonly recorded: () => Promise<readonly (string | undefined)[]>
+}
+
+async function leftWhileItSaves(run: (rig: LeftWhileSaving) => Promise<void>): Promise<void> {
+  const directory = scratchState()
+  const file = replayStateFile(directory, "ses_old")
+  const handoff = sessionHandoffFile(directory, 933)
+  await writeSessionHandoff(handoff, "ses_old")
+  const before = peerMessage("ses_old", "before")
+  const saving = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const { writeAtomicStateFile } = sessionState
+  let isHeld = false
+  using _saves = spyOn(sessionState, "writeAtomicStateFile").mockImplementation(
+    async (target, contents) => {
+      if (!isHeld && target === file && contents.includes(before.eventId)) {
+        isHeld = true
+        saving.resolve()
+        await held.promise
+      }
+      await writeAtomicStateFile(target, contents)
+    },
+  )
+  const calls: string[] = []
+  const sink = channelSink()
+  const nats = new FakeNats()
+  const session = await startChannelSession(
+    optionsWithoutRecords(new SessionIdentity("ses_old", "/tmp"), directory, {
+      connection: nats,
+      notifier: sink.notifier,
+      client: recordingClient(calls),
+      heartbeatMs: 20,
+      handoffPid: 933,
+    }),
+  )
+  const goTo = async (sessionId: string): Promise<void> => {
+    await writeSessionHandoff(handoff, sessionId)
+    await waitFor(
+      async () => nats.subscriptions.has(`notifications.envoy.deliver.${sessionId}`),
+      `the relay subscription of ${sessionId}`,
+    )
+  }
+  try {
+    await session.follow([ISSUE_TOPIC])
+    nats.emitRelay("ses_old", {
+      subject: legacyAgentSubject("ses_old"),
+      seq: 1,
+      raw: before.raw,
+      reply: "_INBOX.before",
+    })
+    await settled("the save that names the shown message", saving.promise)
+    expect(cards(sink.shown, before.eventId)).toHaveLength(1)
+    await goTo("ses_new")
+    await run({
+      session,
+      nats,
+      calls,
+      shown: sink.shown,
+      before: before.eventId,
+      release: held.resolve,
+      openAgain: () => goTo("ses_old"),
+      async fileTurns() {
+        for (let turns = 0; turns < 200; turns += 1) await readFile(handoff)
+      },
+      recorded: async () =>
+        (await stateOf(directory, "ses_old")).ledger.map((entry) => entry.event_id),
+    })
+  } finally {
+    held.resolve()
+    await session.shutdown()
+  }
+}
+
+it("a stop ends only once the last save of a session that a /clear left has landed", async () => {
+  await leftWhileItSaves(async ({ session, calls, before, release, fileTurns, recorded }) => {
+    const atEnd = session.shutdown().then(recorded)
+    await waitFor(async () => calls.includes("unregister ses_new"), "the stop's deregistration")
+    await fileTurns()
+    release()
+    expect(await atEnd).toEqual([before])
+  })
+})
+
+it("a session that is opened again while its last save still runs keeps what that save holds beside what it is shown next", async () => {
+  await leftWhileItSaves(async (rig) => {
+    const { session, nats, shown, before, release, openAgain, recorded } = rig
+    await openAgain()
+    const after = peerMessage("ses_old", "after")
+    nats.emitRelay("ses_old", {
+      subject: legacyAgentSubject("ses_old"),
+      seq: 2,
+      raw: after.raw,
+      reply: "_INBOX.after",
+    })
+    await waitFor(async () => cards(shown, after.eventId).length === 1, "the next message")
+    release()
+    expect(await nats.settled("_INBOX.after")).toBe("done")
+    await session.shutdown()
+    expect(await recorded()).toEqual([before, after.eventId])
+  })
 })
 
 it("shows the id a /clear moved to nothing of a frame whose notice was in flight", async () => {
