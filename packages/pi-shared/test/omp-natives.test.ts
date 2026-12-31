@@ -1,19 +1,26 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { closeSync, constants, openSync } from "node:fs";
 import {
   chmod,
   copyFile,
   lstat,
   mkdir,
+  open,
+  readdir,
+  readFile,
   realpath,
   rename,
+  rm,
   stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled } from "@legion/test-fixtures/wait";
+import { settled, timeLeft } from "@legion/test-fixtures/wait";
 import * as ompNatives from "./omp-natives";
 import { backingStages, reopenHeld, resolveBinary } from "./omp-natives";
 
@@ -440,5 +447,345 @@ test("resolver repair: resolver compares bigint identities", async () => {
     expect(types).toEqual(["bigint", "bigint", "bigint", "bigint"]);
   } finally {
     delete backingStages.observe;
+  }
+});
+
+// The installed-image rows. A build Job of an installed image names its Oh My Pi entry in
+// LEGION_TEST_INSTALLED_ENTRY (scripts/e2e/omp-natives-installed.sh runs them there); elsewhere
+// they skip. Each row runs its production writer in a new Bun process with a from-scratch
+// environment and a cache of its own, so the memoized cache of one row cannot answer the next,
+// and compares the result with what an independent run of the installed executable gives.
+
+const installedEntry = process.env.LEGION_TEST_INSTALLED_ENTRY || undefined;
+
+const ompNativesModule = path.join(import.meta.dir, "omp-natives.ts");
+
+const installedResultMark = "installed natives result: ";
+
+type InstalledRow = "ordinary-fill" | "private-build-fill" | "built-size" | "ordinary-size";
+
+const installedDriver = `import { mkdir } from "node:fs/promises";
+import * as path from "node:path";
+import * as natives from ${JSON.stringify(ompNativesModule)};
+
+const [row, entry, scratch] = process.argv.slice(2);
+let result;
+if (row === "ordinary-fill") {
+  result = await natives.nativesCache(entry);
+} else if (row === "private-build-fill") {
+  result = await natives.populatePrivateBuildNatives(path.join(scratch, "private-build"), entry);
+} else if (row === "built-size" || row === "ordinary-size") {
+  result = path.join(scratch, row, "cache");
+  await mkdir(path.dirname(result), { recursive: true, mode: 0o700 });
+  if (row === "built-size") await natives.writeBuiltSize(result, entry);
+  else await natives.writeOrdinaryCacheSize(result, entry);
+} else {
+  throw new Error("no installed natives row " + row);
+}
+console.log(${JSON.stringify(installedResultMark)} + JSON.stringify(result));
+`;
+
+function requireBuildJob(): void {
+  if (!process.env.KUBERNETES_SERVICE_HOST) {
+    throw new Error(
+      "KUBERNETES_SERVICE_HOST is unset, so this is no build Job's pod: an installed executable runs only there"
+    );
+  }
+  if (process.env.OMP_SESSION_ID !== undefined) {
+    throw new Error(
+      "OMP_SESSION_ID is set, so this runs in an agent's session: an installed executable runs only in a build Job's pod"
+    );
+  }
+}
+
+/** A fresh directory with fresh HOME and TMPDIR directories in it. */
+async function scratchHome(scratch: string, name: string) {
+  const home = path.join(scratch, `${name}-home`);
+  const tmp = path.join(scratch, `${name}-tmp`);
+  const cwd = path.join(scratch, `${name}-cwd`);
+  for (const dir of [home, tmp, cwd]) await mkdir(dir, { mode: 0o700 });
+  return { home, tmp, cwd };
+}
+
+async function runBounded(
+  what: string,
+  argv: readonly string[],
+  cwd: string,
+  env: Record<string, string>
+): Promise<string> {
+  const left = timeLeft();
+  if (left <= 1_000) throw new Error(`${what} has no time left in its row to run`);
+  const run = Bun.spawn([...argv], {
+    cwd,
+    env,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: Math.floor(left - 1_000),
+    killSignal: "SIGKILL",
+  });
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(run.stdout).text(),
+    new Response(run.stderr).text(),
+    run.exited,
+  ]);
+  if (code !== 0) {
+    throw new Error(`${what} exited ${code} (signal ${run.signalCode}):\n${stdout}\n${stderr}`);
+  }
+  return stdout;
+}
+
+/** Runs one row's production writer in a new Bun process; returns the path the writer gives. */
+async function runInstalledRow(
+  row: InstalledRow,
+  entry: string,
+  scratch: string,
+  extra: Record<string, string> = {}
+): Promise<string> {
+  const { home, tmp, cwd } = await scratchHome(scratch, "driver");
+  const driver = path.join(scratch, "driver.ts");
+  await writeFile(driver, installedDriver, { mode: 0o600 });
+  const stdout = await runBounded(
+    `the ${row} driver`,
+    [process.execPath, driver, row, entry, scratch],
+    cwd,
+    {
+      ...bunCacheOff,
+      HOME: home,
+      TMPDIR: tmp,
+      PATH: "/usr/bin:/bin",
+      LEGION_PROOF_DEADLINE_MS: String(Math.floor(Date.now() + timeLeft() - 2_000)),
+      ...extra,
+    }
+  );
+  const line = stdout.split("\n").findLast((text) => text.startsWith(installedResultMark));
+  if (line === undefined) throw new Error(`the ${row} driver printed no result:\n${stdout}`);
+  return JSON.parse(line.slice(installedResultMark.length)) as string;
+}
+
+async function isElf(file: string): Promise<boolean> {
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const header = Buffer.alloc(4);
+    const { bytesRead } = await handle.read(header, 0, 4, 0);
+    return bytesRead === 4 && header.equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * The compiled executable an installed entry runs, found without resolveBinary: the first ELF
+ * file of the entry's own target, the `.real` beside that target, and the `omp.real` beside the
+ * entry.
+ */
+async function independentlyResolved(entry: string): Promise<string> {
+  const target = await realpath(entry);
+  const candidates = [
+    target,
+    `${target}.real`,
+    path.join(await realpath(path.dirname(entry)), "omp.real"),
+  ];
+  for (const candidate of candidates) {
+    const info = await lstat(candidate).catch(() => undefined);
+    if (info?.isFile() && (await isElf(candidate))) return candidate;
+  }
+  throw new Error(
+    `${entry} leads to no compiled executable: none of ${candidates.join(", ")} is one`
+  );
+}
+
+/** Runs the compiled executable as the natives fill does, in a fresh HOME; returns its natives. */
+async function independentExtraction(resolved: string, scratch: string): Promise<string> {
+  const { home, tmp, cwd } = await scratchHome(scratch, "independent");
+  await runBounded(
+    `${resolved} config get under the fresh HOME ${home}`,
+    [resolved, "config", "get", "compaction.remoteEndpoint", "--json"],
+    cwd,
+    { ...bunCacheOff, HOME: home, TMPDIR: tmp, PATH: "/usr/bin:/bin" }
+  );
+  return path.join(home, ".omp", "natives");
+}
+
+type NativeFile = { readonly size: number; readonly sha256: string };
+
+async function nativeTree(dir: string): Promise<Map<string, NativeFile>> {
+  const files = new Map<string, NativeFile>();
+  const walk = async (at: string): Promise<void> => {
+    for (const entry of await readdir(at, { withFileTypes: true })) {
+      const file = path.join(at, entry.name);
+      if (entry.isDirectory()) {
+        await walk(file);
+        continue;
+      }
+      if (!entry.isFile()) throw new Error(`${file} is not a regular file`);
+      const bytes = await readFile(file);
+      files.set(path.relative(dir, file), {
+        size: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      });
+    }
+  };
+  await walk(dir);
+  return files;
+}
+
+/** The ways the fill at `fill` differs from the independent extraction at `independent`. */
+async function compareNativeTrees(independent: string, fill: string): Promise<string[]> {
+  const want = await nativeTree(independent).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return new Map<string, NativeFile>();
+    throw error;
+  });
+  if (want.size === 0) return [`independent extraction is empty: ${independent} holds no file`];
+  const got = await nativeTree(fill);
+  const faults: string[] = [];
+  for (const [name, extracted] of [...want].sort(([a], [b]) => a.localeCompare(b))) {
+    const filled = got.get(name);
+    if (filled === undefined) faults.push(`${name} is missing from the fill ${fill}`);
+    else if (filled.size !== extracted.size) {
+      faults.push(
+        `${name} has size ${filled.size} in the fill and ${extracted.size} in the independent extraction`
+      );
+    } else if (filled.sha256 !== extracted.sha256) {
+      faults.push(
+        `${name} has sha256 ${filled.sha256} in the fill and ${extracted.sha256} in the independent extraction`
+      );
+    }
+  }
+  for (const name of [...got.keys()].sort()) {
+    if (!want.has(name)) faults.push(`${name} is extra in the fill ${fill}`);
+  }
+  return faults;
+}
+
+/** The ways a size sidecar differs from fs.stat of the file it describes. */
+async function compareSizeSidecar(sidecar: string, resolved: string): Promise<string[]> {
+  const held = await readFile(sidecar, "utf8");
+  const size = String((await stat(resolved)).size);
+  return held === size
+    ? []
+    : [`${sidecar} holds ${JSON.stringify(held)}, but ${resolved} is ${size} bytes`];
+}
+
+/** Keeps a row's comparison for the Job's archive, under this process's TMPDIR. */
+async function keepEvidence(row: InstalledRow, evidence: Record<string, unknown>): Promise<void> {
+  const dir = path.join(tmpdir(), "installed-natives-evidence");
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await writeFile(path.join(dir, `${row}.json`), `${JSON.stringify(evidence, null, 2)}\n`);
+}
+
+const installedFills: readonly {
+  readonly name: string;
+  readonly row: InstalledRow;
+  readonly extra: (scratch: string) => Record<string, string>;
+}[] = [
+  {
+    name: "installed natives: ordinary fill",
+    row: "ordinary-fill",
+    extra: (scratch) => ({ XDG_CACHE_HOME: path.join(scratch, "xdg-cache") }),
+  },
+  { name: "installed natives: private-build fill", row: "private-build-fill", extra: () => ({}) },
+];
+
+for (const { name, row, extra } of installedFills) {
+  test.skipIf(installedEntry === undefined)(name, async () => {
+    requireBuildJob();
+    const entry = installedEntry as string;
+    const scratch = await realpath(directory(row));
+    const fill = await runInstalledRow(row, entry, scratch, extra(scratch));
+    const resolved = await independentlyResolved(entry);
+    const independent = await independentExtraction(resolved, scratch);
+    const faults = await compareNativeTrees(independent, fill);
+    await keepEvidence(row, {
+      entry,
+      resolved,
+      fill,
+      independent,
+      files: Object.fromEntries(await nativeTree(independent).catch(() => new Map())),
+      faults,
+    });
+    expect(faults).toEqual([]);
+  });
+}
+
+const installedSizes: readonly { readonly name: string; readonly row: InstalledRow }[] = [
+  { name: "installed natives: writeBuiltSize", row: "built-size" },
+  { name: "installed natives: writeOrdinaryCacheSize", row: "ordinary-size" },
+];
+
+for (const { name, row } of installedSizes) {
+  test.skipIf(installedEntry === undefined)(name, async () => {
+    requireBuildJob();
+    const entry = installedEntry as string;
+    const scratch = await realpath(directory(row));
+    const cache = await runInstalledRow(row, entry, scratch);
+    const resolved = await independentlyResolved(entry);
+    const sidecar = `${cache}.size`;
+    const faults = await compareSizeSidecar(sidecar, resolved);
+    await keepEvidence(row, {
+      entry,
+      resolved,
+      sidecar,
+      held: await readFile(sidecar, "utf8"),
+      size: (await stat(resolved)).size,
+      faults,
+    });
+    expect(faults).toEqual([]);
+  });
+}
+
+async function plantNatives(dir: string, files: Record<string, string>): Promise<void> {
+  await mkdir(dir, { recursive: true });
+  for (const [name, text] of Object.entries(files)) await writeFile(path.join(dir, name), text);
+}
+
+test("installed natives control: changed native file", async () => {
+  const natives = {
+    "pi_natives.linux-x64-modern.node": "a native module of this platform",
+    "pi_natives.linux-x64-baseline.node": "another native module of this platform",
+  };
+  const changed = "pi_natives.linux-x64-modern.node";
+  const planted = async (plant: (independent: string, fill: string) => Promise<void>) => {
+    const scratch = directory("control-natives");
+    const independent = path.join(scratch, "independent");
+    const fill = path.join(scratch, "fill");
+    await plantNatives(independent, natives);
+    await plantNatives(fill, natives);
+    await plant(independent, fill);
+    return compareNativeTrees(independent, fill);
+  };
+  expect(await planted(async () => {})).toEqual([]);
+  const flipped = await planted(async (_, fill) => {
+    const bytes = Buffer.from(natives[changed]);
+    bytes[bytes.length >> 1] = (bytes[bytes.length >> 1] ?? 0) ^ 1;
+    await writeFile(path.join(fill, changed), bytes);
+  });
+  expect(flipped).toHaveLength(1);
+  expect(flipped[0]).toStartWith(`${changed} has sha256 `);
+  expect(await planted((_, fill) => writeFile(path.join(fill, changed), "short"))).toEqual([
+    `${changed} has size 5 in the fill and ${natives[changed].length} in the independent extraction`,
+  ]);
+  const deleted = await planted((_, fill) => rm(path.join(fill, changed)));
+  expect(deleted).toHaveLength(1);
+  expect(deleted[0]).toStartWith(`${changed} is missing from the fill `);
+  const empty = await planted(async (independent) => {
+    for (const name of Object.keys(natives)) await rm(path.join(independent, name));
+  });
+  expect(empty).toHaveLength(1);
+  expect(empty[0]).toStartWith("independent extraction is empty: ");
+});
+
+test("installed natives control: wrong size", async () => {
+  const scratch = directory("control-size");
+  const resolved = path.join(scratch, "omp.real");
+  await writeFile(resolved, "0123456789");
+  const sidecar = path.join(scratch, "cache.size");
+  await writeFile(sidecar, "10");
+  expect(await compareSizeSidecar(sidecar, resolved)).toEqual([]);
+  for (const held of ["11", "9", "10\n", ""]) {
+    await writeFile(sidecar, held);
+    expect(await compareSizeSidecar(sidecar, resolved)).toEqual([
+      `${sidecar} holds ${JSON.stringify(held)}, but ${resolved} is 10 bytes`,
+    ]);
   }
 });
