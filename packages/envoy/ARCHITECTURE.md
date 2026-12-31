@@ -436,11 +436,18 @@ The four share one module, which pins their dependency versions, and one image; 
   The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's reads the history (`docs.ReadRoomHead`), and the rule from the bounds stays beside the generation.
   The row takes its keys from its document as that stands now, and it outlives the document, so a removal writes the row before it deletes the document.
 
-- `docs.LoadBeforeLock` takes a document's edit turn before loading and returns a release function that the caller holds through the edit's commit, so one process loads at most one uncommitted edit of that document at a time.
+- `docs.LoadBeforeLock` takes a document's edit turn before the edit opens its transaction or takes its owner's lock.
+  It then loads and renders the stored document, or copies the open one, reads its tree, and returns a release function that the caller holds through the edit's commit, so one process prepares at most one uncommitted edit of that document at a time.
   The API releases the turn immediately after `CommitReading` succeeds, before its settlement scheduling, event publication, decision-block checks or response writes; errors release it on return.
   Conditional edits count toward the shared queue of 32; unconditional edits wait without a counted place and cannot be refused as busy.
-  A load error releases the turn and returns the error; a resident room needs no preload.
+  A load error releases the turn and returns the error.
   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
+  Under that lock the edit takes only what changed since its load or its copy, and reads its tree again only after such a change or after an install of another block schema.
+  A loaded document then splices its earlier rendering, and renders whole where the splice declines; a copy takes the rendering that the room keeps for the same position.
+  A copy whose room was replaced, whose room is behind the stored head, or which holds items or deletions that wait for a missing one is let go before the edit copies or loads again, so one edit never holds two.
+  A copy before the lock does not drain the room as a fork does, because a drain can schedule a settlement, which belongs to the write under the lock.
+  Under the lock the edit first reads the room's position and then encodes the later changes, because no read of a view encodes from a state vector; it looks again whether the document still stands there, and after three such looks it copies the document under the lock.
+  The edit reads the position of the text's authors under the lock, before it takes the later changes, because text typed after its copy must still be credited to the person who typed it.
   If a cold edit's stored-plus-parked struct bound crosses the decode cap, it reconstructs the folded stored baseline and replays its transaction updates before deciding whether to refuse or rebuild, since text runs decoded row by row can retain more boundaries than the folded form.
   A committed fork supplies a loss verdict only when it was never installed as a room shadow and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.
   Shadow installation remains recorded even when a failed apply or release clears its document, since earlier unstored page updates may already have changed the fork.
