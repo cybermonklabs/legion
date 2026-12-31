@@ -31,7 +31,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
 	natsURL := testnats.URL(t)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, env: createsStaged})
 	t.Logf("experiment scratch Dispatch booted at %dns", time.Since(start).Nanoseconds())
 	t.Run("owner", func(t *testing.T) {
 		t.Parallel()
