@@ -18,14 +18,12 @@ func (s *server) readsWithItsListedProject(next http.HandlerFunc) http.HandlerFu
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, _ := core.AdmittedCallerOf(r)
 		if viewer, carried := core.ViewerFrom(r.Context()); carried && core.WritesByItsListAlone(caller.Credential) {
-			listed, scoped, err := s.CallerProject(r)
+			listed, err := s.CallerProject(r)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			if scoped {
-				apiaccess.HoldListedProject(r.Context(), caller.Credential, viewer, listed)
-			}
+			apiaccess.HoldListedProject(r.Context(), caller.Credential, viewer, listed.Key())
 		}
 		next(w, r)
 	}
@@ -40,12 +38,12 @@ func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.Ha
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		listed, scoped, err := s.CallerProject(r)
+		listed, err := s.CallerProject(r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if scoped {
+		if listed.Tied() {
 			r, viewer, resolved, err := s.RequestViewerOf(r)
 			if err != nil {
 				s.WriteAuthenticationError(w, r, err)
@@ -53,7 +51,7 @@ func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.Ha
 			}
 			if resolved {
 				caller, _, _ := core.AdmittedCallerOf(r)
-				apiaccess.HoldListedProject(r.Context(), caller.Credential, viewer, listed)
+				apiaccess.HoldListedProject(r.Context(), caller.Credential, viewer, listed.Key())
 			}
 			next(w, r)
 			return

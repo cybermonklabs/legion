@@ -31,7 +31,7 @@ func TestATokenWritesALensInAPrivateProjectForAPersonWhoSeesIt(t *testing.T) {
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	issue := rig.Issue(t, apitest.PrivateTestProject, "An issue the token writes on", nil)
 	rig.MakePrivate(t)
-	path := "/api/v1/issues/" + issue
+	path := "/api/v2/issues/" + issue
 	body := map[string]any{
 		"on": "dispatch://" + issue, "kind": graphstore.LensKindPreMortem, "findings": []string{"The finding."},
 	}
@@ -63,7 +63,13 @@ func TestATokenWritesALensInAPrivateProjectForAPersonWhoSeesIt(t *testing.T) {
 // and the 404 of a lens nobody holds.
 func TestALensOnAHiddenResultIsNotPlacedOnItsIssue(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aLensOnAHiddenResultIsNotPlacedOnItsIssueOn)
+}
+
+func aLensOnAHiddenResultIsNotPlacedOnItsIssueOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	apitest.CreateTestProject(t, rig.Handler, "HIDE")
 	hidden := apitest.CreatedIssue(t, "file the hidden child", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "HIDE", "title": "A child in a hidden project", "parent": rig.Issue, "force": true}, "alice")).Key
@@ -80,8 +86,8 @@ func TestALensOnAHiddenResultIsNotPlacedOnItsIssue(t *testing.T) {
 
 	proposed := func(login string) []string {
 		t.Helper()
-		return testserver.ProposedRefs(apitest.DecodeBody[issues.IssueProposedForTest](t, apitest.WantStatus(t, login+" reads the proposed nodes",
-			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/proposed", nil, login), http.StatusOK)))
+		return testserver.ProposedRefs(testserver.ProposedOf(t, routes, rig.Issue,
+			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, routes.Proposed(rig.Issue), nil, login)))
 	}
 	rig.WriteState(lens.Address, graphstore.StateProposed)
 	if got := proposed("alice"); !slices.Contains(got, lens.Address) {
@@ -92,11 +98,11 @@ func TestALensOnAHiddenResultIsNotPlacedOnItsIssue(t *testing.T) {
 	}
 
 	rig.WriteState(lens.Address, graphstore.StateGone)
-	apitest.RequireGoneRefused(t, "alice's write on the gone lens", apitest.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, graphstore.StateLive, "alice"), lens.Address)
+	apitest.RequireGoneRefused(t, "alice's write on the gone lens", routes.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, graphstore.StateLive, "alice"), lens.Address)
 	const nobodys = "dispatch://lens/6c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 	apitest.RequireNobodysAnswer(t, "bob's write on the gone lens",
-		apitest.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, graphstore.StateLive, "bob"),
-		apitest.WriteStateAs(t, rig.Handler, rig.Issue, nobodys, graphstore.StateLive, "bob"), lens.Address, nobodys)
+		routes.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, graphstore.StateLive, "bob"),
+		routes.WriteStateAs(t, rig.Handler, rig.Issue, nobodys, graphstore.StateLive, "bob"), lens.Address, nobodys)
 }
 
 // TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead: X has one open child in its own

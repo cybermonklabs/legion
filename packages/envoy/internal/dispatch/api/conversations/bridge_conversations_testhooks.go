@@ -127,6 +127,8 @@ var SeenBroadcastSummariesQueryForTest = seenBroadcastSummariesQuery
 
 func SendOutcomeKeptForTest(v *SendOutcome) bool { return v.kept }
 
+func SendOutcomeNotSentForTest(v *SendOutcome) bool { return v.notSent }
+
 var SendOutcomeObserveDeliveredForTest = SendOutcome.observeDelivered
 
 func SendOutcomeReachedForTest(v *SendOutcome) string { return v.reached }
