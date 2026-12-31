@@ -145,7 +145,6 @@ func lockHeld(err error) bool {
 // returns nil so that the write starts again.
 func (s *Server) backOff(ctx context.Context, write string, backOffs *int, err error) error {
 	if *backOffs++; *backOffs > lockBackOffs {
-		s.LockBackOffs.Refusals.Inc()
 		s.Log().WarnContext(ctx, "dispatch: a write was refused with WRITE_CONFLICT after its lock back-offs",
 			"route", RouteName(ctx), "write", write, "back_offs", lockBackOffs)
 		refusal := Errorf(apicode.WriteConflict, "other writes took the locks this write needed %d times; nothing was applied", lockBackOffs)
