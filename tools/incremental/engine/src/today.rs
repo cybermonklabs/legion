@@ -334,6 +334,13 @@ impl Today {
         self.began = Some(now);
     }
 
+    /// Forgets what the plug-in and a host said in this attempt, and keeps what the engine itself found. What is asked again then
+    /// comes in one request, so no answer of an earlier request stands beside one of a later request in one decision.
+    pub fn forget_said(&mut self, facts: &Facts) {
+        self.found.retain(|(_, question), _| World::answers(facts.questions.get(*question)));
+        self.given = Set::default();
+    }
+
     /// Which changes count for nothing among the answers of this attempt. A unit can end between two of them.
     pub fn made(&self, from: &Sources) -> Made {
         let ended = from.plugin.as_ref().map_or(0, |plugin| plugin.ended());

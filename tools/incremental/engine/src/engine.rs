@@ -2743,12 +2743,18 @@ impl<'a> Engine<'a> {
             let doubted = self.at_doubted();
             let mut decided: Vec<_> = candidates.iter().map(|one| self.decide(one, &looks, &doubted)).collect();
             // A picked result that fails for no answer of it, as for what it saw in part, says nothing about the next one. So all
-            // results of its unit count, and by these looks: another turn would look at each of their files anew.
+            // results of its unit count, in this turn: the files are looked at once in it. What the plug-in said before is
+            // forgotten first, so that the older results are asked about in one request: answers from the request before and
+            // from a later one can be of two moments, and somebody can change both between them.
             let fails = |(_, one): &(usize, &Decided)| matches!(one, Decided::PickedFails(None));
             let again: Vec<usize> = decided.iter().enumerate().filter(fails).map(|(no, _)| no).collect();
             if !again.is_empty() {
                 again.iter().for_each(|no| candidates[*no].only = None);
                 self.add_older(units, &mut candidates, &withdrawn, &[], None)?;
+                self.today.forget_said(&self.store.facts);
+                for (asker, question, given) in given {
+                    self.take(asker.as_deref(), question, given)?;
+                }
                 self.look_on(&candidates, &mut looks)?;
                 let doubted = self.at_doubted();
                 for no in again {
