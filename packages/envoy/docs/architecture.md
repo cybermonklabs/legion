@@ -1966,7 +1966,10 @@ The line also names the lowest number of a lost message (`stream_seq`, 0 for `fr
 A `stream_seq` below `consumer_start` is a message that this consumer never sent, and one at or above `stream_first_seq` was deleted from the middle of the stream.
 
 - A client that sends `delivery.confirms_gap` is told the same key at each registration, across restarts of either side, until it sends that key back as `delivery.confirmed_gap`.
-  The confirmation clears exactly what the notice covered, so a loss that came later, or was permitted later, has a notice of its own.
+  The confirmation clears exactly what the notice covered, so a loss that came later has a notice of its own.
+  So has a loss that was permitted later, with one exception.
+  Where the client showed the front's gap while the session could not read a message lost before it, the report of that loss can have the front's key, and the client shows nothing for it.
+  That is no untold loss: the notice names no message, and the client showed it after that message had gone.
   The key of a confirmed front gap also counts as the session's position, from the registration that confirms it on, in the comparison with the stream's front alone: it settles no recorded loss, not even one before it.
   The key of such a start is only a sign that the session was told, and moves no position.
   A front gap has a notice of its own beside one that is silent.
