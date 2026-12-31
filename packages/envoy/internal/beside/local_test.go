@@ -161,6 +161,14 @@ func TestARoleHoldsAfterARestart(t *testing.T) {
 			}
 			for _, conversation := range []string{hubSession, "conversation-2"} {
 				p.killProgram(t)
+				if given {
+					// As if it had been killed before it noted that it has the role.
+					file := Settings{StateDir: p.state}.askedFile()
+					noted, err := readAsked(file)
+					require.NoError(t, err)
+					noted.Session = ""
+					require.NoError(t, noted.save(file))
+				}
 				p.stop()
 				p.startAs(conversation)
 				p.begin()
@@ -740,7 +748,7 @@ func TestANewConversationTakesTheRoleOver(t *testing.T) {
 	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
 		switch path {
 		case "/v1/roles/lead":
-			return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: "session-0"}
+			return http.StatusOK, listenerwire.RoleHolder{Role: "lead", Holder: "session-0", ClientInstanceID: ownInstance}
 		case "/v1/roles/set":
 			previous = body["previous_session_id"]
 			return http.StatusOK, registeredAnswer()
