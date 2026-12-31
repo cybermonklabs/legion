@@ -98,7 +98,9 @@ var LockSpecTermsForTest = lockSpecTerms
 
 const MarksBesideTheInboxForTest = MarksBesideTheInbox
 
-var MessageEventForTest = MessageEvent
+func MessageEventForTest[T any](message model.Message, kind model.EventPayload[T], actor model.Actor, payload T) model.Event {
+	return MessageEvent(message, kind, actor, payload)
+}
 
 const MessageReplyChainsQueryForTest = messageReplyChainsQuery
 

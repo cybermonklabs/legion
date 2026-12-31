@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -147,9 +148,9 @@ func roomPost(n int) string { return fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d"
 
 func (r *roomRig) owe(t *testing.T, n, bodyBytes int) roomSend {
 	t.Helper()
-	return r.oweEvent(t, n, model.Event{Type: "message.created", Payload: model.Message{
+	return r.oweEvent(t, n, model.Event{Type: "message.created", Payload: model.MessageEventPayload{Message: model.Message{
 		ID: roomPost(n), IssueKey: new("T-1"), Author: r.writer, Body: strings.Repeat("a", bodyBytes),
-	}})
+	}}})
 }
 
 func (r *roomRig) oweEvent(t *testing.T, n int, event model.Event) roomSend {
@@ -290,9 +291,9 @@ func TestASmallCopyIsTakenWhateverTheLengthOfTheNamesItKeeps(t *testing.T) {
 			return model.Event{Type: "comment.created", Payload: payload}
 		}},
 		{name: "the role it is to", onTopic: true, event: func(writer model.Actor, long string) model.Event {
-			return model.Event{Type: "message.created", Payload: model.Message{
+			return model.Event{Type: "message.created", Payload: model.MessageEventPayload{Message: model.Message{
 				ID: roomPost(1), IssueKey: new("T-1"), Author: writer, Body: "one", Target: new("role:" + long),
-			}}
+			}}}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -345,7 +346,7 @@ func handsOverInTheRoomItLeft(t *testing.T, form subjectnames.SessionCopyForm) {
 	event := model.Event{ID: 1, IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"}}
 	body := func(bytes int) model.Event {
 		sized := event
-		sized.Payload = model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("T-1"), Body: strings.Repeat("a", bytes)}
+		sized.Payload = model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("T-1"), Body: strings.Repeat("a", bytes)}}
 		return sized
 	}
 	const calibration = 1_000
@@ -353,7 +354,7 @@ func handsOverInTheRoomItLeft(t *testing.T, form subjectnames.SessionCopyForm) {
 	if err != nil {
 		t.Fatalf("build the event's envelope: %v", err)
 	}
-	item.Topic = contracts.RoleTopicPrefix + role
+	item.Topic = subjectnamestest.RoleTopic(role)
 	encoded, err := json.Marshal(item)
 	if err != nil {
 		t.Fatalf("encode the event's envelope: %v", err)
@@ -366,7 +367,7 @@ func handsOverInTheRoomItLeft(t *testing.T, form subjectnames.SessionCopyForm) {
 	if item, err = envelope(body(atRoom), "", nil); err != nil {
 		t.Fatalf("build the event's envelope: %v", err)
 	}
-	item.Topic = contracts.RoleTopicPrefix + role
+	item.Topic = subjectnamestest.RoleTopic(role)
 	publisher := claimedUnderTheKeep(rig.client, func() {
 		if err := rig.claimUnder(role, holder, roleresolution.SessionEntry{SelfSubscribed: true}); err != nil {
 			t.Errorf("claim %s under the keep: %v", role, err)

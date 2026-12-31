@@ -79,7 +79,7 @@ func TestTheBacklogIsTheSameBeforeAndAfterTheFirstRecord(t *testing.T) {
 			for index := range written {
 				written[index] = model.Event{
 					IssueKey: new("T-1"), Type: "child.status", Actor: actor,
-					Payload: map[string]any{"key": "T-child", "status": "done"},
+					Payload: model.ChildStatusEventPayload{ChildKey: "T-child", From: "todo", To: "done"},
 				}
 			}
 			return appendEvents(t, database, events.NewBroker(), written...)
@@ -120,7 +120,7 @@ func TestTheBacklogIsTheSameBeforeAndAfterTheFirstRecord(t *testing.T) {
 					t.Fatalf("give T-1 its parent: %v", err)
 				}
 				return []model.Event{appendEvent(t, database, events.NewBroker(), model.Event{
-					IssueKey: new("T-1"), Type: "issue.updated", Actor: backlogAlice, Payload: map[string]any{"changed": []string{"status"}},
+					IssueKey: new("T-1"), Type: "issue.updated", Actor: backlogAlice, Payload: model.IssueEventPayload{Changed: []string{"status"}},
 				})}
 			},
 			want: map[string]int64{sendOwnerTopic: 1, sendTaskDependency: 1},
@@ -266,7 +266,7 @@ func TestTheBacklogReadsNoStaleRecord(t *testing.T) {
 					broker.RecordRecipients()
 				}
 				event := appendEvent(t, database, broker, model.Event{
-					IssueKey: new("T-1"), Type: "issue.updated", Actor: backlogAlice, Payload: map[string]any{"changed": []string{"status"}},
+					IssueKey: new("T-1"), Type: "issue.updated", Actor: backlogAlice, Payload: model.IssueEventPayload{Changed: []string{"status"}},
 				})
 				deps := withHeldRoles(Deps{Store: database, Broker: events.NewBroker(), Publisher: &recordingPublisher{failures: 1 << 30}})
 				holding(t, deps).scan(t.Context(), unfenced{})
@@ -323,7 +323,7 @@ func TestAnIncompleteBacklogReadServesNoSample(t *testing.T) {
 	}
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-2"), Type: "child.status", Actor: model.Actor{Kind: "session", ID: "ses_writer"},
-		Payload: map[string]any{"key": "T-child", "status": "done"},
+		Payload: model.ChildStatusEventPayload{ChildKey: "T-child", From: "todo", To: "done"},
 	})
 
 	deps := withHeldRoles(Deps{Store: database})

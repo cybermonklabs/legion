@@ -83,11 +83,14 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 }
 
 func toldEvent(event model.Event) recipients.Event {
-	return recipients.Event{
+	told := recipients.Event{
 		Type: event.Type, Notify: event.Notify, ActorKind: event.Actor.Kind, ActorID: event.Actor.ID,
 		IssueKey: event.IssueKey, ArtifactID: event.ArtifactID,
-		Payload: recipients.Payload{Under: payloadString(event.Payload, "under"), AskedOf: payloadString(event.Payload, "asked_of")},
 	}
+	if opened, err := model.AskOpened.Payload(event); err == nil {
+		told.Payload = recipients.Payload{Under: opened.Under, AskedOf: textOf(opened.AskedOf)}
+	}
+	return told
 }
 
 // lookupPathRecipients is the rows of event_recipients that the record of an event with no mark

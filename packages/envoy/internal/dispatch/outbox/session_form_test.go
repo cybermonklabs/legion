@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleresolution"
@@ -64,7 +65,7 @@ func TestEachCopyForASessionGoesWhereTheSwitchPlacesIt(t *testing.T) {
 				}
 				recorded := subject
 				if !path.session {
-					topic = "notifications.role." + s.role
+					topic = subjectnamestest.RoleTopic(s.role)
 					recorded = topic
 				}
 				copied := newestStored(t, rig.roleRig, subject)
@@ -114,7 +115,7 @@ func TestACopyStoredBeforeTheSwitchTurnedIsNotStoredAgain(t *testing.T) {
 						t.Fatalf("store the first copy: %v", err)
 					}
 				} else {
-					item.Topic = contracts.RoleTopicPrefix + s.role
+					item.Topic = subjectnamestest.RoleTopic(s.role)
 					first := &roleForward{project: "TT", public: true, holder: s.holder, resolvedAt: deps.now()}
 					if err := <-first.forward(deps, sender, item); err != nil {
 						t.Fatalf("store the first forward: %v", err)
@@ -255,7 +256,7 @@ func TestACopyIsNamedByItsDocumentsProject(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `update artifacts set project_key = 'CORE' where id = $1`, document); err != nil {
 		t.Fatalf("move the document to its project: %v", err)
 	}
-	request := unsubscribeEvent("subscription.remove_requested", alice, nil)
+	request := unsubscribeEvent(model.SubscriptionRemoveRequested, alice)
 	request.ArtifactID = new(document)
 	event := appendEvent(t, rig.database, rig.broker, request)
 	deps := rig.deps()
@@ -274,12 +275,11 @@ func TestACopyIsNamedByItsDocumentsProject(t *testing.T) {
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestACopyForASessionThatTheFormCannotNameStaysOnItsAgentSubjectWithOneWarning(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	oweRequest := func(t *testing.T, rig *roleRig, payload map[string]any) model.Event {
+	oweRequest := func(t *testing.T, rig *roleRig, session, topic string) model.Event {
 		t.Helper()
 		seedIssue(t, rig.database, "T-1", nil)
-		request := unsubscribeEvent("subscription.remove_requested", alice, payload)
-		request.IssueKey = new("T-1")
-		return appendEvent(t, rig.database, rig.broker, request)
+		return appendEvent(t, rig.database, rig.broker, model.SubscriptionRemoveRequested.New(model.Event{IssueKey: new("T-1")}, alice,
+			model.SubscriptionRemovedEventPayload{SessionID: session, By: alice, Topics: []string{topic}}))
 	}
 	for _, tc := range []struct {
 		name, session string
@@ -287,11 +287,11 @@ func TestACopyForASessionThatTheFormCannotNameStaysOnItsAgentSubjectWithOneWarni
 	}{
 		{"the event's own copy", "ses~x", func(t *testing.T, rig *roleRig, session string) model.Event {
 			t.Helper()
-			return oweRequest(t, rig, map[string]any{"session_id": session})
+			return oweRequest(t, rig, session, "notifications.dispatch.issue.T-1.>")
 		}},
 		{"a copy that is too large whole", "ses~x", func(t *testing.T, rig *roleRig, session string) model.Event {
 			t.Helper()
-			return oweRequest(t, rig, map[string]any{"session_id": session, "note": strings.Repeat("a", 1<<20)})
+			return oweRequest(t, rig, session, "notifications."+strings.Repeat("a", 1<<20))
 		}},
 		{"a role's forward", strings.Repeat("s", native.NativeSessionIDMaxBytes+1), func(t *testing.T, rig *roleRig, session string) model.Event {
 			t.Helper()
@@ -351,8 +351,8 @@ func TestASessionsAnswersHoldACopyThatDispatchRecordedOnItsForm(t *testing.T) {
 	`, author, askID).Scan(&replyID); err != nil {
 		t.Fatalf("create the reply: %v", err)
 	}
-	event := appendEvent(t, rig.database, rig.broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-		"id": replyID, "ask_id": askID, "body": "Postgres.",
+	event := appendEvent(t, rig.database, rig.broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{
+		Comment: model.Comment{ID: replyID, AskID: &askID, Body: "Postgres."},
 	}})
 	deps := rig.deps()
 	deps.SessionCopyForm = true

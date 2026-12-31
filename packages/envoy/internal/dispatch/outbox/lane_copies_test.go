@@ -88,19 +88,27 @@ func (s *laneScene) routeTo(t *testing.T, reader string) {
 	}
 }
 
-func (s *laneScene) appendOf(t *testing.T, typ string, actor model.Actor, count int) []model.Event {
+func (s *laneScene) appendEach(t *testing.T, count int, event func(number int) model.Event) []model.Event {
 	t.Helper()
 	written := make([]model.Event, count)
 	for index := range written {
-		written[index] = model.Event{IssueKey: new("T-1"), Type: typ, Actor: actor, Payload: map[string]any{"number": index + 1}}
+		written[index] = event(index + 1)
 	}
 	return appendEvents(t, s.database, s.broker, written...)
+}
+
+func laneBothEvent(number int) model.Event {
+	return model.IssueClosed.New(model.Event{IssueKey: new("T-1")}, model.Actor{Kind: "user", ID: "alice"},
+		model.IssueEventPayload{Issue: model.Issue{Number: number}})
 }
 
 func (s *laneScene) appendWaking(t *testing.T, count int) []model.Event {
 	t.Helper()
 	s.giveParent(t)
-	return s.appendOf(t, laneWakingType, model.Actor{Kind: "system", ID: "attribution"}, count)
+	return s.appendEach(t, count, func(number int) model.Event {
+		return model.IssuePullRequestAttributionChanged.New(model.Event{IssueKey: new("T-1")}, model.Actor{Kind: "system", ID: "attribution"},
+			model.IssuePullRequestAttributionEventPayload{Number: number})
+	})
 }
 
 func (s *laneScene) appendCopied(t *testing.T, count int) []model.Event {
@@ -115,7 +123,7 @@ func (s *laneScene) appendCopiedTo(t *testing.T, reader string, count int) []mod
 	for index := range written {
 		written[index] = model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: fmt.Sprintf("lane-message-%03d", index+1), IssueKey: new("T-1"), Body: "copied"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", index+1), IssueKey: new("T-1"), Body: "copied"}},
 		}
 	}
 	return appendEvents(t, s.database, s.broker, written...)
@@ -177,7 +185,7 @@ func TestALanesCopiesStayBehindATopicPublishThatWasLost(t *testing.T) {
 	scene.giveParent(t)
 	scene.routeToReader(t)
 	scene.publisher.firstGate = make(chan struct{})
-	written := scene.appendOf(t, laneBothType, model.Actor{Kind: "user", ID: "alice"}, 20)
+	written := scene.appendEach(t, 20, laneBothEvent)
 	topics := laneSubjectsOf(laneBothType)
 	copies := []string{laneWakeSubject(), laneReaderSubject()}
 	lost := scene.proxy.Withhold(topics[0], laneEventKey(written[4]))
@@ -289,7 +297,7 @@ func TestAStoppedRunOfCopiesReplaysItsRestInOrder(t *testing.T) {
 	scene.giveParent(t)
 	scene.routeToReader(t)
 	scene.publisher.firstGate, scene.publisher.gated = make(chan struct{}), []int{1, 2}
-	written := scene.appendOf(t, laneBothType, model.Actor{Kind: "user", ID: "alice"}, 20)
+	written := scene.appendEach(t, 20, laneBothEvent)
 	kinds := []laneCopies{laneWakes(), laneReads()}
 	withhold := func(event int) []*testnats.Withheld {
 		held := make([]*testnats.Withheld, len(kinds))
@@ -425,14 +433,12 @@ func TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides(t *testing.T) {
 	lane := make([]model.Event, 10)
 	for index := range lane {
 		lane[index] = model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-			Payload: model.Message{ID: fmt.Sprintf("lane-message-%03d", index+1), IssueKey: new("T-1"), Body: "copied"}}
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", index+1), IssueKey: new("T-1"), Body: "copied"}}}
 	}
 	const forwarded, mentioned = 4, 5
 	lane[forwarded] = model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
-		Payload: map[string]any{"id": "00000000-0000-0000-000a-000000000005", "named_targets": []any{"role:" + role}}}
-	lane[mentioned] = model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-		"id": comment, "mentions": []any{map[string]any{"target": "session:" + laneReader, "delivery": "steer", "session_id": nil}},
-	}}
+		Payload: answeredPayload(model.Ask{ID: "00000000-0000-0000-000a-000000000005"}, "role:"+role)}
+	lane[mentioned] = model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, Mentions: []model.Mention{{Target: "session:" + laneReader, Delivery: "steer"}}}}}
 	written := appendEvents(t, scene.database, scene.broker, lane...)
 	seedDelivery(t, scene.database, comment, "session:"+laneReader, laneReader, "sent")
 	seedIntents(t, scene.database, written[mentioned], comment)
@@ -532,7 +538,7 @@ func TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold(t *testing.T)
 	for index := range events {
 		comments[index] = fmt.Sprintf("00000000-0000-0000-0009-%012d", index+1)
 		events[index] = model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"id": comments[index], "body": "copied"}}
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: comments[index], Body: "copied"}}}
 	}
 	written := appendEvents(t, scene.database, scene.broker, events...)
 	deliveries := func() []int {

@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestTaskDependencyWakesUsePrivateTargetsAndOneCanonicalIdentity(t *testing.T) {
@@ -186,7 +185,7 @@ func TestAWakeWithALostAnswerGoesAsATargetEventOnceItsSourceTurnsPrivate(t *test
 					t.Fatal(err)
 				}
 				later := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: "issue.updated",
-					Actor: model.Actor{Kind: "session", ID: "dependency-source"}, Payload: map[string]any{"changed": []string{"title"}}})
+					Actor: model.Actor{Kind: "session", ID: "dependency-source"}, Payload: model.IssueEventPayload{Changed: []string{"title"}}})
 				schedule.makeDue(t)
 				scene.scan(t).await(t)
 
@@ -280,7 +279,7 @@ func TestARefusedWakeGoesAsATargetEventOnceItsUnpublishedSourceTurnsPrivate(t *t
 func TestPrivateDependencyPublishDenialLeavesNoPublicWake(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	full := natsgrant.Dispatch(recordGrantMachine)
+	full := recordGrant()
 	denied := full
 	denied.PublishDeny = append(slices.Clone(full.PublishDeny), "private.BB.notifications.dispatch.issue.>")
 	hub := newPrivateRecordHub(t, denied)

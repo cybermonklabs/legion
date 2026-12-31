@@ -42,6 +42,7 @@ const (
 	jobGitHubSnippetEvictions
 	jobCommentListWarm
 	jobEmbedderKeepWarm
+	jobSocketAccessRefresh
 	jobRecipientsCatchUp
 	jobSchemaAdmission
 	jobGitHubRateReading
@@ -135,6 +136,7 @@ var jobs = [...]struct {
 	jobGitHubSnippetEvictions:         {"GitHub snippet evictions", apiRole, nil, nil},
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
 	jobEmbedderKeepWarm:               {"embedder keep-warm", apiRole, nil, nil},
+	jobSocketAccessRefresh:            {"socket access refresh", apiRole, nil, nil},
 	jobRecipientsCatchUp:              {"recipients' catch-up", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},

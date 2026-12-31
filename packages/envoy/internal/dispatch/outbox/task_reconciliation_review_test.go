@@ -49,7 +49,7 @@ func TestContendedWakeSchedulesPastAndFutureRetries(t *testing.T) {
 					var parked model.Event
 					if row.future {
 						parked = appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("BB-1"), Type: "issue.updated",
-							Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}}})
+							Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: model.IssueEventPayload{Changed: []string{"title"}}})
 					}
 					if stateOnly {
 						activateStateOnly(t, scene.database)

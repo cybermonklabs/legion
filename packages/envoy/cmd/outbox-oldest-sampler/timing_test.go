@@ -68,7 +68,7 @@ func TestSamplerMeasuresTheAuthoritativeReadIncludingUnavailable(t *testing.T) {
 	if err := store.RunWrite(t.Context(), tx, func(batch *store.WriteBatch) error {
 		return events.NewBroker().QueueAppend(batch, model.Event{
 			IssueKey: new("TT-1"), Type: "child.status", Actor: model.Actor{Kind: "session", ID: "ses_writer"},
-			Payload: map[string]any{"key": "TT-child", "status": "done"},
+			Payload: model.ChildStatusEventPayload{ChildKey: "TT-child", From: "todo", To: "done"},
 		}, func(model.Event) {})
 	}); err != nil {
 		t.Fatal(err)

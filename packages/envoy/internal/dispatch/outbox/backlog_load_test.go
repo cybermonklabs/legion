@@ -408,7 +408,7 @@ func TestAStuckHolderEndsTheBacklogReadAtItsDeadline(t *testing.T) {
 	seedIssue(t, database, "T-1", new("role:reviewer"))
 	appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "child.status", Actor: model.Actor{Kind: "session", ID: "ses_writer"},
-		Payload: map[string]any{"key": "T-child", "status": "done"},
+		Payload: model.ChildStatusEventPayload{ChildKey: "T-child", From: "todo", To: "done"},
 	})
 	proxy, buckets := farHolders(t, 0, map[string]string{"reviewer": roleHolder})
 	claims := &timedClaims{ClaimStore: buckets}

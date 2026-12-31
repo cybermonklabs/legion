@@ -89,7 +89,7 @@ func TestDeliveryStateMappedTargetsHaveExactlyTheirUnpublishedQueue(t *testing.T
 	}
 	unmapped := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-2"), Type: report.TaskDependencyChangedEvent,
-		Actor: model.Actor{Kind: "system", ID: "unmapped"}, Payload: map[string]any{"pending": true},
+		Actor: model.Actor{Kind: "system", ID: "unmapped"}, Payload: model.WorkflowTaskDependencyChangedEventPayload{Pending: true},
 	})
 	box := holding(t, Deps{Store: database})
 	for _, source := range sources {

@@ -47,7 +47,7 @@ func TestTheBacklogCountsRoleClaimsTheBusRefuses(t *testing.T) {
 		}
 		event := appendEvent(t, database, events.NewBroker(), model.Event{
 			IssueKey: new(issue), Type: "child.status", Actor: row.actor,
-			Payload: map[string]any{"key": "T-child", "status": "done"},
+			Payload: model.ChildStatusEventPayload{ChildKey: "T-child", From: "todo", To: "done"},
 		})
 		if index == 0 {
 			first = event
@@ -88,7 +88,7 @@ func TestTheBacklogReadsASessionOnlyWhenTheClaimNamesItsAuthor(t *testing.T) {
 	seedIssue(t, database, "T-1", new("role:reviewer"))
 	first := appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "child.status", Actor: model.Actor{Kind: "session", ID: "ses_writer"},
-		Payload: map[string]any{"key": "T-child", "status": "done"},
+		Payload: model.ChildStatusEventPayload{ChildKey: "T-child", From: "todo", To: "done"},
 	})
 	deps := withHeldRoles(Deps{Store: database})
 	deps.Sessions = silentHolderSessions{}
@@ -105,7 +105,7 @@ func TestTheBacklogReadsASessionOnlyWhenTheClaimNamesItsAuthor(t *testing.T) {
 	})
 	appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "child.status", Actor: model.Actor{Kind: "session", ID: roleHolder},
-		Payload: map[string]any{"key": "T-child", "status": "done"},
+		Payload: model.ChildStatusEventPayload{ChildKey: "T-child", From: "todo", To: "done"},
 	})
 	read.budget = 250 * time.Millisecond
 	read.readAt(t.Context(), deps, read.clock.Now())
@@ -136,7 +136,7 @@ func TestTheBacklogKeepsOneClaimAcrossPagesAndFullResolution(t *testing.T) {
 	for _, author := range []string{"ses_writer", roleHolder} {
 		appendEvent(t, database, events.NewBroker(), model.Event{
 			IssueKey: new("T-1"), Type: "child.status", Actor: model.Actor{Kind: "session", ID: author},
-			Payload: map[string]any{"key": "T-child", "status": "done"},
+			Payload: model.ChildStatusEventPayload{ChildKey: "T-child", From: "todo", To: "done"},
 		})
 	}
 	claims := &changingBacklogClaims{}
@@ -202,7 +202,7 @@ func TestABacklogLoopStoppedInARoleReadJoinsItAndLeavesNoSample(t *testing.T) {
 	seedIssue(t, database, "T-1", new("role:reviewer"))
 	appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "child.status", Actor: model.Actor{Kind: "session", ID: "ses_writer"},
-		Payload: map[string]any{"key": "T-child", "status": "done"},
+		Payload: model.ChildStatusEventPayload{ChildKey: "T-child", From: "todo", To: "done"},
 	})
 	deps := withHeldRoles(Deps{Store: database})
 	claims := &stoppedRoleClaims{ClaimStore: deps.RoleClaims,

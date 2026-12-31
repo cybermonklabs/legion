@@ -20,10 +20,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const recordGrantMachine = "record-publisher"
+
+func recordGrant() natsgrant.Permissions {
+	return natsgrant.Dispatch(recordGrantMachine, natslayout.StoreAccountWords())
+}
 
 type privateRecordHub struct {
 	server  *testnats.Granted
@@ -176,7 +181,7 @@ func recordEnvelope(t *testing.T, data []byte) contracts.Envelope {
 func TestPrivateRecordSubjectsRespectProjectGrants(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	hub := newPrivateRecordHub(t, natsgrant.Dispatch(recordGrantMachine))
+	hub := newPrivateRecordHub(t, recordGrant())
 	public := privateRecordReceipts(t, hub.readerA, "notifications.dispatch.>", "private.AA.notifications.>")
 	private := privateRecordReceipts(t, hub.readerB, "private.BB.notifications.>")
 	database, broker := storetest.Open(t), events.NewBroker()

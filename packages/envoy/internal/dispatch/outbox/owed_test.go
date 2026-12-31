@@ -24,7 +24,7 @@ func messagesOn(t *testing.T, database *store.Store, key string, count int) []mo
 	for index := range written {
 		written[index] = model.Event{
 			IssueKey: new(key), Type: "message.created", Actor: backlogAlice,
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new(key), Body: "owed"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(key), Body: "owed"}},
 		}
 	}
 	return appendEvents(t, database, events.NewBroker(), written...)

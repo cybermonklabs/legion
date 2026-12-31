@@ -27,9 +27,18 @@ body: |-
 
   Before Dispatch runs this version with a private project, the notification stream must capture
   `private.*.notifications.dispatch.` subjects and the NATS server's grant must let Dispatch's login
-  publish on them. Until then those events wait in Dispatch, and every other event goes on. Every Dispatch process that may publish must run this version before the first
-  project turns private, and no older one may start while a project is private or while an event that
-  was written in private still waits, because an older one sends those events in public.
+  publish on them. Until then those events wait in Dispatch, and later events of the same issue,
+  document or project wait behind them. A public issue can wait too: where its events owe a wake to
+  an issue of a private project, Dispatch sends no further event of it once 100 of them wait. All
+  other events go on.
+
+  Two readers must be new enough before the first project turns private. Each listener must run the
+  release that reads the private subjects. The Legion daemon of each private project must run that
+  release too, or have scoped intake; an older daemon gets no event of its project and logs no error.
+
+  Every Dispatch process that may publish must run this version before the first project turns
+  private, and no older one may start while a project is private or while an event that was written
+  in private still waits, because an older one sends those events in public.
 time: 2026-12-30T13:00:00Z
 custom:
   Issue: private-event-sends

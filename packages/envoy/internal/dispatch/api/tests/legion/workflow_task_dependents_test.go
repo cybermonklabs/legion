@@ -68,7 +68,7 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 	checkFinalization := func(after int64, wantProtected bool) int64 {
 		t.Helper()
 		id := testserver.DependencyEventAfter(t, tour, middle, delivery.FinalizedEventType, after)
-		var fact delivery.PullRequestFinalizedEventPayload
+		var fact model.PullRequestFinalizedEventPayload
 		if err := database.Pool.QueryRow(t.Context(), `select payload from events where id = $1`, id).Scan(&fact); err != nil ||
 			fact.Repository != apitest.CloseRepo || fact.Number != 71 || fact.Head != apitest.HeadCommit || fact.Merge != apitest.BaseMergeCommit ||
 			fact.State != "merged" || fact.Base != "main" || fact.Protected != wantProtected {
@@ -126,7 +126,7 @@ func TestJoinedTerminalFinalizationWakesTheOriginalIssue(t *testing.T) {
 	apitest.FinishJoinedPull(t, tour.Database)
 	client := testserver.RunTaskDependencyOutbox(t, tour)
 
-	terminal := delivery.PullRequestFinalizedEventPayload{
+	terminal := model.PullRequestFinalizedEventPayload{
 		Repository: apitest.CloseRepo, Number: 1360, Head: apitest.IntegrationCommit, Merge: apitest.MergeCommit,
 		State: "merged", Base: "main", Protected: true,
 	}
@@ -486,9 +486,9 @@ func finalizeTaskDependencySource(t *testing.T, tour *testserver.RouteTour, chil
 		var err error
 		finalization, err = api.ServerDepsForTest(tour.Served).Events.Append(t.Context(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(child),
 			"pull_request.finalized", model.Actor{Kind: "system", ID: "delivery"},
-			map[string]any{
-				"repository": "acme/widgets", "number": 7, "base": "main", "state": "merged", "protected": true,
-				"head": apitest.TaskWorkflowHead, "merge": "fedcba9876543210fedcba9876543210fedcba98",
+			model.PullRequestFinalizedEventPayload{
+				Repository: "acme/widgets", Number: 7, Base: "main", State: "merged", Protected: true,
+				Head: apitest.TaskWorkflowHead, Merge: "fedcba9876543210fedcba9876543210fedcba98",
 			},
 		))
 		return err

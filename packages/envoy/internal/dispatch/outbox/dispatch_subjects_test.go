@@ -71,7 +71,7 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 			event.ID, event.Type, event.CreatedAt = 1, eventType, fixtureTime
 			event.Payload = map[string]any{"id": "00000000-0000-0000-0000-000000000030", "issue": "ACME-7"}
 			if eventType == "workflow.task.dependency_changed" {
-				event.Payload = map[string]any{"pending": true}
+				event.Payload = model.WorkflowTaskDependencyChangedEventPayload{Pending: true}
 			}
 			_, subjects, err := Envelope(event, "spec")
 			if err != nil {

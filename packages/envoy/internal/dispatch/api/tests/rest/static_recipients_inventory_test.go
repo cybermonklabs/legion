@@ -134,7 +134,7 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 			w := newAtCommitWorld(t, testserver.TestServerOptions{})
 			key, _ := w.Issue(t)
 			event := w.BrokerAppend(t, core.OwnerEventForTest(core.IssueOwnerForTest(key), "subscription.removed",
-				model.Actor{Kind: "user", ID: "alice"}, map[string]any{"session_id": atCommitNamed}))
+				model.Actor{Kind: "user", ID: "alice"}, model.SubscriptionRemovedEventPayload{SessionID: atCommitNamed}))
 			return w.Of(event, map[apitest.AtCommitAddressee]string{apitest.SessionAddressee(atCommitNamed): "author"})
 		},
 		"requested session subscription.remove_requested": func(t *testing.T) testserver.AtCommitCase {
@@ -530,7 +530,7 @@ func atCommitRepliedMessage(eventType string) func(t *testing.T) testserver.AtCo
 			message := model.Message{
 				ID: uuid.NewString(), IssueKey: &key, Author: alice, Body: "Thanks.", InReplyTo: &root, CreatedAt: time.Now().UTC(),
 			}
-			event = w.BrokerAppend(t, core.MessageEventForTest(message, eventType, alice,
+			event = w.BrokerAppend(t, core.MessageEventForTest(message, model.MessageCreated, alice,
 				core.MessageReplyThreadPayloadForTest(core.MessageReplyThreadForTest{ReplyBody: core.MessageReplyPreviewForTest("Status: green.")}, message, model.ReferenceChanges{})))
 		case "message.answered":
 			since := w.Since(t)
@@ -587,7 +587,7 @@ func atCommitAskFollower(eventType string) func(t *testing.T) testserver.AtCommi
 			w.Must(t, http.MethodPost, "/api/v1/comments/"+comment+"/resolve", map[string]any{}, "alice")
 			resolved := w.Written(t, "comment.resolved", since)
 			var actor model.Actor
-			var payload map[string]any
+			var payload model.CommentEventPayload
 			if err := w.Database.Pool.QueryRow(context.Background(),
 				`select actor, payload from events where id = $1`, resolved).Scan(&actor, &payload); err != nil {
 				t.Fatalf("read comment.resolved event %d: %v", resolved, err)

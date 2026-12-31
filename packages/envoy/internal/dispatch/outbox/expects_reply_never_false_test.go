@@ -43,7 +43,7 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 						"urgency":     "high",
 					}
 					if reconciles {
-						event.Project, event.Payload = "TEST", map[string]any{"pending": true}
+						event.Project, event.Payload = "TEST", model.WorkflowTaskDependencyChangedEventPayload{Pending: true}
 					}
 					item, err := envelope(event, "spec", nil)
 					if err != nil {

@@ -86,7 +86,7 @@ func (s *laneScene) appendHuman(t *testing.T, count int) []model.Event {
 	for index := range written {
 		written[index] = model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d", index+1), IssueKey: new("T-1"), Body: "for the route"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d", index+1), IssueKey: new("T-1"), Body: "for the route"}},
 		}
 	}
 	return appendEvents(t, s.database, s.broker, written...)

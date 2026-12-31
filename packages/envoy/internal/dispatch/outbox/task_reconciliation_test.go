@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -58,10 +57,12 @@ func TestHiddenSourceCreatesOneGenuineTargetReconciliationAndRetriesItsReceipt(t
 			if err := json.Unmarshal(actor, &target.Actor); err != nil {
 				t.Fatal(err)
 			}
-			if err := json.Unmarshal(payload, &target.Payload); err != nil {
+			target.Payload = storedPayload(Deps{}, target, payload)
+			change, err := model.WorkflowTaskDependencyChanged.Payload(target)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if target.ID == source.ID || target.Seq != 1 || target.IssueKey == nil || *target.IssueKey != "BB-1" || target.Type != report.TaskDependencyChangedEvent || target.Notify || !events.Quiet(target) || target.Actor != (model.Actor{Kind: "system", ID: "dispatch-outbox"}) || !payloadBool(target.Payload, "pending") {
+			if target.ID == source.ID || target.Seq != 1 || target.IssueKey == nil || *target.IssueKey != "BB-1" || target.Type != report.TaskDependencyChangedEvent || target.Notify || !events.Quiet(target) || target.Actor != (model.Actor{Kind: "system", ID: "dispatch-outbox"}) || !change.Pending {
 				t.Fatalf("target is not genuine quiet stored reconciliation work: %+v", target)
 			}
 			if strings.Contains(string(actor)+string(payload), "AA") || strings.Contains(string(actor)+string(payload), "hidden-source") {
@@ -503,7 +504,7 @@ func TestOnlyMappedPendingReconciliationsReachTheNewPublisher(t *testing.T) {
 		t.Fatal(err)
 	}
 	unmapped := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("BB-1"), Type: report.TaskDependencyChangedEvent,
-		Actor: model.Actor{Kind: "system", ID: "dispatch-outbox"}, Payload: map[string]any{"pending": true}})
+		Actor: model.Actor{Kind: "system", ID: "dispatch-outbox"}, Payload: model.WorkflowTaskDependencyChangedEventPayload{Pending: true}})
 	if _, err := scene.database.Pool.Exec(t.Context(), `update events set published_at = now() where id not in ($1, $2)`, target.ID, unmapped.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -563,7 +564,7 @@ func TestHiddenSourceTargetRetryPreservesItsReceiptWithoutLeakingToTheTargetRead
 			if visibility == model.ProjectPrivate {
 				subject = contracts.PrivateSubject("AA", subject)
 			}
-			full := natsgrant.Dispatch(recordGrantMachine)
+			full := recordGrant()
 			denied := full
 			denied.PublishDeny = append(slices.Clone(full.PublishDeny), subject)
 			hub := newPrivateRecordHub(t, denied)

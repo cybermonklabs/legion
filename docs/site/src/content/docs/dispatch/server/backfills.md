@@ -74,6 +74,9 @@ A session id longer than 1,905 bytes gets no row, and the pass logs its event.
 ### Backfilling the file text of uploaded files
 
 The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.
+A version that the release before inserts during a roll has a lane of its own, so it is read at once.
+Where a search items worker of the release before takes that version's queue row first, search finds the file only after the roll.
+The backlog lane, which reads the files stored before this server started, pauses 30 s for each MiB of text so that it does not hold up other search writes; with thousands of files it takes days.
 
 ### The version pass
 
@@ -89,6 +92,7 @@ The pass works from owed marks, one row of `artifact_version_pass_owed` for each
 A call claims up to 16 owed documents, the oldest mark first, for 5 minutes, and plans at most 64 changes and reads at most 32 MiB of version text to compute deltas.
 A change is one version turned into a delta, or the repoint of one run, which counts as one change and updates every member of the run; each document the call reaches gets its first change even where that change passes what is left of either budget.
 It writes each document in one transaction under the document's room lock, reads the changed versions back in that transaction, and deletes the mark once the document has no change left; a document whose room another transaction holds, or that a save reached after the call read it, keeps its mark for a later call.
+Where it turns a version into a delta, it takes the search upkeep's slot of the document's issue before that lock.
 A document whose work an error rolls back is logged by its id and keeps its mark, and its claim lapses after its 5 minutes.
 
 The pass takes no lease and no connection of the lease pool: the claims keep two processes off the same document, so each such process makes its own calls and two of them share the work.

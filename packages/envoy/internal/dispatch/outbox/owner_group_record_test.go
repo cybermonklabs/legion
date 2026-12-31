@@ -111,7 +111,7 @@ func (g *ownerGroup) messages(t *testing.T, issues ...int) []model.Event {
 	for index, number := range issues {
 		written[index] = model.Event{
 			IssueKey: new(groupIssue(number)), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new(groupIssue(number)), Body: "Next"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(groupIssue(number)), Body: "Next"}},
 		}
 	}
 	return appendEvents(t, g.database, events.NewBroker(), written...)

@@ -127,6 +127,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"events_issue_sessions_updated":                        {},
 	"events_row_security_propagate":                        {},
 	"events_session_title":                                 {},
+	"file_text_search_items_queue":                         {},
 	"finish_qualified_need_activation":                     {},
 	"going_plan_rows_row_security_propagate":               {},
 	"going_plans_row_security_propagate":                   {},

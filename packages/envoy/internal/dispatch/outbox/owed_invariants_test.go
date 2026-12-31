@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -52,7 +53,7 @@ func TestCountValidationFallsBackToTheOriginalPayloadInItsSnapshot(t *testing.T)
 			return err
 		}
 		for index, row := range rows {
-			if !row.fullCountPayload || payloadString(row.event.Payload, "body") != []string{"original detail", ""}[index] {
+			if !row.fullCountPayload || model.StoredPayloadString(row.event.Payload, "body") != []string{"original detail", ""}[index] {
 				t.Fatalf("fallback did not restore event %d's own payload", row.event.ID)
 			}
 			full, fullErr := envelope(row.event, row.slug, row.record)

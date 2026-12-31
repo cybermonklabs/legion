@@ -329,7 +329,7 @@ var bootRepairTakeovers = []struct {
 				}, model.ReferenceChanges{}, "")
 				for _, event := range []model.Event{
 					{IssueKey: &issue, Type: "ask.opened", Actor: author, Payload: opened},
-					{IssueKey: &issue, Type: "issue.closed", Actor: closer, Payload: map[string]any{"key": issue, "status": "done"}},
+					{IssueKey: &issue, Type: "issue.closed", Actor: closer, Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue, Status: "done"}}},
 				} {
 					if _, err := broker.Append(ctx, tx, event); err != nil {
 						t.Fatalf("append %s for %s: %v", event.Type, issue, err)

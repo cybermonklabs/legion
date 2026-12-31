@@ -27,7 +27,7 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 	activateStateOnly(t, database)
 	history := appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "idle-fixture"},
-		Payload: map[string]any{},
+		Payload: model.IssueEventPayload{},
 	})
 	historyBox := holding(t, Deps{Store: database})
 	if held, err := recordBatch(t.Context(), historyBox.deps, []outcome{{id: history.ID, state: published}}, historyBox.instance, graphWrite{}); err != nil || !held {
@@ -190,7 +190,7 @@ func stateOnlyIdleAppend(t *testing.T, database *store.Store, wait time.Duration
 	defer tx.Rollback(t.Context())
 	event, err := events.NewBroker().Append(t.Context(), tx, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "idle-commit", IssueKey: new("T-1"), Body: "another process committed"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "idle-commit", IssueKey: new("T-1"), Body: "another process committed"}},
 	})
 	if err != nil {
 		t.Fatal(err)

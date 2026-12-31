@@ -178,11 +178,11 @@ func appendTaskReconciliation(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		}
 		return model.Event{}, err
 	}
-	targetEvent, err := broker.Append(ctx, tx, model.Event{
-		IssueKey: &target.issue, Type: report.TaskDependencyChangedEvent,
-		Actor:   model.Actor{Kind: "system", ID: "dispatch-outbox"},
-		Payload: map[string]any{"pending": true},
-	})
+	targetEvent, err := broker.Append(ctx, tx, model.WorkflowTaskDependencyChanged.New(
+		model.Event{IssueKey: &target.issue},
+		model.Actor{Kind: "system", ID: "dispatch-outbox"},
+		model.WorkflowTaskDependencyChangedEventPayload{Pending: true},
+	))
 	if err != nil {
 		return model.Event{}, err
 	}
@@ -300,7 +300,11 @@ func taskWakeDestinations(ctx context.Context, deps Deps, event *batchEvent, tar
 }
 
 func taskReconciliationEnvelope(event model.Event) (contracts.Envelope, error) {
-	if event.IssueKey == nil || event.ArtifactID != nil || event.ProjectKey != nil || event.Project == "" || !payloadBool(event.Payload, "pending") {
+	change, err := model.WorkflowTaskDependencyChanged.Payload(event)
+	if err != nil {
+		return contracts.Envelope{}, err
+	}
+	if event.IssueKey == nil || event.ArtifactID != nil || event.ProjectKey != nil || event.Project == "" || !change.Pending {
 		return contracts.Envelope{}, fmt.Errorf("target reconciliation requires pending issue-owned work")
 	}
 	id := events.EnvelopeEventID(event.ID)

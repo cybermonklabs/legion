@@ -199,7 +199,7 @@ func deliveryWritePhysical(t *testing.T, mode string, history int) ([]deliveryWr
 				issue := fmt.Sprintf("T-%d", index%20+1)
 				written = append(written, appendEvent(t, database, broker, model.Event{
 					IssueKey: &issue, Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-					Payload: model.Message{ID: fmt.Sprintf("delivery-write-%02d", index), IssueKey: &issue, Body: strings.Repeat("same fixture body ", 32)},
+					Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("delivery-write-%02d", index), IssueKey: &issue, Body: strings.Repeat("same fixture body ", 32)}},
 				}))
 			}
 		})

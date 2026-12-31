@@ -191,11 +191,11 @@ func TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession(t *testing.T) {
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			earlier := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0300", IssueKey: new("T-1"), Body: "earlier"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0300", IssueKey: new("T-1"), Body: "earlier"}},
 			})
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0301", IssueKey: new("T-1"), Body: "for s1"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0301", IssueKey: new("T-1"), Body: "for s1"}},
 			})
 			if _, err := database.Pool.Exec(ctx, `update events set published_destinations = $2 where id = $1`,
 				earlier.ID, []string{contracts.DispatchIssueSubject("TT", "T-1", "message.created"), s1}); err != nil {
@@ -292,7 +292,7 @@ func TestARetryOfAnEventRefusedOnDispatchsFormSendsThatSessionNothing(t *testing
 			seedIssue(t, database, "T-1", &route)
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0302", IssueKey: new("T-1"), Body: "for s1"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0302", IssueKey: new("T-1"), Body: "for s1"}},
 			})
 			refused, err := json.Marshal(row.refused)
 			if err != nil {

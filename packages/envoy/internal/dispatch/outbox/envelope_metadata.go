@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -48,22 +47,23 @@ func envelopeMetadata(event model.Event, slug string, record *recordIssue) (cont
 	if event.Actor.Kind == "session" {
 		item.SourceSession = event.Actor.ID
 	}
+	ask, _ := model.AskOf(event)
+	item.Urgency = ask.Urgency
 	if event.Type == "ask.answered" || event.Type == "ask.resolved" {
-		item.InReplyTo = payloadString(event.Payload, "id")
+		item.InReplyTo = ask.ID
 	}
 	if event.Type == "comment.created" || event.Type == "comment.answered" {
-		if replyTo := payloadString(event.Payload, "reply_to"); replyTo != "" {
+		comment, _ := commentOf(event)
+		if replyTo := textOf(comment.ReplyTo); replyTo != "" {
 			item.InReplyTo = replyTo
 		}
-		if askID := payloadString(event.Payload, "ask_id"); askID != "" {
+		if askID := textOf(comment.AskID); askID != "" {
 			item.InReplyTo = askID
 		}
 	}
 	if event.Type == "message.created" || event.Type == "message.answered" {
-		item.InReplyTo = payloadString(event.Payload, "in_reply_to")
-	}
-	if strings.HasPrefix(event.Type, "ask.") {
-		item.Urgency = payloadString(event.Payload, "urgency")
+		message, _ := messageOf(event)
+		item.InReplyTo = textOf(message.InReplyTo)
 	}
 	return item, nil
 }

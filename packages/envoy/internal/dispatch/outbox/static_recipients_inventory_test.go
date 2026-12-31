@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -147,7 +146,7 @@ type namedPayload struct {
 	payload any
 }
 
-func pairPayloads() []namedPayload {
+func pairPayloads() []walkedPayload {
 	const (
 		id       = "00000000-0000-0000-0000-00000000e001"
 		thread   = "00000000-0000-0000-0000-00000000e002"
@@ -156,7 +155,7 @@ func pairPayloads() []namedPayload {
 		ask      = "00000000-0000-0000-0000-00000000e005"
 	)
 	with := func(key string, value any) map[string]any { return map[string]any{"id": id, key: value} }
-	return []namedPayload{
+	return []walkedPayload{
 		{"no key a route reads", map[string]any{"id": id}},
 		{"ask_id", with("ask_id", ask)},
 		{"reply_to", with("reply_to", thread)},
@@ -198,7 +197,7 @@ func walkThePairs(t *testing.T) {
 		for _, actor := range pairActors {
 			for _, variant := range pairPayloads() {
 				for _, routed := range pairRoutings {
-					event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: eventType, Actor: actor.actor, Payload: variant.payload}
+					event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: eventType, Actor: actor.actor, Payload: walkedPayloadOf(t, eventType, variant.payload)}
 					event.Notify = broker.Notify(event)
 					admitted := admittedArms(t, event)
 					walked := fmt.Sprintf("%s %s with %s, %s", actor.name, eventType, variant.name, routed.name)
@@ -279,7 +278,7 @@ func walkTheArms(t *testing.T) {
 	for _, eventType := range contracts.DispatchEventTypes {
 		for _, actor := range pairActors {
 			for _, variant := range pairPayloads() {
-				event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: eventType, Actor: actor.actor, Payload: variant.payload}
+				event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: eventType, Actor: actor.actor, Payload: walkedPayloadOf(t, eventType, variant.payload)}
 				event.Notify = broker.Notify(event)
 				walked := fmt.Sprintf("%s %s with %s", actor.name, eventType, variant.name)
 				admitted := admittedArms(t, event)
@@ -313,7 +312,7 @@ func walkTheArms(t *testing.T) {
 						t.Errorf("%s: the lookup path takes arm %s, which recipients.Arms does not admit", walked, route)
 					}
 				}
-				targeted := (eventType == "message.created" || eventType == "message.answered") && payloadString(event.Payload, "target") != ""
+				targeted := (eventType == "message.created" || eventType == "message.answered") && model.StoredPayloadString(event.Payload, "target") != ""
 				if want := event.Notify && !targeted && eventType != model.ControllerFeedEventType; admitted["1"] != want {
 					t.Errorf("%s (notifies: %t, targeted: %t): recipients.Arms admits the route arm: %t, want %t",
 						walked, event.Notify, targeted, admitted["1"], want)
@@ -323,7 +322,7 @@ func walkTheArms(t *testing.T) {
 	}
 	for _, eventType := range []string{"comment.created", "comment.edited", "comment.deleted"} {
 		event := model.Event{ID: 1, IssueKey: new("T-1"), Project: "TT", Type: eventType, Actor: pairActors[0].actor,
-			Payload: map[string]any{"id": "00000000-0000-0000-0000-00000000e001", "reply_to": "not-a-uuid"}}
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-0000-0000-00000000e001", ReplyTo: new("not-a-uuid")}}}
 		event.Notify = broker.Notify(event)
 		admitted := admittedArms(t, event)
 		for _, route := range []string{"4a", "4b"} {
@@ -407,20 +406,22 @@ func seedAskComment(t *testing.T, database *store.Store, issueKey, askID string,
 	return id
 }
 
-func worldPayloads(eventType string, w worldIssue) []namedPayload {
-	inTheAsk := map[string]any{"id": w.askComment, "ask_id": w.ask}
+func worldPayloads(t *testing.T, eventType string, w worldIssue) []namedPayload {
+	t.Helper()
+	inTheAsk := model.CommentEventPayload{Comment: model.Comment{ID: w.askComment, AskID: &w.ask}}
+	theAsk := model.AskEventPayload{Ask: model.Ask{ID: w.ask}}
 	switch eventType {
 	case "workflow.task.dependency_changed":
-		return []namedPayload{{"pending target reconciliation", map[string]any{"pending": true}}}
+		return []namedPayload{{"pending target reconciliation", model.WorkflowTaskDependencyChangedEventPayload{Pending: true}}}
 	case "comment.created", "comment.edited", "comment.deleted":
 		return []namedPayload{
-			{"a reply in the thread", map[string]any{"id": w.reply, "reply_to": w.root}},
-			{"a comment heading a thread on the notes", map[string]any{"id": w.head, "anchor": anchorOn(w.notes)}},
+			{"a reply in the thread", model.CommentEventPayload{Comment: model.Comment{ID: w.reply, ReplyTo: &w.root}}},
+			{"a comment heading a thread on the notes", model.CommentEventPayload{Comment: model.Comment{ID: w.head, Anchor: anchorOn(w.notes)}}},
 			{"a comment in the ask's thread", inTheAsk},
 		}
 	case "comment.resolved", "comment.reopened":
 		return []namedPayload{
-			{"the thread", map[string]any{"id": w.root}},
+			{"the thread", model.CommentEventPayload{Comment: model.Comment{ID: w.root}}},
 			{"the ask's thread", inTheAsk},
 		}
 	case "ask.opened":
@@ -432,31 +433,36 @@ func worldPayloads(eventType string, w worldIssue) []namedPayload {
 			{"the ask, under the issue", model.AskEventPayload{Ask: opened, Under: "dispatch://" + w.key}},
 			{"the ask, under the issue and asked of a person", model.AskEventPayload{Ask: named, Under: "dispatch://" + w.key}},
 		}
-	case "ask.edited", "ask.resolved":
+	case "ask.edited":
 		return []namedPayload{
-			{"the ask", map[string]any{"id": w.ask}},
-			{"the ask, quiet", map[string]any{"id": w.ask, "quiet": true}},
+			{"the ask", model.AskEditEventPayload{Ask: theAsk.Ask}},
+			{"the ask, quiet", model.AskEditEventPayload{Ask: theAsk.Ask, Quiet: true}},
+		}
+	case "ask.resolved":
+		return []namedPayload{
+			{"the ask", theAsk},
+			{"the ask, quiet", model.AskEventPayload{Ask: theAsk.Ask, Quiet: true}},
 		}
 	case "ask.answered":
-		return []namedPayload{{"the ask and the parties its answer names", map[string]any{
-			"id": w.ask, "named_targets": []any{"session:" + worldParty, "role:" + worldRole},
+		return []namedPayload{{"the ask and the parties its answer names", model.AskAnsweredEventPayload{
+			AskEventPayload: theAsk, NamedTargets: []string{"session:" + worldParty, "role:" + worldRole},
 		}}}
 	case "ask.handed_back":
-		return []namedPayload{{"the ask", map[string]any{"id": w.ask}}}
+		return []namedPayload{{"the ask", theAsk}}
 	case "ask.follower_added", "ask.follower_removed":
-		return []namedPayload{{"the ask and a session", map[string]any{"id": w.ask, "session_id": worldNamed}}}
+		return []namedPayload{{"the ask and a session", model.AskFollowerEventPayload{AskID: w.ask, SessionID: worldNamed}}}
 	case "thread.follower_added", "thread.follower_removed":
-		return []namedPayload{{"the thread and a session", map[string]any{"id": w.root, "session_id": worldNamed}}}
+		return []namedPayload{{"the thread and a session", model.ThreadFollowerEventPayload{CommentID: w.root, SessionID: worldNamed}}}
 	case "subscription.removed", "subscription.remove_requested":
-		return []namedPayload{{"a session", map[string]any{"session_id": worldNamed}}}
+		return []namedPayload{{"a session", model.SubscriptionRemovedEventPayload{SessionID: worldNamed}}}
 	case "message.created", "message.answered", "message.edited", "message.deleted":
-		return []namedPayload{{"a reply to the message", map[string]any{"in_reply_to": w.message}}}
+		return []namedPayload{{"a reply to the message", model.MessageEventPayload{Message: model.Message{InReplyTo: &w.message}}}}
 	case "issue.claimed", "issue.released":
-		return []namedPayload{{"the previous claim", map[string]any{
-			"previous_claim": map[string]any{"actor": map[string]any{"kind": "session", "id": worldPrevious}},
+		return []namedPayload{{"the previous claim", model.IssueClaimEventPayload{
+			Previous: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: worldPrevious}},
 		}}}
 	case "artifact.human_edited":
-		return []namedPayload{{"the notes", map[string]any{"artifact_id": w.notes}}}
+		return []namedPayload{{"the notes", model.ArtifactHumanEditedEventPayload{ArtifactID: w.notes}}}
 	case model.NodeChangedEventType:
 		return []namedPayload{{"nodes that sessions wrote", model.NodeChangedEventPayload{ByPerson: true, Nodes: []model.ChangedNode{
 			{Kind: "requirement", Author: model.Actor{Kind: "session", ID: worldProposer}},
@@ -465,33 +471,8 @@ func worldPayloads(eventType string, w worldIssue) []namedPayload {
 			{Kind: "check", Author: model.Actor{Kind: "session", ID: worldProposer}},
 		}}}}
 	}
-	if zero, declared := zeroDeclaredPayloads[eventType]; declared {
-		return []namedPayload{{"no key a route reads", zero}}
-	}
-	return []namedPayload{{"no key a route reads", map[string]any{}}}
-}
-
-var zeroDeclaredPayloads = map[string]any{
-	"access_group.changed":                      model.AccessGroupEventPayload{},
-	"architecture.sync_failed":                  model.ArchitectureSyncFailedEventPayload{},
-	"architecture.synced":                       model.ArchitectureSyncedEventPayload{},
-	"deploy.recorded":                           model.DeployRecordedEventPayload{},
-	"priority.updated":                          model.PriorityEventPayload{},
-	"project.access_changed":                    model.ProjectAccessEventPayload{},
-	"project.controller_changed":                model.ProjectControllerEventPayload{},
-	"project.created":                           model.ProjectCreatedPayload{},
-	"project.updated":                           model.ProjectUpdatedEventPayload{},
-	"settings.architecture_source.updated":      model.ArchitectureSourceEventPayload{},
-	"settings.project_default_assignee.updated": model.ProjectDefaultAssigneeEventPayload{},
-	"settings.repo_project.updated":             model.RepoProjectEventPayload{},
-	"settings.spec_source.updated":              model.SpecSourceEventPayload{},
-	"user_agent_state.updated":                  model.UserAgentStateEventPayload{},
-	"user_state.updated":                        model.UserStateEventPayload{},
-	"user_thread_state.updated":                 model.UserThreadStateEventPayload{},
-	model.DeployWrittenEventType:                model.Deploy{},
-	model.GroupRecordedEventType:                model.GroupRecordedPayload{},
-	model.StackLendingChangedEventType:          model.StackLendingChangedPayload{},
-	wireevents.GitHubRepositoryInvalidatedEvent: wireevents.GitHubRepositoryInvalidatedEventPayload{},
+	empty := model.Event{Type: eventType, Payload: walkedPayloadOf(t, eventType, map[string]any{})}
+	return []namedPayload{{"no key a route reads", model.DecodedEventPayload(empty)}}
 }
 
 var worldActors = []model.Actor{
@@ -524,7 +505,7 @@ func walkTheWholeSet(t *testing.T) {
 	var ids []int64
 	for _, w := range world {
 		for _, eventType := range contracts.DispatchEventTypes {
-			for _, variant := range worldPayloads(eventType, w) {
+			for _, variant := range worldPayloads(t, eventType, w) {
 				for _, actor := range worldActors {
 					walked := fmt.Sprintf("%s (%s) by %s %s on %s", eventType, variant.name, actor.Kind, actor.ID, w.key)
 					event := appendWorldEvent(t, database, broker, walked, model.Event{IssueKey: new(w.key), Type: eventType, Actor: actor, Payload: variant.payload})
@@ -688,9 +669,7 @@ func readLookupPathEvents(t *testing.T, database *store.Store, ids []int64) []*b
 		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
 			t.Fatalf("decode the actor of event %d: %v", item.event.ID, err)
 		}
-		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
-			t.Fatalf("decode the payload of event %d: %v", item.event.ID, err)
-		}
+		item.event.Payload = storedPayload(Deps{}, item.event, payload)
 		item.event, item.asksUnfollow = asPublished(item.event)
 		if item.item, err = envelope(item.event, item.slug, nil); err != nil {
 			t.Fatalf("the envelope of event %d: %v", item.event.ID, err)
@@ -720,9 +699,8 @@ func walkACopyBehindAMentionIntent(t *testing.T) {
 	appended := make([]model.Event, len(mentions))
 	ids := make([]int64, len(mentions))
 	for index, mention := range mentions {
-		appended[index] = insertUnmarkedEvent(t, database, model.Event{IssueKey: new(w.key), Type: mention.eventType, Actor: alice, Payload: map[string]any{
-			"id": w.reply, "reply_to": w.root,
-			"mentions": []any{map[string]any{"target": "session:" + mention.session, "delivery": "steer", "session_id": mention.session}},
+		appended[index] = insertUnmarkedEvent(t, database, model.Event{IssueKey: new(w.key), Type: mention.eventType, Actor: alice, Payload: model.CommentEventPayload{
+			Comment: model.Comment{ID: w.reply, ReplyTo: &w.root, Mentions: mentionOf(mention.session)},
 		}})
 		insertPendingMentionIntent(t, database, appended[index], w.reply, mention.session)
 		ids[index] = appended[index].ID

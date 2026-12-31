@@ -36,15 +36,15 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 	unlinked := seedDocument(t, database, nil, "notes", actor)
 	issue := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "issue.updated", Actor: actor,
-		Payload: map[string]any{"project": "QQ", "project_key": "QQ"},
+		Payload: model.IssueEventPayload{Issue: model.Issue{Project: "QQ"}},
 	})
 	document := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "artifact.version", Actor: actor,
-		Payload: map[string]any{"artifact_id": linked},
+		Payload: model.ArtifactVersionEventPayload{ArtifactID: linked},
 	})
 	other := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("Q-1"), Type: "issue.updated", Actor: actor,
-		Payload: map[string]any{"project": "TT", "project_key": "TT"},
+		Payload: model.IssueEventPayload{Issue: model.Issue{Project: "TT"}},
 	})
 	project := appendEvent(t, database, broker, model.Event{
 		ProjectKey: new("TT"), Type: "project.updated", Actor: actor, Payload: model.ProjectUpdatedEventPayload{},
@@ -70,7 +70,7 @@ func TestIssueSubjectsPublishTheSameStoredEventToBothFilters(t *testing.T) {
 		t.Fatalf("SetVisibility owner subjects = %q, %v; want only %s", subjects, err, publicAccess)
 	}
 	projectDoc := appendEvent(t, database, broker, model.Event{
-		ArtifactID: &unlinked, Type: "artifact.version", Actor: actor, Payload: map[string]any{"artifact_id": unlinked},
+		ArtifactID: &unlinked, Type: "artifact.version", Actor: actor, Payload: model.ArtifactVersionEventPayload{ArtifactID: unlinked},
 	})
 	if _, err := database.Pool.Exec(ctx, `alter table events drop constraint events_issue_key_fkey`); err != nil {
 		t.Fatalf("allow the orphaned test event: %v", err)
@@ -180,7 +180,7 @@ func TestIssueSubjectsRetryOnlyTheDeniedProjectSubject(t *testing.T) {
 	write := func() model.Event {
 		return appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"project": "QQ", "project_key": "QQ"},
+			Payload: model.IssueEventPayload{Issue: model.Issue{Project: "QQ"}},
 		})
 	}
 	first, second := write(), write()

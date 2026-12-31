@@ -329,6 +329,9 @@ func TestPlanRecordEventsFollowTheirIssueVisibility(t *testing.T) {
 				return done, done
 			})
 			topic := "notifications.dispatch.record." + plan.project + "." + plan.issue + ".plan.recorded"
+			if plan.project == apitest.PrivateTestProject {
+				topic = "private." + plan.project + "." + topic
+			}
 			copies := published.CopiesOf(t, "plan.recorded", plan.id)
 			item, onRecordFamily := copies[topic]
 			if len(copies) != 1 || !onRecordFamily {

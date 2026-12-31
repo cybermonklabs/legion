@@ -54,7 +54,7 @@ func requireNoRecipientLookup(t *testing.T, mark func(testing.TB, *store.Store, 
 	var ids []int64
 	for _, eventType := range listedTypes() {
 		event := insertUnmarkedEvent(t, database, model.Event{
-			IssueKey: new(w.key), Type: eventType, Actor: alice, Payload: worldPayloads(eventType, w)[0].payload,
+			IssueKey: new(w.key), Type: eventType, Actor: alice, Payload: worldPayloads(t, eventType, w)[0].payload,
 		})
 		rows := listedRowsOf(eventType)
 		mark(t, database, event.ID, model.PersonWordsEventTypesSQL, rows)
@@ -261,7 +261,7 @@ func TestAnEventAnOlderBuildWroteReachesTheRecipientsTheLookupsName(t *testing.T
 	}{
 		{
 			event: insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
-				Payload: map[string]any{"id": ask}}),
+				Payload: model.AskAnsweredEventPayload{AskEventPayload: model.AskEventPayload{Ask: model.Ask{ID: ask}}}}),
 			want: []storetest.RecipientRow{
 				{Kind: "session", Addressee: "session-first-follower", Reason: "follower"},
 				{Kind: "session", Addressee: "session-second-follower", Reason: "follower"},
@@ -269,7 +269,7 @@ func TestAnEventAnOlderBuildWroteReachesTheRecipientsTheLookupsName(t *testing.T
 		},
 		{
 			event: insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
-				Payload: map[string]any{"id": reply, "reply_to": root}}),
+				Payload: model.CommentEventPayload{Comment: model.Comment{ID: reply, ReplyTo: &root}}}),
 			want: []storetest.RecipientRow{{Kind: "session", Addressee: writer.ID, Reason: "author"}},
 		},
 	}
@@ -321,7 +321,7 @@ func TestTheLookupPathNamesASessionItLeavesOutOnce(t *testing.T) {
 	seedFollower(t, database, ask, long)
 	seedFollower(t, database, ask, "session-refused")
 	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
-		Payload: map[string]any{"id": ask}})
+		Payload: model.AskAnsweredEventPayload{AskEventPayload: model.AskEventPayload{Ask: model.Ask{ID: ask}}}})
 	logs := &logtest.Buffer{}
 	publisher := &recordingPublisher{failTopic: contracts.LegacyAgentSubject("session-refused")}
 	stop := runDeps(t, withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), Listen: database.Pool.Listener,
@@ -357,7 +357,7 @@ func TestTheLookupPathWritesARowForEachSessionTheEventReached(t *testing.T) {
 	seedFollower(t, database, ask, "session-reached")
 	seedFollower(t, database, ask, "session-later")
 	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
-		Payload: map[string]any{"id": ask}}).ID
+		Payload: model.AskAnsweredEventPayload{AskEventPayload: model.AskEventPayload{Ask: model.Ask{ID: ask}}}}).ID
 	reached, later := contracts.LegacyAgentSubject("session-reached"), contracts.LegacyAgentSubject("session-later")
 	publisher := &countingPublisher{failTopics: map[string]error{later: errors.New("the stream answered that its storage is full")}}
 	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
@@ -419,7 +419,7 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	ids := make([]int64, 2)
 	for index := range ids {
 		ids[index] = insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.edited", Actor: alice,
-			Payload: map[string]any{"id": uuid.NewString()}}).ID
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString()}}}).ID
 	}
 	routeIssue := func(key string, number int, role string) {
 		t.Helper()
@@ -433,7 +433,7 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	personsComment := func(key string) int64 {
 		t.Helper()
 		return insertUnmarkedEvent(t, database, model.Event{IssueKey: new(key), Type: "comment.created", Actor: alice,
-			Payload: map[string]any{"id": uuid.NewString()}}).ID
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString()}}}).ID
 	}
 	// 2,696 bytes is the largest subject events_person_words_destinations takes uncompressed
 	// (measured on PostgreSQL 18), and a person's comment records its role's subject there.
@@ -444,7 +444,7 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	routeIssue("T-3", 3, overCap)
 	pastCap := []int64{personsComment("T-3"), personsComment("T-3")}
 	edit := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-3"), Type: "comment.edited", Actor: alice,
-		Payload: map[string]any{"id": uuid.NewString()}}).ID
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString()}}}).ID
 
 	publisher := &recordingPublisher{}
 	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
@@ -528,7 +528,7 @@ func TestTheBatchThatReachesARoleLogsTheSubjectItLeavesOut(t *testing.T) {
 	comment := uuid.NewString()
 	seedMentionDelivery(t, database, comment, next, "sent")
 	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created",
-		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": comment, "mentions": mentionsOf(next)}})
+		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, Mentions: mentionOf(next)}}})
 	storetest.MarkWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{
 		{Kind: "role", Addressee: role, Reason: model.RecipientReasonRoute, Place: 1},
 		{Kind: "session", Addressee: claimant, Reason: model.RecipientReasonClaimant, Place: 2},
@@ -592,7 +592,7 @@ func TestALostHoldKeepsTheRowOfARoleItsRecordLeavesOut(t *testing.T) {
 	}
 	seedIssue(t, database, "T-1", new("role:"+role))
 	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "message.created",
-		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": "message-1", "issue_key": "T-1", "body": "Next"}})
+		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.MessageEventPayload{Message: model.Message{ID: "message-1", IssueKey: new("T-1"), Body: "Next"}}})
 	publisher := &countingPublisher{failTopics: map[string]error{}}
 	for _, subject := range owners {
 		publisher.failTopics[subject] = errors.New("the stream answered that its storage is full")
@@ -654,7 +654,7 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 				comments[index] = uuid.NewString()
 				written[index] = insertUnmarkedEvent(t, scene.database, model.Event{
 					IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-					Payload: map[string]any{"id": comments[index], "body": "copied"},
+					Payload: model.CommentEventPayload{Comment: model.Comment{ID: comments[index], Body: "copied"}},
 				})
 				ids[index] = written[index].ID
 				if marked {
@@ -810,7 +810,7 @@ func TestAnEventSettledAroundAPartialTrySendsOnlyToWhomNothingReached(t *testing
 			seedIssue(t, database, "T-1", new("session:"+reached))
 			claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: claimant})
 			event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created",
-				Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString()}})
+				Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString()}}})
 			settle := func() {
 				if _, err := database.Pool.Exec(ctx, `update issues set route = $1 where key = 'T-1'`, "session:"+movedTo); err != nil {
 					t.Errorf("move the route: %v", err)
@@ -888,7 +888,7 @@ func TestALateRecordLeavesAnEventSettledSinceItsReadOpen(t *testing.T) {
 			const reached, settled = "session-reached", "session-settled"
 			seedIssue(t, database, "T-1", new("session:"+reached))
 			event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created",
-				Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString()}})
+				Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString()}}})
 			successor := uuid.New()
 			settling, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -981,7 +981,7 @@ func TestTheRecordsOfTwoHoldersWithOppositeResultsAreBothWritten(t *testing.T) {
 	var ids []int64
 	for range 2 {
 		ids = append(ids, insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created",
-			Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString()}}).ID)
+			Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{Comment: model.Comment{ID: uuid.NewString()}}}).ID)
 	}
 	_, closed := publishedCounter()
 	deps := Deps{Store: database, EventsPublished: closed}

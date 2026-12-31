@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -70,11 +71,11 @@ func TestDeliveryStateFallbackReadsMixedRowsInBothPlanModes(t *testing.T) {
 			first, second := seeded[0], seeded[1]
 			third := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-2"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.Message{ID: "fallback-third", IssueKey: new("T-2"), Body: "another owner"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "fallback-third", IssueKey: new("T-2"), Body: "another owner"}},
 			})
 			publishedEvent := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-2"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: model.Message{ID: "fallback-published", IssueKey: new("T-2"), Body: "already delivered"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "fallback-published", IssueKey: new("T-2"), Body: "already delivered"}},
 			})
 			at := time.Now().Add(-10 * time.Minute).UTC().Truncate(time.Microsecond)
 			if _, err := database.Pool.Exec(t.Context(), `update events set created_at = $2 where id = $1`, first, at); err != nil {
@@ -882,7 +883,7 @@ func TestDeliveryStateInsertShortcutKeepsPayloadUpdatesScheduled(t *testing.T) {
 					seedSecondIssue(t, database, "T-2")
 					broker := events.NewBroker()
 					source := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "workflow.task.changed",
-						Actor: model.Actor{Kind: "system", ID: "test"}, Payload: map[string]any{"task": "work"}}).ID
+						Actor: model.Actor{Kind: "system", ID: "test"}, Payload: report.TaskChanged{Task: "work"}}).ID
 					if phase == "state only" {
 						activateStateOnly(t, database)
 					}

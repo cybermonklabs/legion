@@ -106,9 +106,9 @@ func TestBusyWakeLocksLeaveUnrelatedOwnerPublishedBeforeRelease(t *testing.T) {
 			source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: report.TaskChanged{Task: "work"}})
 			later := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: "issue.updated",
-				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}}})
+				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: model.IssueEventPayload{Changed: []string{"title"}}})
 			unrelated := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-2"), Type: "issue.updated",
-				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}}})
+				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: model.IssueEventPayload{Changed: []string{"title"}}})
 			stateOnly := row.name == "authoritative source completion row"
 			if stateOnly {
 				activateStateOnly(t, scene.database)
@@ -377,7 +377,7 @@ func TestHiddenReconciliationRestoresLockTimeoutBeforeAppendAndConcurrentCommit(
 		ctx := poolguard.ForConcurrentWorker(t.Context())
 		writerDone <- pgx.BeginFunc(ctx, scene.database.Pool, func(tx pgx.Tx) error {
 			_, err := events.NewBroker().Append(ctx, tx, model.Event{IssueKey: new("AA-2"), Type: "issue.updated",
-				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}}})
+				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: model.IssueEventPayload{Changed: []string{"title"}}})
 			return err
 		})
 	}()
@@ -574,7 +574,7 @@ func TestHiddenTargetsCompleteWithAlternatingBusyIssueOwners(t *testing.T) {
 			source := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: report.TaskChangedEvent,
 				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: report.TaskChanged{Task: "work"}})
 			later := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-1"), Type: "issue.updated",
-				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}}})
+				Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: model.IssueEventPayload{Changed: []string{"title"}}})
 			if stateOnly {
 				activateStateOnly(t, scene.database)
 			}
@@ -794,11 +794,11 @@ func TestContendedWakeKeepsScanExpiryAndRetryReadFailuresOnFailureBackoff(t *tes
 							t.Fatal(err)
 						}
 						appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("AA-2"), Type: "issue.updated",
-							Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}}})
+							Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: model.IssueEventPayload{Changed: []string{"title"}}})
 					}
 					if failure == "next retry read" {
 						parked := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("BB-1"), Type: "issue.updated",
-							Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: map[string]any{"changed": []string{"title"}}})
+							Actor: model.Actor{Kind: "system", ID: "writer"}, Payload: model.IssueEventPayload{Changed: []string{"title"}}})
 						if _, err := scene.database.Pool.Exec(t.Context(), `update `+deliveryTable+` set next_attempt_at = 'infinity' where id = $1`, parked.ID); err != nil {
 							t.Fatal(err)
 						}

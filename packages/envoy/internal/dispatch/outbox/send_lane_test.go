@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const pastTheBound = 11 * time.Second
@@ -164,9 +163,9 @@ func (s *sendLaneScene) appendOwnerEvents(t *testing.T, note string) []model.Eve
 	t.Helper()
 	by := model.Actor{Kind: "system", ID: "lane-writer"}
 	return appendEvents(t, s.database, s.broker,
-		model.Event{IssueKey: new("TT-1"), Type: "issue.updated", Actor: by, Payload: map[string]any{"changed": []string{"title"}, "title": note}},
+		model.Event{IssueKey: new("TT-1"), Type: "issue.updated", Actor: by, Payload: model.IssueEventPayload{Issue: model.Issue{Title: note}, Changed: []string{"title"}}},
 		model.Event{ProjectKey: new("TT"), Type: "project.updated", Actor: by, Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Name: note}}},
-		model.Event{ArtifactID: &s.document, Type: "artifact.version", Actor: by, Payload: map[string]any{"artifact_id": s.document, "note": note}},
+		model.Event{ArtifactID: &s.document, Type: "artifact.version", Actor: by, Payload: model.ArtifactVersionEventPayload{ArtifactID: s.document, Name: note}},
 	)
 }
 
@@ -516,7 +515,7 @@ func TestASendWhoseReadingEndsBeforeTheBussLastCheckIsDecidedAgain(t *testing.T)
 			written := make([]model.Event, row.events)
 			for i := range written {
 				written[i] = model.Event{IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "lane-writer"},
-					Payload: map[string]any{"changed": []string{"title"}, "title": fmt.Sprintf("title %d", i)}}
+					Payload: model.IssueEventPayload{Issue: model.Issue{Title: fmt.Sprintf("title %d", i)}, Changed: []string{"title"}}}
 			}
 			written = appendEvents(t, scene.database, scene.broker, written...)
 			scene.scan(t).await(t)
@@ -838,7 +837,7 @@ func TestASendWhoseReadingsKeepExpiringWaitsWithNoAttemptCounted(t *testing.T) {
 	t.Parallel()
 	scene := newSendLaneScene(t)
 	written := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("TT-1"), Type: "issue.updated",
-		Actor: model.Actor{Kind: "system", ID: "lane-writer"}, Payload: map[string]any{"changed": []string{"title"}, "title": "never sent in time"}})
+		Actor: model.Actor{Kind: "system", ID: "lane-writer"}, Payload: model.IssueEventPayload{Issue: model.Issue{Title: "never sent in time"}, Changed: []string{"title"}}})
 	scene.steered.atReading = func(int) { scene.time.Advance(visibilityReadingLife) }
 	scene.scan(t).await(t)
 	if copies := sentCopies(t, scene.conn); len(copies) != 0 {
@@ -941,14 +940,14 @@ func TestAVisibilityReadingThatFailsOrHangsIsMadeOnceForItsWholeBatch(t *testing
 			}
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			message := appendEvent(t, scene.database, scene.broker, model.Event{IssueKey: new("TT-1"), Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: "lane-message", IssueKey: new("TT-1"), Body: "for the agent"}})
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "lane-message", IssueKey: new("TT-1"), Body: "for the agent"}}})
 			agentCopy := laneReaderSubject() + " unstamped"
 			want := map[int64][]string{message.ID: append(copiesOf(message, false, "public@0"), agentCopy)}
 			versions := make([]model.Event, 20)
 			for number := range versions {
 				document := seedDocument(t, scene.database, nil, fmt.Sprintf("notes-%d", number), alice)
 				versions[number] = model.Event{ArtifactID: &document, Type: "artifact.version", Actor: model.Actor{Kind: "system", ID: "lane-writer"},
-					Payload: map[string]any{"artifact_id": document}}
+					Payload: model.ArtifactVersionEventPayload{ArtifactID: document}}
 			}
 			for number, version := range appendEvents(t, scene.database, scene.broker, versions...) {
 				want[version.ID] = []string{fmt.Sprintf("notifications.dispatch.document.TT.notes-%d.artifact.version public@0", number)}
@@ -996,7 +995,7 @@ func TestAVisibilityReadingThatFailsOrHangsIsMadeOnceForItsWholeBatch(t *testing
 func TestAPrivateProjectsEventsReachItsOwnReadersAlone(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	hub := newPrivateRecordHub(t, natsgrant.Dispatch(recordGrantMachine))
+	hub := newPrivateRecordHub(t, recordGrant())
 	public := privateRecordReceipts(t, hub.readerA, "notifications.dispatch.>", "private.AA.notifications.>")
 	private := privateRecordReceipts(t, hub.readerB, "private.BB.notifications.>")
 	database, broker := storetest.Open(t), events.NewBroker()
@@ -1016,9 +1015,9 @@ func TestAPrivateProjectsEventsReachItsOwnReadersAlone(t *testing.T) {
 	by := model.Actor{Kind: "system", ID: "lane-writer"}
 	appendFamilies := func(project, note string) {
 		appendEvents(t, database, broker,
-			model.Event{IssueKey: new(project + "-1"), Type: "issue.updated", Actor: by, Payload: map[string]any{"title": project + note}},
+			model.Event{IssueKey: new(project + "-1"), Type: "issue.updated", Actor: by, Payload: model.IssueEventPayload{Issue: model.Issue{Title: project + note}}},
 			model.Event{ProjectKey: new(project), Type: "project.updated", Actor: by, Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Name: project + note}}},
-			model.Event{ArtifactID: new(documents[project]), Type: "artifact.version", Actor: by, Payload: map[string]any{"note": project + note}},
+			model.Event{ArtifactID: new(documents[project]), Type: "artifact.version", Actor: by, Payload: model.ArtifactVersionEventPayload{ArtifactID: documents[project], Name: project + note}},
 		)
 	}
 	appendFamilies("AA", " open")
@@ -1069,7 +1068,7 @@ func TestAPrivateProjectsEventsReachItsOwnReadersAlone(t *testing.T) {
 // TestAStampedCopyKeepsItsFrame stamps an event's own frame and its stand-in, and no record or wake.
 func TestAStampedCopyKeepsItsFrame(t *testing.T) {
 	t.Parallel()
-	event := model.Event{ID: 91, IssueKey: new("TT-1"), Project: "TT", Type: "issue.updated", Payload: map[string]any{"title": strings.Repeat("x", 2*model.StandInFieldBytes)}}
+	event := model.Event{ID: 91, IssueKey: new("TT-1"), Project: "TT", Type: "issue.updated", Payload: model.IssueEventPayload{Issue: model.Issue{Title: strings.Repeat("x", 2*model.StandInFieldBytes)}}}
 	item, subjects, err := Envelope(event, "")
 	if err != nil {
 		t.Fatal(err)

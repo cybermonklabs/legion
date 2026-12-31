@@ -28,7 +28,7 @@ func TestCountEnvelopePreservesPublisherValidationAndRouting(t *testing.T) {
 		{name: "reply precedence", kind: "comment.created", payload: map[string]any{"reply_to": "thread", "ask_id": "ask"}},
 		{name: "blank reply", kind: "comment.created", payload: map[string]any{"reply_to": " "}, invalid: true},
 		{name: "blank ask overrides reply", kind: "comment.created", payload: map[string]any{"reply_to": "thread", "ask_id": " "}, invalid: true},
-		{name: "invalid urgency", kind: "ask.created", payload: map[string]any{"urgency": "urgent"}, invalid: true},
+		{name: "invalid urgency", kind: "ask.opened", payload: map[string]any{"urgency": "urgent"}, invalid: true},
 		{name: "scalar payload", kind: "comment.created", payload: "value"},
 		{name: "typed comment payload", kind: "comment.created", payload: model.CommentEventPayload{Comment: model.Comment{Body: "typed detail"}}},
 		{name: "answered ask", kind: "ask.answered", payload: map[string]any{"id": "ask"}},
@@ -48,8 +48,12 @@ func TestCountEnvelopePreservesPublisherValidationAndRouting(t *testing.T) {
 			if at.IsZero() {
 				at = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 			}
+			payload := row.payload
+			if members, object := payload.(map[string]any); object {
+				payload = walkedPayloadOf(t, row.kind, members)
+			}
 			event := model.Event{ID: 42, IssueKey: new("T-1"), Project: "T", Type: row.kind,
-				Actor: model.Actor{Kind: "session", ID: "ses_writer"}, CreatedAt: at, Payload: row.payload}
+				Actor: model.Actor{Kind: "session", ID: "ses_writer"}, CreatedAt: at, Payload: payload}
 			if row.document {
 				event.IssueKey, event.ArtifactID = nil, new("00000000-0000-0000-0000-000000000001")
 			}
@@ -85,7 +89,9 @@ func TestOnlyTheCountReadProjectsStoredBodies(t *testing.T) {
 	const originalID = "00000000-0000-4000-8000-000000000002"
 	written := appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: backlogAlice,
-		Payload: map[string]any{"body": body, "id": messageID, "in_reply_to": originalID, "thread_logins": []string{"private"}},
+		Payload: model.MessageEventPayload{
+			Message: model.Message{ID: messageID, Body: body, InReplyTo: new(originalID)}, ThreadLogins: []string{"private"},
+		},
 	})
 	if err := readOwed(t.Context(), Deps{Store: database}, ampleBudget, func(ctx context.Context, reader *owedReader) error {
 		reader.counting = true
@@ -96,7 +102,7 @@ func TestOnlyTheCountReadProjectsStoredBodies(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if len(rows) != 1 || payloadString(rows[0].event.Payload, "body") != "" || payloadString(rows[0].event.Payload, "in_reply_to") != originalID {
+		if len(rows) != 1 || model.StoredPayloadString(rows[0].event.Payload, "body") != "" || model.StoredPayloadString(rows[0].event.Payload, "in_reply_to") != originalID {
 			t.Fatalf("count projection changed routing or retained body: %+v", rows)
 		}
 		return nil
@@ -177,6 +183,19 @@ func TestTheCountOwesAnEventToItsOwnerWhateverItsPayloadHolds(t *testing.T) {
 	requireUnsent(t, Deps{Store: database}, "with non-object and undecodable payloads", map[string]int64{sendOwnerTopic: 4})
 }
 
+func payloadValue(t *testing.T, payload any) any {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
 func TestCountProjectionPreservesEveryNonStringBody(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -231,9 +250,9 @@ func TestCountProjectionPreservesEveryNonStringBody(t *testing.T) {
 			if err := json.Unmarshal([]byte(cases[index].projected), &want); err != nil {
 				t.Fatal(err)
 			}
-			if row.failure != nil || row.fullCountPayload || !reflect.DeepEqual(row.event.Payload, want) {
+			if row.failure != nil || row.fullCountPayload || !reflect.DeepEqual(payloadValue(t, row.event.Payload), want) {
 				t.Fatalf("payload %s projected as %#v, want %#v; failure=%v fallback=%v",
-					cases[index].payload, row.event.Payload, want, row.failure, row.fullCountPayload)
+					cases[index].payload, payloadValue(t, row.event.Payload), want, row.failure, row.fullCountPayload)
 			}
 		}
 		rows, err := reader.tx.Query(ctx, owedEventsSQL, model.RecordEventTypes)
@@ -253,8 +272,8 @@ func TestCountProjectionPreservesEveryNonStringBody(t *testing.T) {
 			if err := json.Unmarshal([]byte(cases[index].payload), &want); err != nil {
 				t.Fatal(err)
 			}
-			if !scanned || row.failure != nil || !reflect.DeepEqual(row.event.Payload, want) {
-				t.Fatalf("publisher payload %s became %#v: %v", cases[index].payload, row.event.Payload, row.failure)
+			if !scanned || row.failure != nil || !reflect.DeepEqual(payloadValue(t, row.event.Payload), want) {
+				t.Fatalf("publisher payload %s became %#v: %v", cases[index].payload, payloadValue(t, row.event.Payload), row.failure)
 			}
 		}
 		if len(seen) != len(cases) {
@@ -404,7 +423,7 @@ func TestCountProjectionReadsEachStoredBodyOnce(t *testing.T) {
 			t.Fatalf("TOAST read control fetched %d events, want %d", len(rows), count)
 		}
 		for _, row := range rows {
-			if row.failure != nil || row.fullCountPayload || payloadString(row.event.Payload, "body") != "" {
+			if row.failure != nil || row.fullCountPayload || model.StoredPayloadString(row.event.Payload, "body") != "" {
 				t.Fatalf("event %d retained a body or required fallback: failure=%v fallback=%v",
 					row.event.ID, row.failure, row.fullCountPayload)
 			}

@@ -230,13 +230,18 @@ PRIVATE_LANE = [
     "TestAVisibilityReadingThatFailsOrHangsIsMadeOnceForItsWholeBatch",
     "TestEachReadingGivesAnIssueEventTheSubjectsOfItsLane",
     "TestEachTurnPlacesACopyByTheReadingOfThatTurn",
+    "TestOneOwnersRunKeepsItsOrderAcrossPublicAndPrivateSubjects",
 ]
 
 # What reaches the readers of a private project and nobody else, wakes and retries included.
 # keep
 PRIVATE_CHANNEL = [
     "TestACopyTakesDispatchsFormOnlyWhereItsEventIsKnownToBePublic",
+    "TestAHundredEventsThatOweARefusedWakeHoldBackTheNextEventOfTheirIssueAlone",
+    "TestALaterEventOfAPrivateIssueIsNotSentBeforeARefusedOne",
+    "TestAPrivateEventThatNoStreamTakesStaysOwedAndIsOnNoPublicSubject",
     "TestAPrivateProjectsEventsReachItsOwnReadersAlone",
+    "TestAPublicEventWhoseWakeOfAPrivateIssueIsRefusedHoldsBackThatWakeAlone",
     "TestARetryOnTheOtherLaneStoresNoCopyUnderAKnownMessageID",
     "TestAWakeTakesItsTargetsLaneAndNamesNothingOfItsSource",
     "TestAWakeWithinAProjectStaysPrivateWithItsSourceAndAWakeOfAnotherDoesNot",
@@ -511,7 +516,6 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",  # keep
         "//packages/envoy/eventline",
@@ -547,6 +551,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/subjectnames",
+        "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",
@@ -564,6 +569,7 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/poolguard",
         "//packages/envoy/relaywire",  # keep
         "//packages/envoy/roleresolution",  # keep

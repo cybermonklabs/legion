@@ -262,7 +262,6 @@ func TestDeliveryStateFailedSettlementRollsBackGraphAndQueue(t *testing.T) {
 		IssueKey: new("T-1"), Type: "comment.created", Actor: author,
 		Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, IssueKey: new("T-1"), Body: "atomic settlement"}},
 	})
-	event.Payload = map[string]any{"id": comment}
 	activateStateOnly(t, database)
 	box := holding(t, Deps{Store: database})
 	before := committedEvent(t, database, event.ID)

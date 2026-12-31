@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -364,9 +363,9 @@ func TestEventNotifyRules(t *testing.T) {
 		{name: "session ask", event: model.Event{Type: "ask.opened", Actor: session}, want: false},
 		{name: "session resolve", event: model.Event{Type: "ask.resolved", Actor: session}, want: false},
 		{name: "user resolve", event: model.Event{Type: "ask.resolved", Actor: user}, want: true},
-		{name: "user named version", event: model.Event{Type: "artifact.version", Actor: user, Payload: map[string]any{"version": model.Version{Named: true}}}, want: true},
-		{name: "session named version", event: model.Event{Type: "artifact.version", Actor: session, Payload: map[string]any{"version": model.Version{Named: true}}}, want: false},
-		{name: "user unnamed version", event: model.Event{Type: "artifact.version", Actor: user, Payload: map[string]any{"version": model.Version{Named: false}}}, want: false},
+		{name: "user named version", event: model.Event{Type: "artifact.version", Actor: user, Payload: model.ArtifactVersionEventPayload{Version: model.Version{Named: true}}}, want: true},
+		{name: "session named version", event: model.Event{Type: "artifact.version", Actor: session, Payload: model.ArtifactVersionEventPayload{Version: model.Version{Named: true}}}, want: false},
+		{name: "user unnamed version", event: model.Event{Type: "artifact.version", Actor: user, Payload: model.ArtifactVersionEventPayload{Version: model.Version{Named: false}}}, want: false},
 		{name: "user human edit", event: model.Event{Type: "artifact.human_edited", Actor: user, Payload: model.ArtifactHumanEditedEventPayload{ArtifactID: "artifact-1", FromVersion: 4, ToVersion: 7}}, want: true},
 		{name: "child status", event: model.Event{Type: "child.status", Actor: session}, want: true},
 		{name: "child added", event: model.Event{Type: "child.added", Actor: session}, want: true},
@@ -1342,9 +1341,7 @@ func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": "TEST", "title": "Issue",
 	}, "alice")
-	issue := apitest.DecodeBody[struct {
-		Key string `json:"key"`
-	}](t, created)
+	issue := apitest.DecodeBody[model.Issue](t, created)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -1386,7 +1383,7 @@ func TestConcurrentPartialUserStateUpdatesPreserveFields(t *testing.T) {
 		}
 	}
 	stateResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/state", nil, "alice")
-	state := apitest.DecodeBody[map[string]core.UserIssueStateForTest](t, stateResponse)
+	state := apitest.DecodeBody[api.UserStateForTest](t, stateResponse)
 	if !state[issue.Key].Pinned || state[issue.Key].LastReadSeq != 7 {
 		t.Fatalf("user state: got %#v, want pinned with last_read_seq 7", state[issue.Key])
 	}

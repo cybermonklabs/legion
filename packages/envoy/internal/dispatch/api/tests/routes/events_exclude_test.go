@@ -41,7 +41,11 @@ func appendFeedEvents(t *testing.T, database *store.Store, owner model.Event, ty
 		event := owner
 		event.Type = kind
 		event.Actor = model.Actor{Kind: "session", ID: "seed-session-0123456789"}
-		event.Payload = map[string]any{"n": index}
+		stored, err := model.DecodeEventPayload(kind, []byte(`{}`))
+		if err != nil {
+			t.Fatalf("decode %s event %d: %v", kind, index, err)
+		}
+		event.Payload = model.DecodedEventPayload(model.Event{Payload: stored})
 		written, err := broker.Append(ctx, tx, event)
 		if err != nil {
 			t.Fatalf("append %s event %d: %v", kind, index, err)
@@ -306,7 +310,7 @@ func TestIssueHistoryCanReadAndExcludeAStoredTargetReconciliation(t *testing.T) 
 		var err error
 		reconciliation, err = deps.Events.Append(t.Context(), tx, model.Event{
 			IssueKey: &issue.Key, Type: "workflow.task.dependency_changed",
-			Actor: model.Actor{Kind: "system", ID: "dispatch-outbox"}, Payload: map[string]any{"pending": true},
+			Actor: model.Actor{Kind: "system", ID: "dispatch-outbox"}, Payload: model.WorkflowTaskDependencyChangedEventPayload{Pending: true},
 		})
 		return err
 	}); err != nil {
