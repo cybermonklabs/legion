@@ -207,6 +207,10 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			declareClickHouseDurable(t, nats)
 			page := writeLanePage(t, "/assets/index-twobuild-earlier.js")
 			options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page}
+			options.StartupMeasurement = "solo template"
+			if seed {
+				options.StartupMeasurement = "combined template"
+			}
 			var p *dispatchProcess
 			if step.binary.input == (twoBuildInput{}) {
 				options.Binary = step.binary.path
