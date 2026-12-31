@@ -91,6 +91,8 @@ ORDER_TESTS = [
     "TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfTwoCopiesUnderTwoFramesAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartTwoAsTheOracleDoes",
 ]
 
 RESTART_WALKS = [
@@ -133,6 +135,7 @@ ORDER_NORACE_TESTS = [
     "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterANoticePartTwoAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbePartTwoAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitPartTwoAsTheOracleDoes",
+    "TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesPartTwoAsTheOracleDoes",
 ]
 
 def listener_notice_previous(name):

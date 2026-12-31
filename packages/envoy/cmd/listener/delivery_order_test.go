@@ -1452,18 +1452,35 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesToAClientWithoutItsHostAsTheOracleDo
 		features: orderRemoving | orderRestartingClient | orderClosing, roles: []bool{true}}, 21_700)
 }
 
-// Three copies under separate frames must match the oracle, including forgotten notice tokens.
-func TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes(t *testing.T) {
-	t.Parallel()
+func playThreeFramesOrders(t *testing.T, cut bool, place, parts int) {
+	t.Helper()
 	scope, floor := orderScope{copies: 3, frames: 3, plain: true, firstHandling: true, extras: 1, breaks: 1, features: orderRemoving,
 		roles: []bool{true}}, 136_000
-	if raceEnabled || testing.Short() {
+	if cut {
 		scope.chosen, scope.firstHandling, floor = [][]orderCopy{
 			{{frame: 0, notice: true}, {frame: 1, notice: true}, {frame: 2, notice: true}},
 			{{frame: 0, notice: true}, {frame: 1}, {frame: 2, notice: true}},
 		}, false, 18_000
 	}
-	checkOrderScope(t, scope, floor)
+	playOrders(t, scope, floor, place, parts)
+}
+
+// Three copies under separate frames must match the oracle, including forgotten notice tokens.
+func TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		playThreeFramesOrders(t, true, 0, 1)
+		return
+	}
+	playThreeFramesOrders(t, raceEnabled, 0, 2)
+}
+
+func TestTheRelayCountsEveryOrderOfThreeCopiesUnderThreeFramesPartTwoAsTheOracleDoes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the original case checks the complete short scope")
+	}
+	t.Parallel()
+	playThreeFramesOrders(t, raceEnabled, 1, 2)
 }
 
 // A copy the relay's run had pulled when a removal or a sweep dropped its message must match the
@@ -1497,9 +1514,12 @@ func threeCopyFailureScopes() []orderScope {
 	}
 }
 
-// Three-copy orders with naks, withheld answers, failed publishes and progress must match the oracle.
-func TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesAsTheOracleDoes(t *testing.T) {
-	t.Parallel()
+type orderCut struct {
+	scope orderScope
+	floor int
+}
+
+func threeCopyFailureCuts() []orderCut {
 	edge := []orderEvent{
 		{kind: orderAnswered, answer: orderAnswer{reply: bus.RelayReplyDone}, withheld: orderWithheldAnswer, reason: withheldProjectNotHeld},
 		{kind: orderAnswered, answer: orderAnswer{reply: bus.RelayReplyNak}, withheld: orderWithheldAnswer, reason: withheldNotInProject},
@@ -1514,15 +1534,32 @@ func TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPu
 	handled := []orderCopy{{frame: 0, firstHandling: true}, {frame: 1, firstHandling: true}, {frame: 2, firstHandling: true}}
 	noticeLast := []orderCopy{{frame: 0}, {frame: 1}, {frame: 2, notice: true}}
 	whole := []orderCopy{{frame: 0}, {frame: 1}, {frame: 2}}
-	receiptFailing := func(scope orderScope) orderScope {
-		scope.receiptFails = 1
-		return scope
+	receiptFailing := cut(whole, 2, 0, orderFailingHost, nil)
+	receiptFailing.receiptFails = 1
+	return []orderCut{
+		{cut(noticeFirst, 2, 1, orderClosing, edge), 17_500},
+		{cut(handled, 2, 0, orderProgressing, edge[:1]), 7_700},
+		{cut(noticeLast, 1, 1, orderFailing, edge[:1]), 3_300},
+		{receiptFailing, 1_200},
 	}
-	if raceEnabled || testing.Short() {
-		checkOrderScope(t, cut(noticeFirst, 2, 1, orderClosing, edge), 17_500)
-		checkOrderScope(t, cut(handled, 2, 0, orderProgressing, edge[:1]), 7_700)
-		checkOrderScope(t, cut(noticeLast, 1, 1, orderFailing, edge[:1]), 3_300)
-		checkOrderScope(t, receiptFailing(cut(whole, 2, 0, orderFailingHost, nil)), 1_200)
+}
+
+func checkOrderCuts(t *testing.T, cuts []orderCut) {
+	t.Helper()
+	for _, cut := range cuts {
+		checkOrderScope(t, cut.scope, cut.floor)
+	}
+}
+
+// Three-copy orders with naks, withheld answers, failed publishes and progress must match the oracle.
+func TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesAsTheOracleDoes(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		checkOrderCuts(t, threeCopyFailureCuts())
+		return
+	}
+	if raceEnabled {
+		checkOrderCuts(t, threeCopyFailureCuts()[:1])
 		return
 	}
 	checkOrderScope(t, threeCopyFailureScopes()[0], 130_300)
@@ -1584,7 +1621,14 @@ func recordsLimitScope(extras int) orderScope {
 		forgets: []orderEventKind{orderRestartAtFloor}}
 }
 
-const recordsLimitCutFloor = 43_000
+func playRecordsLimitOrders(t *testing.T, cut bool, place, parts int) {
+	t.Helper()
+	extras, floor := 3, 152_000
+	if cut {
+		extras, floor = 2, 43_000
+	}
+	playOrders(t, recordsLimitScope(extras), floor, place, parts)
+}
 
 // Answers to and copies of an acknowledged message that left the record at its limit must match the
 // oracle.
@@ -1596,10 +1640,10 @@ func TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitAsTheO
 		checkOrderScope(t, evicted, 2_500)
 	}
 	if testing.Short() {
-		checkOrderScope(t, recordsLimitScope(2), recordsLimitCutFloor)
+		playRecordsLimitOrders(t, true, 0, 1)
 		return
 	}
-	checkOrderPart(t)
+	playRecordsLimitOrders(t, raceEnabled, 0, 2)
 }
 
 func TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitPartTwoAsTheOracleDoes(t *testing.T) {
@@ -1607,7 +1651,7 @@ func TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitPartTw
 		t.Skip("the original case checks the complete short scope")
 	}
 	t.Parallel()
-	checkOrderPart(t)
+	playRecordsLimitOrders(t, raceEnabled, 1, 2)
 }
 
 // Two whole copies must match the oracle through client replacement, reconnect, sweep and close.
