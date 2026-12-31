@@ -3,6 +3,7 @@ package docs
 import (
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -161,7 +162,7 @@ func (u uploadAnchors) placesOf(lies []pmdoc.BlockSpan, spans map[*pmdoc.Node]pm
 		if !placed || index > 0 && !followsIn(order, standing[index-1].Node, stand) {
 			return nil, nil
 		}
-		unchanged = unchanged && same
+		unchanged = unchanged && same && strings.HasPrefix(pmdoc.QuotableText(block.Node), pmdoc.QuotableText(span.Node))
 		standing = append(standing, span)
 	}
 	last := len(lies) - 1

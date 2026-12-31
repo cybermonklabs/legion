@@ -369,6 +369,24 @@ func TestKeepMarksWithinTakesAMarkOffAllOtherText(t *testing.T) {
 	}
 }
 
+func TestSameWordsLeavesOutAMarkedPieceWithoutText(t *testing.T) {
+	t.Parallel()
+	marked := func(text string) *Node { return &Node{Type: "text", Text: text, Marks: []Mark{placeMark}} }
+	doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{marked(""), {Type: "text", Text: "a "}, marked("blue")}}}}
+	pieces, err := NewPlaceFinder(NewQuoteFinder(doc), []PlaceRow{{Mark: MarkRef{Type: "proofComment", ID: "c1"}}}).Pieces(MarkRef{Type: "proofComment", ID: "c1"})
+	if err != nil || len(pieces) != 1 || len(pieces[0].Marked) != 2 {
+		t.Fatalf("the marked pieces are %+v, %v, want one paragraph with two", pieces, err)
+	}
+	other := placeLayout("x:Now a blue sky")
+	ranges, err := NewQuoteFinder(doc).SameWords(pieces[0].Range, pieces[0].Marked, NewQuoteFinder(other), Range{From: 5, To: 11})
+	if err != nil {
+		t.Fatalf("find the same words: %v", err)
+	}
+	if want := []Range{{From: 7, To: 11}}; !slices.Equal(ranges, want) {
+		t.Errorf("the pieces have the ranges %v in the other text, want %v", ranges, want)
+	}
+}
+
 func placeTable(id string, rows ...string) *Node {
 	table := &Node{Type: "table"}
 	table.Attrs.BlockID = Some(id)

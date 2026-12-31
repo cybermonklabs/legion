@@ -527,6 +527,39 @@ func TestAnUploadKeepsTheCommentOnItsOwnPlace(t *testing.T) {
 	})
 }
 
+func TestAnUploadReadsTheWordsUnderTheMarkOfACodeBlock(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	for _, kind := range []onePlaceKind{onePlaceOpenComment, onePlaceInsert} {
+		for _, row := range []struct{ name, language, code, left string }{
+			{"its language on two lines", "go\nrest", "rest\nalpha beta gamma", "rest\nalpha  gamma"},
+			{"its language on one line", "go", "alpha beta gamma", "alpha  gamma"},
+		} {
+			t.Run(kind.name+", "+row.name, func(t *testing.T) {
+				d := newOnePlaceDocument(t, service, "Intro.\n\n```go\nalpha beta gamma\n```\n\nTail.\n", "beta", kind)
+				d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) {
+					tree.Children[1].Attrs.Core = pmdoc.CodeBlockAttrs{Language: pmdoc.Some(row.language)}
+				})
+				d.upload(t, "Tail.", "Tail, changed.")
+				tree := liveTree(t, service, d.artifactID)
+				ref := pmdoc.MarkRef{Type: string(kind.mark), ID: d.anchors[0].id}
+				if code, marked := pmdoc.TextContent(tree.Children[1]), pmdoc.FindMarks(tree, []pmdoc.MarkRef{ref})[ref].Quote; code != row.code || marked != "beta" {
+					t.Fatalf("after the upload the code is %q and the mark stands on %q, want %q and %q", code, marked, row.code, "beta")
+				}
+				if kind.suggests == "" {
+					return
+				}
+				if err := d.reject(model.Actor{Kind: "user", ID: "bob"}); err != nil {
+					t.Fatalf("reject the insert: %v", err)
+				}
+				if code := pmdoc.TextContent(liveTree(t, service, d.artifactID).Children[1]); code != row.left {
+					t.Errorf("after the reject the code is %q, want %q", code, row.left)
+				}
+			})
+		}
+	}
+}
+
 func TestTheAnchorBlockBackfillPinsOnlyTheCommentsOwnPlace(t *testing.T) {
 	t.Parallel()
 	service := newOnePlaceService(t)

@@ -107,7 +107,7 @@ func (f *PlaceFinder) Pieces(mark MarkRef) ([]PlacePart, error) {
 }
 
 // SameWords returns the ranges that own, stretches of the text of f in from, have in the text of other in to, which holds
-// the same words. It returns nil where the two texts are not of one length.
+// the same words. It leaves out a stretch without text, and returns nil where the two texts are not of one length.
 func (f *QuoteFinder) SameWords(from Range, own []Range, other *QuoteFinder, to Range) ([]Range, error) {
 	words, err := f.textIn(from)
 	if err != nil {
@@ -117,11 +117,13 @@ func (f *QuoteFinder) SameWords(from Range, own []Range, other *QuoteFinder, to 
 	if err != nil || len(words.positions) != len(same.positions) {
 		return nil, err
 	}
-	ranges := make([]Range, len(own))
-	for index, stretch := range own {
+	ranges := make([]Range, 0, len(own))
+	for _, stretch := range own {
 		first, _ := slices.BinarySearch(words.positions, stretch.From)
 		after, _ := slices.BinarySearch(words.positions, stretch.To)
-		ranges[index] = Range{From: same.positions[first], To: same.positions[after-1] + 1}
+		if first < after {
+			ranges = append(ranges, Range{From: same.positions[first], To: same.positions[after-1] + 1})
+		}
 	}
 	return ranges, nil
 }
