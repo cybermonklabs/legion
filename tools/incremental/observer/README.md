@@ -332,6 +332,11 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
 - **The terminal.** A unit that opens the terminal of its session for reading runs each time while a terminal is there: what somebody
   types is in no record, and the recorder does not stop at a `read`, so it can not tell whether the unit only asked for the size.
   Without a terminal, as in CI, the unit is kept. One that opens it only for writing is kept while its size stays the same.
+- **A file to which others give names.** A build machine makes the tree of each action from hard links to the same files. That moves the
+  time of the last change of a file, and nobody writes to it. So a file with more than one name that the user of the work can not write
+  to is read before the work reads it, and read again where that time moved. With the same content it is the same file. What this can not
+  see: somebody with other rights writes into such a file while the unit runs, and puts back both the old content and the time of the
+  last write.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
   just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
   kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than
