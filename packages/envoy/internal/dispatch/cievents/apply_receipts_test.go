@@ -2,13 +2,16 @@ package cievents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -16,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestReceiptsOfABatchAreStoredAsOneByOne applies a batch of receipts in one insert and one by one,
@@ -213,5 +217,107 @@ func TestTheRepairGetsNoLockOfABatchThatGoesIn(t *testing.T) {
 	}
 	if keys := granted(); len(keys) != 1 {
 		t.Errorf("after the batch the repair gets the locks %q, want the object's", keys)
+	}
+}
+
+// TestABatchAndTheRepairDoNotDeadlockOverTheirReceipts lets the repair and a batch wait at the same
+// time for the locks of the same two claimed objects, whose receipts stand in the batch in the
+// opposite order of their lock keys, and wants both to end.
+// The case that takes the batch's locks one by one, in the order of its receipts, is the control: it
+// ends in a deadlock.
+func TestABatchAndTheRepairDoNotDeadlockOverTheirReceipts(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		take func(ctx context.Context, tx pgx.Tx, batch []Message, keys []string) error
+		want string
+	}{
+		"the batch as it is applied": {take: func(ctx context.Context, tx pgx.Tx, batch []Message, _ []string) error {
+			applied, err := applyReceipts(ctx, tx, batch)
+			if err == nil && (!applied[0].Changed || !applied[1].Changed) {
+				err = fmt.Errorf("the batch stored %+v, want both receipts", applied)
+			}
+			return err
+		}},
+		"one lock after the other": {want: pgerrcode.DeadlockDetected, take: func(ctx context.Context, tx pgx.Tx, _ []Message, keys []string) error {
+			for _, key := range keys {
+				if err := lockReceiptObject(ctx, tx, key); err != nil {
+					return err
+				}
+			}
+			return nil
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx, pool := t.Context(), storetest.Open(t).Pool
+			repair := &RepairStep{Publisher: &lanerepair.Publisher{}}
+			stream := repair.Publisher.CopyStream()
+			objects := map[string]lanerepair.Object{}
+			var keys []string
+			for _, id := range []int64{91, 92} {
+				object := lanerepair.Object{Kind: contracts.GithubCheckRun, Repo: "octo-org/octo-repo", HeadSHA: readerSHA, ID: id}
+				key := receiptLockKey(stream, 700, object)
+				objects[key], keys = object, append(keys, key)
+				if _, err := pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt,
+						delivery_guid, stream_epoch, raw_seq, received_at, claimed_through, answered_through, receipt_seq, raw_stream, claimed_at)
+					values ($1, 1, $2, 'check_run', $3, '', 0, 'claimed-' || $3::bigint, 700, 20, now(), 40, 0, $3, $4, now())`,
+					object.Repo, readerSHA, id, stream); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := pool.QueryRow(ctx, `select array_agg(key order by hashtextextended('ci-loss:' || key, 0) desc) from unnest($1::text[]) as k(key)`,
+				keys).Scan(&keys); err != nil {
+				t.Fatal(err)
+			}
+			var batch []Message
+			for i, key := range keys {
+				batch = append(batch, Message{PublishedAt: time.Now(), StreamSeq: uint64(1000 + i), Receipt: &contracts.GitHubCIReceipt{
+					Repository: contracts.GitHubCIReceiptRepository{FullName: objects[key].Repo, ID: 1}, HeadSHA: readerSHA, Kind: objects[key].Kind,
+					ObjectID: uint64(objects[key].ID), DeliveryGUID: fmt.Sprintf("new-%d", i), RawStream: stream, RawSequence: uint64(50 + i), RawEpoch: 700,
+				}})
+			}
+
+			gate, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = gate.Rollback(context.WithoutCancel(ctx)) }()
+			if err := lockReceiptObject(ctx, gate, keys[1]); err != nil {
+				t.Fatal(err)
+			}
+			ended := make(chan error, 2)
+			start := func(who string, waiting int, take func(tx pgx.Tx) error) {
+				go func() { ended <- pgx.BeginFunc(ctx, pool, take) }()
+				testwait.Until(t, who+" to wait for a lock", func() (int, bool) {
+					var blocked int
+					if err := pool.QueryRow(ctx, `select count(*) from pg_locks l join pg_database d on d.oid = l.database
+						where d.datname = current_database() and l.locktype = 'advisory' and not l.granted`).Scan(&blocked); err != nil {
+						t.Fatal(err)
+					}
+					return blocked, blocked == waiting
+				})
+			}
+			start("the repair", 1, func(tx pgx.Tx) error {
+				return repair.lockReceiptObjects(ctx, tx, 700, []lanerepair.Object{objects[keys[1]], objects[keys[0]]})
+			})
+			start("the batch", 2, func(tx pgx.Tx) error { return test.take(ctx, tx, batch, keys) })
+			if err := gate.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var codes []string
+			for range 2 {
+				err := testwait.Receive(t, "the repair and the batch to end", ended)
+				var refused *pgconn.PgError
+				switch {
+				case errors.As(err, &refused):
+					codes = append(codes, refused.Code)
+				case err != nil:
+					t.Error(err)
+				}
+			}
+			if want := slices.DeleteFunc([]string{test.want}, func(code string) bool { return code == "" }); !slices.Equal(codes, want) {
+				t.Errorf("the repair and the batch end with the SQLSTATEs %q, want %q", codes, want)
+			}
+		})
 	}
 }
