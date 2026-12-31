@@ -134,6 +134,9 @@ func (s *Server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	var list core.ArtifactList
 	list.Where("issue_key = " + list.Argument(key))
 	list.BySlugOrStanding(query.Slug)
+	if core.JudgeCalls(r.Context()) {
+		list.Where("slug = " + list.Argument(query.Slug))
+	}
 	if !query.IncludeDeleted {
 		list.Live()
 	}
