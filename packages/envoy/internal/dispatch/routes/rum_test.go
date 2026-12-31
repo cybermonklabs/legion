@@ -3,6 +3,7 @@ package routes
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
@@ -225,6 +229,76 @@ func TestRUMForwardRejectsWithoutContactingIntake(t *testing.T) {
 	}
 }
 
+type meanwhile func()
+
+func (happens meanwhile) Read([]byte) (int, error) {
+	happens()
+	return 0, io.EOF
+}
+
+// A forward judges its person once their body is in: one whose body ends after their sign-in did is
+// refused and reaches no intake, and the same body as late under a live sign-in reaches it.
+//
+// Control: the person judged before the body alone is forwarded in both rows.
+func TestRUMForwardJudgesItsPersonAfterItsBody(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name            string
+		ends            func(*memorySessionStore, *memoryPeopleStore) error
+		status, forward int
+	}{
+		{"signed in", nil, http.StatusAccepted, 1},
+		{"signed out", func(sessions *memorySessionStore, _ *memoryPeopleStore) error {
+			return sessions.RevokeSessions(context.Background(), testRUMPerson)
+		}, http.StatusUnauthorized, 0},
+		{"membership ended", func(_ *memorySessionStore, people *memoryPeopleStore) error {
+			return people.End(context.Background(), testRUMPerson)
+		}, http.StatusUnauthorized, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			capture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(http.StatusAccepted)
+			}))
+			t.Cleanup(capture.Close)
+			sessions := &memorySessionStore{generations: map[string]int64{testRUMPerson: 0}}
+			people := newMemoryPeople()
+			if err := people.SignIn(t.Context(), testRUMPerson, "refresh-token", ""); err != nil {
+				t.Fatal(err)
+			}
+			handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+				options.Sessions = sessions
+				options.Identity = identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Membership: &identity.Membership{People: people}}
+				options.RUM = rumFixtureConfig(t, capture)
+				options.ServerURL = testRUMDispatchOrigin
+			})
+			cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(testRUMPerson, 0, testSigningKey, false))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, testRUMForwardURL+rumForwardTarget("/api/v2/rum"), io.MultiReader(strings.NewReader(`{"type":"view"`), meanwhile(func() {
+				if row.ends != nil {
+					if err := row.ends(sessions, people); err != nil {
+						t.Error(err)
+					}
+				}
+			}), strings.NewReader("}")))
+			request.Header.Set("Origin", testRUMDispatchOrigin)
+			request.AddCookie(cookie)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != row.status || int(calls.Load()) != row.forward {
+				t.Errorf("the forward: %d %s and %d requests at the intake, want %d and %d", response.Code, response.Body, calls.Load(), row.status, row.forward)
+			}
+			if named := response.Header().Values(callerheadertest.Header); (len(named) == 0) != (row.ends != nil) {
+				t.Errorf("the forward's answer names the caller %v, want one only while the sign-in lives", named)
+			}
+		})
+	}
+}
+
 func TestRUMForwardReturnsRedirectWithoutFollowingIt(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
@@ -247,6 +321,34 @@ func TestRUMForwardReturnsRedirectWithoutFollowingIt(t *testing.T) {
 	handler.ServeHTTP(response, req)
 	if response.Code != http.StatusTemporaryRedirect || response.Header().Get("Location") != "" || calls.Load() != 1 {
 		t.Fatalf("got status %d after %d intake calls; want 307 without redirecting the forward or browser", response.Code, calls.Load())
+	}
+}
+
+func TestRUMForwardAnswersTheIntakesRefusalAsItsOwnProblem(t *testing.T) {
+	t.Parallel()
+	const status, words = http.StatusServiceUnavailable, "the intake's own words"
+	capture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, words, status)
+	}))
+	t.Cleanup(capture.Close)
+	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+		options.RUM = rumFixtureConfig(t, capture)
+	})
+	req := httptest.NewRequest(http.MethodPost, testRUMForwardURL+rumForwardTarget("/api/v2/rum"), strings.NewReader("fixture"))
+	req.Header.Set(identity.UserHeader, testRUMPerson)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	requireCodedRefusal(t, "a batch the intake refuses", response, status, "RUM_INTAKE_REFUSED")
+	var problem dispatchwire.Problem
+	if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil {
+		t.Fatal(err)
+	}
+	if got := response.Header().Get("Content-Type"); got != apirefusal.ProblemContentType ||
+		problem.Type != dispatchwire.ProblemType("RUM_INTAKE_REFUSED") || problem.Status != status {
+		t.Errorf("the refusal is %s %s, want the problem of RUM_INTAKE_REFUSED at %d", got, response.Body, status)
+	}
+	if strings.Contains(response.Body.String(), words) {
+		t.Errorf("the refusal repeats the intake's text: %s", response.Body)
 	}
 }
 

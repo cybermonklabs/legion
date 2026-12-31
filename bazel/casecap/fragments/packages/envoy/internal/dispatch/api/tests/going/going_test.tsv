@@ -64,5 +64,5 @@
 ["TestThePassageIsCutToRunes"]	300
 ["TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas"]	300
 ["TestTheSweepReadsOfTheRunsPastTheHourAreBounded"]	300
-["TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2"]	300
+["TestTheV2ClaimFollowAndResolveCallsRunAgainstV2"]	300
 ["TestTwoWritersAppendingFramesOfOneRunTakeGaplessSequences"]	300

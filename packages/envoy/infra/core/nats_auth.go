@@ -118,18 +118,25 @@ type Rules struct {
 // refuses a whole reload that changes auth_users, so a server takes a level only when it starts. Nil
 // writes none of the three, and 0 writes them: a hub that has had a level is lowered to 0. No
 // aws:Authorization input and no gcp:NatsHub input sets it.
+//
+// PrivateProjectsDaemon names the one user, beside the auth service's, that PrivateProjects takes:
+// the login that daemons share until its key is gone. It holds at most a daemon's rights
+// (natsgrant.Daemon) and two that such a login has kept from earlier daemons, so it reads every
+// message, those of private projects too. Empty, PrivateProjects takes the auth service's user
+// alone. No aws:Authorization input and no gcp:NatsHub input sets it.
 type Authorization struct {
-	Users               []User          `json:"users"`
-	NoAuthUser          string          `json:"noAuthUser"`
-	StaticUsersTCPOnly  bool            `json:"-"`
-	Callout             *AuthCallout    `json:"callout"`
-	PrivateProjects     bool            `json:"privateProjects"`
-	StreamsOperatorMade bool            `json:"-"`
-	Layout              natslayout.Step `json:"-"`
-	EdgeMachines        []string        `json:"-"`
-	Held                bool            `json:"-"`
-	StaticPublishDeny   []string        `json:"-"`
-	LoginLevel          *int            `json:"-"`
+	Users                 []User          `json:"users"`
+	NoAuthUser            string          `json:"noAuthUser"`
+	StaticUsersTCPOnly    bool            `json:"-"`
+	Callout               *AuthCallout    `json:"callout"`
+	PrivateProjects       bool            `json:"privateProjects"`
+	PrivateProjectsDaemon string          `json:"-"`
+	StreamsOperatorMade   bool            `json:"-"`
+	Layout                natslayout.Step `json:"-"`
+	EdgeMachines          []string        `json:"-"`
+	Held                  bool            `json:"-"`
+	StaticPublishDeny     []string        `json:"-"`
+	LoginLevel            *int            `json:"-"`
 }
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
@@ -204,6 +211,26 @@ func (a Authorization) validateFallback() error {
 	return nil
 }
 
+func (a Authorization) validateFallbackScope() error {
+	if a.NoAuthUser == "" {
+		return nil
+	}
+	u, _ := a.user(a.NoAuthUser)
+	for _, d := range []struct {
+		field string
+		rules *Rules
+	}{{"publish", u.Publish}, {"subscribe", u.Subscribe}} {
+		for i, entry := range d.rules.Allow {
+			subject, _, _ := strings.Cut(entry, " ")
+			first, _, _ := strings.Cut(subject, ".")
+			if first == "*" || first == ">" {
+				return InputErrorf("authorization", "authorization.noAuthUser %q: %s.allow[%d] %q must start with a literal subject token", u.Name, d.field, i, entry)
+			}
+		}
+	}
+	return nil
+}
+
 func (a Authorization) user(name string) (User, bool) {
 	for _, u := range a.Users {
 		if u.Name == name {
@@ -239,6 +266,9 @@ func (a Authorization) seedField() string {
 	}
 	if bus.HoldsSeed(a.NoAuthUser) {
 		return "noAuthUser"
+	}
+	if bus.HoldsSeed(a.PrivateProjectsDaemon) {
+		return "privateProjectsDaemon"
 	}
 	if a.Callout != nil {
 		return a.Callout.seedField()
@@ -501,7 +531,19 @@ func (a Authorization) StartScript(configHeader, serverArgs []string, configPath
 	return a.startScriptUsing(configHeader, serverArgs, configPath, Authorization.render)
 }
 
+// AWSStartScript renders the AWS NATS TCP startup script with authorization and a scoped fallback.
+func (a *Authorization) AWSStartScript(configHeader, serverArgs []string, configPath string) (string, error) {
+	return a.startScript(configHeader, serverArgs, configPath, Authorization.render, true)
+}
+
 func (a Authorization) startScriptUsing(configHeader, serverArgs []string, configPath string, render func(Authorization, []string) string) (string, error) {
+	return a.startScript(configHeader, serverArgs, configPath, render, false)
+}
+
+func (a *Authorization) startScript(configHeader, serverArgs []string, configPath string, render func(Authorization, []string) string, requireScopedFallback bool) (string, error) {
+	if a == nil {
+		return "", InputErrorf("authorization", "authorization is required for the NATS client port")
+	}
 	granted, err := a.validated()
 	if err != nil {
 		return "", InputErrorf("authorization", "authorization: %w", err)
@@ -530,6 +572,11 @@ func (a Authorization) startScriptUsing(configHeader, serverArgs []string, confi
 	}
 	if err := RenderedHubConfigRefusal(config, nil); err != nil {
 		return "", err
+	}
+	if requireScopedFallback {
+		if err := granted.validateFallbackScope(); err != nil {
+			return "", err
+		}
 	}
 	command := append([]string{"nats-server", "--config", configPath}, serverArgs...)
 	return "set -eu; printf '%s' " + ShellQuote(config) + " > " + ShellQuote(configPath) + "; exec " + ShellJoin(command), nil

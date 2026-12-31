@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
@@ -33,11 +34,16 @@ import (
 type Store struct {
 	Pool *Pool
 	storeSettings
-	ranking              atomic.Pointer[SearchRanking]
-	searchItemsQueueRows atomic.Int64
-	recipientsCatchUp    recipientsCatchUp
-	system               *Store
-	owable               struct {
+	ranking                    atomic.Pointer[SearchRanking]
+	searchItemsQueueRows       atomic.Int64
+	searchItemsQueueFiles      atomic.Int64
+	searchItemsQueueFilesFirst atomic.Bool
+	searchIndexesMissing       atomic.Pointer[searchIndexesMissingSince]
+	recipientsCatchUp          recipientsCatchUp
+	processNamed               sync.Once
+	processName                string
+	system                     *Store
+	owable                     struct {
 		once    sync.Once
 		indexes []OwableIndex
 		err     error
@@ -47,12 +53,13 @@ type Store struct {
 type storeSettings struct {
 	TextVersionsReachMargin        time.Duration
 	SearchItemsWorkerIdle          time.Duration
+	FileSearch                     FileSearch
 	searchIndexStepTimeout         time.Duration
 	searchIndexStepLockTimeout     time.Duration
-	searchIndexStepIdleTimeout     time.Duration
 	beforeSearchIndexStepCommit    func(ctx context.Context, tx pgx.Tx) error
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
+	readRoleName                   string
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	searchIndexHooks               searchIndexHooks
@@ -74,6 +81,7 @@ func (s *Store) RequestStore(pool *Pool) *Store {
 		Pool: pool,
 		storeSettings: storeSettings{
 			TextVersionsReachMargin: s.TextVersionsReachMargin,
+			FileSearch:              s.FileSearch,
 			locking:                 s.locking,
 		},
 		system: s,
@@ -115,10 +123,6 @@ type openOptions struct {
 	roles               roles.Set
 	sizes               PoolSizes
 	leaseCallers        *LeaseCallers
-	budget              int
-	hasBudget           bool
-	maxConnIdleTime     time.Duration
-	hasMaxConnIdleTime  bool
 	idleSessionEnded    func(EndedSession)
 	largeTableBytes     int64
 	hasLargeTableBytes  bool
@@ -127,6 +131,7 @@ type openOptions struct {
 	hasIndexBuildBudget bool
 	retired             []string
 	decorators          []Decorator
+	hooks               openHooks
 }
 
 func WithRoles(set roles.Set) OpenOption {
@@ -139,20 +144,6 @@ func WithPoolSizes(sizes PoolSizes) OpenOption {
 
 func WithLeaseCallers(callers *LeaseCallers) OpenOption {
 	return func(o *openOptions) { o.leaseCallers = callers }
-}
-
-func WithPoolBudget(budget int) OpenOption {
-	return func(options *openOptions) {
-		options.budget = budget
-		options.hasBudget = true
-	}
-}
-
-func WithMaxConnIdleTime(idle time.Duration) OpenOption {
-	return func(options *openOptions) {
-		options.maxConnIdleTime = idle
-		options.hasMaxConnIdleTime = true
-	}
 }
 
 // WithIdleSessionEnded calls ended each time a connection of the store's pools reads that Postgres ended its session for
@@ -179,16 +170,9 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if err := poolTable[sharedPool].checkRoles(options.roles); err != nil {
 		return nil, err
 	}
-	sizes := options.sizes.effective(options.roles)
-	if options.hasBudget {
-		scaled, err := ScaledPoolSizes(options.budget)
-		if err != nil {
-			return nil, err
-		}
-		sizes = sizes.within(scaled)
-	}
-	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
-		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
+	sizes, err := options.hooks.sizes(options.sizes.effective(options.roles))
+	if err != nil {
+		return nil, err
 	}
 	if options.hasLargeTableBytes && options.largeTableBytes <= 0 {
 		return nil, fmt.Errorf("store.WithLargeTableBytes(%d): the large-table bound is a positive count of bytes", options.largeTableBytes)
@@ -239,10 +223,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		return nil, fmt.Errorf("the connection config (%s, PGAPPNAME or PGOPTIONS) sets application_name to %s, by a parameter of that name in any letter case or by a -c or -- switch of options, the name Dispatch reserves for the background index build's own session (store.IndexBuildApplication), which a migration run cancels where it holds a lock the run waits for; set another application_name", DSNSetting, IndexBuildApplication)
 	}
 	config.MaxConns = int32(sizes[sharedPool])
-	if options.maxConnIdleTime > 0 {
-		config.MaxConnIdleTime = options.maxConnIdleTime
-		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
-	}
+	options.hooks.configure(config)
 	cancels := &poolCancels{}
 	cancels.countAs(poolTable[sharedPool].Name, config)
 	onPgError := config.ConnConfig.OnPgError
@@ -295,27 +276,38 @@ func applySessionSettings(config *pgx.ConnConfig) {
 }
 
 // PoolConfig is the configuration the store opens its pools from, on databaseURL. Each session
-// starts with jit off. Where the client of a request ends it while one of the request's statements
-// runs (accesslog.ClientEnded), each connection cancels that statement and keeps the connection by
-// the rule of AbortedStatementBound; any other ended context closes the connection, as pgx does.
-// The health, room-appends, listen and lease pools keep pgx's close.
+// starts with jit off. Each connection carries the lock registry's tracer and write clock
+// (advisorystore.TracePool), which time each take through the registry on it, and records its
+// session's default statement_timeout as it connects (recordDefaultStatementTimeout). Where the
+// client of a request ends it while one of the request's statements runs (accesslog.ClientEnded),
+// each connection cancels that statement and keeps the connection by the rule of
+// AbortedStatementBound; any other ended context closes the connection, as pgx does. The health,
+// room-appends, listen and lease pools keep pgx's close.
 func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
+	advisorystore.TracePool(config)
+	advisorystore.RefreshLiftedPrepares(config.ConnConfig)
 	config.ConnConfig.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config.ConnConfig)
 	cancelOnRequestAbort(config)
 	return config, nil
 }
 
+// ConnConfig is the configuration of one connection to Dispatch's database at databaseURL. The
+// connection carries the lock registry's tracer and write clock (advisorystore.TraceConn), which
+// time each take through the registry on it, and records its session's default
+// statement_timeout as it connects (recordDefaultStatementTimeout).
 func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
+	advisorystore.TraceConn(config)
+	advisorystore.RefreshLiftedPrepares(config)
 	config.AfterConnect = recordDefaultStatementTimeout
 	applySessionSettings(config)
 	return config, nil
@@ -364,6 +356,7 @@ func (s *Store) MigrateSetOn(ctx context.Context, set fs.FS, c clock.Clock, lock
 func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Duration) *Store {
 	on := &Store{Pool: s.Pool, storeSettings: s.storeSettings, system: s.system}
 	on.ranking.Store(s.ranking.Load())
+	on.searchIndexesMissing.Store(s.missingSince())
 	on.locking.Clock = c
 	on.locking.Timeout = lockTimeout
 	on.locking.IndexBuildTimeout = lockTimeout
@@ -603,6 +596,11 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, err
 		}
 		plan = pgmigrate.PlanRun(migrations, recorded, selected)
+	}
+	if len(plan.Steps) > 0 && recorded[readRoleMigration] {
+		if err := s.ensureReadRole(ctx, run); err != nil {
+			return applied, err
+		}
 	}
 	step := &indexBuildStep{budget: s.budget}
 	for _, migration := range plan.Steps {
@@ -860,7 +858,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 				return executeError{err}
 			}
 		}
-		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
+		if err := quietly(ctx, tx, migration.Version, func() error {
+			return locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect)
+		}); err != nil {
 			return executeError{err}
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)

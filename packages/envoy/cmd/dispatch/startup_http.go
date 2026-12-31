@@ -4,19 +4,21 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -29,6 +31,7 @@ import (
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/listenfd"
@@ -111,6 +114,33 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe)
 }
 
+const slashRequeueLine = "dispatch: queued the search items named with a '/' again, for the worker to write as this build names them"
+
+func agreedOnBuild(commit string, cutover func(context.Context, pgx.Tx) (func(), error)) func(context.Context, pgx.Tx) (func(), error) {
+	return func(ctx context.Context, tx pgx.Tx) (func(), error) {
+		queued, requeue := store.RequeueSlashNamedSearchItems(ctx, tx, commit)
+		handed, err := cutover(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		var committed func()
+		if queued > 0 || handed != nil {
+			committed = func() {
+				if queued > 0 {
+					slog.Info(slashRequeueLine, "rows", queued)
+				}
+				if handed != nil {
+					handed()
+				}
+			}
+		}
+		if requeue != nil {
+			return committed, fmt.Errorf("%w: %w", startup.ErrAgreedUndone, requeue)
+		}
+		return committed, nil
+	}
+}
+
 func (state *startupState) embedderIdentity() string {
 	if state.embedder == nil {
 		return ""
@@ -133,7 +163,7 @@ func (state *startupState) prepareServer() {
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
 		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
-		Agreed: api.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit),
+		Agreed: agreedOnBuild(buildCommit, issues.DeliveryRankCutover(core.Deps{Store: database, Events: state.broker}, buildCommit)),
 	})
 
 	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
@@ -146,15 +176,19 @@ func (state *startupState) prepareServer() {
 			state.exitBoot()
 		}
 	}
+	if moved, refused, err := background.DeliveryChanges.Move(ctx); err != nil {
+		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's moves take them", "error", err)
+	} else if moved > 0 || refused {
+		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved, "rest_waits_for_the_lock", refused)
+	}
 	runner.startJob(jobListenerHub, func() { state.listenerHub.Run(ctx) })
+	runner.startJob(jobEventWakes, func() { state.logWaker.Run(ctx) })
 	serving := state.serving
 	var fillStopped <-chan struct{}
 	if runner.allows(jobKeywordFill) {
 		if boot.SearchFillOff {
 			bounds := searchFillBounds(boot.SearchFillLockTimeout)
-			if boot.SearchFillReadTimeout > 0 {
-				bounds.client = boot.SearchFillReadTimeout
-			}
+			bounds.client = cmp.Or(boot.SearchFillReadTimeout, bounds.client)
 			slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
 				searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
 		} else {
@@ -162,13 +196,12 @@ func (state *startupState) prepareServer() {
 				if err := textversions.Run(ctx, textversions.Config{
 					Leases:         leases.keywordFill,
 					Horizon:        background.EventHorizon(),
-					LoadSignal:     textversions.NewLoadSignal(leases.keywordFill),
-					PauseBackends:  boot.TextFillPauseBackends,
+					Pause:          state.fillPause(leases.keywordFill, keywordPauseLines),
 					Serving:        serving,
 					Events:         textVersionsEventsWake,
 					Released:       textVersionsReleasedWake,
 					StandbyRetry:   boot.SearchFillStandbyRetry,
-					ShortTestHold:  boot.SearchFillShortHold,
+					TestHooks:      boot.searchFillTestHooks(),
 					ReleaseTimeout: boot.SearchFillReleaseTimeout,
 				}); err != nil {
 					slog.Error("dispatch: start the keyword fill", "error", err)
@@ -318,7 +351,7 @@ func (state *startupState) serve() {
 		state.startMeaningVectorIndexBuild()
 		state.startAnnouncer()
 		// kept for one release: decisions-step
-		if !boot.HoldDecisionsStep {
+		if !boot.DecisionsStepHeld() {
 			runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 		}
 	}
@@ -327,6 +360,9 @@ func (state *startupState) serve() {
 		Deps: appCtx.APIDeps(), people: state.people, canRevoke: signIn != nil,
 		issueLeases: leases.jobs[jobIssueAskRepair], retry: boot.BootRepairRetry, leaseInterval: boot.LeaseInterval,
 		repairParentStatuses: boot.MigrateStep,
+	})
+	testerWaitsStopped := runner.startTrackedJob(jobTesterWaitNotices, func() {
+		api.RunTesterWaitNotices(ctx, appCtx.APIDeps(), 0)
 	})
 	upkeepStopped := runner.startTrackedJob(jobSearchUpkeep, func() {
 		select {
@@ -348,6 +384,7 @@ func (state *startupState) serve() {
 		waitCancel()
 		state.waitMergeReads()
 		waitForJob(upkeepStopped)
+		waitForJob(testerWaitsStopped)
 		waitForJob(embeddingStopped)
 		state.waitPush()
 	}
@@ -396,13 +433,8 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 
 func (state *startupState) listen() (net.Listener, error) {
 	listener, err := listenDispatch(state.boot)
-	if err == nil && state.serveFailure {
-		received := make(chan os.Signal, 1)
-		signal.Notify(received, syscall.SIGUSR2)
-		go func() {
-			<-received
-			_ = listener.Close()
-		}()
+	if err == nil {
+		state.holds.failServeOnSignal(listener)
 	}
 	return listener, err
 }

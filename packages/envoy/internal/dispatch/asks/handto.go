@@ -44,5 +44,5 @@ func HandTo(ctx context.Context, u *Unsent, lock store.OwnerLock, id, login stri
 	ask := next.whole()
 	payload := model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, current.scope)
 	payload.ThreadLogins = events.MovedLogins(nil, waitedOn, login)
-	return ask, u.handOut(ask, "ask.asked_of", who, payload, Event{}), nil
+	return ask, handOut(u, ask, model.AskAskedOf, who, payload, Event{}), nil
 }

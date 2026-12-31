@@ -28,8 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -126,7 +126,6 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 		CiStamps:              StampedCIStamps{},
 	})
 	world.Rows = GetRowsOf(ServedRoutes(world.Rig.Served))
-	(*api.ServerReadWorkersForTest(world.Rig.Served)) = &duty.Work{}
 	world.Tracer.WaitWork = world.WaitReadWork
 	return world
 }
@@ -233,21 +232,8 @@ func (w *DriveWorld) startPersonalPair(t *testing.T) {
 
 func (w *DriveWorld) expireLinkedAccount(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
-	connections := store.NewGitHubConnections(w.Raw.Pool, apitest.TestSigningKey)
-	nonce := uuid.NewString()
-	if err := connections.StartLink(ctx, nonce, apitest.DrivePerson, apitest.DrivePrincipal, time.Hour); err != nil {
-		t.Fatalf("start the link of %s's GitHub account: %v", apitest.DrivePerson, err)
-	}
-	claim, err := connections.ClaimLink(ctx, nonce, apitest.DrivePerson, apitest.DrivePrincipal, time.Hour)
-	if err != nil {
-		t.Fatalf("claim the link of %s's GitHub account: %v", apitest.DrivePerson, err)
-	}
-	tokens := githuboauth.Tokens{AccessToken: "replaced-access-token-not-a-secret", RefreshToken: apitest.DriveRefreshToken, AccessExpiresIn: time.Hour, RefreshExpiresIn: apitest.PastTheRun}
-	if err := connections.CompleteLink(ctx, claim, githuboauth.User{ID: 7001, Login: "ada-on-github"}, tokens, nil); err != nil {
-		t.Fatalf("complete the link of %s's GitHub account: %v", apitest.DrivePerson, err)
-	}
-	expired, err := w.Raw.Pool.Exec(ctx, `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'
+	apitest.LinkGitHubAccount(t, w.Raw, apitest.DrivePerson, apitest.DrivePrincipal, "replaced-access-token-not-a-secret", apitest.DriveRefreshToken)
+	expired, err := w.Raw.Pool.Exec(context.Background(), `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'
 		where issuer = $1 and subject = $2`, apitest.DrivePrincipal.Issuer, apitest.DrivePrincipal.Subject)
 	if err != nil || expired.RowsAffected() != 1 {
 		t.Fatalf("expire the access token of %s's linked GitHub account: %d rows (%v)", apitest.DrivePerson, expired.RowsAffected(), err)
@@ -435,7 +421,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		map[string]any{"body": `{"plan":"handed on"}`}, http.StatusCreated)
 	w.Values["handoff"] = IdOf(t, "handoff", handoff)
 	if published := apitest.PutRoleHoldersAs(t, w.Rig.Handler, issue.Key, map[string]any{
-		"holders": []api.IssueRoleHolderForTest{{Role: "implementer", Session: session}}, "actor": daemonActor,
+		"holders": []apiMoveIssues.IssueRoleHolderForTest{{Role: "implementer", Session: session}}, "actor": daemonActor,
 	}); published.Code != http.StatusOK {
 		t.Fatalf("publish the drive issue's role holders: status=%d body=%s", published.Code, published.Body.String())
 	}
@@ -499,7 +485,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	correctedMessage := apitest.CreateIssueMessage(t, w.Rig.Handler, issue.Key, map[string]any{"body": "A message its author corrects."}, alice)
 	w.As(t, alice, http.MethodPatch, "/api/v1/messages/"+correctedMessage.ID, map[string]any{"body": "A message its author corrected."}, http.StatusOK)
 	w.Values["correctedMessage"] = correctedMessage.ID
-	for _, history := range []string{"/api/v1/comments/" + correctedComment.ID + "/history", "/api/v1/messages/" + correctedMessage.ID + "/history"} {
+	for _, history := range []string{"/api/v2/comments/" + correctedComment.ID + "/corrections", "/api/v2/messages/" + correctedMessage.ID + "/corrections"} {
 		if kept := ReadPostHistory(t, w.Rig.Handler, history); len(kept.Entries) != 1 {
 			t.Fatalf("GET %s holds %d kept bodies, want the one the correction kept", history, len(kept.Entries))
 		}

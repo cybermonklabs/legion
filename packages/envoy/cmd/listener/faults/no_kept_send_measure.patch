@@ -1,0 +1,9 @@
+--- a/packages/envoy/cmd/listener/send_role.go
++++ b/packages/envoy/cmd/listener/send_role.go
+@@ -164,6 +164,2 @@
+ 	}
+-	if err := d.keptForwardTooLarge(*item); err != nil {
+-		record.refuseBusUnavailable(w, err)
+-		return
+-	}
+ 	if refusal := keptLaneRefusal(ctx, *d.delivery, item.Role, keep.For); refusal != nil {

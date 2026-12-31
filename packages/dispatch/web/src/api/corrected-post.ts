@@ -4,6 +4,7 @@ import type {
   CommentThreadPage,
   MessageThreadPage,
 } from "@legion/contracts";
+import type { ReferencedByRowsV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type InfiniteData,
   type Mutation,
@@ -43,8 +44,8 @@ import type {
   MyAnswersResponse,
   MyRepliesResponse,
   MyReplyRow,
+  PageOfPersonNode,
   PersonNode,
-  PersonNodes,
   ReferenceLink,
   ReferenceTarget,
   ReplyBlockWithTrees,
@@ -133,13 +134,17 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
         ? markedThreadPage(answer, post)
         : undefined,
   people: (answer, post) =>
-    isPages<PersonNodes>(answer)
+    isPages<PageOfPersonNode>(answer)
       ? markedPages(answer, (page) => markedPersonPage(page, post))
       : undefined,
   "reference-targets": (answer, post) =>
     post.names === undefined
       ? undefined
       : markedNamesRead(answer as ReferenceTargetsAnswer | undefined, post.names, post.mark),
+  "referenced-by": (answer, post) =>
+    isPages<ReferencedByRowsV2>(answer)
+      ? markedPages(answer, (page) => markedReferencedByPage(page, post))
+      : undefined,
   "references to": (answer, post) => markedGraphRead(answer as GraphReferences, post),
   search: (answer, post) => markedSearch(answer as SearchResponse, post),
 };
@@ -239,6 +244,8 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   project: "a project's documents by name, as `artifacts` lists an issue's",
   "project-default-assignees": "each project's default assignee",
   projects: "the projects",
+  "referenced-by-count":
+    "how many rows an issue's Referenced by list holds (`referencedByCountQuery`): a number",
   "references questions": "which asks a source cites, by id (census C.15)",
   related: "issues related by their words, printed by owner label alone (census C.15)",
   signins: "the reader's sign-ins",
@@ -899,11 +906,14 @@ function markedThreadRow(row: MyReplyRow, post: CorrectedPost): MyReplyRow | und
   return marked;
 }
 
-function markedPersonPage(page: PersonNodes, post: CorrectedPost): PersonNodes | undefined {
-  const rows = markEach(page.rows, (row) =>
+function markedPersonPage(
+  page: PageOfPersonNode,
+  post: CorrectedPost
+): PageOfPersonNode | undefined {
+  const items = markEach(page.items, (row) =>
     row.kind === post.kind && row.id === post.id ? markedPersonNode(row, post.mark) : undefined
   );
-  return rows === undefined ? undefined : { ...page, rows };
+  return items === undefined ? undefined : { ...page, items };
 }
 
 function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
@@ -963,6 +973,14 @@ function markedGraphRead(read: GraphReferences, post: CorrectedPost): GraphRefer
   return node === undefined && edges === undefined
     ? undefined
     : { ...read, edges: edges ?? read.edges, node: node ?? read.node };
+}
+
+function markedReferencedByPage(
+  page: ReferencedByRowsV2,
+  post: CorrectedPost
+): ReferencedByRowsV2 | undefined {
+  const items = markEach(page.items, (edge) => markedEdge(edge, post));
+  return items === undefined ? undefined : { ...page, items };
 }
 
 function markedEdge(edge: GraphEdge, post: CorrectedPost): GraphEdge | undefined {

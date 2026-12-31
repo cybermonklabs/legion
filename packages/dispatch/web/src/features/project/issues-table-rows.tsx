@@ -1,4 +1,4 @@
-import { Button, ListboxAction } from "@legion/design/ui";
+import { Button, Icon, ListboxAction } from "@legion/design/ui";
 import type { Row } from "@tanstack/react-table";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -150,9 +150,15 @@ function EpicActions({
       <PanelTrigger
         align="right"
         ariaDisabled={busy}
-        label="Epic actions ▾"
+        label={
+          <span className="flex items-center gap-1">
+            Epic actions
+            <Icon name="chevron-down" />
+          </span>
+        }
         onOpenChange={setOpen}
         open={open}
+        panelLabel="Epic actions"
         size="compact"
       >
         {(close) => {

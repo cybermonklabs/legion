@@ -48,8 +48,7 @@ var identityStatements = []struct {
 }{
 	{"CurrentSessionGeneration", regexp.MustCompile(`(?is)^\s*select\s+generation\s+from\s+user_sessions\s+where\s+login\b`)},
 	{"PgPeopleStore.Membership", regexp.MustCompile(`(?is)^\s*select\s+refresh_token\s*,\s*clock_timestamp\(\)\s*-\s*confirmed_at\b.*\bfrom\s+people\b`)},
-	{"PgPeopleStore.Record", regexp.MustCompile(`(?is)^\s*with\s+stale\s+as\s*\(\s*update\s+people\s+set\s+last_request_at\s*=\s*now\(\)\s+where\s+email\s*=\s*\$1\s+and\s+.*?\s+returning\s+1\s*\)\s*` +
-		`insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)\s+select\s+\$1\s*,\s*now\(\)\s+where\s+not\s+exists\s*\(\s*select\s+1\s+from\s+stale\s*\)\s+on\s+conflict\s*\(\s*email\s*\)\s+do\s+nothing\s*$`)},
+	{"PgPeopleStore.Record", regexp.MustCompile(`(?is)^\s*with\s+created\s+as\s*\(\s*insert\s+into\s+people\s*\(\s*email\s*,\s*last_request_at\s*\)`)},
 	{"the personal token's lookup", regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+where\s+token_hash\b`)},
 }
 
@@ -200,11 +199,14 @@ func newAPIProcess(t *testing.T, off bool, raw *store.Store, person func(*cacheP
 	broker := events.NewBroker()
 	caller := person(process)
 	deps, err := api.NewDeps(api.DepsInput{
-		Store: recorded, Identity: caller, IdentityCache: process.cache, IdentityCacheOff: off,
+		Store: recorded, Identity: caller, IdentityCache: process.cache,
 		Docs: documentsFor(t, recorded, broker, caller), Events: broker,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
+	}
+	if off {
+		deps.IdentityCache = nil
 	}
 	mux := http.NewServeMux()
 	testcleanup.Add(t, api.Register(mux, t.Context(), deps).Wait)
@@ -386,7 +388,7 @@ func identityCacheOff(t *testing.T) bool {
 // statements are read off the process's connections (storetest.SentStore), by their text.
 //
 // Its negative control is DISPATCH_IDENTITY_CACHE_TEST=off in the test's environment
-// (identityCacheOff): every process is then built with api.DepsInput.IdentityCacheOff and
+// (identityCacheOff): every process is then built with a nil Deps.IdentityCache and
 // identities with no cache, each request reads its credential again, and each row fails naming
 // the statements its later requests ran.
 func TestRepeatedRequestsOnOneCredentialRunNoIdentityStatement(t *testing.T) {
