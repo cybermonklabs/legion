@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -551,9 +552,11 @@ func requirePlacesHeldByTheClosed(t *testing.T, database *Store, name string, sl
 			t.Fatal("a sleep whose cancel goes unanswered answered no error")
 		}
 	}
-	next := make([]*aborttest.Request, places)
+	next, handlers := make([]*aborttest.Request, places), make([]chan uint64, places)
 	for i := range next {
+		handlers[i] = make(chan uint64, 1)
 		next[i] = aborttest.Serve(t, func(ctx context.Context) error {
+			handlers[i] <- goroutinetest.ID()
 			_, err := pool.Exec(ctx, "select 1")
 			return err
 		})
@@ -562,18 +565,19 @@ func requirePlacesHeldByTheClosed(t *testing.T, database *Store, name string, sl
 		n := sessions()
 		return n, n > places || len(proxy.Held) == places
 	})
-	watched := time.Now().Add(time.Second)
-	most = max(most, testwait.Until(t, "a session past the pool, or a second to pass", func() (int, bool) {
-		n := sessions()
-		return n, n > places || time.Now().After(watched)
-	}))
+	for i, request := range next {
+		handler := testwait.Receive(t, fmt.Sprintf("request %d after the abort to start", i+1), handlers[i])
+		most = max(most, testwait.Until(t, "the requests after the abort, which alone could open a session past the pool, to wait for a place of it, or such a session", func() (int, bool) {
+			if early, err := request.AnsweredEarly(); early {
+				t.Fatalf("request %d after the abort answered %v while both places are still taken, want it to wait", i+1, err)
+			}
+			_, waits := goroutinetest.WaitsIn(handler, "select", "semaphore.(*Weighted).Acquire")
+			n := sessions()
+			return n, n > places || waits
+		}))
+	}
 	if most > places {
 		t.Fatalf("a pool of %d holds %d sessions at the database while its closed connections' statements still run, want at most %d", places, most, places)
-	}
-	for i, request := range next {
-		if early, err := request.AnsweredEarly(); early {
-			t.Fatalf("request %d after the abort answered %v while both places are still taken, want it to wait", i+1, err)
-		}
 	}
 	for range left {
 		held := testwait.Receive(t, "pgx's cancel of a sleep at the proxy", proxy.Held)
@@ -667,6 +671,7 @@ func TestPoolStatsReadsEachPoolsOwnCount(t *testing.T) {
 		"relay":                   pool.relay.Load(),
 		"compaction":              pool.compaction,
 		"horizon":                 pool.horizon,
+		"event-wakes":             pool.eventWakes,
 		"text-trees":              pool.textTrees,
 		"index-builds":            pool.indexBuilds,
 		"github-graphql-bulk":     pool.githubGraphQLBulk,
@@ -739,6 +744,7 @@ var abortInventory = map[string]struct {
 	"outbox":                  {noRequestStatement, "the events outbox's scan and its publisher hold (outbox.Outbox.Run)"},
 	"relay":                   {noRequestStatement, "the delivery relay, on the outbox intent pass's context (api.Background.RelayIntent)"},
 	"compaction":              {noRequestStatement, "document compaction: its sweep, its queue and the rooms' close, on contexts of their own"},
+	"event-wakes":             {noRequestStatement, "the read of the event log's newest id (events.LogWaker), on the process's context"},
 	"text-trees":              {noRequestStatement, "the display tree fill (texttreefill.Run)"},
 	"index-builds":            {noRequestStatement, "the background index builds of a worker process: the owed, the search and the meaning-vector index build, each with its lock watch"},
 	"github-graphql-bulk":     {noRequestStatement, "the GitHub GraphQL slot (TakeGraphQLSlot) of the CI reconcile's rollups and the merge window's and merge bot's reads, background passes"},
@@ -805,6 +811,7 @@ func openEveryPool(t *testing.T, pool *Pool) {
 		"relay":        pool.OpenRelay,
 		"compaction":   func() error { _, err := pool.Compaction(); return err },
 		"horizon":      func() error { _, err := pool.Horizon(); return err },
+		"event-wakes":  func() error { _, err := pool.EventWakes(); return err },
 		"text-trees":   func() error { _, err := pool.TextTrees(); return err },
 		"index-builds": func() error { _, err := pool.IndexBuilds(); return err },
 		"github-graphql-bulk": func() error {

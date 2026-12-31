@@ -4,6 +4,7 @@ export function drawTaskCheckboxes(root: HTMLElement): void {
     if (paragraph === null) {
       continue;
     }
+    // biome-ignore lint/plugin/native-control: the box of a task in rendered Markdown, a part of the text that nobody can press
     const box = document.createElement("input");
     box.type = "checkbox";
     box.disabled = true;
