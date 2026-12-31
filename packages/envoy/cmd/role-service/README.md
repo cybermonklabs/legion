@@ -411,7 +411,7 @@ The log says `the leader names an older record of a group than this process has 
 
 2. If they go on under each server, write both records again as they were last, with `restored_at` at the present time.
    A process follows a record with a lower revision only if it notes a later loss or a later restore, so the same holds after the bucket was made again.
-   Each holder then hears of a gap, also if it lost no mail.
+   Each holder that runs then hears of a gap within a minute, also if it lost no mail and has none.
 
 ## Logs
 

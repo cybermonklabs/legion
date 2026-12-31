@@ -197,7 +197,7 @@ func (e *Engine) page(ctx context.Context, by rolelease.Caller, ask native.RoleC
 	answer := native.RoleCatchupAnswer{
 		Result: native.RoleCatchupResultPage, Next: page.Next, More: page.More, Copies: make([]native.RoleMailCopy, 0, len(page.Copies)),
 	}
-	if gap := f.Lease.Gap(group.RestoredAt, f.Now); !gap.IsZero() {
+	if gap := f.Lease.Gap(f.RestoredAt, f.Now); !gap.IsZero() {
 		answer.GapAt = uint64(gap.UnixMilli())
 	}
 	for _, c := range page.Copies {
