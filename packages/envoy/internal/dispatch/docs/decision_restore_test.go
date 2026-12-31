@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strconv"
@@ -67,6 +68,7 @@ type restoreIssue struct {
 	service  *Service
 	key      string
 	spec     string
+	logger   *slog.Logger
 }
 
 func newRestoreIssue(t *testing.T, markdown string) *restoreIssue {
@@ -209,7 +211,7 @@ func (issue *restoreIssue) answer(document, blockID, text string) string {
 func (issue *restoreIssue) run(convert bool) DecisionIssue {
 	t := issue.t
 	t.Helper()
-	step := NewDecisionStep(issue.database, "", nil)
+	step := NewDecisionStep(issue.database, "", issue.logger)
 	step.UseDocuments(issue.service)
 	pass, err := step.RestoreAndConvert(context.Background(), "DOC", convert, false)
 	done, failed := pass.Done, pass.Failed

@@ -42,6 +42,7 @@ var touchedTablePatterns = []struct {
 var createTriggerPattern = keyedPattern{
 	whole:    regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+[\w."]+.*?\bon\s+([\w."]+)`),
 	keywords: []string{"create"},
+	required: "trigger",
 }
 
 func alterTableTouch(sql string, tokens []sqlToken) touch {
@@ -183,6 +184,7 @@ type keyedPattern struct {
 	whole    *regexp.Regexp
 	anchored *regexp.Regexp
 	keywords []string
+	required string
 }
 
 func newKeyedPattern(expr string, keywords ...string) keyedPattern {
@@ -198,6 +200,9 @@ func (t matchText) findAllSubmatch(pattern keyedPattern) [][]string {
 		return pattern.whole.FindAllStringSubmatch(t.code, -1)
 	}
 	if pattern.anchored == nil {
+		if pattern.required != "" && !strings.Contains(t.folded, pattern.required) {
+			return nil
+		}
 		for _, keyword := range pattern.keywords {
 			if t.keywordFrom(0, keyword) >= 0 {
 				return pattern.whole.FindAllStringSubmatch(t.code, -1)
