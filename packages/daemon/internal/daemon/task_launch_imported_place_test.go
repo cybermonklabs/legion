@@ -145,6 +145,8 @@ func TestTheNextLaunchMatchesTheWorkspaceOfTheHeldImportedLaunch(t *testing.T) {
 			issuePlace(issue), false},
 		{"a held place in another repository", report.Placement{Workspace: "issue", PlaceKey: "default/a", Repository: "example-org/other"},
 			issuePlace("default/b"), false},
+		{"a held place at the issue's branch and the next in a worktree", issuePlace(claim.IssueBranch(issue)),
+			report.Placement{Workspace: "worktree", PlaceKey: issue + "/default/b", Repository: repository.String()}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
