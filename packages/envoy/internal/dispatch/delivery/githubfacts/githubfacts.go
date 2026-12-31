@@ -30,13 +30,14 @@ var _ githubapi.Facts = Store{}
 // pullRequestHead reads a pull request's head row where the write that last carried its facts
 // also made its last read time (facts_at = checked_at). A row whose read time is null holds facts no
 // complete write stamped, among them an envelope that did not state the pull request's state, two
-// copies of one second that disagree on its head or state, and a push that says the pull request may
-// have closed (delivery.UpsertPullRequestHead lists them all). A row whose read time is later than
-// its facts was last stamped by a read that brought no facts: the repository unreadable, or the pull
-// request gone (delivery.MarkPullRequestHeadChecked), or a write of a release before facts_at.
+// copies of one second that disagree on its head, its state or its issue, and a push that says the
+// pull request may have closed (delivery.UpsertPullRequestHead lists them all). A row whose read time
+// is later than its facts was last stamped by a read that brought no facts: the repository
+// unreadable, the pull request gone (delivery.MarkPullRequestHeadChecked) or its name taken by
+// another repository (delivery.ListStalePullRequestHeads), or a write of a release before facts_at.
 // Neither is an answer: the proxy asks GitHub until a head write stamps the row again. Two copies of
-// one second that differ in the title alone keep the title written last until the next event, as
-// the row does for every other reader.
+// one second that name one issue and differ in the title alone keep the title written last until the
+// next event, as the row does for every other reader.
 const pullRequestHead = `select head_sha, state, title from pull_request_heads
 	where lower(repo) = lower($1) and number = $2 and facts_at = checked_at
 	order by repo limit 1`
