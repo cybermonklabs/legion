@@ -106,18 +106,26 @@ func (h *hub) makeDeclared(t *testing.T, settings streamset.Settings) {
 // makeDeclaredOn makes every protected stream of the declared set under settings on admin. A copied
 // bucket (streamset.Stream.Copied) it creates directly, with admin's own KV create through js, as
 // the writer hold's bucket workflows do: no program of a deployment creates one, so
-// streamset.EnsureStreams, which opens it, is never what creates it. EnsureStreams then makes the
-// rest and opens the copied buckets as they are.
+// streamset.EnsureStreams, which opens it, is never what creates it. A store that carries an identity
+// (topology.Store.CarriesStreamID) it makes with one, by the topology service's rules, since an
+// update gives a store that lacks one its identity only a minute after its leader's election.
+// EnsureStreams then makes the rest and opens these as they are.
 func makeDeclaredOn(t *testing.T, admin *natsgo.Conn, js natsgo.JetStreamContext, settings streamset.Settings) {
 	t.Helper()
-	for _, stream := range streamset.Declared(settings) {
-		if stream.Copied {
-			_, err := js.CreateKeyValue(stream.Bucket)
-			require.NoError(t, err, "create the copied bucket %s", stream.Name)
-		}
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
+	for _, stream := range streamset.Declared(settings) {
+		switch {
+		case stream.Copied:
+			_, err := js.CreateKeyValue(stream.Bucket)
+			require.NoError(t, err, "create the copied bucket %s", stream.Name)
+		case stream.Row != nil && stream.Row.CarriesStreamID():
+			row := *stream.Row
+			row.Consumers = nil
+			_, err := reconcile.Apply(ctx, admin, []topology.Store{row})
+			require.NoError(t, err, "make %s with its identity", stream.Name)
+		}
+	}
 	require.NoError(t, streamset.EnsureStreams(ctx, admin, settings))
 }
 
