@@ -44,11 +44,16 @@ type rig struct {
 }
 
 type replica struct {
-	r      *rig
-	engine *roleservice.Engine
-	stores *nats.Conn
-	calls  *nats.Conn
-	down   atomic.Bool
+	r       *rig
+	series  *metrics.Registry
+	signals *roleservice.Signals
+	seen    *rolestore.Seen
+	change  []func(roleservice.Stores) roleservice.Stores
+	engine  *roleservice.Engine
+	stores  *nats.Conn
+	end     func()
+	calls   *nats.Conn
+	down    atomic.Bool
 }
 
 func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores) *rig {
@@ -85,18 +90,27 @@ func newRig(t *testing.T, change ...func(roleservice.Stores) roleservice.Stores)
 
 func (r *rig) replica(change ...func(roleservice.Stores) roleservice.Stores) *replica {
 	r.t.Helper()
-	conn := testnats.Connect(r.t, r.cluster.URL())
-	signals := roleservice.NewSignals(metrics.New())
-	stores, end, err := rolestore.Open(testwait.Context(r.t), conn, &rolestore.SeenLeases{}, signals, slog.New(slog.DiscardHandler))
+	series := metrics.New()
+	p := &replica{r: r, series: series, signals: roleservice.NewSignals(series), seen: rolestore.NewSeen(r.clock.Now), change: change}
+	p.opens(r.cluster.URL())
+	return p
+}
+
+func (p *replica) opens(url string) {
+	t := p.r.t
+	t.Helper()
+	conn, logger := testnats.Connect(t, url), slog.New(slog.DiscardHandler)
+	stores, end, err := rolestore.Open(testwait.Context(t), conn, p.seen, p.signals, logger)
 	if err != nil {
-		r.t.Fatal(err)
+		t.Fatal(err)
 	}
-	r.t.Cleanup(end)
-	stores = r.clock.on(stores)
-	for _, c := range change {
+	t.Cleanup(end)
+	stores = p.r.clock.on(stores)
+	for _, c := range p.change {
 		stores = c(stores)
 	}
-	return &replica{r: r, stores: conn, engine: roleservice.New(stores, roleservice.Options{Now: r.clock.Now, Logger: slog.New(slog.DiscardHandler), Signals: signals})}
+	p.stores, p.end = conn, end
+	p.engine = roleservice.New(stores, roleservice.Options{Now: p.r.clock.Now, Logger: logger, Signals: p.signals})
 }
 
 func (p *replica) start() {
