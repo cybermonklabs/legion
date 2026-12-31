@@ -26,7 +26,7 @@ type TaskNoticeMessage struct {
 	Body      string `json:"-" dispatch:"private"`
 	sourceID  int64
 	sourceSeq int64
-	dedupeID  string
+	DedupeID  string `json:"-" dispatch:"private"`
 }
 
 type TaskFixNoticeSource struct {
@@ -63,7 +63,7 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 			}
 			messages = append(messages, TaskNoticeMessage{
 				Session: fix.LatestLaunch().Session, Body: body, sourceID: finding.Event.ID, sourceSeq: int64(finding.Event.Seq),
-				dedupeID: TaskFixFindingIntentKey(receipt.Run, receipt.ID, fix),
+				DedupeID: TaskFixFindingIntentKey(receipt.Run, receipt.ID, fix),
 			})
 		}
 		failures := workflow.UnresolvedCIFixFailures(receipt.Run, receipt.ID)
@@ -186,8 +186,8 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			EventOwner: MessageEventOwnerKey(message, target), Addressee: notice.Session,
 			Reason: model.IntentReasonDirect, Delivery: delivery, DedupeID: model.MessageIdempotencyKey(message.ID, delivery),
 		}
-		if notice.dedupeID != "" {
-			intent.DedupeID = notice.dedupeID
+		if notice.DedupeID != "" {
+			intent.DedupeID = notice.DedupeID
 		}
 		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 			batch.Queue("insert task notice message", `
@@ -232,6 +232,10 @@ func taskDependentNoticeBody(notice workflowstore.TaskDependentNotice) string {
 	if notice.Check != "" {
 		input += fmt.Sprintf(" on check `%s`", notice.Check)
 	}
-	return fmt.Sprintf("%s. Report `%s`. Your task `%s` (attempt `%s`) continues with its original inputs.",
-		input, notice.Receipt, notice.DependentTask, notice.DependentAttempt)
+	input += fmt.Sprintf(". Report `%s`.", notice.Receipt)
+	if notice.Fix != "" {
+		input += fmt.Sprintf(" Its CI fix, attempt `%s`, is active: Dispatch sends the findings of your report to it, and only its agent pushes to the input's branch until it reports.", notice.Fix)
+	}
+	return fmt.Sprintf("%s Your task `%s` (attempt `%s`) continues with its original inputs.",
+		input, notice.DependentTask, notice.DependentAttempt)
 }

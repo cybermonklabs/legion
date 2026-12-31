@@ -47,6 +47,28 @@ type coverLaterPlan struct {
 }
 
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
+func TestOnlyAPathBelowTheRootTakesTheRealPathOfTheRoot(t *testing.T) {
+	t.Parallel()
+	image, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, real := filepath.Join(image, "var-run"), filepath.Join(image, "run", "deep")
+	if err := errors.Join(os.MkdirAll(real, 0o755), os.Symlink(filepath.Join("run", "deep"), root)); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		root:                               real,
+		filepath.Join(root, "g7", "a"):     filepath.Join(real, "g7", "a"),
+		filepath.Join(image, "other", "a"): filepath.Join(image, "other", "a"),
+		root + "-other":                    root + "-other",
+	} {
+		if got := onRealRoot(root, path); got != want {
+			t.Errorf("below the root %s, %s is at %s, want %s", root, path, got, want)
+		}
+	}
+}
+
 func TestACoverMadeBeforeAnyRoleHelper(t *testing.T) {
 	raw := os.Getenv(coverLaterEnv)
 	if raw == "" {

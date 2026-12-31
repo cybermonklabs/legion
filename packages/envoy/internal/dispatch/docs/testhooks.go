@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 var blockReadBacksCounted atomic.Pointer[atomic.Int64]
@@ -248,7 +249,15 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if parsed, err := pmdoc.ParseRendering(markdown); err == nil {
 		schemaVersion = pmdoc.DocumentSince(parsed)
 	}
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion)
+	ids, err := versions.StoredPlanTaskIDs(markdown)
+	if err != nil {
+		return model.Version{}, err
+	}
+	runs, err := prepareVersionTaskRuns(ctx, tx, artifactID, ids)
+	if err != nil {
+		return model.Version{}, err
+	}
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion, runs)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -320,7 +329,7 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return err
 	}
-	if err := s.waitForPendingUpdates(ctx, artifactID); err != nil {
+	if err := s.waitForRoomIdle(ctx, artifactID, (*roomState).pendingLocked); err != nil {
 		return err
 	}
 	if err := s.waitForDurableAppends(ctx, artifactID); err != nil {
@@ -338,8 +347,8 @@ func (s *Service) AfterSettleLockForTest(hook func(room string)) {
 }
 
 // SettlementApplicationName is the application_name a settlement's transaction shows in
-// pg_stat_activity while it runs, where the test hooks are on (Deps.TestHooks); the connection's own
-// name comes back when the transaction ends.
+// pg_stat_activity while it runs, before the process's identity (store.SessionName), where the test
+// hooks are on (Deps.TestHooks); the connection's own name comes back when the transaction ends.
 const SettlementApplicationName = "dispatch-settlement"
 
 // AfterSettleVersionWriteForTest sets the hook a settlement that writes a version runs once it has
@@ -383,7 +392,7 @@ func (s *Service) ReleaseRoomPersistenceForTest(artifactID string) error {
 // beside: no resident room's record counts an update its persistence has not taken or an append
 // that has not landed, no forced eviction is in flight, and no settlement runs or is armed to run
 // before ctx ends. For the first two it waits on the service's own signals: the evictions' group
-// (waitEvictions) and each such room's idle signal (waitForPendingUpdates, waitForDurableAppends),
+// (waitEvictions) and each such room's idle signal (waitForRoomIdle, waitForDurableAppends),
 // and it looks the rooms over again after each wait, since an eviction or an append can leave work
 // behind it. Nothing signals a settlement's end - settles counts the armed timers too, and a
 // service whose settle delay outlasts its test keeps one armed throughout - so IdleForTest does
@@ -412,7 +421,7 @@ func (s *Service) IdleForTest(ctx context.Context) error {
 			return nil
 		}
 		for _, room := range busy {
-			if err := s.waitForPendingUpdates(ctx, room); err != nil {
+			if err := s.waitForRoomIdle(ctx, room, (*roomState).pendingLocked); err != nil {
 				return err
 			}
 			if err := s.waitForDurableAppends(ctx, room); err != nil {
@@ -807,6 +816,12 @@ func (s *Service) OnClassQueuedForTest(hook func(room string, cursor *roomCursor
 		return
 	}
 	s.commitHooks.afterClassQueued.Store(&hook)
+}
+
+// SetHistorySizeLimitForTest sets the time after which PostgreSQL ends the read of
+// StoredHistoryBytes. It is set before the first edit, since an edit uses it unlocked.
+func (s *Service) SetHistorySizeLimitForTest(limit time.Duration) {
+	s.historySizeLimit = limit
 }
 
 // OnRowsBehindReadForTest sets the hook that a read of an open document runs before it reads the
@@ -1224,11 +1239,11 @@ func (w awarenessWindows) onRaise(room string, batch map[uint64]awarenessEntry) 
 	}
 }
 
-func (h *testHooks) nameSettlement(ctx context.Context, tx pgx.Tx) error {
+func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx) error {
 	if h == nil {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName)
+	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, pool.SessionName(SettlementApplicationName))
 	return err
 }
 

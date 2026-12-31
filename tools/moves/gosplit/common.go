@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/format"
 	"go/token"
 	"io"
 	"os"
@@ -147,15 +148,17 @@ func specsOf(fset *token.FileSet, file *ast.File, src []byte) []spec {
 	var out []spec
 	for _, s := range file.Imports {
 		p, _ := strconv.Unquote(s.Path.Value)
-		end := s.End()
+		text := string(src[fset.PositionFor(s.Pos(), false).Offset:fset.PositionFor(s.End(), false).Offset])
 		if s.Comment != nil {
-			end = s.Comment.End()
+			for _, c := range s.Comment.List {
+				text += " " + c.Text
+			}
 		}
 		name := ""
 		if s.Name != nil {
 			name = s.Name.Name
 		}
-		out = append(out, spec{path: p, name: name, text: string(src[fset.Position(s.Pos()).Offset:fset.Position(end).Offset])})
+		out = append(out, spec{path: p, name: name, text: text})
 	}
 	return out
 }
@@ -203,7 +206,11 @@ func importBlock(specs []spec, local string) string {
 	if b.Len() == 0 {
 		return ""
 	}
-	return "import (\n" + b.String() + ")\n"
+	block, err := format.Source([]byte("import (\n" + b.String() + ")\n"))
+	if err != nil {
+		fail("format the import declaration: " + err.Error())
+	}
+	return string(block)
 }
 
 func importLines(fset *token.FileSet, file *ast.File) (pkg, end int) {
