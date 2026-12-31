@@ -229,9 +229,6 @@ export function OpenedRecord({
               ),
             }
           : {})}
-        {...("suggestion" in post
-          ? { failures: threadMentionFailures(post, { fit: "line", reads: mentionReads }) }
-          : {})}
         {...(focus === post.id ? { focusRef: focused } : {})}
         key={post.id}
         kind={record.kind === "message" ? "message" : "comment"}
@@ -240,7 +237,11 @@ export function OpenedRecord({
         onQuote={quoteEntry}
         onReply={() => setOpen({ id: post.id, kind: "reply" })}
         post={post}
-      />
+      >
+        {"suggestion" in post
+          ? threadMentionFailures(post, { fit: "line", reads: mentionReads })
+          : null}
+      </RecordEntry>
     );
     return open?.kind === "reply" && open.id === post.id ? [drawn, replyBox(post, depth)] : [drawn];
   });

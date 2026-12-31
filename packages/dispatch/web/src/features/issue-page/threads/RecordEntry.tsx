@@ -63,9 +63,9 @@ export function ReadMarkFoot({ markRef }: { readonly markRef: DwellRef }): React
 
 export function RecordEntry({
   author,
+  children,
   depth,
   edit,
-  failures,
   focusRef,
   kind,
   markRef,
@@ -75,9 +75,9 @@ export function RecordEntry({
   post,
 }: {
   readonly author: string;
+  readonly children?: ReactNode;
   readonly depth: number;
   readonly edit?: ReactNode;
-  readonly failures?: ReactNode;
   readonly focusRef?: Ref<HTMLLIElement>;
   readonly kind: "comment" | "message";
   readonly markRef?: DwellRef;
@@ -118,7 +118,7 @@ export function RecordEntry({
           </QuotableText>
         ))
       )}
-      {failures}
+      {children}
       {deleted !== null || edit !== undefined ? null : (
         <EntryActs id={post.id} onEdit={onEdit} onReply={onReply} />
       )}
