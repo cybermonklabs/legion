@@ -40,6 +40,7 @@ type bootTestSettings struct {
 	SafeDeleteHooks           *safedeletehooks.Switches
 	CoverageStatementTimeout  time.Duration
 	OIDCGiveUp                clock.Deadline
+	BrokerTokenGiveUp         clock.Deadline
 	CreateStaged              bool
 	DeliveryCommit            string
 	GoingFrozenSearch         *core.GoingFrozenSearch
@@ -58,6 +59,7 @@ type bootTestSettings struct {
 	IndexBuildJobOff          bool
 	RoomOutageRenewalOff      bool
 	LargeTableBytes           int64
+	SmallIndexBuildBudget     time.Duration
 	ExtraMigrations           string
 	RetiredIndexes            []string
 }
@@ -228,6 +230,8 @@ var testSettingRows = []setting{
 		Description: "The first background wait and the minimum time between failed OIDC discovery attempts for both issuers, in place of a deployment's one-second wait and five-second spacing; a positive Go duration of at most `1s`, so an end-to-end test can watch discovery recover without lengthening either wait."},
 	{Name: "DISPATCH_TEST_OIDC_GIVE_UP", Default: "each read's own bound: `10s` after it starts; a lapsed sign-in's membership refresh: `15s` after it starts", Required: "no",
 		Description: "When each read a test process makes of an OIDC issuer ends, instead of 10 seconds after it starts: each discovery attempt of the sign-in issuer and of the service-account token issuers, each read of their key sets and of Identity-Aware Proxy's, and each code exchange, refresh and revocation at the sign-in issuer. The same moment bounds each refresh of a lapsed sign-in's membership instead of its 15 seconds. Accepts an RFC 3339 moment or `none` for no end. A test whose own stand-in issuer a loaded machine makes slow sets its own give-up moment, so the process waits for the issuer's answer rather than ending the read first. An OIDC read whose own context ends sooner still ends then; a shared membership refresh does not inherit a single request's cancellation or deadline."},
+	{Name: "DISPATCH_TEST_BROKER_TOKEN_GIVE_UP", Default: "each wait's own bound: `5s` for the broker's introspection, `2s` for the proof's spend", Required: "no",
+		Description: "When each wait of a test process's broker-token check ends: the introspection the broker answers, instead of 5 seconds after it starts, and the spend of the token's DPoP proof in its database, instead of 2 seconds after it starts. Accepts an RFC 3339 moment, or `none` for no end of its own: PostgreSQL's 30-second role statement timeout still ends the spend. A test whose loaded machine makes its own stand-in broker or database slow sets its own give-up moment, so the process checks the token rather than answering `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE` first. A wait whose own context ends sooner still ends then. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_RUM_INTAKE_ORIGIN", Required: "no",
 		Description: "Loopback HTTP origin of a local test's RUM capture. Do not include credentials, a path other than `/`, a query or a fragment. Dispatch accepts this setting only with a loopback listener and either trusted-header identity or fenced dev sign-in. A valid override applies only when all four RUM settings are present and the site is supported: Dispatch then sends the batches to this origin instead of Datadog, and the browser still posts them to Dispatch's `/api/v2/rum/forward` and never receives the override. Ordinary cookie mode, OIDC included, refuses the setting at boot."},
 	{Name: "DISPATCH_TEST_MODEL_URL", Required: "no",
@@ -337,6 +341,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	problems.invalid("DISPATCH_TEST_ROOM_DROP_LEGACY", testHookLegacyRoomChannels(env, &boot.RoomFaults.DropLegacy))
 	problems.invalid("DISPATCH_TEST_ENVOY_CALL_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ENVOY_CALL_DEADLINE", &boot.EnvoyCallDeadline))
 	problems.invalid("DISPATCH_TEST_OIDC_GIVE_UP", testHookDeadline(env, "DISPATCH_TEST_OIDC_GIVE_UP", &boot.OIDCGiveUp))
+	problems.invalid("DISPATCH_TEST_BROKER_TOKEN_GIVE_UP", testHookDeadline(env, "DISPATCH_TEST_BROKER_TOKEN_GIVE_UP", &boot.BrokerTokenGiveUp))
 	problems.invalid("DISPATCH_TEST_DELIVERY_COMMIT", testHookDeliveryCommit(env, &boot.DeliveryCommit))
 	if lock := boot.SearchFillLockTimeout; lock > 0 && lock < searchFillTableLockTimeoutFloor {
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",

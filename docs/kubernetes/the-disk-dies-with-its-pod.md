@@ -22,6 +22,10 @@ Two other claims are still a Sandbox's and are untouched by this release:
 the project controller's, `issue-legion-<project>-controller` (`IssueClaimName`, from its Sandbox's one `issue` template, [Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller)), and each repository cache's, `cache-<cache sandbox>` ([The repository cache](the-repository-cache.md#the-repository-cache)).
 Neither holds an issue's clone or workspace.
 
+A saved report of an agent (`acp_roles`) that has no final answer of Dispatch yet would be lost with the disk.
+So the update round and a launch keep a live pod for as long as its launchers tell of such a report, and for five minutes when it is not known if the disk holds one.
+The same holds for a kept volume that the next pod does not keep, or keeps in another class or size.
+
 Every end of an issue pod is therefore the end of that pod's disk, and the ends are these:
 
 - **a launch replaces the pod**, because it cannot run the launching role as a pod created now would and no worker in it can be asked to push first:
