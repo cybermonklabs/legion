@@ -18,6 +18,8 @@ import (
 
 // Answer is one scripted HTTP response. Drop closes the connection after reading the request. Hold
 // reads the request and never answers: the handler returns when the client closes the connection.
+// Stall sends Status, the headers and the first half of Body, and then sends nothing more until the
+// client closes the connection.
 // EchoCredentials answers Status with an APIError whose error text holds the request's
 // Authorization and DPoP headers, as a careless server might. Receipt answers a send (POST
 // /v1/messages/send) as the listener does: the stored message's receipt, whose event_id is the
@@ -32,6 +34,7 @@ type Answer struct {
 	EchoCredentials bool
 	Receipt         bool
 	Hold            bool
+	Stall           bool
 }
 
 // Request records what the listener received.
@@ -174,6 +177,13 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		answer.Body = string(receipt)
 	}
 	if answer.Hold {
+		<-r.Context().Done()
+		return
+	}
+	if answer.Stall {
+		answer.Body = answer.Body[:len(answer.Body)/2]
+		reply(w, answer)
+		_ = http.NewResponseController(w).Flush()
 		<-r.Context().Done()
 		return
 	}

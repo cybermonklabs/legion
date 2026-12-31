@@ -120,3 +120,51 @@ func TestACallCancelledAfterItsBytesWentOutIsCancelledAndNotSentAgain(t *testing
 		})
 	}
 }
+
+type cancelAfterHeaders struct {
+	base   http.RoundTripper
+	cancel context.CancelFunc
+}
+
+func (t cancelAfterHeaders) RoundTrip(r *http.Request) (*http.Response, error) {
+	response, err := t.base.RoundTrip(r)
+	if err == nil {
+		t.cancel()
+	}
+	return response, err
+}
+
+func TestACallCancelledWhileItReadsTheAnswerIsCancelledAndNotSentAgain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range retryCalls() {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := listenerclienttest.New(t)
+			f.Script(tc.method, tc.route, listenerclienttest.Answer{Body: tc.done, Stall: true})
+			ctx, cancel := context.WithCancel(t.Context())
+			t.Cleanup(cancel)
+			base := &http.Transport{}
+			t.Cleanup(base.CloseIdleConnections)
+			c := newCaller(t, listenerclient.Options{BaseURL: f.URL(), Bearer: "token", Transport: cancelAfterHeaders{base: base, cancel: cancel}})
+			err := tc.call(ctx, c)
+			requests := f.Requests()
+			applied := listenerclient.AppliedAnswerLost
+			if tc.method == http.MethodGet {
+				applied = listenerclient.AppliedNo
+			}
+			e := wantCancelled(t, err, context.Canceled, applied)
+			if len(requests) != 1 || e.Status != http.StatusOK {
+				t.Fatalf("%d requests, error status %d; want the one request and the status of the answer whose body was cut", len(requests), e.Status)
+			}
+			if !tc.keyed {
+				return
+			}
+			var sent struct {
+				Key string `json:"idempotency_key"`
+			}
+			if json.Unmarshal(requests[0].Body, &sent) != nil || sent.Key == "" || e.IdempotencyKey != sent.Key {
+				t.Errorf("error key %q; want the sent key %q", e.IdempotencyKey, sent.Key)
+			}
+		})
+	}
+}
