@@ -1931,7 +1931,7 @@ func (r *stepModelsLive) awaitStopRecordedLocally() {
 			}
 			at, recorded := r.localStopEnd(stop)
 			answered := time.Now()
-			if recorded && !stepModelsPastBound(stop.clock, stepModelsLocalStopBound, answered) {
+			if recorded && answered.Before(stop.clock.Add(stepModelsLocalStopBound)) {
 				ended[stop.issue.name] = at
 			}
 		}
