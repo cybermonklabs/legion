@@ -103,8 +103,10 @@ func TestAnOrderlyEndGivesRoleAndRegistrationBack(t *testing.T) {
 			})
 
 			p.resumed = true
+			began := time.Now()
 			p.startProgram(t)
 			testwait.Eventually(t, "the agent to have its role again", func() bool { return p.holder(t, role).Holder == hubSession })
+			require.Less(t, time.Since(began), 20*time.Second, "the role came only with a second look")
 			require.Equal(t, holder.ClientInstanceID, p.holder(t, role).ClientInstanceID)
 			p.awaitWaiting(t, 2)
 			require.Contains(t, p.described(t).Topics, followed{team, "both"})
