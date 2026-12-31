@@ -90,12 +90,17 @@ func storedClaim(t *testing.T, session string) []byte {
 	return value
 }
 
+// roleViewUnanswered reports whether recorder holds the 503 of a role claim view that cannot
+// answer: the bus-unavailable words naming the view's refusal, which deployed clients read, and the
+// code role_view_not_ready, since the bus was not asked.
 func roleViewUnanswered(recorder *httptest.ResponseRecorder) bool {
 	body := recorder.Body.String()
+	var answer listenerwire.APIError
 	return recorder.Code == http.StatusServiceUnavailable &&
 		recorder.Header().Get("Retry-After") == "1" &&
 		strings.Contains(body, busUnansweredPrefix) &&
-		strings.Contains(body, store.ErrRoleViewNotReady.Error())
+		strings.Contains(body, store.ErrRoleViewNotReady.Error()) &&
+		json.Unmarshal(recorder.Body.Bytes(), &answer) == nil && answer.Code == listenerwire.CodeRoleViewNotReady
 }
 
 func TestARoleIsHeldByTheSessionItsClaimNamesWhateverTheRecordsTopics(t *testing.T) {

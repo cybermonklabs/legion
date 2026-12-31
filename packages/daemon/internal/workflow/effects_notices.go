@@ -15,12 +15,17 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, at p
 	switch at {
 	case phase.Done:
 		if issue.DispatchStatus != record.DoneStatus {
-			queued, err := e.store.CloseRequestQueued(ctx, tx, issue.Key, issue.Generation)
-			if err != nil {
-				return err
-			}
-			if queued && reason == "" {
-				return e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow)
+			if reason == "" {
+				newest, err := e.store.NewestCloseRequest(ctx, tx, issue.Key, issue.Generation)
+				if err != nil {
+					return err
+				}
+				if newest != nil {
+					if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow); err != nil || !newest.Held {
+						return err
+					}
+					return e.enqueue(ctx, tx, issue.Key, record.CloseRequest(issue.DispatchStatus, newest.Reason, issue.Generation))
+				}
 			}
 			if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
 				return err

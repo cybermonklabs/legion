@@ -404,7 +404,7 @@ const kept: Readonly<Record<string, string>> = {
     "each serving build records its display-tree version and latest start at boot; retention needs those records across resets",
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
   release_pass_receipts:
-    "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",
+    "written only by release passes, at a step-off boot or by `migrate`, and by the startup announcer's one requeue of the search items named with a '/' once every live server process serves its build (internal/dispatch/store/search_items_slash_requeue.go), never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness), and would have the announcer queue every slash-named item again",
   search_coverage_counts: keptCoverageCounts,
   search_coverage_deltas: keptCoverageCounts,
   search_word_counts: keptWordCounts,
