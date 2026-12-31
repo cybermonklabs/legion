@@ -553,6 +553,15 @@ func (p keyFillProof) run(t *testing.T, fill keyFill, first, last int) (keyFillR
 		return run, err
 	}
 	if left := unsettledKeyFillRows(t, p.database, fill) - settled; left != 0 {
+		if fill.progress == "graph_tuples" {
+			metadata := rowSecurityMetadataOf(t, fill.table)
+			var state string
+			if err := p.database.Pool.QueryRow(ctx, `select jsonb_build_object('row', to_jsonb(t), 'expected', (select to_jsonb(k) from (`+metadata.ExpectedKeys+`) k), 'complete', (`+metadata.Complete+`),
+				'node', (select to_jsonb(n) from graph_nodes n where n.kind = t.from_kind and n.id = t.from_id))::text from graph_tuples t order by t.ctid desc limit 1`).Scan(&state); err != nil {
+				t.Error(err)
+			}
+			t.Errorf("DEBUG %s", state)
+		}
 		t.Errorf("the fill %s left %d of %d rows without their expected keys", fill.progress, left, run.changed)
 	}
 	if record := readKeyFill(t, p.database, fill.progress); !record.done || record.filled != run.changed {
