@@ -465,7 +465,7 @@ type Background struct {
 	// presents, which must act for a person. signIn says the credential is the browser's sign-in.
 	// A refusal is written, and ok is false. Only a missing sign-in can include formerHostOrigins.
 	PageLogin func(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool)
-	// EventHorizon answers the server's one events.Horizon (horizon(), event_stream_relay.go),
+	// EventHorizon answers the server's one events.Horizon (core.Server.Horizon),
 	// built on the first call: the safe horizon every reader that pages the event log by a global
 	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so
 	// it trails that horizon as the live event feed does, rather than observing on a Horizon of
@@ -594,11 +594,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		liveEventsView: {Resumes: true, Start: s.startEventsView},
 		liveAgentView:  {Start: s.startAgentView},
 	}
-	s.EventRelay = newEventStreamRelay(s, lifetime)
 	s.EscapeNoticeParties = text.EscapeNoticeParties
 	if set.Has(roles.API) {
 		s.takeBootMark()
 	}
+	s.EventRelay = newEventStreamRelay(s, lifetime)
 	// The relay's settle notices the waiting requests of this process read (R5,
 	// delivery_intent_wait.go): one handler for the channel the relay's settle notifies and one
 	// callback for each new connection of the hub, registered here, before cmd/dispatch runs the
@@ -610,6 +610,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		deps.Notices.OnConnected(s.SettleNotices.Connected)
 		invalidate := func(string) { s.SocketAccess.Invalidate() }
 		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
+		s.AccessWake = deps.Notices.Wake(store.AccessChangedChannel)
 		// A tie any process writes may make a session another person's, so the sessions this
 		// process remembers tying are tied again on their next proof (sessionRecords).
 		deps.Notices.Handle(events.SessionAccessChannel, func(string) {
@@ -623,6 +624,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.wireDeliveryCommitHook()
 	registerDocumentsState(s, deps)
 	registerResultsMetrics(s, deps)
+	s.TreeLocks = registerTreeLockSeries(deps.Metrics)
 	s.AuthSeconds = registerAuthSeconds(deps.Metrics)
 	registerSearchMetrics(s, deps)
 	registerDeliveryAcceptState(s, deps)

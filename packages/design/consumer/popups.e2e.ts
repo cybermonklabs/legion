@@ -58,6 +58,29 @@ async function expectTooltipLink(trigger: Locator, tooltip: Locator) {
   );
 }
 
+for (const key of ["Space", "Enter"]) {
+  test(`${key} held down on a menu item acts once and leaves the menu shut`, async ({ page }) => {
+    await open(page, 1440);
+    const trigger = button(page, "Actions");
+    const menu = page.getByRole("menu", { name: "Actions" });
+    await activate(trigger);
+    await expect(menu.getByRole("menuitem", { name: "Assign" })).toBeFocused();
+    await page.keyboard.down(key);
+    await expect(page.getByLabel("Last action")).toHaveText("Assign");
+    await expect(trigger).toBeFocused();
+    await page.keyboard.down(key);
+    await page.keyboard.down("Shift");
+    await page.keyboard.down(key);
+    await page.keyboard.up("Shift");
+    await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    await nextFrames(page);
+    await expect(menu).toBeHidden();
+    await page.keyboard.press(key);
+    await expect(menu, "a new press opens it").toBeVisible();
+  });
+}
+
 for (const width of [1440, 390]) {
   test.describe(`${width} px`, () => {
     test("menu keys", async ({ page }) => {
