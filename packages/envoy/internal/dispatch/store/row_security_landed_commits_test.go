@@ -619,82 +619,48 @@ func TestAnUnknownPullRequestOutweighsAClaimedOne(t *testing.T) {
 		`{"target_project_keys":["VISA"],"source_rule_required":false,"words_unread":false}`)
 }
 
-// A merge group and a staging can be stored while a CI run of their commit is. The stamp of the run has looked for them by then,
-// and gives the run nothing of them. If its last statement asked the tables again, it would find the commit known and leave the
-// run open without their pull requests, which nobody would stamp again.
-func TestAGroupThatIsStoredWhileItsRunIsStampedLeavesTheRunClosed(t *testing.T) {
+// TestAGroupAndTheRunOfItsCommitMeetWhicheverIsStoredFirst: a merge group or a staging, and a CI run of its commit, are
+// stored in two transactions that are open together. Neither can see the other's row, so the second waits for the first on
+// the commit's lock, and the run has the keys of the group's pull request in both orders.
+func TestAGroupAndTheRunOfItsCommitMeetWhicheverIsStoredFirst(t *testing.T) {
 	t.Parallel()
-	const pause = 7_310_452
-	joins := map[string]string{
+	groups := map[string]string{
 		"merge_window_merge_groups": `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
 			values ('acme/default', '` + commitNumber(300) + `', 'refs/heads/gh-readonly-queue/main/pr-51-x', '` + commitNumber(1) + `')`,
 		"merge_bot_stagings": `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits)
 			values ('acme/default', gen_random_uuid(), gen_random_uuid(), '` + commitNumber(1) + `', '[{"number":51,"lower":[]}]', '` + commitNumber(300) + `', '[]')`,
 	}
-	for _, table := range slices.Sorted(maps.Keys(joins)) {
-		for _, control := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, control %t", table, control), func(t *testing.T) {
+	run := `insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, updated_at,
+			first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values (1, 1, 1, 'acme/default', '` + commitNumber(300) + `', 'ci.yml', 'merge_group', 'queued', now(), now(), now(), 1, 1, 'x')`
+	for _, table := range slices.Sorted(maps.Keys(groups)) {
+		for name, order := range map[string][2]string{"the run first": {run, groups[table]}, "the run second": {groups[table], run}} {
+			t.Run(table+", "+name, func(t *testing.T) {
 				t.Parallel()
 				ctx := testwait.Context(t)
 				database := openUnknownCommits(t)
 				storePullRequest(t, database, "acme/default", 51, "HIDE-1", false)
-				var stamp string
-				if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.ci_workflow_runs_row_security_stamp()'::regprocedure)`).Scan(&stamp); err != nil {
+				first, firstPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+				if _, err := first.Exec(ctx, order[0]); err != nil {
 					t.Fatal(err)
 				}
-				last := strings.LastIndex(stamp, "select * into k from")
-				if last < 0 {
-					t.Fatal("the stamp has no last statement that gives the keys")
+				second, secondPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+				stored := startRowSecurityStatement(t, ctx, second, order[1])
+				if err, early := awaitBlockedBy(t, database, firstPID, secondPID, stored); early {
+					t.Fatalf("the second row did not wait for the first: %v", err)
 				}
-				looked, answers := stamp[:last], stamp[last:]
-				if control {
-					answers = askingAgain(t, answers)
-				}
-				changeRow(t, database, looked+fmt.Sprintf("perform pg_advisory_xact_lock(%d);\n", pause)+answers)
-
-				holder, holderPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-				if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock($1)`, pause); err != nil {
+				if err := first.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
-				run, runPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-				stored := startRowSecurityStatement(t, ctx, run, `insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, updated_at,
-						first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
-					values (1, 1, 1, 'acme/default', $1, 'ci.yml', 'merge_group', 'queued', now(), now(), now(), 1, 1, 'x')`, commitNumber(300))
-				if err, early := awaitBlockedBy(t, database, holderPID, runPID, stored); early {
-					t.Fatalf("the stamp did not pause: %v", err)
-				}
-				changeRow(t, database, joins[table])
-				if err := holder.Commit(ctx); err != nil {
+				if err := testwait.Receive(t, "the second row once the first is stored", stored); err != nil {
 					t.Fatal(err)
 				}
-				if err := testwait.Receive(t, "the run once the pause ends", stored); err != nil {
-					t.Fatal(err)
-				}
-				if err := run.Commit(ctx); err != nil {
+				if err := second.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}
 				requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from ci_workflow_runs t where run_id = 1`),
-					fmt.Sprintf(`{"target_project_keys":[],"source_rule_required":true,"words_unread":%t}`, !control))
+					`{"target_project_keys":["HIDE"],"words_unread":false}`)
 			})
 		}
 	}
-}
-
-func askingAgain(t *testing.T, answers string) string {
-	t.Helper()
-	const read = `source_fact_\d+_exists`
-	asked := RowSecurityClasses["ci_workflow_runs"].Targets[slices.IndexFunc(RowSecurityClasses["ci_workflow_runs"].Targets, func(edge RowSecurityParent) bool { return edge.Awaited != "" })].Awaited
-	remembered := regexp.QuoteMeta(asked)
-	for _, join := range joinsOfCommit("ci_workflow_runs", "t.head_sha") {
-		again := regexp.QuoteMeta("exists (select from public." + join.Table + " p where " + join.On + ")")
-		if !strings.Contains(remembered, again) {
-			t.Fatalf("the awaited head does not ask for %s", join.Table)
-		}
-		remembered = strings.Replace(remembered, again, read, 1)
-	}
-	pattern := regexp.MustCompile(remembered)
-	if !pattern.MatchString(answers) {
-		t.Fatalf("the last statement does not judge the commit by what the stamp has read:\n%s", answers)
-	}
-	return pattern.ReplaceAllLiteralString(answers, asked)
 }
