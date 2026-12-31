@@ -36,12 +36,9 @@
     }
   },
   "required": [
-    "id",
     "type",
     "from",
-    "to",
-    "token",
-    "references"
+    "to"
   ],
   "type": "object"
 }

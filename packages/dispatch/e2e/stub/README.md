@@ -42,9 +42,9 @@ An issue's page left open for a second marks the issue as read. A row that check
 page looks can end its seed with `markIssuesRead` (`e2e/stub/read-issues.ts`), after the last
 write that adds an event: the server then holds the mark already, and the page sends none. A row
 about unread state, or about a page marking an issue as read, seeds no such mark.
-When a row ends, the recorder waits until the page has sent nothing for a second, at most 15
-seconds, before it writes the recording: a row that ends as it opens a page then holds that page's
-reads too.
+When a row ends, the recorder waits until the page's load has settled (`expectLoadSettled` in
+`e2e/traffic.ts`) before it writes the recording: a row that ends as it opens a page then holds that
+page's reads too. A page that never goes quiet fails the row, and no recording is written.
 A recording answers only what one run sent, so a request the page sends only at
 some speeds has no recorded answer. The replay answers two kinds of such reads from the
 `/api/v1/reference-reads` answers the recording holds. When the page asks for reads in batches other
@@ -58,6 +58,14 @@ form, so an entry exempts the one request it names: another id, another value, a
 another body, another route, another row or another project still fails the row. `knownMisses`
 wraps the entries in an
 object because Playwright reads an array given to `use` as a value and its fixture options.
+
+The replay finds a recorded answer as Playwright's `routeFromHAR` does (`e2e/stub/har-lookup.ts`).
+In Chromium it answers through a DevTools `Fetch` session that takes only the replayed URLs
+(`replayByFetch` in `e2e/stub/replay.ts`), because a Playwright route on a page turns off the
+browser's HTTP and code caches, and then each load of the page fetches and compiles the whole SPA
+again. In WebKit and Firefox it answers through one `page.route` (`replayByRoute`). A Chromium page
+moves to `page.route` before the first route a row adds with `page.route` or `context.route`, so
+the row's own route still runs before the replay; that page then loads without the caches.
 
 A typed fixture gives each row its own scenario data and composes the endpoints it needs.
 Each endpoint names the method, path and supported query parameters and answers from the scenario.

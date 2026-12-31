@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,7 +26,8 @@ import (
 // next process leaves that build alone. A search or meaning vector index build, once it holds its
 // own key, builds nothing where a session holds this key (ErrIndexBuildDeferred), and the job reads
 // their keys only once it holds this key, so of two such builds one always finds the other and
-// neither waits for the other's build. A migration run's give-way cancels only a session that holds
+// neither waits for the other's build; a meaning graph build's own key is MeaningGraphBuildsKey,
+// which its backend holds past its process's end. A migration run's give-way cancels only a session that holds
 // this key (pgmigrate.Locking.GiveWayKey). The two builds of a roll read the same key, so it never
 // changes.
 const OwedIndexLockKey int64 = 0x4F57454449445842
@@ -39,12 +41,14 @@ var ErrOwedIndexBuildHeld = errors.New("another session holds the owed index bui
 
 // ErrIndexBuildDeferred is what BuildOwedIndexes, BuildSearchIndexes and BuildMeaningVectorIndexes
 // answer, joined to why, where they left an index for a later round: a search or meaning vector
-// index build holds its key, a session holds OwedIndexLockKey (for a search index build, by its read
+// index build holds its key, a meaning graph build holds MeaningGraphBuildsKey, which holds back no
+// other graph build, a session holds OwedIndexLockKey (for a search index build, by its read
 // before the first drop or build of each index, and for a meaning vector index build, by its read
-// before each build), the index retirement holds its key or a session holds the
-// key under which a process of the release before this one builds the index migrations it defers
-// (for a search index build), another session builds a partial or expression index, by their
-// earlier read or their read right before the build's statement, an index build of the owed
+// before each build), the index retirement holds its key (for a search or a meaning vector index
+// build), a session holds the key under which a process of the release before this one builds the
+// index migrations it defers (for a search index build), another session builds a partial or expression index, by their
+// earlier read or their read right before the build's statement, an index waits to be built that
+// goes before the meaning graphs (GraphBuildBudget.OwedFirst), an index build of the owed
 // index's table is in progress, the drop of its leftover was refused or timed out, an index of its
 // name arrived after the job's earlier read, or the job's read of an index it leaves alone, or the
 // drop of that index's leftover, fails in a way no retry fixes.
@@ -102,7 +106,7 @@ const indexBuildFailedLine = "dispatch: an index build failed"
 // Report writes the failure's line, "dispatch: an index build failed", at ERROR, with its index,
 // its table, its SQLSTATE, empty where it carries none, and its error: the contract with the
 // deployment's alert, whose policy selects the line by its level and message alone. The job's loop
-// (api.RunOwedIndexBuild) reports each failure BuildOwedIndexes answers, and BuildOwedIndexes
+// (platform.RunOwedIndexBuild) reports each failure BuildOwedIndexes answers, and BuildOwedIndexes
 // reports the failure of a build that ran on past ctx's end itself.
 func (f *IndexBuildFailure) Report() {
 	var sqlstate string
@@ -160,9 +164,16 @@ const partialIndexBuildsSQL = `select format('pid %s, %s', p.pid, coalesce(p.pha
 	  and p.pid <> pg_backend_pid()
 	  and (p.relid is null or i.indexrelid is null or i.indpred is not null or i.indexprs is not null)`
 
+var partialIndexBuildsBesideGraphsSQL = partialIndexBuildsSQL + `
+	  and not exists (select from pg_locks l where l.pid = p.pid and ` + pgmigrate.AdvisoryKeyHeld("l", strconv.FormatInt(MeaningGraphBuildsKey, 10)) + `)`
+
 func deferToPartialIndexBuilds(ctx context.Context, conn *pgx.Conn) error {
+	return deferToPartialBuildsOf(ctx, conn, partialIndexBuildsSQL)
+}
+
+func deferToPartialBuildsOf(ctx context.Context, conn *pgx.Conn, builds string) error {
 	var building bool
-	if err := conn.QueryRow(ctx, `select exists (`+partialIndexBuildsSQL+`)`).Scan(&building); err != nil {
+	if err := conn.QueryRow(ctx, `select exists (`+builds+`)`).Scan(&building); err != nil {
 		return fmt.Errorf("read whether another session builds a partial or expression index: %w", err)
 	}
 	if building {
@@ -184,6 +195,7 @@ type indexBuildKey struct {
 var (
 	owedIndexBuildKey           = indexBuildKey{OwedIndexLockKey, "the owed index build's key (store.OwedIndexLockKey)"}
 	meaningVectorsIndexBuildKey = indexBuildKey{meaningVectorsIndexLockKey, "the meaning vector index build's key (the advisory key MVECIDXB)"}
+	meaningGraphBuildsKey       = indexBuildKey{MeaningGraphBuildsKey, "the meaning graph builds' key (store.MeaningGraphBuildsKey)"}
 	searchIndexBuildKey         = indexBuildKey{SearchIndexLockKey, "the search index build's key (store.SearchIndexLockKey)"}
 	indexRetirementKey          = indexBuildKey{IndexRetirementLockKey, "the index retirement's key (store.IndexRetirementLockKey)"}
 	deferredIndexBuildKey       = indexBuildKey{deferredIndexKey, "the deferred index builds' key of the release before this one (the advisory key INBOXIDX)"}
@@ -269,6 +281,10 @@ var owedIndexesSQL = `select w.place, m.applied_at, (extract(epoch from now() - 
 // OwedIndexes reads the store's owed set (OwedIndex), in version order, in one statement over
 // OwableIndexes on a connection of the shared pool.
 func (s *Store) OwedIndexes(ctx context.Context) ([]OwedIndex, error) {
+	return s.owedIndexesOn(ctx, s.Pool)
+}
+
+func (s *Store) owedIndexesOn(ctx context.Context, q Queryer) ([]OwedIndex, error) {
 	owable, err := s.OwableIndexes()
 	if err != nil || len(owable) == 0 {
 		return nil, err
@@ -278,7 +294,7 @@ func (s *Store) OwedIndexes(ctx context.Context) ([]OwedIndex, error) {
 	for i, index := range owable {
 		versions[i], schemas[i], tables[i], names[i], uniques[i] = int64(index.Version), index.Schema, index.Table, index.Index, index.Unique
 	}
-	rows, err := s.Pool.Query(ctx, owedIndexesSQL, versions, schemas, tables, names, uniques)
+	rows, err := q.Query(ctx, owedIndexesSQL, versions, schemas, tables, names, uniques)
 	if err != nil {
 		return nil, fmt.Errorf("read the owed indexes: %w", err)
 	}
@@ -372,10 +388,12 @@ type owedOutcome struct {
 // It takes the owed indexes in version order, those last names after the others in last's order,
 // so an index whose failure comes back each round holds no later owed index behind it. Before each
 // index's drop and before its build it reads on its session, in the current database alone, in one
-// statement (readOwedIndexState): whether a session holds SearchIndexLockKey or the meaning vector
-// index build's key, since a search build, migrate's among them, or a meaning vector build would
-// otherwise wait in its last phase for the snapshot of the job's statement past its lock bound (such
-// a build that takes its key after this read finds OwedIndexLockKey held and defers); whether
+// statement (readOwedIndexState): whether a session holds SearchIndexLockKey, the meaning vector
+// index build's key or MeaningGraphBuildsKey, which a graph build's backend holds to its end though
+// its process has stopped, since a search build, migrate's among them, or a graph build would
+// otherwise wait in its last phase for the snapshot of the job's statement, a search build past its
+// lock bound (such a build that takes its key after this read finds OwedIndexLockKey held and
+// defers); whether
 // another session builds a partial or expression index (partialIndexBuildsSQL),
 // whose scan the job's last wait would wait on; whether another session builds an index of its
 // table; the index of its name on its table; and the relation the migration's statement names as
@@ -385,7 +403,7 @@ type owedOutcome struct {
 // has no INVALID index to drop; the drop of one takes every deferral, since a search build's last
 // wait would wait for the drop's snapshot as for a build's. Only the drop that cleans up after a
 // build that failed in the same round (cleanUpFailedOwedBuild) is deferred by a build of its table
-// alone: that round read the two keys before its build. A migration run takes no key
+// alone: that round read the keys before its build. A migration run takes no key
 // the job reads: the job may start a build between two migrations of one run, and the run's
 // give-way cancels it where a later migration waits for its table. An index the
 // build reads as built (pgmigrate.BuiltIndexSQL) is skipped; a valid one it does not, one that is
@@ -599,7 +617,7 @@ func (s *Store) buildOwed(ctx context.Context, round owedRound, index OwedIndex)
 		}
 		return outcome, failed
 	}
-	slog.Info(owedIndexBuiltLine, "index", name, "table", table, "took", time.Since(started).Round(time.Millisecond))
+	slog.Info(owedIndexBuiltLine, "index", name, "table", table, "took", time.Since(started).Round(time.Microsecond))
 	if err := s.afterStatement(ctx, round.conn); err != nil {
 		return owedOutcome{built: true}, owedIndexError(ctx, index, err)
 	}
@@ -685,6 +703,7 @@ func (s *Store) dropOwedLeftover(ctx context.Context, round owedRound, index Owe
 var owedIndexStateSQL = `select
 	` + advisoryKeyHeldSQL("$1") + `,
 	` + advisoryKeyHeldSQL("$6") + `,
+	` + advisoryKeyHeldSQL("$7") + `,
 	coalesce((select array_agg(b.build order by b.build) from (` + partialIndexBuildsSQL + `) b (build)), '{}'),
 	coalesce((select array_agg(format('pid %s, %s', p.pid, coalesce(p.phase, 'phase unreadable')) order by p.pid)
 		from pg_stat_progress_create_index p
@@ -697,19 +716,19 @@ var owedIndexStateSQL = `select
 	coalesce((` + statementTableElsewhereSQL("$2", "$5") + `), '')`
 
 type owedIndexState struct {
-	searchKey, vectorKey       bool
-	partialBuilds, tableBuilds []string
-	index                      searchIndexCondition
-	built                      bool
-	elsewhere                  string
+	searchKey, vectorKey, graphKey bool
+	partialBuilds, tableBuilds     []string
+	index                          searchIndexCondition
+	built                          bool
+	elsewhere                      string
 }
 
 func readOwedIndexState(ctx context.Context, conn *pgx.Conn, index OwedIndex) (owedIndexState, error) {
 	var state owedIndexState
 	var readable *bool
 	if err := conn.QueryRow(ctx, owedIndexStateSQL, pgx.QueryExecModeExec, SearchIndexLockKey,
-		index.statementTable, index.Index, index.Unique, pgx.Identifier{index.Schema, index.Table}.Sanitize(), meaningVectorsIndexLockKey).
-		Scan(&state.searchKey, &state.vectorKey, &state.partialBuilds, &state.tableBuilds, &readable, &state.built, &state.elsewhere); err != nil {
+		index.statementTable, index.Index, index.Unique, pgx.Identifier{index.Schema, index.Table}.Sanitize(), meaningVectorsIndexLockKey, MeaningGraphBuildsKey).
+		Scan(&state.searchKey, &state.vectorKey, &state.graphKey, &state.partialBuilds, &state.tableBuilds, &readable, &state.built, &state.elsewhere); err != nil {
 		return owedIndexState{}, fmt.Errorf("read the state of the owed index %s: %w", index.Name(), err)
 	}
 	switch {
@@ -741,6 +760,8 @@ func (state owedIndexState) deferral(index OwedIndex, tableBuildsOnly bool) erro
 		return owedDeferral{index: name, why: "a session holds " + searchIndexBuildKey.name}
 	case state.vectorKey:
 		return owedDeferral{index: name, why: "a session holds " + meaningVectorsIndexBuildKey.name}
+	case state.graphKey:
+		return owedDeferral{index: name, why: "a session holds " + meaningGraphBuildsKey.name}
 	case len(state.partialBuilds) != 0:
 		return owedDeferral{index: name, why: fmt.Sprintf("another session builds a partial or expression index, which this build's last wait would wait for (%s)", strings.Join(state.partialBuilds, "; "))}
 	}

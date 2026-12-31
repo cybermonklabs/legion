@@ -45,6 +45,7 @@ var owned = []engine.Owned{
 	engine.Own[PendingBasisRead](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[RetroReport](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[SignOff](OwnerWorkflow, engine.RetryUnspent),
+	engine.Own[StopReached](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[TaskStopped](OwnerWorkflow, engine.RetryUnspent),
 
 	engine.Own[ChildAdoption](OwnerAdmission, engine.Final),
@@ -99,7 +100,6 @@ var owned = []engine.Owned{
 	engine.Own[RestartPhase](OwnerWorkflow, engine.Final),
 	engine.Own[SessionLost](OwnerWorkflow, engine.Final),
 	engine.Own[SessionStoreFault](OwnerWorkflow, engine.Final),
-	engine.Own[StopReached](OwnerWorkflow, engine.Final),
 	engine.Own[VolumeNearFull](OwnerWorkflow, engine.Final),
 	engine.Own[WaitDeclared](OwnerWorkflow, engine.Final),
 	engine.Own[WaitDue](OwnerWorkflow, engine.Final),

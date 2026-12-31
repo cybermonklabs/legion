@@ -13,8 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -144,7 +143,7 @@ func projectionMetricResultsOf(population *Population) projectionMetricResults {
 			continue
 		}
 		day := measures.Midnight(*row.ClosedAt)
-		finished[day] = append(finished[day], row.FactsAt(population.To))
+		finished[day] = append(finished[day], row.Grown(row.Growth, population.To.Sub(row.AsOf)))
 	}
 	for _, row := range result.Filings {
 		day := measures.Midnight(row.At)
@@ -166,15 +165,12 @@ func projectionMetricResultsOf(population *Population) projectionMetricResults {
 			result.Days["work"] = append(result.Days["work"], WorkTimeDay(day, rows)...)
 			result.Days["phase"] = append(result.Days["phase"], PhaseTimeDay(day, rows)...)
 			result.Days["rework"] = append(result.Days["rework"], ReworkDay(day, rows)...)
-			result.Days["slot_wait"] = append(result.Days["slot_wait"], SlotWaitDay(day, rows)...)
-			result.Days["idle"] = append(result.Days["idle"], IdleTimeDay(day, rows)...)
 		}
 		result.Days["splitting"] = append(result.Days["splitting"], SplittingDay(day, rows, filed[day])...)
 	}
 	for _, scope := range []Scope{ScopeAll, ScopeRoots, ScopeChildren} {
 		result.Folds[scope] = []any{FoldWorkTime(result.Days["work"], scope), FoldPhaseTime(result.Days["phase"], scope),
-			FoldRework(result.Days["rework"], scope), FoldSplitting(result.Days["splitting"], scope),
-			FoldSlotWait(result.Days["slot_wait"], scope), FoldIdleTime(result.Days["idle"], scope)}
+			FoldRework(result.Days["rework"], scope), FoldSplitting(result.Days["splitting"], scope)}
 	}
 	return result
 }
@@ -224,8 +220,8 @@ func TestProjectionHistoryProducesTheCommittedMetrics(t *testing.T) {
 	}
 	_, url := testnats.Start(t)
 	urls := []string{url}
-	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
-	publisher, err := bus.Connect(urls)
+	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{})
+	publisher, err := envoybustest.Connect(urls)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,14 +235,16 @@ func TestProjectionHistoryProducesTheCommittedMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	stop, err := legion.StartIntake(ctx, func(name string) (*bus.Client, error) { return bus.Connect(urls, bus.WithName(name)) }, actual.Pool, leases, nil, legion.StateReaders{})
+	stop, err := legion.StartIntake(ctx, func(name string) (*envoybustest.Client, error) {
+		return envoybustest.Connect(urls, envoybustest.WithName(name))
+	}, actual.Pool, leases, nil, legion.StateReaders{})
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cancel(); stop() })
 	testwait.Eventually(t, "projection metric intake binds its durable", func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
 		return err == nil && info.PushBound
 	})
 	for _, commit := range fixture.Commits {
@@ -259,7 +257,7 @@ func TestProjectionHistoryProducesTheCommittedMetrics(t *testing.T) {
 				t.Fatal("producer message bypassed JetStream")
 			}
 			testwait.Eventually(t, "projection metric intake acknowledges the producer commit", func() bool {
-				info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+				info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, envoybustest.DispatchLegionStateDurable)
 				return err == nil && info.AckFloor.Stream >= ack.Sequence && info.NumAckPending == 0 && info.NumPending == 0
 			})
 		}
@@ -280,7 +278,7 @@ func TestProjectionHistoryProducesTheCommittedMetrics(t *testing.T) {
 	}
 	population, got := read(actual)
 	wantPopulation, want := read(oracle)
-	if len(got.Facts) == 0 || len(got.Filings) == 0 || len(got.Days) != 6 {
+	if len(got.Facts) == 0 || len(got.Filings) == 0 || len(got.Days) != 4 {
 		t.Fatalf("empty metric proof: facts=%d filings=%d day families=%d", len(got.Facts), len(got.Filings), len(got.Days))
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -309,5 +307,5 @@ func TestProjectionHistoryProducesTheCommittedMetrics(t *testing.T) {
 	if reflect.DeepEqual(mutated.Facts, want.Facts) || reflect.DeepEqual(mutated.Days, want.Days) {
 		t.Fatal("whole-trace last-value collapse did not change both the full facts and metric day parts")
 	}
-	t.Logf("%d producer commits: complete facts, filings, six metric day families and all cuts equal the independent committed oracle; HTTP reads=0", len(fixture.Commits))
+	t.Logf("%d producer commits: complete facts, filings, four metric day families and all cuts equal the independent committed oracle; HTTP reads=0", len(fixture.Commits))
 }
