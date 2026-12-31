@@ -1,6 +1,6 @@
 import { Actor, type Step } from "./actor";
 import type { NativeClock } from "./clock";
-import type { HostWord, RoleHost } from "./host";
+import type { HostWord, MailHost } from "./host";
 import {
   newRole,
   openCalls,
@@ -17,7 +17,7 @@ export type RoleLine = Extract<RoleAct, { kind: "line" }>;
 
 export interface RoleActorOptions extends RoleInputs {
   readonly clock: NativeClock;
-  readonly host: RoleHost;
+  readonly host: MailHost;
   readonly send: (request: RoleRequest, answer: (answer: RoleAnswer) => void) => () => void;
   readonly holder: (ask: number, answer: Extract<RoleAct, { kind: "holder" }>["answer"]) => void;
   readonly moved: () => void;
