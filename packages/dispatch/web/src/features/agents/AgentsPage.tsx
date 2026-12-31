@@ -784,9 +784,6 @@ function AgentRow({
             // the row is open, where its press, which only opens the row, does nothing.
             <span className="flex">
               <TextButton
-                // The pill's own words first, so the name contains the visible text and a voice
-                // user can press what they read (WCAG 2.5.3, axe's
-                // `label-content-name-mismatch`); the session's name says whose replies they are.
                 aria-label={`${unreadRepliesLabel(unreadReplies)} from ${label}`}
                 onClick={(event) => {
                   armHeldClick(event);
