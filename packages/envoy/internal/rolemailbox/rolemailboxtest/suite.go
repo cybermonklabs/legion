@@ -380,13 +380,13 @@ func aimed(t *testing.T, r Rig) {
 		if got, err := box.Find(t.Context(), to, id); !errors.Is(err, rolemailbox.ErrTryAgain) {
 			t.Errorf("the answer with %s counts as the copy %+v, %v", answer, got, err)
 		}
-		if err := box.Put(t.Context(), to, id, ours, []byte("lands")); !errors.Is(err, rolemailbox.ErrTryAgain) {
+		if _, err := box.Put(t.Context(), to, id, ours, []byte("lands")); !errors.Is(err, rolemailbox.ErrTryAgain) {
 			t.Errorf("put a copy where the answer with %s stands: %v", answer, err)
 		}
 		if _, _, err := box.All(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if err := box.Put(t.Context(), to, id, ours, []byte("lands")); err != nil {
+		if _, err := box.Put(t.Context(), to, id, ours, []byte("lands")); err != nil {
 			t.Errorf("the same put once the answer with %s is deleted: %v", answer, err)
 		}
 		if got := r.read(t, subject); string(got.Body) != "lands" {
@@ -417,7 +417,7 @@ func unreadable(t *testing.T, r Rig) {
 		if got, err := r.Store.Read(t.Context(), subject); !errors.Is(err, rolemailbox.ErrUnreadable) {
 			t.Errorf("read %s: %+v, %v", c.ID, got, err)
 		}
-		if err := r.box().Put(t.Context(), rolemailbox.Name(mailbox(name)), c.ID, ours, []byte("second")); !errors.Is(err, rolemailbox.ErrUnreadable) {
+		if _, err := r.box().Put(t.Context(), rolemailbox.Name(mailbox(name)), c.ID, ours, []byte("second")); !errors.Is(err, rolemailbox.ErrUnreadable) {
 			t.Errorf("put %s again: %v", c.ID, err)
 		}
 	}

@@ -22,6 +22,7 @@ type message struct {
 	id      string
 	eventID string
 	body    []byte
+	words   string
 	asks    rolelease.Delivery
 	record  rolelease.CopyRecord
 }
@@ -40,7 +41,7 @@ func (e *Engine) message(by rolelease.Caller, role rolelease.Role, public rolele
 	if err != nil {
 		return message{}, fmt.Errorf("%w: its envelope: %w", ErrInvalidSend, err)
 	}
-	m.eventID, m.body, m.asks = item.EventID, body, deliveryOf(item.Payload)
+	m.eventID, m.body, m.words, m.asks = item.EventID, body, wordsOf(role, body), deliveryOf(item.Payload)
 	lane := ""
 	if by.Kind == rolelease.CallerDaemon {
 		project := strings.ToUpper(by.Principal)
@@ -95,6 +96,14 @@ func (e *Engine) sessionText(session string, stated contracts.Envelope) contract
 		item.Sender = &contracts.EnvelopeSender{SessionID: session}
 	}
 	return item
+}
+
+func wordsOf(role rolelease.Role, text []byte) string {
+	var item contracts.Envelope
+	if json.Unmarshal(text, &item) != nil {
+		return ""
+	}
+	return rolelease.WordsOf(role, item.PayloadSummary, item.Payload)
 }
 
 func deliveryOf(payload string) rolelease.Delivery {

@@ -221,24 +221,27 @@ func (b *Box) Identity(ctx context.Context, of Name) (string, error) {
 }
 
 // Put stores a copy once. A copy with the same id that is still there stays as it is, and that is a success if Find
-// reads it. It is ErrTryAgain while a message that is no copy stands there, until Waiting has deleted it.
-func (b *Box) Put(ctx context.Context, to Name, id ID, meta map[string]string, body []byte) error {
+// reads it: Put gives it back, since its text can be another one. It is ErrTryAgain while a message that is no copy
+// stands there, until Waiting has deleted it.
+func (b *Box) Put(ctx context.Context, to Name, id ID, meta map[string]string, body []byte) (there *Copy, err error) {
 	subject, err := subjectOf(to, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if size := b.Fits(Copy{Ref: Ref{ID: id}, Meta: meta, Body: body}); size > b.PageBytes {
-		return fmt.Errorf("%w: it takes %d bytes of a page of %d", ErrTooLarge, size, b.PageBytes)
+		return nil, fmt.Errorf("%w: it takes %d bytes of a page of %d", ErrTooLarge, size, b.PageBytes)
 	}
 	if err := b.Store.Put(ctx, subject, meta, body); !errors.Is(err, ErrThere) {
-		return err
+		return nil, err
 	}
-	if _, err := b.Find(ctx, to, id); errors.Is(err, ErrGone) {
-		return fmt.Errorf("%w: the copy on %s ended during the put", ErrTryAgain, subject)
-	} else if err != nil {
-		return err
+	found, err := b.Find(ctx, to, id)
+	switch {
+	case errors.Is(err, ErrGone):
+		return nil, fmt.Errorf("%w: the copy on %s ended during the put", ErrTryAgain, subject)
+	case err != nil:
+		return nil, err
 	}
-	return nil
+	return &found, nil
 }
 
 // Find reads the copy with this id, also one whose Note is an error, since its message is stored all the same. A

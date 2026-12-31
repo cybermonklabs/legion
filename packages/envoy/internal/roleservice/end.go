@@ -46,10 +46,11 @@ func (e ender) Tell(ctx context.Context, c rolemailbox.Copy, how rolemailbox.End
 			return err
 		}
 	}
-	return e.noteEnd(ctx, string(c.ID), reason)
+	return e.noteEnd(ctx, c, reason)
 }
 
-func (e ender) noteEnd(ctx context.Context, copyID, reason string) error {
+func (e ender) noteEnd(ctx context.Context, c rolemailbox.Copy, reason string) error {
+	copyID, words := string(c.ID), wordsOf(e.role, c.Body)
 	identity, err := e.mail.Identity(ctx, rolemailbox.Name(e.role.Mailbox()))
 	if err != nil {
 		return err
@@ -59,7 +60,7 @@ func (e ender) noteEnd(ctx context.Context, copyID, reason string) error {
 		if err != nil {
 			return err
 		}
-		landed, err := e.writeOutcome(ctx, copyID, rolelease.EndOutcome(before, identity, reason), revision)
+		landed, err := e.writeOutcome(ctx, copyID, rolelease.EndOutcome(before, words, identity, reason), revision)
 		if err != nil || landed {
 			return err
 		}

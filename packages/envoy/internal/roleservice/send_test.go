@@ -1,6 +1,7 @@
 package roleservice_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -216,8 +217,18 @@ func (s *scene) once(before string, then func(do func() error) error) *roleservi
 	}))
 }
 
+func inOtherWords(ask *roleservice.SendRequest) {
+	ask.Envelope = bytes.ReplaceAll(ask.Envelope, []byte("the text of"), []byte("other words of"))
+}
+
 // The first try finds no holder, and its refusal lands between the second one's store and its outcome.
 func TestARefusedTryHidesNoMessageThatAnotherTryStored(t *testing.T) {
+	for what, change := range map[string]func(*roleservice.SendRequest){"in the same words": nil, "in other words": inOtherWords} {
+		t.Run(what, func(t *testing.T) { refusedTryHidesNoMessage(t, change) })
+	}
+}
+
+func refusedTryHidesNoMessage(t *testing.T, ofTheFirst func(*roleservice.SendRequest)) {
 	s := plainScene(t)
 	var second roleservice.SendAnswer
 	s.engine = s.once("Outcomes.Write", func(refusal func() error) error {
@@ -228,11 +239,88 @@ func TestARefusedTryHidesNoMessageThatAnotherTryStored(t *testing.T) {
 		delete(s.sent, "m-1")
 		return landed
 	})
-	first := s.send(daemon, "m-1", nil)
+	first := s.send(daemon, "m-1", ofTheFirst)
 	delete(s.sent, "m-1")
 	third := s.send(daemon, "m-1", nil)
 	if first.Result != rolelease.SendRefused || second.Result != rolelease.SendDelivered || third.Result != rolelease.SendDelivered || waiting(t, s) != 1 {
 		t.Errorf("the two tries hear %+v and %+v, and the next one %+v, with %d copies; want one refused, two delivered, and one copy", first, second, third, waiting(t, s))
+	}
+}
+
+func TestOtherWordsUnderAnIdAreAnotherMessage(t *testing.T) {
+	a := agent(sessionA)
+	noOutcome := func(s *scene) {
+		s.engine = s.once("Outcomes.Write", func(func() error) error { return errors.New("the process stops") })
+	}
+	for _, row := range []struct {
+		what          string
+		before, after func(s *scene)
+		left          int
+	}{
+		{"while the first one waits", nil, func(*scene) {}, 1},
+		{"after its holder has read it", nil, func(s *scene) { s.read(a); s.receipt(a) }, 0},
+		{"after its holder refused it", nil, func(s *scene) { s.read(a); s.refuse(a) }, 0},
+		{"while the first one waits without an outcome", noOutcome, func(*scene) {}, 1},
+		{"after the first one was read without an outcome, and refused", noOutcome, func(s *scene) { s.read(a); s.refuse(a) }, 0},
+	} {
+		for _, by := range []rolelease.Caller{sender, daemon, dispatch} {
+			t.Run(row.what+", of a "+string(by.Kind), func(t *testing.T) {
+				s := plainScene(t)
+				s.holds(a)
+				if row.before != nil {
+					row.before(s)
+				}
+				first := s.send(by, "m-1", nil)
+				s.engine = s.world.Engine()
+				row.after(s)
+				s.sent = map[string]sent{}
+				other := s.send(by, "m-1", inOtherWords)
+				taken := other.Result == rolelease.SendRefused && other.Reason == rolelease.SendKeyTaken && other.EventID == "" && other.Holder == nil
+				if taken != (by.Kind != rolelease.CallerDispatch) || waiting(t, s) != row.left {
+					t.Errorf("other words = %+v with %d copies, want %d, and key_taken except for Dispatch", other, waiting(t, s), row.left)
+				}
+				s.sent = map[string]sent{}
+				if again := s.send(by, "m-1", nil); again.Result == rolelease.SendRefused || waiting(t, s) != row.left ||
+					first.EventID != "" && again.Result != rolelease.SendEnded && again.EventID != first.EventID {
+					t.Errorf("the first words again = %+v with %d copies, want what became of %+v, and %d", again, waiting(t, s), first, row.left)
+				}
+			})
+		}
+	}
+}
+
+func TestAnotherPayloadUnderTheSameSummaryIsAnotherMessage(t *testing.T) {
+	s := plainScene(t)
+	saying := func(payload string) func(*roleservice.SendRequest) {
+		return func(ask *roleservice.SendRequest) {
+			ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) { item.Payload = payload })
+		}
+	}
+	if first := s.send(sender, "m-1", saying(`{"n":1}`)); first.Result != rolelease.SendStored {
+		t.Fatalf("the first = %+v, want stored", first)
+	}
+	s.sent = map[string]sent{}
+	if other := s.send(sender, "m-1", saying(`{"n":2}`)); other.Reason != rolelease.SendKeyTaken || waiting(t, s) != 1 {
+		t.Errorf("another payload = %+v with %d copies, want key_taken and one", other, waiting(t, s))
+	}
+}
+
+func TestOfTwoTriesInOtherWordsAtOneMomentOneIsStored(t *testing.T) {
+	s := plainScene(t)
+	var stored roleservice.SendAnswer
+	s.engine = s.once("Mail.Put", func(put func() error) error {
+		s.engine = s.world.Engine()
+		stored = s.send(sender, "m-1", inOtherWords)
+		s.sent = map[string]sent{}
+		return put()
+	})
+	late := s.send(sender, "m-1", nil)
+	if stored.Result != rolelease.SendStored || late.Result != rolelease.SendRefused || late.Reason != rolelease.SendKeyTaken || waiting(t, s) != 1 {
+		t.Errorf("the two tries hear %+v and %+v with %d copies, want stored, key_taken and one", stored, late, waiting(t, s))
+	}
+	s.sent = map[string]sent{}
+	if again := s.send(sender, "m-1", inOtherWords); again.Result != rolelease.SendStored || again.EventID != stored.EventID {
+		t.Errorf("the stored words again = %+v, want %+v", again, stored)
 	}
 }
 

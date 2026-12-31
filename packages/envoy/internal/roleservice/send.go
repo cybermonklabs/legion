@@ -66,7 +66,7 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 			}}, nil
 		}
 	}
-	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, Delivery: m.asks, Public: public}
+	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, Delivery: m.asks, Words: m.words, Public: public}
 	if in.Mailbox, err = e.mail.Identity(ctx, rolemailbox.Name(role.Mailbox())); err != nil {
 		return SendAnswer{}, err
 	}
@@ -118,10 +118,14 @@ func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolele
 	if err != nil {
 		return rolelease.SendDecision{}, err
 	}
-	err = e.mail.Put(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id), meta, m.body)
+	there, err := e.mail.Put(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id), meta, m.body)
 	if errors.Is(err, rolemailbox.ErrTooLarge) {
 		in.TooLarge = true
 		return e.decide(ctx, in, role, m)
+	}
+	if there != nil {
+		in.Found, in.There = true, wordsOf(role, there.Body)
+		return rolelease.Send(*in), nil
 	}
 	in.Found = err == nil
 	if in.Found && !m.record.Placed {
@@ -152,11 +156,13 @@ func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolel
 	if decision.Answer.Result != rolelease.SendRefused || in.Found {
 		return decision, nil
 	}
-	_, err := e.mail.Find(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id))
+	there, err := e.mail.Find(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id))
 	if errors.Is(err, rolemailbox.ErrGone) {
 		return decision, nil
 	}
-	in.Found = err == nil
+	if in.Found = err == nil; in.Found {
+		in.There = wordsOf(role, there.Body)
+	}
 	return rolelease.Send(*in), err
 }
 

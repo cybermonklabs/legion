@@ -2,6 +2,7 @@ package rolelease_test
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 
 func sending(t *testing.T, f rolelease.Facts, from rolelease.Sender, change ...func(*rolelease.SendInput)) rolelease.SendInput {
 	in := rolelease.SendInput{
-		Facts: f, Copy: copyOf(t, message(from)), Mode: rolelease.ModeOrdinary, Mailbox: "stream-1", Public: private,
+		Facts: f, Copy: copyOf(t, message(from)), Mode: rolelease.ModeOrdinary, Mailbox: "stream-1", Public: private, Words: said("these words"),
 		By: rolelease.Caller{Kind: from.Kind, Principal: from.Principal, Session: from.Session, Projects: []string{"ACME"}},
 	}
 	for _, c := range change {
@@ -19,6 +20,10 @@ func sending(t *testing.T, f rolelease.Facts, from rolelease.Sender, change ...f
 	}
 	return in
 }
+
+func said(summary string) string { return rolelease.WordsOf(architect, summary, "") }
+
+func otherWordsThere(in *rolelease.SendInput) { in.Found, in.There = true, said("other words") }
 
 func connectedOnly(in *rolelease.SendInput) { in.Mode = rolelease.ModeConnectedOnly }
 
@@ -143,6 +148,15 @@ func TestWhatElseDecidesASend(t *testing.T) {
 		{"one that needs a running agent, just after the loss", sending(t, lost(minute), fromSession, connectedOnly), "unavailable", "", false, false},
 		{"a session's, just after the loss", sending(t, lost(minute), fromSession), "stored", "", true, true},
 		{"a daemon's, just after the loss, and the role was claimed again", sending(t, claimedAgain, fromDaemon), "delivered", "", true, true},
+		{"it was answered before, in the same words", sending(t, away, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1", Words: said("these words")})), "delivered", "", false, false},
+		{"other words were answered under its id", sending(t, away, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1", Words: said("other words")})), "refused", "key_taken", false, false},
+		{"a daemon's, and other words were refused under its id", sending(t, atWork, fromDaemon, recorded(rolelease.Outcome{Answer: unclaimed, Mailbox: "stream-1", Words: said("other words")})), "refused", "key_taken", false, false},
+		{"other words under its id expired", sending(t, atWork, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1", Ended: rolelease.EndExpired, Words: said("other words")})), "refused", "key_taken", false, false},
+		{"other words were answered for a mailbox that is gone", sending(t, away, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-0", Words: said("other words")})), "stored", "", true, true},
+		{"other words are there under its id", sending(t, away, fromSession, otherWordsThere), "refused", "key_taken", false, false},
+		{"other words are there, and the sender lost the project", sending(t, atWork, fromSession, otherWordsThere, func(in *rolelease.SendInput) { in.By.Projects = nil }), "refused", "topic_not_in_project", false, false},
+		{"it is there, and other words were refused under its id", sending(t, atWork, fromDaemon, alreadyThere, recorded(rolelease.Outcome{Answer: unclaimed, Mailbox: "stream-1", Words: said("other words")})), "delivered", "", false, true},
+		{"Dispatch's, and other words were answered under its id", sending(t, away, fromDispatch, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1", Words: said("other words")})), "delivered", "", false, false},
 		{"it expired", sending(t, atWork, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1", Ended: rolelease.EndExpired})), "ended", "expired", false, false},
 		{"it was answered before, and the sender lost the project", sending(t, atWork, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-1"}), func(in *rolelease.SendInput) { in.By.Projects = nil }), "refused", "topic_not_in_project", false, false},
 	} {
@@ -150,7 +164,7 @@ func TestWhatElseDecidesASend(t *testing.T) {
 		if d.Answer.Result != row.result || d.Answer.Reason != row.reason || d.Store != row.store || (d.Record != nil) != row.record {
 			t.Errorf("%s: %+v, stores %v, records %+v", row.what, d.Answer, d.Store, d.Record)
 		}
-		if d.Record != nil && d.Record.Mailbox != "stream-1" {
+		if d.Record != nil && (d.Record.Mailbox != "stream-1" || d.Record.Words != said("these words")) {
 			t.Errorf("%s: records %+v", row.what, d.Record)
 		}
 		if row.reason == "topic_not_in_project" && d.Answer.Holder != nil {
@@ -247,9 +261,26 @@ func TestOutcomesAreReadWholeOrNotAtAll(t *testing.T) {
 			"a reason for no refusal":      {Answer: answer(rolelease.SendStored, rolelease.SendTooLarge, nil), Mailbox: "stream-1"},
 			"a refused message that ended": {Answer: answer(rolelease.SendRefused, rolelease.SendTooLarge, nil), Mailbox: "stream-1", Ended: rolelease.EndExpired},
 			"another word for the end":     {Answer: answer(rolelease.SendStored, "", nil), Mailbox: "stream-1", Ended: "lost"},
+			"words that are no digest":     {Answer: answer(rolelease.SendStored, "", nil), Mailbox: "stream-1", Words: "these words"},
+			"a taken key":                  {Answer: answer(rolelease.SendRefused, rolelease.SendKeyTaken, nil), Mailbox: "stream-1"},
 			"a holder without an epoch":    {Answer: answer(rolelease.SendDelivered, "", &rolelease.AnswerHolder{Session: "s1", State: native.HolderLive}), Mailbox: "stream-1"},
 			"a holder in no state":         {Answer: answer(rolelease.SendDelivered, "", &rolelease.AnswerHolder{Session: "s1", Epoch: 9}), Mailbox: "stream-1"},
 		})
+}
+
+func TestAnOutcomeOfAnEarlierReleaseNamesNoWords(t *testing.T) {
+	want := rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: "stream-1", Words: said("these words")}
+	text, err := rolelease.EncodeOutcome(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := strings.Replace(string(text), `,"words":"`+want.Words+`"`, "", 1)
+	for _, raw := range []string{string(text), earlier} {
+		if got, err := rolelease.DecodeOutcome([]byte(raw)); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s is read as %+v (%v), want %+v", raw, got, err, want)
+		}
+		want.Words = ""
+	}
 }
 
 func TestTheOutcomeSaysHowTheMessageEnded(t *testing.T) {
@@ -260,13 +291,13 @@ func TestTheOutcomeSaysHowTheMessageEnded(t *testing.T) {
 		prev *rolelease.Outcome
 		want rolelease.SendAnswer
 	}{
-		{"after its answer", &rolelease.Outcome{Answer: delivered, Mailbox: "stream-1"}, delivered},
+		{"after its answer", &rolelease.Outcome{Answer: delivered, Mailbox: "stream-1", Words: said("these words")}, delivered},
 		{"the service died before the answer", nil, stored},
-		{"the answer was a refusal, and the copy landed late", &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendUnclaimed}, Mailbox: "stream-1"}, stored},
+		{"the answer was a refusal, and the copy landed late", &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendUnclaimed}, Mailbox: "stream-1", Words: said("other words")}, stored},
 		{"the answer was for a mailbox that is gone", &rolelease.Outcome{Answer: delivered, Mailbox: "stream-0"}, stored},
 	} {
-		want := rolelease.Outcome{Answer: row.want, Mailbox: "stream-1", Ended: rolelease.EndRefused}
-		if got := rolelease.EndOutcome(row.prev, "stream-1", rolelease.EndRefused); !reflect.DeepEqual(got, want) {
+		want := rolelease.Outcome{Answer: row.want, Mailbox: "stream-1", Ended: rolelease.EndRefused, Words: said("these words")}
+		if got := rolelease.EndOutcome(row.prev, said("these words"), "stream-1", rolelease.EndRefused); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %+v", row.what, got)
 		}
 	}
