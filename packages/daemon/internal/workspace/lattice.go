@@ -400,7 +400,11 @@ func (r jjRead) gitWorkIDs(head string, changed bool, work []string) (string, bo
 	return ids[0], changed, ids[1:], nil
 }
 
-func provisionLatticeTask(ctx, checkout context.Context, run Runner, issue, task Workspace, log func(string), restore bool) (Workspace, error) {
+// provisionLatticeTask opens or makes a Lattice task copy. It follows the Git path's rules for a
+// requested checkout: an existing copy reopens with its own head and uncommitted edits whatever
+// revision is asked for, a missing copy is made at the requested revision, and a missing copy with
+// no revision to make it at is refused as an unavailable checkout.
+func provisionLatticeTask(ctx, checkout context.Context, run Runner, issue, task Workspace, log func(string), start taskCheckout) (Workspace, error) {
 	unlock, err := lockTaskCopy(ctx, task.Dir, log)
 	if err != nil {
 		return Workspace{}, err
@@ -410,7 +414,10 @@ func provisionLatticeTask(ctx, checkout context.Context, run Runner, issue, task
 	if err != nil {
 		return Workspace{}, err
 	}
-	if restore {
+	if !exists && start.existingOnly {
+		return Workspace{}, start.openError(ctx, workspaceLayoutError{fmt.Errorf("task workspace %s does not exist and has no recorded revision", task.Dir)})
+	}
+	if start.restore {
 		recovered, err := recoverLatticeTask(ctx, checkout, run, issue, task, exists)
 		if err != nil || recovered {
 			return task, err
@@ -418,14 +425,18 @@ func provisionLatticeTask(ctx, checkout context.Context, run Runner, issue, task
 	}
 	if exists {
 		if _, err := RunCheckedIn(ctx, run, task, []string{"jj", "workspace", "update-stale"}); err != nil {
-			return Workspace{}, err
+			return Workspace{}, start.openError(ctx, err)
 		}
 		whole, err := CheckedOut(ctx, run, task)
 		if err != nil {
-			return Workspace{}, err
+			return Workspace{}, start.openError(ctx, err)
 		}
 		if whole {
 			return task, removeCheckoutMarker(task.Dir)
+		}
+	} else if start.revision != "" {
+		if err := registerLatticeTaskAt(ctx, run, issue, task, start); err != nil {
+			return Workspace{}, err
 		}
 	} else {
 		if _, err := RunCheckedIn(ctx, run, issue, []string{"jj", "lattice", "fetch"}); err != nil {
@@ -437,7 +448,7 @@ func provisionLatticeTask(ctx, checkout context.Context, run Runner, issue, task
 		}
 		if !rows.origin.present && !rows.lattice.present && !rows.local.present {
 			head, err := latticeOriginHead(ctx, run, issue, task.Bookmark)
-			if err != nil || restore && head == "" {
+			if err != nil || start.restore && head == "" {
 				return Workspace{}, err
 			}
 			if head != "" {
@@ -458,6 +469,54 @@ func provisionLatticeTask(ctx, checkout context.Context, run Runner, issue, task
 		}
 	}
 	return task, finishCheckout(checkout, run, task, CheckoutTimeout, nil)
+}
+
+// registerLatticeTaskAt makes the missing task copy at the requested revision: a native Lattice
+// commit id, or a GitHub commit id that the issue repository maps to one. A revision the
+// repository holds no Lattice commit for, after a fetch, is an unavailable checkout, so the daemon
+// records the missing head; a failed fetch or read keeps its own error.
+func registerLatticeTaskAt(ctx context.Context, run Runner, issue, task Workspace, start taskCheckout) error {
+	if _, err := RunCheckedIn(ctx, run, issue, []string{"jj", "lattice", "fetch"}); err != nil {
+		return err
+	}
+	r := jjRead{jj: "jj", dir: issue.Dir, lattice: true, run: func(args ...string) (string, error) {
+		result, err := runCommand(ctx, run, args, nil, issue.Dir)
+		if err := answered(args, result, err); err != nil {
+			return "", err
+		}
+		if result.ExitCode != 0 {
+			return "", &commandExit{result, commandFailure(args, result).Error()}
+		}
+		return strings.TrimSpace(result.Stdout), nil
+	}}
+	candidates := []string{start.revision}
+	if len(start.revision) == 40 {
+		mapped, err := r.nativeMergedHeads(candidates)
+		if err != nil {
+			return err
+		}
+		candidates = mapped
+	}
+	missing := &TaskCheckoutUnavailable{Revision: start.revision,
+		Err: fmt.Errorf("task workspace %s: the issue repository holds no Lattice commit for %s", task.Dir, start.revision)}
+	if len(candidates) == 0 {
+		return missing
+	}
+	revision := candidates[len(candidates)-1]
+	found, err := r.latticeRun("log", "-r", "present("+byCommitID(revision)+")", "-T", "commit_id", "--no-graph")
+	switch {
+	case err != nil:
+		return err
+	case found == "":
+		return missing
+	case found != revision:
+		return fmt.Errorf("jj answered %q for the Lattice commit %s", found, revision)
+	}
+	if start.locker != nil {
+		start.locker.Lock()
+		defer start.locker.Unlock()
+	}
+	return registerWorkspace(ctx, run, task, revision, nil)
 }
 
 func recoverLatticeTask(ctx, checkout context.Context, run Runner, issue, task Workspace, exists bool) (bool, error) {

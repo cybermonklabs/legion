@@ -215,10 +215,18 @@ func ProvisionOutsideRepository(ctx context.Context, run Runner, request Request
 	return Provision(ctx, run, request)
 }
 
+// CheckedOut reports whether the workspace finished its checkout. It refuses a Git shared clone and
+// any directory under the clone root, which hold no working tree. A Lattice workspace's clone is the
+// issue's own working copy, which has one, so the refusal does not apply to it.
 func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, error) {
 	if workspace.Clone != "" {
+		lattice, err := hasLatticeStore(workspace.Clone)
+		if err != nil {
+			return false, err
+		}
 		cloneRoot := filepath.Dir(filepath.Dir(workspace.Clone))
 		switch {
+		case lattice:
 		case workspace.Dir == workspace.Clone:
 			return false, fmt.Errorf("CheckedOut cannot answer for %s: that directory is the shared clone itself, not a workspace of one."+whyACloneHasNoAnswer, workspace.Dir)
 		case underDirectory(cloneRoot, workspace.Dir):
@@ -595,14 +603,17 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 
 // ProvisionTaskAt opens an existing task workspace or creates it at revision. A missing
 // revision permits reopening only. The name selects the directory and Jujutsu workspace.
+// The issue checkout's layout comes from disk, as the worker shim sends no Lattice flag; the
+// clone it names must be the one that layout gives.
 func ProvisionTaskAt(ctx context.Context, run Runner, issue Workspace, name, revision string, log func(string), locker sync.Locker, origin ReviewOrigin) (Workspace, error) {
 	if revision != "" && !commitid.Valid(revision) {
 		return Workspace{}, fmt.Errorf("task workspace %s needs a full commit ID, got %q", name, revision)
 	}
-	if !located(issue) {
+	resolved, err := withLatticeLayout(issue)
+	if err != nil || resolved.Clone != issue.Clone || !located(resolved) {
 		return Workspace{}, fmt.Errorf("task workspace %s has an invalid issue checkout %s", name, issue.Dir)
 	}
-	return provisionTaskCopy(ctx, ctx, run, issue, name, log, taskCheckout{
+	return provisionTaskCopy(ctx, ctx, run, resolved, name, log, taskCheckout{
 		revision: revision, locker: locker, origin: origin, existingOnly: revision == "",
 	})
 }
@@ -666,10 +677,7 @@ func provisionTaskCopy(ctx, checkout context.Context, run Runner, issue Workspac
 		return Workspace{}, start.openError(ctx, err)
 	}
 	if task.Lattice {
-		if start.revision != "" || start.existingOnly {
-			return Workspace{}, fmt.Errorf("task workspace %s: a Lattice working copy opens at its branch, not at a given revision", branch)
-		}
-		return provisionLatticeTask(ctx, checkout, run, issue, task, log, start.restore)
+		return provisionLatticeTask(ctx, checkout, run, issue, task, log, start)
 	}
 	if cloned, err := pathExists(filepath.Join(task.Clone, ".jj")); err != nil {
 		return Workspace{}, err
