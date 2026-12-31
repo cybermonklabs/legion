@@ -35,6 +35,10 @@ const (
 // for a released root architect that native task custody holds. The boot does not restart such a claim; only the
 // roster can start it. So the forecast says the boot starts the architect exactly where the roster starts it.
 //
+// Each case names the forecast it expects, read from the forecast's own rules (nativeArchitectBootStarts), and the
+// roster's two passes must end without an error: a forecast that knows nothing, or a roster that fails before its
+// take, matches no case.
+//
 // The roster's start is counted as the fake runtime's Spawn and Resume calls whose spec names the architect's claim.
 // A take goes to a fake Dispatch that opens the slot's next attempt by Dispatch's own rule, and the roster's second
 // pass reads the snapshot Dispatch returns after it.
@@ -62,9 +66,11 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 	ready := dispatch.WorkflowTaskSlot{ID: task.ID, Key: "build", Ready: true, ReadinessRevision: 1}
 
 	for _, tc := range []struct {
-		name     string
-		stopMark bool
-		work     func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt)
+		name        string
+		stopMark    bool
+		wantBoots   bool
+		wantUnknown bool
+		work        func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt)
 	}{
 		{
 			name: "settled_plan",
@@ -73,7 +79,8 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			},
 		},
 		{
-			name: "launch_ready_slot_whose_attempt_ran_on_the_architect",
+			name:      "launch_ready_slot_whose_attempt_ran_on_the_architect",
+			wantBoots: true,
 			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
 				return plan(task), []dispatch.WorkflowTaskSlot{launchReady(team)}, []dispatch.WorkflowAttempt{native(team)}
 			},
@@ -96,7 +103,8 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			},
 		},
 		{
-			name: "ready_slot_whose_newest_attempt_ran_on_the_architect_after_a_fresh_worker",
+			name:      "ready_slot_whose_newest_attempt_ran_on_the_architect_after_a_fresh_worker",
+			wantBoots: true,
 			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
 				earlier := dispatch.WorkflowAttempt{ID: rosterParityEarlier, Task: task.ID, TaskKey: "build", TeamIssue: custodyTestIssue,
 					TeamRun: team, PlanID: "plan", Definition: task,
@@ -119,6 +127,16 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			stopMark: true,
 			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
 				return plan(task), []dispatch.WorkflowTaskSlot{launchReady(team)}, []dispatch.WorkflowAttempt{native(team)}
+			},
+		},
+		{
+			name:        "ready_slot_whose_task_has_two_newest_attempts",
+			wantUnknown: true,
+			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
+				parallel := dispatch.WorkflowAttempt{ID: rosterParityFresh, Task: task.ID, TaskKey: "build", TeamIssue: custodyTestIssue,
+					TeamRun: team, PlanID: "plan", Definition: task,
+					Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: rosterParityFreshWorker, Retired: true}}}
+				return plan(task), []dispatch.WorkflowTaskSlot{ready}, []dispatch.WorkflowAttempt{reopened(team), parallel}
 			},
 		},
 	} {
@@ -201,6 +219,15 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			t.Logf("forecast: boot starts the architect %t, not known: %q; roster: architect starts %d, other starts %v, takes %d, opened %+v, pass errors %v",
 				boots, unknown, started, others, takes, opened, passes)
 
+			for i, err := range passes {
+				if err != nil {
+					t.Errorf("the roster's pass %d over the Dispatch state the forecast read failed: %v", i+1, err)
+				}
+			}
+			if boots != tc.wantBoots || (unknown != "") != tc.wantUnknown {
+				t.Errorf("the release forecasts that the next boot starts the architect: %t, not known: %q; want %t, not known: %t",
+					boots, unknown, tc.wantBoots, tc.wantUnknown)
+			}
 			if takes != 0 && started+len(others) != 1 {
 				t.Errorf("the roster took the task %d times and started %d processes (architect %d, others %v), want the one worker of the opened attempt started; pass errors %v",
 					takes, started+len(others), started, others, passes)
