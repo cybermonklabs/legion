@@ -128,9 +128,8 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 			if c.Over, err = s.putClaim(ctx, tx, c); err != nil {
 				return err
 			}
-			// No decision of this release reads tree_epoch; a daemon of the release before reads it after a rollback.
-			if _, err := tx.Exec(ctx, `update claims set tree_epoch = $2, tree_left = false where token = $1`, string(c.Token), int64(lifecycle.Epoch)); err != nil {
-				return fmt.Errorf("record the epoch claim %s joined for the release before: %w", c.Token, err)
+			if _, err := tx.Exec(ctx, `update claims set tree_left = false where token = $1`, string(c.Token)); err != nil {
+				return fmt.Errorf("record that claim %s joined the current lifetime of its tree: %w", c.Token, err)
 			}
 			return nil
 		}

@@ -1,0 +1,22 @@
+-- 20261231062234_drop_claims_tree_epoch.up.sql — drop the epoch a claim bound in its tree.
+--
+-- No decision reads claims.tree_epoch since 20261231045511_claims_operator_tree: claims.tree_left and
+-- claims.operator_tree decide a claim's launch and retry. The release of that migration still wrote
+-- the epoch for a rollback to the release before it. This migration may ship only in a release whose
+-- previous published release is that release or a later one, which reads no tree_epoch.
+--
+-- The way back, run with every daemon stopped and before the release before starts, adds tree_epoch
+-- again: the current epoch of the claim's tree where the claim has not left the tree and joined it
+-- under the tree's current authority, the epoch before that one otherwise, which the release before
+-- refuses in the same way, and 0 where the tree has no lifecycle. It deletes this migration's version
+-- row, so a roll forward runs this file again. Each statement runs again with no error.
+--
+-- begin;
+-- alter table claims add column if not exists tree_epoch bigint not null default 0 check (tree_epoch >= 0);
+-- update claims c set tree_epoch = case
+--     when not coalesce(c.tree_left, false) and coalesce(c.operator_tree, l.authority = 'operator') = (l.authority = 'operator') then l.epoch
+--     else l.epoch - 1 end
+--   from tree_lifecycles l where l.project = c.project and l.tree = c.tree;
+-- delete from schema_version where version = 20261231062234;
+-- commit;
+alter table claims drop column tree_epoch;
