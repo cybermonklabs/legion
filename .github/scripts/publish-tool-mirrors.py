@@ -23,12 +23,14 @@ For each row it reads the tag and the blob, then:
   neither, upstream down   cold: a warning, and no push. A later run fills it. The download is
                            ci_tools_curl of .github/scripts/ci-tools.sh, the one every reader of a
                            copy makes: it retries any failure for about a minute and bounds each
-                           attempt to the row's max_time, and a row it cannot fetch is cold. A wrong
-                           address is cold too, as it was for the copier this replaces.
+                           attempt to the row's max_time. A row it cannot fetch is cold, but for a
+                           file this runner cannot write. A wrong address is cold too, as it was
+                           for the copier this replaces.
 
-A registry error, a digest mismatch, a member the archive does not hold, a failed push or a failed
-read-back fails the row. Every row is tried, WORKERS at a time; the run fails at the end if any
-row failed. A `mirror_from` that is not an http or https URL stops the run before any row is tried.
+A registry error, a download this runner cannot write (curl exit 23), a digest mismatch, a member
+the archive does not hold, a failed push or a failed read-back fails the row. Every row is tried,
+WORKERS at a time; the run fails at the end if any row failed. A `mirror_from` that is not an http
+or https URL stops the run before any row is tried.
 
 ORAS reads the registry login from the Docker configuration (docker/login-action writes it in
 CI). This script passes no credential.
@@ -202,12 +204,15 @@ def sha256(path):
 
 
 def fetch(url, dest, max_time):
-    """The bytes url serves, at dest, fetched with ci_tools_curl; Unavailable when it fails."""
+    """The bytes url serves, at dest, fetched with ci_tools_curl. RowError when this runner cannot
+    write the file (curl exit 23), and Unavailable for any other failure."""
     ran = subprocess.run(["bash", "-c", '. "$1"; shift; ci_tools_curl "$@"', "fetch",
                           str(CI_TOOLS), str(dest), str(max_time), url, *CURL_ARGS],
                          check=False, capture_output=True, text=True)
     if ran.returncode != 0:
         said = (ran.stderr.strip().splitlines() or [""])[-1]
+        if ran.returncode == 23:  # CURLE_WRITE_ERROR, which .github/scripts/ci-tools.sh also stops on
+            raise RowError(f"this runner could not write the download of {url} (curl exit 23: {said})")
         raise Unavailable(f"ci_tools_curl could not fetch {url} (curl exit {ran.returncode}: {said})")
 
 

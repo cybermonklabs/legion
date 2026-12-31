@@ -334,6 +334,10 @@ class PublishTest(unittest.TestCase):
         self.assertIn("curl exit 22", err)
         self.assertEqual([], self.writes())
 
+    def test_a_download_this_runner_cannot_write_fails_the_row(self):
+        with self.assertRaisesRegex(publisher.RowError, "curl exit 23"):
+            publisher.fetch(self.asset("own", b"own\n"), self.work / "no-such-directory" / "own", 5)
+
     def test_pushes_nothing_for_bytes_that_are_not_the_row_s(self):
         data = b"pinned\n"
         tag = self.row("swapped", data, self.asset("swapped", b"something else\n"))
