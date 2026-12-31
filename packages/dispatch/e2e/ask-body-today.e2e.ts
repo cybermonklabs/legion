@@ -52,6 +52,7 @@ import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
 import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
+import { sql } from "./psql";
 import { standingValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
@@ -1273,10 +1274,41 @@ function shapedStatements(data: AskTodaySeed): string[] {
 }
 
 // SLOW(>=2s): cold loads of nine surfaces, plus the tab and margin's staged Change reads.
-test("surfaces batch statement reads and defer Change reads until sending", async ({ context }) => {
+test("surfaces batch statement reads and defer Change reads until sending", async ({ context }, testInfo) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   test.setTimeout(120_000);
+  const profiling = process.env.DISPATCH_E2E_LEG_NAME === "full-shard-2012";
+  const reset = `select pg_stat_statements_reset(0,
+    (select oid from pg_database where datname = current_database()), 0)`;
+  const record = async (phase: string) => {
+    const observed = await sql(`
+      with statements as materialized (
+        select toplevel, calls, plans, rows, total_plan_time, total_exec_time,
+               shared_blks_hit, shared_blks_read,
+               regexp_replace(query, '[[:space:]]+', ' ', 'g') as statement
+        from pg_stat_statements
+        where dbid = (select oid from pg_database where datname = current_database()) and calls > 0
+      ), ranked as (
+        select *, row_number() over (
+          partition by toplevel order by total_plan_time + total_exec_time desc
+        ) as rank from statements
+      )
+      select json_build_object('count', (select count(*) from statements),
+        'ranked', (select json_agg(ranked order by toplevel desc, rank) from ranked where rank <= 20))
+    `);
+    await testInfo.attach(`statement batching SQL ${phase}`, {
+      body: observed,
+      contentType: "application/json",
+    });
+    const counts = JSON.parse(observed) as { count: number };
+    expect.soft(counts.count, `SQL fingerprints during ${phase}`).toBeGreaterThan(10);
+    await sql(reset);
+  };
+  if (profiling) {
+    await sql("create extension if not exists pg_stat_statements", reset);
+  }
   const data = await seed();
+  if (profiling) await record("setup");
   for (const surface of SURFACES) {
     const page = await context.newPage();
     try {
@@ -1290,6 +1322,7 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       await page.close();
     }
   }
+  if (profiling) await record("cold surfaces");
   for (const where of ["decisions", "spec"] as const) {
     const page = await context.newPage();
     try {
@@ -1357,6 +1390,7 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       await page.close();
     }
   }
+  if (profiling) await record("staged Change");
 });
 
 // SLOW(>=2s): seed the real records, then load today's Decisions tab and its Spec tab, whose
