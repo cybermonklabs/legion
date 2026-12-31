@@ -426,6 +426,31 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "ci_daemon_rollback_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "ci_daemon_rollback_test",
+    ],
+    data = [
+        ".github/scripts/ci-daemon-rollback.py",
+        ".github/scripts/ci_concurrency_test.py",
+        ".github/scripts/ci_daemon_rollback_test.py",
+        ".github/scripts/release-check-daemon-rollback.sh",
+        ".github/workflows/ci.yaml",
+        ".github/workflows/ci-full.yaml",
+        ".github/workflows/daemon-rollback.yaml",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "pyyaml",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "ci_merge_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",

@@ -1,0 +1,609 @@
+import importlib.util
+import io
+import os
+import subprocess
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+
+SCRIPT = Path(__file__).absolute().with_name("ci-daemon-rollback.py")
+WORKFLOWS = SCRIPT.parents[1] / "workflows"
+spec = importlib.util.spec_from_file_location("ci_daemon_rollback", SCRIPT)
+rollback = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rollback)
+
+MIGRATION = "packages/daemon/internal/store/migrations/20261230195906_claims_boot_relaunch_owed.up.sql"
+STORE_MAIN = "packages/daemon/internal/store/main_test.go"
+STORE_TEST = "packages/daemon/internal/store/claims_test.go"
+TEMPLATE = "packages/daemon/internal/testpg/testdb/template.go"
+CHECKER = "packages/daemon/cmd/migration-rollback-check/sql.go"
+ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_NAME": "test",
+       "GIT_AUTHOR_EMAIL": "test@example.com", "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.com"}
+# A caller's repository-routing variables would point every git command here, the helper's included,
+# at the caller's repository instead of the scratch one.
+for _name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR"):
+    os.environ.pop(_name, None)
+
+
+class Repository:
+    def __init__(self, root):
+        self.root = root
+        self.git("init", "-q", "-b", "main")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.root, check=True, stdout=subprocess.PIPE, text=True,
+                              env=os.environ | ENV).stdout.strip()
+
+    def commit(self, files, message="change"):
+        for path, text in files.items():
+            file = Path(self.root, path)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+
+class InRepository(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.repo = Repository(scratch.name)
+        cwd = os.getcwd()
+        os.chdir(scratch.name)
+        self.addCleanup(os.chdir, cwd)
+        self.base = self.repo.commit({
+            "README.md": "readme\n",
+            MIGRATION: "alter table claims add column boot_relaunch_owed boolean not null default false;\n",
+            STORE_MAIN: "package store\n\nvar migratedStoreTemplate testdb.Template\n",
+            STORE_TEST: "package store\n",
+            TEMPLATE: "package testdb\n",
+            CHECKER: "package main\n",
+        })
+
+
+class PlanTest(InRepository):
+    def plan(self, files):
+        merge = self.repo.commit(files)
+        migrations, templates, _ = rollback.plan(self.base, merge)
+        return migrations, templates
+
+    def test_an_unrelated_change_needs_no_check(self):
+        self.assertEqual((False, False), self.plan({"README.md": "changed\n"}))
+
+    def test_a_store_test_that_makes_no_template_needs_no_check(self):
+        self.assertEqual((False, False), self.plan({STORE_TEST: "package store\n\nfunc TestA() {}\n"}))
+
+    def test_a_new_migration_needs_the_checks_against_the_published_release(self):
+        added = "packages/daemon/internal/store/migrations/20261231000000_x.up.sql"
+        self.assertEqual((True, False), self.plan({added: "comment on table claims is 'x';\n"}))
+
+    def test_a_changed_test_database_template_needs_the_template_replay(self):
+        self.assertEqual((False, True), self.plan({TEMPLATE: "package testdb\n\n// changed\n"}))
+
+    def test_a_test_file_that_makes_a_template_needs_the_template_replay(self):
+        second = "package store\n\nvar stoppedAt testdb.Template\n"
+        self.assertEqual((False, True), self.plan({STORE_TEST: second}))
+
+    def test_record_test_main_configuring_the_shared_template_needs_replay(self):
+        main = "packages/daemon/internal/record/main_test.go"
+        source = '''package record
+import (
+    "testing"
+    "github.com/sjawhar/legion/daemon/internal/testpg"
+)
+func TestMain(m *testing.M) { testpg.Main("record", m.Run) }
+'''
+        self.assertEqual((False, True), self.plan({main: source}))
+
+    def test_an_aliased_template_type_needs_replay(self):
+        source = '''package store
+import db "github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+var template db.Template
+'''
+        self.assertEqual((False, True), self.plan({STORE_TEST: source}))
+
+    def test_a_test_file_removed_after_making_a_template_needs_the_template_replay(self):
+        self.repo.git("rm", "-q", STORE_MAIN)
+        migrations, templates, _ = rollback.plan(self.base, self.repo.commit({}))
+        self.assertEqual((False, True), (migrations, templates))
+
+    def test_a_file_that_cannot_be_read_fails_the_plan(self):
+        # As in a blob:none or sparse clone whose fetch of the file fails: the tree names it, its bytes are gone.
+        merge = self.repo.commit({STORE_TEST: "package store\n\nvar template testdb.Template\n"})
+        lost = self.repo.git("rev-parse", f"{merge}:{STORE_TEST}")
+        Path(self.repo.root, ".git", "objects", lost[:2], lost[2:]).unlink()
+        with self.assertRaises(subprocess.CalledProcessError):
+            rollback.plan(self.base, merge)
+
+    def test_a_test_file_that_stops_making_a_template_needs_the_template_replay(self):
+        self.assertEqual((False, True), self.plan({STORE_MAIN: "package store\n"}))
+
+    def test_a_change_to_the_check_runs_every_job(self):
+        self.assertEqual((True, True), self.plan({CHECKER: "package main\n\n// changed\n"}))
+
+    def test_a_change_to_the_migration_runner_needs_the_template_replay(self):
+        for path, definition in rollback.MIGRATION_RUNNER.items():
+            with self.subTest(path=path):
+                self.repo.git("reset", "-q", "--hard", self.base)
+                self.assertEqual((False, True), self.plan({path: f"package x\n\n{definition}) {{}}\n"}))
+
+    def test_a_runner_moved_out_of_its_file_fails_the_plan(self):
+        with self.assertRaisesRegex(SystemExit, "MIGRATION_RUNNER"):
+            self.plan({"packages/daemon/internal/store/store.go": "package store\n"})
+
+
+class PlanPathTest(unittest.TestCase):
+    def test_an_unrelated_path_with_non_utf8_bytes_needs_no_check(self):
+        with patch.object(rollback, "git", return_value=b"notes-\xff.txt\0"):
+            self.assertEqual((False, False, []), rollback.plan("base", "merge"))
+
+
+class FixtureTest(InRepository):
+    def test_the_version_follows_the_newest_timestamp(self):
+        self.assertEqual(20261231000000, rollback.fixture_version(["0056_a.up.sql", "20261230235959_b.up.sql", "BUILD.bazel", ""]))
+        self.assertEqual(20261230195907, rollback.fixture_version(["20261230195906_b.up.sql", "20261101000000_c.up.sql"]))
+
+    def test_the_fixture_is_one_new_migration_after_the_merge(self):
+        rollback.run_fixture(self.base)
+        head = self.repo.git("rev-parse", "HEAD")
+        self.assertEqual(self.base, self.repo.git("rev-parse", "HEAD^"))
+        added = self.repo.git("diff", "--name-only", "--diff-filter=A", self.base, head)
+        path = "packages/daemon/internal/store/migrations/20261230195907_rollback_check_fixture.up.sql"
+        self.assertEqual(path, added)
+        self.assertEqual("", self.repo.git("diff", "--name-only", "--diff-filter=MDR", self.base, head))
+        self.assertIn("comment on table schema_version", Path(self.repo.root, path).read_text())
+        self.assertEqual("", self.repo.git("status", "--porcelain"))
+
+
+def run(conclusion="success", status="completed", number=7):
+    return {"id": 99, "run_number": number, "run_attempt": 1, "status": status, "conclusion": conclusion,
+            "html_url": f"https://github.test/runs/{number}", "pull_requests": [{"number": 5}]}
+
+
+def jobs(**conclusions):
+    return [{"name": name, "conclusion": conclusion} for name, conclusion in conclusions.items()]
+
+
+PASSED = {rollback.PLAN_JOB: "success", rollback.STATIC_JOB: "success", rollback.REPLAY_JOB: "success",
+          rollback.TEMPLATE_JOB: "skipped"}
+
+
+class JudgeTest(unittest.TestCase):
+    def test_each_needed_job_must_pass(self):
+        needed = rollback.needed_jobs(True, False)
+        self.assertEqual([], rollback.judge(run(), jobs(**PASSED), needed))
+        for job, conclusion in ((rollback.REPLAY_JOB, "failure"), (rollback.REPLAY_JOB, "skipped"),
+                                (rollback.STATIC_JOB, "cancelled")):
+            with self.subTest(job=job, conclusion=conclusion):
+                found = jobs(**dict(PASSED, **{job: conclusion}))
+                self.assertEqual([f"https://github.test/runs/7: job {job!r}, which this merge needs, concluded {conclusion}"],
+                                 rollback.judge(run(), found, needed))
+
+    def test_a_missing_job_or_a_failed_run_fails(self):
+        needed = rollback.needed_jobs(False, True)
+        self.assertEqual([f"https://github.test/runs/7 has no job {rollback.TEMPLATE_JOB!r}, which this merge needs"],
+                         rollback.judge(run(), jobs(**{rollback.PLAN_JOB: "success"}), needed))
+        found = jobs(**{rollback.PLAN_JOB: "success", rollback.TEMPLATE_JOB: "success"})
+        self.assertEqual(["https://github.test/runs/7 concluded failure"], rollback.judge(run("failure"), found, needed))
+
+
+class WaitTest(InRepository):
+    def env(self, merge):
+        return {"LEGION_BASE_SHA": self.base, "TESTED_SHA": merge, "GITHUB_REPOSITORY": "o/r", "PR_HEAD": "h" * 40,
+                "PR_NUMBER": "5", "GH_TOKEN": "t"}
+
+    def fake(self, answers):
+        calls = []
+
+        def call(path):
+            calls.append(path)
+            return answers.pop(0)
+
+        return call, calls
+
+    def test_an_unrelated_pull_request_waits_for_nothing(self):
+        merge = self.repo.commit({"README.md": "changed\n"})
+
+        def refuse(path):
+            raise AssertionError(f"read {path}")
+
+        self.assertEqual(0, rollback.run_wait(self.env(merge), call=refuse, sleep=refuse))
+
+    def test_a_migration_waits_for_the_run_and_needs_both_jobs(self):
+        merge = self.repo.commit({"packages/daemon/internal/store/migrations/20261231000000_x.up.sql": "select 1;\n"})
+        for replay, want in (("success", 0), ("failure", 1)):
+            with self.subTest(replay=replay):
+                title = f"Daemon rollback for #5 at {self.env(merge)['PR_HEAD']}"
+                other = dict(run(number=8), display_title=f"Daemon rollback for #6 at {self.env(merge)['PR_HEAD']}")
+                call, calls = self.fake([
+                    {"workflow_runs": [dict(run(status="in_progress", conclusion=None), display_title=title), other]},
+                    {"workflow_runs": [dict(run(conclusion=replay), display_title=title), other]},
+                    {"jobs": jobs(**dict(PASSED, **{rollback.REPLAY_JOB: replay}))},
+                ])
+                slept = []
+                self.assertEqual(want, rollback.run_wait(self.env(merge), call=call, sleep=slept.append))
+                self.assertEqual([rollback.POLL_SECONDS], slept)
+                self.assertEqual("/repos/o/r/actions/runs/99/jobs?filter=all&per_page=100&page=1", calls[-1])
+                self.assertIn(f"head_sha={'h' * 40}", calls[0])
+
+
+class WaitAPITest(unittest.TestCase):
+    def setUp(self):
+        selector = patch.object(rollback, "plan", return_value=(False, True, ["test-database template setup changes"]))
+        selector.start()
+        self.addCleanup(selector.stop)
+        self.head = "c" * 40
+        self.env = {"LEGION_BASE_SHA": "b" * 40, "TESTED_SHA": "a" * 40,
+                    "GITHUB_REPOSITORY": "o/r", "PR_HEAD": self.head, "PR_NUMBER": "5", "GH_TOKEN": "t"}
+
+    def test_a_different_fork_run_at_the_same_head_cannot_pass(self):
+        own = dict(run("failure"), display_title=f"Daemon rollback for #5 at {self.head}", pull_requests=[])
+        other = dict(run(number=8), id=100, display_title=f"Daemon rollback for #6 at {self.head}", pull_requests=[])
+
+        def call(path):
+            if "/workflows/" in path:
+                return {"workflow_runs": [other, own]}
+            conclusion = "success" if "/runs/100/" in path else "failure"
+            return {"jobs": jobs(plan="success", **{rollback.TEMPLATE_JOB: conclusion}), "total_count": 2}
+
+        self.assertEqual(1, rollback.run_wait(self.env, call=call))
+
+    def test_ready_ci_waits_for_the_run_after_draft_promotion(self):
+        title = f"Daemon rollback for #5 at {self.head}"
+        draft = dict(run(), display_title=f"{title} (draft)")
+        ready = dict(run(number=8), id=100, display_title=title)
+        runs = iter(([draft], [draft, ready]))
+
+        def call(path):
+            if "/workflows/" in path:
+                return {"workflow_runs": next(runs)}
+            conclusion = "success" if "/runs/100/" in path else "skipped"
+            return {"jobs": jobs(plan="success", **{rollback.TEMPLATE_JOB: conclusion}), "total_count": 2}
+
+        slept = []
+        self.assertEqual(0, rollback.run_wait(self.env, call=call, sleep=slept.append))
+        self.assertEqual([rollback.POLL_SECONDS], slept)
+
+    def test_a_failed_job_rerun_keeps_passing_jobs_from_the_first_attempt(self):
+        finished = dict(run(), run_attempt=2, display_title=f"Daemon rollback for #5 at {self.head}")
+        replay = {"name": rollback.TEMPLATE_JOB, "conclusion": "success", "run_attempt": 2}
+
+        def call(path):
+            if "/workflows/" in path:
+                return {"workflow_runs": [finished]}
+            if "/attempts/" in path:
+                return {"jobs": [replay], "total_count": 1}
+            return {"jobs": [replay, {"name": rollback.PLAN_JOB, "conclusion": "success", "run_attempt": 1},
+                             dict(replay, run_attempt=1, conclusion="failure")], "total_count": 3}
+
+        self.assertEqual(0, rollback.run_wait(self.env, call=call))
+
+    def test_a_rerun_that_starts_between_api_reads_cannot_use_the_old_verdict(self):
+        title = f"Daemon rollback for #5 at {self.head}"
+        earlier = dict(run(), display_title=title)
+        later = dict(run("failure"), display_title=title, run_attempt=2)
+        runs = iter((earlier, later))
+        results = [{"name": rollback.PLAN_JOB, "conclusion": "success", "run_attempt": 1},
+                   {"name": rollback.TEMPLATE_JOB, "conclusion": "success", "run_attempt": 1},
+                   {"name": rollback.TEMPLATE_JOB, "conclusion": "failure", "run_attempt": 2}]
+
+        def call(path):
+            if "/workflows/" in path:
+                return {"workflow_runs": [next(runs)]}
+            return {"jobs": results}
+
+        slept = []
+        self.assertEqual(1, rollback.run_wait(self.env, call=call, sleep=slept.append))
+        self.assertEqual([rollback.POLL_SECONDS], slept)
+
+    def test_a_transient_jobs_api_failure_is_retried(self):
+        finished = dict(run(), display_title=f"Daemon rollback for #5 at {self.head}")
+        attempts = []
+
+        def call(path):
+            if "/workflows/" in path:
+                return {"workflow_runs": [finished]}
+            attempts.append(path)
+            if len(attempts) == 1:
+                raise urllib.error.HTTPError("https://github.test/jobs", 502, "Bad Gateway", {}, None)
+            return {"jobs": jobs(plan="success", **{rollback.TEMPLATE_JOB: "success"}), "total_count": 2}
+
+        self.assertEqual(0, rollback.run_wait(self.env, call=call, sleep=lambda _: None))
+        self.assertEqual(2, len(attempts))
+
+    def test_start_window_still_applies_during_an_api_outage(self):
+        now = [0]
+
+        def call(path):
+            if now[0] > rollback.START_SECONDS + rollback.POLL_SECONDS:
+                self.fail("continued to poll after the startup deadline")
+            raise urllib.error.URLError("connection reset")
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        self.assertEqual(1, rollback.run_wait(self.env, call=call, sleep=sleep, clock=lambda: now[0]))
+
+    def test_a_permission_error_stops_waiting(self):
+        def call(path):
+            raise urllib.error.HTTPError("https://github.test/runs", 403, "Resource not accessible", {}, None)
+
+        def sleep(seconds):
+            self.fail("retried a permanent GitHub permission failure")
+
+        self.assertEqual(1, rollback.run_wait(self.env, call=call, sleep=sleep))
+
+    def test_a_secondary_rate_limit_without_retry_after_is_retried(self):
+        finished = dict(run(), display_title=f"Daemon rollback for #5 at {self.head}")
+        throttled = urllib.error.HTTPError("https://github.test/runs", 403, "Forbidden", {},
+                                           io.BytesIO(b'{"message":"You have exceeded a secondary rate limit."}'))
+        responses = iter([throttled, {"workflow_runs": [finished]},
+                          {"jobs": jobs(plan="success", **{rollback.TEMPLATE_JOB: "success"})}])
+
+        def call(path):
+            response = next(responses)
+            if isinstance(response, Exception):
+                raise response
+            return response
+
+        slept = []
+        self.assertEqual(0, rollback.run_wait(self.env, call=call, sleep=slept.append))
+        self.assertEqual([60], slept)
+
+    def test_no_run_fails_after_the_start_window(self):
+        replies = iter([{"workflow_runs": []}] * (rollback.START_SECONDS // rollback.POLL_SECONDS + 2))
+        now = [0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        self.assertEqual(1, rollback.run_wait(self.env, call=lambda _: next(replies), sleep=sleep, clock=lambda: now[0]))
+
+    def test_a_started_run_has_a_completion_deadline(self):
+        started = dict(run(status="in_progress", conclusion=None), display_title=f"Daemon rollback for #5 at {self.head}")
+        now = [0]
+
+        def call(path):
+            self.assertLess(now[0], 80 * 60, "polled after the CI wait step's limit")
+            return {"workflow_runs": [started]}
+
+        def sleep(seconds):
+            now[0] += 80 * 60
+
+        self.assertEqual(1, rollback.run_wait(self.env, call=call, sleep=sleep, clock=lambda: now[0]))
+
+
+class WorkflowTest(unittest.TestCase):
+    def test_the_wait_names_the_jobs_the_workflow_runs(self):
+        workflow = yaml.safe_load((WORKFLOWS / rollback.WORKFLOW).read_text())
+        names = {job["name"]: job.get("if", "") for job in workflow["jobs"].values()}
+        # One job per name: judge reads one conclusion for each name.
+        self.assertCountEqual([rollback.PLAN_JOB, rollback.STATIC_JOB, rollback.REPLAY_JOB, rollback.TEMPLATE_JOB],
+                              [job["name"] for job in workflow["jobs"].values()])
+        self.assertIn("needs.plan.outputs.migrations == 'true'", names[rollback.STATIC_JOB])
+        self.assertIn("needs.plan.outputs.migrations == 'true'", names[rollback.REPLAY_JOB])
+        self.assertIn("needs.plan.outputs.templates == 'true'", names[rollback.TEMPLATE_JOB])
+        # GitHub starts the run on every pull request: a path filter would leave ci waiting on none.
+        self.assertEqual({"types": ["opened", "synchronize", "reopened", "ready_for_review"]}, workflow[True]["pull_request"])
+
+    def test_each_check_runs_the_wrapper_in_its_mode(self):
+        jobs = yaml.safe_load((WORKFLOWS / rollback.WORKFLOW).read_text())["jobs"]
+        wrapper = ".github/scripts/release-check-daemon-rollback.sh"
+        self.assertEqual(f'{wrapper} --static "$PREVIOUS_VERSION" "$GITHUB_SHA"', jobs["static"]["steps"][-1]["run"])
+        self.assertEqual(f'{wrapper} "$PREVIOUS_VERSION" "$GITHUB_SHA"', jobs["replay"]["steps"][-1]["run"])
+        fixture, replay = jobs["template-replay"]["steps"][-2:]
+        self.assertEqual('python3 -I .github/scripts/ci-daemon-rollback.py fixture "$GITHUB_SHA"', fixture["run"])
+        self.assertEqual(f"${{{{ steps.{fixture['id']}.outputs.commit }}}}", replay["env"]["FIXTURE"])
+        self.assertEqual(f'{wrapper} --previous-commit "$GITHUB_SHA" "$FIXTURE"', replay["run"])
+
+    def test_a_new_head_cancels_the_replaced_heads_run_and_a_rerun_cancels_none(self):
+        spec = importlib.util.spec_from_file_location("ci_concurrency_test", SCRIPT.with_name("ci_concurrency_test.py"))
+        concurrency = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(concurrency)
+        setting = yaml.safe_load((WORKFLOWS / rollback.WORKFLOW).read_text())["concurrency"]
+
+        def entry(number, head, run_id, attempt="1", draft=False):
+            pull_request = {"number": number, "draft": draft, "head": {"sha": head}}
+            github = {"run_id": run_id, "run_attempt": attempt, "event": {"pull_request": pull_request}}
+            return concurrency.entry(setting, {"github": github, "inputs": {}, "vars": {}})[:2]
+
+        replaced, new = entry(5, "a" * 40, "1"), entry(5, "b" * 40, "2")
+        self.assertEqual(replaced[0], new[0])
+        self.assertTrue(new[1])
+        self.assertEqual(new, entry(5, "b" * 40, "3", draft=True))
+        self.assertNotEqual(new[0], entry(6, "b" * 40, "4")[0])
+        rerun = entry(5, "b" * 40, "2", attempt="2")
+        self.assertNotEqual(new[0], rerun[0])
+        self.assertFalse(rerun[1])
+
+    def test_migration_jobs_use_the_same_published_release_from_the_plan(self):
+        workflow = yaml.safe_load((WORKFLOWS / rollback.WORKFLOW).read_text())
+        selectors = [name for name, job in workflow["jobs"].items() for step in job["steps"]
+                     if "release-rollback-target.sh" in step.get("run", "")]
+        self.assertEqual(["plan"], selectors)
+        self.assertEqual("${{ steps.previous.outputs.version }}", workflow["jobs"]["plan"]["outputs"]["previous"])
+        for job_name in ("static", "replay"):
+            check = workflow["jobs"][job_name]["steps"][-1]
+            self.assertEqual("${{ needs.plan.outputs.previous }}", check["env"]["PREVIOUS_VERSION"])
+
+    def test_a_merge_that_needs_the_migration_jobs_requires_a_published_release(self):
+        workflow = yaml.safe_load((WORKFLOWS / rollback.WORKFLOW).read_text())
+        guards = [step for step in workflow["jobs"]["plan"]["steps"] if step.get("name") == "Require a published release"]
+        self.assertEqual(1, len(guards))
+        guard = guards[0]
+        self.assertEqual("steps.plan.outputs.migrations == 'true'", guard["if"])
+        self.assertEqual("${{ steps.previous.outputs.version }}", guard["env"]["PREVIOUS_VERSION"])
+        for version, want in (("0.0.0", 1), ("1.0.0", 0)):
+            with self.subTest(version=version):
+                result = subprocess.run(["bash", "-ec", guard["run"]], capture_output=True, text=True,
+                                        env=os.environ | {"PREVIOUS_VERSION": version})
+                self.assertEqual(want, result.returncode, result.stdout + result.stderr)
+                if want:
+                    self.assertIn("No published legion-v release is in this merge", result.stdout + result.stderr)
+
+    def test_the_required_ci_job_waits_for_the_run(self):
+        workflow = yaml.safe_load((WORKFLOWS / "ci.yaml").read_text())
+        steps = [step for step in workflow["jobs"]["ci"]["steps"] if step.get("name") == "Wait for the daemon rollback check"]
+        self.assertEqual(1, len(steps))
+        step = steps[0]
+        self.assertEqual("github.job == 'ci' && env.LEGION_PACKAGE_TESTS == 'required'", step["if"])
+        self.assertEqual({"GH_TOKEN": "${{ github.token }}", "PR_HEAD": "${{ github.event.pull_request.head.sha }}",
+                          "PR_NUMBER": "${{ github.event.pull_request.number }}"}, step["env"])
+        self.assertFalse(step.get("continue-on-error", False))
+        # Last, after the test reports are uploaded: a slow run cannot cost them.
+        self.assertIs(step, workflow["jobs"]["ci"]["steps"][-1])
+        with tempfile.TemporaryDirectory() as workspace:
+            root = Path(workspace)
+            merge = root / ".worktrees" / "source"
+            base_waiter = root / ".github" / "scripts" / SCRIPT.name
+            merge_waiter = merge / ".github" / "scripts" / SCRIPT.name
+            base_waiter.parent.mkdir(parents=True)
+            merge_waiter.parent.mkdir(parents=True)
+            base_waiter.write_text("import sys\nassert sys.argv[1:] == ['wait']\nraise SystemExit(17)\n")
+            merge_waiter.write_text("import sys\nassert sys.argv[1:] == ['wait']\n")
+            env = os.environ | {"GITHUB_WORKSPACE": workspace}
+            result = subprocess.run(["bash", "-ec", step["run"]], cwd=merge, env=env, capture_output=True, text=True)
+            self.assertEqual(17, result.returncode, result.stdout + result.stderr)
+            base_waiter.unlink()
+            result = subprocess.run(["bash", "-ec", step["run"]], cwd=merge, env=env, capture_output=True, text=True)
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual("read", workflow["permissions"]["actions"])
+        caller = yaml.safe_load((WORKFLOWS / "ci-full.yaml").read_text())
+        self.assertEqual("read", caller["permissions"]["actions"])
+
+
+WRAPPER = SCRIPT.with_name("release-check-daemon-rollback.sh")
+# A stand-in for `go build`: the checker it builds records its arguments and exits CHECKER_STATUS.
+GO_STUB = """#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -ne 6 || $1 != -C || $3 != build || $4 != -o || $6 != ./packages/daemon/cmd/migration-rollback-check ]]; then
+  echo "go stub: unexpected arguments: $*" >&2
+  exit 2
+fi
+cat > "$5" <<'CHECKER'
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$CHECKER_CALLS"
+if [[ $1 == --records ]]; then
+  if [[ $2 == --release ]]; then exit "${RELEASE_RECORDS_STATUS:-0}"; fi
+  exit 0
+fi
+exit "${CHECKER_STATUS:-0}"
+CHECKER
+chmod +x "$5"
+"""
+
+
+class WrapperTest(InRepository):
+    """The pull-request modes of release-check-daemon-rollback.sh, with a stand-in checker."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo.git("tag", "legion-v1.0.0")
+        tools = tempfile.TemporaryDirectory()
+        self.addCleanup(tools.cleanup)
+        go = Path(tools.name, "go")
+        go.write_text(GO_STUB)
+        go.chmod(0o755)
+        self.calls = Path(tools.name, "calls")
+        self.env = os.environ | ENV | {"PATH": f"{tools.name}:{os.environ['PATH']}", "CHECKER_CALLS": str(self.calls)}
+        self.env.pop("LEGION_TEST_PG_DSN", None)
+
+    def wrapper(self, *args, status=0, dsn=None):
+        self.calls.write_text("")
+        env = self.env | {"CHECKER_STATUS": str(status)} | ({"LEGION_TEST_PG_DSN": dsn} if dsn else {})
+        result = subprocess.run(["bash", str(WRAPPER), *args], env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        # A checker run that checks only accepted-migration records is not the mode under test.
+        calls = [line for line in self.calls.read_text().splitlines() if not line.startswith("--records")]
+        return result.returncode, result.stdout, calls
+
+    def migration(self):
+        return self.repo.commit({"packages/daemon/internal/store/migrations/20261231000000_x.up.sql": "select 1;\n"})
+
+    def test_static_checks_the_new_migrations_without_postgresql(self):
+        head = self.migration()
+        status, out, calls = self.wrapper("--static", "1.0.0", head)
+        self.assertEqual(0, status, out)
+        self.assertEqual([f"--static refs/tags/legion-v1.0.0 {head}"], calls)
+
+    def test_static_refuses_a_candidate_that_fails_the_release_record_check(self):
+        self.repo.git("rm", "-q", MIGRATION)
+        head = self.repo.commit({})
+        self.env["RELEASE_RECORDS_STATUS"] = "7"
+        status, out, calls = self.wrapper("--static", "1.0.0", head)
+        self.assertEqual(7, status, out)
+        self.assertEqual([], calls)
+
+    def test_static_fails_with_the_checker(self):
+        head = self.migration()
+        status, out, calls = self.wrapper("--static", "1.0.0", head, status=1)
+        self.assertNotEqual(0, status, out)
+        self.assertEqual([f"--static refs/tags/legion-v1.0.0 {head}"], calls)
+
+    def test_static_with_no_new_migration_runs_no_check(self):
+        head = self.repo.commit({"README.md": "changed\n"})
+        status, out, calls = self.wrapper("--static", "1.0.0", head)
+        self.assertEqual(0, status, out)
+        self.assertIn("No new daemon migrations", out)
+        self.assertEqual([], calls)
+
+    def test_static_refuses_a_merge_without_the_release(self):
+        self.repo.git("checkout", "-q", "--orphan", "other")
+        head = self.repo.commit({"README.md": "other\n"})
+        status, out, calls = self.wrapper("--static", "1.0.0", head)
+        self.assertEqual(1, status, out)
+        self.assertIn("does not contain the published daemon release legion-v1.0.0", out)
+        self.assertNotIn("rollback_target", out)
+        self.assertEqual([], calls)
+
+    def test_static_refuses_a_reserved_tag(self):
+        head = self.migration()
+        status, out, calls = self.wrapper("--static", "1.0.0", head, "legion-v1.0.1")
+        self.assertNotEqual(0, status, out)
+        self.assertEqual([], calls)
+
+    def test_a_previous_commit_is_replayed_as_the_release_before(self):
+        previous = self.repo.git("rev-parse", "HEAD")
+        head = self.migration()
+        status, out, calls = self.wrapper("--previous-commit", previous, head, dsn="postgres://replay.invalid/unused")
+        self.assertEqual(0, status, out)
+        self.assertEqual([f"--replay {previous} {head}"], calls)
+        status, out, calls = self.wrapper("--previous-commit", previous, head, status=1, dsn="postgres://replay.invalid/unused")
+        self.assertNotEqual(0, status, out)
+
+    def test_a_previous_commit_without_an_added_migration_fails_the_replay(self):
+        previous = self.repo.git("rev-parse", "HEAD")
+        head = self.repo.commit({"README.md": "changed\n"})
+        status, out, calls = self.wrapper("--previous-commit", previous, head, dsn="postgres://replay.invalid/unused")
+        self.assertEqual(1, status, out)
+        self.assertIn("No new daemon migrations", out)
+        self.assertEqual([], calls)
+
+    def test_a_previous_commit_must_be_a_full_ancestor(self):
+        previous = self.repo.git("rev-parse", "HEAD")
+        head = self.migration()
+        for args, message in (((previous[:12], head), ""), ((head, previous), "does not contain the previous commit")):
+            with self.subTest(args=args):
+                if args[1] != self.repo.git("rev-parse", "HEAD"):
+                    self.repo.git("checkout", "-q", "--detach", args[1])
+                status, out, calls = self.wrapper("--previous-commit", *args, dsn="postgres://replay.invalid/unused")
+                self.assertNotEqual(0, status, out)
+                self.assertIn(message, out)
+                self.assertEqual([], calls)
+
+    def test_the_candidate_must_be_the_checkout(self):
+        previous = self.repo.git("rev-parse", "HEAD")
+        self.migration()
+        status, out, calls = self.wrapper("--static", "1.0.0", previous)
+        self.assertEqual(1, status, out)
+        self.assertIn("did not receive the selected image commit", out)
+        self.assertEqual([], calls)
+
+
+if __name__ == "__main__":
+    unittest.main()
