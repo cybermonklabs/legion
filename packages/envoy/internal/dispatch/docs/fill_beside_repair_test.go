@@ -867,6 +867,78 @@ func TestFillBesideRepairGraphBuild(t *testing.T) {
 	}
 }
 
+// TestFillBesideRepairRepeatMark follows the mark of a repeated text through a window whose text the repair gives back.
+func TestFillBesideRepairRepeatMark(t *testing.T) {
+	rig := openBeside(t, 2, 2, 2)
+	ctx := t.Context()
+	document := createOwedDocument(t, rig.database, rig.save, "CORE-1", "", "repeats", strings.Repeat("# The same section\n\nThe same text.\n\n", 3), "")
+	settle(t, rig.database, document)
+	var comment string
+	same := strings.Repeat("The same sentence of the comment. ", 30)
+	if err := rig.database.Pool.QueryRow(ctx, `insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', $1) returning id::text`,
+		same+"\n\n"+same+"\n\n"+same).Scan(&comment); err != nil {
+		t.Fatal(err)
+	}
+	rig.index(t)
+	rig.embedAll(t)
+	rig.reset(t)
+	rig.fillToEnd(t)
+	rig.until(t, "the project's partition to be attached", func() bool {
+		if err := rig.upkeep.EnsureMeaningVectorPartitions(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return rig.number(t, `select count(*) from pg_inherits h join pg_class c on c.oid = h.inhrelid
+			where h.inhparent = 'meaning_vectors'::regclass and c.relname = meaning_vectors_partition_name('CORE')`) == 1
+	})
+	if _, err := rig.upkeep.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
+		t.Fatal(err)
+	}
+	pass := func() {
+		rig.until(t, "the repeat queue to be empty", func() bool {
+			if _, err := store.MarkMeaningVectorRepeats(ctx, rig.upkeep.Pool); err != nil {
+				t.Fatal(err)
+			}
+			return rig.number(t, `select count(*) from meaning_vectors_repeat_queue`) == 0
+		})
+	}
+	wrong := func() (n int64) {
+		tx, err := rig.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if err := tx.QueryRow(ctx, `select meaning_vectors_set_repeats('CORE', null, null, null)`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	marked := func(windows, key string) int64 {
+		return rig.number(t, `select count(*) from meaning_vectors where kind = $1 and split_part(id, '#', 1) = $2 and text_repeat`, windows, key)
+	}
+	pass()
+	for _, owner := range []besideOwner{{"document", document, "document_block", document}, {"comment", comment, "comment_block", "comment/" + comment}} {
+		first, wrongFirst := marked(owner.windows, owner.key), wrong()
+		rig.plant(t, owner, "returned text")
+		pass()
+		planted, wrongPlanted := marked(owner.windows, owner.key), wrong()
+		membershipExec(t, rig.database, `insert into embedding_window_membership_owed (kind, id) values ($1, $2) on conflict do nothing`, owner.kind, owner.id)
+		if settled, err := rig.repair.repairWindowOwner(ctx, owner.kind, owner.id); err != nil || !settled {
+			t.Fatalf("the repair: %t, %v", settled, err)
+		}
+		before, wrongBefore := marked(owner.windows, owner.key), wrong()
+		pass()
+		after, wrongAfter := marked(owner.windows, owner.key), wrong()
+		t.Logf("TEST repeat mark of a %s: marked windows (wrong marks): %d (%d) at the start, %d (%d) with the planted text, %d (%d) after the repair and before the pass, %d (%d) after the pass", owner.kind,
+			first, wrongFirst, planted, wrongPlanted, before, wrongBefore, after, wrongAfter)
+		if first == 0 || planted >= first || after != first || wrongFirst+wrongPlanted+wrongAfter != 0 || wrongBefore == 0 {
+			t.Errorf("the mark of the %s did not follow the repair through the queue", owner.kind)
+		}
+	}
+	if left := rig.differences(t); len(left) != 0 {
+		t.Errorf("meaning_vectors is not embeddings: %v", left)
+	}
+}
+
 // TestFillBesideRepairControls breaks what carries a change, and expects the comparison to show stale rows.
 func TestFillBesideRepairControls(t *testing.T) {
 	t.Run("without the triggers", func(t *testing.T) {
