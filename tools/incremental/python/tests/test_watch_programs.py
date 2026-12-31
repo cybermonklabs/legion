@@ -2027,6 +2027,53 @@ STARTS = {
 }
 
 
+# Walks through `half`, and gives how much it was not let see.
+WALKS_HALF = """
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fts.h>
+#include <ftw.h>
+#include <string.h>
+#include <sys/stat.h>
+static int unseen;
+static int see(const char *path, const struct stat *s, int kind, struct FTW *f) {
+    unseen += kind == FTW_NS || kind == FTW_DNR;
+    return 0;
+}
+int main(int count, char **words) {
+    int goes_there = !strcmp(words[2], "goes there");
+    if (!strcmp(words[1], "nftw")) {
+        int answer = nftw("half", see, 4, FTW_PHYS | (goes_there ? FTW_CHDIR : 0));
+        return unseen + (answer == -1 && errno == EACCES);
+    }
+    char *paths[] = {"half", 0};
+    FTS *walk = fts_open(paths, FTS_PHYSICAL | (goes_there ? 0 : FTS_NOCHDIR), 0);
+    for (FTSENT *one; (one = fts_read(walk));) unseen += one->fts_errno == EACCES;
+    return unseen;
+}
+"""
+
+
+@pytest.mark.parametrize("walk", ["fts", "nftw"])
+@pytest.mark.parametrize("how", ["goes there", "stays"])
+@pytest.mark.parametrize("mode", [0o444, 0o311])
+def test_a_walk_that_was_not_let_see_all_says_what_that_hung_on(
+    walk: str, how: str, mode: int, root: pathlib.Path, stages: Stages
+) -> None:
+    (root / "half").mkdir()
+    (root / "half/one.txt").write_text("one")
+    compiled(root, WALKS_HALF)
+    (root / "half").chmod(mode)
+    try:
+        run = f"subprocess.run(['./made', {walk!r}, {how!r}]).returncode"
+        [one] = stages(f"import subprocess\nassert {run} == 1")
+    finally:
+        (root / "half").chmod(0o755)
+    assert "half" in one["dirs"]
+    if mode == 0o444:  # its names can be read, and nothing that they stand for
+        assert one["may"]["half"]["run"] is False
+
+
 @pytest.mark.parametrize("way", STARTS)
 def test_what_a_start_that_was_refused_depended_on(way: str, root: pathlib.Path, stages: Stages) -> None:
     for name in ("one", "two"):
