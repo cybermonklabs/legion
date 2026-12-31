@@ -382,8 +382,6 @@ _MERGE_BOT_RUNTIME = dict(
     data = [
         "testdata/merge-bot-runtime/jobs.json",
         ":checkout_builds",
-        "//packages/envoy/cmd/merge-bot-check",
-        "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
         "//packages/envoy/cmd/merge-window",
         "//plugins/pi-dispatch:dispatch_cli_bundle",
     ],
@@ -392,7 +390,6 @@ _MERGE_BOT_RUNTIME = dict(
         "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
         "DISPATCH_MERGE_BOT_RUNTIME_BUILDS": "$(rlocationpath :checkout_builds)",
         "DISPATCH_TEST_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
-        "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
         "DISPATCH_MERGE_BOT_RUNTIME_WORKER": "$(rlocationpath //packages/envoy/cmd/merge-window)",
     },
     shared = True,
@@ -687,14 +684,25 @@ _DISPATCH_TEST_PARTS = [
     ),
     dict(
         cases = ["TestMergeBotStagingRuntime"],
-        rule = dict(
+        rule = _MERGE_BOT_RUNTIME | dict(
             name = "dispatch_merge_bot_runtime_test",
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
-        ) | _MERGE_BOT_RUNTIME,
+            data = _MERGE_BOT_RUNTIME["data"] + [
+                "//packages/envoy/cmd/merge-bot-check",
+                "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
+            ],
+            env = _MERGE_BOT_RUNTIME["env"] | {
+                "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
+            },
+        ),
     ),
     dict(
-        cases = ["TestMergeBotOneJobLandRead"],
+        cases = ["TestMergeBotOneJobLandReadOfAFailedTestOrNoArtifact"],
         rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_one_job_test"),
+    ),
+    dict(
+        cases = ["TestMergeBotOneJobLandReadOfAFailedBuild"],
+        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_one_job_build_test"),
     ),
     dict(
         cases = [

@@ -937,7 +937,7 @@ func TestDispatchMachineIDIsAnIDWhoseOutboxInboxTheServerNamesAsItIs(t *testing.
 		require.Empty(t, natsgrant.DispatchMachineIDRefusal(id), "DispatchMachineIDRefusal(%q)", id)
 	}
 	const noToken = "holds a wildcard, a space or a control character"
-	const misquoted = "holds a double quote, a character that does not print or a byte that is not UTF-8"
+	const misquoted = "holds a double quote, a character that does not print or a byte that is not UTF-8, so the outbox could not read the server's refusal of its inbox"
 	for _, row := range []struct {
 		id, refusal string
 		token       bool
@@ -948,8 +948,8 @@ func TestDispatchMachineIDIsAnIDWhoseOutboxInboxTheServerNamesAsItIs(t *testing.
 		{id: "a>", refusal: noToken},
 		{id: "a\tb", refusal: noToken},
 		{id: "a\x00b", refusal: noToken},
-		{id: "host%2e1", refusal: "holds '%'", token: true},
-		{id: strings.Repeat("a", 250), refusal: "over NATS's 255-byte limit", token: true},
+		{id: "host%2e1", refusal: "holds '%', which starts an escape in the listener's NATS names, so another machine id can give the same names", token: true},
+		{id: strings.Repeat("a", 250), refusal: "makes the durable name listener-<id> 259 bytes long, over NATS's 255-byte limit for a consumer name", token: true},
 		{id: "ci-repairs", refusal: "makes the durable name listener-ci-repairs, which the CI repair reader owns", token: true},
 		{id: `host"1`, refusal: misquoted, token: true},
 		{id: "host\u200b1", refusal: misquoted, token: true},
@@ -957,7 +957,7 @@ func TestDispatchMachineIDIsAnIDWhoseOutboxInboxTheServerNamesAsItIs(t *testing.
 	} {
 		t.Run(strconv.Quote(row.id), func(t *testing.T) {
 			require.Equal(t, row.token, natsgrant.MachineIDToken(row.id), "MachineIDToken(%q)", row.id)
-			require.Contains(t, natsgrant.DispatchMachineIDRefusal(row.id), row.refusal, "DispatchMachineIDRefusal(%q)", row.id)
+			require.Equal(t, row.refusal, natsgrant.DispatchMachineIDRefusal(row.id), "DispatchMachineIDRefusal(%q)", row.id)
 		})
 	}
 }

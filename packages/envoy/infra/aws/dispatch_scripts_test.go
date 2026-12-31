@@ -225,16 +225,16 @@ func TestDispatchRefusesANameNoMachineIDTakesOnlyWithItsOwnReplyInbox(t *testing
 	owning.OwnReplyInbox = true
 	require.NoError(t, envoyaws.ResolveDispatch("dispatch", owning), "control: the oracle's name is taken")
 	for _, row := range []struct{ name, refusal string }{
-		{"", "is empty"},
-		{"dispatch one", "holds a wildcard, a space or a control character"},
-		{"dispatch*", "holds a wildcard, a space or a control character"},
-		{"dispatch>", "holds a wildcard, a space or a control character"},
-		{"dispatch\tone", "holds a wildcard, a space or a control character"},
-		{"dispatch\x00", "holds a wildcard, a space or a control character"},
+		{"", "is empty: with ownReplyInbox"},
+		{"dispatch one", "holds a wildcard, a space or a control character: with ownReplyInbox"},
+		{"dispatch*", "holds a wildcard, a space or a control character: with ownReplyInbox"},
+		{"dispatch>", "holds a wildcard, a space or a control character: with ownReplyInbox"},
+		{"dispatch\tone", "holds a wildcard, a space or a control character: with ownReplyInbox"},
+		{"dispatch\x00", "holds a wildcard, a space or a control character: with ownReplyInbox"},
 		{`dispatch"1`, "holds a double quote, a character that does not print"},
 		{"dispatch\u200b1", "holds a double quote, a character that does not print"},
 		{"dispatch%2e1", "holds '%'"},
-		{"ci-repairs", "makes the durable name listener-ci-repairs, which the CI repair reader owns"},
+		{"ci-repairs", "makes the durable name listener-ci-repairs, which the CI repair reader owns: with ownReplyInbox"},
 	} {
 		t.Run(strconv.Quote(row.name), func(t *testing.T) {
 			err := envoyaws.ResolveDispatch(row.name, owning)

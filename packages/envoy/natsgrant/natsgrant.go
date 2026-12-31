@@ -780,7 +780,7 @@ func DispatchMachineIDRefusal(id string) string {
 		return "is empty"
 	}
 	if !MachineIDToken(id) {
-		return "holds a wildcard, a space or a control character, so no NATS grant is built for it"
+		return "holds a wildcard, a space or a control character"
 	}
 	if err := bus.CheckListenerMachineID(id); err != nil {
 		return err.Error()

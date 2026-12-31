@@ -32,7 +32,12 @@ func TestAnAPIProcessIsReadyUnderAGrantWithoutTheOutboxsInbox(t *testing.T) {
 	}
 	health := func(process *dispatchProcess, status int) map[string]any {
 		t.Helper()
-		answer := process.call(t, http.MethodGet, "/healthz", "", status)
+		ctx, cancel := untilTheBinaryGivesUp(process.requestContext())
+		defer cancel()
+		answer, err := process.tryCallWithin(ctx, http.MethodGet, "/healthz", "", status)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var body map[string]any
 		if err := json.Unmarshal(answer, &body); err != nil {
 			t.Fatalf("decode /healthz %s: %v", answer, err)

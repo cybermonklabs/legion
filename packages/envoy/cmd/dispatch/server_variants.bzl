@@ -17,8 +17,9 @@ migration a two-build lane row plants (candidateWithLaneMigration, twobuild_step
 <file>/envoy-dispatch beside the planted <file>/<file>.
 
 dispatch_checkout_builds: the servers that dispatch_checkout_builds_test and the merge bot runtime
-targets (dispatch_merge_bot_runtime_test, dispatch_merge_bot_one_job_test, dispatch_merge_bot_results_test
-and dispatch_merge_bot_recovery_test) run: envoy-dispatch-observations, a stamped server as it is, with
+targets (dispatch_merge_bot_runtime_test, dispatch_merge_bot_one_job_test,
+dispatch_merge_bot_one_job_build_test, dispatch_merge_bot_results_test and
+dispatch_merge_bot_recovery_test) run: envoy-dispatch-observations, a stamped server as it is, with
 COMMIT, the commit it is stamped with; envoy-dispatch-newer, with a block schema manifest a version ahead,
 newer-blocks.json (older_build_test.go); and envoy-dispatch-runtime-inactive, the stamped server with a log
 line after each step of the merge bot (the merge bot runtime proof's inactive cases)."""
