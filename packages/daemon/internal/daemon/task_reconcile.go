@@ -816,7 +816,7 @@ func (q *taskIssueQueue) catchUpTaskClosedPeriod(ctx context.Context, snapshot d
 }
 
 func (q *taskIssueQueue) applyTaskCloseFact(ctx context.Context, snapshot dispatch.WorkflowSnapshot, id int64, fact intake.Fact) error {
-	if closed, ok := fact.(intake.DispatchIssue); ok && closed.VerifiedCloseAt != nil &&
+	if closed, ok := fact.(intake.DispatchIssue); ok && closed.VerifiedCloseAt != nil && closed.Parent == "" &&
 		snapshot.Issue == closed.Key && snapshot.Parent == nil && snapshot.Status == record.DoneStatus && !snapshot.Open {
 		closed.TaskCloseRetros = heldTaskCloseRetros(snapshot)
 		fact = closed
