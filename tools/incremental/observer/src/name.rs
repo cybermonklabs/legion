@@ -326,13 +326,16 @@ impl Names {
 /// times one after the other, and it gives them one after the other too. So the look can have the new time of the change and the old one of
 /// the write, as after a move, and the next one has both.
 fn is_a_name(dir: &[u8], found: &Directory) -> bool {
+    let since = std::time::Instant::now();
     // Whoever is at it can lose the processor in between.
     let looks = (0..50).map(|turn| {
         std::thread::sleep(Duration::from_micros(if turn == 0 { 0 } else { 40 }));
         answer::directory(dir)
     });
     let mut others = looks.skip_while(|now| now.as_ref() == Some(found));
-    others.next().flatten().is_some_and(|now| found.is_in_the_middle_of(&now))
+    let is = others.next().flatten().is_some_and(|now| found.is_in_the_middle_of(&now));
+    crate::world::held::slept(since);
+    is
 }
 
 #[cfg(test)]

@@ -380,8 +380,16 @@ impl World {
     }
 
     /// A thread that failed wrote that into the record ([`World::take`]), so what it held is still good to read.
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.st.lock().unwrap_or_else(|held| held.into_inner())
+    #[track_caller]
+    fn state(&self) -> Held<'_> {
+        let line = std::panic::Location::caller().line();
+        let state = self.st.try_lock().ok().unwrap_or_else(|| {
+            let since = std::time::Instant::now();
+            let state = self.st.lock().unwrap_or_else(|held| held.into_inner());
+            held::waited(since);
+            state
+        });
+        Held { state, line, since: std::time::Instant::now() }
     }
 
     fn digests(&self) -> MutexGuard<'_, Cache> {
@@ -919,7 +927,7 @@ impl World {
     }
 
     /// The same for whoever goes on with the state.
-    fn way_with(&self, tid: i32, path: &[u8], follow: bool) -> (MutexGuard<'_, State>, Place) {
+    fn way_with(&self, tid: i32, path: &[u8], follow: bool) -> (Held<'_>, Place) {
         let mut state = self.state();
         let mut to = state.owned.place(path, follow);
         // Somebody can turn a link while the way is noted. What the call does then, it does where the link leads now.
@@ -2244,6 +2252,7 @@ impl World {
     /// read.
     pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
+        held::call();
         if !order::only_asks(call) {
             self.changes.fetch_add(1, SeqCst);
         }
@@ -4221,6 +4230,94 @@ impl World {
 
     pub fn gaps_of_all(&self) -> Vec<String> {
         self.state().spans.targets.iter().flat_map(|of| of.gaps.keys().map(|gap| gap.what.clone())).collect()
+    }
+}
+
+/// The lock on the state, for a count and not for a product.
+struct Held<'a> {
+    state: MutexGuard<'a, State>,
+    line: u32,
+    since: std::time::Instant,
+}
+
+impl std::ops::Deref for Held<'_> {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.state
+    }
+}
+
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.state
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        held::was(self.line, self.since);
+    }
+}
+
+pub mod held {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+
+    const LINES: usize = 8192;
+    static TAKEN: [AtomicU64; LINES] = [const { AtomicU64::new(0) }; LINES];
+    static NANOS: [AtomicU64; LINES] = [const { AtomicU64::new(0) }; LINES];
+    static LONGEST: [AtomicU64; LINES] = [const { AtomicU64::new(0) }; LINES];
+    static WAITED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static SLEPT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+
+    fn nanos(since: Instant) -> u64 {
+        since.elapsed().as_nanos() as u64
+    }
+
+    pub fn was(line: u32, since: Instant) {
+        let (at, took) = (line as usize % LINES, nanos(since));
+        TAKEN[at].fetch_add(1, Relaxed);
+        NANOS[at].fetch_add(took, Relaxed);
+        LONGEST[at].fetch_max(took, Relaxed);
+    }
+
+    pub fn waited(since: Instant) {
+        WAITED[0].fetch_add(1, Relaxed);
+        WAITED[1].fetch_add(nanos(since), Relaxed);
+    }
+
+    #[allow(dead_code)]
+    pub fn slept(since: Instant) {
+        SLEPT[0].fetch_add(1, Relaxed);
+        SLEPT[1].fetch_add(nanos(since), Relaxed);
+    }
+
+    pub fn call() {
+        let calls = CALLS.fetch_add(1, Relaxed) + 1;
+        if calls % 16_384 != 0 {
+            return;
+        }
+        let Some(to) = std::env::var_os("OBSERVER_HELD") else { return };
+        let of = |all: &[AtomicU64; LINES]| -> Vec<u64> { all.iter().map(|one| one.load(Relaxed)).collect() };
+        let (taken, held, longest) = (of(&TAKEN), of(&NANOS), of(&LONGEST));
+        let two = |of: &[AtomicU64; 2]| format!("{} ms {}", of[0].load(Relaxed), of[1].load(Relaxed) / 1_000_000);
+        let mut text = format!(
+            "calls {calls} | taken {} held-ms {} longest-us {} | waited {} | sleeps-under-it {}\n",
+            taken.iter().sum::<u64>(),
+            held.iter().sum::<u64>() / 1_000_000,
+            longest.iter().max().unwrap_or(&0) / 1000,
+            two(&WAITED),
+            two(&SLEPT),
+        );
+        let mut most: Vec<usize> = (0..LINES).filter(|at| taken[*at] > 0).collect();
+        most.sort_by_key(|at| std::cmp::Reverse(held[*at]));
+        for at in most.into_iter().take(25) {
+            text += &format!("line {at} taken {} held-ms {} longest-us {}\n", taken[at], held[at] / 1_000_000, longest[at] / 1000);
+        }
+        let mut to = std::fs::File::options().append(true).create(true).open(to).expect("the file for the lock");
+        to.write_all(text.as_bytes()).expect("a block about the lock");
     }
 }
 
