@@ -49,6 +49,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"github_connections.access_token",
 	"github_connections.refresh_token",
 	"github_pending_links.nonce",
+	"merge_bot_build_journal.payload",
 	"merge_bot_stagings.first_failure",
 	"messages.send_request_key",
 	"passkey_links.token_sha256",
@@ -99,7 +100,7 @@ var readerColumnsOfReplacedTexts = []string{
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "search_records.acting_session", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
+var withheldAfterTheCutover = append([]string{"merge_bot_build_journal.payload", "passkey_links.token_sha256", "search_records.acting_session", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
 
 var readerColumnsBeforeTheCutover = []string{"priority_members.newest_event_hour", "pull_request_heads.ci_read_whole_sha"}
 
@@ -364,6 +365,10 @@ func readableCredentials(columns map[string]bool) []string {
 	return readable
 }
 
+const ensureReaderRoleSQL = `do $$ begin
+  if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin; end if;
+exception when duplicate_object or unique_violation then null; end $$;`
+
 func readerSQL(t *testing.T, tx pgx.Tx, sql string) {
 	t.Helper()
 	if _, err := tx.Exec(t.Context(), sql); err != nil {
@@ -564,6 +569,9 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		}},
 		{name: "deployed cutover late", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterALateCutover, open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
+			if _, err := st.Pool.Exec(t.Context(), ensureReaderRoleSQL); err != nil {
+				t.Fatal(err)
+			}
 			execFixture(t, t.Context(), st, "add the columns of the replaced texts", `
 				alter table server_processes add column keyword_spec_vectors integer not null default 0;
 				alter table server_processes add column excerpts_owed_by_document boolean;
@@ -952,10 +960,7 @@ func TestTheReadRoleMigrationEndsTheFormerGrants(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
-	if _, err := st.Pool.Exec(ctx, `
-		do $$ begin
-		  if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin; end if;
-		exception when duplicate_object or unique_violation then null; end $$;
+	if _, err := st.Pool.Exec(ctx, ensureReaderRoleSQL+`
 		grant select on all tables in schema public to dispatch_reader;
 		alter default privileges grant select on tables to dispatch_reader;
 		alter default privileges grant usage on schemas to dispatch_reader;

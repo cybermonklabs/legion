@@ -875,7 +875,7 @@ func (s *Server) lockUploadDestination(ctx context.Context, tx pgx.Tx, target Ar
 			destination.artifact.ID = newDocument
 			err = store.LockOwner(ctx, tx, store.ArtifactOwner(destination.artifact.ID))
 		} else if err = s.RequireOpenOwner(ctx, tx, OwnerForArtifact(destination.artifact)); err == nil {
-			err = refuseRetiredUnderOwnerLock(ctx, tx, destination.artifact, input.name)
+			err = RefuseRetiredUnderOwnerLock(ctx, tx, destination.artifact, input.name)
 		}
 		if err != nil {
 			return uploadDestination{}, err
@@ -1743,7 +1743,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		if status, err = s.requireOpenOwnerStatus(ctx, tx, eventOwner); err != nil {
 			return err
 		}
-		if err := refuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
+		if err := RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
 			return err
 		}
 		if err := RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID); err != nil {
@@ -2763,8 +2763,8 @@ func editedDocumentRefusal(ctx context.Context, q Queryer, artifact model.Artifa
 	return nil
 }
 
-// refuseRetiredUnderOwnerLock is retiredDocumentRefusal's answer for artifact, named name by a
-func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.Artifact, name string) error {
+// RefuseRetiredUnderOwnerLock is retiredDocumentRefusal's answer for artifact, named name by a
+func RefuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.Artifact, name string) error {
 	var retired bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from artifact_retirements r where r.artifact_id = $1)`, artifact.ID).Scan(&retired); err != nil {
 		return fmt.Errorf("read whether the document is retired: %w", err)

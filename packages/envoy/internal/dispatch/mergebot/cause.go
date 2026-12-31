@@ -226,6 +226,7 @@ type Cause struct {
 	Targets                 []CauseTarget
 	Cancelled               bool
 	BaseRuns                []BaseRun
+	BaseBuilds              []BuildRunRef
 	Omitted                 []OmittedTarget
 }
 
@@ -332,9 +333,11 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			}
 			if t.Status == "FAILED" && len(t.Records) > 0 {
 				known, refs := compareBaseFailure(t.Records, comparison[t.Label])
-				c.BaseRuns = append(c.BaseRuns, refs...)
+				runs, builds := splitBaseRefs(refs)
+				c.BaseRuns = append(c.BaseRuns, runs...)
+				c.BaseBuilds = append(c.BaseBuilds, builds...)
 				if known {
-					c.Omitted = append(c.Omitted, OmittedTarget{Job: job.Name, Label: t.Label, BaseRuns: refs})
+					c.Omitted = append(c.Omitted, OmittedTarget{Job: job.Name, Label: t.Label, BaseRuns: runs, BaseBuilds: builds})
 					omitted = true
 					continue
 				}
@@ -374,6 +377,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 		return Cause{Unknown: "the failed-target files name no failed target, so the run failed outside them", UnknownNamesOnlyMembers: true}
 	}
 	c.BaseRuns = uniqueBaseRuns(c.BaseRuns)
+	c.BaseBuilds = uniqueBaseBuilds(c.BaseBuilds)
 	return c
 }
 

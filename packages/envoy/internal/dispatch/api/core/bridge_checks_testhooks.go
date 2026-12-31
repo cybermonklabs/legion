@@ -315,6 +315,21 @@ var ValidDeliveryForTest = ValidDelivery
 
 var ValidMessageUrgencyForTest = validMessageUrgency
 
+// ReadCheckAtHeadForTest derives the CI result and its standing at the named pull request head.
+func ReadCheckAtHeadForTest(ctx context.Context, s *Server, issue, head string, check displaymodel.CheckBlock, claims *GateOpenHeads, gate *CiGate) (displaymodel.CheckBlock, int, error) {
+	checks := []displaymodel.CheckBlock{check}
+	reader := NewComparisonReader(s, head, false, map[string]RepositoryAnswer{})
+	reader.gateHeads = claims
+	reader.learn(ctx, checks)
+	answers, err := s.DeriveCIResults(ctx, reader, issue, checks, gate)
+	if err != nil {
+		return checks[0], 0, err
+	}
+	reader.headCI = answers
+	err = reader.answer(ctx, &checks[0])
+	return checks[0], len(answers[check.BlockID]), err
+}
+
 func LiveCloseChecksForTest(ctx context.Context, q Queryer, documents docs.API, artifactID string) ([]displaymodel.CheckBlock, error) {
 	projection, err := liveVerification(ctx, documents, artifactID)
 	if err != nil {
