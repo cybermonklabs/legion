@@ -33,6 +33,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -195,6 +197,30 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	lane(&natsgo.Msg{Subject: wild.Topic, Data: marshalListenerEnvelope(t, wild)})
 	awaitLines(roleSubjectRefusedLine, map[string]any{"event_id": wild.EventID, "subject": wild.Topic}, 1)
 
+	const earlier, repeated, walked = "ses_log_text_earlier", "log-text-repeated", "log-text-walked"
+	claimRoleWith(t, harness, earlier, repeated, liveRoleActEntry)
+	again, copied := logTextMessage(contracts.RoleTopicPrefix+repeated), contracts.LegacyAgentSubject(earlier)
+	unread, err := client.JS().Publish(copied, logTextUnreadable(copied, `"issued_at":`+logTextNumber), natsgo.MsgId(roleForward{item: again, sessionID: earlier}.msgID(copied)))
+	if err != nil {
+		t.Fatalf("store the unreadable copy that a forward repeats: %v", err)
+	}
+	lane(&natsgo.Msg{Subject: again.Topic, Data: marshalListenerEnvelope(t, again)})
+	awaitLines("listener could not read the copy that its role forward repeated", map[string]any{"event_id": again.EventID, "session_id": earlier}, 1)
+
+	waiting := logTextMessage(contracts.RoleTopicPrefix + walked)
+	if _, err := keepRoleMessage(cfg, walked, waiting, bus.Keep{}); err != nil {
+		t.Fatalf("keep a message for role %s: %v", walked, err)
+	}
+	cfg.dedupeCache.Record(bus.MsgIDKey(waiting), earlier)
+	cfg.dedupeCache.RecordForward(forwardDigest(earlier, waiting.SourceSession, waiting.DedupeKey, waiting), earlier, unread.Sequence)
+	claimRoleWith(t, harness, earlier, walked, liveRoleActEntry)
+	if err := drainKeptRole(testwait.Context(t), cfg, walked, time.Now); err != nil {
+		t.Fatalf("drain past the copy that nobody can read: %v", err)
+	}
+	if last, err := client.LastStoredMessage(testwait.Context(t), copied); err != nil || !bytes.Contains(last.Data, []byte(waiting.EventID)) {
+		t.Fatalf("the holder was last sent %.300s (%v), want the kept message %s", last.Data, err, waiting.EventID)
+	}
+
 	refused := logTextMessage(followed)
 	refused.DedupeKey = ""
 	misnumbered, misnumberedLane := id.New(), id.New()
@@ -311,6 +337,30 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	awaitLines(reportKeptLine, map[string]any{"event_id": toUnheld.EventID}, 1)
 	kept.terminate()
 	awaitLines(exceptionPublishFailedLine, map[string]any{"event_id": toUnheld.EventID, "cause": reportDroppedStopped}, 1)
+
+	endpoints := newEndpointsRig(t)
+	endpoints.harness.config.logger = logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug))
+	endpoints.deps.delivery.logger = endpoints.harness.config.logger
+	endpoints.serve(t)
+	sent := logTextMessage(contracts.LegacyAgentSubject(absent))
+	misnumberedSend := asJSON(t, sent).(map[string]any)
+	misnumberedSend["issued_at"] = json.Number(logTextNumber)
+	for _, row := range []struct {
+		endpoint, refusal string
+		request           map[string]any
+	}{
+		{native.DispatchEndpointSendsResolve, "", resolveRequest(sent, absent)},
+		{native.DispatchEndpointSendsResolve, "envelope does not decode as a message", resolveRequest(sent, absent, map[string]any{"envelope": misnumberedSend})},
+		{native.DispatchEndpointInterestsUnfollow, "asker has a kind that names no form",
+			map[string]any{"session_id": absent, "topics": []string{followed}, "asker": map[string]any{"kind": logTextWords}}},
+	} {
+		answer := endpoints.ask(t, row.endpoint, row.request)
+		refusal, _ := answer["error"].(string)
+		if refused := answer["outcome"] == listenerwire.DispatchOutcomeBadRequest; refused != (row.refusal != "") || !strings.Contains(refusal, row.refusal) {
+			t.Errorf("%s answered %v, want the refusal %q", row.endpoint, answer, row.refusal)
+		}
+		awaitLines("listener answered a request to an endpoint for Dispatch", map[string]any{"endpoint": row.endpoint, "outcome": answer["outcome"]}, 1)
+	}
 
 	stream, err := client.JS().StreamInfo(bus.Stream)
 	if err != nil {

@@ -236,4 +236,14 @@ func TestFoldingSourceRevokesLocalWorkAndKeepsConfirmedOutsideWork(t *testing.T)
 	if other := apitest.TaskSlotIn(t, *released.TaskWorkflow, outsideTask); other.Attempt != outside.Attempt || other.ClosedAt != nil {
 		t.Errorf("releasing the stopped attempt changed the other outside slot: %+v", other)
 	}
+
+	localRelease := "/tasks/" + localTask + "/release"
+	localClosed := apitest.DecodeBody[workflowstore.TaskRelease](t, apitest.WantStatus(t, "the source daemon closes its own revoked grant",
+		source.Call(t, http.MethodPost, localRelease+"/close", source.Daemon, map[string]string{"team_run": localTeam, "attempt": local}), http.StatusOK))
+	apitest.AssertRefusedOnClosedIssue(t, "open the folded source's own task", source.Call(t, http.MethodPost, localRelease+"/open", source.Daemon,
+		report.TaskOpenInput{TeamRun: localTeam, ReleaseID: localClosed.ReleaseID,
+			Ended: []report.LaunchEnd{{Attempt: local, Number: 1, BindingID: localBinding}}}))
+	if slot := apitest.TaskSlotIn(t, *read().TaskWorkflow, localTask); slot.ClosedAt == nil || slot.Attempt != local {
+		t.Errorf("the refused open changed the folded source's own task: %+v", slot)
+	}
 }

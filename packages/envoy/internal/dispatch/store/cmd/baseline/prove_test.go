@@ -54,8 +54,8 @@ func TestTheProveRefusesItsInputs(t *testing.T) {
 	}
 	baseline := pgmigrate.Baseline{From: side, Release: onMain, Covers: []pgmigrate.Covered{pgmigrate.CoveredRecord(loaded[0])}}.Header() +
 		"create table a (id integer primary key);\n"
-	if code, out := prove(t, set.with(crafted{"0002_baseline.up.sql": baseline})); code != exitNoAnswer || !strings.Contains(out, side) || !strings.Contains(out, "git fetch origin main") {
-		t.Errorf("a proof of a baseline cut from a side branch exited %d; want %d, naming %s and git fetch origin main", code, exitNoAnswer, side)
+	if code, out := prove(t, set.with(crafted{"0002_baseline.up.sql": baseline})); code != exitNoAnswer || !strings.Contains(out, side) || !strings.Contains(out, fetchOfMain) {
+		t.Errorf("a proof of a baseline cut from a side branch exited %d; want %d, naming %s and %s", code, exitNoAnswer, side, fetchOfMain)
 	}
 }
 

@@ -108,6 +108,30 @@ skip_release() {
   exit 0
 }
 
+declare -A _npm_versions=()
+_npm_read() {
+  local name=$1
+  [ -z "${_npm_versions[$name]+set}" ] || return 0
+  local raw ver
+  if raw=$(npm view --json --prefer-online "$name" version); then
+    ver=$(jq -ers 'if length == 1 and (.[0] | type) == "string" and (.[0] | test("[^0-9.]") | not) then .[0] else empty end' <<< "$raw") || ver=''
+    if [ -z "$ver" ]; then
+      printf 'release-plan.sh: npm returned no valid version for %s; refusing to plan\n' "$name" >&2
+      exit 1
+    fi
+    if ! [[ $ver =~ $semver ]]; then
+      printf 'release-plan.sh: npm returned invalid version %s for %s; refusing to plan\n' "$ver" "$name" >&2
+      exit 1
+    fi
+    _npm_versions[$name]=$ver
+  elif jq -es 'length == 1 and .[0].error.code == "E404"' >/dev/null <<< "$raw"; then
+    _npm_versions[$name]=E404
+  else
+    printf 'release-plan.sh: npm lookup failed for %s; refusing to plan without registry state\n' "$name" >&2
+    exit 1
+  fi
+}
+
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 commit=$(git rev-parse --verify 'HEAD^{commit}')
@@ -219,20 +243,16 @@ if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]
   if [ "$previous" = 0.0.0 ]; then
     npm_published=''
     for name in "${npm_packages[@]}"; do
-      if npm_result=$(npm view --json --prefer-online "$name" version); then
-        npm_published=$(jq -er 'strings' <<< "$npm_result") || true
-        if [ -n "$npm_published" ]; then break; fi
-      elif jq -e '.error.code == "E404"' >/dev/null <<< "$npm_result"; then
-        printf 'release-plan.sh: %s is not on npm and has no prior release; skipping\n' "$name" >&2
-        skip_release false
-      else
-        printf 'release-plan.sh: npm lookup failed for %s; refusing to plan without registry state\n' "$name" >&2
-        exit 1
+      _npm_read "$name"
+      if [ "${_npm_versions[$name]}" = E404 ]; then
+        continue
       fi
+      npm_published=${_npm_versions[$name]}
+      break
     done
     if [ -z "$npm_published" ]; then
-      printf 'release-plan.sh: npm returned no valid version for %s; refusing to plan\n' "${npm_packages[0]}" >&2
-      exit 1
+      printf 'release-plan.sh: %s is not on npm and has no prior release; skipping\n' "${npm_packages[0]}" >&2
+      skip_release false
     fi
     content_decision=$("$root/release-pack-decision.sh" "${pre_build_args[@]}" "$package" "$npm_published" "${npm_packages[@]}") || {
       printf 'release-plan.sh: pack comparison against npm %s failed for %s\n' "$npm_published" "$package" >&2
@@ -251,6 +271,25 @@ fi
 if [ -n "$content_decision" ] && [ "$content_decision" != changed ] && [ "$content_decision" != unchanged ]; then
   printf 'release-plan.sh: pack decision must be changed or unchanged, got: %s\n' "$content_decision" >&2
   exit 1
+fi
+if [ "$content_decision" = unchanged ] && [ -n "$highest_merged" ]; then
+  content_decision=changed
+fi
+if [ "$content_decision" = unchanged ] && (( plugin_count )); then
+  for name in "${npm_packages[@]}"; do
+    _npm_read "$name"
+    if [ "${_npm_versions[$name]}" = E404 ]; then
+      if [ "$previous" != 0.0.0 ]; then
+        printf 'release-plan.sh: %s returned E404 but has prior release %s; refusing to plan\n' "$name" "$previous" >&2
+        exit 1
+      fi
+      continue
+    fi
+    if [ "$(printf '%s\n' "${_npm_versions[$name]}" "$previous" | sort -V | tail -n 1)" != "$previous" ]; then
+      content_decision=changed
+      break
+    fi
+  done
 fi
 if [ "$content_decision" = unchanged ]; then skip_release false; fi
 version=''
@@ -286,14 +325,8 @@ else
   # An interrupted publish may reserve an npm version without publishing a GitHub
   # release. Leave the notes boundary alone, but never assign that version to new bytes.
   for name in "${npm_packages[@]}"; do
-    if latest=$(npm view --json --prefer-online "$name" version); then
-      latest=$(jq -er 'strings' <<< "$latest")
-      [[ $latest =~ $semver ]]
-      greatest=$(printf '%s\n' "$version" "$latest" | sort -V | tail -n 1)
-      if [ "$greatest" = "$latest" ]; then
-        version=${latest%.*}.$((${latest##*.} + 1))
-      fi
-    elif jq -e '.error.code == "E404"' >/dev/null <<< "$latest"; then
+    _npm_read "$name"
+    if [ "${_npm_versions[$name]}" = E404 ]; then
       if [ -n "$content_decision" ]; then
         if [ "$previous" != 0.0.0 ]; then
           printf 'release-plan.sh: %s returned E404 but has prior release %s; refusing to plan\n' "$name" "$previous" >&2
@@ -302,9 +335,12 @@ else
         printf 'release-plan.sh: %s is not on npm and has no prior release; skipping\n' "$name" >&2
         skip_release false
       fi
-    else
-      printf 'Could not read npm version for %s.\n' "$name" >&2
-      exit 1
+      continue
+    fi
+    latest=${_npm_versions[$name]}
+    greatest=$(printf '%s\n' "$version" "$latest" | sort -V | tail -n 1)
+    if [ "$greatest" = "$latest" ]; then
+      version=${latest%.*}.$((${latest##*.} + 1))
     fi
   done
   while [ -n "${tag_objects[$version]:-}" ]; do

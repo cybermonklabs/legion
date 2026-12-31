@@ -30,7 +30,7 @@ var (
 	ErrInvalidMarkdown    = errors.New("markdown is not a Proof document")
 	ErrDocSchema          = errors.New("document is outside the Proof schema")
 	ErrDocOutsideSchema   = errors.New(ErrDocSchema.Error() + ". " + outsideSchemaRepair)
-	ErrDocumentUnloadable = errors.New("the document's stored history cannot load. A rebuild from the latest saved version discards every edit made after that version. A person decides whether to rebuild the document")
+	ErrDocumentUnloadable = errors.New("the document's stored history cannot load. A rebuild with no new text keeps every edit that Dispatch could add to its text, if its stored updates still give a document that Dispatch can read and store. If not, it restores the latest saved version and discards every edit made after it. A person decides whether to rebuild the document")
 	ErrDocumentLive       = errors.New("document is live")
 	ErrDocumentLoads      = errors.New("this document's stored history loads, so Dispatch refused the rebuild. Dispatch rebuilds only a document whose stored history cannot load. Stop. Ask a person what to do with this document")
 	ErrDocNewerContent    = errors.New("this Dispatch process's build cannot read an element of this document. During a release, another build may serve the document. Try again in one minute. Do not replace or rebuild the document")
@@ -52,6 +52,17 @@ type NewerContentError struct {
 	Cause    error
 	Elements []string
 	Version  int
+	rebuild  bool
+}
+
+func rebuildOfNewerContent(err error) error {
+	var newer *NewerContentError
+	if !errors.As(err, &newer) {
+		return err
+	}
+	refusal := *newer
+	refusal.rebuild = true
+	return &refusal
 }
 
 func newerContent(cause error) *NewerContentError {
@@ -59,6 +70,9 @@ func newerContent(cause error) *NewerContentError {
 }
 
 func (e *NewerContentError) Error() string {
+	if e.rebuild {
+		return "this Dispatch process's build cannot read an element of this document, so Dispatch refused the rebuild. The document can be rebuilt once a build that knows the element serves again (" + e.Cause.Error() + ")"
+	}
 	return ErrDocNewerContent.Error() + " (" + e.Cause.Error() + ")"
 }
 
@@ -359,8 +373,8 @@ func rewriteLive(doc *crdt.Doc, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, 
 	})
 }
 
-func (s *Service) rewriteLiveWithinItemLimit(ctx context.Context, doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool) error {
-	_, err := rewriteLiveWith(doc, edit, pmdoc.Update, func(rewrite liveRewrite) error {
+func (s *Service) rewriteLiveWithinItemLimit(ctx context.Context, doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) (bool, error)) error {
+	_, err := rewriteLiveUnlessRefused(doc, edit, pmdoc.Update, func(rewrite liveRewrite) error {
 		return s.transactWithinItemLimit(ctx, doc, rewrite, origin)
 	})
 	return err
@@ -375,6 +389,10 @@ func (rewrite liveRewrite) uncounted(transaction *crdt.Transaction) error {
 }
 
 func rewriteLiveWith(doc *crdt.Doc, edit func(live *pmdoc.Node) bool, write treeWrite, transact func(rewrite liveRewrite) error) (*pmdoc.Node, error) {
+	return rewriteLiveUnlessRefused(doc, func(live *pmdoc.Node) (bool, error) { return edit(live), nil }, write, transact)
+}
+
+func rewriteLiveUnlessRefused(doc *crdt.Doc, edit func(live *pmdoc.Node) (bool, error), write treeWrite, transact func(rewrite liveRewrite) error) (*pmdoc.Node, error) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	var live *pmdoc.Node
 	err := transact(func(transaction *crdt.Transaction, mayWrite func() error) error {
@@ -382,8 +400,8 @@ func rewriteLiveWith(doc *crdt.Doc, edit func(live *pmdoc.Node) bool, write tree
 		if live, readErr = treeOfTransaction(transaction, fragment); readErr != nil {
 			return readErr
 		}
-		if !edit(live) {
-			return nil
+		if changed, err := edit(live); err != nil || !changed {
+			return err
 		}
 		if err := mayWrite(); err != nil {
 			return err
@@ -478,14 +496,6 @@ func documentMarkdownValidWithOffsets(tree pmdoc.ValidDocument) (string, []pmdoc
 	markdown, offsets, err := tree.RenderWithBlockOffsets()
 	countDocumentRender(markdown)
 	return markdown, offsets, documentSchemaError(err)
-}
-
-func renderDocument(doc *crdt.Doc) (string, error) {
-	tree, err := treeOf(doc)
-	if err != nil {
-		return "", err
-	}
-	return documentMarkdown(tree)
 }
 
 func readFragmentForRendering(fragment *crdt.YXmlFragment) (*pmdoc.Node, error) {

@@ -201,6 +201,7 @@ function TabDecision({
   const source = decisionTextSource(decision, documentId, issueKey);
   const path = nodePath(decision.ref);
   const {
+    content,
     reads,
     taskComments,
     tree: headingTree,
@@ -210,21 +211,20 @@ function TabDecision({
   const plainOptions = decision.node.kind === "ask" && decision.answer === null;
   const props: DecisionCardProps = {
     authorLine: false,
+    children: (
+      <MarkdownBody
+        taskComments={taskComments}
+        markdown={shown.heading}
+        source={source}
+        surface="issue-decision"
+        tree={headingTree}
+        variant="inline"
+        wholeText={decision.question !== null}
+      />
+    ),
     decision: shown,
-    heading: {
-      node: (
-        <MarkdownBody
-          taskComments={taskComments}
-          markdown={shown.heading}
-          source={source}
-          surface="issue-decision"
-          tree={headingTree}
-          variant="inline"
-          wholeText={decision.question !== null}
-        />
-      ),
-      words: heading,
-    },
+    heading,
+    headingContent: content,
     paths: { ...cardPaths(issueKey, spec), decision: path },
     renderText: (text) => (
       <DecisionBlocks
