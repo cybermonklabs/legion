@@ -7,12 +7,6 @@ package access
 
 const AsOfCallerRowForTest = AsOfCallerRow
 
-var EventLogRecordVisibilityForTest = eventLogRecordVisibility
-
 var MarkPathIDHiddenForTest = markPathIDHidden
 
 var MeOfForTest = MeOf
-
-const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
-
-var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL

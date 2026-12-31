@@ -311,8 +311,6 @@ func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
 
 var SubjectStateForTest = SubjectState
 
-var ValidDeliveryForTest = ValidDelivery
-
 var ValidMessageUrgencyForTest = validMessageUrgency
 
 func LiveCloseChecksForTest(ctx context.Context, q Queryer, documents docs.API, artifactID string) ([]displaymodel.CheckBlock, error) {
