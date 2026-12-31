@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -17,6 +20,8 @@ import (
 const (
 	nextOther = "20261209000000_baseline.up.sql"
 	nextNewer = "20261211000000_baseline.up.sql"
+	newer     = "20261203000000_newer.up.sql"
+	own       = "20261212000000_own.up.sql"
 )
 
 var covered = crafted{nextA: "select 1;\n", nextB: "select 2;\n"}
@@ -43,7 +48,41 @@ func newBaselinedCheckout(t *testing.T) *baselinedCheckout {
 }
 
 func (c *baselinedCheckout) baseline() string {
-	return strings.ReplaceAll(baselineOver(c.t, covered, nextA, nextB), strings.Repeat("a", 40), c.git("rev-list", "--max-parents=0", "HEAD"))
+	return c.baselineFrom(c.git("rev-list", "--max-parents=0", "HEAD"), covered)
+}
+
+func (c *baselinedCheckout) baselineFrom(source string, set crafted) string {
+	text := baselineOver(c.t, set, slices.Collect(maps.Keys(set))...)
+	return strings.NewReplacer(strings.Repeat("a", 40), source, strings.Repeat("b", 40), c.git("rev-list", "--max-parents=0", "HEAD")).Replace(text)
+}
+
+func (c *baselinedCheckout) rightPins() string {
+	c.t.Helper()
+	set, err := store.LoadMigrations(os.DirFS(filepath.Join(c.dir, filepath.FromSlash(migrationsPath))))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	pins, err := pinsText(context.Background(), c.dir, set)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return string(pins)
+}
+
+func (c *baselinedCheckout) read(name string) string {
+	c.t.Helper()
+	text, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(name)))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return string(text)
+}
+
+func (c *baselinedCheckout) lose(name string) {
+	c.t.Helper()
+	if err := os.Remove(filepath.Join(c.dir, filepath.FromSlash(name))); err != nil {
+		c.t.Fatal(err)
+	}
 }
 
 func (c *baselinedCheckout) onBranch() {
@@ -54,7 +93,7 @@ func (c *baselinedCheckout) onBranch() {
 func (c *baselinedCheckout) begin(name string) {
 	c.t.Helper()
 	c.hold(migrationsPath+"/"+name, c.baseline())
-	c.hold(pinsPath, "{\"main\": \""+name+"\"}\n")
+	c.hold(pinsPath, c.rightPins())
 }
 
 func (c *baselinedCheckout) calibrated(name string) {
@@ -78,7 +117,27 @@ func (c *baselinedCheckout) mainGetsBaseline(name string) {
 	c.t.Helper()
 	c.others.hold(pinsPath, "{\"main\": \""+name+"\", \"of\": \"another cut\"}\n")
 	c.others.hold(calibration.Path, string(recordOf(name, 7, 600_000).Text()))
-	c.mainGets(crafted{name: c.baseline()})
+	c.mainGets(crafted{name: c.baselineFrom(c.others.git("rev-parse", "HEAD"), covered)})
+}
+
+func (c *baselinedCheckout) merges(args ...string) {
+	c.t.Helper()
+	c.git("fetch", "-q", "origin", "main")
+	merge := exec.Command("git", append([]string{"-c", "user.name=ACME", "-c", "user.email=ci@example.com", "merge", "--quiet"}, append(args, "FETCH_HEAD")...)...)
+	merge.Dir = c.dir
+	if out, err := merge.CombinedOutput(); err != nil && !strings.Contains(string(out), "CONFLICT") {
+		c.t.Fatalf("git merge %q: %v\n%s", args, err, out)
+	}
+}
+
+func (c *baselinedCheckout) inNewCheckout() *cutCheckout {
+	c.t.Helper()
+	trees := strings.Split(c.git("worktree", "list", "--porcelain"), "\n\n")
+	dir, _, _ := strings.Cut(strings.TrimPrefix(trees[len(trees)-1], "worktree "), "\n")
+	if len(trees) != 2 || filepath.Dir(dir) != filepath.Dir(c.dir) {
+		c.t.Fatalf("the printed lines left the checkouts %q; want one more beside the first", trees)
+	}
+	return &cutCheckout{scratchRepo: &scratchRepo{t: c.t, dir: dir, origin: c.origin}}
 }
 
 const nextReads = "production: the list of the deployment, read at 2026-12-10T00:00:00Z"
@@ -127,41 +186,45 @@ func firstStepLeft(text string) string {
 	return ""
 }
 
+func (c *baselinedCheckout) calibratedCut() {
+	c.t.Helper()
+	c.onBranch()
+	c.begin(nextName)
+	c.calibrated(nextName)
+	c.committed()
+}
+
+func edited(name, text string) crafted {
+	return crafted{name: "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(covered[name])) + "\n" + text}
+}
+
 func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 	t.Parallel()
 	const (
 		noServer, noCheckout = "--database-url", "The checkout does not hold the migrations of main"
-		noAnswer, secondCut  = "origin did not answer", "Main got another baseline"
+		noAnswer             = "origin did not answer"
+		lowerBaseline        = "Main got the baseline"
 		olderBranch          = "The checkout does not hold the newest baseline of main"
 		commitCut, mergeMain = "Commit the new files", "Merge main"
 		addEntry             = "Add a changelog entry"
 		pushScratch          = "Push a scratch branch"
 		ownPullRequest       = "A cut has a branch and a pull request of its own"
-		changedText          = "The checkout holds the tip of main, but not the text of main in these migrations"
-		newer                = "20261203000000_newer.up.sql"
 	)
-	edited := func(name, text string) crafted {
-		return crafted{name: "-- replaces: " + name + " sha256:" + pgmigrate.Checksum([]byte(covered[name])) + "\n" + text}
-	}
-	calibratedCut := func(c *baselinedCheckout) {
-		c.onBranch()
-		c.begin(nextName)
-		c.calibrated(nextName)
-		c.committed()
-	}
 	unreachable := func(c *baselinedCheckout) {
 		c.git("remote", "set-url", "origin", "http://user:canary-word@127.0.0.1:1/none")
 	}
 	for _, row := range []struct {
-		name      string
-		state     func(c *baselinedCheckout)
-		clone     []string
-		args      []string
-		code      int
-		first     string
-		says, not []string
-		runs      []string
-		then      string
+		name       string
+		state      func(c *baselinedCheckout)
+		clone      []string
+		args       []string
+		code       int
+		first      string
+		says, not  []string
+		runs       []string
+		again      []string
+		then       string
+		mergeFirst bool
 	}{
 		{
 			name:  "the checkout is at the tip of main",
@@ -201,20 +264,9 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			runs: []string{"git switch --create"}, then: noServer,
 		},
 		{
-			name: "a branch that holds the tip of main and changed a migration of it",
-			state: func(c *baselinedCheckout) {
-				c.onBranch()
-				c.hold(migrationsPath+"/"+nextA, edited(nextA, "select 5;\n")[nextA])
-				c.committed()
-				c.hold(migrationsPath+"/"+nextB, edited(nextB, "select 6;\n")[nextB])
-			},
-			code: exitNoAnswer, first: changedText, says: []string{migrationsPath + "/" + nextA, migrationsPath + "/" + nextB, ownPullRequest}, not: []string{"git merge"},
-			runs: []string{"git checkout ", "git commit "}, then: noServer,
-		},
-		{
 			name: "the cut is on main",
 			state: func(c *baselinedCheckout) {
-				calibratedCut(c)
+				c.calibratedCut()
 				c.mainGetsBaseline(nextName)
 				c.git("checkout", "-q", "main")
 				c.git("pull", "-q", "origin", "main")
@@ -226,7 +278,7 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			name: "a cut has begun on a branch with a later migration of its own, and main got a migration",
 			state: func(c *baselinedCheckout) {
 				c.onBranch()
-				c.hold(migrationsPath+"/20261212000000_own.up.sql", "select 5;\n")
+				c.hold(migrationsPath+"/"+own, "select 5;\n")
 				c.begin(nextName)
 				c.mainGets(crafted{newer: "select 3;\n"})
 			},
@@ -237,7 +289,7 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 		{
 			name: "a shallow clone of the branch of a calibrated cut, and main changed what the cut covers",
 			state: func(c *baselinedCheckout) {
-				calibratedCut(c)
+				c.calibratedCut()
 				c.git("push", "-q", "origin", "next-baseline")
 				c.mainGets(edited(nextA, "select 3;\n").with(edited(nextB, "select /* a comment */ 2;\n")))
 			},
@@ -250,18 +302,31 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 		{
 			name: "a calibrated cut, and main changed the machine class and nothing that the cut covers",
 			state: func(c *baselinedCheckout) {
-				calibratedCut(c)
+				c.calibratedCut()
 				c.others.hold(workflowPath, strings.Replace(nextWorkflow, nextRunner, "faster-runner", 1))
 				c.mainGets(crafted{newer: "select 3;\n"})
 			},
 			first: mergeMain, says: []string{"main has no change to a statement", "     " + workflowPath, "--calibrate", "gh pr edit"},
-			not:  []string{"this step does not use", "The calibration stays valid", "bazel/postgres/extensions.bzl", "your decision"},
+			not:  []string{"this step does not use", "The calibration stays valid", "bazel/postgres/extensions.bzl", "only comments in"},
 			runs: []string{"git merge"}, then: addEntry,
+		},
+		{
+			name: "a calibrated cut, and main changed each file that sets the machine or its PostgreSQL",
+			state: func(c *baselinedCheckout) {
+				c.calibratedCut()
+				for _, name := range machinePaths {
+					c.others.hold(name, "changed\n")
+				}
+				c.mainGets(nil)
+			},
+			first: mergeMain,
+			says:  []string{workflowPath, "bazel/postgres/BUILD.bazel", "bazel/postgres/defs.bzl", "bazel/postgres/extensions.bzl", "bazel/postgres/pg_server.sh", "your decision on each file that step 2 names"},
+			runs:  []string{"git merge"}, then: addEntry,
 		},
 		{
 			name: "a calibrated cut, and main calibrated its older baseline again",
 			state: func(c *baselinedCheckout) {
-				calibratedCut(c)
+				c.calibratedCut()
 				c.others.hold(calibration.Path, string(recordOf(nextOlder, 5, 900_000).Text()))
 				c.mainGets(crafted{newer: "select 3;\n"})
 			},
@@ -269,54 +334,59 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			runs:  []string{"!git merge", "git checkout --ours"}, then: addEntry,
 		},
 		{
+			name: "a calibrated cut, and the calibration of main cannot be read",
+			state: func(c *baselinedCheckout) {
+				c.calibratedCut()
+				c.others.hold(calibration.Path, "{}\n")
+				c.mainGets(nil)
+			},
+			first: mergeMain, not: []string{"The calibration of main is of", "the calibration of main: "},
+			runs: []string{"!git merge", "git checkout --ours"}, then: addEntry,
+		},
+		{
 			name: "a calibrated cut that merged the change of the machine class",
 			state: func(c *baselinedCheckout) {
-				calibratedCut(c)
+				c.calibratedCut()
 				c.others.hold(workflowPath, strings.Replace(nextWorkflow, nextRunner, "faster-runner", 1))
 				c.mainGets(crafted{newer: "select 4;\n"})
 				c.git("pull", "-q", "--no-rebase", "origin", "main")
 			},
-			first: addEntry, says: []string{"     " + workflowPath, "--calibrate"}, not: []string{"git merge"},
+			first: addEntry, says: []string{"     " + workflowPath, "--calibrate"}, not: []string{"     git merge "},
 		},
 		{
-			name: "a cut that no commit holds, and main got a newer baseline",
+			name: "a cut that began after main changed the machine class, and no commit holds its calibration",
 			state: func(c *baselinedCheckout) {
+				c.others.hold(workflowPath, strings.Replace(nextWorkflow, nextRunner, "faster-runner", 1))
+				c.mainGets(crafted{newer: "select 3;\n"})
+				c.git("pull", "-q", "origin", "main")
 				c.onBranch()
 				c.begin(nextName)
-				c.mainGetsBaseline(nextNewer)
+				c.committed()
+				c.calibrated(nextName)
 			},
-			code: exitNoAnswer, first: secondCut, says: []string{nextName, nextNewer}, not: []string{"2. ", "--recorded <name>"},
-			runs: []string{"git rm ", "rm -f ", "git checkout "}, then: noCheckout,
+			first: "Commit the calibration", says: []string{"The calibration stays valid"}, not: []string{"     " + workflowPath},
 		},
 		{
-			name: "a cut that is staged, and main got a newer baseline",
+			name: "a cut with no calibration, and main got a baseline with a lower number",
 			state: func(c *baselinedCheckout) {
 				c.onBranch()
 				c.begin(nextName)
 				c.git("add", "-A")
-				c.mainGetsBaseline(nextNewer)
-			},
-			code: exitNoAnswer, first: secondCut,
-			runs: []string{"git rm ", "rm -f ", "git checkout "}, then: noCheckout,
-		},
-		{
-			name: "a calibrated cut in a commit, and main got a baseline with a lower number",
-			state: func(c *baselinedCheckout) {
-				calibratedCut(c)
+				c.git("commit", "-q", "-m", "the cut")
 				c.mainGetsBaseline(nextOther)
 			},
-			code: exitNoAnswer, first: secondCut, says: []string{nextName, nextOther},
-			runs: []string{"git rm ", "rm -f ", "git checkout ", "git commit "}, then: noCheckout,
+			code: exitNoAnswer, first: lowerBaseline, says: []string{nextOther, calibration.CutCommand + "\n"}, not: []string{"git worktree", "--recorded"},
+			runs: []string{"!git merge"}, then: "", mergeFirst: true,
 		},
 		{
-			name: "a cut that somebody merged with a newer baseline of main",
+			name: "a calibrated cut, records of a calibration, and main got a baseline with a lower number",
 			state: func(c *baselinedCheckout) {
-				calibratedCut(c)
-				c.mainGetsBaseline(nextNewer)
-				c.git("pull", "-q", "--no-rebase", "--strategy-option", "theirs", "origin", "main")
+				c.calibratedCut()
+				c.mainGetsBaseline(nextOther)
 			},
-			code: exitNoAnswer, first: secondCut, says: []string{nextName, nextNewer},
-			runs: []string{"git rm ", "rm -f ", "git checkout ", "git commit "}, then: noServer,
+			args: []string{"--calibration", "/none"},
+			code: exitNoAnswer, first: lowerBaseline, says: []string{nextOther, "--calibration \"/none\""}, not: []string{"git worktree"},
+			runs: []string{"!git merge"}, again: []string{}, then: "", mergeFirst: true,
 		},
 		{
 			name: "a calibration alone on a branch that began before the newest baseline of main",
@@ -324,9 +394,29 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 				c.onBranch()
 				c.mainGetsBaseline(nextNewer)
 			},
-			args: []string{"--calibrate"},
-			code: exitNoAnswer, first: olderBranch, says: []string{nextOlder, nextNewer, calibration.CutCommand + " --calibrate"}, not: []string{"2. "},
-			runs: []string{"git merge"}, then: "Commit the change that needs the calibration",
+			args: []string{"--calibration", "/none"},
+			code: exitNoAnswer, first: olderBranch, says: []string{nextNewer, calibration.CutCommand + " --calibrate"}, not: []string{"2. ", "--calibration"},
+			runs: []string{"git merge"}, again: []string{"--calibrate"}, then: "Commit the change that needs the calibration",
+		},
+		{
+			name: "a merge of main that is not complete, and no migration of the branch",
+			state: func(c *baselinedCheckout) {
+				c.onBranch()
+				c.hold(choicesPath, "package main\n")
+				c.committed()
+				c.mainGets(edited(nextA, "select 3;\n").with(crafted{newer: "select 3;\n"}))
+				c.merges("--no-commit")
+			},
+			code: exitNoAnswer, first: noServer, not: []string{"     git merge "},
+		},
+		{
+			name: "a cut has begun, and origin does not answer",
+			state: func(c *baselinedCheckout) {
+				c.onBranch()
+				c.begin(nextName)
+				unreachable(c)
+			},
+			code: exitNoAnswer, first: noAnswer, says: []string{"do only this step"},
 		},
 		{
 			name:  "origin does not answer a new cut",
@@ -375,10 +465,13 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 				return
 			}
 			c.runLines(text, row.runs...)
-			if changes := c.changes(); slices.ContainsFunc(changes, func(change string) bool { return row.first == secondCut && strings.Contains(change, nextName) }) {
-				t.Errorf("after the undo, git still names the baseline: %q", changes)
+			if again := row.again; again != nil {
+				row.args = again
 			}
 			_, stdout, stderr = c.run(row.args...)
+			if row.mergeFirst {
+				requireWords(t, stdout, "A merge is not complete")
+			}
 			if first := firstStepLeft(stdout + stderr); !strings.HasPrefix(first, row.then) {
 				t.Errorf("after the printed lines, the first step is %q; want %q", first, row.then)
 			}

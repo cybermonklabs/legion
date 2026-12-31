@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -57,6 +58,8 @@ func runInventory(args []string, stdout, stderr io.Writer) int {
 
 const copyNull = `\N`
 
+var checksumForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
 func readRecordedCopy(text string) ([]pgmigrate.Recorded, error) {
 	if text == "" {
 		return nil, nil
@@ -79,6 +82,14 @@ func readRecordedCopy(text string) ([]pgmigrate.Recorded, error) {
 		version, err := strconv.Atoi(fields[0])
 		if err != nil {
 			return nil, fmt.Errorf("line %d records the version %q, which is no number", i+1, fields[0])
+		}
+		if i > 0 && version <= recorded[i-1].Version {
+			return nil, fmt.Errorf("line %d records version %d after version %d, and the query gives the versions in rising order. Rows of more than one database in one file can hide a migration that one of them did not run, so give each database a file of its own", i+1, version, recorded[i-1].Version)
+		}
+		for j, name := range []string{"checksum", "applied_checksum"} {
+			if sum := fields[j+2]; sum != copyNull && !checksumForm.MatchString(sum) {
+				return nil, fmt.Errorf("line %d holds the %s %q, which is not 64 hex digits", i+1, name, sum)
+			}
 		}
 		row := pgmigrate.Recorded{Version: version, Unnamed: fields[1] == copyNull}
 		if !row.Unnamed {

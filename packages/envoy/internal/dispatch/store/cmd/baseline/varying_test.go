@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -67,8 +68,8 @@ func TestAColumnTakesTheKindThatCoversEveryOtherKindItsSourcesCall(t *testing.T)
 			t.Parallel()
 			got, err := kindOf(column{Schema: "public", Table: "t", Column: "at"}, tc.sources)
 			switch {
-			case tc.want == nil && err == nil:
-				t.Errorf("the column takes the kind %s; want a refusal, since neither kind covers the other", got.name)
+			case tc.want == nil && !errors.As(err, new(undecided)):
+				t.Errorf("the column takes the kind %v, %v; want a refusal that a new kind solves, since neither kind covers the other", got, err)
 			case tc.want != nil && err != nil:
 				t.Errorf("kindOf refuses the column: %v; want the kind %s", err, tc.want.name)
 			case tc.want != nil && got != tc.want:

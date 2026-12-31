@@ -37,19 +37,24 @@ func baselineName(version int) string {
 }
 
 func writeNewFile(path, text string) error {
+	return newFile(path, func(w io.Writer) error {
+		_, err := io.WriteString(w, text)
+		return err
+	})
+}
+
+func newFile(path string, write func(w io.Writer) error) error {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return fmt.Errorf("write the baseline: %w", err)
 	}
-	if _, err := io.WriteString(file, text); err != nil {
-		_ = file.Close()
-		return fmt.Errorf("write the baseline to %s: %w", path, err)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("write the baseline to %s: %w", path, err)
+	if err := errors.Join(write(file), file.Close()); err != nil {
+		return fmt.Errorf("write the baseline: %w", errors.Join(err, os.Remove(path)))
 	}
 	return nil
 }
+
+type undecided struct{ error }
 
 func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, error) {
 	from, err := commitOfMain(ctx, in.repo, "the source commit", in.from)
@@ -503,7 +508,7 @@ func refuseWhatNoBaselineCarries(ctx context.Context, databaseURL string, before
 			before.owner, strconv.Quote(before.comment), after.owner, strconv.Quote(after.comment)))
 	}
 	if len(refused) > 0 {
-		return fmt.Errorf("the replay made what no baseline carries, and no proof would find: %s", strings.Join(refused, "; "))
+		return undecided{fmt.Errorf("the replay made what no baseline carries, and no proof would find: %s", strings.Join(refused, "; "))}
 	}
 	return nil
 }
@@ -589,7 +594,7 @@ func refuseUndeclaredDefaults(ctx context.Context, server, databaseURL string, r
 		return fmt.Errorf("read the default privileges of the replay: %w", err)
 	}
 	if replayed != declared {
-		return fmt.Errorf("the replay's default privileges are not the ones that the statements in guards give, and the baseline carries only those: the replay has %s; the statements give %s", replayed, declared)
+		return undecided{fmt.Errorf("the replay's default privileges are not the ones that the statements in guards give, and the baseline carries only those: the replay has %s; the statements give %s", replayed, declared)}
 	}
 	return nil
 }

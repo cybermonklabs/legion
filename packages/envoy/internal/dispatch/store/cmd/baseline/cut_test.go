@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -357,7 +358,7 @@ func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
 			changed := set.with(crafted{"0002_owner.up.sql": row.statement + ";\n"})
 			from := repo.commit(changed)
 			repo.setMain(from)
-			if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: asRole, repo: repo.dir, from: from, release: from, cut: 10, version: cutVersion}); err == nil || !strings.Contains(err.Error(), row.want) {
+			if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: asRole, repo: repo.dir, from: from, release: from, cut: 10, version: cutVersion}); !errors.As(err, new(undecided)) || !strings.Contains(err.Error(), row.want) {
 				t.Fatalf("cut as the quoted role with another %s owner answered %v; want %q", row.name, err, row.want)
 			}
 		})
@@ -420,7 +421,7 @@ func TestTheCutRefusesACutNoFileHoldsBeforeItBuildsTheSourceDriver(t *testing.T)
 	from := repo.commit(cutSet(t))
 	repo.setMain(from)
 	_, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{repo: repo.dir, from: from, release: from, cut: 7, version: cutVersion})
-	if err == nil || !strings.Contains(err.Error(), "the cut 7 is no ordinary file's version") {
+	if err == nil || errors.As(err, new(undecided)) || !strings.Contains(err.Error(), "the cut 7 is no ordinary file's version") {
 		t.Fatalf("the cut through version 7, which no file holds, answered %v; want the refusal of the cut before any build", err)
 	}
 }

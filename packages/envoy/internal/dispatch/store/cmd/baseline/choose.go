@@ -34,58 +34,69 @@ func (e noCut) Error() string { return e.why }
 type ranBy struct {
 	name    string
 	ran     map[int]bool
-	refused map[int]string
+	refuses map[int]bool
+	refused []string
 }
 
 func ranOf(set []pgmigrate.Migration, database deployed) ranBy {
-	r := ranBy{name: database.name, ran: map[int]bool{}, refused: map[int]string{}}
+	r := ranBy{name: database.name, ran: map[int]bool{}, refuses: map[int]bool{}}
+	check := pgmigrate.CheckRecorded(set, database.rows)
 	for _, row := range database.rows {
 		r.ran[row.Version] = true
 	}
-	for _, err := range pgmigrate.CheckRecorded(set, database.rows).Refusals {
+	for _, err := range check.Refusals {
 		var refusal *pgmigrate.Refusal
 		if errors.As(err, &refusal) {
 			delete(r.ran, refusal.Recorded.Version)
-			r.refused[refusal.Recorded.Version] = err.Error()
+			r.refuses[refusal.Recorded.Version] = true
+			r.refused = append(r.refused, fmt.Sprintf("%s records %s with an identity that the file does not accept. A deploy does not repair that: %s", r.name, refusal.File.Name, err))
 		}
 	}
 	return r
 }
 
-type stop struct {
-	line    string
-	refused bool
+func (r ranBy) firstLacking(set []pgmigrate.Migration, of func(version int) bool) string {
+	for _, m := range set {
+		if m.Baseline == nil && of(m.Version) && !r.ran[m.Version] && !r.refuses[m.Version] {
+			return m.Name
+		}
+	}
+	return ""
 }
 
-func (r ranBy) stop(m pgmigrate.Migration) stop {
-	if refusal, ok := r.refused[m.Version]; ok {
-		return stop{refused: true, line: fmt.Sprintf("%s records %s with an identity that the file does not accept. A deploy does not repair that: %s", r.name, m.Name, refusal)}
+func remedyOf(set []pgmigrate.Migration, ran []ranBy, of func(version int) bool) string {
+	var refused, lacking, waiting []string
+	for _, r := range ran {
+		refused = append(refused, r.refused...)
+		file := r.firstLacking(set, of)
+		switch {
+		case file == "":
+		case len(r.refused) > 0:
+			lacking = append(lacking, fmt.Sprintf("%s did not run %s. No deploy runs it there before the row is repaired, because the server refuses the whole table", r.name, file))
+		default:
+			lacking = append(lacking, fmt.Sprintf("%s did not run %s", r.name, file))
+			waiting = append(waiting, r.name)
+		}
 	}
-	return stop{line: fmt.Sprintf("%s did not run %s", r.name, m.Name)}
-}
-
-func remedyOf(stops []stop) string {
-	var lines strings.Builder
-	for _, s := range stops {
-		_, _ = fmt.Fprintf(&lines, "\n  %s", s.line)
+	var text strings.Builder
+	for _, line := range slices.Concat(refused, lacking) {
+		text.WriteString("\n  " + line)
 	}
-	if slices.ContainsFunc(stops, func(s stop) bool { return !s.refused }) {
-		lines.WriteString("\nWait for a deploy that runs the files that did not run. Then read the table of each database again.")
+	if len(refused) > 0 {
+		text.WriteString("\nFor each row that a file does not accept, read the table again. If the row is the same, do what its line above says.")
 	}
-	if slices.ContainsFunc(stops, func(s stop) bool { return s.refused }) {
-		lines.WriteString("\nFor each row that a file does not accept, read the table again. If the row is the same, do what its line above says.")
+	if len(waiting) > 0 {
+		_, _ = fmt.Fprintf(&text, "\nWait for a deploy on %s that runs the missing files. Then read the table of each database again.", strings.Join(waiting, " and on "))
 	}
-	lines.WriteString("\nThen run this command again.")
-	return lines.String()
+	text.WriteString("\nThen run this command again.")
+	return text.String()
 }
 
 func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migration, databases []deployed) (sourceChoice, error) {
 	newest, _ := pgmigrate.NewestBaseline(set)
 	covered := map[int]bool{}
-	if newest.Baseline != nil {
-		for _, c := range newest.Baseline.Covers {
-			covered[c.Version] = true
-		}
+	for _, c := range newest.Baseline.Covers {
+		covered[c.Version] = true
 	}
 	baselines, filesOfMain := map[int]bool{}, 0
 	for _, m := range set {
@@ -96,32 +107,20 @@ func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migrat
 		}
 	}
 	var ran []ranBy
-	var lacking, stops []stop
 	var refused []string
+	lacksCovered := false
 	for _, database := range databases {
 		r := ranOf(set, database)
 		ran = append(ran, r)
-		stopped := false
-		for _, m := range set {
-			if _, ok := r.refused[m.Version]; ok {
-				refused = append(refused, r.stop(m).line)
-			}
-			if m.Baseline != nil || r.ran[m.Version] {
-				continue
-			}
-			if covered[m.Version] {
-				lacking = append(lacking, r.stop(m))
-				break
-			}
-			if !stopped {
-				stops = append(stops, r.stop(m))
-				stopped = true
-			}
+		refused = append(refused, r.refused...)
+		for version := range covered {
+			lacksCovered = lacksCovered || !r.ran[version]
 		}
 	}
-	if len(lacking) > 0 {
-		return sourceChoice{}, noCut{"a new baseline must cover each file that the newest baseline " + newest.Name + " covers:" + remedyOf(lacking)}
+	if lacksCovered {
+		return sourceChoice{}, noCut{"a new baseline must cover each file that the newest baseline " + newest.Name + " covers:" + remedyOf(set, ran, func(version int) bool { return covered[version] })}
 	}
+	gainsNothing := nothingGained(set, newest, ran)
 	changes, err := gitLines(ctx, repo, "log", "--first-parent", "--format=%H %P", main, "--", migrationsPath)
 	if err != nil {
 		return sourceChoice{}, err
@@ -137,27 +136,14 @@ func chooseSource(ctx context.Context, repo, main string, set []pgmigrate.Migrat
 			break
 		}
 		if ranAll(ran, versions) {
-			held := map[int]bool{}
-			for _, v := range versions {
-				held[v] = true
-			}
-			for v := range covered {
-				if !held[v] {
-					return sourceChoice{}, nothingGained(newest, stops)
-				}
-			}
-			cut := 0
-			for _, v := range versions {
-				cut = max(cut, v)
-			}
-			return sourceChoice{commit: commit, cut: cut, files: len(versions), filesOfMain: filesOfMain, refused: refused}, nil
+			return sourceChoice{commit: commit, cut: slices.Max(versions), files: len(versions), filesOfMain: filesOfMain, refused: refused}, nil
 		}
 		if len(commits) < 2 {
 			break
 		}
 		commit = commits[1]
 	}
-	return sourceChoice{}, nothingGained(newest, stops)
+	return sourceChoice{}, gainsNothing
 }
 
 func releaseAt(ctx context.Context, repo, commit string) (tag, release string, err error) {
@@ -172,15 +158,12 @@ func releaseAt(ctx context.Context, repo, commit string) (tag, release string, e
 	return tags[0], commits[0], nil
 }
 
-func nothingGained(newest pgmigrate.Migration, stops []stop) noCut {
-	if len(stops) == 0 {
-		return noCut{"each database ran each file of main, and the newest baseline " + newest.Name + " covers them all, so there is no file to add"}
+func nothingGained(set []pgmigrate.Migration, newest pgmigrate.Migration, ran []ranBy) noCut {
+	remedy := remedyOf(set, ran, func(int) bool { return true })
+	if !slices.ContainsFunc(set, func(m pgmigrate.Migration) bool { return m.Baseline == nil && !ranAll(ran, []int{m.Version}) }) {
+		return noCut{"each database ran each file of main, and the newest baseline " + newest.Name + " covers them all, so there is no file to add." + remedy}
 	}
-	if newest.Baseline == nil {
-		return noCut{"no commit of main holds only files that every database ran:" + remedyOf(stops)}
-	}
-	return noCut{fmt.Sprintf("a cut would cover no more files than the newest baseline %s, which covers %d:%s",
-		newest.Name, len(newest.Baseline.Covers), remedyOf(stops))}
+	return noCut{fmt.Sprintf("a cut would cover no more files than the newest baseline %s, which covers %d:%s", newest.Name, len(newest.Baseline.Covers), remedy)}
 }
 
 func ranAll(databases []ranBy, versions []int) bool {
@@ -218,7 +201,7 @@ func ordinaryVersions(ctx context.Context, repo, commit string, baselines map[in
 
 func gitLines(ctx context.Context, repo string, args ...string) ([]string, error) {
 	out, err := gitText(ctx, repo, args...)
-	if err != nil || out == "" {
+	if out == "" {
 		return nil, err
 	}
 	return strings.Split(strings.TrimSuffix(out, "\n"), "\n"), nil

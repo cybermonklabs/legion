@@ -60,6 +60,9 @@ func (c *nextCut) run(args []string) int {
 	if flags.NArg() > 0 {
 		return c.refuse(fmt.Errorf("it takes no argument but its flags, and was given %d", flags.NArg()))
 	}
+	if c.calibrate && c.calibration != "" {
+		return c.refuse(errors.New("--calibrate prints how to make the records of a calibration, and --calibration takes them. Give one of them"))
+	}
 	ctx := context.Background()
 	if c.repo == "" {
 		top, err := gitLines(ctx, ".", "rev-parse", "--show-toplevel")
@@ -73,16 +76,12 @@ func (c *nextCut) run(args []string) int {
 	if err != nil {
 		return c.refuse(err)
 	}
-	head, err := directoryHead(c.path(migrationsPath))
-	if err != nil {
-		return c.refuse(fmt.Errorf("the checkout's migrations: %w\nCorrect these files, or take the migrations of main back. Then run this command again:\n     git checkout %s -- %s", err, mainRef, migrationsPath))
-	}
 	calibrates := c.calibrate || c.calibration != ""
 	if byHand != "" {
 		if calibrates {
 			return c.needsOnly(needsOrigin(byHand), c.sameCalibration())
 		}
-		return c.cut(ctx, nil, []string{needsOrigin(byHand) + goesOnWithoutTheRest}, head)
+		return c.cut(ctx, nil, []string{needsOrigin(byHand) + goesOnWithoutTheRest})
 	}
 	main, err := readTrunk(ctx, c.repo)
 	if err != nil {
@@ -90,22 +89,64 @@ func (c *nextCut) run(args []string) int {
 	}
 	defer main.remove()
 	c.printf("cut: main is at %s of %s\n", main.commit, main.date)
+	work, err := main.workIn(ctx, c.repo, c.path(migrationsPath))
+	if err != nil {
+		return c.refuse(fmt.Errorf("the migrations of the checkout: %w", err))
+	}
+	switch {
+	case len(work.baselines) > 0:
+		return c.goOnIfWhole(ctx, main, work)
+	case calibrates:
+		return c.calibrateAlone(main)
+	case len(work.own) > 0:
+		return c.startAgain(ctx, main, startOver{files: work.own})
+	}
+	var needs []string
+	if len(work.behind) > 0 {
+		needs = append(needs, needsMergeOfMain(work.behind, main))
+	}
+	return c.cut(ctx, main, needs)
+}
 
-	own := main.newestThatItLacks(head.migrations)
-	holdsNewest := main.newest.Baseline == nil || holds(head.migrations, main.newest.Name)
-	if own.Baseline != nil {
-		if !holdsNewest || main.newest.Version > own.Version {
-			return c.needsOnly(needsOneCut(own.Name, main), calibration.CutCommand)
-		}
-		return c.goOn(ctx, main, own)
+func (c *nextCut) goOnIfWhole(ctx context.Context, main *trunk, work checkoutWork) int {
+	over := startOver{files: work.own, cuts: work.baselines}
+	if len(work.baselines) > 1 {
+		over.why = "the checkout holds more than one baseline that main lacks"
+		return c.startAgain(ctx, main, over)
 	}
-	if !calibrates {
-		return c.cut(ctx, main, nil, head)
+	migrations, own := c.path(migrationsPath), work.baselines[0]
+	head, newest, err := main.cutIn(migrations, own)
+	if err == nil && len(work.ofMain) == 0 {
+		return c.goOn(ctx, main, head, newest)
 	}
+	others := slices.DeleteFunc(slices.Clone(work.own), func(name string) bool { return name == own })
+	over.why = "the branch changed or deleted a migration of main"
+	if err != nil {
+		over.why = err.Error()
+	} else {
+		others = work.ofMain
+	}
+	corrected, err := main.corrected(migrations, work, own)
+	if err != nil {
+		return c.refuse(err)
+	}
+	if _, _, err := main.cutIn(corrected, own); err == nil {
+		over.files, over.correctable = others, true
+	}
+	return c.startAgain(ctx, main, over)
+}
+
+func (c *nextCut) calibrateAlone(main *trunk) int {
+	migrations := c.path(migrationsPath)
+	if _, err := os.Stat(filepath.Join(migrations, main.newest.Name)); err != nil {
+		return c.needsOnly(needsNewestBaseline(main), calibration.CutCommand+" --calibrate")
+	}
+	head, err := directoryHead(migrations)
+	if err != nil {
+		return c.needsOnly(needsWholeSet(err), c.sameCalibration())
+	}
+	c.sayUnusedInput()
 	newest, _ := pgmigrate.NewestBaseline(head.migrations)
-	if !holdsNewest {
-		return c.needsOnly(needsNewestBaseline(newest.Name, main), c.sameCalibration())
-	}
 	alone := progress{base: main.base}
 	if c.calibration == "" {
 		c.printf("%s", c.calibrationSteps(newest, alone))
@@ -116,6 +157,10 @@ func (c *nextCut) run(args []string) int {
 		c.printf("%s", calibratedAlone(record))
 	}
 	return code
+}
+
+func stopped(err error) error {
+	return fmt.Errorf("%w\nNo file of the checkout changed. Correct the cause. Then run this command again", err)
 }
 
 func (c *nextCut) refuse(err error) int {
@@ -139,7 +184,7 @@ func directoryHead(dir string) (headSet, error) {
 	}}, nil
 }
 
-func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string, head headSet) int {
+func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	scratch, err := os.MkdirTemp("", "baseline-next-*")
 	if err != nil {
 		return c.refuse(err)
@@ -150,31 +195,22 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string, head hea
 			_ = os.RemoveAll(scratch)
 		}
 	}()
-	set := head.migrations
+	var set []pgmigrate.Migration
 	if main != nil {
 		set = main.set
-		different, err := main.filesThatDiffer(c.path(migrationsPath))
-		if err != nil {
-			return c.refuse(err)
-		}
-		if len(different) > 0 {
-			needs = append(needs, needsCheckoutOfMain(different, main))
-		}
 	}
-	if need := c.serverNeed(ctx, set); need != "" {
-		needs = append(needs, need)
-	}
-	databases, need := c.databases()
-	if need != "" {
-		needs = append(needs, need)
-	}
-	if absent := c.absentPrograms(); len(absent) > 0 {
-		needs = append(needs, needsPrograms(absent))
-	}
-	if len(needs) > 0 {
+	databases, inputs := c.inputs(ctx, set)
+	if needs = append(needs, inputs...); len(needs) > 0 {
 		return c.needs(main, needs)
 	}
 
+	for i, database := range databases {
+		for _, other := range databases[:i] {
+			if slices.Equal(other.rows, database.rows) {
+				c.printf("cut: %s and %s hold the same rows. That is right if both run the same release. If they do not, read the table of each one again\n", other.name, database.name)
+			}
+		}
+	}
 	chosen, err := chooseSource(ctx, c.repo, main.commit, set, databases)
 	var none noCut
 	if errors.As(err, &none) {
@@ -192,38 +228,39 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string, head hea
 	c.printf("cut: the source: %s, the newest commit of main that each of them ran in full\n", chosen.commit)
 	c.printf("cut: the release from which the proof upgrades: %s, %s\n", release, tag)
 	c.printf("cut: the new baseline covers %d files, through version %d\n", chosen.files, chosen.cut)
-	if main.newest.Baseline != nil {
-		covered := len(main.newest.Baseline.Covers)
-		c.printf("cut: it adds %d files to the %d that the newest baseline of main covers\n", chosen.files-covered, covered)
-	}
+	covered := len(main.newest.Baseline.Covers)
+	c.printf("cut: it adds %d files to the %d that the newest baseline of main covers\n", chosen.files-covered, covered)
 	c.printf("cut: %d files of main stay outside the new baseline, because they came to main after the source commit\n", chosen.filesOfMain-chosen.files)
 	for _, row := range chosen.refused {
 		c.printf("cut: the new baseline does not count this row as a file that ran: %s\n", row)
 	}
 	c.printf("cut: the replays and the proof start now. In a Legion pod, they take 4 to 11 minutes. No file of the checkout changes before the proof holds\n")
 
-	version := c.version(head.migrations)
+	version := c.version(set)
 	text, err := cutBaseline(ctx, c.stdout, cutInputs{server: c.server, repo: c.repo, from: chosen.commit, release: release, cut: chosen.cut, version: version, guards: guards, dumped: dumpedBlocks})
-	if err != nil {
+	if errors.As(err, new(undecided)) {
 		return c.refuse(fmt.Errorf("%w\n%s", err, howToDecide))
+	}
+	if err != nil {
+		return c.refuse(stopped(err))
 	}
 	proving := filepath.Join(scratch, "migrations")
 	if err := os.CopyFS(proving, os.DirFS(filepath.Join(c.repo, filepath.FromSlash(migrationsPath)))); err != nil {
-		return c.refuse(err)
+		return c.refuse(stopped(err))
 	}
 	name := baselineName(version)
 	if err := writeNewFile(filepath.Join(proving, name), text); err != nil {
-		return c.refuse(err)
+		return c.refuse(stopped(err))
 	}
 	proved, err := directoryHead(proving)
 	if err != nil {
-		return c.refuse(fmt.Errorf("the checkout's migrations with the new baseline: %w", err))
+		return c.refuse(stopped(fmt.Errorf("the checkout's migrations with the new baseline: %w", err)))
 	}
 	newest, _ := pgmigrate.NewestBaseline(proved.migrations)
 	p := &proof{log: verdicts{c.stdout}, server: c.server, repo: c.repo, head: proved, scratch: filepath.Join(scratch, "proof")}
 	findings, err := p.prove(ctx, []pgmigrate.Migration{newest})
 	if err != nil {
-		return c.refuse(fmt.Errorf("the proof of the new baseline stopped, and no file of the checkout changed: %w", err))
+		return c.refuse(stopped(fmt.Errorf("the proof of the new baseline stopped: %w", err)))
 	}
 	if len(findings) > 0 {
 		keep = true
@@ -232,13 +269,13 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string, head hea
 	}
 	pins, err := pinsText(ctx, c.repo, proved.migrations)
 	if err != nil {
-		return c.refuse(err)
-	}
-	if err := os.WriteFile(c.path(pinsPath), pins, 0o644); err != nil {
-		return c.refuse(err)
+		return c.refuse(stopped(err))
 	}
 	if err := writeNewFile(c.path(migrationsPath+"/"+name), text); err != nil {
-		return c.refuse(err)
+		return c.refuse(stopped(err))
+	}
+	if err := os.WriteFile(c.path(pinsPath), pins, 0o644); err != nil {
+		return c.refuse(fmt.Errorf("the proof holds, and the checkout has the new baseline %s/%s, but not the pins of its history: %w\nCorrect the cause. Then run this command again. It goes on with this cut and writes the pins", migrationsPath, name, err))
 	}
 	c.printf("cut: the proof holds. Wrote these files:\n  %s\n  %s\n", migrationsPath+"/"+name, pinsPath)
 	done, err := c.progress(ctx, main, newest)
@@ -281,7 +318,7 @@ func (c *nextCut) databases() ([]deployed, string) {
 	}
 	var databases []deployed
 	var problems []string
-	names := map[string]bool{}
+	names, files := map[string]bool{}, map[string]fs.FileInfo{}
 	for i, value := range c.recorded {
 		name, file, _ := strings.Cut(value, "=")
 		switch {
@@ -294,12 +331,15 @@ func (c *nextCut) databases() ([]deployed, string) {
 		}
 		names[name] = true
 		text, err := os.ReadFile(file)
-		if err != nil {
-			var cause *fs.PathError
-			if errors.As(err, &cause) {
-				err = cause.Err
+		info, _ := os.Stat(file)
+		for other, of := range files {
+			if os.SameFile(of, info) {
+				problems = append(problems, fmt.Sprintf("%s and %s name one file. Each database has an answer of its own", other, name))
 			}
-			problems = append(problems, fmt.Sprintf("the file of %s cannot be read: %v", name, err))
+		}
+		files[name] = info
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("the file of %s cannot be read: %v", name, errors.Unwrap(err)))
 			continue
 		}
 		rows, err := readRecordedCopy(string(text))
@@ -329,6 +369,7 @@ func namesOf(databases []deployed) string {
 type serverFacts struct {
 	major                         int
 	encoding, collation, provider string
+	superuser                     bool
 }
 
 func (f serverFacts) problems(template string) []string {
@@ -339,7 +380,24 @@ func (f serverFacts) problems(template string) []string {
 	if f.encoding != "UTF8" || f.provider != "c" || strings.ToLower(strings.ReplaceAll(f.collation, "-", "")) != "en_us.utf8" {
 		problems = append(problems, fmt.Sprintf("its %s has the encoding %s and the collation %s of the provider %q, not UTF8 and en_US.utf8 of libc, and the bytes of a baseline depend on them", template, f.encoding, f.collation, f.provider))
 	}
+	if !f.superuser {
+		problems = append(problems, "its login is not a superuser")
+	}
 	return problems
+}
+
+func (c *nextCut) inputs(ctx context.Context, set []pgmigrate.Migration) (databases []deployed, needs []string) {
+	if need := c.serverNeed(ctx, set); need != "" {
+		needs = append(needs, need)
+	}
+	databases, need := c.databases()
+	if need != "" {
+		needs = append(needs, need)
+	}
+	if problems := c.programProblems(ctx); len(problems) > 0 {
+		needs = append(needs, needsPrograms(problems))
+	}
+	return databases, needs
 }
 
 func (c *nextCut) serverNeed(ctx context.Context, set []pgmigrate.Migration) string {
@@ -355,8 +413,8 @@ func (c *nextCut) serverNeed(ctx context.Context, set []pgmigrate.Migration) str
 	}
 	defer func() { _ = conn.Close(ctx) }()
 	var facts serverFacts
-	if err := conn.QueryRow(ctx, `select current_setting('server_version_num')::int / 10000, pg_encoding_to_char(d.encoding), d.datcollate, d.datlocprovider::text
-		from pg_database d where d.datname = $1`, c.template).Scan(&facts.major, &facts.encoding, &facts.collation, &facts.provider); err != nil {
+	if err := conn.QueryRow(ctx, `select current_setting('server_version_num')::int / 10000, pg_encoding_to_char(d.encoding), d.datcollate, d.datlocprovider::text,
+		(select r.rolsuper from pg_roles r where r.rolname = current_user) from pg_database d where d.datname = $1`, c.template).Scan(&facts.major, &facts.encoding, &facts.collation, &facts.provider, &facts.superuser); err != nil {
 		return needsServer(fmt.Sprintf("read what the server is: %v", err))
 	}
 	if problems := append(facts.problems(c.template), c.extensionProblems(ctx, extensionsOf(set))...); len(problems) > 0 {
@@ -365,11 +423,29 @@ func (c *nextCut) serverNeed(ctx context.Context, set []pgmigrate.Migration) str
 	return ""
 }
 
-func (c *nextCut) absentPrograms() []string {
-	return slices.DeleteFunc([]string{"pg_dump", "pg_restore", "psql"}, func(program string) bool {
-		_, err := c.lookPath(program)
-		return err == nil
-	})
+var clientVersion = regexp.MustCompile(`^\w+ \(PostgreSQL\) (\d+)`)
+
+func (c *nextCut) programProblems(ctx context.Context) []string {
+	var problems []string
+	for _, program := range []string{"pg_dump", "pg_restore", "psql"} {
+		file, err := c.lookPath(program)
+		if err != nil {
+			problems = append(problems, program+" is not on PATH")
+			continue
+		}
+		answer, err := exec.CommandContext(ctx, file, "--version").CombinedOutput()
+		line, _, _ := strings.Cut(string(answer), "\n")
+		version := clientVersion.FindStringSubmatch(line)
+		switch {
+		case err != nil:
+			problems = append(problems, fmt.Sprintf("%s gives no version. It printed %q and ended with: %v", program, line, err))
+		case version == nil:
+			problems = append(problems, fmt.Sprintf("%s gives no version. It printed %q", program, line))
+		case version[1] != "18":
+			problems = append(problems, fmt.Sprintf("%s is %q, not of PostgreSQL 18", program, line))
+		}
+	}
+	return problems
 }
 
 func (c *nextCut) extensionProblems(ctx context.Context, extensions []string) []string {
@@ -395,9 +471,6 @@ func (c *nextCut) extensionProblems(ctx context.Context, extensions []string) []
 func extensionsOf(set []pgmigrate.Migration) []string {
 	var extensions []string
 	for _, migration := range set {
-		if !strings.Contains(strings.ToLower(migration.SQL), "extension") {
-			continue
-		}
 		tokens := tokensOf(migration.SQL)
 		for i := range len(tokens) - 2 {
 			if !strings.EqualFold(tokens[i], "create") || !strings.EqualFold(tokens[i+1], "extension") {
@@ -415,30 +488,57 @@ func extensionsOf(set []pgmigrate.Migration) []string {
 	return extensions
 }
 
-func (c *nextCut) goOn(ctx context.Context, main *trunk, newest pgmigrate.Migration) int {
-	c.printf("cut: the checkout holds the baseline %s, which main does not hold, so this run goes on with that cut\n", newest.Name)
+func (c *nextCut) sayUnusedInput() {
 	if c.server != "" || len(c.recorded) > 0 {
 		c.printf("cut: this step does not use %s or --recorded\n", urlFlag)
+	}
+}
+
+func (c *nextCut) goOn(ctx context.Context, main *trunk, head headSet, newest pgmigrate.Migration) int {
+	c.printf("cut: the checkout holds the baseline %s, which main does not hold, so this run goes on with that cut\n", newest.Name)
+	c.sayUnusedInput()
+	pins, err := pinsText(ctx, c.repo, head.migrations)
+	if err != nil {
+		return c.startAgain(ctx, main, startOver{files: []string{newest.Name}, cuts: []string{newest.Name}, why: fmt.Sprintf("the pins of its history cannot be made: %v", err)})
 	}
 	done, err := c.progress(ctx, main, newest)
 	if err != nil {
 		return c.refuse(err)
 	}
+	writePins := func() error {
+		if held, _ := os.ReadFile(c.path(pinsPath)); bytes.Equal(held, pins) {
+			return nil
+		}
+		c.printf("cut: the file %s does not hold the pins of the baselines of this checkout, so this run writes it again\n", pinsPath)
+		return os.WriteFile(c.path(pinsPath), pins, 0o644)
+	}
+	if main.merging {
+		if err := writePins(); err != nil {
+			return c.refuse(err)
+		}
+		c.printf("%s", mergeSteps(done.conflict, c.sameCut()))
+		return exitDone
+	}
+	if !holds(head.migrations, main.newest.Name) {
+		return c.needsOnly(needsLowerBaseline(newest.Name, main), c.sameCut())
+	}
 	if c.calibration != "" {
 		if _, code := c.takeCalibration(newest, done); code != exitDone {
 			return code
 		}
-		if done, err = c.progress(ctx, main, newest); err != nil {
-			return c.refuse(err)
-		}
 	}
-	text, err := os.ReadFile(c.path(calibration.Path))
-	if err != nil {
+	if err := writePins(); err != nil {
 		return c.refuse(err)
 	}
-	record, err := calibration.Read(text)
-	if err != nil {
-		return c.refuse(fmt.Errorf("%s: %w", calibration.Path, err))
+	if done, err = c.progress(ctx, main, newest); err != nil {
+		return c.refuse(err)
+	}
+	record, unread := recordIn(c.path(calibration.Path))
+	if unread != nil {
+		c.printf("cut: %s cannot be read, so it counts as no calibration: %v\n", calibration.Path, unread)
+		if commit := c.calibratedAt(ctx, main, newest.Name); commit != "" {
+			c.printf("cut: a commit of this branch holds a calibration of this baseline. Take it back. Then run this command again, and do not make a new calibration:\n     git checkout %s -- %s\n", commit, calibration.Path)
+		}
 	}
 	if c.calibrate || record.Baseline != newest.Name {
 		c.printf("%s", c.calibrationSteps(newest, done))
@@ -457,14 +557,16 @@ func (c *nextCut) goOn(ctx context.Context, main *trunk, newest pgmigrate.Migrat
 }
 
 type progress struct {
-	goesOn  bool
-	base    string
-	branch  bool
-	cut     bool
-	record  bool
-	entry   string
-	choices bool
-	older   *calibration.Record
+	goesOn   bool
+	base     string
+	branch   bool
+	baseline bool
+	command  bool
+	record   bool
+	conflict bool
+	entry    string
+	choices  bool
+	older    *calibration.Record
 }
 
 func (c *nextCut) progress(ctx context.Context, main *trunk, newest pgmigrate.Migration) (done progress, err error) {
@@ -479,12 +581,20 @@ func (c *nextCut) progress(ctx context.Context, main *trunk, newest pgmigrate.Mi
 	if done.branch, err = onABranch(ctx, c.repo); err != nil {
 		return done, err
 	}
-	if done.cut, err = committed(migrationsPath+"/"+newest.Name, commandDir); err != nil {
+	if done.baseline, err = committed(migrationsPath + "/" + newest.Name); err != nil {
+		return done, err
+	}
+	if done.command, err = committed(commandDir); err != nil {
 		return done, err
 	}
 	if done.record, err = committed(calibration.Path); err != nil {
 		return done, err
 	}
+	conflict, err := gitText(ctx, c.repo, "ls-files", "--unmerged", "--", calibration.Path)
+	if err != nil {
+		return done, err
+	}
+	done.conflict = conflict != ""
 	entries, err := ofTheBranch("A", entriesPath)
 	if err != nil {
 		return done, err
@@ -503,10 +613,9 @@ func (c *nextCut) progress(ctx context.Context, main *trunk, newest pgmigrate.Mi
 		return done, err
 	}
 	done.choices = len(choices) > 0
-	if text, err := gitText(ctx, c.repo, "show", main.commit+":"+calibration.Path); err == nil {
-		if older, err := calibration.Read([]byte(text)); err == nil {
-			done.older = &older
-		}
+	text, _ := gitText(ctx, c.repo, "show", main.commit+":"+calibration.Path)
+	if older, err := calibration.Read([]byte(text)); err == nil {
+		done.older = &older
 	}
 	return done, nil
 }
@@ -550,11 +659,7 @@ func (c *nextCut) calibrationIn(baseline string) (calibration.Record, error) {
 	var records []calibration.Record
 	jobs := map[string]bool{}
 	for _, entry := range entries {
-		text, err := os.ReadFile(filepath.Join(c.calibration, entry.Name(), filepath.Base(calibration.Path)))
-		if err != nil {
-			continue
-		}
-		record, err := calibration.Read(text)
+		record, err := recordIn(filepath.Join(c.calibration, entry.Name(), filepath.Base(calibration.Path)))
 		if err != nil {
 			return calibration.Record{}, fmt.Errorf("the record in %s: %w", entry.Name(), err)
 		}
@@ -575,6 +680,25 @@ func (c *nextCut) calibrationIn(baseline string) (calibration.Record, error) {
 		return calibration.Record{}, fmt.Errorf("--calibration holds %d records of %d jobs, and a calibration is 3 records of 3 jobs: give the directory that `gh run download` filled", len(records), len(jobs))
 	}
 	return slices.MinFunc(records, func(a, b calibration.Record) int { return int(a.Figure(20) - b.Figure(20)) }), nil
+}
+
+func recordIn(file string) (calibration.Record, error) {
+	text, err := os.ReadFile(file)
+	if err != nil {
+		return calibration.Record{}, err
+	}
+	return calibration.Read(text)
+}
+
+func (c *nextCut) calibratedAt(ctx context.Context, main *trunk, baseline string) string {
+	commits, _ := gitLines(ctx, c.repo, "log", "--first-parent", "--format=%H", main.base+"..HEAD", "--", calibration.Path)
+	for _, commit := range commits {
+		text, _ := gitText(ctx, c.repo, "show", commit+":"+calibration.Path)
+		if record, _ := calibration.Read([]byte(text)); record.Baseline == baseline {
+			return commit
+		}
+	}
+	return ""
 }
 
 func runnerClass(workflow string) (string, error) {
@@ -611,23 +735,15 @@ type changesOfMain struct {
 }
 
 func (c *nextCut) changesOfMain(ctx context.Context, main *trunk, baseline pgmigrate.Migration, done progress) (changes changesOfMain, err error) {
-	scratch, err := os.MkdirTemp("", "baseline-covered-*")
-	if err != nil {
-		return changes, err
-	}
-	defer func() { _ = os.RemoveAll(scratch) }()
-	covered, err := archivedSet(ctx, c.repo, baseline.Baseline.From, scratch)
+	covered, err := archivedSet(ctx, c.repo, baseline.Baseline.From, filepath.Join(main.dir, "covered"))
 	if err != nil {
 		return changes, err
 	}
 	for _, file := range baseline.Baseline.Covers {
 		older, err := fs.ReadFile(covered, "migrations/"+file.Identity.Name)
-		if err != nil {
-			return changes, err
-		}
-		newer, err := fs.ReadFile(main.files, file.Identity.Name)
-		if err != nil {
-			return changes, fmt.Errorf("main holds each file that a baseline covers: %w", err)
+		newer, missing := fs.ReadFile(main.files, file.Identity.Name)
+		if err := errors.Join(err, missing); err != nil {
+			return changes, fmt.Errorf("a file that the baseline %s covers: %w", baseline.Name, err)
 		}
 		switch {
 		case bytes.Equal(older, newer):
