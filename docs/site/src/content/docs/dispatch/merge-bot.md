@@ -1199,7 +1199,9 @@ For each build-service push, `GET /api/v2/merge-bot/staging` returns the journal
 a GitHub stack's unit. The bot writes the row before it posts `merge-bot` success on the unit's
 heads or when it finds the unit merged. A `drained` row holds neither staging nor layers.
 A unit's row holds its staging, its action (`merge`, `success_posted`, `failure_posted` or
-`found_done`), and the commit that the merge must build on (`main_before`).
+`found_done`), and the commit main stood at when the bot read it before its post (`main_before`).
+The first layer's squash builds on that commit, or, where another merge moved `main` after that
+read, on a later commit of `main`; `merge-bot-check writer` checks the same rule.
 Its layers are ordered bottom first with each tested head, squash commit and time it landed.
 The row also holds the refusal's kind and words, the stack merge request, and the times of its
 intent, success post, merge confirmation, refusal and failure post.
