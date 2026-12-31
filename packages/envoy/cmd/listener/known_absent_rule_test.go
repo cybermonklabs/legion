@@ -422,8 +422,8 @@ func TestTheSessionsOwnerChangesItsProjectsWithoutTheKnownSessionStore(t *testin
 	}
 }
 
-// TestACallerThatNamesNoSessionGoesOnWithoutTheKnownSessionStore: the Legion daemon's clean stop
-// ends the session, and Dispatch's unsubscribe, which reaches an ordinary listener alone, takes the
+// TestACallerThatNamesNoSessionGoesOnWithoutTheKnownSessionStore: the clean stop of a Legion daemon
+// with a key and a person of its own ends the session, and Dispatch's unsubscribe, which reaches an ordinary listener alone, takes the
 // topic it names.
 func TestACallerThatNamesNoSessionGoesOnWithoutTheKnownSessionStore(t *testing.T) {
 	t.Parallel()
@@ -435,7 +435,8 @@ func TestACallerThatNamesNoSessionGoesOnWithoutTheKnownSessionStore(t *testing.T
 			s := storelessSession{"ses_storeless_stopped", []string{"OSS", "PRIV"}}
 			s.startWith(t, c, owner.token(c, s.id, s.projects...))
 			const daemon = "storeless-token-of-the-daemon"
-			c.rig.broker.Says(daemon, daemonAnswer("PRIV", owner.person, owner.key.JKT()))
+			host := strangerTo(t)
+			c.rig.broker.Says(daemon, daemonAnswer("PRIV", host.person, host.key.JKT()))
 			listener.lose(t, c)
 
 			if !listener.edge {
@@ -446,7 +447,7 @@ func TestACallerThatNamesNoSessionGoesOnWithoutTheKnownSessionStore(t *testing.T
 					t.Errorf("the session follows %v after Dispatch's unsubscribe, want %s left out", after.Topics, topic)
 				}
 			}
-			answer := owner.call(t, c, daemon, http.MethodDelete, cleanStopPath(s.id), "")
+			answer := host.call(t, c, daemon, http.MethodDelete, cleanStopPath(s.id), "")
 			requireStatus(t, answer, http.StatusOK, "the daemon's clean stop")
 			if after := s.state(t, c); after.Found {
 				t.Errorf("the session has the entry %+v after the daemon's clean stop (%s), want none", after, answer.Body.String())
@@ -634,16 +635,25 @@ func TestARegistrationWithoutATokenIsRefusedByTheKeyThatRegistered(t *testing.T)
 		if listener.edge {
 			continue
 		}
-		for _, projects := range [][]string{{"OSS", "PRIV"}, {"OSS"}} {
-			t.Run(fmt.Sprintf("%s/%v", listener, projects), func(t *testing.T) {
+		for _, row := range []struct {
+			by       string
+			call     func(p *privateRig, t *testing.T, method, path, body string) *httptest.ResponseRecorder
+			projects []string
+		}{
+			{"the shared bearer", (*privateRig).callShared, []string{"OSS", "PRIV"}},
+			{"the shared bearer", (*privateRig).callShared, []string{"OSS"}},
+			{"an identity", (*privateRig).callDispatch, []string{"OSS", "PRIV"}},
+			{"an identity", (*privateRig).callDispatch, []string{"OSS"}},
+		} {
+			t.Run(fmt.Sprintf("%s/%s/%v", listener, row.by, row.projects), func(t *testing.T) {
 				t.Parallel()
 				c := listener.start(t)
 				owner := ownerOf(c)
-				s := storelessSession{"ses_storeless_tokenless", projects}
+				s := storelessSession{"ses_storeless_tokenless", row.projects}
 				s.startWith(t, c, owner.token(c, s.id, s.projects...))
 				before := s.state(t, c)
 				tokenless := func() *httptest.ResponseRecorder {
-					return c.private.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(s.id, "epoch-1", c.topics("OSS")...))
+					return row.call(c.private, t, http.MethodPost, subscribeRoute, consumerRegistration(s.id, "epoch-1", c.topics("OSS")...))
 				}
 				requireStatus(t, tokenless(), http.StatusForbidden, "control: a registration without a token while the store is open")
 				requireSameState(t, s.state(t, c), before)

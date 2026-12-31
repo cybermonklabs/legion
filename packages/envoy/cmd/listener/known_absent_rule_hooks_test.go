@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -254,7 +255,8 @@ func TestAStrangerNarrowsNoEdgesMemoryWhileTheSessionsEntryCannotBeRead(t *testi
 // registration renews its entry, and a stranger's does not, and leaves no missed renewal of the
 // session's role either: such a record keeps a new process of the session from taking the role over.
 // Where the session's entry cannot be read as well, nobody can be told from the session itself, so the
-// missed renewal is recorded.
+// missed renewal is recorded. A stranger renews nothing there either, though the renewal can read the
+// entry again.
 // The session registers once more after its claim: an outage renews no claim that names no process,
 // unless a registration without one has renewed it before.
 func TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead(t *testing.T) {
@@ -293,17 +295,24 @@ func TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead
 
 			before := s.state(t, c)
 			for _, registration := range []struct {
-				name                   string
-				by                     keyHolder
-				unread, renews, missed bool
+				name           string
+				by             keyHolder
+				unread         int
+				renews, missed bool
 			}{
-				{"a stranger's registration", stranger, false, false, false},
-				{"the session's own registration", owner, false, true, false},
-				{"the session's own registration, with its entry unread", owner, true, false, true},
+				{"a stranger's registration", stranger, 0, false, false},
+				{"the session's own registration", owner, 0, true, false},
+				{"the session's own registration, with its entry unread", owner, math.MaxInt, false, true},
+				{"a stranger's registration, with the first read of the entry failed", stranger, 1, false, true},
 			} {
-				if registration.unread {
+				if registration.unread > 0 {
 					before = s.state(t, c)
-					entries.arm(s.id, func(context.Context, int) error { return errors.New("the leader of the sessions does not answer") }, nil)
+					entries.arm(s.id, func(_ context.Context, read int) error {
+						if read > registration.unread {
+							return nil
+						}
+						return errors.New("the leader of the sessions does not answer")
+					}, nil)
 				}
 				token, answered := registration.by.token(c, s.id, s.projects...), make(chan *httptest.ResponseRecorder, 1)
 				go func() {

@@ -369,9 +369,13 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 	t.Parallel()
 	for _, unopened := range []bool{false, true} {
 		for _, asked := range []struct {
-			name            string
-			explicit, blind bool
-		}{{name: "explicit=false"}, {name: "explicit=true", explicit: true}, {name: "explicit=true/unread-list", explicit: true, blind: true}} {
+			name                         string
+			explicit, blind, entryUnread bool
+		}{
+			{name: "explicit=false"}, {name: "explicit=true", explicit: true},
+			{name: "explicit=true/unread-list", explicit: true, blind: true},
+			{name: "explicit=true/unread-list/unread-entry", explicit: true, blind: true, entryUnread: true},
+		} {
 			t.Run(fmt.Sprintf("unopened=%t/%s", unopened, asked.name), func(t *testing.T) {
 				t.Parallel()
 				rig := newPrivateRig(t)
@@ -381,6 +385,13 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 					mailAuthorizationKnownStore(t, rig, knownStoreGone)
 				} else {
 					mailAuthorizationKnownStore(t, rig, knownStoreUnanswered)
+				}
+				if asked.entryUnread {
+					entries := &knownLeaderReads{}
+					entries.openBucket(t, rig.url, bus.SessionBucket)
+					(&accessCase{private: rig, rig: rig.edgeRig}).reopenSessions(t, entries.wrap)
+					rig.rebuildRoutes()
+					entries.arm(privOwner, func(context.Context, int) error { return errors.New("session leader read failed") }, nil)
 				}
 				before := mailAuthorizationState(t, rig, privOwner)
 				filters := mailAuthorizationFilters(t, rig, privOwner)
@@ -395,12 +406,15 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 				recorded, _ := rig.deps.registry.RenewalFailedWithin(privRole, privOwner, time.Hour)
 				answer := rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(privOwner, "epoch-1", topics...))
 				want, retry := http.StatusServiceUnavailable, "1"
-				if unopened {
+				if !asked.entryUnread && (unopened || asked.blind) {
 					want, retry = http.StatusForbidden, ""
 				}
 				requireStatus(t, answer, want, "cleanup with unread registration authority")
-				if asked.blind && !unopened {
-					requirePrivateListOutage(t, answer, "a registration while neither the list nor the known record can be read")
+				if asked.entryUnread {
+					lines := linesIn(rig.harness.logs.String(), "listener could read neither which projects are private nor who may register the session", map[string]any{"level": "WARN"})
+					if len(lines) != 1 || !unopened && !strings.Contains(fmt.Sprint(lines[0]["authority_error"]), "known leader read failed") || !strings.Contains(fmt.Sprint(lines[0]["authority_error"]), "session leader read failed") {
+						t.Errorf("the outage logged %v, want one line that names both failed reads", lines)
+					}
 				}
 				if after, _ := rig.deps.registry.RenewalFailedWithin(privRole, privOwner, time.Hour); !reflect.DeepEqual(after, recorded) {
 					t.Errorf("the unread record permitted a new renewal failure of %s: before %+v, after %+v", privRole, recorded, after)

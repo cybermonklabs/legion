@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -210,11 +209,7 @@ func ownSessionAuthority(ctx context.Context, r *http.Request, known *session.Kn
 }
 
 func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *listenerDeps, sessionID, proof string, budgetEnds time.Time) (*entryRule, error) {
-	share := func() (context.Context, context.CancelFunc) {
-		clk := d.clk()
-		return clock.WithShownTimeout(clk, ctx, budgetEnds.Sub(clk.Now())/outageReadShare)
-	}
-	recordCtx, cancelRecord := share()
+	recordCtx, cancelRecord := d.outageRead(ctx, budgetEnds)
 	defer cancelRecord()
 	admission, err := checkedRegistrationAuthority(recordCtx, r, d.known, sessionID, proof)
 	if errors.Is(err, errRegistrationContinuity) {
@@ -225,13 +220,14 @@ func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *list
 	if err != nil && !unavailable {
 		rule.recorded = true
 	}
-	entryCtx, cancelEntry := share()
+	entryCtx, cancelEntry := d.outageRead(ctx, budgetEnds)
 	defer cancelEntry()
-	if _, refusal := rule.checkRegistered(entryCtx, d.sessions, sessionID, unavailable); refusal != nil {
+	_, refusal := rule.checkRegistered(entryCtx, d.sessions, sessionID, unavailable)
+	switch {
+	case refusesCaller(refusal):
 		return rule, refusal
-	}
-	if err != nil {
-		return rule, err
+	case err != nil || refusal != nil:
+		return rule, errors.Join(err, refusal)
 	}
 	return rule, unboundRegistrationAuthority(entryCtx, r, d.sessions, sessionID)
 }
