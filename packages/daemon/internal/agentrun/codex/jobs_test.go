@@ -320,6 +320,9 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 			}
 			if tc.over == nil {
 				program.Ending(acp.PromptResponse{}, &acp.RequestError{Code: 1001, Message: "The Codex app-server was killed."})
+				if waits := program.Background(); !slices.Equal(ids(waits), []string{"job:call_1"}) || waits[0].Blocks == nil {
+					t.Errorf("nobody was told of the end yet, and the launcher would keep %+v, want the command with its result", waits)
+				}
 			}
 			got := ended(program, updates(t, append(tc.over, status("active"), status("idle"))...))
 			if !tc.said {
@@ -651,8 +654,12 @@ func TestTheDeathOfCodexIsSaidOnceAndTakesItsJobs(t *testing.T) {
 			program, _ := prepare(t)
 			ended(program, updates(t, slices.Concat([]string{status("active"), command("call_1", "make"), subagent(helper, runs), status("idle")}, tc.before)...))
 			tc.fails(program)
-			if len(program.Background()) == 0 {
+			ran := program.Background()
+			if len(ran) == 0 {
 				t.Error("no job runs any more, and nobody was told of the death")
+			}
+			if slices.ContainsFunc(ran, func(job agentrun.Job) bool { return job.Blocks != nil }) {
+				t.Errorf("a job that ran has a result: %+v", ran)
 			}
 			var died []bool
 			var lost []agentrun.Job

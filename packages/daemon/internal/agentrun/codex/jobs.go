@@ -97,9 +97,11 @@ func thread(session acp.SessionId) string {
 	return string(session[strings.LastIndexByte(string(session), ':')+1:])
 }
 
+// background gives the jobs that run. After the death of Codex, it gives all of which no Update has told yet,
+// because the launcher can die before the next one.
 func (j *jobs) background() []agentrun.Job {
 	if j.died {
-		return j.lost
+		return slices.Concat(j.lost, j.ended)
 	}
 	return j.run(j.outlasts)
 }
@@ -130,6 +132,7 @@ func (j *jobs) over(died bool) {
 	for _, job := range j.inside {
 		switch known, kept := heard[job.ID]; {
 		case died && !kept:
+			job.Blocks = nil
 			j.lost = append(j.lost, job)
 		case !known:
 			j.ended = append(j.ended, job)
