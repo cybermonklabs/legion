@@ -85,14 +85,14 @@ func (r *runner) prompt(t *turn) {
 	if errors.Is(err, acpclient.ErrLost) || err != nil && r.isClosing() {
 		return
 	}
-	r.settle()
+	r.settleProgram()
 	r.answered(t, response, err)
 }
 
 // settleTimeout bounds the wait for the program to write a turn that it has answered.
 const settleTimeout = 5 * time.Second
 
-func (r *runner) settle() {
+func (r *runner) settleProgram() {
 	settler, ok := r.program.(Settler)
 	if !ok {
 		return
