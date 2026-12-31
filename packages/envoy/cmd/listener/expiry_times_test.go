@@ -73,8 +73,10 @@ type frontRead struct {
 	First, Last, Messages     uint64
 	FirstTime                 time.Duration
 	Deleted                   []uint64
+	DeletedCount              int
 	EarlyDrop                 bool
 	Gone                      []string
+	Exists                    []bool
 	Consumer, Later           consumerRead
 	Next, Delivery, Delivered uint64
 	Looked                    bus.SessionLook
@@ -142,13 +144,18 @@ func readPastFront(t *testing.T, end func(r *listenerRun, mail runMail)) (read f
 	if err != nil {
 		t.Fatalf("read the message that does not expire: %v", err)
 	}
-	read = frontRead{First: stream.First, Last: stream.Last, Messages: stream.Messages, FirstTime: stream.FirstTime.Sub(stayed.Time), EarlyDrop: stream.EarlyDrop}
+	read = frontRead{First: stream.First, Last: stream.Last, Messages: stream.Messages, FirstTime: stream.FirstTime.Sub(stayed.Time), DeletedCount: stream.Deleted, EarlyDrop: stream.EarlyDrop}
 	if _, read.Deleted, err = client.DeletedSequences(ctx); err != nil {
 		t.Fatalf("read the stream's deleted sequences: %v", err)
 	}
 	for sequence := mail.first; sequence <= mail.last; sequence++ {
 		_, err := client.StoredMessageAtInTurn(ctx, sequence)
 		read.Gone = append(read.Gone, fmt.Sprint(err))
+		exists, err := client.StoredMessageExists(ctx, sequence)
+		if err != nil {
+			t.Fatalf("ask whether the message at %d is stored: %v", sequence, err)
+		}
+		read.Exists = append(read.Exists, exists)
 	}
 	read.Consumer = r.readConsumer(stream.Messages)
 	relayed, err := r.rig.deps.consumers.consumers.Pull(ctx, expirySession, name)

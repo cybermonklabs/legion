@@ -611,7 +611,7 @@ func requireLossesToldAtTheReturn(t *testing.T, places int) {
 	r.requireNoMore("after the notice", 1)
 }
 
-// newQuietRun tells a session of a loss. The session then takes nothing for three hours, in which 20 messages expire.
+// newQuietRun tells a session of a loss. The session then takes nothing for five hours, in which 20 messages expire.
 // The message at next is still stored.
 func newQuietRun(t *testing.T) (r *listenerRun, next uint64) {
 	t.Helper()
@@ -638,7 +638,7 @@ func newQuietRun(t *testing.T) (r *listenerRun, next uint64) {
 		r.expire(mail)
 		r.cycle()
 		r.register()
-		r.requireHeard(fmt.Sprintf("hour %d after the notice, with nothing taken", i+1), 1)
+		r.requireHeard(fmt.Sprintf("%d hours after the notice, with nothing taken", i+3), 1)
 	}
 	return r, waiting.first
 }
