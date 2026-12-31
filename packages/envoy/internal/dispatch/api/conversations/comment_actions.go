@@ -743,12 +743,6 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := core.QueueExec(ledger, `
-			update artifact_versions set accepted_from = $3 where artifact_id = $1 and number = $2
-		`, comment.Anchor.ArtifactID, named.Version.Number, comment.ID); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 		diff, err := s.NamedVersionDiff(r.Context(), tx, ledger, comment.Anchor.ArtifactID, named.Version)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
