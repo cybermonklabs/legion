@@ -336,6 +336,18 @@ func (r *outbox) heldClaim(ctx context.Context, tx pgx.Tx, token claim.Token) (s
 	return supervise.ClaimView{Claim: c}, nil
 }
 
+func (r *outbox) failedChildRecovered(ctx context.Context, project string, issue record.Issue, notice record.Notice) (bool, error) {
+	if notice.Kind != "worker-died" || notice.Role != claim.RoleArchitect || claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return false, nil
+	}
+	child, err := claim.NewToken(project, issue.Key, claim.RoleArchitect)
+	if err != nil {
+		return false, err
+	}
+	held, err := r.heldClaim(ctx, nil, child)
+	return supervise.SaidReady(held.State), err
+}
+
 func (r *outbox) claimState(token claim.Token) supervise.ClaimState {
 	return r.supervisedClaim(token).State
 }

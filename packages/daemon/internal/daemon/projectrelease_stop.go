@@ -127,7 +127,7 @@ func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch 
 	if held.Locator != nil {
 		return w.bootStore.BindTaskProcess(ctx, launch, held.Generation)
 	}
-	if !held.UnfinishedLaunch() && held.State != supervise.StateFailed && !taskProcessSearchOwed(held, []store.SavedTaskLaunch{launch}) {
+	if !held.UnfinishedLaunch() && !supervise.IsGone(held.State) && !taskProcessSearchOwed(held, []store.SavedTaskLaunch{launch}) {
 		return fmt.Errorf("claim %s has no exact process evidence for launch %d", launch.Claim, launch.Launch)
 	}
 	s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
@@ -385,11 +385,11 @@ func claimStanding(c supervise.Claim) string {
 }
 
 func stopSettled(c supervise.Claim) bool {
-	return c.State == supervise.StateQueued || c.State == supervise.StateFailed
+	return c.State == supervise.StateQueued || supervise.IsGone(c.State)
 }
 
 func heldSettled(c supervise.Claim) bool {
-	return c.State == supervise.StateQueued && !c.ProjectReleaseStopped || c.State == supervise.StateFailed
+	return c.State == supervise.StateQueued && !c.ProjectReleaseStopped || supervise.IsGone(c.State)
 }
 
 func releaseStopTokens(claims []store.ProjectReleaseClaim) []claim.Token {

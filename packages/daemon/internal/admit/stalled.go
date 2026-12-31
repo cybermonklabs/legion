@@ -128,7 +128,7 @@ func stalledTreeClaims(ctx context.Context, tx pgx.Tx, project string, keys []st
 		}
 		claims = append(claims, held)
 		switch state {
-		case supervise.StateQueued, supervise.StateIdle, supervise.StateFailed:
+		case supervise.StateQueued, supervise.StateIdle, supervise.StateFailed, supervise.StateExhausted:
 		case supervise.StateReady:
 			if _, open := supervise.OpenTurnOf(lastTurnStart.Time, lastTurnEnd.Time); open {
 				working[memberOf[held.Issue]] = true

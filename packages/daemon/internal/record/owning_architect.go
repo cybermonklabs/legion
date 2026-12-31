@@ -95,7 +95,7 @@ func TreeByKey(members []Issue) map[string]Issue {
 }
 
 func ClaimEnded(state supervise.ClaimState) bool {
-	return state == "" || state == supervise.StateFailed
+	return state == "" || supervise.IsGone(state)
 }
 
 func SessionEnded(state supervise.ClaimState, session string) bool {

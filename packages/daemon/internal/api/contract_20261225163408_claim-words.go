@@ -52,6 +52,7 @@ func withStoredClaimStates(issue Issue, restore int) (Issue, bool) {
 }
 
 func StateChangesAt(changes []stateevent.FieldChange, contract int) ([]stateevent.FieldChange, error) {
+	changes = withExhaustedClaimsFailed(changes, contract)
 	if contract < entryNumber(claimWordsContract) {
 		return changes, nil
 	}

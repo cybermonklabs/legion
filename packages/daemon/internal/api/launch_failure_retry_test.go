@@ -28,13 +28,13 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 			t.Fatalf("the workflow's retry of %s: %v", token, err)
 		}
 	}
-	failedWithinTheHour := func(t *testing.T) (*harness, *phaseRestarter, claim.Token) {
+	exhaustedWithinTheHour := func(t *testing.T) (*harness, *phaseRestarter, claim.Token) {
 		t.Helper()
 		facts := &phaseRestarter{}
-		h, token := failedPhaseWorker(t, facts, claim.RoleImplementer)
+		h, token := exhaustedPhaseWorker(t, facts, claim.RoleImplementer)
 		workingIssue(t, h, phase.Implementing)
-		if failed := h.stored(token); failed.State != supervise.StateFailed || len(failed.LaunchFailureTimes) != 3 {
-			t.Fatalf("the worker is %s counting the failed launches %v, want failed with the harness's limit of three", failed.State, failed.LaunchFailureTimes)
+		if exhausted := h.stored(token); exhausted.State != supervise.StateExhausted || len(exhausted.LaunchFailureTimes) != 3 {
+			t.Fatalf("the worker is %s counting the failed launches %v, want exhausted at the harness's limit of three", exhausted.State, exhausted.LaunchFailureTimes)
 		}
 		return h, facts, token
 	}
@@ -55,8 +55,8 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 		}
 	}
 
-	t.Run("a failed worker's restarted phase launches it", func(t *testing.T) {
-		h, facts, token := failedWithinTheHour(t)
+	t.Run("an exhausted worker's restarted phase launches it", func(t *testing.T) {
+		h, facts, token := exhaustedWithinTheHour(t)
 		spawns := len(h.runtime.CallsOf("Spawn"))
 
 		retry(t, h, token)
@@ -67,8 +67,8 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 		if fact, ok := applied[0].(intake.RestartPhase); !ok || fact.Issue != "LEGION-209" || fact.Role != claim.RoleImplementer {
 			t.Fatalf("the retry applied %#v, want RestartPhase{LEGION-209, implementer}", applied[0])
 		}
-		if after := h.stored(token); after.State != supervise.StateFailed || len(after.LaunchFailureTimes) != 0 {
-			t.Fatalf("after the retry the worker is %s counting the failed launches %v, want it failed until the phase's start runs, counting none",
+		if after := h.stored(token); after.State != supervise.StateExhausted || len(after.LaunchFailureTimes) != 0 {
+			t.Fatalf("after the retry the worker is %s counting the failed launches %v, want it exhausted until the phase's start runs, counting none",
 				after.State, after.LaunchFailureTimes)
 		}
 
@@ -77,7 +77,7 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 	})
 
 	t.Run("a worker the workflow's retry holds out of the pacing launches", func(t *testing.T) {
-		h, facts, token := failedWithinTheHour(t)
+		h, facts, token := exhaustedWithinTheHour(t)
 		spawns := len(h.runtime.CallsOf("Spawn"))
 		workflowRetry(t, h, token)
 		m, _ := h.supervisor.Machine(token)
@@ -99,7 +99,7 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 	})
 
 	t.Run("a worker the workflow's retry holds, retried in a fresh session, launches in a new session", func(t *testing.T) {
-		h, facts, token := failedWithinTheHour(t)
+		h, facts, token := exhaustedWithinTheHour(t)
 		spawns := len(h.runtime.CallsOf("Spawn"))
 		workflowRetry(t, h, token)
 		resumes := len(h.runtime.CallsOf("Resume"))
