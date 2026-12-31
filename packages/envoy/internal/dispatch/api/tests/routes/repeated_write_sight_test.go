@@ -137,7 +137,7 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			settleWrites(t, tour.Served)
 			var before []byte
 			if err := tour.Database.Pool.QueryRow(t.Context(),
-				`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).Scan(&before); err != nil {
+				`select coalesce(jsonb_object_agg(key, jsonb_build_array(owner, visibility)), '{}') from projects`).Scan(&before); err != nil {
 				t.Fatal(err)
 			}
 			restore := func() {
