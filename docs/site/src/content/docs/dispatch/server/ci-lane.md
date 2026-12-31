@@ -185,6 +185,7 @@ When the copies are to carry every delivery again:
 3. Write your evidence record from those reads, then run `ci-lane activate --generation <N> --id <id> --evidence <file>`, with the next generation, and wait for it to exit 0.
 
 4. Run a full [CI backfill](/legion/dispatch/server/ci-backfill/), not `--statuses-only`, more than 10 minutes after the activation.
+   Every Dispatch process runs the release that [searches needs by changed commits](#needs-by-changed-commits) before this step.
    Heads with older facts stay held (`head_before_activation`) until a full run covers them.
    Run it again until it exits 0 and its last line shows `0 heads still not whole`, `0 open heads still held`, `0 status contexts the list did not reach` and `0 heads whose status list stopped`, with a nonempty scope.
    A head with facts from before the activation whose status list passes 10 pages is cut on every run, so the lane cannot serve while a run lists it: until its pull request closes, or, for the last head of a merged one, 30 days after the merge.
@@ -202,6 +203,10 @@ When the copies are to carry every delivery again:
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies, then set `ENVOY_CI_VERIFY=on` again on every serving listener.
 
 ## Before the first serve
+
+<a id="needs-by-changed-commits"></a>Run no full CI backfill and no `ci-lane serve` until every Dispatch process runs a release whose changelog says that the repair searches its needs by changed commits.
+Before that release, each pass of the repair looks for needs at every commit in its scope, and a full backfill gives all of these commits rows.
+The look can then take longer than its time limit in every pass, and what the record lacks stays unread.
 
 A CI copy expires 12 hours after the hub stores it (`ENVOY_CI_COPIES`, `MaxAge`), whether or not Dispatch has read it, and `ci-lane serve` stops the legacy polling loops.
 So before the first serve in a deployment, and before any release that deletes those loops, both of these proofs pass, each recorded with its run where the deployment tracks the switch.
