@@ -115,6 +115,11 @@ var (
 func onwardAddress(t *testing.T, start *httptest.ResponseRecorder, host string) *url.URL {
 	t.Helper()
 	requirePageHeaders(t, "the link start's page", host, start, framedByNoSite)
+	return onwardDestination(t, start)
+}
+
+func onwardDestination(t *testing.T, start *httptest.ResponseRecorder) *url.URL {
+	t.Helper()
 	refresh, link := onwardRefresh.FindStringSubmatch(start.Body.String()), onwardLink.FindStringSubmatch(start.Body.String())
 	if start.Code != http.StatusOK || start.Header().Get("Referrer-Policy") != "no-referrer" || start.Header().Get("Cache-Control") != "no-store" ||
 		refresh == nil || link == nil || refresh[1] != link[1] {
