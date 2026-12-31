@@ -195,7 +195,11 @@ func (c Case) Planned() Case {
 }
 
 // Written is One for the answer to a write of the ask.
-func Written(id string) Case { return Case{write: byID(id), hangs: parted, unscoped: true} }
+func Written(id string) Case {
+	written := One(id)
+	written.one, written.hangs, written.unscoped = false, parted, true
+	return written
+}
 
 func byID(id string) func(*statement) {
 	return func(s *statement) {

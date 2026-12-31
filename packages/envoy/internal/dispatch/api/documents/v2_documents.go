@@ -135,8 +135,16 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	reads, err := s.ReadsRow(r.Context(), core.ProjectPathSessionForAPI, r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var list core.ArtifactList
 	list.Where("session_id = " + list.Argument(session))
+	if !reads {
+		list.Where("false")
+	}
 	if query.Slug != "" {
 		list.Where("slug = " + list.Argument(query.Slug))
 	}
@@ -334,27 +342,16 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	trees := texttrees.Wanted(r)
 	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	if core.AnswerNotModified(w, r, etag) {
-		return
-	}
-	kept := core.ListAnswerKeyFor(r, artifactCommentsV2Route, artifact.ID, etag)
-	if s.ListAnswers.Answer(w, kept) {
-		return
-	}
-	listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader := s.ReadDisplayTrees(r.Context(), trees)
-	reads := texttrees.ShapedComments(listed.Items, reader)
-	reader.Resolve()
-	encoded, err := core.EncodeListAnswer(core.NewPage(reads, listed.Total, query))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.WriteListAnswer(w, kept, encoded, basis.Keeps())
+	s.AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
+		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
+		if err != nil {
+			return nil, err
+		}
+		reader := s.ReadDisplayTrees(r.Context(), trees)
+		reads := texttrees.ShapedComments(listed.Items, reader)
+		reader.Resolve()
+		return core.NewPage(reads, listed.Total, query), nil
+	})
 }
 
 func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -511,8 +508,8 @@ type artifactSubscribersV2Query struct {
 }
 
 func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[artifactSubscribersV2Query](r)
-	if err := query.CheckPosition(); err != nil {
+	position, err := core.V2Query[artifactSubscribersV2Query](r).Position()
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -524,7 +521,7 @@ func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, query.SessionListQuery, func(row core.Subscriber) string { return row.SessionID }))
+	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row core.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {

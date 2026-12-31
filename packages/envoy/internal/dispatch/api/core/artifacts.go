@@ -593,7 +593,7 @@ func (s *Server) storeArtifact(
 	answer uploadAnswer,
 ) {
 	if target.IssueKey != nil {
-		if err := s.refuseOwnerBeforeResolving(r.Context(), IssueOwner(*target.IssueKey), RefusedWhenClosed); err != nil {
+		if err := s.refuseOwnerBeforeLocking(r.Context(), IssueOwner(*target.IssueKey), RefusedWhenClosed); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -1600,7 +1600,7 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		return
 	}
 	s.Publish(r.Context(), *event)
-	WriteJSON(w, http.StatusCreated, version)
+	WriteJSON(w, http.StatusCreated, visibleArtifactVersion(r.Context(), artifact.Project, version))
 }
 
 type EditArtifactInput struct {
@@ -1721,6 +1721,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		return
 	}
 	s.PauseContentWrite(r.Context(), artifact.ID)
+	onLine := accesslog.StartEdit(r.Context())
 	eventOwner := OwnerForArtifact(artifact)
 	begin := s.BeginInTurn
 	if len(input.Ops) != 0 || input.Precondition != nil {
@@ -1730,6 +1731,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			return s.BeginInTurnLoading(ctx, load, opening)
 		}
 	}
+	s.noteStoredHistory(r.Context(), onLine, artifact.ID)
 	var status *string
 	tx, err := begin(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		if status, err = s.requireOpenOwnerStatus(ctx, tx, eventOwner); err != nil {
@@ -1816,6 +1818,10 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			r.Context(), tx, ledger, RouteName(r.Context()), artifactIssueKey(artifact), artifact.ID,
 		)
 	}
+	var reverting []displaymodel.AdviceAsk
+	if actor.Kind == "session" && edit.RewordsAsks() {
+		reverting = s.answeredAsksRevertingAdvice(r.Context(), tx, RouteName(r.Context()), artifactIssueKey(artifact), artifact.ID, edit)
+	}
 	var advice *displaymodel.WriteAdvice
 	if artifact.IssueKey != nil && status != nil {
 		advice = s.WriteAdvice(
@@ -1824,7 +1830,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	var version *model.Version
 	if written != nil {
-		version = &written.Version
+		version = new(visibleArtifactVersion(r.Context(), artifact.Project, written.Version))
 	}
 	unchanged := edit.Unchanged
 	if unchanged == nil {
@@ -1864,6 +1870,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
 		DecisionBlockChecks: s.DecisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, committed,
 			func(ctx context.Context) (model.Viewer, error) { return s.CallerViewer(r.WithContext(ctx)) }),
+		AnsweredAsksReverting: reverting,
 	}
 	if artifact.IssueKey == nil || advice == nil {
 		WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(responsePayload, DocumentWriteAdvice{
@@ -1886,6 +1893,24 @@ func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
 		return InputErrorf("precondition.document", apicode.InvalidPrecondition, "%s", refusal)
 	}
 	return refusal
+}
+
+const storedHistoryStatementTimeout = 250 * time.Millisecond
+
+const storedHistoryBytesStatement = `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`
+
+func (s *Server) noteStoredHistory(ctx context.Context, onLine accesslog.Edit, artifactID string) {
+	var bytes int64
+	batch := &pgx.Batch{}
+	store.QueueBoundedRead(batch, storedHistoryStatementTimeout)
+	batch.Queue(storedHistoryBytesStatement, artifactID).QueryRow(func(row pgx.Row) error { return row.Scan(&bytes) })
+	if err := s.Deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+		if ctx.Err() == nil {
+			s.Log().Warn("dispatch: read the size of an edited document's stored history for its request line", "artifact", artifactID, "error", docs.LoggedError(err))
+		}
+		return
+	}
+	onLine.ReadHistory(bytes)
 }
 
 func artifactIssueKey(artifact model.Artifact) string {
