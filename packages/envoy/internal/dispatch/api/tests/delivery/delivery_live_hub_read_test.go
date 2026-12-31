@@ -3,16 +3,22 @@
 package delivery_test
 
 import (
+	"context"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -230,6 +236,50 @@ func TestAnOlderReadPutsBackNoOldUnfetchableCount(t *testing.T) {
 	}
 	if !slices.Equal(counts, []int{1}) {
 		t.Fatalf("the freshness frames carry the unfetchable counts %v, want 1 once: the held read's older count must not follow it", counts)
+	}
+}
+
+// TestACountOfUnfetchablePullRequestsWaitsForNoOther holds one view's count at its statement. The
+// count of another view ends meanwhile, and answers as the later of the two: a change that a count
+// misses commits after that count began, and the change log then brings one with a higher number.
+func TestACountOfUnfetchablePullRequestsWaitsForNoOther(t *testing.T) {
+	t.Parallel()
+	database, gate := storetest.Open(t), storetest.NewStatementGate()
+	slow := storetest.TracedStore(t, database, gate)
+	reached, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	testcleanup.Add(t, release)
+	countsUnfetchable := func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "unfetchable_at is not null")
+	}
+	gate.Arm(countsUnfetchable, func(context.Context, *pgx.Conn) {
+		close(reached)
+		<-resume
+	})
+	type ended struct {
+		read int64
+		err  error
+	}
+	var counter core.UnfetchableCounterForTest
+	count := func(through *store.Store) <-chan ended {
+		end := make(chan ended, 1)
+		go func() {
+			read, err := core.UnfetchableCounterReadForTest(&counter, t.Context(), through.Pool)
+			end <- ended{read, err}
+		}()
+		return end
+	}
+
+	held := count(slow)
+	testwait.Receive(t, "the first count to stand at its statement", reached)
+	later := testwait.Receive(t, "the second count to end while the first stands", count(database))
+	release()
+	first := testwait.Receive(t, "the first count to end", held)
+	if first.err != nil || later.err != nil {
+		t.Fatalf("the counts end with %v and %v, want no error", first.err, later.err)
+	}
+	if first.read >= later.read {
+		t.Errorf("the count that began first is read %d, and the one after it %d, want the lower number for the first", first.read, later.read)
 	}
 }
 

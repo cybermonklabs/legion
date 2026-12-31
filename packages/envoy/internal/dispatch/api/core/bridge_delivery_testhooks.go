@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
@@ -254,3 +255,10 @@ type UndeliveredEventForTest = UndeliveredEvent
 var UndeliveredEventNameForTest = UndeliveredEvent.Name
 
 var WriteIssueAdvancesForTest = writeIssueAdvances
+
+type UnfetchableCounterForTest = unfetchableCounter
+
+func UnfetchableCounterReadForTest(c *unfetchableCounter, ctx context.Context, pool *store.Pool) (read int64, err error) {
+	counted, err := c.count(ctx, pool)
+	return counted.read, err
+}

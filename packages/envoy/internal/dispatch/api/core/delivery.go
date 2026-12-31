@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -197,19 +197,16 @@ type unfetchableCount struct {
 }
 
 type unfetchableCounter struct {
-	mu    sync.Mutex
-	reads int64
+	reads atomic.Int64
 }
 
 func (c *unfetchableCounter) count(ctx context.Context, pool *store.Pool) (unfetchableCount, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	read := c.reads.Add(1)
 	count, err := delivery.CountUnfetchablePullRequests(ctx, pool)
 	if err != nil {
 		return unfetchableCount{}, err
 	}
-	c.reads++
-	return unfetchableCount{count: count, read: c.reads}, nil
+	return unfetchableCount{count: count, read: read}, nil
 }
 
 func (p deliveryPopulation) labeled() bool {
