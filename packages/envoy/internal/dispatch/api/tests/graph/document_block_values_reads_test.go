@@ -111,6 +111,11 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 				add("GET /api/"+version+"/references", "/api/"+version+"/references?"+url.Values{direction: {address}}.Encode())
 			}
 		}
+		for _, w := range []written{public, private} {
+			for _, document := range []string{"/spec", "/artifact/blocks-md"} {
+				add("GET /api/"+version+"/references", "/api/"+version+"/references?"+url.Values{"to": {"dispatch://" + w.issue + document}, "kind": {"part_of"}}.Encode())
+			}
+		}
 	}
 
 	rig.Settle(t)
@@ -201,10 +206,19 @@ func requireTheCensusAgrees(t *testing.T, what string, database *store.Store) {
 	}
 }
 
+// Every read answers the same, now and in the past, to the owner, a member and one outside the private project, while
+// the rows of a document's blocks lose what another row holds: first some of each document's rows, then each of them.
+// The block r1 joined its document after the time of its version, as one that a tick indexes does, and r2 came back.
 func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	t.Parallel()
 	written := writeBlocksToRead(t)
 	database := written.rig.Database
+	apitest.SeedExec(t, database, "a later join of each block r1", `
+		with late as (
+			update document_blocks set created_at = created_at + interval '1 millisecond' where block_id = 'r1' returning node_address
+		)
+		update graph_tuples joined set at = joined.at + interval '1 millisecond' from late
+		where joined.from_kind = 'block' and joined.from_id = late.node_address and joined.kind = 'in_document'`)
 	without := written.answers(t, written.rig)[0]
 	stated, err := database.Pool.Exec(t.Context(), statedDocumentBlocks)
 	if err != nil {
@@ -215,6 +229,34 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	}
 	with := written.answers(t, written.rig)[0]
 	requireTheSameAnswers(t, "with a block's own values", without, with)
+
+	var firsts []string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select array_agg(first.id) from (
+			select min(id) as id from graph_nodes where kind = 'block' group by split_part(id, '#', 1)
+		) first`).Scan(&firsts); err != nil {
+		t.Fatalf("read the first block of each document: %v", err)
+	}
+	storetest.LeaveWritersToEvents(t, database)
+	storetest.ReturnEverySecondWriter(t, database)
+	storetest.LeaveFirstRowsToPlacements(t, database, firsts...)
+	requireTheSameAnswers(t, "with whole and shorter rows in one document", with, written.answers(t, written.rig)[0])
+	storetest.LeaveWritersToEvents(t, database)
+	storetest.LeaveFirstRowsToPlacements(t, database)
+	var late, returned, others int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) filter (where block = 'r1' and joins = 1), count(*) filter (where block = 'r2' and joins = 1),
+		       count(*) filter (where block in ('r1', 'r2') and joins <> 1)
+		from (
+			select split_part(b.id, '#', 2) as block, count(joined.seq) as joins
+			from graph_nodes b
+			left join graph_tuples joined on joined.from_kind = b.kind and joined.from_id = b.id and joined.kind = 'in_document'
+			where b.kind = 'block' group by b.id
+		) held`).Scan(&late, &returned, &others); err != nil || late < 2 || returned < 2 || others != 0 {
+		t.Fatalf("%d blocks r1 and %d blocks r2 keep one join and %d keep another number (%v), want both of each to keep the join that no part_of states", late, returned, others, err)
+	}
+	requireTheSameAnswers(t, "with each row in its shorter form", with, written.answers(t, written.rig)[0])
+	requireTheCensusAgrees(t, "the database of the shorter rows", database)
 
 	var block string
 	if err := database.Pool.QueryRow(t.Context(),

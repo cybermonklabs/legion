@@ -1,0 +1,138 @@
+package storetest
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// LeaveWritersToEvents takes who out of each row of graph_tuples whose event has the same actor, so that the row
+// holds its writer in its event alone (store.TupleWriterSQL). A row of one of the kinds uncaused that has no event
+// first gets one of its writer. It fails the test where no row of these kinds, or of any kind where it names none,
+// loses its who.
+func LeaveWritersToEvents(t testing.TB, database *store.Store, uncaused ...string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `alter table graph_tuples alter column who drop not null`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			with caused as (
+				insert into events (seq, type, actor, payload, notify)
+				select 0, 'test.tuple', who, jsonb_build_object('tuple', seq), false
+				from graph_tuples where source_event = 0 and kind = any($1::text[])
+				returning id, payload
+			)
+			update graph_tuples t set source_event = caused.id from caused where t.seq = (caused.payload ->> 'tuple')::bigint
+		`, uncaused); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			update graph_tuples t set who = null from events caused where caused.id = t.source_event and caused.actor = t.who`)
+		return err
+	}); err != nil {
+		t.Fatalf("leave the writers of the tuples to their events: %v", err)
+	}
+	var left int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from graph_tuples where who is null and (cardinality($1::text[]) = 0 or kind = any($1::text[]))
+	`, append([]string{}, uncaused...)).Scan(&left); err != nil {
+		t.Fatalf("count the tuples that hold no writer: %v", err)
+	}
+	if left == 0 {
+		t.Fatalf("no tuple of the kinds %v left its writer to its event, so a read of them proves nothing", uncaused)
+	}
+}
+
+// HiddenWriterAsked is the error of a read that asks for the writer of a row that HideRowsWithoutWriters hid.
+const HiddenWriterAsked = "the writer of a hidden row was asked for"
+
+// HideRowsWithoutWriters takes each row of graph_tuples that holds no who from the readers of requests, and makes every
+// read of the actor of its event fail. A statement that asks for the writer of such a row then fails for the server,
+// which sees the row, and for a request too where it asks before the policy has taken the row away.
+func HideRowsWithoutWriters(t testing.TB, database *store.Store) {
+	t.Helper()
+	for _, statement := range []string{
+		`alter table graph_tuples enable row level security`,
+		`create policy rows_with_writers on graph_tuples for select to dispatch_app using (coalesce(who::text, '') <> '')`,
+		`alter table events rename to stored_events`,
+		`create function told_actor(event bigint, actor jsonb) returns jsonb language plpgsql as $$
+			begin
+				if exists (select 1 from public.graph_tuples hidden where hidden.source_event = event and hidden.who is null) then
+					raise exception '` + HiddenWriterAsked + `';
+				end if;
+				return actor;
+			end $$`,
+		`do $$
+			begin
+				execute (
+					select 'create view events as select ' || string_agg(
+						case attname when 'actor' then 'told_actor(id, actor) as actor' else quote_ident(attname) end, ', ' order by attnum
+					) || ' from stored_events'
+					from pg_attribute where attrelid = 'stored_events'::regclass and attnum > 0 and not attisdropped);
+			end $$`,
+		`grant select on events to dispatch_app`,
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("hide the tuples that hold no writer with %s: %v", statement, err)
+		}
+	}
+}
+
+// ReturnEverySecondWriter writes who back into every second row that LeaveWritersToEvents took it from, so that the rows
+// of one node are partly of the form that holds its writer and partly of the form that does not.
+func ReturnEverySecondWriter(t testing.TB, database *store.Store) {
+	t.Helper()
+	tag, err := database.Pool.Exec(context.Background(), `
+		update graph_tuples t set who = caused.actor from events caused
+		where caused.id = t.source_event and t.who is null and t.seq % 2 = 0`)
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("write the writer back into every second tuple: %d rows, %v, want some", tag.RowsAffected(), err)
+	}
+}
+
+// LeaveFirstRowsToPlacements takes away the first state, live, of each block that joined its document under the event of
+// its first part_of, where both have the same event, time and writer, and with it the first in_document, where that has
+// them too: the state and the join that a block's part_of states for it. A row of another time, event or writer stays,
+// and so do each later one and one that has no event. A block that keeps its first state keeps its first join. Where it
+// names blocks, by address, it leaves every other block as it is. It fails the test where it takes no join away.
+func LeaveFirstRowsToPlacements(t testing.TB, database *store.Store, blocks ...string) {
+	t.Helper()
+	tag, err := database.Pool.Exec(context.Background(), `
+		with placed as (
+			select distinct on (first.from_id) first.from_id, first.source_event, first.at, `+store.TupleWriterSQL("first")+` as writer
+			from graph_tuples first
+			where first.from_kind = 'block' and first.kind = 'part_of'
+			  and (cardinality($1::text[]) = 0 or first.from_id = any($1::text[]))
+			order by first.from_id, first.seq
+		), stated as (
+			delete from graph_tuples state using placed
+			where state.from_kind = 'block' and state.from_id = placed.from_id and state.kind = 'state' and state.to_id = 'live'
+			  and placed.source_event <> 0 and state.source_event = placed.source_event and state.at = placed.at
+			  and `+store.TupleWriterSQL("state")+` = placed.writer
+			  and not exists (
+				select 1 from graph_tuples earlier
+				where earlier.from_kind = 'block' and earlier.from_id = state.from_id and earlier.kind = 'state' and earlier.seq < state.seq)
+			  and exists (
+				select 1 from graph_tuples joined
+				where joined.from_kind = 'block' and joined.from_id = state.from_id and joined.kind = 'in_document'
+				  and joined.source_event = placed.source_event)
+			returning state.from_id
+		)
+		delete from graph_tuples joined using placed, stated
+		where joined.from_kind = 'block' and joined.from_id = placed.from_id and joined.kind = 'in_document'
+		  and stated.from_id = placed.from_id
+		  and joined.source_event = placed.source_event and joined.at = placed.at
+		  and `+store.TupleWriterSQL("joined")+` = placed.writer
+		  and not exists (
+			select 1 from graph_tuples earlier
+			where earlier.from_kind = 'block' and earlier.from_id = joined.from_id and earlier.kind = 'in_document' and earlier.seq < joined.seq)
+	`, append([]string{}, blocks...))
+	if err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("leave the first state and join of the blocks %v to their placements: %d joins, %v, want some", blocks, tag.RowsAffected(), err)
+	}
+}
