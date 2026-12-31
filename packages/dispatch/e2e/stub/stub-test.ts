@@ -4,6 +4,7 @@ import { type BrowserContext, test as base, type Page } from "@playwright/test";
 
 import { keepTodaysConversation } from "../conversation-option";
 import { isLiveSocketUrl } from "../live-socket-watch";
+import { holdsInTheReplay } from "./held-writes";
 import {
   type KnownMisses,
   knownMisses,
@@ -106,12 +107,17 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         }
         const replayOn = async (target: Page) => {
           await answerTheLiveSocket(target);
+          let held = false;
+          const holding = () => held;
+          holdsInTheReplay(target, () => {
+            held = true;
+          });
           const route = target.route.bind(target);
-          if (routed) return replayByRoute(target, replay, route);
-          const stop = await replayByFetch(target, replay);
+          if (routed) return replayByRoute(target, replay, route, holding);
+          const stop = await replayByFetch(target, replay, holding);
           let moved: Promise<void> | undefined;
           const move = () => {
-            moved ??= replayByRoute(target, replay, route).then(() => stop());
+            moved ??= replayByRoute(target, replay, route, holding).then(() => stop());
             return moved;
           };
           moves.add(move);

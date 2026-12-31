@@ -2,6 +2,7 @@ import { STATUS_CODES } from "node:http";
 import type { Page } from "@playwright/test";
 
 import { type HarLookup, harLookup, type LookedUp } from "./har-lookup";
+import { HELD_ANSWER, HELD_WRITE } from "./held-writes";
 import type { SentRequest } from "./known-misses";
 import {
   type Har,
@@ -58,12 +59,11 @@ function recordedAnswer(found: Extract<HarLookup, { action: "fulfill" }>): Repla
   return { fulfilment: { body: found.body, headers, status: found.status }, kind: "fulfil" };
 }
 
-export function replayedAnswer(
-  har: Har,
-  request: LookedUp,
-  lookup: (asked: LookedUp) => HarLookup = (asked) => harLookup(har, asked)
-): Replayed {
+export function replayedAnswer(har: Har, request: LookedUp, held = false): Replayed {
   const { method, url } = request;
+  if (held && method !== "GET" && HELD_WRITE.test(url)) {
+    return { fulfilment: HELD_ANSWER, kind: "fulfil" };
+  }
   if (method !== "GET" && method !== "POST" && recordable(method, url)) {
     const write = recordedWrite(har, method, url, request.postData ?? null);
     if (write === undefined) return { kind: "refuse" };
@@ -77,7 +77,7 @@ export function replayedAnswer(
     if (batched !== undefined) return answered(batched);
   }
   if (BUILD_POLL.test(url)) return { kind: "build-poll" };
-  const found = lookup(request);
+  const found = harLookup(har, request);
   if (found.action === "fulfill") return recordedAnswer(found);
   if (found.action === "redirect") return { kind: "redirect", url: found.redirectURL };
   if (!recordable(method, url)) return { kind: "continue" };
@@ -166,7 +166,8 @@ export function fetchFulfilment(
 export async function replayByRoute(
   page: Page,
   replay: Replay,
-  route: Page["route"] = page.route.bind(page)
+  route: Page["route"] = page.route.bind(page),
+  held: () => boolean = () => false
 ): Promise<void> {
   await route(REPLAYED_ROUTES, async (routed) => {
     const request = routed.request();
@@ -177,7 +178,7 @@ export async function replayByRoute(
       postData: request.postDataBuffer() ?? undefined,
       url: request.url(),
     };
-    const answer = replayedAnswer(replay.har, asked);
+    const answer = replayedAnswer(replay.har, asked, held());
     switch (answer.kind) {
       case "build-poll":
         return routed.fulfill(buildPoll(await entryScript(page)));
@@ -202,7 +203,11 @@ function headersArray(headers: Readonly<Record<string, string>>): HarHeader[] {
   );
 }
 
-export async function replayByFetch(page: Page, replay: Replay): Promise<() => Promise<void>> {
+export async function replayByFetch(
+  page: Page,
+  replay: Replay,
+  held: () => boolean = () => false
+): Promise<() => Promise<void>> {
   const session = await page.context().newCDPSession(page);
   let stopped = false;
   const ignoreAClosedTarget = () => undefined;
@@ -255,7 +260,7 @@ export async function replayByFetch(page: Page, replay: Replay): Promise<() => P
       session
         .send("Fetch.fulfillRequest", { requestId, ...fetchFulfilment(fulfilment, asked) })
         .catch(ignoreAClosedTarget);
-    const answer = replayedAnswer(replay.har, asked);
+    const answer = replayedAnswer(replay.har, asked, held());
     switch (answer.kind) {
       case "build-poll": {
         const entry = await entryScript(page);

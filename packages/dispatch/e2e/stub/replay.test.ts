@@ -3,9 +3,10 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { chromium } from "@playwright/test";
+import { chromium, type Page } from "@playwright/test";
 
 import { type HarLookup, harLookup, type LookedUp } from "./har-lookup";
+import { HELD_WRITE, HELD_WRITES, holdReadMarks, holdsInTheReplay } from "./held-writes";
 import {
   type Har,
   type HarEntry,
@@ -25,7 +26,10 @@ import {
   FETCHED_ROUTES,
   type Fulfilment,
   fetchFulfilment,
+  type Replay,
   type Replayed,
+  replayByFetch,
+  replayByRoute,
   replayedAnswer,
 } from "./replay";
 
@@ -658,5 +662,204 @@ describe("the replay answers what Playwright's routeFromHAR answered, from every
     });
     expect(fetchFulfilment({ body: "", status: 418 }, asked).responsePhrase).toBe("I'm a teapot");
     expect(fetchFulfilment({ body: "", status: 509 }, asked).responsePhrase).toBe("Unknown");
+  });
+});
+
+type Handler = (route: unknown) => unknown;
+
+function fakePage() {
+  const routes: { readonly handler: Handler; readonly pattern: unknown }[] = [];
+  const paused: ((event: unknown) => Promise<void>)[] = [];
+  const sent: [string, unknown][] = [];
+  const context = {
+    newCDPSession: async () => ({
+      detach: async () => undefined,
+      on: (name: string, listener: (event: unknown) => Promise<void>) => {
+        if (name === "Fetch.requestPaused") paused.push(listener);
+      },
+      send: async (method: string, params: unknown) => {
+        sent.push([method, params]);
+      },
+    }),
+  };
+  const page = {
+    context: () => context,
+    route: async (pattern: unknown, handler: Handler) => {
+      routes.push({ handler, pattern });
+    },
+  } as unknown as Page;
+  return { page, paused, routes, sent };
+}
+
+const ORIGIN = header("Origin", "http://dispatch.stub");
+
+function routedRequest(method: string, url: string) {
+  const calls: [string, unknown][] = [];
+  const request = {
+    headersArray: async () => [ORIGIN],
+    isNavigationRequest: () => false,
+    method: () => method,
+    postDataBuffer: () => (method === "GET" ? null : Buffer.from("{}")),
+    url: () => url,
+  };
+  const route = {
+    abort: async () => void calls.push(["abort", undefined]),
+    continue: async () => void calls.push(["continue", undefined]),
+    fallback: async () => void calls.push(["fallback", undefined]),
+    fulfill: async (answer: unknown) => void calls.push(["fulfill", answer]),
+    request: () => request,
+  };
+  return { calls, route };
+}
+
+describe("a stub page holds its read marks in the replay, as holdReadMarks holds them with route.fulfill", () => {
+  const heldUrls = [at("/me/threads/t1/read"), at("/me/agents/a1/state")];
+  const writes = ["POST", "PUT", "PATCH", "DELETE"];
+  const recorded: Har = {
+    ...crafted,
+    log: {
+      ...crafted.log,
+      entries: heldUrls.flatMap((url) => [
+        made("GET", url, 200),
+        made("POST", url, 204, { sent: "{}" }),
+      ]),
+    },
+  };
+
+  const routeFulfilAnswers = async () => {
+    const { page, routes } = fakePage();
+    await holdReadMarks(page);
+    expect(routes.map(({ pattern }) => pattern)).toEqual([...HELD_WRITES]);
+    const answers = new Map<string, [string, unknown][]>();
+    for (const url of heldUrls) {
+      for (const method of [...writes, "GET"]) {
+        const matching = routes.filter(({ pattern }) => urlMatches(url, pattern));
+        expect(matching.length, url).toBe(1);
+        const routed = routedRequest(method, url);
+        await matching[0]?.handler(routed.route);
+        answers.set(`${method} ${url}`, routed.calls);
+      }
+    }
+    return answers;
+  };
+
+  const replayedAnswers = async (held: boolean) => {
+    const replay: Replay = { har: recorded, refuse: () => undefined };
+    const byRoute = fakePage();
+    await replayByRoute(byRoute.page, replay, undefined, () => held);
+    const byFetch = fakePage();
+    await replayByFetch(byFetch.page, replay, () => held);
+    const answers = new Map<
+      string,
+      { byFetch: [string, unknown][]; byRoute: [string, unknown][] }
+    >();
+    for (const url of heldUrls) {
+      for (const method of [...writes, "GET"]) {
+        const routed = routedRequest(method, url);
+        await byRoute.routes[0]?.handler(routed.route);
+        byFetch.sent.length = 0;
+        for (const listener of byFetch.paused) {
+          await listener({
+            networkId: "n",
+            request: {
+              headers: { Origin: ORIGIN.value },
+              method,
+              postDataEntries:
+                method === "GET" ? undefined : [{ bytes: Buffer.from("{}").toString("base64") }],
+              url,
+            },
+            requestId: "r",
+            resourceType: "XHR",
+          });
+        }
+        answers.set(`${method} ${url}`, { byFetch: [...byFetch.sent], byRoute: routed.calls });
+      }
+    }
+    return answers;
+  };
+
+  test("the URLs the replay holds are the URLs holdReadMarks routes", () => {
+    const urls = [
+      ...heldUrls,
+      at("/me/threads/t1/read?x=1"),
+      at("/me/threads/a/b/read"),
+      at("/me/threads//read"),
+      at("/me/threads/t1/reads"),
+      at("/me/threads/t1/read/"),
+      at("/me/agents/a1/state/x"),
+      at("/me/agents/a1"),
+      "http://dispatch.stub/api/v2/me/threads/t1/read",
+      "http://dispatch.stub/x/api/v1/me/agents/a1/state",
+    ];
+    const routed = urls.map((url) => HELD_WRITES.some((glob) => urlMatches(url, glob)));
+    expect(routed).toContain(true);
+    expect(routed).toContain(false);
+    expect(urls.map((url) => HELD_WRITE.test(url))).toEqual(routed);
+  });
+
+  test("off a stub row, holdReadMarks answers every write to both patterns with route.fulfill's 503 and lets GET fall back", async () => {
+    const answers = await routeFulfilAnswers();
+    for (const url of heldUrls) {
+      for (const method of writes) {
+        expect(answers.get(`${method} ${url}`), `${method} ${url}`).toEqual([
+          [
+            "fulfill",
+            {
+              body: '{"code":"TEST_REFUSED","error":"test refusal"}',
+              contentType: "application/json",
+              status: 503,
+            },
+          ],
+        ]);
+      }
+      expect(answers.get(`GET ${url}`), url).toEqual([["fallback", undefined]]);
+    }
+  });
+
+  test("on a stub page, both transports give each held write route.fulfill's answer, and GET still goes to the replay", async () => {
+    const stub = fakePage();
+    let holding = false;
+    holdsInTheReplay(stub.page, () => {
+      holding = true;
+    });
+    await holdReadMarks(stub.page);
+    expect(holding).toBe(true);
+    expect(stub.routes).toEqual([]);
+    const fulfilled = await routeFulfilAnswers();
+    const held = await replayedAnswers(true);
+    const unheld = await replayedAnswers(false);
+    for (const url of heldUrls) {
+      for (const method of writes) {
+        const key = `${method} ${url}`;
+        const [[how, answer] = ["none", undefined]] = fulfilled.get(key) ?? [];
+        expect(how, key).toBe("fulfill");
+        const fetched = fetchFulfilment(answer as Fulfilment, { headers: [ORIGIN], url });
+        expect(fetched.responseCode, key).toBe(503);
+        expect(fetched.responseHeaders, key).toContainEqual({
+          name: "content-type",
+          value: "application/json",
+        });
+        expect(Buffer.from(fetched.body, "base64").toString(), key).toBe(
+          '{"code":"TEST_REFUSED","error":"test refusal"}'
+        );
+        expect(held.get(key), key).toEqual({
+          byFetch: [["Fetch.fulfillRequest", { requestId: "r", ...fetched }]],
+          byRoute: [["fulfill", answer]],
+        });
+        expect(unheld.get(key), key).not.toEqual(held.get(key));
+      }
+      const get = held.get(`GET ${url}`);
+      expect(get, url).toEqual(unheld.get(`GET ${url}`));
+      expect(get?.byRoute, url).toEqual([["fulfill", expect.objectContaining({ status: 200 })]]);
+    }
+  });
+
+  test("a page of a stub row that no replay answers cannot hold its read marks", async () => {
+    const stub = fakePage();
+    holdsInTheReplay(stub.page, () => undefined);
+    const other = fakePage();
+    const unanswered = { ...other.page, context: () => stub.page.context() } as unknown as Page;
+    await expect(holdReadMarks(unanswered)).rejects.toThrow("no replay answers it");
+    expect(other.routes).toEqual([]);
   });
 });
