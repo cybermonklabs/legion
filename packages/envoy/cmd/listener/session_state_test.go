@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -348,5 +350,304 @@ func TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass(t *te
 	d.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{})
 	if got, want := maxAge(), (90 * time.Minute).String(); got != want {
 		t.Fatalf("session_max_age after one pass = %s, want the %s another process set", got, want)
+	}
+}
+
+func TestRound3LegacySessionResponseBytes(t *testing.T) {
+	t.Parallel()
+	d, now := stalledSessionsRig(t)
+	now.mu.Lock()
+	now.at = time.Unix(1700000000, 0)
+	now.mu.Unlock()
+	register(t, d, "ses_b", session.SessionEntry{MachineID: "machine", Host: "host", Title: "review", Dir: "/tree/b", SelfSubscribed: true})
+	now.advance(90 * time.Second)
+	register(t, d, "ses_a", session.SessionEntry{MachineID: "machine", Title: "build", Dir: "/tree/a", Capabilities: []string{"probe"}})
+	server := httptest.NewServer(v1Routes(t, d))
+	defer server.Close()
+	for _, tc := range []struct {
+		name, query string
+		ids         []string
+	}{
+		{"default", "", []string{"ses_a"}},
+		{"include", "?include=unresponsive", []string{"ses_a", "ses_b"}},
+		{"legacy_selectors", "?ids=ses_b,ses_a,ses_a&title=rev&dir=%2Ftree&include=unresponsive", []string{"ses_b"}},
+		{"empty_ids", "?ids=", []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, err := server.Client().Get(server.URL + "/v1/sessions" + tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if response.StatusCode != 200 || response.Header.Values("Envoy-Total") != nil || response.Header.Values("Link") != nil {
+				t.Fatalf("status %d, headers %v, body %s", response.StatusCode, response.Header, body)
+			}
+			var rows []struct {
+				ID string `json:"session_id"`
+			}
+			if err := json.Unmarshal(body, &rows); err != nil || rows == nil {
+				t.Fatalf("expected JSON array, received %s (%v)", body, err)
+			}
+			var got []string
+			for _, row := range rows {
+				got = append(got, row.ID)
+			}
+			if !slices.Equal(got, tc.ids) {
+				t.Fatalf("got sessions %v, want %v", got, tc.ids)
+			}
+			t.Logf("legacy-body %s %q", tc.name, body)
+		})
+	}
+}
+
+func TestRound3SessionListAboveBoundAndIgnoredTokens(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	for i := 1001; i > 0; i-- {
+		register(t, d, fmt.Sprintf("ses_%04d", i), session.SessionEntry{MachineID: "box"})
+	}
+	server := httptest.NewServer(v1Routes(t, d))
+	defer server.Close()
+	for _, tc := range []struct {
+		name, query string
+		count       int
+		total       string
+	}{
+		{"unlimited", "?page_token=%ZZ&page_token=something&unknown=%ZZ", 1001, ""},
+		{"limit_1000", "?limit=1000&page_token=%ZZ&page_token=something", 1000, "1001"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, err := server.Client().Get(server.URL + "/v1/sessions" + tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			var rows []struct {
+				ID string `json:"session_id"`
+			}
+			if response.StatusCode != 200 {
+				body, _ := io.ReadAll(response.Body)
+				t.Fatalf("GET %s returned %d: %s", tc.query, response.StatusCode, body)
+			}
+			if err := json.NewDecoder(response.Body).Decode(&rows); err != nil {
+				t.Fatal(err)
+			}
+			wantTotals := []string{tc.total}
+			if tc.total == "" {
+				wantTotals = nil
+			}
+			if len(rows) != tc.count || !slices.Equal(response.Header.Values("Envoy-Total"), wantTotals) || response.Header.Values("Link") != nil {
+				t.Fatalf("rows=%d, Envoy-Total=%q, Link=%q; want %d rows, totals %q and no Link",
+					len(rows), response.Header.Values("Envoy-Total"), response.Header.Values("Link"), tc.count, wantTotals)
+			}
+			for i, row := range rows {
+				if want := fmt.Sprintf("ses_%04d", i+1); row.ID != want {
+					t.Fatalf("row %d = %q, want %q", i, row.ID, want)
+				}
+			}
+			t.Logf("rows=%d, Envoy-Total=%q, no Link", len(rows), response.Header.Values("Envoy-Total"))
+		})
+	}
+}
+
+func TestRound3UnknownPrivateProjectsWithPrivateTopicOnVisibleRow(t *testing.T) {
+	t.Parallel()
+	now := &stateClock{}
+	rig := newPrivateRigWith(t, privateRigOptions{now: now.Now})
+	rig.makePrivate(t, "PRIV")
+	for i, id := range []string{"ses_a", "ses_b"} {
+		register(t, rig.deps, id, session.SessionEntry{MachineID: fmt.Sprintf("box-%d", i+1), Projects: []string{"INFRA"}})
+	}
+	if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: "ses_b", MachineID: "box-2"}, []string{privTopic}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the session with the private topic to appear in the interest copy", func() bool {
+		interest, found := rig.deps.registry.Cached("ses_b")
+		return found && slices.Contains(interest.Topics, privTopic)
+	})
+	allowed := rig.personToken("ses_priv_reader", "INFRA", "PRIV")
+	control := rig.call(t, http.MethodGet, allowed, "/v1/sessions?ids=ses_a,ses_b", "")
+	if rows := listed(t, control); len(rows) != 2 || !slices.Contains(rows["ses_b"].Topics, privTopic) {
+		t.Fatalf("control must see both sessions and ses_b's private topic: %s", control.Body.String())
+	}
+	reader := rig.personToken("ses_reader", "INFRA")
+	control = rig.call(t, http.MethodGet, reader, "/v1/sessions?ids=ses_a,ses_b", "")
+	if rows := listed(t, control); len(rows) != 2 || slices.Contains(rows["ses_b"].Topics, privTopic) {
+		t.Fatalf("reader should see both sessions and have ses_b's private topic withheld: %s", control.Body.String())
+	}
+	now.advance(time.Hour)
+	if _, readable := rig.private.current(); readable {
+		t.Fatal("control failed to expire the private-project list")
+	}
+	for _, query := range []string{"", "?limit=1", "?limit=2", "?machine=box-1", "?exclude_ids=ses_b", "?ids=ses_a"} {
+		response := rig.call(t, http.MethodGet, reader, "/v1/sessions"+query, "")
+		if query == "?ids=ses_a" {
+			if rows := listed(t, response); len(rows) != 1 || rows["ses_a"].SessionID != "ses_a" {
+				t.Errorf("legacy selector control should show the safe row: %s", response.Body.String())
+			}
+			t.Logf("query %q returned %d and showed only ses_a", query, response.Code)
+			continue
+		}
+		var problem struct {
+			Code   string `json:"code"`
+			Reason string `json:"reason"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil {
+			t.Fatalf("GET /v1/sessions%s returned invalid error JSON: %s (%v)", query, response.Body.String(), err)
+		}
+		header := response.Header()
+		retry := header.Values("Retry-After")
+		t.Logf("query %q returned %d, code=%q, reason=%q, Retry-After=%q", query, response.Code, problem.Code, problem.Reason, retry)
+		if response.Code != 503 || problem.Code != "private_projects_unknown" || problem.Reason != "private_projects_unknown" ||
+			!slices.Equal(retry, []string{"1"}) || header.Values("Envoy-Total") != nil || header.Values("Link") != nil {
+			t.Errorf("GET /v1/sessions%s = %d %v %s, want 503 private_projects_unknown with Retry-After: 1 and no total or link",
+				query, response.Code, header, response.Body.String())
+		}
+	}
+}
+
+type round3ListClock struct {
+	clock.Timeouts
+	entered chan struct{}
+	release <-chan struct{}
+	once    sync.Once
+}
+
+func (c *round3ListClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	c.once.Do(func() {
+		close(c.entered)
+		<-c.release
+	})
+	return c.Timeouts.WithTimeout(ctx, d)
+}
+
+func TestRound3SessionListSnapshotSurvivesRegistrationAndDeparture(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	for _, id := range []string{"ses_leaving", "ses_staying"} {
+		register(t, d, id, session.SessionEntry{MachineID: "box"})
+	}
+	awaitSessionCopy(t, d, "ses_leaving", "ses_staying")
+	resume, release := newRelease(t)
+	pause := &round3ListClock{Timeouts: clock.Real(), entered: make(chan struct{}), release: resume}
+	mux := http.NewServeMux()
+	mux.Handle("/v1/sessions", sessionsHandler(pause, d.registry, d.sessions, nil, nil))
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	defer release()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.URL+"/v1/sessions", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type readResult struct {
+		response *http.Response
+		err      error
+	}
+	answered := make(chan readResult, 1)
+	go func() {
+		response, err := server.Client().Do(request)
+		answered <- readResult{response, err}
+	}()
+	testwait.Receive(t, "the list request to reach the visibility timeout after reading the session copy", pause.entered)
+	if err := d.sessions.Delete(testwait.Context(t), "ses_leaving"); err != nil {
+		t.Fatal(err)
+	}
+	register(t, d, "ses_new", session.SessionEntry{MachineID: "box"})
+	awaitSessionCopy(t, d, "ses_new", "ses_staying")
+	release()
+	before := testwait.Receive(t, "the original list request to answer", answered)
+	if before.err != nil {
+		t.Fatal(before.err)
+	}
+	check := func(response *http.Response, want []string) {
+		t.Helper()
+		rows := readFilteredQuery[[]listenerwire.SessionInfo](t, response, "/v1/sessions", http.StatusOK)
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.SessionID)
+		}
+		if !slices.Equal(ids, want) || response.Header.Values("Envoy-Total") != nil || response.Header.Values("Link") != nil {
+			t.Fatalf("rows=%v, headers=%v, want %v and neither Envoy-Total nor Link", ids, response.Header, want)
+		}
+		t.Logf("rows=%v, no Envoy-Total or Link", ids)
+	}
+	check(before.response, []string{"ses_leaving", "ses_staying"})
+	check(getSessions(t, server, "/v1/sessions"), []string{"ses_new", "ses_staying"})
+}
+
+func TestRound3SessionListQueryBoundaryAtHTTP(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	register(t, d, "ses_a", session.SessionEntry{MachineID: "box", Title: "work;limit=1"})
+	register(t, d, "ses_b", session.SessionEntry{MachineID: "box", Title: "other"})
+	server := httptest.NewServer(v1Routes(t, d))
+	defer server.Close()
+	for _, tc := range []struct {
+		name, query string
+		wantStatus  int
+		wantKey     string
+		wantTotal   string
+	}{
+		{"at_10000", strings.Repeat("ignored=1&", 9999) + "limit=1", 200, "", "2"},
+		{"over_10000_with_limit", "limit=1&" + strings.Repeat("ignored=1&", 9999) + "ignored=1", 400, "", ""},
+		{"over_10000_with_only_unknown_keys", strings.Repeat("ignored=1&", 10000) + "ignored=1", 400, "", ""},
+		{"strict_key_after_raw_semicolon", "dir=x;limit=1", 400, "limit", ""},
+		{"machine_after_raw_semicolon", "title=x;mach%69ne=box", 400, "machine", ""},
+		{"subagents_before_raw_semicolon", "subagents=false;title=x", 400, "subagents", ""},
+		{"untitled_after_raw_semicolon", "ignored=x;untitled=false&limit=1", 400, "untitled", ""},
+		{"exclude_ids_before_raw_semicolon", "exclude_ids=ses_a;title=x", 400, "exclude_ids", ""},
+		{"machine_malformed_value", "machine=%ZZ", 400, "machine", ""},
+		{"exclude_ids_malformed_element", "exclude_ids=ses_a,%ZZ", 400, "exclude_ids", ""},
+		{"duplicate_decoded_exclude_ids", "exclude_ids=ses_a&exclude%5Fids=ses_b", 400, "exclude_ids", ""},
+		{"encoded_semicolon_in_legacy_value", "title=work%3Blimit%3D1&limit=1", 200, "", "1"},
+		{"legacy_malformed_value", "dir=%ZZ&limit=1", 200, "", "2"},
+		{"negative_limit_from_values", (listenerwire.SessionsQuery{Limit: -1}).Values().Encode(), 400, "limit", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.URL+"/v1/sessions?"+tc.query, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := server.Client().Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if response.StatusCode != tc.wantStatus {
+				t.Fatalf("status=%d, body=%s, want status=%d", response.StatusCode, body, tc.wantStatus)
+			}
+			if response.Header.Values("Link") != nil || response.Header.Get("Envoy-Total") != tc.wantTotal {
+				t.Fatalf("headers=%v, want total=%q and no Link", response.Header, tc.wantTotal)
+			}
+			if tc.wantStatus == 400 {
+				var refusal listenerwire.APIError
+				if err := json.Unmarshal(body, &refusal); err != nil || refusal.Error == "" {
+					t.Fatalf("refusal=%s (%v), want a JSON error", body, err)
+				}
+				if tc.wantKey == "" {
+					var fields map[string]json.RawMessage
+					if err := json.Unmarshal(body, &fields); err != nil || fields["expected"] != nil {
+						t.Fatalf("refusal=%s (%v), want no expected field", body, err)
+					}
+				} else if !slices.Equal(refusal.Expected, []string{tc.wantKey}) {
+					t.Fatalf("refusal=%s, want expected=%q", body, tc.wantKey)
+				}
+				t.Logf("status=%d, error=%q, expected=%q", response.StatusCode, refusal.Error, refusal.Expected)
+				return
+			}
+			var rows []listenerwire.SessionInfo
+			if err := json.Unmarshal(body, &rows); err != nil || len(rows) != 1 || rows[0].SessionID != "ses_a" {
+				t.Fatalf("rows=%s (%v), want ses_a only", body, err)
+			}
+			t.Logf("status=%d, session=%s, total=%q", response.StatusCode, rows[0].SessionID, tc.wantTotal)
+		})
 	}
 }
