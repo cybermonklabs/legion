@@ -8,7 +8,8 @@
 -- earlier release left in that Sandbox: a Sandbox is named for its issue, so only a release in the same cluster and
 -- namespace can have deleted the one the earlier release left.
 --
--- An older daemon neither reads nor writes the column. The way back drops it; run it with the daemon stopped.
+-- An older daemon neither reads nor writes the column. The way back drops it; run it with every daemon of the
+-- database stopped.
 --
 -- begin;
 -- alter table project_releases drop column if exists cluster;
