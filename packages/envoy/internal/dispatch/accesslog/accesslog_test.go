@@ -30,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -1035,6 +1036,19 @@ func TestCallerAnswersWhatTheAuthLayerNoted(t *testing.T) {
 		t.Errorf("Caller of the request's context Detached masks = %+v, want %+v", detached, anonymous)
 	}
 	carries(t, line(t, logged), `caller_kind=session`, `caller=session-0123456789abcdef`)
+}
+
+func TestAFieldThatACallerWroteHoldsNoPartOfACredential(t *testing.T) {
+	t.Parallel()
+	for _, planted := range credentialformtest.Planteds(t) {
+		opening := planted.Text[:4]
+		for before := range fieldBytes + 1 {
+			sent := strings.Repeat("a", before) + " " + planted.Text + " " + strings.Repeat("b", fieldBytes)
+			if kept := Clip(sent); strings.Contains(kept, opening) || strings.Contains(kept, "Secret") {
+				t.Fatalf("%s behind %d bytes is logged as %q", planted.Name, before, kept)
+			}
+		}
+	}
 }
 
 func TestClipIsWhatTheRequestLineLogs(t *testing.T) {

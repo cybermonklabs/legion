@@ -17,8 +17,6 @@ const latin1, keptLatin1 = "dispatch/1.4.0 (caf\xe9)", "dispatch/1.4.0 (caf\uFFF
 
 var longLatin1, keptLongLatin1 = strings.Repeat("a", 254) + "\xe9" + strings.Repeat("b", 45), strings.Repeat("a", 254)
 
-var keptLongSession = strings.Repeat("a", 254) + "b"
-
 func request(method, path, agent string) *http.Request {
 	r := httptest.NewRequest(method, path, nil)
 	if agent != "" {
@@ -76,7 +74,7 @@ func TestFromRouteNamesItsRouteTheCallerAndTheUserAgent(t *testing.T) {
 			fields{"/api/v1/search", "user", keptLatin1, "", keptLatin1}},
 		{"a caller id and a User-Agent of 300 bytes that are not UTF-8", searchorigin.V1SearchResults, "/api/v1/search/results",
 			accesslog.KindSession, longLatin1, longLatin1,
-			fields{"/api/v1/search/results", "session", keptLongLatin1, keptLongSession, keptLongLatin1}},
+			fields{"/api/v1/search/results", "session", keptLongLatin1, keptLongLatin1, keptLongLatin1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := row.route.String(); got != row.path {
@@ -137,7 +135,7 @@ func TestForAnswerRunNamesTheAnswererAndTheAskingClient(t *testing.T) {
 			fields{"answerer", "user", keptLatin1, "", keptLatin1}},
 		{"a caller id and a User-Agent of 300 bytes that are not UTF-8", "/api/v2/going-requests",
 			accesslog.KindSession, longLatin1, longLatin1,
-			fields{"answerer", "session", keptLongLatin1, keptLongSession, keptLongLatin1}},
+			fields{"answerer", "session", keptLongLatin1, keptLongLatin1, keptLongLatin1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			origin := served(request(http.MethodPost, row.path, row.agent), row.kind, row.id, searchorigin.ForAnswerRun)

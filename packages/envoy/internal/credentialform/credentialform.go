@@ -172,6 +172,10 @@ const maskCutReads = 16 << 10
 // other part of text in memory.
 func MaskCut(text string, limit int) (masked string, cut bool) {
 	read := upTo(text, maskCutReads)
+	if !MayHold(read) {
+		masked = upTo(read, limit)
+		return strings.Clone(masked), len(masked) < len(text)
+	}
 	spans := Spans(read)
 	if len(read) < len(text) {
 		for _, form := range begunForms {

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch's log and its search records mask the known credentials in a field that a caller writes,
+  such as a path or a `User-Agent`, before they cut it to 256 bytes. Before, a token that the cut
+  split kept its start in the line, and a search record kept a whole one.
+time: 2026-12-31T17:30:00Z
+custom:
+    Issue: INFRA-7350

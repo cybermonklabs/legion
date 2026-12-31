@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -2122,14 +2123,12 @@ func pageBuild(route string, r *http.Request) string {
 	return r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
 }
 
-// Clip cuts caller-written text to fieldBytes, dropping a rune the cut splits. It is the line's
-// cut of every field a caller wrote, exported so a store that keeps such text beside the line (a
-// search's record: its caller id and its client) keeps what the line names: byte for byte for text
-// a database column can store, and with each run of bytes that are not UTF-8, and each U+0000,
-// replaced before the cut (searchorigin).
+// Clip masks each credential of a known form in caller-written text and then cuts the text to
+// fieldBytes, dropping a rune the cut splits. It is the line's cut of every field a caller wrote,
+// exported so a store that keeps such text beside the line (a search's record: its caller id and its
+// client) keeps what the line names: byte for byte for text a database column can store, and with
+// each run of bytes that are not UTF-8, and each U+0000, replaced before the cut (searchorigin).
 func Clip(text string) string {
-	if len(text) <= fieldBytes {
-		return text
-	}
-	return strings.ToValidUTF8(text[:fieldBytes], "")
+	text, _ = credentialform.MaskCut(text, fieldBytes)
+	return text
 }
