@@ -37,6 +37,10 @@ Six things start a read:
   A newer status may have been lost in the gap, so the record counts the old one for nothing until something newer than the gap proves it.
   The repair reads each such status by its context, with the number `12` as its `need`; the recovery's own reads carry `11`.
   These reads wait while the gap can still grow and until the receipts of its range are matched.
+  A gap can no longer grow once the intake has applied a copy that was published after the loss was last seen (`gap_to`), or once a fetch of the intake found nothing: the pass closes the gap in the first case, the intake in the second.
+  Where every copy that nothing had read has expired and none comes, a gap ends with the next copy, since an empty stream alone does not end it.
+  A loss after that is a gap of its own, and each status older than it is read again.
+  While one copy stays open for longer than the stream keeps copies, the intake can record that loss again after each pass, with a row and an ERROR line of its own; no status is read again for it.
   A status whose own receipt nothing has answered is left to the recovery.
   Their 24 hours count from the first pass that finds such a status after the gap.
   A status at a merge group's head is not read: only a newer status of its context ends that hold.
@@ -386,8 +390,9 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci repair: report the objects that gave up` and `dispatch ci repair: list the owed objects` (ERROR): a database or broker read failed, so the pass leaves that part out and the next one tries again.
 
-- `dispatch ci repair: a read of the owed objects ran out of time, so the pass goes on without it` (WARNING): a statement on the view `ci_repair_needs` reached its limit (`limit_seconds`), and the next pass tries again.
-  Where `read` is `due`, the pass reads no object that the record proves owed and does not look at the reads after a gap.
+- `dispatch ci repair: a read of the owed objects ran out of time, so the pass goes on without it` (WARNING): a statement on the view `ci_repair_needs` or on the gaps reached its limit (`limit_seconds`), and the next pass tries again.
+  Where `read` is `gap_ends`, a gap that the intake is past stays open, so this pass reads no status that a gap holds.
+  Where it is `due`, the pass reads no object that the record proves owed and does not look at the reads after a gap.
   Where it is `gap_reads`, the pass reads no status that a gap holds.
   Where it is `gave_up`, the gauge of the objects that gave up keeps its last value, and a new give-up is not logged and owes no check states until a later pass reads it.
 
@@ -406,7 +411,7 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 - A proven prefix with incomplete receipt coverage writes the ERROR line of a gap, `dispatch ci intake: messages left the stream before Dispatch read them`, with reason `receipt_window_incomplete`.
   The durable cursor records that outcome before Dispatch writes the line.
 
-- `dispatch ci repair: the reads after a gap started`: a recorded gap is closed and holds a commit status at the head of an open pull request; `heads` counts those heads.
+- `dispatch ci repair: the reads after a gap started`: a recorded gap can no longer grow and holds a commit status at the head of an open pull request; `heads` counts those heads.
   While the gap can still grow the repair reads nothing for it and writes no line, so only the gap's own ERROR line shows that time.
 
 - `dispatch ci repair: the reads after a gap ended`: no such status is owed a read any more; `heads` counts the heads of open pull requests that the gap still holds, and the line is an ERROR where any is left.

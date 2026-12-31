@@ -606,7 +606,7 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 	}{
 		{name: "the list of what is due", slow: []string{readOfDue}, lock: viewLock, toPublish: true,
 			reads: []string{lost}, left: []string{unsettled, held}, gaveUp: 2, gaveUpLog: 1},
-		{name: "the note of a gap's reads", slow: []string{readOfGapReads}, lock: gapsLock, toPublish: true,
+		{name: "the end of a gap and the note of its reads", slow: []string{readOfGapEnds, readOfGapReads}, lock: gapsLock, toPublish: true,
 			reads: []string{lost, unsettled}, left: []string{held}, gaveUp: 2, gaveUpLog: 1},
 		{name: "the objects that gave up", slow: []string{readOfGaveUp}, lock: viewLock, fromPublish: true,
 			reads: []string{lost, unsettled, held}, gaveUp: 1, marked: 1},
@@ -693,7 +693,7 @@ func TestASlowReadOfTheNeedsStopsNothingElseInAPass(t *testing.T) {
 			}
 			rig.wantGaveUp("after the next pass", 2, 1)
 			rig.holds("after the next pass", marked, 1)
-			for _, read := range []string{readOfDue, readOfGapReads, readOfGaveUp} {
+			for _, read := range []string{readOfGapEnds, readOfDue, readOfGapReads, readOfGaveUp} {
 				rig.wantTimeouts(read, slices.Contains(row.slow, read))
 			}
 		})

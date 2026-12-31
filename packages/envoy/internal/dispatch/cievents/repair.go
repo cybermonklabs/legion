@@ -175,6 +175,9 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	stop := ctx
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	if err := s.endGaps(ctx); err != nil && !errors.Is(err, errNeedsReadLimit) {
+		s.log().Error("dispatch ci repair: end the gaps that the intake is past", "error", err)
+	}
 	needs, err := s.listNeeds(ctx)
 	if err != nil && !errors.Is(err, errNeedsReadLimit) {
 		s.log().Error("dispatch ci repair: list the owed objects", "error", err)

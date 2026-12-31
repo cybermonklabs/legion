@@ -37,6 +37,12 @@ func (rig *needsRig) gap(epoch int64, to time.Time, closed bool) {
 		values ($1, 1, 1, $2::timestamptz - interval '10 minutes', $2::timestamptz, case when $3 then $2::timestamptz end)`, epoch, to, closed)
 }
 
+func (rig *needsRig) intakeAt(applied, behindSince time.Time) {
+	rig.t.Helper()
+	rig.exec(`update ci_event_positions set last_applied_published_at = $1, behind_since = $2 where durable = $3 and worker = 0`,
+		applied, behindSince, copyPositionKey(cievidence.CopiesStream))
+}
+
 func (rig *needsRig) heldByGap(sha, context string) bool {
 	rig.t.Helper()
 	return slices.ContainsFunc(readHead(rig.t, rig.pool, testRepo, sha).Touching(context), byLaneGap)
@@ -80,9 +86,10 @@ func githubFailure(context string) needAnswer {
 
 // After a recorded gap of the lane, the repair asks GitHub once for each status that the gap holds at
 // an open pull request's head, by its context's name. Two of three contexts at open heads are older
-// than the gap. A status at a merge-group head and one at a closed pull request's head stay unread. A
-// gap that is still open starts nothing, and an open gap of an older epoch stops nothing. A server
-// error and an answer without the context are asked again, and the status stays held until GitHub
+// than the gap. A status at a merge-group head and one at a closed pull request's head stay unread.
+// Nothing starts until the intake has applied a copy from after the gap's end: one from that very moment
+// is not enough, a copy from before it that is handed back and stays open changes nothing, and an open
+// gap of an older epoch stops nothing. A server error and an answer without the context are asked again, and the status stays held until GitHub
 // answers it. A new process goes on with what is left. One line says that the reads started and one that
 // they ended, each with its number of heads. A second gap asks each context again, and one line ends
 // the reads of both, also where the second holds nothing.
@@ -116,10 +123,11 @@ func TestAGapStartsOneReadOfEachOlderStatusAtAnOpenHead(t *testing.T) {
 		rig.set(firstRead, serverError, needAnswer{status: http.StatusOK, body: statusContextAnswer("")}, githubFailure("ci/old"))
 		rig.set(secondRead, githubFailure("ci/old"))
 
-		rig.wantPass("while the gap is open", mins(32), nil, nil)
-		rig.exec(`update ci_event_gaps set closed_at = gap_to where stream_epoch = $1`, rig.epoch)
+		rig.intakeAt(mins(30), mins(30))
+		rig.wantPass("while the intake is at the gap's end", mins(32), nil, nil)
+		rig.intakeAt(mins(31), mins(31))
 		started := []string{"INFO started 2"}
-		rig.wantPass("once the gap is closed", mins(33), []string{firstRead, secondRead}, started)
+		rig.wantPass("once the intake is past the gap's end", mins(33), []string{firstRead, secondRead}, started)
 		rig.apply()
 		if !rig.heldByGap(first, "ci/old") || rig.heldByGap(second, "ci/old") {
 			t.Fatal("after an error for the first head and GitHub's status for the second, want the first held alone")
@@ -148,6 +156,19 @@ func TestAGapStartsOneReadOfEachOlderStatusAtAnOpenHead(t *testing.T) {
 			rig.epoch).Scan(&from, &to); err != nil || !from.Equal(mins(33)) || !to.Equal(mins(61)) {
 			t.Errorf("the gap's reads stand from %s to %s (%v), want %s to %s", from, to, err, mins(33), mins(61))
 		}
+	})
+
+	t.Run("a copy from before the gap's end stays open", func(t *testing.T) {
+		t.Parallel()
+		rig := open(t, first)
+		rig.gap(rig.epoch, mins(30), false)
+		rig.set(firstRead, githubFailure("ci/old"))
+		if _, err := rig.js.Publish(cievidence.CopiesSubjectPrefix+"octo-org.octo-repo.check_run.completed", []byte("copy")); err != nil {
+			t.Fatal(err)
+		}
+		rig.position(0, mins(32), mins(33))
+		rig.intakeAt(mins(32), mins(20))
+		rig.wantPass("while later copies are applied", mins(33), []string{firstRead}, []string{"INFO started 1"})
 	})
 
 	ends := func(t *testing.T, rig *needsRig, want ...bool) {

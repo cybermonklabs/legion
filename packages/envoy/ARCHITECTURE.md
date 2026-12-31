@@ -1006,6 +1006,10 @@ The four share one module, which pins their dependency versions, and one image; 
   it deletes and changes none of them, because deleting a consumer of an interest-retention stream can remove its unread messages.
   Do not delete the first two as a repair either: each of those lanes stops until an operator creates its consumer again.
   Only the intake writes the CI record: the repair (`internal/dispatch/cievents/repair.go`, run by the delivery reconcile's pass) reads from GitHub each object that a later event proves owed, each commit status of an open pull request's head that a recorded gap in the lane holds, and each object whose copy is proved lost, and publishes GitHub's answer on the lane for the intake to apply, so a repair and a delivery of one object are ordered by the record's one rule, never by which arrives first.
+  The pass closes a recorded gap once the intake has applied a copy that was published after it (`endGaps`), because the intake itself closes one only after a fetch that brought nothing.
+  Under steady deliveries no fetch may be empty for hours, and until the gap is closed its statuses go unread and the next loss widens it.
+  The update compares `gap_to` in its own `where`: it waits for the intake's lock on the row, and a loss that the intake records meanwhile must keep the gap open.
+  The copy must be later than `gap_to`, not as late, because a stream that went back within its epoch gives the gap and the intake's position one time.
   A completed job failure can reach the daemon before the suite settles, including a whole-suite job a check's map names.
   `check.state_changed` carries that failure as evidence without making it the check's verdict.
   A plan, step or role-holder change can change whether an absent-job result counts.

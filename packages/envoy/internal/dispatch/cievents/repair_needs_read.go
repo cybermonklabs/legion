@@ -22,13 +22,15 @@ import (
 const stuckAfter = 2 * time.Minute
 
 // CIRepairNeedsReadLimit is the statement_timeout of each of the three statements of a pass that read
-// ci_repair_needs. The view's cost grows with the record, and after each of these reads the pass has
-// lost objects to read, so at the limit it goes on without the answer.
+// ci_repair_needs, and of the one before them that ends gaps. The view's cost grows with the record,
+// and after each of these statements the pass has lost objects to read, so at the limit it goes on
+// without the answer.
 const CIRepairNeedsReadLimit = 20 * time.Second
 
 const needsReadOverrun = 5 * time.Second
 
 const (
+	readOfGapEnds  = "gap_ends"
 	readOfDue      = "due"
 	readOfGapReads = "gap_reads"
 	readOfGaveUp   = "gave_up"
@@ -43,8 +45,8 @@ type needsReads struct {
 
 func (s *RepairStep) registerNeedsReads(registry *metrics.Registry) {
 	s.needsReads.timeouts = registry.NewCounter("envoy_dispatch_ci_repair_needs_read_timeouts_total",
-		"Reads of the view of the owed CI objects that a pass of the CI repair went on without, as they reached their limit, by read")
-	for _, read := range []string{readOfDue, readOfGapReads, readOfGaveUp} {
+		"Statements on the owed CI objects and on the gaps that a pass of the CI repair went on without, as they reached their limit, by read")
+	for _, read := range []string{readOfGapEnds, readOfDue, readOfGapReads, readOfGaveUp} {
 		s.needsReads.timeouts.Declare([2]string{"read", read})
 	}
 }

@@ -15,12 +15,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/webhooktest"
 )
@@ -211,4 +215,117 @@ func TestACommitsOwedSuiteIsReadThoughA404WasTheLastAnswer(t *testing.T) {
 	if !r.storedRun(kept).held {
 		t.Errorf("the record lacks run %d of the listed suite: %+v", kept, r.head(sha))
 	}
+}
+
+// A status of an open head is older than a loss of copies, and copies of another commit come without end: no fetch of
+// the copies is ever empty, as each waits a minute. While the intake has applied only copies from before the loss was
+// seen, two losses are one gap and the status is not read. After a copy from later it is read once and the gap is
+// closed. The next loss is a gap of its own, and the status is read once more. Mutants: only an empty fetch closes a gap;
+// a copy with a number after the last lost one closes it.
+func TestAGapEndsWhileCopiesKeepComing(t *testing.T) {
+	t.Parallel()
+	r := newHeardRig(t)
+	sha, at := repairSHA(134), time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	r.openHead(134, sha)
+	r.set("graphql ci/old", http.StatusOK, fmt.Sprintf(
+		`{"data":{"repository":{"object":{"status":{"context":{"context":"ci/old","state":"FAILURE","createdAt":%q,"creator":null}}}}}}`, githubTime(at)))
+	reads := func() (n int) {
+		for _, read := range r.readStatuses() {
+			if read.SHA == sha && read.Context == "ci/old" {
+				n++
+			}
+		}
+		return n
+	}
+	gaps := func() []string {
+		t.Helper()
+		rows, err := r.pool.Query(t.Context(), `select format('%s-%s %s', first_seq, last_seq, case when closed_at is null then 'open' else 'closed' end)
+			from ci_event_gaps order by id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	var heard int64
+	arrive := func() uint64 {
+		t.Helper()
+		heard++
+		suite := 70100 + heard
+		r.hear(contracts.GithubCheckRun, fmt.Sprintf("another-commit-%d", heard), withSuiteCreated(
+			runSeed{id: 71100 + heard, suite: suite, sha: repairSHA(135), status: "completed", conclusion: "success", at: at}.delivery("completed"), suite, at), http.StatusOK)
+		return r.lastSequence(cievidence.CopiesStream)
+	}
+	lose := func() (lost uint64, stop func()) {
+		t.Helper()
+		lost = arrive()
+		if err := r.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: arrive()}); err != nil {
+			t.Fatal(err)
+		}
+		lane := -1
+		stop = r.startDedicatedWith(func() *ciIntakeTuning {
+			tuning := shortCIIntakeWaits()
+			if lane++; dedicatedCILanes[lane].stream == cievidence.CopiesStream {
+				tuning.fetchWait = time.Minute
+			}
+			return tuning
+		})
+		r.awaitCopiesAndReceipts()
+		return lost, stop
+	}
+	want := func(when string, wantReads int, wantGaps ...string) {
+		t.Helper()
+		if gotReads, gotGaps := reads(), gaps(); gotReads != wantReads || !slices.Equal(gotGaps, wantGaps) {
+			t.Fatalf("%s the status was read %d times and the gaps are %q, want %d and %q\n%s", when, gotReads, gotGaps, wantReads, wantGaps, r.stepLogs.String())
+		}
+	}
+	passesWithoutANewCopy := func() {
+		t.Helper()
+		testwait.Until(t, "the receipts of the lost range to be matched", func() (string, bool) {
+			r.runRepair()
+			var waiting bool
+			err := r.pool.QueryRow(t.Context(), `select exists (select 1 from ci_loss_recovery where phase = 'waiting')`).Scan(&waiting)
+			return fmt.Sprintf("%v\n%s", err, r.stepLogs.String()), err == nil && !waiting
+		})
+		r.runRepair()
+	}
+	passesUntilRead := func(n int) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("read %d of the status while copies come", n), func() (string, bool) {
+			arrive()
+			r.runRepair()
+			return fmt.Sprintf("gaps %q\n%s", gaps(), r.stepLogs.String()), reads() >= n
+		})
+		r.awaitCopiesAndReceipts()
+		r.awaitFloor(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, r.lastSequence(testnatsstream.NotificationsStream))
+	}
+
+	stop := r.startDedicated()
+	status := ciEnvelope(contracts.GithubStatusKind, "old-status", receiptStatusBody(sha, "ci/old", "success", at))
+	status.Topic = contracts.GitHubCICopyReferenceStreamSubject(status.Topic)
+	if ack, err := r.js.PublishMsg(ciMessage(t, status)); err != nil || ack.Stream != cievidence.CopiesStream {
+		t.Fatalf("publish the old status: %+v, %v", ack, err)
+	}
+	r.awaitCopiesAndReceipts()
+	stop()
+
+	first, stop := lose()
+	passesWithoutANewCopy()
+	want("behind the first loss", 0, fmt.Sprintf("%d-%d open", first, first))
+	stop()
+	second, stop := lose()
+	passesWithoutANewCopy()
+	want("behind the second loss", 0, fmt.Sprintf("%d-%d open", first, second))
+	passesUntilRead(1)
+	ended := fmt.Sprintf("%d-%d closed", first, second)
+	want("past the second loss", 1, ended)
+	stop()
+	third, _ := lose()
+	passesWithoutANewCopy()
+	want("behind the third loss", 1, ended, fmt.Sprintf("%d-%d open", third, third))
+	passesUntilRead(2)
+	want("past the third loss", 2, ended, fmt.Sprintf("%d-%d closed", third, third))
 }
