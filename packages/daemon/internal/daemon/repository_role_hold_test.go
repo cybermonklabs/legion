@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func roleHeadReads(github *roleFileGitHub, branch string) int {
@@ -85,7 +86,7 @@ func TestARateLimitedRoleHeadIsHeldForGitHubsWholeWait(t *testing.T) {
 			if !errors.As(err, &refused) || refused.Status != tc.status {
 				t.Fatalf("a launch with no earlier copy inside the wait = %v, want GitHub's %d", err, tc.status)
 			}
-			if until := start.Add(tc.wait).UTC().Format(time.RFC3339); tc.exact && !strings.Contains(err.Error(), "reads it again after "+until) {
+			if until := start.Add(tc.wait).UTC().Format(time.RFC3339); tc.exact && !strings.Contains(err.Error(), until) {
 				t.Errorf("the held refusal = %q, want it to name %s, when the wait ends", err, until)
 			}
 			now = start.Add(tc.wait)
@@ -124,7 +125,7 @@ func TestConcurrentLaunchesDuringARateLimitShareOneRoleHeadRead(t *testing.T) {
 		text string
 		err  error
 	}
-	check := func(phase string, results []result) {
+	check := func(phase string, end time.Time, results []result) {
 		t.Helper()
 		for _, got := range results {
 			switch got.role {
@@ -134,13 +135,13 @@ func TestConcurrentLaunchesDuringARateLimitShareOneRoleHeadRead(t *testing.T) {
 				}
 			default:
 				var refused *githubrest.Answer
-				if !errors.As(got.err, &refused) || refused.Status != http.StatusForbidden || !strings.Contains(got.err.Error(), "reads it again after") {
-					t.Errorf("%s: an implementer launch with no earlier copy = %q, %v; want GitHub's held 403", phase, got.text, got.err)
+				if !errors.As(got.err, &refused) || refused.Status != http.StatusForbidden || !strings.Contains(got.err.Error(), end.UTC().Format(time.RFC3339)) {
+					t.Errorf("%s: an implementer launch with no earlier copy = %q, %v; want GitHub's 403 held until %s", phase, got.text, got.err, end.UTC().Format(time.RFC3339))
 				}
 			}
 		}
 	}
-	burst := func(before func()) []result {
+	burst := func(releaseInFlight func()) []result {
 		var wg sync.WaitGroup
 		out := make(chan result, 2*launches)
 		base := nowCalls.Load()
@@ -154,7 +155,7 @@ func TestConcurrentLaunchesDuringARateLimitShareOneRoleHeadRead(t *testing.T) {
 				}()
 			}
 		}
-		if before != nil {
+		if releaseInFlight != nil {
 			deadline := time.Now().Add(20 * time.Second)
 			for nowCalls.Load() < base+2*launches && time.Now().Before(deadline) {
 				time.Sleep(time.Millisecond)
@@ -163,14 +164,15 @@ func TestConcurrentLaunchesDuringARateLimitShareOneRoleHeadRead(t *testing.T) {
 				t.Errorf("only %d of %d launches reached the head while its read was in flight", got, 2*launches)
 			}
 			files.mu.Lock()
-			inFlight := files.heads[files.branchKey(widgets, "main")]
+			loading := files.heads[files.branchKey(widgets, "main")]
+			stillLoading := loading != nil && loading.expires.IsZero()
 			files.mu.Unlock()
-			if inFlight == nil || !inFlight.expires.IsZero() {
+			if !stillLoading {
 				t.Errorf("the launches reached the head after its read in flight ended")
 			}
-			before()
+			releaseInFlight()
 		}
-		wg.Wait()
+		testwait.Returns(t, "the burst of launches", wg.Wait)
 		close(out)
 		var results []result
 		for got := range out {
@@ -180,6 +182,8 @@ func TestConcurrentLaunchesDuringARateLimitShareOneRoleHeadRead(t *testing.T) {
 	}
 
 	inFlight, release := make(chan struct{}), make(chan struct{})
+	releaseInFlight := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseInFlight)
 	github.mu.Lock()
 	github.duringHeadRead = func() {
 		close(inFlight)
@@ -191,21 +195,22 @@ func TestConcurrentLaunchesDuringARateLimitShareOneRoleHeadRead(t *testing.T) {
 		got, err := files.read(context.Background(), widgets, "main", claim.RoleTester)
 		first <- result{claim.RoleTester, got.Text, err}
 	}()
-	<-inFlight
-	waiting := burst(func() { close(release) })
-	check("waiting on the read in flight", append(waiting, <-first))
+	testwait.Receive(t, "the first launch's head read in flight", inFlight)
+	waiting := burst(releaseInFlight)
+	heldUntil := start.Add(40 * time.Minute)
+	check("waiting on the read in flight", heldUntil, append(waiting, testwait.Receive(t, "the first launch's answer", first)))
 	if got := roleHeadReads(github, "main") - 1; got != 1 {
 		t.Fatalf("%d launches during one head read in flight brought the head reads during the limit to %d, want 1", 2*launches+1, got)
 	}
 
 	clock.Store(int64(35 * time.Minute))
-	check("held", burst(nil))
+	check("held", heldUntil, burst(nil))
 	if got := roleHeadReads(github, "main") - 1; got != 1 {
 		t.Fatalf("%d concurrent launches inside the hold brought the head reads during the limit to %d, want 1", 2*launches, got)
 	}
 
 	clock.Store(int64(40 * time.Minute))
-	check("at the end of the hold", burst(nil))
+	check("at the end of the hold", start.Add(50*time.Minute), burst(nil))
 	if got := roleHeadReads(github, "main") - 1; got != 2 {
 		t.Fatalf("%d concurrent launches at the end of the hold brought the head reads during the limit to %d, want 2", 2*launches, got)
 	}
