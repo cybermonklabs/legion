@@ -545,6 +545,36 @@ func TestWithdrawJobRefusesMissingIndex(t *testing.T) {
 	}
 }
 
+// Spec v32 line 516: a withdrawal that finds no index object creates none. `publish --test --withdraw`
+// finds the generation in one bucket and must report the other bucket, which has no index, as that
+// bucket's failure without writing an index there.
+func TestFixtureWithdrawalRefusesBucketWithoutIndex(t *testing.T) {
+	fake, store := newPublicationStore(t)
+	engine := publicationEngine()
+	sources := codegraphbases.Sources{Revision: 1, Sources: []codegraphbases.Source{
+		{RepositoryID: publicationRepositoryID, Repo: publicationRepo, DefaultBranch: "main"},
+	}}
+	for _, bucket := range []string{publicationWest, publicationCentral} {
+		fake.putJSON(bucket, codegraphbases.SourcesObjectName, sources, fake.now())
+	}
+	entry := publishFixture(t, store, publicationWest, publicationEntry(1, 1, fake.now()), "database")
+	consumer := codegraphbases.Consumer{Objects: *store, Buckets: codegraphbases.BucketPair{
+		"us-west1": publicationWest, "us-central1": publicationCentral,
+	}}
+	err := consumer.WithdrawFixture(t.Context(), publicationRepo, engine.Hash, entry.Generation)
+	if _, indexed := fake.object(publicationCentral, publicationIndex(engine)); indexed {
+		t.Fatalf("withdrawal created an index in %s, which had none (error %v)", publicationCentral, err)
+	}
+	if !errors.Is(err, storage.ErrObjectNotExist) || !strings.Contains(err.Error(), publicationCentral+":") || strings.Contains(err.Error(), publicationWest+":") {
+		t.Fatalf("withdrawal returned %v, want object-not-exist for %s alone", err, publicationCentral)
+	}
+	// Control: the bucket that holds the index records the withdrawal.
+	index := readPublicationIndex(t, store, publicationWest, engine)
+	if !reflect.DeepEqual(index.Withdrawn, []string{entry.Generation}) || len(index.Entries) != 1 || !index.Entries[0].Withdrawn {
+		t.Fatalf("%s index after withdrawal = %+v, want %s withdrawn", publicationWest, index, entry.Generation)
+	}
+}
+
 func TestStoredIndexReadRefusesMisCasedEntries(t *testing.T) {
 	t.Parallel()
 	fake, store := newPublicationStore(t)
