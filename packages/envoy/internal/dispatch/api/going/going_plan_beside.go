@@ -68,7 +68,7 @@ const goingDetachedStatement = `select
 			and coalesce((e.payload->'anchor'->>'orphaned')::boolean, false) and e.actor->'act'->>'run' = $2))`
 
 const goingReopenedStatement = `select exists (select 1 from comments c join comments root on root.id = c.reply_to
-	join events e on e.issue_key = root.issue_key and e.type = 'comment.reopened' and e.payload->>'id' = root.id::text
+	join events e on (e.issue_key = root.issue_key or e.artifact_id = root.artifact_id) and e.type = 'comment.reopened' and e.payload->>'id' = root.id::text
 	where c.id = $1::uuid and not root.resolved and e.actor->'act'->>'run' = $2)`
 
 func goingDetachedField(field string, count int) []goingplan.UndoField {

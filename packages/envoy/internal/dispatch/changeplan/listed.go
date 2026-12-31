@@ -18,7 +18,7 @@ const (
 )
 
 type entry struct {
-	id, called, shownAs, about string
+	id, slug, called, shownAs, about string
 	names                      []string
 }
 
@@ -122,7 +122,11 @@ func (f *filler) parentValues(name, noun string) ([]string, int, error) {
 	}
 	switch noun {
 	case "issue":
-		if keys := issueKeys(f.said); len(keys) != 0 {
+		keys, err := f.ofKnownProjects(issueKeys(f.said))
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(keys) != 0 {
 			return keys, 0, nil
 		}
 		if f.page.Issue != "" {
@@ -133,7 +137,7 @@ func (f *filler) parentValues(name, noun string) ([]string, int, error) {
 		if err != nil {
 			return nil, 0, err
 		}
-		for _, key := range issueKeys(f.said) {
+		for _, key := range knownKeys(issueKeys(f.said), f.projects) {
 			if project, _, _ := strings.Cut(key, "-"); !slices.Contains(named, project) {
 				named = append(named, project)
 			}
@@ -213,7 +217,7 @@ func describedEntry(id string, item map[string]any, list goingapi.Operation, par
 	label := firstText(item, []string{list.Label})
 	slug := firstText(item, []string{"slug"})
 	opening := firstText(item, []string{"body", "question", "markdown", "description", "summary"})
-	e := entry{id: id, called: goingapi.Called(list, item, ""), shownAs: goingapi.Called(list, item, parent)}
+	e := entry{id: id, slug: slug, called: goingapi.Called(list, item, ""), shownAs: goingapi.Called(list, item, parent)}
 	switch {
 	case e.called == "" && opening != "":
 		e.called = "“" + cut(opening, calledRunes) + "”"
@@ -335,11 +339,34 @@ func (f *filler) settleListed(s slot, found *finding) bool {
 		chosen, sure = found.named(f.said)
 	}
 	if !sure {
+		chosen, sure = found.onPage(f.page.Path)
+	}
+	if !sure {
 		return false
 	}
 	f.path[s.name] = chosen.id
 	f.showAs(s.name, chosen.shown())
 	return true
+}
+
+func (found *finding) onPage(page string) (entry, bool) {
+	last := page[strings.LastIndex(page, "/")+1:]
+	for _, e := range found.entries {
+		if last != "" && e.slug == last {
+			return e, true
+		}
+	}
+	return entry{}, false
+}
+
+func (f *filler) ofKnownProjects(keys []string) ([]string, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	if err := f.loadProjects(); err != nil {
+		return nil, err
+	}
+	return knownKeys(keys, f.projects), nil
 }
 
 func (f *filler) showAs(name, words string) {

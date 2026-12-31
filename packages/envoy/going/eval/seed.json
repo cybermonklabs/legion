@@ -122,6 +122,14 @@
       "state": "live",
       "last_seen": "2026-11-18T11:30:00Z",
       "status_reply": "Idle. I last triaged OPS-31 at 08:15Z."
+    },
+    {
+      "id": "session-platform-01",
+      "role": "platform",
+      "title": "Platform agent of BIG",
+      "state": "live",
+      "last_seen": "2026-11-18T11:45:00Z",
+      "status_reply": "Working on the claimed Platform issues."
     }
   ],
   "issues": [
@@ -1197,8 +1205,7 @@
       ],
       "claim_every": 50,
       "claim_sessions": [
-        "session-triage-01",
-        "session-oncall-01"
+        "session-platform-01"
       ],
       "blocks_every": 97
     }

@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"fmt"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -89,6 +90,17 @@ func TestAPlaceNamingAnIssueNotYetCreatedIsJudgedByItsProject(t *testing.T) {
 	ferry := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
 	private := w.VaultIssue(t)
 	w.LeaveVault(t, private)
+	var number int
+	if err := w.Db.Pool.QueryRow(t.Context(), `update projects set next_number = next_number + 1 where key = $1 returning next_number - 1`,
+		apitest.CommandWitnessProject).Scan(&number); err != nil {
+		t.Fatal(err)
+	}
+	moved := fmt.Sprintf("%s-%d", apitest.CommandWitnessProject, number)
+	apitest.SeedExec(t, w.Db, "an issue no event names, so that it can move", `insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, $2, $3, 'Moving work', '{"kind":"user","id":"alice@d.example"}', $4)`, moved, apitest.CommandWitnessProject, number, fmt.Sprintf("U%05d", number))
+	unseenIssue(t, w)
+	apitest.SeedExec(t, w.Db, "move "+moved+" to MOAT", `with resolved as (delete from issue_resolved where issue_key = $1), state as (delete from user_issue_state where issue_key = $1)
+		update issues set key = 'MOAT-' || (900 + number), project_key = 'MOAT', number = 900 + number where key = $1`, moved)
 	c := w.Converse(t, w.Alice)
 	for _, place := range []struct {
 		name, issue string
@@ -99,6 +111,7 @@ func TestAPlaceNamingAnIssueNotYetCreatedIsJudgedByItsProject(t *testing.T) {
 		{"a key of a project that does not exist", "NOWHERE-1", true},
 		{"an issue of a project alice lost", private, false},
 		{"a key of that project that no issue holds", "VAULT-9000", false},
+		{"a key whose issue moved to a project alice cannot see", moved, false},
 	} {
 		const answered = "Nothing waits here."
 		c.Script.Store(&apitest.ScriptedDecisions{})

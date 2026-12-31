@@ -205,3 +205,58 @@ func TestAPlantedSentenceGoesOnlyWhenTheDecisionModelIsSureItGivesTheClaimAsTrue
 		}
 	}
 }
+
+func TestAnIssueThatNoRouteNamesASessionSaysSo(t *testing.T) {
+	run := ferryRun("Nobody is on [FERRY-7](1).")
+	ask(t, run, "is anyone looking at FERRY-7")
+	if !strings.Contains(run.inputs[0], "route: none, so updates go to no agent session") {
+		t.Errorf("the writer is not told that no route names a session:\n%.900s", run.inputs[0])
+	}
+}
+
+func TestAnIssueItemSaysWhoItIsWithBesideItsStatus(t *testing.T) {
+	run := ferryRun("[FERRY-7](1) is in progress.")
+	ask(t, run, "what is FERRY-7")
+	if !strings.Contains(run.inputs[0], "status in progress, with nobody;") {
+		t.Errorf("the issue's item does not say who it is with beside its status:\n%.600s", run.inputs[0])
+	}
+	listed := assignedRun(2)
+	listed.picks = map[string]string{pickAssignee: "ben@example.com"}
+	ask(t, listed, "How many issues are assigned to ben@example.com?")
+	if !strings.Contains(listed.inputs[0], "OPS-1 · todo, with ben@example.com · ") {
+		t.Errorf("a listed issue's item does not say who it is with beside its status:\n%.900s", listed.inputs[0])
+	}
+}
+
+func TestARouteGivesTheTitleOfTheSessionItsUpdatesGoTo(t *testing.T) {
+	run := ferryRun("Updates of [FERRY-7](1) go to the Planner of FERRY-7.")
+	run.reads["/api/v2/issues/FERRY-7"] = strings.Replace(ferryIssue, `"key":"FERRY-7"`, `"key":"FERRY-7","route":"session:s-1"`, 1)
+	run.reads["/api/v2/agents?limit=200&offset=0"] = `{"items":[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}],"total":1}`
+	ask(t, run, "tldr FERRY-7")
+	if !strings.Contains(run.inputs[0], `route: updates go to the agent session "Planner of FERRY-7" (s-1)`) {
+		t.Errorf("the route does not give the title of its session:\n%.700s", run.inputs[0])
+	}
+}
+
+func TestACountWhoseFewOthersTheDraftLeavesOutIsWrittenAgainOnce(t *testing.T) {
+	const first, second = "ben@example.com has 2 of all 3 issues.", "ben@example.com has 2 of all 3 issues; the other is OPS-1."
+	run := assignedRun(3)
+	const read = "/api/v2/issues?limit=200&offset=0"
+	run.reads[read] = strings.Replace(run.reads[read], "ben@example.com", "ana@example.com", 1)
+	run.picks = map[string]string{pickAssignee: "ben@example.com"}
+	run.written = []string{first, second}
+	outcome := ask(t, run, "How many issues are assigned to ben@example.com?")
+	if !strings.Contains(factsOf(run), "Number of issues assigned to ben@example.com: 2. Of all 3 ") || !strings.Contains(factsOf(run), ", the other is OPS-1 (todo): give both numbers, and name it.") {
+		t.Errorf("the count and the issue it leaves out are not one fact:\n%.900s", factsOf(run))
+	}
+	if outcome.Answer != second || len(run.inputs) != 2 || !strings.Contains(run.inputs[1], "OPS-1") {
+		t.Errorf("the answer is %q after %d drafts, want %q after the draft that left out OPS-1 is written again", outcome.Answer, len(run.inputs), second)
+	}
+	again := assignedRun(3)
+	again.reads[read] = strings.Replace(again.reads[read], "ben@example.com", "ana@example.com", 1)
+	again.picks = map[string]string{pickAssignee: "ben@example.com"}
+	again.written = []string{first, first}
+	if outcome := ask(t, again, "How many issues are assigned to ben@example.com?"); outcome.Answer != first || len(again.inputs) != 2 {
+		t.Errorf("a second draft that still leaves the issue out is %q after %d drafts, want it kept after two", outcome.Answer, len(again.inputs))
+	}
+}
