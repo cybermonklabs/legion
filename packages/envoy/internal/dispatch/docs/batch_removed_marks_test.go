@@ -13,7 +13,6 @@ import (
 func underSparseBatch(t *testing.T, tree *pmdoc.Node, use func(sparse *sparseBatch, before string) error) {
 	t.Helper()
 	service := &Service{}
-	service.startBlockWork()
 	write := &liveWrite{}
 	write.scope = &blockWorkScope{service: service, write: write}
 	markdown, _, layout, err := pmdoc.RenderWithLayout(tree)
