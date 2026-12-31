@@ -1686,3 +1686,7 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 		t.Fatalf("unauthenticated large body status = %d body=%s, want %d", response.Code, response.Body.String(), http.StatusUnauthorized)
 	}
 }
+
+func watchQuietDocuments(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service) {
+	testserver.AddQuietServer(atEnd, database, &testserver.QuietServer{Served: served, Documents: documents})
+}
