@@ -491,7 +491,8 @@ func TestReceiptPreservesObservationsBesideUnavailableInput(t *testing.T) {
 			rows, stderr := invoke(t, 2, args...)
 			wantOutcomes(t, rows, "PASS", "passed", "UNKNOWN", status)
 			if !reflect.DeepEqual(rows[0]["current_files"], []any{files[0]}) ||
-				!reflect.DeepEqual(rows[1]["current_files"], []any{files[1]}) || !strings.Contains(stderr, files[1]) {
+				!reflect.DeepEqual(rows[1]["current_files"], []any{files[0], files[1]}) ||
+				!reflect.DeepEqual(rows[1]["missing_current_tests"], []any{skippedCase}) || !strings.Contains(stderr, files[1]) {
 				t.Fatalf("the receipt lost evidence or the missing source: %v / %q", rows, stderr)
 			}
 		})
@@ -642,7 +643,8 @@ func TestReceiptMultipleLogs(t *testing.T) {
 	pairFailure := packageLog(newPackage, "fail", eventLine("run", newPackage, failedCase)+
 		caseLog(newPackage, failingChild, "fail")+eventLine("fail", newPackage, failedCase))
 	rowsWithFailure, failedFiles, _ := compareFixture(t, 2, defaultMap(), passing, pairFailure)
-	wantOutcomes(t, rowsWithFailure, "UNKNOWN", "ambiguous-observation", "PASS", "passed")
+	wantOutcomes(t, rowsWithFailure, "UNKNOWN", "ambiguous-observation", "UNKNOWN", "ambiguous-observation")
+	wantCurrentOmission(t, rowsWithFailure[1], skippedCase, failedFiles)
 	witnesses, _ := rowsWithFailure[0]["observed_current_failures"].([]any)
 	if len(witnesses) != 2 ||
 		witnesses[0].(map[string]any)["test"] != failedCase ||
@@ -653,21 +655,37 @@ func TestReceiptMultipleLogs(t *testing.T) {
 	failed := packageLog(newPackage, "fail", caseLog(newPackage, failedCase, "fail"))
 	duplicate := packageLog(newPackage, "fail", caseLog(newPackage, failedCase, "fail")+
 		caseLog(newPackage, failedCase, "pass")+caseLog(newPackage, skippedCase, "pass"))
-	for _, logs := range [][]string{{passing, failed}, {duplicate}} {
-		rows, _, _ := compareFixture(t, 2, defaultMap(), logs...)
-		wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "PASS", "passed")
-	}
+	rows, failedFiles, _ := compareFixture(t, 2, defaultMap(), passing, failed)
+	wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "UNKNOWN", "ambiguous-observation")
+	wantCurrentOmission(t, rows[1], skippedCase, failedFiles)
+	rows, _, _ = compareFixture(t, 2, defaultMap(), duplicate)
+	wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "PASS", "passed")
 	joined, _, _ := compareFixture(t, 2, defaultMap(), passing+failed)
 	wantOutcomes(t, joined, "UNKNOWN", "ambiguous-observation", "UNKNOWN", "unproven-current-run")
-	rows, _, _ := compareFixture(t, 2, defaultMap(), passing, eventLine("start", newPackage, ""))
+	rows, _, _ = compareFixture(t, 2, defaultMap(), passing, eventLine("start", newPackage, ""))
 	wantOutcomes(t, rows, "UNKNOWN", "incomplete-package", "UNKNOWN", "incomplete-package")
-	rows, files, _ := compareFixture(t, 0, defaultMap(),
+	args, files := comparisonArgs(t, defaultMap(),
 		packageLog(newPackage, "pass", caseLog(newPackage, failedCase, "pass")),
 		packageLog(newPackage, "pass", caseLog(newPackage, skippedCase, "pass")))
+	args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "./..."})
+	rows, _ = invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+	wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "UNKNOWN", "ambiguous-observation")
+	wantCurrentOmission(t, rows[0], failedCase, files)
+	wantCurrentOmission(t, rows[1], skippedCase, files)
+	records[0].Args = []string{"go", "test", "-json", "-count=1", "-run", "^" + failedCase + "$", "./..."}
+	records[1].Args = []string{"go", "test", "-json", "-count=1", "-run", "^" + skippedCase + "$", "./..."}
+	rows, _ = invokeRaw(t, 0, withRunEvidence(t, args, records)...)
 	wantOutcomes(t, rows, "PASS", "passed", "PASS", "passed")
 	if !reflect.DeepEqual(rows[0]["current_files"], []any{files[0]}) || !reflect.DeepEqual(rows[1]["current_files"], []any{files[1]}) {
 		t.Fatalf("log identities were not kept separate: %v", rows)
 	}
+
+	observed := packageLog(newPackage, "fail", caseLog(newPackage, failedCase, "fail")+caseLog(newPackage, skippedCase, "skip"))
+	omitted := packageLog(newPackage, "pass", caseLog(newPackage, passedCase, "pass"))
+	rows, files, _ = compareFixture(t, 1, defaultMap(), observed, omitted)
+	wantOutcomes(t, rows, "FAIL", "failed", "SKIP", "skipped")
+	wantCurrentOmission(t, rows[0], failedCase, files)
+	wantCurrentOmission(t, rows[1], skippedCase, files)
 }
 
 func TestReceiptMalformedAndReusedInput(t *testing.T) {
@@ -1006,7 +1024,12 @@ func TestReceiptPreservesTerminalEventsWhenRunsDisagree(t *testing.T) {
 			caseLog(newPackage, child, "skip")+eventLine("pass", newPackage, failedCase)),
 		packageLog(newPackage, "fail", caseLog(newPackage, failedCase, "fail")),
 	}
-	rows, files, _ := compareFixture(t, 2, defaultMap(), logs...)
+	args, files := comparisonArgs(t, defaultMap(), logs...)
+	args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "./..."})
+	for i := 1; i < len(records); i++ {
+		records[i].Args = []string{"go", "test", "-json", "-count=1", "-run", "^" + failedCase + "$", "./..."}
+	}
+	rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
 	wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "PASS", "passed")
 	events, _ := rows[0]["observed_current_terminals"].([]any)
 	want := []struct{ file, test, verdict string }{
@@ -1128,7 +1151,7 @@ func TestReceiptDistinguishesSelectedLeafFromExcludedWhenAncestorSkips(t *testin
 			records[0].Args = append(slices.Clone(command), tc.selector, ".")
 			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
 			wantOutcomes(t, rows, tc.verdict, tc.status, "UNKNOWN", "absent-mapping")
-			if tc.name == "selected-missing-after-parent-pass" {
+			if tc.verdict == "UNKNOWN" {
 				wantCurrentOmission(t, rows[0], leaf, files)
 			}
 			if tc.terminal == "skip" && tc.verdict == "UNKNOWN" {
@@ -1396,6 +1419,7 @@ func TestReceiptReadsTheArchiveFailureWithoutAnOptionalLocalCopy(t *testing.T) {
 		caseLog(newPackage, child, "fail")+eventLine("fail", newPackage, failedCase))
 	args, files := comparisonArgs(t, defaultMap(), passingCandidate(), failed)
 	args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "./..."})
+	records[1].Args = []string{"go", "test", "-json", "-count=1", "-run", "^" + failedCase + "$", "./..."}
 	args = withRunEvidence(t, args, records)
 	remove := slices.Index(args, files[1]) - 1
 	args = slices.Delete(args, remove, remove+2)

@@ -14,7 +14,6 @@ CAPTURE = Path(__file__).resolve().with_name('capture.py')
 PACKAGE = 'internal/dispatch/api/tests'
 IMPORT_PATH = 'github.com/sjawhar/envoy/' + PACKAGE
 
-# Redirect only the fixed managed archive path. Git, Go and the receipt writer run normally.
 LOCAL_LAUNCH = '''
 from pathlib import Path
 import runpy

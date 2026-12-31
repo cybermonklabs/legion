@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"go/version"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -673,38 +674,31 @@ func (r *packageRun) passedTree(pkg, name string) bool {
 		r.invocation.coversTree(name)
 }
 
-func missingSelectedReplacementTests(runs []*packageRun, pkg string, approval replacement) []string {
-	scopes := slices.Clone(approval.requiredTests)
-	for _, replacement := range approval.replacesSubtests {
-		scopes = append(scopes, replacement)
+func missingSelectedTests(runs []*packageRun, target testID, terminals []observedTerminal) ([]string, []string) {
+	known := map[string]bool{target.name: true}
+	for _, terminal := range terminals {
+		if strings.HasPrefix(terminal.Test, target.name+"/") {
+			known[terminal.Test] = true
+		}
 	}
-	known := make(map[string]bool)
+	missing := make(map[string]bool)
+	var files []string
 	for _, run := range runs {
-		for _, scope := range scopes {
-			if !run.passedTree(pkg, scope) {
-				continue
-			}
-			known[scope] = true
-			parent := run.tests[scope]
-			for name, child := range run.tests {
-				if strings.HasPrefix(name, scope+"/") && child.start > parent.start && child.end < parent.end &&
-					child.problem() == "" && run.selected[testID{pkg, name}] {
-					known[name] = true
-				}
+		if !run.complete() || !run.invocation.packages[target.pkg] {
+			continue
+		}
+		omitted := false
+		for name := range known {
+			if o := run.tests[name]; (o == nil || o.start == 0) && run.invocation.selectsTest(name) {
+				missing[name] = true
+				omitted = true
 			}
 		}
-	}
-	var missing []string
-	for name := range known {
-		for _, run := range runs {
-			if run.invocation.selectsTest(name) && run.tests[name] == nil {
-				missing = append(missing, name)
-				break
-			}
+		if omitted {
+			files = append(files, run.file)
 		}
 	}
-	slices.Sort(missing)
-	return missing
+	return slices.Sorted(maps.Keys(missing)), files
 }
 
 func currentOutcome(packages map[string][]*packageRun, target testID, historical []string, approval replacement, renamed bool, result *row) {
@@ -712,7 +706,8 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
 	prefix := target.name + "/"
 	var found []*packageRun
 	incomplete := false
-	for _, r := range packages[target.pkg] {
+	runs := packages[target.pkg]
+	for _, r := range runs {
 		if !r.complete() {
 			incomplete = true
 			files = append(files, r.file)
@@ -741,10 +736,6 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
 			}
 		}
 	}
-	if len(files) > 0 {
-		slices.Sort(files)
-		result.CurrentFiles = slices.Compact(files)
-	}
 	if len(found) == 0 {
 		switch {
 		case incomplete:
@@ -754,42 +745,58 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
 		default:
 			result.CurrentStatus = "missing-observation"
 		}
-		return
 	}
-	if len(found) != 1 {
-		if !incomplete {
-			var complete *row
-			consistent := true
-			for _, run := range found {
-				observation := row{Verdict: "UNKNOWN", Equivalence: result.Equivalence}
-				currentRunOutcome(run, target, historical, approval, renamed, false, &observation)
-				switch {
-				case observation.Verdict == "PASS":
-					complete = &observation
-				case observation.ObservedCurrentVerdict == "" && (observation.CurrentStatus == "missing-replacement-observation" ||
-					observation.CurrentStatus == "missing-historical-subtest" || observation.CurrentStatus == "filtered-current-test"):
-				default:
-					consistent = false
+	terminals := observedTerminals(runs, target)
+	missing, omittedFiles := missingSelectedTests(runs, target, terminals)
+	files = append(files, omittedFiles...)
+	if len(files) > 0 {
+		slices.Sort(files)
+		result.CurrentFiles = slices.Compact(files)
+	}
+	switch {
+	case len(found) == 0:
+		result.MissingCurrentTests = missing
+		return
+	case len(found) == 1:
+		currentRunOutcome(found[0], target, historical, approval, renamed, incomplete, result)
+		if result.Verdict != "PASS" || len(missing) == 0 {
+			result.MissingCurrentTests = append(result.MissingCurrentTests, missing...)
+			slices.Sort(result.MissingCurrentTests)
+			result.MissingCurrentTests = slices.Compact(result.MissingCurrentTests)
+			if result.Verdict == "UNKNOWN" {
+				result.ObservedCurrentFailures = observedFailures(terminals)
+				if skip, ok := found[0].selectedAncestorSkip(target); ok {
+					result.ObservedCurrentVerdict = skip.Verdict
+					result.ObservedCurrentTerminals = terminals
 				}
 			}
-			if complete != nil && consistent {
-				result.MissingCurrentTests = missingSelectedReplacementTests(found, target.pkg, approval)
-				if len(result.MissingCurrentTests) == 0 {
-					result.Verdict, result.CurrentStatus = complete.Verdict, complete.CurrentStatus
-					result.Equivalence = complete.Equivalence
-					return
-				}
+			return
+		}
+	case !incomplete && len(missing) == 0:
+		var passing *row
+		consistent := true
+		for _, run := range found {
+			observation := row{Verdict: "UNKNOWN", Equivalence: result.Equivalence}
+			currentRunOutcome(run, target, historical, approval, renamed, false, &observation)
+			switch {
+			case observation.Verdict == "PASS":
+				passing = &observation
+			case observation.ObservedCurrentVerdict == "" && (observation.CurrentStatus == "missing-replacement-observation" ||
+				observation.CurrentStatus == "missing-historical-subtest" || observation.CurrentStatus == "filtered-current-test"):
+			default:
+				consistent = false
 			}
 		}
-		result.CurrentStatus = "ambiguous-observation"
-		result.ObservedCurrentTerminals = observedTerminals(found, target)
-		result.ObservedCurrentFailures = observedFailures(result.ObservedCurrentTerminals)
-		return
+		if passing != nil && consistent {
+			result.Verdict, result.CurrentStatus, result.Equivalence = passing.Verdict, passing.CurrentStatus, passing.Equivalence
+			return
+		}
 	}
-	currentRunOutcome(found[0], target, historical, approval, renamed, incomplete, result)
-	if result.Verdict == "UNKNOWN" {
-		result.ObservedCurrentFailures = observedFailures(observedTerminals(found, target))
-	}
+	result.Verdict = "UNKNOWN"
+	result.CurrentStatus = "ambiguous-observation"
+	result.MissingCurrentTests = missing
+	result.ObservedCurrentTerminals = terminals
+	result.ObservedCurrentFailures = observedFailures(terminals)
 }
 
 func currentRunOutcome(r *packageRun, target testID, historical []string, approval replacement, renamed, incomplete bool, result *row) {
@@ -1005,7 +1012,10 @@ func compare(opts options, out io.Writer) (int, error) {
 		default:
 			currentOutcome(current.packages, target, c.failedOrSkipped, approval, target != c.testID, &result)
 			if result.CurrentStatus == "missing-observation" && len(current.missing) != 0 {
-				result.CurrentStatus, result.CurrentFiles = current.missingStatus(), current.missing
+				result.CurrentStatus = current.missingStatus()
+				result.CurrentFiles = append(result.CurrentFiles, current.missing...)
+				slices.Sort(result.CurrentFiles)
+				result.CurrentFiles = slices.Compact(result.CurrentFiles)
 			}
 		}
 		if !opts.inventory {
@@ -1071,6 +1081,9 @@ can identify unresolved observations.
 Every credited case needs the selected package start, an untagged package
 terminal, and matching named result frames. The output lists each
 historical fail or skip root once in terminal line order.
+A pass requires agreement across complete authenticated invocations. If an
+invocation selects a known current test that never starts, the receipt names
+that test in missing_current_tests and includes the invocation's source file.
 When a required historical child is missing, the row stays UNKNOWN and
 names the child. An observed current failure or skip remains visible in
 observed_current_verdict.
