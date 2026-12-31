@@ -15,7 +15,7 @@ import {
 } from "../../theme/shell-classes";
 import { PLAN_LOOKS, StateMark, SUBAGENT_LOOKS } from "./ActivityLists";
 import { SubagentOpener } from "./subagent-opener";
-import { useToolRowOpen } from "./tool-run-store";
+import { useRowFocus, useToolRowOpen } from "./tool-run-store";
 
 function changeWords({ content, from, to }: AgentStreamPlanChange): string {
   if (to === undefined) return `"${content}" removed`;
@@ -81,6 +81,7 @@ function CallRoot({
   status: AgentStreamToolStatus;
   toolCallId: string;
 }): ReactNode {
+  const row = useRowFocus(toolCallId);
   return (
     <div
       className={`my-1 min-w-0 text-xs ${textSecondaryOnCanvas}`}
@@ -88,6 +89,7 @@ function CallRoot({
       data-status={status}
       data-testid="agent-tool-call"
       data-tool-call-id={toolCallId}
+      ref={row}
     >
       {children}
     </div>
@@ -100,8 +102,8 @@ interface Fold {
   readonly open: boolean;
 }
 
-function useFold(key: string): Fold {
-  const [toggled, setToggled] = useToolRowOpen(key);
+function useFold(toolCallId: string, part?: "others"): Fold {
+  const [toggled, setToggled] = useToolRowOpen(toolCallId, part);
   const id = useId();
   const open = toggled ?? false;
   return { flip: () => setToggled(!open), id, open };
@@ -209,7 +211,7 @@ export function SubagentLines({
   toolName: string;
 }): ReactNode {
   const fold = useFold(toolCallId);
-  const rest = useFold(`${toolCallId} subagents`);
+  const others = useFold(toolCallId, "others");
   const [only] = subagents;
   if (only !== undefined && subagents.length === 1 && omitted === 0) {
     return (
@@ -248,15 +250,15 @@ export function SubagentLines({
             <div className="flex min-h-8 min-w-0 items-center">
               <DisclosureToggle
                 compact
-                controls={rest.id}
-                expanded={rest.open}
+                controls={others.id}
+                expanded={others.open}
                 label={moreWords(hidden.length)}
-                onToggle={rest.flip}
+                onToggle={others.flip}
                 testId="agent-subagents-more"
                 textClassName={`text-xs ${textMutedOnCanvas}`}
               />
             </div>
-            <Folded fold={rest}>{drawn(hidden)}</Folded>
+            <Folded fold={others}>{drawn(hidden)}</Folded>
           </>
         )}
         {omitted === 0 ? null : (

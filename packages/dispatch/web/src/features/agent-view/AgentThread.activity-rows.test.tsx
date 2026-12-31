@@ -446,26 +446,27 @@ describe("a subagent start's line", () => {
     );
   });
 
+  const twelve = Array.from(
+    { length: 12 },
+    (_, index): Child => ({
+      id: `child-${index + 1}`,
+      seq: 1,
+      state: "running",
+      title: `Check part ${index + 1}`,
+    })
+  );
+
   test("a call that starts more than eight subagents shows the first eight, and a press on the line below shows the others in place", async () => {
-    const children = Array.from(
-      { length: 12 },
-      (_, index): Child => ({
-        id: `child-${index + 1}`,
-        seq: 1,
-        state: "running",
-        title: `Check part ${index + 1}`,
-      })
-    );
     const { unmount } = draw(
       [agentCall("call-1")],
-      [started("call-1", [], { view: { children, kind: "subagent", omitted: 2 } })]
+      [started("call-1", [], { view: { children: twelve, kind: "subagent", omitted: 2 } })]
     );
     const row = screen.getByTestId("agent-tool-call");
     const titles = () =>
       within(row)
         .getAllByTestId("agent-subagent-line")
         .map((line) => line.textContent?.replace(" · running", ""));
-    const all = children.map(({ title }) => title);
+    const all = twelve.map(({ title }) => title);
     expect(within(row).getByTestId("agent-subagents-started").textContent).toBe(
       "task · started 14 subagents"
     );
@@ -484,10 +485,37 @@ describe("a subagent start's line", () => {
 
     draw(
       [agentCall("call-1")],
-      [started("call-1", [], { view: { children: children.slice(0, 8), kind: "subagent" } })]
+      [started("call-1", [], { view: { children: twelve.slice(0, 8), kind: "subagent" } })]
     );
     expect(screen.getAllByTestId("agent-subagent-line")).toHaveLength(8);
     expect(screen.queryByRole("button", { name: /more subagent/ })).toBeNull();
+  });
+
+  test("a press on the line for the others opens no other call's result, whatever that call's id is", async () => {
+    draw(
+      [agentCall("first"), agentCall("first subagents")],
+      [started("first", twelve), started("first subagents", [READER])]
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("agent-tool-run-header"));
+    await user.click(screen.getByRole("button", { name: "4 more subagents" }));
+    expect(screen.getAllByTestId("agent-subagent-line")).toHaveLength(13);
+    expect(screen.queryByTestId("agent-tool-result")).toBeNull();
+  });
+
+  test("a list of others that a person opened stays open when a second call joins it into a run", async () => {
+    const { rerender } = draw([agentCall("call-1")], [started("call-1", twelve)]);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "4 more subagents" }));
+    const both = stateOf(
+      [agentCall("call-1"), agentCall("call-2")],
+      [started("call-1", twelve), started("call-2", [READER])]
+    );
+    rerender(<Harness state={both} />);
+    const header = screen.getByTestId("agent-tool-run-header");
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getAllByTestId("agent-subagent-line")).toHaveLength(13);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "4 more subagents" }));
   });
 
   test("children that the subagents list adds back come off the count of those left out, never below none", () => {
