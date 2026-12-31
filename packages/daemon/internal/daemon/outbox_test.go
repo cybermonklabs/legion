@@ -448,10 +448,6 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 	}
 }
 
-// keyedReplayDispatch is Dispatch's keyed layer over the approval board: a key Dispatch took answers
-// each later request with the stored answer of its first, or as still in flight while unsettled, and
-// a new key at a reading the issue moved past is refused as changed. lose loses the answer of the
-// first write Dispatch takes; unreached fails the first write before it reaches Dispatch.
 type keyedReplayDispatch struct {
 	*approvalStatusDispatch
 	answers   map[string]dispatch.Issue
@@ -486,7 +482,6 @@ func (d *keyedReplayDispatch) SetStatusAtKeyed(ctx context.Context, issue dispat
 	return answer, nil
 }
 
-// landingRefusedStore refuses the next refusals landings of own writes, as a database error would.
 type landingRefusedStore struct {
 	record.Store
 	refusals int

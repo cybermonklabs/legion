@@ -1501,10 +1501,6 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 	return true, nil
 }
 
-// landUnkeyedWrite keeps on the record of a write sent with no key the sequence Dispatch answers, or
-// the one past the reading where the answer names none. An error keeps the row: its retry reads the
-// issue at the status and lands the record then (landEarlierReadings), so the row never finishes
-// with a write Dispatch took and no landing for admission to read.
 func (r *outbox) landUnkeyedWrite(ctx context.Context, asker record.OwnWriteAsker, status string, written dispatch.Issue) error {
 	if r.pool == nil || asker.ReadingSeq < 1 || (written.Status != "" && written.Status != status) {
 		return nil
@@ -1528,13 +1524,6 @@ func (r *outbox) readIssueForStatus(ctx context.Context, row record.OutboxRow, s
 	return issue, r.landEarlierReadings(ctx, row, status, issue)
 }
 
-// landEarlierReadings lands the records this row's earlier attempts left below read, once Dispatch
-// shows the issue at their status. A record with no requester lands at read's sequence: Dispatch
-// shows the row's status past its reading, which is all admission and the approval gate read from it
-// (record.OwnWriteLanded); intake reads no landing on such a record. A record that names a requester
-// was written under its request key, and intake reads its landing as the sequence of that write's
-// last event, so the row asks Dispatch for its write's own answer again under the same key
-// (recoverKeyedWrite). Any error keeps the row, so it never finishes ahead of these landings.
 func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) error {
 	if r.pool == nil || read.LastSeq < 1 {
 		return nil
@@ -1586,13 +1575,6 @@ func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, 
 	return nil
 }
 
-// recoverKeyedWrite sends an earlier attempt's keyed write again, as that attempt sent it, and
-// returns the sequence Dispatch's answer names, or 0 where Dispatch never took the write. Dispatch's
-// keyed layer answers a key it took with the stored answer of its first request; a write that never
-// reached Dispatch runs now at its old reading, which Dispatch refuses as changed. A key Dispatch took
-// with no stored answer leaves the record to the issue's events, which settle it. An answer that does
-// not settle the key, such as one whose first request still runs, keeps the row for a retry; its
-// error is not wrapped, since it refuses no write of the row's own and must not finish the row.
 func (r *outbox) recoverKeyedWrite(ctx context.Context, row record.OutboxRow, asker record.OwnWriteAsker) (int64, error) {
 	answered, err := r.dispatch.SetStatusAtKeyed(ctx, dispatch.Issue{Key: asker.Issue, LastSeq: asker.ReadingSeq}, asker.Status, asker.Operation)
 	if err == nil {
