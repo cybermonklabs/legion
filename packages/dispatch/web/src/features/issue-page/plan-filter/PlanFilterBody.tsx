@@ -356,31 +356,38 @@ export function PlanFilterBody({
           onEnterRow={enterRow}
           onFocusRow={focusRow}
           onLanded={setTaken}
-          renderCycle={(rows) => (
-            <CycleLine inChart tasks={rows.flatMap((row) => tasks.get(row.key) ?? [])} />
-          )}
-          renderFacts={(row) => {
-            const task = tasks.get(row.key);
-            return task === undefined ? (
-              <EstimateWords minutes={row.estimate} />
-            ) : (
-              <TaskFacts row={row} task={task} tasks={tasks} />
-            );
-          }}
-          renderLabel={label}
           reveal={revealed}
           rowMarks={rowMarks}
-          third={{
-            heading: PLAN_WORDS.serves,
-            render: (row) => {
-              const task = tasks.get(row.key);
-              return task === undefined ? null : (
-                <TaskServes readings={published.readings} task={task} />
-              );
-            },
-          }}
+          thirdHeading={PLAN_WORDS.serves}
           timeZone={timeZone}
-        />
+        >
+          {(part) => {
+            switch (part.kind) {
+              case "cycle":
+                return (
+                  <CycleLine inChart tasks={part.rows.flatMap((row) => tasks.get(row.key) ?? [])} />
+                );
+              case "facts": {
+                const task = tasks.get(part.row.key);
+                return task === undefined ? (
+                  <EstimateWords minutes={part.row.estimate} />
+                ) : (
+                  <TaskFacts row={part.row} task={task} tasks={tasks} />
+                );
+              }
+              case "label":
+                return label(part.row);
+              case "third": {
+                const task = tasks.get(part.row.key);
+                return task === undefined ? null : (
+                  <TaskServes readings={published.readings} task={task} />
+                );
+              }
+              default:
+                return part satisfies never;
+            }
+          }}
+        </PlanChart>
       )}
       {children?.(steps)}
     </div>
