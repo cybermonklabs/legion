@@ -1471,7 +1471,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Caller-supplied envelope keys do not change; the listener's takeover copy of a Dispatch `publish.` message uses `publish.takeover.<hex>` so a caller's earlier minted key cannot suppress it at the host.
 
 - `ENVOY_LEGION_KEY_POLICY=enforce` also decides who writes the registry of Legion's agents (`PUT /v1/legion/agents`, `/v1/legion/agents/sessions/{id}` and `/v1/legion/projects/{project}`): a Legion daemon's own broker token alone, and only for its own project.
-  Every other caller is refused, with a `403` or, behind a trusted proxy and with no credential, with a `401`, and the registry keeps what it holds.
+  Every other caller is refused, and the registry keeps what it holds.
 
 - A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.
   Outside tests, only the listener and `bus` import `internal/copyrules`.

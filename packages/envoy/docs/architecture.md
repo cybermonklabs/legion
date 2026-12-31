@@ -426,9 +426,9 @@ On `/v1/interests/subscribe`, a session's list under `notifications.envoy.list.`
 `ENVOY_LEGION_KEY_POLICY` decides a publish whose `dedupe_key` begins `legion-`, the Legion daemon's key family (`contracts.IsLegionDaemonKey`), and, with `enforce`, each PUT on `/v1/legion/`.
 Its decision allows such a request only when the request's broker token proves the daemon (`daemonCaller`: broker Legion status, one named project and that project's daemon session); every other credential, the shared bearer and no identity included, is refused.
 `observe`, the mode when the variable is empty or unset, publishes as before and writes the decision on the request's `listener publish` record line as `legion_key_policy` and `legion_key_verdict` (`allow` or `refuse`).
-`enforce` answers a refused PUT `403` before it writes anything, and a refused publish `403` with the retryable `APIError` naming `dedupe_key`, which the daemon's outbox retries under the same key, before any envelope, cache entry or frame exists.
+`enforce` answers a refused PUT `403` before it writes anything, or `401` where the listener asks for a credential and gets none, and a refused publish `403` with the retryable `APIError` naming `dedupe_key`, which the daemon's outbox retries under the same key, before any envelope, cache entry or frame exists.
 Any other value stops the listener at startup.
-The check reads only `dedupe_key`: a publish by `idempotency_key` is stored under `publish.<key>` and is never in the family.
+Of a publish, the check reads only `dedupe_key`: one by `idempotency_key` is stored under `publish.<key>` and is never in the family.
 Enable enforcement only after accepted publishes from every deployed daemon's actual credential path record `allow`.
 Bind each observation to the running listener's build and configuration revision through the workload inventory.
 Inventory every listener that writes the stream, including listeners with shared credentials or no identity.
