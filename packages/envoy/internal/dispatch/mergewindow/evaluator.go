@@ -43,7 +43,7 @@ const (
 	requestsAtOnce        = 4
 	askTimeout            = 5 * time.Minute
 	verdictRowLife        = 7 * 24 * time.Hour
-	verdictRules          = 24
+	verdictRules          = 25
 )
 
 // GitHubClockSkew is the allowance when comparing local and GitHub timestamps.
@@ -329,6 +329,9 @@ type member struct {
 	fill             bool
 	judgement        int64
 	labelsSet        bool
+	// unreadStacks is the time from which each pull request's stack has been unread at every
+	// judgement, by number, which the judgement of snapshot writes as it begins (unreadStacksSince).
+	unreadStacks map[int]time.Time
 }
 
 func (m *member) logPass() {
@@ -491,6 +494,16 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	}
 	s = GiveWayUnreadSince(s, state.watched, m.now)
 	m.unread, m.wake = s.Unread, giveWayAt(s, state.watched)
+	stored, err := storedUnreadStacks(ctx, lease, m.repo)
+	if err != nil {
+		log.Error("dispatch: merge window: read the times stacks have been unread from", "error", err)
+		m.wake = sooner(m.wake, m.now.Add(time.Minute))
+		return
+	}
+	m.unreadStacks = unreadStacksSince(s, stored.continuing(state), m.now)
+	var stacksEnd time.Time
+	s, stacksEnd = endUnreadStacks(s, m.unreadStacks, m.now, GitHubReadBound)
+	m.wake = sooner(m.wake, stacksEnd)
 	if s.Published, err = e.published(ctx, lease, m.repo, s); err != nil {
 		log.Error("dispatch: merge window: read the runs published at heads whose queue move waits", "error", err)
 		m.wake = sooner(m.wake, m.now.Add(time.Minute))
@@ -544,9 +557,15 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
-	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
-		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
-		failures = case when excluded.pending in (merge_window_passes.pending, merge_window_passes.completed) then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now); err != nil {
+	// A pass that cannot mint the Checks token judges nothing, so it writes no times: the next
+	// judgement starts each wait again, and no wait counts from a pass that judged nothing.
+	var stacks any
+	if len(m.unreadStacks) > 0 && m.mintErr == nil {
+		stacks = unreadStacks{Input: m.fingerprint, Since: m.unreadStacks}
+	}
+	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at, unread_stacks) values ($1,$2,$3,$4)
+		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null, unread_stacks = excluded.unread_stacks,
+		failures = case when excluded.pending in (merge_window_passes.pending, merge_window_passes.completed) then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now, stacks); err != nil {
 		log.Error("dispatch: merge window: invalidate the completed input", "error", err)
 		m.logIfCalled()
 		return nil, now.Add(time.Minute)

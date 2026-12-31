@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -131,13 +133,79 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 	return missing
 }
 
-// unreadStacksSince and endUnreadStacks, as the tests-first commit has them: nothing keeps the time
-// a stack has been unread from and nothing marks it, as before, so the new tests show what the fix
-// changes.
-func unreadStacksSince(Snapshot, map[int]time.Time, time.Time) map[int]time.Time { return nil }
+// unreadStacksSince is, for each pull request of s whose stack is unread now, the time from which it
+// has been unread at every judgement: its time in prior (unreadStacks.continuing), or else now. A
+// pull request whose stack is read now, or that s does not hold, has none, so a later failure of its
+// read starts a new wait. A pass judges every window that changed, a stack read among the changes,
+// so the time lasts while each pass that reads the window finds the stack unread, whatever the age
+// of the last judgement.
+func unreadStacksSince(s Snapshot, prior map[int]time.Time, now time.Time) map[int]time.Time {
+	var stacks map[int]time.Time
+	for _, p := range s.PullRequests {
+		if stackReadNow(p) {
+			continue
+		}
+		if stacks == nil {
+			stacks = map[int]time.Time{}
+		}
+		stacks[p.Number] = now
+		if since, known := prior[p.Number]; known {
+			stacks[p.Number] = since
+		}
+	}
+	return stacks
+}
 
-func endUnreadStacks(s Snapshot, _ map[int]time.Time, _ time.Time, _ time.Duration) (Snapshot, time.Time) {
-	return s, time.Time{}
+// unreadStacks is merge_window_passes.unread_stacks: the time from which each pull request's stack
+// has been unread at every judgement, by number (Since), as the judgement of the input Input wrote
+// it. A judgement writes them in the statement that makes its input the pending one, a read-only
+// judgement too, so the times and the input it judges stand or fail together.
+type unreadStacks struct {
+	Input string            `json:"input"`
+	Since map[int]time.Time `json:"since"`
+}
+
+// continuing is the times of u that still count after the pass state: all of them where the last
+// judgement wrote them, its input the pending or the completed one, and none where another judgement
+// came between, by a build that writes no times. That judgement may have read a stack of u as read,
+// so each stack unread now starts a new wait.
+func (u unreadStacks) continuing(state passState) map[int]time.Time {
+	if u.Input == "" || u.Input != state.pending && u.Input != state.completed {
+		return nil
+	}
+	return u.Since
+}
+
+// storedUnreadStacks is the times the last judgement of repo wrote (merge_window_passes.unread_stacks).
+func storedUnreadStacks(ctx context.Context, lease *pgxpool.Conn, repo string) (unreadStacks, error) {
+	var stored unreadStacks
+	if err := lease.QueryRow(ctx, `select coalesce(unread_stacks, '{}') from merge_window_passes where repo = $1`, repo).Scan(&stored); err != nil &&
+		!errors.Is(err, pgx.ErrNoRows) {
+		return unreadStacks{}, err
+	}
+	return stored, nil
+}
+
+// endUnreadStacks marks each pull request of s whose stack is unread now and has been unread, by
+// since (unreadStacksSince), for wait or longer (StackUnreadEnded), and is the time the next such
+// wait ends (zero where none does).
+func endUnreadStacks(s Snapshot, since map[int]time.Time, now time.Time, wait time.Duration) (Snapshot, time.Time) {
+	var wake time.Time
+	s.PullRequests = slices.Clone(s.PullRequests)
+	for k := range s.PullRequests {
+		p := &s.PullRequests[k]
+		p.StackUnreadEnded = false
+		from, unread := since[p.Number]
+		if !unread || stackReadNow(*p) {
+			continue
+		}
+		if end := from.Add(wait); now.Before(end) {
+			wake = sooner(wake, end)
+			continue
+		}
+		p.StackUnreadEnded = true
+	}
+	return s, wake
 }
 
 func (v Evaluation) waitForFacts(s Snapshot, missing map[string]time.Time, now time.Time, wait time.Duration) time.Time {
