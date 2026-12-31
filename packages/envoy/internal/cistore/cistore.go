@@ -608,7 +608,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		return nil, err
 	}
 	s := &Store{
-		direct:         directReads{slots: make(chan struct{}, directReadsAtOnce)},
+		direct:         directReads{slots: make(chan struct{}, directReadsAtOnce), unasked: map[directQuestion]*directAsk{}},
 		combiners:      map[string]*keyCombiner{},
 		commits:        map[string]map[string]struct{}{},
 		rewatched:      make(chan struct{}),
@@ -1656,10 +1656,12 @@ const mergeBotRunMarked = "merge bot run marked"
 // It finds those records in the copy while the copy follows its bucket. Otherwise, before the first
 // read completes as well, it asks the stream's leader for them (headsOfCommit): the copy can then
 // lack a record of the commit, and a delivery answered as if there were none gets a 200, which
-// GitHub never redelivers. The request has RecordWait, for directReadsAtOnce events at a time. Its
-// failure is the answered error, which the webhook route answers 503 before it tells any session,
-// and the redelivery sweep asks for the delivery again. Where the leader cannot read one record of
-// the commit, the request still gives the others, and they take the observation.
+// GitHub never redelivers. One request answers each event of the commit that waited when it was sent,
+// and directReadsAtOnce requests run at a time. An event that waits is answered from the copy once the
+// copy follows, and it waits no longer than RecordWait. The request's failure is the answered error,
+// which the webhook route answers 503 before it tells any session, and the redelivery sweep asks for
+// the delivery again. Where the leader cannot read one record of the commit, the request still gives
+// the others, and they take the observation.
 //
 // A record past its bounds refuses the observation (contracts.ErrCIRecordBound), as it refuses
 // every observation it has not seen: that is the record's own outcome, and the write goes on to

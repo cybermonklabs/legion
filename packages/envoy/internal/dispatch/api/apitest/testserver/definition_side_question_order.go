@@ -39,7 +39,7 @@ func (rig *RewriteRig) EndSideQuestionWait(id string) {
 
 func (rig *RewriteRig) AgentOf(id string) core.DefinitionAgentForTest {
 	rig.T.Helper()
-	response := apitest.DispatchRequest(rig.T, rig.Handler, http.MethodGet, "/api/v1/definitions/"+id, nil, "alice")
+	response := apitest.DispatchRequest(rig.T, rig.Handler, http.MethodGet, "/api/v2/definitions/"+id, nil, "alice")
 	if response.Code != http.StatusOK {
 		rig.T.Fatalf("alice's read of definition %s: %d %s", id, response.Code, response.Body.String())
 	}

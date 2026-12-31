@@ -206,7 +206,10 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, opt
 	if err := s.client.connForRequest(ctx); err != nil {
 		return nil, err
 	}
-	watch := s.client.watchConnection()
+	watch, err := s.client.watchConnectionWithin(ctx)
+	if err != nil {
+		return nil, err
+	}
 	conn := watch.conn
 	s.pendingMu.Lock()
 	flushEnded, drainBegun, observer, beforeNextPull := s.flushEnded, s.drainBegun, s.pullObserver, s.beforeNextPull
@@ -225,10 +228,14 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, opt
 		p.origin, _ = PullOriginOf(ctx)
 	}
 	p.own = natsconn.NewOwnDeliveries(Stream, name, s.logger.With(slog.String("session_id", sessionID)), p.clock)
-	var err error
-	if p.sub, err = conn.Subscribe(p.inbox, p.receive); err != nil {
+	inbox, subscribed, err := subscribedWithin(ctx, func() (*nats.Subscription, error) { return conn.Subscribe(p.inbox, p.receive) })
+	if !subscribed {
+		return nil, s.client.unreadBeforeSend(ctx, conn)
+	}
+	if err != nil {
 		return nil, err
 	}
+	p.sub = inbox
 	if err := p.pull(ctx); err != nil {
 		p.Stop()
 		return nil, err
@@ -593,31 +600,19 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 	begins := p.detachInitiated == nil
 	if begins {
 		p.detachInitiated = make(chan struct{})
-		p.detachReconnects = p.watch.conn.Stats().Reconnects
-		p.detachBegan = time.Now()
 	}
 	initiated := p.detachInitiated
 	p.detachMu.Unlock()
+	drained := false
 	if begins {
-		var err error
-		if p.drain != nil {
-			err = p.drain()
-		} else {
-			err = p.sub.Drain()
-		}
-		if err != nil {
-			p.Stop()
-			err = p.detachEnded(fmt.Errorf("bus: the inbox subscription of the pull of consumer %q could not be drained, so the messages nats.go held unread are lost: %w", p.name, err))
-			close(initiated)
-			return err
-		}
-		close(initiated)
-		if p.drainBegun != nil {
-			p.drainBegun()
-		}
+		_, drained = readWithin(ctx, func() struct{} {
+			p.beginDetach(initiated)
+			return struct{}{}
+		})
 	} else {
 		select {
 		case <-initiated:
+			drained = ctx.Err() == nil
 		case <-ctx.Done():
 		}
 	}
@@ -631,7 +626,7 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 	p.detachMu.Unlock()
 	bound := began.Add(sessionPullFlushBound)
 	var flushErr error
-	if !confirmed && (begins || ctx.Err() == nil) {
+	if !confirmed && drained {
 		if time.Now().Before(bound) {
 			flushErr = p.flushWithin(ctx, bound)
 		}
@@ -670,6 +665,27 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 	return p.detachEnded(nil)
 }
 
+func (p *SessionPull) beginDetach(initiated chan<- struct{}) {
+	reconnects := p.watch.conn.Stats().Reconnects
+	p.detachMu.Lock()
+	p.detachReconnects, p.detachBegan = reconnects, time.Now()
+	p.detachMu.Unlock()
+	drain := p.sub.Drain
+	if p.drain != nil {
+		drain = p.drain
+	}
+	if err := drain(); err != nil {
+		p.Stop()
+		_ = p.detachEnded(fmt.Errorf("bus: the inbox subscription of the pull of consumer %q could not be drained, so the messages nats.go held unread are lost: %w", p.name, err))
+		close(initiated)
+		return
+	}
+	close(initiated)
+	if p.drainBegun != nil {
+		p.drainBegun()
+	}
+}
+
 func (p *SessionPull) detachEnded(err error) error {
 	p.detachMu.Lock()
 	if !p.detachDone {
@@ -683,7 +699,7 @@ func (p *SessionPull) detachEnded(err error) error {
 func (p *SessionPull) flushWithin(ctx context.Context, bound time.Time) error {
 	bounded, cancel := context.WithDeadline(ctx, bound)
 	defer cancel()
-	err := p.watch.conn.FlushWithContext(bounded)
+	err := flushUnder(bounded, p.watch.conn)
 	if p.flushEnded != nil {
 		p.flushEnded(flushEndOf(ctx, err))
 	}
