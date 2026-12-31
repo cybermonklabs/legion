@@ -1,0 +1,14 @@
+# nats-people-list-asked-without-a-limit: a sign-in with another list waits for the parts that differ as long as for a commit.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAQuestionThatHangsIsGivenUpLongBeforeACommitIs/the-list-that-differs
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -147,7 +147,7 @@
+ }
+ 
+ func (s Store) refuse(ctx context.Context, session string, l List) ([]string, error) {
+-	ctx, end, err := logindb.Ask(ctx)
++	end, err := func() {}, error(nil)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("sessionlist: read the session's list: %w", err)
+ 	}
