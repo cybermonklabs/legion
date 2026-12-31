@@ -198,6 +198,9 @@ func (t cloudSQLCopyTarget) hostAddr() (netip.Addr, error) {
 	if err != nil {
 		return netip.Addr{}, fmt.Errorf("cloudsql target DSN does not parse: %w", err)
 	}
+	if err := oneDSNHost(cfg); err != nil {
+		return netip.Addr{}, fmt.Errorf("refusing Cloud SQL target: %w", err)
+	}
 	host := strings.TrimSpace(cfg.Host)
 	hostAddr, err := netip.ParseAddr(host)
 	if err != nil {
@@ -207,6 +210,15 @@ func (t cloudSQLCopyTarget) hostAddr() (netip.Addr, error) {
 		return netip.Addr{}, fmt.Errorf("refusing Cloud SQL target: DSN host %s matches production address %s", hostAddr, prodAddr)
 	}
 	return hostAddr, nil
+}
+
+func oneDSNHost(cfg *pgx.ConnConfig) error {
+	for _, next := range cfg.Fallbacks {
+		if next.Host != cfg.Host {
+			return fmt.Errorf("the DSN host %q has a second host %q beside it, and a connection may go to either", cfg.Host, next.Host)
+		}
+	}
+	return nil
 }
 
 func (t cloudSQLCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (copyTargetInfo, error) {
@@ -291,6 +303,9 @@ func (t inClusterCopyTarget) guard(ctx context.Context, probe copyTargetProbe) (
 	cfg, err := pgx.ParseConfig(t.DSN)
 	if err != nil {
 		return copyTargetInfo{}, errors.New("incluster target DSN does not parse")
+	}
+	if err := oneDSNHost(cfg); err != nil {
+		return copyTargetInfo{}, fmt.Errorf("refusing incluster target: %w", err)
 	}
 	host := strings.ToLower(strings.TrimSuffix(cfg.Host, "."))
 	wantShort := strings.ToLower(svc + "." + ns + ".svc")

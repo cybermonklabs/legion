@@ -38,18 +38,18 @@ import (
 )
 
 const (
-	failoverPostgresEnv   = "DISPATCH_TEST_POSTGRES"
-	failoverTestInstance  = "scratch-run"
-	failoverTestEarlier   = "scratch-before"
-	failoverTestProject   = "LGA"
-	failoverTestListener  = "listener-token-of-the-failover-test"
-	failoverTestCommit    = "1111111111111111111111111111111111111111"
-	failoverTestOutage    = 2 * time.Second
-	failoverTestIssues    = 15
-	failoverCleanupTime   = 5 * time.Second
-	failoverStopWait      = time.Second
-	failoverUnruledMethod = http.MethodDelete
-	failoverLoadgenEnv    = "FAILOVER_LOADGEN"
+	failoverPostgresEnv  = "DISPATCH_TEST_POSTGRES"
+	failoverTestInstance = "scratch-run"
+	failoverTestEarlier  = "scratch-before"
+	failoverTestProject  = "LGA"
+	failoverTestListener = "listener-token-of-the-failover-test"
+	failoverTestCommit   = "1111111111111111111111111111111111111111"
+	failoverTestOutage   = 2 * time.Second
+	failoverTestIssues   = 15
+	failoverCleanupTime  = 5 * time.Second
+	failoverStopWait     = time.Second
+	failoverUnruledPath  = "/api/v2/issues/" + failoverTestProject + "-1/claim"
+	failoverLoadgenEnv   = "FAILOVER_LOADGEN"
 )
 
 type localInstance struct {
@@ -733,7 +733,7 @@ func TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost(t *testing.T) {
 	}
 	addUnruledWrite(t, webs[0], unruled, passed.Match)
 	status, judged, said := match(unruled)
-	if status != failoverExitNotJudged || judged.Verdict != failoverNotJudged || judged.Match.Total.NotJudged != 1 || !strings.Contains(said, failoverUnruledMethod+" /api/v1/issues/") {
+	if status != failoverExitNotJudged || judged.Verdict != failoverNotJudged || judged.Match.Total.NotJudged != 1 || !strings.Contains(said, http.MethodDelete+" "+failoverUnruledPath) {
 		t.Errorf("a journal with a write of a route that has no rule exited %d with %s and %+v, want %d and one write not judged; it said:\n%s",
 			status, judged.Verdict, judged.Match.Total, failoverExitNotJudged, said)
 	}
@@ -808,7 +808,7 @@ func addUnruledWrite(t *testing.T, web, out string, match *matchResult) {
 	if res := a.call(t.Context(), http.MethodPost, claim, who{}, actor); !res.ok() {
 		t.Fatalf("claim: %d %s %v", res.status, res.body, res.err)
 	}
-	if res := a.call(t.Context(), failoverUnruledMethod, claim, who{}, actor); !res.ok() {
+	if res := a.call(t.Context(), http.MethodDelete, failoverUnruledPath, who{}, actor); !res.ok() {
 		t.Fatalf("release the claim: %d %s %v", res.status, res.body, res.err)
 	}
 	if err := journal.finish(); err != nil {

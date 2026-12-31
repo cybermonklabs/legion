@@ -282,7 +282,7 @@ func (r *failoverRule) query() string {
 		columns["events"] = events("count(*)", named)
 		columns["own"] = events("count(*)", named, r.Event, r.Is)
 		columns["stored"] = events("max(e.created_at)", named, r.Event, r.Is)
-		columns["later"] = "exists " + events("1", r.Event, "e.id > (select max(own) from unnest(w.events) own)")
+		columns["later"] = "exists " + events("1", cmp.Or(r.Later, r.Event), "e.id > (select max(own) from unnest(w.events) own)")
 		if r.Group == "" {
 			columns["again"] = "greatest(" + columns["again"] + ", " + events("count(*)", r.Event, r.Is, "("+named+") is not true") + ")"
 			if r.Repeat != "" {

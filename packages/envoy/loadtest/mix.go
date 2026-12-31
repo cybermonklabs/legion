@@ -2,7 +2,10 @@ package main
 
 import "time"
 
-const mixSchema = 1
+const (
+	mixSchema       = 1
+	mixAgentsSchema = 2
+)
 
 const (
 	mixSampleWindows = 96
@@ -22,20 +25,22 @@ type mixDocument struct {
 	Routes          []mixRoute  `json:"routes"`
 	Sockets         []mixSocket `json:"sockets"`
 	Sessions        mixSessions `json:"sessions"`
+	Agents          *mixAgents  `json:"agents,omitempty"`
 }
 
 type mixHours [24]float64
 
 type mixSource struct {
-	View      string    `json:"view"`
-	From      time.Time `json:"from"`
-	To        time.Time `json:"to"`
-	Filter    string    `json:"filter"`
-	Sample    mixSample `json:"sample"`
-	PagesRead int64     `json:"pages_read"`
-	LinesRead int64     `json:"lines_read"`
-	Complete  bool      `json:"complete"`
-	SHA256    string    `json:"sha256"`
+	View      string           `json:"view"`
+	From      time.Time        `json:"from"`
+	To        time.Time        `json:"to"`
+	Filter    string           `json:"filter"`
+	Sample    mixSample        `json:"sample"`
+	PagesRead int64            `json:"pages_read"`
+	LinesRead int64            `json:"lines_read"`
+	Complete  bool             `json:"complete"`
+	Counter   *mixCounterCheck `json:"counter,omitempty"`
+	SHA256    string           `json:"sha256"`
 }
 
 type mixSample struct {
@@ -56,8 +61,10 @@ type mixTotals struct {
 type mixBasis string
 
 const (
-	mixBasisSample mixBasis = "sample"
-	mixBasisExact  mixBasis = "exact"
+	mixBasisSample  mixBasis = "sample"
+	mixBasisExact   mixBasis = "exact"
+	mixBasisCounter mixBasis = "counter"
+	mixBasisAverage mixBasis = "average"
 )
 
 const mixExactBelow = 3000
@@ -70,6 +77,7 @@ type mixRoute struct {
 	RequestsPerDay   float64            `json:"requests_per_day"`
 	Basis            mixBasis           `json:"basis"`
 	RequestsPerHour  mixHours           `json:"requests_per_hour"`
+	InHour           *mixClientCounts   `json:"in_hour,omitempty"`
 	Statuses         map[string]float64 `json:"statuses"`
 	NotModifiedShare float64            `json:"not_modified_share"`
 	Conditional      bool               `json:"conditional"`
@@ -81,6 +89,40 @@ type mixRoute struct {
 	Forms            []mixForm          `json:"forms,omitempty"`
 	Modeled          []mixModeled       `json:"modeled,omitempty"`
 	SearchShapes     map[string]float64 `json:"search_shapes,omitempty"`
+	DBMs             *mixDBMs           `json:"db_ms,omitempty"`
+	Calls            *mixRouteCalls     `json:"calls,omitempty"`
+}
+
+type mixDBMs struct {
+	Lines   int64   `json:"lines"`
+	TotalMs float64 `json:"total_ms"`
+}
+
+func (r *mixRoute) browserRequests() (browser, all float64) {
+	for _, agent := range r.UserAgents {
+		all += agent.Requests
+		if browserProduct(agent.Product) {
+			browser += agent.Requests
+		}
+	}
+	return browser, all
+}
+
+func (r *mixRoute) browserShare() float64 {
+	browser, all := r.browserRequests()
+	if all == 0 {
+		return 0
+	}
+	return browser / all
+}
+
+func (r *mixRoute) browserPeopleShare() float64 {
+	people := r.CallerKinds[mixPersonKind] + r.CallerKinds[mixAnonymousKind]
+	if people == 0 {
+		return 0
+	}
+	browser, _ := r.browserRequests()
+	return min(1, browser/people)
 }
 
 type mixAgent struct {

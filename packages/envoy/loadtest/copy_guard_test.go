@@ -88,6 +88,14 @@ func TestCopyRefusesProductionAndAForeignDatabase(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses when a second DSN host stands beside the clone's", func(t *testing.T) {
+		tgt := baseTarget()
+		tgt.DSN = "postgres://dispatch:secret@198.51.100.20:5432,192.0.2.10:5432/dispatch?sslmode=disable"
+		if _, err := copyDatabase(ctx, tgt, copyOptions{CheckTargetOnly: true, Probe: allowedProbe("198.51.100.20")}); err == nil || !strings.Contains(err.Error(), "192.0.2.10") {
+			t.Fatalf("expected a refusal that names the second host, got: %v", err)
+		}
+	})
+
 	t.Run("refuses when instance name lacks required prefix", func(t *testing.T) {
 		tgt := baseTarget()
 		tgt.Instance = "example-prod-instance"
@@ -167,7 +175,7 @@ func TestTheInClusterTargetMustBeTheCopysOwnPostgres(t *testing.T) {
 	t.Run("accepts matching postgres service, run label, and allowed databases", func(t *testing.T) {
 		for _, host := range []string{"postgres.loadtest-ns.svc", "postgres.loadtest-ns.svc.cluster.local"} {
 			tgt := inClusterCopyTarget{
-				DSN:             "postgres://dispatch:secret@" + host + ":5432/dispatch?sslmode=disable",
+				DSN:             "postgres://dispatch:secret@" + host + ":5432/dispatch?sslmode=prefer",
 				Namespace:       "loadtest-ns",
 				ServiceName:     "postgres",
 				LookupRunLabels: lookup,
@@ -179,7 +187,7 @@ func TestTheInClusterTargetMustBeTheCopysOwnPostgres(t *testing.T) {
 	})
 
 	t.Run("refuses foreign host or another namespace", func(t *testing.T) {
-		for _, badHost := range []string{"127.0.0.1", "dispatch.example.internal", "postgres.other-ns.svc", "postgres"} {
+		for _, badHost := range []string{"127.0.0.1", "dispatch.example.internal", "postgres.other-ns.svc", "postgres", "postgres.loadtest-ns.svc:5432,dispatch.example.internal"} {
 			tgt := inClusterCopyTarget{
 				DSN:             "postgres://dispatch:secret@" + badHost + ":5432/dispatch?sslmode=disable",
 				Namespace:       "loadtest-ns",
