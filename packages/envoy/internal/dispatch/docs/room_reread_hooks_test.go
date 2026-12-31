@@ -902,6 +902,11 @@ func TestARereadOfUnchangedRoomsQueuesNothing(t *testing.T) {
 	requireDue(true, "after the issue closed")
 }
 
+func limitRooms(service *Service, limit int64) {
+	service.roomSlots.limit = limit
+	service.roomReread = newRoomReread(service)
+}
+
 func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 	t.Parallel()
 	const settlements = 8
@@ -961,7 +966,7 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 			deps.TestHooks, deps.Settle, deps.Clock = true, time.Hour, fake
 			service := newSeamService(t, deps)
 			server := newTestServer(t, service)
-			service.roomCap = 2 * roomWorkLimit
+			service.roomSlots.limit = 2 * roomWorkLimit * roomCharge(1<<10)
 			service.roomReread.work = roomwork.New(roomWorkLimit, mergeRoomWork, service.roomReread.perform)
 			holdRoomsResident(t, service)
 			setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
@@ -1125,8 +1130,9 @@ func TestAnIssueCloseIsRereadWhileMoreRemovalsThanTheLeastQueueWaitForOneLock(t 
 		t.Fatalf("move the closing document to an issue of its own: %v", err)
 	}
 	deps := testServiceDeps(database)
-	deps.TestHooks, deps.Settle, deps.Clock, deps.MaxLiveRooms = true, time.Hour, fake, len(ids)
+	deps.TestHooks, deps.Settle, deps.Clock = true, time.Hour, fake
 	service := newSeamService(t, deps)
+	limitRooms(service, int64(len(ids))*roomCharge(1<<10))
 	server := newTestServer(t, service)
 	holdRoomsResident(t, service)
 	setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
