@@ -21,50 +21,32 @@ genrule(
     ],
     outs = ["outcome-traces/%s.tar" % module for module in _OUTCOME_TRACES],
     cmd = " ".join([
-        "bash $(location outcome-traces.sh)",
+        "timeout --verbose --signal=KILL 300 bash $(location outcome-traces.sh)",
         "$(location //packages/envoy/modelreplay/quintrun/quinttrace)",
         "$(location //bazel/tools:quint)",
-        "$(location //bazel/tools:quint_row)",
-        "$(location //bazel/tools:quint_evaluator)",
-        "$(location //bazel/tools:quint_evaluator_row)",
+        "$(location //bazel/tools:quint_home)",
         "$(location //bazel/tools:jq)",
-        "$(location @tar)",
         "$(location //tests/models:delivery-promise/delivery_promise.qnt)",
         "0x51a7 300 60 $(OUTS)",
     ]),
-    tags = [
-        "block-network",
-        "no-remote-exec",
-    ],
+    tags = ["block-network"],
     tools = [
         "//bazel/tools:jq",
         "//bazel/tools:quint",
         "//bazel/tools:quint_evaluator",
-        "//bazel/tools:quint_evaluator_row",
-        "//bazel/tools:quint_row",
+        "//bazel/tools:quint_home",
         "//packages/envoy/modelreplay/quintrun/quinttrace",
-        "@quint_host_runtime//:host-runtime.json",
-        "@tar",
-        "@tar//:files",
     ],
 )
 
 go_test(
     name = "deliverypromise_test",
     srcs = ["trace_test.go"],
-    data = [
-        ":outcome_traces",  # keep
-        "//:bazel_pins",  # keep
-        "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
-    ],
+    data = [":outcome_traces"],  # keep
     env = {"LEGION_TEST_DELIVERY_PROMISE_TRACES": "$(rlocationpaths :outcome_traces)"},  # keep
     shared_inner = True,  # keep
     tags = ["block-network"],  # keep
-    tools = ["quint"],  # keep
-    deps = [
-        "//packages/envoy/modelreplay",
-        "//packages/envoy/modelreplay/quintrun",
-    ],
+    deps = ["//packages/envoy/modelreplay"],
 )
 
 # Catalog validation checks that this directory exists without reading the replay source.
