@@ -175,14 +175,14 @@ else
   # An interrupted publish may reserve an npm version without publishing a GitHub
   # release. Leave the notes boundary alone, but never assign that version to new bytes.
   for name in "${npm_packages[@]}"; do
-    if latest=$(npm view --json --prefer-online "$name" versions); then
-      latest=$(jq -er 'if type == "array" then .[] else . end | strings' <<< "$latest" | sort -V | tail -n 1)
-      [[ $latest =~ $semver ]]
+    if published=$(npm view --json --prefer-online "$name" versions); then
+      latest=$(jq -r --arg semver "$semver" 'if type == "array" then .[] else . end | strings | select(test($semver))' \
+        <<< "$published" | sort -V | tail -n 1)
       greatest=$(printf '%s\n' "$version" "$latest" | sort -V | tail -n 1)
-      if [ "$greatest" = "$latest" ]; then
+      if [ -n "$latest" ] && [ "$greatest" = "$latest" ]; then
         version=${latest%.*}.$((${latest##*.} + 1))
       fi
-    elif ! jq -e '.error.code == "E404"' >/dev/null <<< "$latest"; then
+    elif ! jq -e '.error.code == "E404"' >/dev/null <<< "$published"; then
       printf 'Could not read npm version for %s.\n' "$name" >&2
       exit 1
     fi

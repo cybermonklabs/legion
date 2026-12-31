@@ -310,10 +310,13 @@ npm_orphan_without_tag_bumps_past_published_version() {
   plan_at "$newer" --npm example
   expect_plugin_release 33.0.1 0.0.0 older newer
   [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example versions' ] || fail 'npm was not read without any release tag'
-  npm_latest='33.0.0 32.1.0'
+  npm_latest='33.0.0 0.0.0-stage 32.1.0'
   remote "32.0.0:$older:public"
   plan_at "$newer" --npm example
   expect_plugin_release 33.0.1 32.0.0 newer
+  npm_latest=0.0.0-stage
+  plan_at "$newer" --npm example
+  expect_plugin_release 32.0.1 32.0.0 newer
   npm_latest=1.1.0
 }
 
