@@ -179,7 +179,10 @@ export function step(
     save(turn);
     callEnds(turn);
     if (turn.state.up && !turn.state.end?.sent) {
-      for (const call of [callList, callRead, callRefusals, callReceipt]) bounded(turn, call);
+      bounded(turn, "list", callList);
+      bounded(turn, "mail", callRead);
+      bounded(turn, "refuse", callRefusals);
+      bounded(turn, "receipt", callReceipt);
     }
     restLanes(turn);
     watch(turn);
