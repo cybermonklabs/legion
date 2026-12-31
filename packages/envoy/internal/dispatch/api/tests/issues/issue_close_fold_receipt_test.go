@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -147,9 +148,17 @@ func TestAReasonedCancellationSettlesAndWithdrawsTheChildsOpenQuestions(t *testi
 	if open, resolved := states(); open != 1 || resolved != 0 {
 		t.Fatalf("before the close %s holds %d open and %d resolved asks, want the one posted", child, open, resolved)
 	}
-	testserver.WantClosed(t, managing.Send(t, http.MethodPost, "/api/v2/issues/"+child+"/close", map[string]any{
-		"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, rig.Database, child), "reason": "The child will not deliver its work.",
-	}), core.CloseOutcomeClosedForTest)
+	cancel := func() *httptest.ResponseRecorder {
+		t.Helper()
+		return managing.Send(t, http.MethodPost, "/api/v2/issues/"+child+"/close", map[string]any{
+			"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, rig.Database, child), "reason": "The child will not deliver its work.",
+		})
+	}
+	testserver.WantCloseRefused(t, cancel(), apicode.CloseRevisionStale)
+	if open, resolved := states(); open != 2 || resolved != 0 {
+		t.Fatalf("after the settlement %s holds %d open and %d resolved asks, want the posted one and the decision open", child, open, resolved)
+	}
+	testserver.WantClosed(t, cancel(), core.CloseOutcomeClosedForTest)
 	if open, resolved := states(); open != 0 || resolved != 2 {
 		t.Fatalf("after the close %s holds %d open and %d resolved asks, want both withdrawn", child, open, resolved)
 	}

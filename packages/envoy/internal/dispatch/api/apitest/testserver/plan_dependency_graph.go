@@ -44,12 +44,20 @@ func NewDependencyPlanIssue(t *testing.T, tour *RouteTour, tasks ...string) Depe
 }
 
 func (rig DependencyPlanIssue) Selection(t *testing.T, id string, generation int, tasks ...map[string]any) *http.Request {
-	return rig.VersionSelection(t, id, generation, 1, tasks...)
+	return rig.selectionOver(t, "v2", id, generation, 1, tasks...)
+}
+
+func (rig DependencyPlanIssue) SelectionOverV1(t *testing.T, id string, generation int, tasks ...map[string]any) *http.Request {
+	return rig.selectionOver(t, "v1", id, generation, 1, tasks...)
 }
 
 func (rig DependencyPlanIssue) VersionSelection(t *testing.T, id string, generation, version int, tasks ...map[string]any) *http.Request {
+	return rig.selectionOver(t, "v2", id, generation, version, tasks...)
+}
+
+func (rig DependencyPlanIssue) selectionOver(t *testing.T, api, id string, generation, version int, tasks ...map[string]any) *http.Request {
 	t.Helper()
-	return rig.RequestFor(t, http.MethodPut, "/plans/"+id, rig.Daemon, map[string]any{
+	return rig.requestOver(t, api, http.MethodPut, "/plans/"+id, rig.Daemon, map[string]any{
 		"source": "owner", "artifact_id": rig.Issue.Document, "version": version, "generation": generation, "tasks": tasks,
 	})
 }

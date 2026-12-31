@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-func TestAMessageToAnAgentAndABroadcastIndexTheBlockTheyCite(t *testing.T) {
+func TestAMessageToAnAgentAndABroadcastIndexTheirBlockAndNoLinkOfIt(t *testing.T) {
 	t.Parallel()
 	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
@@ -36,9 +36,11 @@ func TestAMessageToAnAgentAndABroadcastIndexTheBlockTheyCite(t *testing.T) {
 		if err := database.Pool.QueryRow(t.Context(), `select id::text from messages where body = $1`, text).Scan(&id); err != nil {
 			t.Fatalf("read the message that %s stored: %v", path, err)
 		}
-		links := apitest.ItemBlockRefs(t, database, "message", id)
-		if len(links) != 1 || !strings.Contains(links[0], block) {
-			t.Errorf("the message of %s links the blocks %v, want %s alone", path, links, cited)
+		if got, want := apitest.MessageBlockLayout(t, database, id), "b1:paragraph:"+text; got != want {
+			t.Errorf("the message of %s holds the blocks %q, want %q", path, got, want)
+		}
+		if links := apitest.ItemBlockRefs(t, database, "message", id); len(links) != 0 {
+			t.Errorf("the message of %s links %v, want none: a message in an agent's conversation is cited by no list", path, links)
 		}
 	}
 }
