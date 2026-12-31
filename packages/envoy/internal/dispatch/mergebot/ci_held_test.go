@@ -198,6 +198,43 @@ func TestTheMergeBotWaitsWhileTheWindowReadsEveryHeadsChecksAsUnread(t *testing.
 				got, started.ID, r.logs.String())
 		}
 	})
+	// The window can go on without publishing an evaluation of its current input for longer than the
+	// stall bound, as while GitHub refuses its Checks-write token with a retry an hour later. The bot
+	// then cannot judge readiness. A staging that waits for the window keeps waiting and records the
+	// wait, from the first step of the wait on, so the window's own fault counts against no member.
+	t.Run("window_unpublished", func(t *testing.T) {
+		t.Parallel()
+		r := newStagingRig(t)
+		r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+		r.step(t)
+		started := r.first(t)
+		lift := holdEveryHeadsChecks(r)
+		r.g.jobs[100] = greenStagingJobs()
+		r.step(t)
+		requireStagingWaits(t, "the run passed while every head's checks are unread", r.p, r.first(t), started, r.all(t))
+		if p := r.first(t).Pushes[0]; p.CompletedAt.IsZero() || p.WaitedAt.IsZero() {
+			t.Fatalf("at the first step of the wait, the push is %+v; want its completion and its first wait for the window recorded", p)
+		}
+		endPass := startNewWindowPass(t, r.p, stagingRepo)
+		ageStagingWait(t, r.p, started.ID)
+		aged := r.first(t).Pushes[0].WaitedAt
+		r.step(t)
+		requireStagingWaits(t, "the window has not published an evaluation for longer than the stall bound since the bot's last recorded wait", r.p, r.first(t), started, r.all(t))
+		if p := r.first(t).Pushes[0]; !p.WaitedAt.After(aged) {
+			t.Fatalf("while the window has not published an evaluation, the push is %+v; want the wait recorded again after %v", p, aged)
+		}
+		endPass()
+		lift()
+		r.step(t)
+		got := r.first(t)
+		if got.ID != started.ID || got.Verdict != mergebot.StagingPassed || len(got.Pushes) != 1 || got.Pushes[0].Run != 100 || !sameMembers(got.Members, started.Members) {
+			t.Fatalf("after the window published and read the checks again, the staging is %+v; want staging %s passed on run 100 with its four members; logs %s",
+				got, started.ID, r.logs.String())
+		}
+		if left := stagingDepartures(t, r.p, stagingRepo, got.ID); len(left) != 0 {
+			t.Fatalf("the bot sent %v back after the window published again; want none", left)
+		}
+	})
 	t.Run("landing", func(t *testing.T) {
 		t.Parallel()
 		r, g := newLandingRig(t)
