@@ -40,7 +40,8 @@ type followedWakeKey struct {
 }
 
 // followedWakeKeyOf tells one stop of a session from the next by its known-session record's
-// last_seen: a stop moves it, and no message or heartbeat moves it while the session is gone.
+// last_seen: a stop moves it, and no message moves it while the session is gone. The reaper moves it
+// once more for a session that ended without a stop.
 func followedWakeKeyOf(cfg listenerDeliveryHandlerConfig, sessionID, subject string) followedWakeKey {
 	record, _ := cfg.known.Get(sessionID)
 	return followedWakeKey{session: sessionID, subject: subject, lastSeen: record.LastSeen}
