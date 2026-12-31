@@ -1435,8 +1435,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The metadata collector reads no body and exposes counts, bytes and oldest age for deployment-owned alerts.
 
 - The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as it reads it right before each write, and keeps atomic batches off.
-  An update that is sent again, after one that got no answer or that overlapped another start's, uses a read from before a pause of 25 ms.
   The writer makes that read itself and takes no setting from its caller, because a start can wait for the stream's leader, and a switch of retention reads its durables, between the caller's own read and the write.
+  An update that is sent again, after one that got no answer or that overlapped another start's, uses a read from before a short pause.
   A stream update has no compare-and-swap, so a change that somebody makes between the writer's read and its write can still be undone.
   nats.go's legacy stream configuration drops the setting, so the writer takes only a JetStream context that also has the two calls that keep it (`servedJetStream`), and a wrapper that lacks one of them does not compile there.
   The same code updates a KV bucket's stream from its caller's read, with nats.go's plain calls, because Envoy's buckets hold no such setting.

@@ -294,7 +294,7 @@ func TestAReplyToAMentionBetweenTwoTriesLeavesOneDeliveryLine(t *testing.T) {
 			}
 			want := strings.Join(slices.Repeat([]string{attempt}, row.lines), " | ")
 			if receipts := apitest.CommentDeliveryReceipts(t, database, comment.ID, target, 1); receipts != want {
-				t.Fatalf("comment.delivery events for attempt 1 = %q, want %q; another sender claimed the attempt: %t", receipts, want, row.taken)
+				t.Fatalf("comment.delivery events for attempt 1 = %q, want %q", receipts, want)
 			}
 			if sent := listener.SentTo(session); len(sent) != row.sends {
 				t.Fatalf("the listener took %d sends, want %d", len(sent), row.sends)

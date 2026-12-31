@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -73,19 +72,12 @@ func commentsReadTogether(t *testing.T, builds *twoBuilds, writer *dispatchProce
 
 func storedTopicSends(t *testing.T, js natsgo.JetStreamContext, run []model.Event) map[string][]string {
 	t.Helper()
-	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
+	messages, err := testnats.StoredMessages(js, testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stored := map[string][]string{}
-	for sequence := info.State.FirstSeq; sequence <= info.State.LastSeq && info.State.Msgs > 0; sequence++ {
-		message, err := js.GetMsg(testnatsstream.NotificationsStream, sequence)
-		if errors.Is(err, natsgo.ErrMsgNotFound) {
-			continue
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
+	for _, message := range messages {
 		var item contracts.Envelope
 		if json.Unmarshal(message.Data, &item) == nil && strings.HasPrefix(message.Subject, envoybustest.DispatchTopicPrefix) &&
 			slices.ContainsFunc(run, func(event model.Event) bool { return item.SourceEventID == fmt.Sprint(event.ID) }) {

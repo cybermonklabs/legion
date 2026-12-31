@@ -353,10 +353,12 @@ func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 		}
 		if row.fails {
 			failing := &failingRead{fragment: "update events e set published_destinations", failed: make(chan struct{})}
+			whole := late.store
 			late.store = tracedStore(t, database, failing)
 			if err := late.record(t.Context()); err == nil {
 				t.Fatalf("setup: %s: the write went through", row.name)
 			}
+			late.store = whole
 		}
 		if err := late.record(t.Context()); err != nil {
 			t.Fatalf("%s: record the late copy: %v", row.name, err)

@@ -342,7 +342,7 @@ func TestAReplyBetweenTwoTriesLeavesOneDeliveryLine(t *testing.T) {
 
 			want := slices.Repeat([]apitest.DeliveryReceipt{{Attempt: 1, State: row.state}}, row.lines)
 			if receipts := apitest.MessageDeliveryReceiptRows(t, rig.database, rig.message.ID); !slices.Equal(receipts, want) {
-				t.Fatalf("delivery receipts = %#v, want %#v; another sender claimed the attempt: %t", receipts, want, row.taken)
+				t.Fatalf("delivery receipts = %#v, want %#v", receipts, want)
 			}
 			replied := row.answer == "body"
 			if got := testserver.MessageAttempts(t, rig.database, rig.message.ID); len(got) != 1 || got[0].State != row.state ||

@@ -154,11 +154,7 @@ func TestABatchThatItsLeaderAloneHoldsMarksNoEvent(t *testing.T) {
 	expireAcknowledgement(t, acknowledgements, "the commit's acknowledgement wait")
 	run.await(t)
 	scene.makeDue(t)
-	again := scene.scan(t)
-	if _, returned := testwait.Within(again.done, 10*time.Second); !returned {
-		expireAcknowledgement(t, acknowledgements, "the wait for an answer that the leader does not give")
-	}
-	again.await(t)
+	scene.scan(t).await(t)
 	if left := unpublishedCount(t, scene.database); left != len(written) {
 		t.Fatalf("%d of %d events are marked published while the leader alone holds them", len(written)-left, len(written))
 	}
