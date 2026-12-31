@@ -759,33 +759,92 @@ func TestOneIssuesFailedHandBackHoldsBackNeitherAnotherIssuesNorTheBoot(t *testi
 	}
 }
 
-func TestARefusedStartOfALostModelStartsOnceAVersionChangesTheModel(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := lostChecker()
+func checkerPlanVersion(t *testing.T, root record.Issue, version int, model, secondStep string) intake.PlanGiven {
+	t.Helper()
+	given := ownersPlan(t, root.Key, root.Generation, version, givenTask(t, "Build the widget, then check it.", "implementer", secondStep))
+	given.Plan.Roles = []plan.PlanRole{{Name: "checker", Type: plan.TypeTesting, Model: model, Prompt: "# Checker\n\nCheck the change."}}
+	return given
+}
+
+func refusedCheckerOnOwnersPlan(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
+	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
-	checked := givenTask(t, "Build the widget, then check it.", "implementer", "checker")
-	first := ownersPlan(t, root.Key, root.Generation, 1, checked)
-	first.Plan.Roles = []plan.PlanRole{{Name: "checker", Type: plan.TypeTesting, Model: "m-b", Prompt: "# Checker\n\nCheck the change."}}
+	first := checkerPlanVersion(t, root, 1, "m-b", "checker")
 	mustTake(t, "version 1", applyFacts(t, pool, listingModels("m-a", "m-b"))(planID(root.Key, root.Generation, 1), first))
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 	assertStartRefused(t, pool, engine, root.Key, "checker", 2, 0, checkerRefused(2))
+	return root
+}
+
+func TestARunningTaskEditKeepsItsRefusedStart(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	root := refusedCheckerOnOwnersPlan(t, pool, engine)
+	key, gen := root.Key, root.Generation
+	before := planStandingOf(t, pool, engine, key, gen)
+	mark := lastOutboxID(t, pool)
+	notices := coreObligationControllerNotices(t, pool, key)
+	refused := *notices[0].Obligation
+	refusedStart := func() (string, error) {
+		var start string
+		err := pool.QueryRow(t.Context(), `select jsonb_build_array(s, e.effect)::text
+			from core_live_obligations o
+			join core_start_errors s on (s.project, s.issue, s.generation, s.owed_effect) = (o.project, o.issue, o.generation, o.episode)
+			join core_effects e on (e.core, e.subject, e.id) = (o.core, o.issue, o.episode)
+			where o.core = 'workflow' and (o.project, o.issue, o.generation, o.kind, o.subject, o.episode) = ($1, $2, $3, $4, $5, $6)`,
+			root.Project, key, int64(gen), refused.Kind, refused.Subject, refused.Episode).Scan(&start)
+		return start, err
+	}
+	owed, err := refusedStart()
+	if err != nil {
+		t.Fatalf("before the edit, read the live refused start for %+v: %v", refused, err)
+	}
+
+	id := planID(key, gen, 2)
+	edit := checkerPlanVersion(t, root, 2, "m-b", "tester")
+	mustTake(t, "version 2 with tester at step 2", applyFacts(t, pool, engine)(id, edit))
+
+	after := planStandingOf(t, pool, engine, key, gen)
+	task := after.task(t)
+	if version, marked := after.plan.Version.Version, processed(t, pool, id); version != 2 || !marked {
+		t.Fatalf("after the edit the selected version is %d (edit processed: %t), want version 2 selected and its edit processed", version, marked)
+	}
+	if requests := supervisesSince(t, pool, key, mark); len(requests) != 0 {
+		t.Fatalf("version 2 queued supervision requests %+v, want no start or replacement from the edit", requests)
+	}
+	if got, err := refusedStart(); err != nil || got != owed {
+		t.Fatalf("version 2 changed the live refused start for %+v: before %q, after %q (error %v)", refused, owed, got, err)
+	}
+	if got := openStepSubjects(t, pool, key); !slices.Equal(got, []string{refused.Subject}) {
+		t.Fatalf("version 2 left live step obligations %q, want only %q", got, refused.Subject)
+	}
+	if got := coreObligationControllerNotices(t, pool, key); !reflect.DeepEqual(got, notices) {
+		t.Fatalf("version 2 changed the controller notices for %+v: before %+v, after %+v", refused, notices, got)
+	}
+	want := before.task(t)
+	want.PlanVersion = 2
+	if !reflect.DeepEqual(task, want) || !reflect.DeepEqual(after.plan.Steps["a"], before.plan.Steps["a"]) {
+		t.Fatalf("version 2 left task a %+v with steps %v, want %+v with steps %v",
+			task, stepsOfTask(after.plan, "a"), want, stepsOfTask(before.plan, "a"))
+	}
+	if !slices.EqualFunc(after.plan.Roles, before.plan.Roles, func(a, b record.PlanRole) bool {
+		return a.PlanRole() == b.PlanRole()
+	}) {
+		t.Fatalf("version 2 changed the retained role definitions from %+v to %+v", before.plan.Roles, after.plan.Roles)
+	}
+}
+
+func TestARefusedStartOfALostModelStartsOnceAVersionChangesTheModel(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := lostChecker()
+	root := refusedCheckerOnOwnersPlan(t, pool, engine)
 	refused := *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
-	apply := applyFacts(t, pool, engine)
+	repaired := checkerPlanVersion(t, root, 3, "m-a", "checker")
 
-	renamed := apply(planID(root.Key, root.Generation, 2), ownersPlan(t, root.Key, root.Generation, 2,
-		givenTask(t, "Build the widget, then check it.", "implementer", "tester")))
-	if renamed.Refusal == nil || renamed.Refusal.Code != "PLAN_REFUSED" {
-		t.Fatalf("the version that runs step 2 of the running task a as the tester = %+v, want PLAN_REFUSED", renamed.Refusal)
-	}
-	if starts := append(roleStartsOf(t, pool, root.Key, "checker"), roleStartsOf(t, pool, root.Key, claim.RoleTester)...); len(starts) != 0 {
-		t.Fatalf("the refused version started %+v, want nothing", starts)
-	}
-
-	repaired := ownersPlan(t, root.Key, root.Generation, 3, checked)
-	repaired.Plan.Roles = []plan.PlanRole{{Name: "checker", Type: plan.TypeTesting, Model: "m-a", Prompt: "# Checker\n\nCheck the change."}}
-	mustTake(t, "the version that changes the checker's model", apply(planID(root.Key, root.Generation, 3), repaired))
+	mustTake(t, "version 3 changes the checker's model", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 3), repaired))
 
 	assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -73,21 +74,41 @@ func defaultMark(kind, id string) MarkV2 {
 	return MarkV2{Kind: kind, ID: id}
 }
 
-const (
-	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
-		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
-	documentMarksQuery = `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
-		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
-		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)
-		order by r.artifact_id`
-	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version from user_threads
-		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
-	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
-		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
-)
+type storedMarks struct{ rows, seen, order string }
 
-var askMarksQuery = `select s.ask_id::text, s.snoozed_until from ` + askrows.SnoozedUnchecked + ` s
-	where s.login = $1 and ($2::text is null or s.ask_id::text = $2) order by s.ask_id`
+var storedMarksOf = map[string]storedMarks{
+	"issue": {
+		rows: `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
+		where login = $1 and ($2::text is null or issue_key = $2)`,
+		seen:  access.ProjectClause(access.KeyProjectSQL("issue_key"), "$3"),
+		order: ` order by issue_key`,
+	},
+	"document": {
+		rows: `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
+		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
+		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)`,
+		seen:  `exists (select 1 from artifacts marked where marked.id = r.artifact_id and ` + access.DocumentClause("marked", "$3") + ` offset 0)`,
+		order: ` order by r.artifact_id`,
+	},
+	"thread": {
+		rows: `select thread_id::text, read_through, dismissed_at, version from user_threads
+		where login = $1 and ($2::text is null or thread_id::text = $2)`,
+		seen:  access.ProjectClause("project_key", "$3"),
+		order: ` order by thread_id`,
+	},
+	"message": {
+		rows: `select r.message_id::text, r.dismissed_at from user_agent_thread_dismissed r
+		where r.login = $1 and ($2::text is null or r.message_id::text = $2)`,
+		seen:  `exists (select 1 from messages marked where marked.id = r.message_id and ` + access.MessageClause("marked", "$3") + ` offset 0)`,
+		order: ` order by r.message_id`,
+	},
+	"ask": {
+		rows: `select s.ask_id::text, s.snoozed_until from ` + askrows.SnoozedUnchecked + ` s
+	where s.login = $1 and ($2::text is null or s.ask_id::text = $2)`,
+		seen:  `exists (select 1 from ` + askrows.Seen("$3", askrows.ID) + ` marked where marked.id = s.ask_id offset 0)`,
+		order: ` order by s.ask_id`,
+	},
+}
 
 func (s *Server) MarksOf(ctx context.Context, actor model.Actor, kind string, only *string) ([]MarkV2, error) {
 	if kind == "agent" {
@@ -101,23 +122,16 @@ func (s *Server) MarksOf(ctx context.Context, actor model.Actor, kind string, on
 		}
 		return marks, nil
 	}
-	login := model.CanonicalLogin(actor.ID)
-	var rows pgx.Rows
-	var err error
-	switch kind {
-	case "issue":
-		rows, err = s.Deps.Store.Pool.Query(ctx, issueMarksQuery, actor.ID, only)
-	case "document":
-		rows, err = s.Deps.Store.Pool.Query(ctx, documentMarksQuery, login, only)
-	case "thread":
-		rows, err = s.Deps.Store.Pool.Query(ctx, threadMarksQuery, login, only)
-	case "message":
-		rows, err = s.Deps.Store.Pool.Query(ctx, messageMarksQuery, login, only)
-	case "ask":
-		rows, err = s.Deps.Store.Pool.Query(ctx, askMarksQuery, login, only)
-	default:
+	stored, ok := storedMarksOf[kind]
+	if !ok {
 		return nil, fmt.Errorf("no mark has the kind %q", kind)
 	}
+	login := model.CanonicalLogin(actor.ID)
+	if kind == "issue" {
+		login = actor.ID
+	}
+	statement, args := HeldStatement(ctx, stored.rows+stored.order, stored.rows+" and "+stored.seen+stored.order, login, only)
+	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
 	}
