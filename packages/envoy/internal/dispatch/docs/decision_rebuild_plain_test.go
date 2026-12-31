@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,21 +57,25 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 		t.Fatalf("read the spec before growing its history: %v", err)
 	}
 	fragment := writer.GetXmlFragment(fragmentName)
-	write := func(markdown string) {
+	writeTree := func(next *pmdoc.Node) {
 		t.Helper()
-		next, err := pmdoc.ParseForWrite(markdown, tree)
-		if err != nil {
-			t.Fatalf("parse a version over the spec's preceding tree: %v", err)
-		}
 		var update []byte
 		stop := writer.OnUpdate(func(changed []byte, _ any) { update = append([]byte(nil), changed...) })
-		err = writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) })
+		err := writer.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, next) })
 		stop()
 		if err != nil {
 			t.Fatalf("write a version over the spec's preceding tree: %v", err)
 		}
 		appendUpdates(t, versioned, issue.spec, update)
 		tree = next
+	}
+	write := func(markdown string) {
+		t.Helper()
+		next, err := pmdoc.ParseForWrite(markdown, tree)
+		if err != nil {
+			t.Fatalf("parse a version over the spec's preceding tree: %v", err)
+		}
+		writeTree(next)
 	}
 	items := func() uint64 {
 		t.Helper()
@@ -95,7 +100,36 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	itemsPerParagraph := added / historyParagraphs
 	versions := 1 + int((maxUpdateItems-margin-first)/added)
 	for index := 2; index < versions; index++ {
-		write(version(index, historyParagraphs))
+		next := *tree
+		next.Children = slices.Clone(tree.Children)
+		start := len(next.Children) - historyParagraphs
+		letter := string(rune('a' + index%26))
+		for i := range next.Children[start:] {
+			next.Children[start+i] = &pmdoc.Node{
+				Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: letter}},
+			}
+		}
+		pmdoc.EnsureBlockIDs(&next)
+		if index == 2 {
+			reference, err := pmdoc.ParseForWrite(version(index, historyParagraphs), tree)
+			if err != nil || !next.Equal(reference) {
+				t.Fatalf("constructing the full history version changed its parsed tree: %v", err)
+			}
+			previous := heldBlockIDs(tree)
+			for i, node := range reference.Children[start:] {
+				currentID := next.Children[start+i].ID()
+				_, reusedByParser := previous[node.ID()]
+				_, reusedByFixture := previous[currentID]
+				if node.ID() == "" || currentID == "" || reusedByParser || reusedByFixture {
+					t.Fatalf("the parser or fixture retained a block ID on changed history paragraph %d", i)
+				}
+				node.Attrs.BlockID = next.Children[start+i].Attrs.BlockID
+			}
+			if !next.EqualWithBlockIDs(reference) {
+				t.Fatal("constructing the full history version changed a preserved block ID")
+			}
+		}
+		writeTree(&next)
 	}
 	count := items()
 	if count > maxUpdateItems-margin || count+added <= maxUpdateItems-margin {
