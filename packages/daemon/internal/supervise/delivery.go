@@ -323,8 +323,8 @@ func mergingTask(task, issue string, comment, native bool) string {
 		"Apply the repository's and deployment's routing instructions before choosing a merge route. Follow their checks and refusals before any native GitHub operation. " +
 		"Tell the architect if the change cannot build or run without another change or if only a person can give a required review.\n\n" +
 		"If the base requires `Legion merge order`, or `merge-window` before its rename, read the newest `Legion merge order` run for the head from the required App, or any App if none is named. " +
-		"Only where the head has no `Legion merge order` run, read the newest `merge-window` run the same way. " +
-		"If the read fails or the check has not passed, wait to merge. A head with no run of either name has not passed, so it waits. An advisory check adds no gate. " +
+		"Only where that read succeeds and finds no `Legion merge order` run, read the newest `merge-window` run the same way. " +
+		"If the read fails or the check has not passed, wait to merge. Only a completed run whose conclusion is `success` has passed. A head with no run of either name has not passed, so it waits. An advisory check adds no gate. " +
 		"`Legion merge order` (`merge-window` before its rename), `merge-bot`, and `Dispatch verification` are merge checks. A hold, skipped check, draft run, or `ci-ok` that says the merge window prevented testing gives no CI failure to diagnose. " +
 		"Diagnose genuine required CI failures even while a merge check holds the head. " +
 		queued +

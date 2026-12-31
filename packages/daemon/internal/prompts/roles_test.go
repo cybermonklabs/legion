@@ -50,16 +50,19 @@ const (
 )
 
 // mergerWindowRead is the window read of roles/merger.md, each clause in the order that the one line
-// holding the read gives it, as INFRA-4843's v-rename-readers reads it (window-read row). The
-// fallback clause reads `merge-window` only where the head has no `Legion merge order` run, and the
-// encoded name is the one GitHub's check_name filter takes (spec R40, step 1).
+// holding the read gives it. It holds INFRA-4843's v-rename-readers clauses (window-read row) and
+// names the first read's check: `Legion merge order`, then `merge-window` only after a read that
+// succeeds and finds no `Legion merge order` run. The read passes the name to GitHub's check_name
+// filter URL-encoded and pins the App that the rule names (spec R40, step 1).
 var mergerWindowRead = []string{
 	"If the base requires " + mergeOrderCheck + ",",
-	"read the newest",
-	"from the required App, or any App if the rule names none.",
-	"Only where the head has no " + mergeOrderCheck + " run, read the newest " + mergeWindowCheck + " run the same way.",
+	"read the newest " + mergeOrderCheck + " run for the head from the required App, or any App if the rule names none.",
+	"Only where that read succeeds and finds no " + mergeOrderCheck + " run, read the newest " + mergeWindowCheck + " run the same way.",
+	"check_name=<name>",
+	"&per_page=100&app_id=<integration_id>' --jq",
 	"`Legion%20merge%20order`",
 	"Wait to merge if the read fails or the check has not passed.",
+	"Only a completed run whose conclusion is `success` has passed.",
 	"A head with no run of either name has not passed, so it waits.",
 	"An advisory check adds no gate.",
 }

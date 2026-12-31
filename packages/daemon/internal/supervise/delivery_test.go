@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -2827,29 +2828,39 @@ func TestAnOperatorsTaskIsPromptedWhileTheRootHasNoArchitectToHearOne(t *testing
 }
 
 // v-rename-readers (dispatch://INFRA-4843/spec#b-r40): the merging brief that the daemon adds to a
-// merger's task reads the window's check as `Legion merge order`, and `merge-window` only where the
-// head has no `Legion merge order` run. It waits while the read fails or the check has not passed, so
-// a head with no run of either name waits. Where the base requires `merge-bot` beside the window's
-// check, the window's hold keeps the wait on the bot (INFRA-7964 t-merger-role).
+// merger's task, retained or a task run's launch, reads the window's check as `Legion merge order`,
+// and `merge-window` only after a read that succeeds and finds no `Legion merge order` run. It waits
+// while the read fails or the check has not passed, so a head with no run of either name waits.
+// Where the base requires `merge-bot` beside the window's check, the window's hold keeps the wait on
+// the bot (INFRA-7964 t-merger-role).
 func TestTheMergingBriefReadsTheWindowsCheckAsLegionMergeOrder(t *testing.T) {
 	t.Parallel()
-	for _, native := range []bool{false, true} {
-		brief := mergingTask("Merge the assigned pull request.", "INFRA-1", false, native)
+	const task = "Merge the assigned pull request."
+	merger := Claim{Role: claim.RoleMerger, Issue: "INFRA-1", Session: "ses-merge"}
+	launch := claim.TaskLaunch{Issue: "INFRA-1", Task: "merge", Attempt: "attempt-1"}
+	for _, d := range []struct {
+		name     string
+		delivery Delivery
+	}{
+		{"a retained merger's task", Delivery{ID: "outbox:1", Task: task, Phase: phase.Merging}},
+		{"a task run's launch", Delivery{ID: "outbox:2", Task: task, Phase: phase.Merging, TaskLaunch: &launch}},
+	} {
+		brief, _ := d.delivery.message(merger, false)
 		for _, sentence := range []string{
 			"If the base requires `Legion merge order`, or `merge-window` before its rename, read the newest `Legion merge order` run for the head from the required App, or any App if none is named. " +
-				"Only where the head has no `Legion merge order` run, read the newest `merge-window` run the same way. ",
-			"If the read fails or the check has not passed, wait to merge. A head with no run of either name has not passed, so it waits. ",
+				"Only where that read succeeds and finds no `Legion merge order` run, read the newest `merge-window` run the same way. ",
+			"If the read fails or the check has not passed, wait to merge. Only a completed run whose conclusion is `success` has passed. A head with no run of either name has not passed, so it waits. ",
 			"`Legion merge order` (`merge-window` before its rename), `merge-bot`, and `Dispatch verification` are merge checks. ",
 			"Where the base also requires the window's check, a read of it that has not passed holds the head on this route too: keep the wait, and return nothing for it. ",
 		} {
 			if !strings.Contains(brief, sentence) {
-				t.Errorf("the merging brief (native %t) lacks %q:\n%s", native, sentence, brief)
+				t.Errorf("%s lacks %q:\n%s", d.name, sentence, brief)
 			}
 		}
 		for _, sentence := range strings.SplitAfter(brief, ". ") {
 			old := strings.Index(sentence, "`merge-window`")
 			if renamed := strings.Index(sentence, "`Legion merge order`"); old >= 0 && (renamed < 0 || old < renamed) {
-				t.Errorf("the merging brief (native %t) names `merge-window` without `Legion merge order` before it: %q", native, sentence)
+				t.Errorf("%s names `merge-window` without `Legion merge order` before it: %q", d.name, sentence)
 			}
 		}
 	}
