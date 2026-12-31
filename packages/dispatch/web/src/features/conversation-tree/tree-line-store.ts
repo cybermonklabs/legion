@@ -178,6 +178,7 @@ function createStore(login: string, issueKey: string): HeldStore {
   const pages = new Set<{ readonly current: LinesPage }>();
   const flying = new Set<string>();
   const again = new Set<string>();
+  const clashOnLeave = new Set<string>();
   const pauses = new Map<string, number>();
   const retries = new Map<string, { readonly timer: number; readonly tries: number }>();
   const waits = new Map<string, ReadWait>();
@@ -448,6 +449,8 @@ function createStore(login: string, issueKey: string): HeldStore {
     }
     if (line.edit === undefined && onlyClashes(line)) return;
     if (!resumed && line.refused?.some((words) => sameWords(line, words)) === true) return;
+    const held = line.edit;
+    if (!resumed && retries.has(key) && held !== undefined && sameWords(line, held)) return;
     if (flying.has(key)) {
       again.add(key);
       return;
@@ -531,11 +534,13 @@ function createStore(login: string, issueKey: string): HeldStore {
       changed === undefined
         ? { refused: [wordsOf(frozen), ...(wordsPastBoth(line, frozen) ? [] : [wordsOf(line)])] }
         : { clashed: wordsOf(line) };
+    const why =
+      outright && !creating
+        ? TREE_WORDS.notes.textUnsaved(refusalWords(error, TREE_WORDS.notes.refused))
+        : refusalWords(error, TREE_WORDS.notes.unsaved);
+    if (outright && changed !== undefined && isLive(key)) clashOnLeave.add(key);
     patch(key, (line) => ({
-      failed:
-        changed === undefined
-          ? refusalWords(error, TREE_WORDS.notes.unsaved)
-          : TREE_WORDS.notes.textChanged,
+      failed: changed === undefined ? why : TREE_WORDS.notes.textChanged,
       ...(outright ? { [creating ? "create" : "edit"]: undefined, ...heldBack(line) } : {}),
       ...(changed === undefined || line.stored === undefined
         ? {}
@@ -546,7 +551,10 @@ function createStore(login: string, issueKey: string): HeldStore {
       save(key);
       return;
     }
-    if (outright) return;
+    if (outright) {
+      if (!creating) page()?.readAgain();
+      return;
+    }
     const tries = (retries.get(key)?.tries ?? 0) + 1;
     const wait = RETRY_MS[Math.min(tries - 1, RETRY_MS.length - 1)] ?? 30_000;
     retries.set(key, { timer: window.setTimeout(() => save(key, true), wait), tries });
@@ -613,6 +621,7 @@ function createStore(login: string, issueKey: string): HeldStore {
   };
 
   const remove = (key: string) => {
+    clashOnLeave.delete(key);
     storedAt.delete(key);
     leaving.delete(key);
     window.clearTimeout(pauses.get(key));
@@ -629,14 +638,14 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (line !== undefined && stillAtRest(line, liveThen)) dropNow([key]);
     }
     for (const line of lines()) {
-      if (line.clashed === undefined || line.stored === undefined || line.edit !== undefined) {
-        continue;
-      }
+      const noted = line.clashed !== undefined || line.refused !== undefined;
+      if (!noted || line.stored === undefined || line.edit !== undefined) continue;
       const row = treeOf().rows.get(storedRowId(line.stored));
       if (row === undefined || !rowHolds(row, line)) continue;
       patch(line.key, {
         clashed: undefined,
         failed: undefined,
+        refused: undefined,
         savedNegative: line.negative,
         savedText: line.text,
         stored: { id: line.stored.id, kind: line.stored.kind },
@@ -713,7 +722,11 @@ function createStore(login: string, issueKey: string): HeldStore {
     leave: (key) => {
       window.clearTimeout(pauses.get(key));
       sync();
+      const clash = clashOnLeave.delete(key);
       putBack(key);
+      if (clash && lineOf(key)?.failed === TREE_WORDS.notes.textChanged) {
+        patch(key, (now) => ({ clashed: wordsOf(now) }));
+      }
       const line = lineOf(key);
       if (line === undefined) return;
       if (holdsNoWords(line) && line.stored === undefined && line.create === undefined) {

@@ -273,7 +273,9 @@ for (const { kind, row: id } of EDITS) {
         { timeout: 500 }
       );
       expect(noteOf(again.row(id))).toBe(
-        isNode ? TREE_WORDS.notes.textChanged : "This row takes no edit."
+        isNode
+          ? TREE_WORDS.notes.textChanged
+          : TREE_WORDS.notes.textUnsaved("This row takes no edit.")
       );
       expect(fieldOf(again.row(id))).toBeNull();
       expect(
@@ -435,7 +437,9 @@ for (const [refused, writing, kinds] of [
       expect(fieldOf(tree.row(refused)), "the refused words took the open field").toBeNull();
       expect(tree.row(refused).textContent).toContain(" Mine.");
       expect(noteOf(tree.row(refused))).toBe(
-        isNode ? TREE_WORDS.notes.textChanged : "This row takes no edit."
+        isNode
+          ? TREE_WORDS.notes.textChanged
+          : TREE_WORDS.notes.textUnsaved("This row takes no edit.")
       );
       expect(server.sent).toHaveLength(1);
     }));
