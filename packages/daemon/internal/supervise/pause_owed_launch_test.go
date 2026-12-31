@@ -220,9 +220,20 @@ func TestAPausesEndThatIsNotMadeOwesThatPauseNoLaunchAtALaterEnd(t *testing.T) {
 	})
 }
 
-// A launch that the gate lets out after a failed pause read leaves an earlier stop's owed write intact.
-func TestThePauseGateKeepsAnEarlierStopsOwedWriteWhenItsPauseReadFails(t *testing.T) {
+// TestThePauseGateKeepsAnEarlierStopsOwedWrite checks that letting the next launch out preserves
+// the earlier stop's owed write whether the gate's last read saw the pause open or ended.
+func TestThePauseGateKeepsAnEarlierStopsOwedWrite(t *testing.T) {
 	t.Parallel()
+	t.Run("the store still saw the pause", func(t *testing.T) {
+		checkPauseGateKeepsAnEarlierStopsOwedWrite(t, nil)
+	})
+	t.Run("the store saw the pause end", func(t *testing.T) {
+		checkPauseGateKeepsAnEarlierStopsOwedWrite(t, ErrPauseEnded)
+	})
+}
+
+func checkPauseGateKeepsAnEarlierStopsOwedWrite(t *testing.T, readErr error) {
+	t.Helper()
 	const pause = int64(7)
 	owed := &owedLaunches{}
 	failed := brokenConnection()
@@ -251,7 +262,7 @@ func TestThePauseGateKeepsAnEarlierStopsOwedWriteWhenItsPauseReadFails(t *testin
 	h.wantCalls("Stop", 1)
 	owed.want(t, pause, false)
 
-	owed.refuseWith(ErrPauseEnded)
+	owed.refuseWith(readErr)
 	h.must(RequestSpawn{Claim: h.token})
 	h.wantStarts(h.token, 1)
 	h.advance(0)
