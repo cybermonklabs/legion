@@ -20,8 +20,8 @@ const conversationHolder = `(while :; do for f in "$XDG_STATE_HOME"/claude/proje
 if [ -e "$f" ]; then exec 3>>"$f"; exec sleep 600; fi; done; sleep 0.05; done) </dev/null >/dev/null 2>&1 &
 exec "$@"`
 
-// killedProcessesEnd is how long a process that the end of its namespace killed may take to end. In
-// gVisor one took 2 ms; the process that holds the conversation would stay for 600 s.
+// killedProcessesEnd is how long this test waits for the processes that the end of their namespace
+// killed. In gVisor one took 2 ms; the process that holds the conversation would stay for 600 s.
 const killedProcessesEnd = 10 * time.Second
 
 type processKey struct {
