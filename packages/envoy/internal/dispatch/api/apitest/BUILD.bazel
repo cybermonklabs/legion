@@ -181,6 +181,7 @@ go_library(
         "delivery_queued.go",
         "delivery_rank.go",
         "delivery_session_groups.go",
+        "dependency_witness.go",
         "deploys.go",
         "deploys_token.go",
         "design_gate_changes.go",
