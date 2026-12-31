@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -76,9 +77,10 @@ func TestVerifiedCloseRecoveryReadsPastTheDaemonsOwnTodo(t *testing.T) {
 		tail    []json.RawMessage
 		through int64
 		wantErr string
+		waits   bool
 	}{
 		{name: "the person's todo after the daemon's todo and a park", tail: []json.RawMessage{daemonTodo, park, personTodo}, through: 19},
-		{name: "the daemon's todo with no person's todo after it", tail: []json.RawMessage{daemonTodo}, through: 17, wantErr: "no authorized admission"},
+		{name: "the daemon's todo with no person's todo after it", tail: []json.RawMessage{daemonTodo}, through: 17, wantErr: "no authorized admission", waits: true},
 		{name: "control: an in_progress after the reopen", tail: []json.RawMessage{inProgress}, through: 17, wantErr: "does not continue its authorized reopen"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,8 +92,8 @@ func TestVerifiedCloseRecoveryReadsPastTheDaemonsOwnTodo(t *testing.T) {
 			}
 			got, err := ReadTaskReopenRecovery(t.Context(), read, issue, 15, tc.through, closedAt)
 			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("recovery returned %+v, %v, want %q", got, err, tc.wantErr)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || errors.Is(err, ErrTaskReopenNotAdmitted) != tc.waits {
+					t.Fatalf("recovery returned %+v, %v, want %q (a wait for a person's todo: %t)", got, err, tc.wantErr, tc.waits)
 				}
 				return
 			}
