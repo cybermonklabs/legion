@@ -58,8 +58,11 @@ type goingRosterRow struct {
 
 type goingRoster struct {
 	Total    int              `json:"total"`
+	Partial  string           `json:"partial,omitempty"`
 	Sessions []goingRosterRow `json:"sessions"`
 }
+
+const goingRosterPartial = "Dispatch could not read the whole roster, as sessions started or ended while it read it: some sessions may be missing, and none is gone."
 
 func sameGoingRoster(saved, current []byte) bool {
 	if len(saved) == 0 {
@@ -85,33 +88,13 @@ func sameGoingRoster(saved, current []byte) bool {
 }
 
 func (s *Server) goingRosterTold(ctx context.Context, caller ResolvedCaller) (agentwire.CallAnswer, error) {
-	var answer agentwire.CallAnswer
-	var listed []AgentResponse
-	seen := make(map[string]bool)
-	for offset := 0; ; {
-		answer = s.ServeAgentRead(ctx, caller, "/api/v2/agents?limit="+strconv.Itoa(MaxListLimit)+"&offset="+strconv.Itoa(offset))
-		if answer.Status != http.StatusOK {
-			return answer, nil
-		}
-		if answer.Cut {
-			answer.Body = nil
-			return answer, nil
-		}
-		var listedPage Page[AgentResponse]
-		if err := json.Unmarshal(answer.Body, &listedPage); err != nil {
-			return agentwire.CallAnswer{}, fmt.Errorf("decode the agent roster: %w", err)
-		}
-		for _, agent := range listedPage.Items {
-			if !seen[agent.SessionID] {
-				seen[agent.SessionID] = true
-				listed = append(listed, agent)
-			}
-		}
-		offset += len(listedPage.Items)
-		if len(listedPage.Items) == 0 || offset >= listedPage.Total {
-			break
-		}
+	listed, whole, answer, err := goingRosterPasses(func(offset int) agentwire.CallAnswer {
+		return s.ServeAgentRead(ctx, caller, "/api/v2/agents?limit="+strconv.Itoa(MaxListLimit)+"&offset="+strconv.Itoa(offset))
+	})
+	if err != nil || answer.Status != http.StatusOK {
+		return answer, err
 	}
+	answer = agentwire.CallAnswer{}
 	reader := caller.Actor
 	viewer, err := s.ViewerOf(ctx, reader)
 	if err != nil {
@@ -168,7 +151,7 @@ func (s *Server) goingRosterTold(ctx context.Context, caller ResolvedCaller) (ag
 	}
 	gone := holders[:0]
 	for _, holder := range holders {
-		if !known[holder] {
+		if whole && !known[holder] {
 			gone = append(gone, holder)
 		}
 	}
@@ -179,6 +162,9 @@ func (s *Server) goingRosterTold(ctx context.Context, caller ResolvedCaller) (ag
 		return agentwire.CallAnswer{}, err
 	}
 	result := goingRoster{Total: len(listed) + len(gone), Sessions: make([]goingRosterRow, 0, min(maxSessions, len(listed)+len(gone)))}
+	if !whole {
+		result.Partial = goingRosterPartial
+	}
 	slots := maxSessions - len(kept)
 	if slots > 0 && len(listed) > slots {
 		slices.SortStableFunc(listed, func(a, b AgentResponse) int { return cmp.Compare(a.SessionID, b.SessionID) })
@@ -201,4 +187,58 @@ func (s *Server) goingRosterTold(ctx context.Context, caller ResolvedCaller) (ag
 		answer.Body, answer.Cut = answer.Body[:agentwire.CallBodyLimit], true
 	}
 	return answer, err
+}
+
+const (
+	goingRosterTries = 3
+	goingRosterPages = 25
+)
+
+func goingRosterPasses(read func(offset int) agentwire.CallAnswer) ([]AgentResponse, bool, agentwire.CallAnswer, error) {
+	var listed []AgentResponse
+	for range goingRosterTries {
+		var whole bool
+		var answer agentwire.CallAnswer
+		var err error
+		listed, whole, answer, err = goingRosterPass(read)
+		if err != nil || answer.Status != http.StatusOK || whole {
+			return listed, whole, answer, err
+		}
+	}
+	return listed, false, agentwire.CallAnswer{Status: http.StatusOK}, nil
+}
+
+func goingRosterPass(read func(offset int) agentwire.CallAnswer) ([]AgentResponse, bool, agentwire.CallAnswer, error) {
+	var listed []AgentResponse
+	seen := make(map[string]bool)
+	total, steady := -1, true
+	for offset, pages := 0, 0; pages < goingRosterPages; pages++ {
+		answer := read(offset)
+		if answer.Status != http.StatusOK {
+			return nil, false, answer, nil
+		}
+		if answer.Cut {
+			answer.Body = nil
+			return nil, false, answer, nil
+		}
+		var listedPage Page[AgentResponse]
+		if err := json.Unmarshal(answer.Body, &listedPage); err != nil {
+			return nil, false, agentwire.CallAnswer{}, fmt.Errorf("decode the agent roster: %w", err)
+		}
+		if total >= 0 && listedPage.Total != total {
+			steady = false
+		}
+		total = listedPage.Total
+		for _, agent := range listedPage.Items {
+			if !seen[agent.SessionID] {
+				seen[agent.SessionID] = true
+				listed = append(listed, agent)
+			}
+		}
+		offset += len(listedPage.Items)
+		if len(listedPage.Items) == 0 || offset >= listedPage.Total {
+			break
+		}
+	}
+	return listed, steady && len(listed) == total, agentwire.CallAnswer{Status: http.StatusOK}, nil
 }

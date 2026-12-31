@@ -46,12 +46,10 @@ func newUndoDeployRig(t *testing.T, closing func()) undoDeployRig {
 	*api.ServerGoingWritesForTest(rig.Served) = gate
 	witness := testserver.HeaderCommandWitness(rig.Handler, rig.Database, rig.Served, t.Context())
 	path, client := witness.Propose(t, "Publish the tide tables, then close the older issue",
-		agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": apitest.AfterMergeProject, "title": "Publish the tide tables",
-		})},
-		agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]string{
-			"issue": rig.Key, "status": "done",
-		})})
+		}),
+		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+rig.Key, map[string]any{"status": "done"}))
 	plan := witness.ReadPlan(t, path)
 	apitest.RequireCommandStatus(t, "approve the create and the close",
 		witness.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)

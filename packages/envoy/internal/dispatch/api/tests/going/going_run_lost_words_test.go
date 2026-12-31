@@ -3,10 +3,12 @@
 package going_test
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -279,8 +281,9 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 			return read(t, w, "/api/v2/artifacts/"+ferry.artifact+"?include=text")
 		}},
 	} {
-		for _, loses := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, VAULT lost %t", tc.name, loses), func(t *testing.T) {
+		for _, loss := range []string{"", "before the call", "inside the write"} {
+			loses := loss != ""
+			t.Run(fmt.Sprintf("%s, VAULT lost %s", tc.name, cmp.Or(loss, "never")), func(t *testing.T) {
 				t.Parallel()
 				ctx, w := t.Context(), testserver.NewCommandWitness(t)
 				made := apitest.CreateInteractionIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work", "The ferry leaves at eight.\n\nThe tide is low.\n")
@@ -299,7 +302,7 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 				}
 				plan := w.ReadPlan(t, path)
 				apitest.RequireCommandStatus(t, "approve the plan", w.ApproveEveryRow(t, w.Alice, path, plan), http.StatusOK)
-				if loses {
+				if loss == "before the call" {
 					w.LeaveVault(t, source)
 				}
 				claim, refusal := core.AgentListenerClaimForTest(planner, ctx, agentwire.ClaimRequest{Instance: "planner-writes"})
@@ -307,6 +310,16 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 					t.Fatalf("claim the approved run: %+v, %v", claim.Run, refusal)
 				}
 				claimed, row := claim.Run, claim.Run.Rows[0]
+				if loss == "inside the write" {
+					canonical, left := *api.ServerGoingWritesForTest(w.Server), new(atomic.Bool)
+					*api.ServerGoingWritesForTest(w.Server) = http.NewServeMux()
+					(*api.ServerGoingWritesForTest(w.Server)).HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+						if left.CompareAndSwap(false, true) {
+							w.LeaveVault(t, source)
+						}
+						canonical.ServeHTTP(rw, r)
+					})
+				}
 				step := 1
 				for _, saved := range claimed.History {
 					step = max(step, saved.Step+1)

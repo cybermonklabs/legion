@@ -41,7 +41,7 @@ func TestAgentSocketHandsOffCreatedRun(t *testing.T) {
 	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	const rawPath = "/people/fixture-only-identity"
-	const rawBlock = "fixture-only-selection"
+	const rawBlock = "dispatch://FIXTURE-1/spec#b-fixture-only-selection"
 	created := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{
 		Words: "What changed?", Context: &api.GoingContextInputForTest{Path: rawPath, Block: rawBlock},
 	}, "alice")
@@ -309,9 +309,10 @@ func TestAnAgentReadIsChargedToTheRunsPerson(t *testing.T) {
 		t.Fatalf("claim = %+v, %v; want %s", claim.Run, err, id)
 	}
 	charged := apitest.ObserveCharges(shares)
-	answer, err := client.Call(ctx, agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: "dispatch_whoami"})
+	answer, err := client.Call(ctx, agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch,
+		Arguments: json.RawMessage(`{"method":"GET","path":"/api/v2/me"}`)})
 	if err != nil || answer.Status != http.StatusOK {
-		t.Fatalf("dispatch_whoami = %d %s, %v; want 200", answer.Status, answer.Body, err)
+		t.Fatalf("GET /api/v2/me = %d %s, %v; want 200", answer.Status, answer.Body, err)
 	}
 	if got := charged.All(); len(got) != 1 || got[0].Kind != "person" || got[0].Key != "alice" {
 		t.Fatalf("the agent's read charged %+v, want one charge to person alice and none to address \"\"", got)

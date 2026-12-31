@@ -4,8 +4,11 @@ package api
 
 import (
 	"net/http"
+	"slices"
+	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -50,6 +53,8 @@ const GoingEventsAfterForTest = goingEventsAfter
 
 var GoingHitOfForTest = goingHitOf
 
+var GoingLaterWriterAmongForTest = goingLaterWriterAmong
+
 type GoingLineForTest = goingLine
 
 type GoingLineInputForTest = goingLineInput
@@ -80,6 +85,13 @@ const GoingSentNotUndoneWordsForTest = goingSentNotUndoneWords
 const GoingStreamPollForTest = goingStreamPoll
 
 type GoingToolRouteForTest = goingToolRoute
+
+func GoingUndoRefusalsForTest(route core.ApiRoute) []apicode.Code {
+	p, facts := mountedPolicy(route), routeFactsOf(route)
+	return slices.Concat(handlerOnlyRefusalCodes(p, facts), operationCodes(p, facts), slowWriteLayerCodes(), []apicode.Code{apicode.DatabaseUnavailable})
+}
+
+func GoingUnwrittenKindsForTest() []string { return slices.Clone(goingUnwrittenKinds) }
 
 var KeptGoingFieldForTest = keptGoingField
 
@@ -124,6 +136,10 @@ var ServerHiddenSourcesForTest = (*server).HiddenSources
 var ServerHidesRunWordsForTest = (*server).HidesRunWords
 
 var ServerHoldShortCardForTest = (*server).holdShortCard
+
+func ServerNewIssueOverrideForTest(v *server) *atomic.Pointer[core.NewIssueSettings] {
+	return &v.Hooks.NewIssueOverride
+}
 
 var ServerReadFirstLineForTest = (*server).readFirstLine
 
