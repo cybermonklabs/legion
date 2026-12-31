@@ -32,7 +32,7 @@ import (
 func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_NEWS_MODEL_STEPS", 40)
-	seeds := []int64{newsModelCISeed, newsModelReplacementSeed}
+	seeds := []int64{newsModelCISeed, newsModelReplacementSeed, newsModelReadmissionSeed}
 	if named := os.Getenv("LEGION_NEWS_MODEL_SEED"); named != "" {
 		seed, err := strconv.ParseInt(named, 10, 64)
 		if err != nil {
@@ -101,6 +101,11 @@ func TestTheModelsReadmissionRelaunchesAnIdleReviewerThroughItsTaskLaunch(t *tes
 const newsModelCISeed = 35
 
 const newsModelReplacementSeed = 5
+
+// newsModelReadmissionSeed re-admits the tree while the reviewer holds the task of its entry untaken, then
+// approves newer versions: the reviewer's step runs on through a task launch, and the news reaches it only
+// once that launch takes the step's entry.
+const newsModelReadmissionSeed = 2
 
 var errModelWrite = errors.New("the claim store refused this write")
 
@@ -489,6 +494,9 @@ type newsModel struct {
 	readsMu                     sync.Mutex
 	reads                       map[string]int
 	relaunches                  int64
+	// launchOwed says that the last read of the child's tasks started no launch, as for a worker holding the
+	// task of its entry, so the read once it holds nothing starts one.
+	launchOwed bool
 }
 
 type newsModelStored struct {
@@ -850,6 +858,11 @@ func (m *newsModel) quiesce() {
 			m.do("sweep")
 			m.do("reconcile")
 			m.do("starts")
+			// The daemon reads an issue's tasks again whenever a worker of it reports idle (taskClaimObservation).
+			if child := readIssue(m.t, m.r.pool, pathChild); m.launchOwed && rev.machine.Claim().Pending == nil && child != nil && len(child.Running) > 0 {
+				m.trace = append(m.trace, "the reviewer holds nothing: the child's tasks are read again")
+				m.relaunch(child.Running[0])
+			}
 		}
 		m.observe()
 		m.check()
