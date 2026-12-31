@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,6 @@ func TestSignedPullIntakeWithoutGitHub(t *testing.T) {
 	t.Run("a recreated repository supersedes the old merged pull", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewTaskWorkflowRig(t)
-		rig.Github.RejectRequests(t)
 		observe := startSignedPullIntake(t, rig)
 		at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 		observe(number, repositoryID, pullID, at, "opened", "Dispatch: "+rig.Issue.Key)
@@ -51,7 +51,6 @@ func TestSignedPullIntakeWithoutGitHub(t *testing.T) {
 	t.Run("a signed edit supplies attribution previously owed", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewTaskWorkflowRig(t)
-		rig.Github.RejectRequests(t)
 		observe := startSignedPullIntake(t, rig)
 		at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 		observe(number, repositoryID, pullID, at, "opened", "This change addresses "+rig.Issue.Key+".")
@@ -65,6 +64,16 @@ const signedPullBase = "0000000000000000000000000000000000000001"
 
 func startSignedPullIntake(t *testing.T, rig testserver.TaskWorkflowRig) func(number int, repositoryID, pullID int64, at time.Time, action, body string) {
 	t.Helper()
+	rejectRead := func(w http.ResponseWriter, request *http.Request) {
+		t.Errorf("the pull request intake made a GitHub request: %s %s", request.Method, request.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}
+	repoPath := "/repos/" + apitest.SettlementRepo
+	rig.Github.Answer(http.MethodGet, repoPath+"/installation", rejectRead)
+	rig.Github.Answer(http.MethodGet, fmt.Sprintf("%s/pulls/%d", repoPath, apitest.SettlementPull), rejectRead)
+	rig.Github.Answer(http.MethodGet, repoPath, rejectRead)
+	rig.Github.Answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", apitest.TourInstallation), rejectRead)
+
 	seed, public := testnats.User(t)
 	grant := natsgrant.Dispatch("example-worker", natslayout.StoreAccountWords())
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{

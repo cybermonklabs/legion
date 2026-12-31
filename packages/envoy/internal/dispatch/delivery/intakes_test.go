@@ -343,8 +343,7 @@ func TestIntakesWithoutAReaderStartPullRequestsAndTheCIRecordWatch(t *testing.T)
 				refusedConnects = append(refusedConnects, name)
 				return nil, errors.New("connected")
 			},
-			Pool:   pool,
-			Leases: IntakeLeases{jobs: leases.jobs}, Broker: events.NewBroker(), Attributor: NewAttributor(),
+			Pool: pool, Broker: events.NewBroker(), Attributor: NewAttributor(),
 		})
 		requireIntakesRefused(t, stop, err, refusedConnects, "the CI record watch and pull request intake need Leases (the delivery durable's)")
 	})
