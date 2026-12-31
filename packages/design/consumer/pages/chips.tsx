@@ -1,10 +1,47 @@
-import { type BarSize, Chip, type ChipTone, CONTROL_ROW } from "@legion/design/ui";
+import {
+  type BarSize,
+  Chip,
+  type ChipTone,
+  CONTROL_ROW,
+  CONTROL_WRAP,
+  PaletteScope,
+} from "@legion/design/ui";
 import { useState } from "react";
 
 export const title = "Chips";
 
 const SIZES: readonly BarSize[] = ["comfortable", "compact", "toolbar"];
 const TONES: readonly ChipTone[] = ["neutral", "muted", "danger"];
+
+const PALETTE = `[data-palette="sample"] {
+  --color-surface: var(--color-bg);
+  --color-border-strong: var(--color-border-choice);
+  --color-text-muted: var(--color-danger);
+  --color-primary: var(--color-text);
+  --color-on-primary: var(--color-bg);
+}`;
+
+const CHOICES = ["All", "Failing", "Passing"] as const;
+
+function PageChips({ name }: { readonly name: string }) {
+  const [choice, setChoice] = useState<string>("Failing");
+  return (
+    <section aria-label={name} className="flex flex-col gap-6">
+      <h2 className="font-semibold">{name}</h2>
+      <div className={CONTROL_WRAP} data-row="choices">
+        {CHOICES.map((label) => (
+          <Chip
+            key={label}
+            label={label}
+            onClick={() => setChoice(label)}
+            selected={choice === label}
+            size="page"
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
 
 export function Page() {
   const [chosen, setChosen] = useState<readonly string[]>([]);
@@ -63,6 +100,11 @@ export function Page() {
           </div>
         </section>
       ))}
+      <style>{PALETTE}</style>
+      <PageChips name="page" />
+      <PaletteScope name="sample">
+        <PageChips name="page palette" />
+      </PaletteScope>
       <fieldset disabled>
         <legend className="font-semibold">Disabled group</legend>
         <Chip label="Off" onClick={press} size="compact" />

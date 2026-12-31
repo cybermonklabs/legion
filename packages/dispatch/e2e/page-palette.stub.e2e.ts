@@ -143,12 +143,15 @@ async function readPalettes(page: Page): Promise<Palettes> {
         inside: placeIn(issuePage),
         issue: {
           accent: inkOf(action),
+          "badge-danger-ink": pageBackground,
+          "badge-danger-raised": failedInk,
           bg: pageBackground,
           border: details.borderTopColor,
           "border-strong": field.borderTopColor,
           danger: failedInk,
           "empty-state": quietInk,
           link: inkOf(issuePage),
+          "ink-muted-strong": details.color,
           "on-primary": send.color,
           primary: send.backgroundColor,
           success: passedInk,
@@ -165,7 +168,10 @@ async function readPalettes(page: Page): Promise<Palettes> {
   const issueAction = page.getByRole("button", { exact: true, name: "Issue action" });
   await issueAction.hover();
   const hover = await issueAction.evaluate((button) => getComputedStyle(button).backgroundColor);
-  return { ...palettes, issue: { ...palettes.issue, "surface-hover": hover } };
+  return {
+    ...palettes,
+    issue: { ...palettes.issue, "surface-hover": hover, "surface-muted-strong": hover },
+  };
 }
 
 for (const colorScheme of ["light", "dark"] as const) {

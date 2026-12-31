@@ -1,6 +1,8 @@
 import { expect, mock, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Chip } from "./Chip";
+import { PaletteScope } from "./PaletteScope";
+import { TooltipsOff } from "./TooltipsOff";
 
 test("a chip says whether it is selected, and a chip that is no choice says nothing of it", () => {
   const press = mock(() => {});
@@ -19,6 +21,17 @@ test("a removable chip keeps its mark out of its name and its whole text on its 
   const chip = screen.getByRole("button", { name: "Type: Question" });
   expect(chip.textContent).toBe("Type: Question×");
   expect(screen.getByTitle("Type: Question, Approval").textContent).toBe("Type: Question");
+});
+
+test("a chip takes the palette and the tooltips of the page around it", () => {
+  const chip = <Chip label="Mine" selected={false} size="page" title="Threads that you wrote in" />;
+  const { rerender } = render(<PaletteScope name="page">{chip}</PaletteScope>);
+  const drawn = () => screen.getByRole("button", { name: "Mine" });
+  expect(drawn().getAttribute("data-palette")).toBe("page");
+  expect(screen.getByTitle("Threads that you wrote in").textContent).toBe("Mine");
+  rerender(<TooltipsOff>{chip}</TooltipsOff>);
+  expect(drawn().hasAttribute("data-palette")).toBe(false);
+  expect(screen.queryByTitle("Threads that you wrote in")).toBeNull();
 });
 
 test("a held chip stays reachable, sends no press, and passes its caller's attributes on", () => {

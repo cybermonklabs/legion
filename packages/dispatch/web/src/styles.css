@@ -94,6 +94,10 @@ a {
   --app-text-disabled: var(--color-text-disabled);
   --app-accent: var(--color-accent);
   --app-danger: var(--color-danger);
+  --app-ink-muted-strong: var(--color-ink-muted-strong);
+  --app-surface-muted-strong: var(--color-surface-muted-strong);
+  --app-badge-danger-ink: var(--color-badge-danger-ink);
+  --app-badge-danger-raised: var(--color-badge-danger-raised);
   --app-empty-state: var(--color-empty-state);
   --app-primary: var(--color-primary);
   --app-on-primary: var(--color-on-primary);
@@ -114,6 +118,10 @@ a {
   --color-text-disabled: var(--color-page-quiet);
   --color-accent: var(--color-page-ink);
   --color-danger: var(--color-page-failed);
+  --color-ink-muted-strong: var(--color-page-muted);
+  --color-surface-muted-strong: var(--color-page-mark);
+  --color-badge-danger-ink: var(--color-page-paper);
+  --color-badge-danger-raised: var(--color-page-failed);
   --color-empty-state: var(--color-page-quiet);
   --color-primary: var(--color-page-ink);
   --color-on-primary: var(--color-page-paper);
@@ -134,6 +142,10 @@ a {
   --color-text-disabled: var(--app-text-disabled);
   --color-accent: var(--app-accent);
   --color-danger: var(--app-danger);
+  --color-ink-muted-strong: var(--app-ink-muted-strong);
+  --color-surface-muted-strong: var(--app-surface-muted-strong);
+  --color-badge-danger-ink: var(--app-badge-danger-ink);
+  --color-badge-danger-raised: var(--app-badge-danger-raised);
   --color-empty-state: var(--app-empty-state);
   --color-primary: var(--app-primary);
   --color-on-primary: var(--app-on-primary);
