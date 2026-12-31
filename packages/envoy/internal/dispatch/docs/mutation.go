@@ -2597,7 +2597,11 @@ func latestVersion(ctx context.Context, tx pgx.Tx, artifactID string) (latestVer
 			return pending, nil
 		}
 	}
-	metadata, stored, docUpdateVersion, err := versions.Newest(ctx, tx, artifactID)
+	return newestVersionRow(ctx, tx, artifactID)
+}
+
+func newestVersionRow(ctx context.Context, q versions.Querier, artifactID string) (latestVersionRow, error) {
+	metadata, stored, docUpdateVersion, err := versions.Newest(ctx, q, artifactID)
 	if err != nil {
 		return latestVersionRow{}, fmt.Errorf("read latest document version: %w", err)
 	}
@@ -2635,6 +2639,39 @@ func contentChangedSinceVersion(ctx context.Context, tx pgx.Tx, artifactID strin
 		)
 	`, artifactID, cursor, ceiling).Scan(&changed); err != nil {
 		return false, fmt.Errorf("check content updates since version: %w", err)
+	}
+	return changed, nil
+}
+
+// ChangedSinceVersion reports whether a document that reads as markdown has content that its latest
+// version does not hold, by the rule on which a settlement writes a version. Read the text first: an
+// edit that only the document's open room holds counts too.
+func (s *Service) ChangedSinceVersion(ctx context.Context, artifactID, markdown string) (bool, error) {
+	changed, err := s.editedSinceVersion(ctx, artifactID)
+	if err != nil || !changed {
+		return false, err
+	}
+	latest, err := newestVersionRow(ctx, s.store.Pool, artifactID)
+	if err != nil {
+		return false, err
+	}
+	return !latest.holds(markdown), nil
+}
+
+func (s *Service) editedSinceVersion(ctx context.Context, artifactID string) (bool, error) {
+	if live := s.srv.GetDoc(artifactID); live != nil && len(s.unstoredSnapshot(artifactID, live)) > 0 {
+		return true, nil
+	}
+	var changed bool
+	if err := s.store.Pool.QueryRow(ctx, `
+		select exists(
+			select 1 from doc_updates
+			where artifact_id = $1 and content_changed and version > (
+				select doc_update_version from artifact_versions where artifact_id = $1 order by number desc limit 1
+			)
+		)
+	`, artifactID).Scan(&changed); err != nil {
+		return false, fmt.Errorf("check content updates since the latest version: %w", err)
 	}
 	return changed, nil
 }

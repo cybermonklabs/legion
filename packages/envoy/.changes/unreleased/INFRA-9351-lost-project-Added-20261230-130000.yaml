@@ -7,7 +7,7 @@ body: |-
   project. A token that never named a project keeps its rights. An open socket of `/ws/live` or
   `/ws/doc/{room}` closes when the broker's answer gives its token other rights than it was opened with.
   A repeated `POST /api/v1/issues` or `POST /api/v2/issues` answers 404 `NOT_FOUND` when its caller may
-  no longer create in the issue's project.
+  still create issues, but no longer sees the issue's project.
 time: 2026-12-30T13:00:00Z
 custom:
     Issue: INFRA-9351
