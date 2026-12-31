@@ -308,6 +308,7 @@ func TestTheSpecTriggersFilesKeepTheRightsOfItsFunction(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff-1)
+	finishSeed := measureStoreCasePhase(t, "seed-and-read-original-rights")
 	seedQueueRows(t, store)
 	rights := func() string {
 		t.Helper()
@@ -318,16 +319,22 @@ func TestTheSpecTriggersFilesKeepTheRightsOfItsFunction(t *testing.T) {
 	if !strings.Contains(want, "SECURITY DEFINER") {
 		t.Fatalf("the function runs with its caller's rights before the migration, so nothing is compared:\n%s", want)
 	}
+	finishSeed()
+	finishUp := measureStoreCasePhase(t, "migrate-and-check-rights")
 	migrateThrough(t, store, issuesSearchSpecTriggerOff)
 	if got := rights(); got != want {
 		t.Errorf("the migration leaves the function as\n%s\nwant its owner, rights, settings and grants unchanged:\n%s", got, want)
 	}
+	finishUp()
+	finishDown := measureStoreCasePhase(t, "rollback-and-check-rights")
 	if err := runDownFile(ctx, connectForTest(t, ctx, store), downCommitsInItsDo, readMigrationText(t, downCommitsInItsDo)); err != nil {
 		t.Fatalf("run %s: %v", downCommitsInItsDo, err)
 	}
 	if got := rights(); got != want {
 		t.Errorf("the down file leaves the function as\n%s\nwant its owner, rights, settings and grants unchanged:\n%s", got, want)
 	}
+	finishDown()
+	defer measureStoreCasePhase(t, "verify-function-behavior")()
 
 	builds := func(statements ...string) (built bool) {
 		t.Helper()
@@ -425,6 +432,7 @@ func TestTheSpecTriggersDownFileDoesNotQueueVersionWritersForFiveSeconds(t *test
 	t.Parallel()
 	ctx := t.Context()
 	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+	finishSeed := measureStoreCasePhase(t, "seed-and-hold-version-writer")
 	seedCoreWithADefaultAssignee(t, store)
 	key := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
 	holder := holdLock(t, store, "artifact_versions", "row exclusive")
@@ -439,6 +447,8 @@ func TestTheSpecTriggersDownFileDoesNotQueueVersionWritersForFiveSeconds(t *test
 	}
 	ran := make(chan error, 1)
 	text := readMigrationText(t, downCommitsInItsDo)
+	finishSeed()
+	finishWait := measureStoreCasePhase(t, "down-file-and-version-writer")
 	go func() { ran <- runDownFile(ctx, conn, downCommitsInItsDo, text) }()
 	if err, early := awaitBlockedBy(t, store, holder, conn.PgConn().PID(), ran); early {
 		t.Fatalf("rollback answered before waiting for the version writer: %v", err)
@@ -451,6 +461,7 @@ func TestTheSpecTriggersDownFileDoesNotQueueVersionWritersForFiveSeconds(t *test
 	if writeErr != nil {
 		t.Fatalf("the switch exhausted another version writer's four-second lock budget: %v", writeErr)
 	}
+	finishWait()
 }
 
 func TestTheSpecTriggersDownFileOutwaitsARoutineAutovacuum(t *testing.T) {
@@ -516,6 +527,7 @@ func TestTheSpecTriggersDownFileNamesTheIssueAWriterKeepsLocked(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+	finishSeed := measureStoreCasePhase(t, "seed-and-hold-issue-writer")
 	seedCoreWithADefaultAssignee(t, store)
 	locked := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
 	free := seedIssueWithSpec(t, ctx, store, 2, "List of lights", "The Dalmatian coast.")
@@ -527,6 +539,8 @@ func TestTheSpecTriggersDownFileNamesTheIssueAWriterKeepsLocked(t *testing.T) {
 	text := readMigrationText(t, downCommitsInItsDo)
 	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	finishSeed()
+	finishRefusal := measureStoreCasePhase(t, "refuse-rollback-with-held-issue")
 	err := runDownFile(bounded, conn, downCommitsInItsDo, text)
 	if !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), locked) || strings.Contains(err.Error(), free) {
 		t.Fatalf("the down file beside a writer of %s answered %v, want an error that names that issue alone", locked, err)
@@ -537,6 +551,8 @@ func TestTheSpecTriggersDownFileNamesTheIssueAWriterKeepsLocked(t *testing.T) {
 	if !slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
 		t.Error("the down file removed the migration's row with an issue left out of date")
 	}
+	finishRefusal()
+	defer measureStoreCasePhase(t, "repair-after-writer-release")()
 	if err := writer.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -623,6 +639,7 @@ func TestTheSpecTriggersDownFileRepairsAnIssueItsWriterReleasesInTime(t *testing
 	t.Parallel()
 	ctx := t.Context()
 	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+	finishSeed := measureStoreCasePhase(t, "seed-and-hold-writer-and-gate")
 	seedCoreWithADefaultAssignee(t, store)
 	locked := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
 	free := seedIssueWithSpec(t, ctx, store, 2, "List of lights", "The Dalmatian coast.")
@@ -639,10 +656,14 @@ func TestTheSpecTriggersDownFileRepairsAnIssueItsWriterReleasesInTime(t *testing
 	conn := connectForTest(t, ctx, store)
 	ran := make(chan error, 1)
 	text := readMigrationText(t, downCommitsInItsDo)
+	finishSeed()
+	finishWait := measureStoreCasePhase(t, "wait-for-rollback-at-gate")
 	go func() { ran <- runDownFile(ctx, conn, downCommitsInItsDo, text) }()
 	if err, early := awaitBlockedBy(t, store, gate.Conn().PgConn().PID(), conn.PgConn().PID(), ran); early {
 		t.Fatalf("the down file answered before it went on past the locked issue: %v", err)
 	}
+	finishWait()
+	finishRepair := measureStoreCasePhase(t, "release-writer-and-finish-rollback")
 	if err := writer.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -652,6 +673,8 @@ func TestTheSpecTriggersDownFileRepairsAnIssueItsWriterReleasesInTime(t *testing
 	if err := <-ran; err != nil {
 		t.Fatalf("the down file did not go back to the issue its writer released: %v", err)
 	}
+	finishRepair()
+	defer measureStoreCasePhase(t, "verify-both-vectors-and-ledger")()
 	if !matchesIssue(t, ctx, store, locked, "Tyrrhenian") || !matchesIssue(t, ctx, store, free, "Dalmatian") {
 		t.Error("the down file succeeded and left an issue out of date")
 	}

@@ -260,6 +260,7 @@ func TestTheSearchUpkeepsDownFilesGiveBackWhatStoodBefore(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := openMigratedTestStore(t, migrationBefore(t, searchUpkeepTriggersClosedVersion))
+	finishUp := measureStoreCasePhase(t, "apply-three-and-compare-rights")
 	rights := func() string { return publicFunctionRights(t, database, `true`) }
 	var stood []string
 	for _, version := range []int{searchUpkeepTriggersClosedVersion, searchUpkeepClosedVersion, searchUpkeepOwnersVersion} {
@@ -272,7 +273,9 @@ func TestTheSearchUpkeepsDownFilesGiveBackWhatStoodBefore(t *testing.T) {
 		}
 	}
 	owned := rights()
+	finishUp()
 	down := func(name string) error {
+		defer measureStoreCasePhase(t, name)()
 		return runDownFile(ctx, connectForTest(t, ctx, database), name, readMigrationText(t, name))
 	}
 	for _, early := range []struct{ down, function string }{{searchUpkeepClosedDown, "search_upkeep_touch_slots"}, {searchUpkeepTriggersClosedDown, "search_upkeep_off"}} {
@@ -291,6 +294,7 @@ func TestTheSearchUpkeepsDownFilesGiveBackWhatStoodBefore(t *testing.T) {
 			t.Errorf("%s does not give back the functions that stood before:\n%s", step.down, diff)
 		}
 	}
+	defer measureStoreCasePhase(t, "reapply-and-compare-rights")()
 	if err := database.MigrateThrough(ctx, searchUpkeepOwnersVersion); err != nil {
 		t.Fatalf("apply the migrations again after their down files: %v", err)
 	}

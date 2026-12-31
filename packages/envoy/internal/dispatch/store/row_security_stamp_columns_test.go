@@ -503,6 +503,7 @@ func TestTheStampPartsHoldEveryStampedTable(t *testing.T) {
 func requireEveryWriteStamps(t *testing.T, tables []string) {
 	t.Helper()
 	database := openTestStore(t)
+	finishSeed := measureStoreCasePhase(t, "seed-stamp-sources-and-read-trigger-catalog")
 	beginKeyFills(t, database)
 	seedStampSources(t, database)
 
@@ -520,6 +521,8 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 			t.Errorf("the catalog names no other BEFORE UPDATE trigger on %s: %v", table, triggered)
 		}
 	}
+	finishSeed()
+	defer measureStoreCasePhase(t, "exercise-all-column-writes")()
 
 	explained := map[string]bool{}
 	for _, table := range tables {

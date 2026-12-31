@@ -550,6 +550,7 @@ func TestCommentListMarkScopeSettledMeasurementsReadTheMeasuredCall(t *testing.T
 func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
 	t.Helper()
 	database := openMigratedTestStore(t, latestVersion)
+	defer measureStoreCasePhase(t, fmt.Sprintf("seed-%d-unrelated-comments", unrelated))()
 	seedScopeMarkGraph(t, database)
 	if _, err := database.Pool.Exec(context.Background(), `alter table comments set (autovacuum_enabled = off, toast.autovacuum_enabled = off)`); err != nil {
 		t.Fatal(err)
@@ -561,9 +562,12 @@ func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
 func TestCommentListMarkScopeBuffersIgnoreUnrelatedComments(t *testing.T) {
 	t.Parallel()
 	small, large := scopeDatabaseAmong(t, 1024), scopeDatabaseAmong(t, 8192)
+	finishMeasure := measureStoreCasePhase(t, "settle-real-buffer-measurements")
 	before, after := settledScopeBuffersInStep(t, small, large)
 	requireScopeBufferObservations(t, "production scope function", before, after)
 	requireScopeBufferGrowth(t, "production scope function", before, after)
+	finishMeasure()
+	defer measureStoreCasePhase(t, "verify-local-call-records")()
 	seeds := []string{scopeCommentID(1)}
 	beforeRead, afterRead := requireScopeCalls(t, small, seeds, scopeCycleMarks()), requireScopeCalls(t, large, seeds, scopeCycleMarks())
 	requireScopeBufferObservations(t, "scope read with local call recording", beforeRead, afterRead)

@@ -517,6 +517,7 @@ func dearerWrites(t *testing.T, state, table string, owner, fixed pgx.Tx, writes
 func openOnePlanStore(t *testing.T, part int) (*Store, []onePlanTable) {
 	t.Helper()
 	database := openTestStore(t)
+	defer measureStoreCasePhase(t, "seed-and-enable-stamp-triggers")()
 	seedStampSources(t, database)
 	changeRow(t, database, `do $$ declare held regclass; begin
 		for held in select c.oid from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' loop
@@ -542,8 +543,11 @@ func TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart2(t *testing.T) {
 func judgeOnePlanOfAnalyzedTables(t *testing.T, part int) {
 	t.Parallel()
 	database, tables := openOnePlanStore(t, part)
+	finishGrow := measureStoreCasePhase(t, "grow-and-analyze-all-tables")
 	growForOnePlan(t, database, tables, 0, eachTable(onePlanRows))
 	changeRow(t, database, `analyze`)
+	finishGrow()
+	defer measureStoreCasePhase(t, "judge-every-write-plan")()
 	judgeOnePlan(t, "SKEWED", database, onePlanSession(t, database), tables)
 }
 
@@ -603,6 +607,7 @@ func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part
 	t.Parallel()
 	const few = 4
 	database, tables := openOnePlanStore(t, part)
+	finishInitial := measureStoreCasePhase(t, "seed-and-prepare-small-tables")
 	growForOnePlan(t, database, tables, 0, eachTable(few))
 	if analyzed {
 		changeRow(t, database, `analyze`)
@@ -613,6 +618,10 @@ func judgeOnePlanOfGrowingTables(t *testing.T, state string, analyzed bool, part
 			readsOfWrites(t, tx, onePlanWrites(t, database, table))
 		}
 	})
+	finishInitial()
+	finishGrow := measureStoreCasePhase(t, "grow-tables-with-live-plans")
 	growForOnePlan(t, database, tables, few, eachTable(onePlanRows))
+	finishGrow()
+	defer measureStoreCasePhase(t, "judge-every-write-plan")()
 	judgeOnePlan(t, state, database, fixed, tables)
 }

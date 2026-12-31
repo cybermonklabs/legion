@@ -50,8 +50,23 @@ func openTestStore(t *testing.T) *Store {
 	return openMigratedTestStore(t, latestVersion)
 }
 
+func measureStoreCasePhase(t testing.TB, phase string) func() {
+	t.Helper()
+	start := time.Now()
+	return func() {
+		t.Helper()
+		t.Logf("STORE7377_PHASE case=%q phase=%s seconds=%.9f", t.Name(), phase, time.Since(start).Seconds())
+	}
+}
+
+func measureStoreCaseCall(t testing.TB, phase string, call func() error) error {
+	defer measureStoreCasePhase(t, phase)()
+	return call()
+}
+
 func openEmptyTestStore(t *testing.T) *Store {
 	t.Helper()
+	defer measureStoreCasePhase(t, "open-empty-store")()
 	ctx := context.Background()
 	adminURL := adminDatabaseURL(t)
 	store, err := Open(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
@@ -59,6 +74,7 @@ func openEmptyTestStore(t *testing.T) *Store {
 		t.Fatalf("open isolated database: %v", err)
 	}
 	t.Cleanup(func() {
+		defer measureStoreCasePhase(t, "close-empty-store-pool")()
 		testwait.Returns(t, "every connection of the empty database's pool to come back, so the pool closes", store.Pool.Close)
 	})
 	store.FileSearch = FileSearchAll
@@ -231,12 +247,13 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
-	if err := store.Migrate(ctx); err != nil {
+	if err := measureStoreCaseCall(t, "first-migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("first migrate: %v", err)
 	}
 	// The first migrate of an empty database, which starts from the baseline where the set holds one,
 	// records every version the set holds, the baseline's and those of the files it covers among
 	// them, and nothing the next run refuses.
+	finishLedger := measureStoreCasePhase(t, "read-first-migration-ledger")
 	assertRecordsEveryVersion(t, store)
 	read, err := store.Pool.Begin(ctx)
 	if err != nil {
@@ -259,9 +276,11 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		check.Write(&report)
 		t.Errorf("after the first migrate the version check is not OK:\n%s", report.String())
 	}
-	if err := store.Migrate(ctx); err != nil {
+	finishLedger()
+	if err := measureStoreCaseCall(t, "second-migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
+	defer measureStoreCasePhase(t, "verify-schema-and-ledger")()
 
 	expectedTables := []string{
 		"people",
@@ -1453,9 +1472,13 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
+	finishTemplate := measureStoreCasePhase(t, fmt.Sprintf("get-template-%d", version))
 	template := migratedTemplates.template(t, admin, version)
+	finishTemplate()
+	finishClone := measureStoreCasePhase(t, "clone-and-open-store")
 	store := openTemplateCopy(t, admin, template)
 	requireNoOwableIndexStands(t, store, template)
+	finishClone()
 	return store
 }
 
@@ -1527,18 +1550,22 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 // deferred publish still ends the build, marked failed, so no ask waiting for it hangs.
 func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *templateRung, useBaseline bool) {
 	t.Helper()
+	defer measureStoreCasePhase(t, fmt.Sprintf("build-template-%d", rung.version))()
 	published := false
 	defer func() { l.publish(rung, published) }()
 	from := 0
 	statement := "create database " + rung.name + " strategy file_copy"
 	if base != nil {
+		finishWait := measureStoreCasePhase(t, fmt.Sprintf("wait-for-base-%d", base.version))
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d, which the build through version %d starts from", base.version, rung.version), base.built)
+		finishWait()
 		if base.failed {
 			t.Fatalf("build the template migrated through version %d: the build through version %d, which it starts from, failed", rung.version, base.version)
 		}
 		from = base.version
 		statement = "create database " + rung.name + " template " + base.name + " strategy file_copy"
 	}
+	finishCreate := measureStoreCasePhase(t, "create-template-database")
 	adminExec(t, admin, statement)
 	l.mu.Lock()
 	l.made = append(l.made, rung.name)
@@ -1550,9 +1577,11 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		t.Fatalf("open template database %s: %v", rung.name, err)
 	}
 	database.locking.Deadline = pgmigrate.DeadlineForTest(testwait.MainGiveUpAt())
+	finishCreate()
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()
+	finishReplay := measureStoreCasePhase(t, "replay-template-migrations")
 	if base == nil && useBaseline {
 		migrations := l.migrations(t)
 		if _, err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
@@ -1575,6 +1604,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	} else {
 		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
 	}
+	finishReplay()
 	if l.atEach != nil {
 		l.atEach(t, database)
 	}
@@ -1612,6 +1642,7 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 		t.Fatalf("open the copy of %s: %v", template, err)
 	}
 	t.Cleanup(func() {
+		defer measureStoreCasePhase(t, "close-clone-pool")()
 		testwait.Returns(t, "every connection of the pool on the copy of "+template+" to come back, so the pool closes", store.Pool.Close)
 	})
 	store.FileSearch = FileSearchAll
@@ -1687,6 +1718,7 @@ const storeTestParallelism = 8
 // budget (testdb.MainSlots), then runs its tests. It drops every template the package's ladder
 // built by testdb.TeardownDeadline counted from the tests' start, failing the run on a drop error.
 func TestMain(m *testing.M) {
+	setup := time.Now()
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
@@ -1695,7 +1727,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	started := time.Now()
+	fmt.Fprintf(os.Stderr, "STORE7377_MAIN phase=setup seconds=%.9f\n", started.Sub(setup).Seconds())
 	code := testwait.Run(m)
+	teardown := time.Now()
 	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.
@@ -1706,6 +1740,7 @@ func TestMain(m *testing.M) {
 			}
 		}
 	}
+	fmt.Fprintf(os.Stderr, "STORE7377_MAIN phase=teardown seconds=%.9f\n", time.Since(teardown).Seconds())
 	os.Exit(code)
 }
 

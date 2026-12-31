@@ -57,10 +57,13 @@ func TestSessionTuplesProof01LargeSessionCommitsBeforeAndAfterFill(t *testing.T)
 	for _, filled := range []bool{false, true} {
 		t.Run(fmt.Sprint(filled), func(t *testing.T) {
 			database, _ := openSessionTuplesStore(t)
+			finishSeed := measureStoreCasePhase(t, "seed-14000-tuples")
 			if filled {
 				changeRow(t, database, `insert into key_fills(table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
 			}
 			sessionTupleSeed(t, database, "crowded", 14000, 0, 0)
+			finishSeed()
+			finishFirstUse := measureStoreCasePhase(t, "first-use-and-project")
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			if _, err := RecordSessionUse(ctx, database.Pool, SessionUse{Session: "crowded", Person: "carol"}); err != nil {
@@ -75,6 +78,8 @@ func TestSessionTuplesProof01LargeSessionCommitsBeforeAndAfterFill(t *testing.T)
 			if !sessionTupleMarked(t, database, "crowded") {
 				t.Fatal("large first placement committed without its mark")
 			}
+			finishFirstUse()
+			defer measureStoreCasePhase(t, "drain-and-verify-14000-tuples")()
 			if got := drainSessionTupleTest(t, database, "crowded", 100); got != 14000 {
 				t.Fatalf("walk updated %d tuples, want 14000", got)
 			}
@@ -389,15 +394,18 @@ func TestTheSessionWorkerKeepsThePaceUnlessAPersonIsLimited(t *testing.T) {
 	} {
 		t.Run(state.name, func(t *testing.T) {
 			database, _ := openSessionTuplesStore(t)
+			finishSeed := measureStoreCasePhase(t, "seed-201-and-worker-state")
 			sessionTupleSeed(t, database, "paced", 201, 0, 0)
 			sessionTupleUse(t, database, "paced", "ALPHA")
 			changeRow(t, database, `insert into key_fills (table_name, started_at) values ('graph_tuples', now())`)
 			changeRow(t, database, `update key_fill_control set paused = true`)
 			changeRow(t, database, state.enter)
+			finishSeed()
 			clock := clocktest.New(time.Unix(0, 0))
 			clock.MoveAtEachArm(t)
 			drain := func() (waited int) {
 				t.Helper()
+				defer measureStoreCasePhase(t, "run-session-worker")()
 				if err := database.DrainSessionTuplesInBackground(t.Context(), discardLog, clock, func(float64, int64, time.Duration, int64) time.Duration {
 					waited++
 					return time.Second

@@ -129,7 +129,9 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		requireRetiredGraphStands(t, store, "before the retirement")
 		before := embeddingsIndexes(t, store)
 		checkInboxIndexes(true)
+		finishRetire := measureStoreCasePhase(t, "retire-indexes")
 		dropped, err := store.RetireIndexes(ctx)
+		finishRetire()
 		if err != nil {
 			t.Fatalf("RetireIndexes: %v", err)
 		}
@@ -147,7 +149,9 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", IndexRetirementLockKey); err != nil {
 			t.Fatal(err)
 		}
+		finishRetry := measureStoreCasePhase(t, "verify-idempotence-with-held-key")
 		again, err := store.RetireIndexes(ctx)
+		finishRetry()
 		if err != nil || len(again) != 0 {
 			t.Fatalf("RetireIndexes once nothing is owed, while another session holds its key, answered %q, %v; want nothing and no error", again, err)
 		}
@@ -228,7 +232,9 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 						}
 					}
 
+					finishRetire := measureStoreCasePhase(t, "retire-with-injected-replacement")
 					dropped, err := store.RetireIndexes(ctx)
+					finishRetire()
 					if !errors.Is(err, ErrIndexRetirementDeferred) || !strings.Contains(err.Error(), covering) ||
 						!slices.Equal(dropped, pair.dropped) {
 						t.Fatalf("RetireIndexes dropped %q, error %v; want %q and a deferral naming %s", dropped, err, pair.dropped, covering)
@@ -254,6 +260,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 						t.Fatalf("rebuild %s: %v", covering, err)
 					}
 					requireInboxIndexState(t, store, covering, true, true)
+					defer measureStoreCasePhase(t, "retry-after-real-rebuild-and-verify")()
 					if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, pair.retryDrops) {
 						t.Fatalf("RetireIndexes after the rebuild dropped %q, error %v; want %q and no error", dropped, err, pair.retryDrops)
 					}
