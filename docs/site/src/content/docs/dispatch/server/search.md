@@ -262,9 +262,11 @@ Before the deployment that changes the probe, record the version of the window w
 From a fresh connection that can read every session, confirm that no serving transaction started before that time remains, that no prepared transaction remains, and that no session in a transaction hides its start.
 A call that was already open can still run the earlier function body, so neither the migration's time nor a completed window marker replaces this check.
 
-Before that deployment, also confirm `completed_at is not null` in `embedding_window_membership_repair`.
+The deployment that changes the probe does not wait for the end of the repair of the stale windows: the repair goes on after it, and a window that the repair has not reached keeps its vector or its place in the queue.
+
+The repair has ended once `completed_at is not null` in `embedding_window_membership_repair`.
 The schema allows it only when the earlier transactions have ended, all owners are listed and none is left without a reason.
-Then judge the owners that kept their old block IDs, by reason:
+Then read which owners kept their old block IDs, by reason:
 
 ```sql
 select reason, kind, count(*), min(id::text) as example
