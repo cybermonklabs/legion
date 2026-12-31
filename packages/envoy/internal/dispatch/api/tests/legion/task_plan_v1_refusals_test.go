@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -32,7 +31,7 @@ func TestAV1TaskPlanWriteAnswersThePlanTaskCustodyRefusal(t *testing.T) {
 		testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), "acme/source")
 		rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 		holder, team := testserver.ActiveTaskTeam(t, rig.RouteTour)
-		workflow := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the issue's plan task",
+		workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the issue's plan task",
 			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 		if workflow.PlanCustody == nil {
 			t.Fatalf("missing the issue's plan task: %+v", workflow)
