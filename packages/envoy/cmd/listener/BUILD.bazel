@@ -2369,3 +2369,22 @@ control_run_inventory_test(
     roots = ["packages/envoy/cmd/listener/faults/"],
     runs = [":control_" + fault for fault, _, _ in _FANOUT_CONTROLS] + [":control_no_durable_comparison_hold"],
 )
+
+# keep
+go_test_part(
+    name = "review_closed_store",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.run",
+        anchored([
+            "TestReviewMailHandedOutBeforeGoesOutWhileTheRecordsAreNotOpen",
+        ]),
+    ],
+    deadline = 120,
+    services = [],
+    shared = True,
+)

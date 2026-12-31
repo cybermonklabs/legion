@@ -197,3 +197,38 @@ func TestTheWalkRecordsAnAgentWithoutAProjectAsAnotherOnlyToTheOtherSessions(t *
 		}
 	}
 }
+
+func TestReviewMailHandedOutBeforeGoesOutWhileTheRecordsAreNotOpen(t *testing.T) {
+	t.Parallel()
+	for _, open := range []bool{true, false} {
+		t.Run(fmt.Sprintf("open=%t", open), func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t)
+			standIn := rig.attach(t, answerReceived)
+			handedOut := rig.store(t, rig.inbox())
+			standIn.receive(t, 1)
+			rig.awaitStartJudged(t)
+			standIn.close()
+			rig.endRelay(t)
+			behind := rig.store(t, rig.inbox())
+
+			next := rig.nextListener(t)
+			next.comeBack(t, expiryReturn{resume: &rig.resume})
+			if !open {
+				next.serve(new(session.KnownSessions))
+			}
+			shown := next.attach(t, answerReceived)
+			var got []uint64
+			over := time.After(20 * time.Second)
+			for !slices.Contains(got, behind) {
+				select {
+				case frame := <-shown.frames:
+					got = append(got, frame.seq)
+				case <-over:
+					t.Fatalf("after 20s the session has the messages %v, want %d and %d\n%s", got, handedOut, behind, next.harness.logs.String())
+				}
+			}
+			t.Logf("the session has the messages %v", got)
+		})
+	}
+}
