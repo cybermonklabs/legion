@@ -19,7 +19,7 @@ body: |-
   moves to the parent's key each row the release before keyed under the fork whose head a guard
   read shows lives in the fork and whose url names the fork's parent (`dispatch delivery: a
   parent's pull request moved to its own repository`; a row that is no parent's is named once at
-  WARN; a move that fails is logged and noted, holds back no other row and does not fail the
+  WARNING; a move that fails is logged and noted, holds back no other row and does not fail the
   pass). It checks a row once, when a write owes the check: a trigger of `pull_request_heads`
   owes it at each write that keys a row under one repository with the url of another, into the
   new table `pull_request_moves_owed`, and the migration owes it for each such row stored before

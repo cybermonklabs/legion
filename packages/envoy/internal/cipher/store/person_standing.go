@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 )
 
 const keepMemberKindSQL = `insert into person_member_kind (person, member_kind, as_of) values ($1, nullif($2, ''), $3)
@@ -18,43 +16,18 @@ const keepPersonStandingSQL = `insert into person_standing (person, held, answer
 	on conflict (person) do update set held = excluded.held, answered_at = excluded.answered_at, not_held_until = excluded.not_held_until
 	where person_standing.answered_at < excluded.answered_at`
 
-// AccessCounts are the counts of names at this moment (accesscount.Read).
-func (s *Store) AccessCounts(ctx context.Context, names []accesscount.Name) (accesscount.Counts, error) {
-	return accesscount.Read(ctx, s.Pool, names...)
-}
-
-// KeepPersonAnswer keeps Dispatch's answer for person, which was asked for when the person's count was
-// count. What the answer allows it keeps only while the count still is that one: a loss can have
-// written person_member_kind since. Where it leaves that part out it answers accesscount.ErrMoved, and
-// has kept the rest.
-func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) error {
-	overtaken := false
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		name := accesscount.Person(person)
-		now, err := accesscount.Share(ctx, tx, []accesscount.Name{name})
-		if err != nil {
+func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time) error {
+	if held == nil {
+		_, err := s.Pool.Exec(ctx, keepMemberKindSQL, person, memberKind, asOf)
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, keepMemberKindSQL, person, memberKind, asOf); err != nil {
 			return err
 		}
-		moved := now[name] != count
-		if moved && memberKind != "restricted" {
-			overtaken = true
-		} else if _, err := tx.Exec(ctx, keepMemberKindSQL, person, memberKind, asOf); err != nil {
-			return err
-		}
-		if held == nil {
-			return nil
-		}
-		if moved && !*held {
-			overtaken = true
-			return nil
-		}
-		_, err = tx.Exec(ctx, keepPersonStandingSQL, person, *held, asOf, notHeldUntil)
+		_, err := tx.Exec(ctx, keepPersonStandingSQL, person, *held, asOf, notHeldUntil)
 		return err
 	})
-	if err == nil && overtaken {
-		return accesscount.ErrMoved
-	}
-	return err
 }
 
 type MemberKind struct {

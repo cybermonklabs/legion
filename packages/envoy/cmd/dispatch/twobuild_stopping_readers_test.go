@@ -52,7 +52,7 @@ func TestTwoBuildStoppingReadPredicates(t *testing.T) {
 						{"message-in-other-field", form.info(t, "dispatch: stopping", slog.String("detail", "dispatch: shutting down")), false},
 						{"incomplete", strings.TrimSuffix(shutdown, "\n"), false},
 					} {
-						check("shutdown/"+row.name, logLine("dispatch: shutting down"), row.output, row.match)
+						check("shutdown/"+row.name, logLine("dispatch: shutting down"), row.output, row.match && (form.current || build.earlier))
 					}
 				})
 			}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -32,23 +33,23 @@ func TestTaskCIFailuresShareTheActiveJoinFix(t *testing.T) {
 		"repository": repo, "pull_request": number, "revision": apitest.TaskWorkflowHead,
 		"readiness_revision": rig.LaunchRevision(t, source),
 	}), http.StatusOK)
+	apitest.WriteHead(t, rig.Database, repo, number, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
 	apitest.WantStatus(t, "record the joined revision", rig.Submit(t, source, binding, joining,
 		report.Facts{Summary: "Joined work", Verdict: "pass", Commit: apitest.TaskWorkflowHead}), http.StatusOK)
-	apitest.WriteHead(t, rig.Database, repo, number, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
 	review := rig.Take(t, "review", team)
 	reviewer := rig.Worker(t, "session-reviewer")
 	reviewBinding := rig.Confirm(t, review, team, reviewer)
-	settler := api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	settler := delivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	publish := func(checks ...string) {
 		t.Helper()
-		head := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{Repo: repo, Head: apitest.TaskWorkflowHead, PullRequests: []int{number}, Checks: checks})
+		head := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{Repo: repo, Head: apitest.TaskWorkflowHead, PullRequests: []int{number}, Checks: checks})
 		for _, check := range checks {
-			(*api.HeadStatesStatesForTest(&head)) = append((*api.HeadStatesStatesForTest(&head)), *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: check, State: "no", Reason: "fail", CiCase: "failure", Version: 1}))
+			(*delivery.HeadStatesStatesForTest(&head)) = append((*delivery.HeadStatesStatesForTest(&head)), *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: check, State: "no", Reason: "fail", CiCase: "failure", Version: 1}))
 		}
 		// Publish the issue's owed pull-scope marks with the states, as publishAt does: a
 		// publication that leaves a mark owed keeps producer CI intake waiting (c988f7e0).
 		scope := testserver.TaskSettlementFixture{TaskWorkflowRig: rig}.ScopeMarks(t)
-		if _, err := api.CheckStatesSettlerPublishForTest(settler, t.Context(), rig.Issue.Key, nil, 0, *api.NewCheckStatesComputedForTest(api.CheckStatesComputedFieldsForTest{Artifact: &rig.Issue.Document, PullScopeOwed: scope, Heads: []api.HeadStatesForTest{head}})); err != nil {
+		if _, err := delivery.CheckStatesSettlerPublishForTest(settler, t.Context(), rig.Issue.Key, nil, 0, *delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{Artifact: &rig.Issue.Document, PullScopeOwed: scope, Heads: []delivery.HeadStatesForTest{head}})); err != nil {
 			t.Fatal(err)
 		}
 	}
