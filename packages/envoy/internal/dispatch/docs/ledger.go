@@ -681,7 +681,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}()
 	l.takeRoomCursors()
 	err := l.service.commitConsuming(ctx, commit, captures, func(err error) {
-		if store.CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback) {
+		if store.CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback) || IsTransactionSchemaChanged(err) {
 			l.forgetOwnerTakes()
 		}
 		l.ownerTakes = nil
