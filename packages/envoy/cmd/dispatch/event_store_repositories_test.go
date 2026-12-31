@@ -387,7 +387,7 @@ func requireARepositoryNamedAfterBootIsHidden(t *testing.T, eventStore *telemetr
 	}
 	got := both
 	poll := func(check func() bool) {
-		testwait.Until(t, "each lane's view to leave out "+added+" or the bound to pass", func() (string, bool) { return got, check() })
+		testwait.Eventually(t, "each lane's view to leave out "+added+" or the bound to pass", check)
 	}
 	if view, hidden := hiddenBy(deadline, time.Now, poll, views, func(view string) bool {
 		got = seen(telemetrytest.Reader, view)
@@ -529,7 +529,7 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 	wake <- struct{}{}
 	namedAt, got := time.Now(), ""
 	poll := func(check func() bool) {
-		testwait.Until(t, "each lane's view to leave out "+added+" or the bound to pass", func() (string, bool) { return got, check() })
+		testwait.Eventually(t, "each lane's view to leave out "+added+" or the bound to pass", check)
 	}
 	if view, hidden := hiddenBy(namedAt.Add(repositoryNamedAfterBootHiddenWithin), time.Now, poll, views, func(view string) bool {
 		got = seen(view)
