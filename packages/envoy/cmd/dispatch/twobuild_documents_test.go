@@ -853,7 +853,6 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 					reader.process.documentText(row, artifactID)
 
 					paragraph := "Appended on the " + reader.name + " to " + file + "."
-					appendParagraph(row, reader.process, artifactID, paragraph)
 					if got, want := writer.process.documentText(row, artifactID), withParagraph(first, paragraph); got != want {
 						row.Errorf("%s: after the %s appended a paragraph, the %s renders\n%q\nwant its first render with the paragraph after it\n%q",
 							file, reader.name, writer.name, got, want)
