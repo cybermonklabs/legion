@@ -541,15 +541,34 @@ func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string)
 	if err != nil || len(refs) == 0 {
 		return err
 	}
-	for _, ref := range refs {
-		if _, err := markWindowBaseForcePush(ctx, tx, windowEnvelope{repo: repo, p: map[string]string{}}, ref); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.Exec(ctx, `delete from merge_window_base_moves_owed where repo = $1 and base_ref = any($2)`, repo, refs); err != nil {
+	if err := lockWindowBase(ctx, tx, repo); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	var failed []error
+	for _, ref := range refs {
+		if err := markWindowOwedBaseMove(ctx, tx, repo, ref); err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", ref, err))
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	return errors.Join(failed...)
+}
+
+func markWindowOwedBaseMove(ctx context.Context, tx pgx.Tx, repo, ref string) error {
+	branch, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, branch)
+	if _, err := markWindowBaseForcePush(ctx, branch, windowEnvelope{repo: repo, p: map[string]string{}}, ref); err != nil {
+		return err
+	}
+	if _, err := branch.Exec(ctx, `delete from merge_window_base_moves_owed where repo = $1 and base_ref = $2`, repo, ref); err != nil {
+		return err
+	}
+	return branch.Commit(ctx)
 }
 
 func (r *WindowReconcile) markOwedBaseMoves(ctx context.Context) {
