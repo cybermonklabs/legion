@@ -227,7 +227,7 @@ export function withoutImageLinks(node: ProseMirrorNode): ProseMirrorNode {
 
 export function withoutImageLinkRules(parser: DOMParser): DOMParser {
   const rules = parser.rules.map((rule) => {
-    if (!("tag" in rule) || rule.node !== "image") return rule;
+    if (rule.tag === undefined || rule.node !== "image") return rule;
     const { getAttrs } = rule;
     const unlinked: TagParseRule = {
       ...rule,
