@@ -67,7 +67,7 @@ func searchAsOfCutArms(cut string, scope meaningProjectScope, seen int) [3]searc
                     select i.key, i.title, i.status, i.updated_at, present_issue.title as present_title
                       from public.issues present_issue`+issueThen+`, q
                      where present_issue.key = e.id`+
-				project("i.project_key")+" and "+searchReadable("i.project_key")+searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)+`
+				project("i.project_key")+" and "+"true"+searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)+`
                   )
                   select * from issue_row
                 ) i
