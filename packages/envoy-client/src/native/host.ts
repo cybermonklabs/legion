@@ -30,7 +30,7 @@ export type HostWord = SavedWord | "never" | { readonly never: AgentInputRefusal
 
 export type HoldNotice =
   | { readonly kind: "held" }
-  | { readonly kind: "pending" }
+  | { readonly kind: "pending"; readonly holder?: string }
   | { readonly kind: "lost"; readonly holder?: string }
   | { readonly kind: "not-allowed" };
 
