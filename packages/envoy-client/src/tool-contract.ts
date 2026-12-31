@@ -25,6 +25,14 @@ import {
 } from "./transport";
 import { realZodSchemaApi } from "./zod-schema-api";
 
+export const heldRoleText = (role: string, released: string | undefined): string =>
+  released === undefined
+    ? `Now holding role: ${role}`
+    : `Now holding role: ${role} (released role ${released})`;
+
+export const legionRoleStaysText = (role: string): string =>
+  `Legion gave this agent the role ${role}, and it stays`;
+
 const SESSION_STATE_GUIDE =
   `By default, a session is \`live\` for ${SESSION_LIVE_WINDOW_MS / 60_000} minutes after \`last_seen\`, its last registration. ` +
   "It is then `unresponsive` through one hour after `last_seen`. " +

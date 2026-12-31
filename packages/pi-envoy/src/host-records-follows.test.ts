@@ -639,6 +639,23 @@ describe("the topics of a role asked for just before a kill", () => {
     );
   }
 
+  test(
+    "a claim that the killed process got keeps their start time and ends the topics of the older role",
+    inRow(async () => {
+      const { askedAt, kept } = await killedWhileAsking("got", UNSAVED);
+      const { host, post } = await nextStart("got", kept, {
+        followedAtListener: [RECORDED_AGENT, HELD_TOPIC, ASKED_TOPIC],
+        meets: async (path, { role }) =>
+          path === CLAIM && role === ASKED
+            ? Response.json({ error: "held", role, holder: RECORDED_SESSION }, { status: 409 })
+            : undefined,
+      });
+      expect(roleOf(host)).toBe(ASKED);
+      expect(await post("owed post", ASKED_TOPIC, askedAt + MINUTE)()).toBe(1);
+      expect(await post("post of the left role", HELD_TOPIC, Date.now() + MINUTE)()).toBe(0);
+    })
+  );
+
   for (const { moment, label, kill } of [
     {
       moment: "after the claim is saved and before their start time is",

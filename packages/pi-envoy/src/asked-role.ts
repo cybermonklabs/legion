@@ -2,39 +2,85 @@ import { lazySchema } from "@legion/contracts/lazy-schema";
 import { mayActOnRoleRecord } from "@legion/envoy-client/transport";
 import { lastCustomEntry } from "@legion/pi-shared/custom-entry";
 import { z } from "zod";
+import { listenerRoleKey } from "./listener-role-name";
 
 export const ROLE_ASKED_ENTRY = "envoy-role-asked";
 
+const LeftRoleSchema = /* @__PURE__ */ lazySchema("LeftRoleSchema", () =>
+  z.object({ role: z.string(), session_id: z.string(), left_by: z.string().optional() })
+);
+
 const RoleAskedSchema = /* @__PURE__ */ lazySchema("RoleAskedSchema", () =>
   z.object({
-    asked: z.object({ role: z.string(), since: z.number() }).nullable(),
+    asked: z
+      .object({ role: z.string(), since: z.number(), leaves: LeftRoleSchema.optional() })
+      .nullable(),
+    left: z.array(LeftRoleSchema),
     session_id: z.string(),
     client_instance_id: z.string(),
   })
 );
 
+export type LeftRole = z.infer<typeof LeftRoleSchema>;
+
 export type RoleAsked = z.infer<typeof RoleAskedSchema>;
 
 const readAsked = (data: object): RoleAsked | undefined => RoleAskedSchema.safeParse(data).data;
 
+export const lastRoleNote = (branch: readonly unknown[]): RoleAsked | undefined =>
+  lastCustomEntry(branch, ROLE_ASKED_ENTRY, readAsked);
+
 export interface AskedRole {
   readonly role: string;
   readonly since: number;
+  readonly leaves: LeftRole | undefined;
   readonly sessionID: string;
+  readonly askedBy: string;
 }
 
-export function askedRole(
+export interface OpenRoleNote {
+  readonly asked: AskedRole | undefined;
+  readonly left: readonly LeftRole[];
+}
+
+export function openRoleNote(
   branch: readonly unknown[],
   reader: {
     readonly lineage: readonly string[];
     readonly clientInstanceID: string;
     readonly holdsRole: boolean;
   }
-): AskedRole | undefined {
-  const entry = lastCustomEntry(branch, ROLE_ASKED_ENTRY, readAsked);
-  if (entry === undefined || entry.asked === null) return undefined;
-  const { asked, session_id: sessionID, client_instance_id: writer } = entry;
-  if (writer === reader.clientInstanceID || !reader.lineage.includes(sessionID)) return undefined;
-  if (!mayActOnRoleRecord(writer, reader.clientInstanceID, reader.holdsRole)) return undefined;
-  return { ...asked, sessionID };
+): OpenRoleNote | undefined {
+  const note = lastRoleNote(branch);
+  if (note === undefined || (note.asked === null && note.left.length === 0)) return undefined;
+  const { asked, left, session_id: sessionID, client_instance_id: askedBy } = note;
+  const isOwn = askedBy === reader.clientInstanceID;
+  if (isOwn && asked !== null) return undefined;
+  if (!isOwn && !reader.lineage.includes(sessionID)) return undefined;
+  if (!mayActOnRoleRecord(askedBy, reader.clientInstanceID, reader.holdsRole)) return undefined;
+  if (asked === null) return { asked: undefined, left };
+  const { role, since, leaves } = asked;
+  return { asked: { role, since, leaves, sessionID, askedBy }, left };
+}
+
+export function rolesLeftBefore(
+  role: string,
+  leaves: LeftRole | undefined,
+  note: OpenRoleNote | undefined
+): readonly LeftRole[] {
+  if (note === undefined) return [];
+  const superseded: LeftRole[] = [];
+  if (note.asked !== undefined) {
+    const { role: asked, leaves: held, sessionID } = note.asked;
+    superseded.push({ role: asked, session_id: sessionID });
+    if (held !== undefined) superseded.push({ role: held.role, session_id: held.session_id });
+  }
+  const taken = new Set([listenerRoleKey(role)]);
+  if (leaves !== undefined) taken.add(listenerRoleKey(leaves.role));
+  return [...note.left, ...superseded].filter((earlier) => {
+    const key = listenerRoleKey(earlier.role);
+    if (taken.has(key)) return false;
+    taken.add(key);
+    return true;
+  });
 }

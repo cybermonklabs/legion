@@ -85,6 +85,12 @@ interface RoleEnded {
   readonly pluginHeld: boolean;
 }
 
+export interface LeftHold {
+  readonly role: string;
+  readonly sessionID: string;
+  readonly leftBy: string | undefined;
+}
+
 interface RoleReassertion {
   readonly decided: boolean;
   readonly regain?: RoleRegainReason;
@@ -104,6 +110,7 @@ export interface TaskHandle {
 
   readonly handBackHeldRole: (tellUser: boolean) => Promise<RoleEnded | undefined>;
   readonly settleEndedHolds: (wanted: string | undefined) => Promise<boolean>;
+  readonly giveBackLeft: (left: LeftHold) => Promise<boolean>;
   readonly claimRole: (
     role: string,
     options?: {
@@ -467,6 +474,38 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       return { claimed: true, warnings: result.warnings };
     };
 
+    const listenerReads = createListenerReads({ guard, client: deps.client, log: deps.log });
+
+    const giveBackLeft = async ({ role, sessionID, leftBy }: LeftHold): Promise<boolean> => {
+      const id = actingFor();
+      const isLeft = (other: string | undefined): boolean =>
+        other !== undefined && listenerRoleKey(other) === listenerRoleKey(role);
+      if (isLeft(heldRole())) return true;
+      const topic = ROLE_TOPIC_PREFIX + role;
+      if (leftBy === clientInstanceID) return !holds.owes(topic, sessionID);
+      guard();
+      if (heldRole() === undefined && isLeft(deps.roleTopics.role()?.role)) endRole();
+      try {
+        if (leftBy === undefined) {
+          if (sessionID !== id) return true;
+          const read = await listenerReads.readRoleHolder(role);
+          if (!read.known) return false;
+          if (read.holder !== id) return true;
+          const claimed = await sendClaim({ sessionID: id, role, soft: true });
+          if (!claimed.claimed) return claimed.holder !== id;
+        }
+        await holds.handBack(topic, sessionID, leftBy);
+        return true;
+      } catch (error) {
+        guard();
+        deps.log.warn(
+          "envoy: a role this session left was not handed back; the next pass hands it back",
+          { role, sessionID, error: messageFor(error) }
+        );
+        return false;
+      }
+    };
+
     const reassertRole = async (role: string, afterOutage: boolean): Promise<RoleReassertion> => {
       const id = actingFor();
       guard();
@@ -585,6 +624,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       },
       handBackHeldRole,
       settleEndedHolds,
+      giveBackLeft,
       claimRole,
       reassertRole,
       noteNoticesClosed: (role) => {
@@ -601,7 +641,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           "warning"
         );
       },
-      ...createListenerReads({ guard, client: deps.client, log: deps.log }),
+      ...listenerReads,
       connect,
       subscribe: async (topic) => {
         guard();

@@ -26,7 +26,7 @@ claude-envoy is the same design for Claude Code.
   A cancelled claim may have landed, so its role is recorded as a hold that a later pass confirms or hands back.
   A pass hands back a role that the process gave up under a session it has left once: after a failure it only watches that hold, and a later pass claims the role once the listener has freed it.
   A claim that the listener refuses for such a session hands the role back itself and asks once more.
-  Each hand-back names this process, and the listener frees only a claim of the process named, so a session id that another process has resumed keeps its role and the refusal stands.
+  Each hand-back names the process that gave the role up, and the listener frees only that process's claim, so a session id that another process has resumed keeps its role and the refusal stands.
   Registration and delivery state belong to the open session, which may change during any `await`.
   In a reconcile pass or a branch that spends a person's delivery attempt, read `sessionOpen` again after each `await` (`src/registration-state.ts`).
   Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).
@@ -47,15 +47,26 @@ claude-envoy is the same design for Claude Code.
   What a tool takes back after a failed registration has only what is left of that tool's limit.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
 
-- Before `envoy_role_set` asks the listener for a role, the plugin saves a note of the role and the time in the session file (`envoy-role-asked`, `src/asked-role.ts`), and it does not ask while Oh My Pi has not saved the note.
-  Any answer settles the note with an entry that names no role, and a granted role does so only after its topics are registered; a Stop does not settle it, and neither does a move to another session, whose file is not the note's.
-  After a kill, the next process of the session first restores the role that the file records, then claims the noted role softly, with the note's session as the previous one.
-  It asks again at each pass until the listener answers, and tells the agent if another session holds the role.
+- Before `envoy_role_set` asks the listener for a role, the plugin saves a note of the role, the time and the role that the session leaves for it in the session file (`envoy-role-asked`, `src/asked-role.ts`), and it does not ask while Oh My Pi has not saved the note.
+  Any answer settles the note with an entry that asks for no role, and a granted role does so only after its topics are registered; a Stop does not settle it, and neither does a move to another session, whose file is not the note's.
+  After a kill, the next process of the session first claims the noted role softly, with the note's session as the previous one.
+  Once the session has it, the pass hands back the role that the note leaves and tells the agent; a refusal that names the session itself means that the killed process got the role, so it counts as having it.
+  If another session holds the noted role, the pass tells the agent so and restores the role that the session was to leave.
+  While the listener does not answer, the pass restores the role that the file records and hands nothing back, and each later pass asks again.
+  A noted role that the launch names (`ENVOY_SESSION_ROLE`) is claimed after that restore, since the launch claims it by its own rule.
   Until then it follows the noted role's topics from the noted time, from before the first message can come and beside those of the restored role: a post that the killed process was owed would otherwise be confirmed without showing.
   If Oh My Pi cannot give the branch at that moment, the last note in the whole session file counts until the branch can be read, so the relay does not wait for it.
   A refusal ends these topics as the end of a role does, and a grant makes them the role's with the noted time.
   A process that holds a role by any other way than that restore leaves a note it did not write alone, since the writer may still run.
   The role of a Legion worker or controller gets no note, since the Legion plugin claims it only after it has registered with the daemon, and does both again after a restart.
+
+- A role that a move leaves is handed back only once the session has the new one, and in the name of the process that held it when it made the move.
+  Where another process may hold it, as with two terminals on one session, the pass first claims it softly and hands it back once that is granted: the listener grants it only when no process has renewed the claim in its live window.
+  The settled note names each role that is still to be handed back, so each later pass and the next process of the session try again.
+
+- A role that Legion gave stays: once Legion's plugin has claimed a role in this process, `envoy_role_set` refuses another one in that session and in its forks, and sends nothing.
+  A role that the launch names is not Legion's, so the agent can move off it.
+  A process in which Legion's plugin has not made its claim yet refuses nothing, since the session file does not say who gave a role.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the session's store holds the message's line and its append-only host record (`envoy-host-record`).
   The parent session receives a message only through its own relay.
