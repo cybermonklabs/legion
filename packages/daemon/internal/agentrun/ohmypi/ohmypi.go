@@ -4,6 +4,7 @@
 package ohmypi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -189,8 +190,8 @@ func (o *OhMyPi) Background() []agentrun.Job { return nil }
 // Nested is false: the launcher does not ask Oh My Pi for the updates of subagents.
 func (o *OhMyPi) Nested(acpclient.Update) bool { return false }
 
-// Ending reads how a turn ended. Oh My Pi answers end_turn also when the model failed: only its conversation
-// has the error, and the launcher takes the model and the cost from there too. When Settle failed, some rows of the
+// Ending reads how a turn ended. Oh My Pi 19 answers with an error when the model failed. Oh My Pi 18 answers
+// end_turn: only its conversation has the error. The launcher takes the model and the cost from there with both. When Settle failed, some rows of the
 // turn can be missing, and then Ending does not read them. Without the rows, the turn ended as the answer says, and
 // its model and cost are not known. The next turn that can be read then has the cost of both.
 //
@@ -213,7 +214,7 @@ func (o *OhMyPi) Ending(response acp.PromptResponse, failure error) journal.Endi
 	ending := journal.Ending{Reason: launcherwire.EndReasonCompleted, Model: work.model, CostUSD: work.cost}
 	switch {
 	case failure != nil:
-		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: failure.Error()}
+		ending.Reason, ending.Error = launcherwire.EndReasonFailed, turnError(failure, work)
 	case response.StopReason == acp.StopReasonCancelled:
 		ending.Reason = launcherwire.EndReasonStopped
 	case work.refused:
@@ -236,6 +237,43 @@ func (o *OhMyPi) Ending(response acp.PromptResponse, failure error) journal.Endi
 		}
 	}
 	return ending
+}
+
+// turnError reads the error with which Oh My Pi 19 answers a prompt. What it says of a new try goes before what the
+// status says, but not for a refused login, which a person can repair. For a full context the error can have the
+// status alone, and then the row says what it was.
+func turnError(failure error, work work) journal.TurnError {
+	refused, answered := errors.AsType[*acp.RequestError](failure)
+	if !answered {
+		return journal.TurnError{Message: failure.Error()}
+	}
+	var data struct {
+		Message   string `json:"message"`
+		Code      string `json:"code"`
+		Status    int    `json:"httpStatus"`
+		Retryable *bool  `json:"retryable"`
+		RetryAt   int64  `json:"retryAtMs"`
+	}
+	_ = json.Unmarshal(refused.Data, &data)
+	read := journal.TurnError{
+		Code: cmp.Or(data.Code, strconv.Itoa(refused.Code)), Message: cmp.Or(data.Message, refused.Message), Retryable: data.Retryable,
+	}
+	if data.RetryAt > 0 {
+		read.RetryAt = time.UnixMilli(data.RetryAt).UTC()
+	}
+	if data.Status != 0 {
+		read.Code = strconv.Itoa(data.Status)
+		if known := journal.Retryable(data.Status); known == nil || read.Retryable == nil {
+			read.Retryable = known
+		}
+	}
+	switch {
+	case data.Code == journal.CodeContextOverflow, work.full:
+		read.Code, read.Retryable = journal.CodeContextOverflow, new(false)
+	case data.Code == "cyber_policy", work.refused:
+		read.Code, read.Retryable = journal.CodeModelRefused, new(false)
+	}
+	return read
 }
 
 // Compacted reads it in the conversation. To a client, Oh My Pi only says so in a sentence.
