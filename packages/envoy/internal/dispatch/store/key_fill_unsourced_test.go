@@ -118,9 +118,9 @@ func fillAlone(ctx context.Context, tx pgx.Tx, name string) error {
 	return tx.QueryRow(ctx, statement, "(0,0)", "(4294967295,0)").Scan(&changed)
 }
 
-func (c oldCatalog) rolledBack(t *testing.T, step func(tx pgx.Tx) error) error {
+func rolledBack(t *testing.T, on txBeginner, step func(tx pgx.Tx) error) error {
 	t.Helper()
-	tx, err := c.database.Pool.Begin(t.Context())
+	tx, err := on.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,33 +140,36 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 			unkeyed = append(unkeyed, statement)
 		}
 	}
-	for _, name := range catalog.tables {
-		for way, step := range map[string]func(tx pgx.Tx) error{
-			"the fill": func(tx pgx.Tx) error {
-				if err := inReplicaRole(t.Context(), tx, unkeyed...); err != nil {
-					return err
+	if err := rolledBack(t, catalog.database.Pool, func(old pgx.Tx) error {
+		if err := inReplicaRole(t.Context(), old, unkeyed...); err != nil {
+			return err
+		}
+		for _, name := range catalog.tables {
+			for way, step := range map[string]func(tx pgx.Tx) error{
+				"the fill": func(tx pgx.Tx) error { return fillAlone(t.Context(), tx, name) },
+				"a save": func(tx pgx.Tx) error {
+					if err := inReplicaRole(t.Context(), tx, takeAway(name)...); err != nil {
+						return err
+					}
+					return saveKept(t.Context(), tx, name)
+				},
+			} {
+				if err := rolledBack(t, old, func(tx pgx.Tx) error {
+					if err := step(tx); err != nil {
+						return err
+					}
+					if rows := catalog.read(t, tx, name); rows.closed {
+						t.Errorf("%s of %s closes a row whose source is there without a key: %s", way, name, rows.keys)
+					}
+					return nil
+				}); err != nil {
+					t.Errorf("%s of %s before its sources have a key: %v", way, name, err)
 				}
-				return fillAlone(t.Context(), tx, name)
-			},
-			"a save": func(tx pgx.Tx) error {
-				if err := inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, takeAway(name))...); err != nil {
-					return err
-				}
-				return saveKept(t.Context(), tx, name)
-			},
-		} {
-			if err := catalog.rolledBack(t, func(tx pgx.Tx) error {
-				if err := step(tx); err != nil {
-					return err
-				}
-				if rows := catalog.read(t, tx, name); rows.closed {
-					t.Errorf("%s of %s closes a row whose source is there without a key: %s", way, name, rows.keys)
-				}
-				return nil
-			}); err != nil {
-				t.Errorf("%s of %s before its sources have a key: %v", way, name, err)
 			}
 		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
@@ -369,7 +372,7 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 			}
 		}
 
-		if err := catalog.rolledBack(t, func(tx pgx.Tx) error {
+		if err := rolledBack(t, catalog.database.Pool, func(tx pgx.Tx) error {
 			if err := inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, lost)...); err != nil {
 				return err
 			}
@@ -387,7 +390,7 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 		}
 
 		held := false
-		if err := catalog.rolledBack(t, func(tx pgx.Tx) error {
+		if err := rolledBack(t, catalog.database.Pool, func(tx pgx.Tx) error {
 			if err := inReplicaRole(t.Context(), tx, slices.Concat(unkeyed, lost, takeAway(name))...); err != nil {
 				return err
 			}
