@@ -368,7 +368,7 @@ type cannotKeep struct {
 }
 
 func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder string) (event *batchEvent, taken bool, err error) {
-	read, err := readEvents(ctx, deps.Store.Pool, []int64{held.eventID})
+	read, err := readEvents(ctx, deps, []int64{held.eventID})
 	if err != nil || len(read) == 0 {
 		return nil, false, err
 	}
@@ -386,7 +386,8 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 		return nil, false, err
 	}
 	if targets := intentTargetsOf(found.intentsOfEvent(held.eventID)); len(targets) > 0 {
-		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, payloadString(event.event.Payload, "id"), held.eventID, held.role, holder, targets)
+		comment, _ := commentOf(event.event)
+		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, comment.ID, held.eventID, held.role, holder, targets)
 	}
 	return event, taken, err
 }

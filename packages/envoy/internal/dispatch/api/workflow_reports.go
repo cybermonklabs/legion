@@ -163,9 +163,6 @@ func (s *server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	if daemonOnly && teamProject != "" && !writer.ProvesProjectDaemon(teamProject) {
 		return nil, nil, errReportDaemon
 	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return nil, nil, err
-	}
 	err = store.LockOwnersAndRead(ctx, tx, taskTakeOwners(target.Issue, teamIssue),
 		`select project_key, closed_at is null from issues where key = $1`, []any{target.Issue}, &write.project, &write.open)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -689,8 +686,8 @@ func (s *server) releaseMergerCI(write *runReportWrite) error {
 	if err != nil || task == "" {
 		return err
 	}
-	event, err := s.AppendEvent(ctx, write.tx, core.IssueOwner(write.Issue).Event(
-		report.TaskChangedEvent, write.writer.Actor, report.TaskChanged{Task: task}))
+	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowTaskChanged.New(
+		core.IssueOwner(write.Issue).Event("", write.writer.Actor, nil), write.writer.Actor, report.TaskChanged{Task: task}))
 	if err != nil {
 		return err
 	}
@@ -780,7 +777,9 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	if err != nil {
 		return err
 	}
+	stop := core.AuthTimeOf(ctx).Span()
 	teamProject, teamIssue, err := core.TaskRunAuthority(ctx, pool, target.Issue, target.Run)
+	stop()
 	if err == nil {
 		err = core.TaskSourceScope(ctx, pool, writer, target.Issue)
 	}
@@ -797,7 +796,9 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	if input.Launch == 0 || input.Launch > math.MaxInt64 {
 		return core.Errorf(apicode.RunReportInput, "launch must be a positive integer")
 	}
+	stop = core.AuthTimeOf(ctx).Span()
 	launch, err := readReportSubmissionLaunch(ctx, pool, target, int64(input.Launch))
+	stop()
 	if err != nil {
 		return err
 	}
@@ -811,6 +812,7 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 }
 
 func readReportProject(ctx context.Context, q store.Queryer, issue string) (string, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	var project string
 	err := q.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1154,7 +1156,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if err := core.BindRequestKeyRecovery(ctx, write.tx, core.RunReportRecovery{Receipt: receipt.ID, Answer: &receipt}); err != nil {
 		return nil, err
 	}
-	events = append(events, core.IssueOwner(write.Issue).Event(report.Event, author, report.Wake{Run: write.Run, Receipt: receipt.ID}))
+	events = append(events, model.WorkflowReportAccepted.New(core.IssueOwner(write.Issue).Event("", author, nil), author, report.Wake{Run: write.Run, Receipt: receipt.ID}))
 	if err := store.RunWrite(ctx, write.tx, func(batch *store.WriteBatch) error {
 		for index, event := range events {
 			if err := s.Deps.Events.QueueAppend(batch, event, func(written model.Event) { events[index] = written }); err != nil {
@@ -1217,7 +1219,7 @@ func (s *server) retainAssignedSideReview(write *runReportWrite, launch workflow
 	if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, launch.Number, ""); err != nil {
 		return true, nil, err
 	}
-	event, err := s.AppendEvent(ctx, write.tx, core.IssueOwner(write.Issue).Event(report.Event, author, report.Wake{Run: write.Run, Receipt: receipt.ID}))
+	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowReportAccepted.New(core.IssueOwner(write.Issue).Event("", author, nil), author, report.Wake{Run: write.Run, Receipt: receipt.ID}))
 	if err != nil {
 		return true, nil, err
 	}
@@ -1301,14 +1303,19 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 		return
 	}
 	var project string
-	if err := pool.QueryRow(ctx, `select project_key from issues where key = $1`, target.Issue).Scan(&project); err != nil {
+	stop := core.AuthTimeOf(ctx).Span()
+	err = pool.QueryRow(ctx, `select project_key from issues where key = $1`, target.Issue).Scan(&project)
+	stop()
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = core.Errorf(apicode.IssueNotFound, "issue not found")
 		}
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	stop = core.AuthTimeOf(ctx).Span()
 	teamProject, teamIssue, err := core.TaskRunAuthority(ctx, pool, target.Issue, target.Run)
+	stop()
 	if err == nil {
 		err = core.TaskSourceScope(ctx, pool, writer, target.Issue)
 	}
