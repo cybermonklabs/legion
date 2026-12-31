@@ -1,4 +1,4 @@
-//go:build testhooks && cgo
+//go:build testhooks && projection_native_parser && linux && !android && cgo
 
 package issues_test
 
