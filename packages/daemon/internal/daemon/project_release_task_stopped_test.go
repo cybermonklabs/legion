@@ -364,6 +364,22 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 	if starts := startRequestsOf(t, rig.pool, keys[1]); len(starts) != 1 || starts[0] != want {
 		t.Errorf("boot queued %+v for %s, want one retained architect restart %+v", starts, keys[1], want)
 	}
+
+	// A role message or notice to each architect waits for its start only where the release forecast says one comes. A
+	// wait for a start that does not come never ends, and holds every later message to the role behind it.
+	for _, key := range keys {
+		token := mustClaimToken(t, key, claim.RoleArchitect)
+		machine, found := rig.sup.Machine(token)
+		if !found {
+			t.Fatalf("no machine supervises %s", token)
+		}
+		waited := rig.runner.awaitsBootStart(ctx, machine.View(), "the role message")
+		waits := waited != nil && strings.Contains(waited.Error(), "after the start the daemon's boot gives a claim the project release stopped")
+		if waits != wantedStarts[key] || !waits && waited != nil {
+			t.Errorf("a role message to the architect of %s: awaitsBootStart = %v; want it to wait for the architect's start: %t, as the release forecast says",
+				key, waited, wantedStarts[key])
+		}
+	}
 }
 
 func TestProjectReleaseKeepsTheRecordedEndWhenTheForecastFails(t *testing.T) {
