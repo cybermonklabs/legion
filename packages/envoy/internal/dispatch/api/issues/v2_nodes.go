@@ -30,9 +30,6 @@ type issueConstraintsV2Query struct {
 
 func (s *Server) listIssueConstraintsV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.RequireIssueV2(w, r, key) {
-		return
-	}
 	reader, ok := s.ActingReader(w, r)
 	if !ok {
 		return
@@ -58,9 +55,6 @@ func (s *Server) listIssueNodesV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "state is required: state=proposed lists the issue's proposed nodes")
 		return
 	}
-	if !s.RequireIssueV2(w, r, key) {
-		return
-	}
 	reader, ok := s.ActingReader(w, r)
 	if !ok {
 		return
@@ -80,27 +74,19 @@ func (s *Server) listIssueNodesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeConstraintV2(w http.ResponseWriter, r *http.Request) {
-	if s.RequireIssueV2(w, r, r.PathValue("key")) {
-		s.writeConstraintFrom(w, r, core.V2Body[constraintInput](r))
-	}
+	s.writeConstraintFrom(w, r, core.V2Body[constraintInput](r))
 }
 
 func (s *Server) writeRiskV2(w http.ResponseWriter, r *http.Request) {
-	if s.RequireIssueV2(w, r, r.PathValue("key")) {
-		s.writeRiskFrom(w, r, core.V2Body[riskInput](r))
-	}
+	s.writeRiskFrom(w, r, core.V2Body[riskInput](r))
 }
 
 func (s *Server) addLensFindingV2(w http.ResponseWriter, r *http.Request) {
-	if s.RequireIssueV2(w, r, r.PathValue("key")) {
-		s.addLensFindingFrom(w, r, core.V2Body[lensFindingInput](r))
-	}
+	s.addLensFindingFrom(w, r, core.V2Body[lensFindingInput](r))
 }
 
 func (s *Server) writePointerV2(w http.ResponseWriter, r *http.Request) {
-	if s.RequireIssueV2(w, r, r.PathValue("key")) {
-		s.writePointerFrom(w, r, core.V2Body[pointerInput](r))
-	}
+	s.writePointerFrom(w, r, core.V2Body[pointerInput](r))
 }
 
 type nodeStateV2Input struct {
@@ -109,9 +95,6 @@ type nodeStateV2Input struct {
 }
 
 func (s *Server) putNodeStateV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
 	input := core.V2Body[nodeStateV2Input](r)
 	if input.State == graphstore.StateSettled {
 		s.settleNodeFrom(w, r, input.Actor)
