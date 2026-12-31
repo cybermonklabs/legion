@@ -14,7 +14,7 @@ import {
   useState,
 } from "react";
 
-import { api, type WriteRequest } from "../../api/client";
+import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { focusLost } from "../../components/focus-place";
 import { KeptSelection } from "../../components/KeptSelection";
@@ -758,7 +758,7 @@ function ReadersTree({
       const place = standingPlace(row);
       const gone: WriteRequest =
         node.kind === "comment"
-          ? { body: {}, method: "DELETE", path: `/api/v2/comments/${own}` }
+          ? deleteCommentRequest(node.id)
           : {
               body: { kind: "retracted", reason: TREE_WORDS.takenBack },
               method: "POST",

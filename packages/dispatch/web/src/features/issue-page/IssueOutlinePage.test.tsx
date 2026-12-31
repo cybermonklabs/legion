@@ -13,6 +13,7 @@ import { PICK_WAYS, pickBy, signedInHolding } from "../../__tests__/issue-picks"
 import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
+import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import {
   answerArtifactReviews,
   answerAskAnswers,
@@ -529,11 +530,7 @@ test.each([
     const stopFocusFixup = emulateChromiumFocusFixup();
     const page = openOutlinePage({ details: true });
     const reads = [
-      spyOn(api, "listPriorities").mockResolvedValue({
-        priorities: [EVALS],
-        priority_work_parked: { by_priority: {}, count: 0, issues: [] },
-        work_under_no_priority: { by_project: {}, count: 0, issues: [] },
-      }),
+      spyOn(api, "listPriorities").mockResolvedValue(prioritiesAnswer([EVALS])),
       spyOn(api, "listProjectArchitectureSources").mockResolvedValue([LIBRARY]),
       spyOn(api, "getArchitecture").mockResolvedValue({
         components: [SERVER],

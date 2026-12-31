@@ -4,10 +4,6 @@
     "awareness_clients": {
       "type": "integer"
     },
-    "flush_released_holds": {
-      "format": "int64",
-      "type": "integer"
-    },
     "listen_stands": {
       "format": "int64",
       "type": "integer"
@@ -71,8 +67,7 @@
     "rechecked_issue_closes",
     "relayed_awareness",
     "settlement_resumptions",
-    "awareness_clients",
-    "flush_released_holds"
+    "awareness_clients"
   ],
   "type": "object"
 }

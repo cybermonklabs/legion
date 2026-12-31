@@ -16,6 +16,7 @@ import {
 } from "../../api/pending-writes";
 import { boardMoveMutationKey, inboxKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { pressThroughReads } from "../../api/read-bound";
 import type { Issue, IssuePriority } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import type { BoardMoveVariables } from "../project/board-moves";
@@ -739,6 +740,10 @@ export const issueFieldWrite = defineWriteKind<IssueFieldPick>({
   undone: (client, write) => {
     const watch = watchOf(client);
     if (!watch.live.delete(write.id)) return;
-    putBack(client, watch, write.detail);
+    const { detail } = write;
+    const back = () => putBack(client, watch, detail);
+    if (detail.field === "priority") {
+      pressThroughReads(client, writesOf(client).pressOf(write.id), back);
+    } else back();
   },
 });

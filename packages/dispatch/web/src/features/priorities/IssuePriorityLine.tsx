@@ -73,7 +73,7 @@ export function IssuePriorityLine({
   });
   const { replaced } = usePageRead(prioritiesQuery().queryKey, priorities);
   const rows = useMemo(
-    () => (replaced ? [] : (priorities.data?.priorities ?? [])),
+    () => (replaced ? [] : (priorities.data?.items ?? [])),
     [priorities.data, replaced]
   );
   const places = useMemo(() => priorityPlaces(rows), [rows]);
