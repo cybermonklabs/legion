@@ -11,7 +11,8 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/buildversion"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -207,10 +208,10 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
 	}
 	if boot.DaemonProofCensus != "" {
-		reader := api.NewGateReader(appCtx.APIDeps(), appCtx.ConflictWorker())
+		reader := apiMoveDelivery.NewGateReader(appCtx.APIDeps(), appCtx.ConflictWorker())
 		go runDaemonProofCensus(ctx, boot.DaemonProofCensus, cmp.Or(buildCommit, buildversion.String()), boot.MergeWindowRepos,
 			slog.New(slog.NewJSONHandler(os.Stderr, nil)),
-			func(ctx context.Context) api.DaemonProofCensusReport {
+			func(ctx context.Context) apiMoveDelivery.DaemonProofCensusReport {
 				return reader.DaemonProofCensus(ctx, boot.MergeWindowRepos, census.await(ctx, readDirectInventory))
 			})
 	}
@@ -255,7 +256,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Info("dispatch: publishing the process's GitHub API use every minute", "process", identity.Process, "deployment", identity.Deployment)
 		gitHubRateStopped = runner.startTrackedJob(jobGitHubRatePublisher, func() {
 			githubRatePass(busGitHubRate(natsClient), busGitHubRateReady(natsClient), gitHubCalls, rateScopes, identity,
-				startup.githubRatePublications, nil, func() time.Time { return startup.exitDeadline }, slog.Default()).RunEvery(rates, period)
+				startup.githubRatePublications, nil, startup.githubRateFirstAfter, func() time.Time { return startup.exitDeadline }, slog.Default()).RunEvery(rates, period)
 		})
 	} else {
 		gitHubCalls.SetAccumulator(nil, false)

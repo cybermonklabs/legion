@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
@@ -56,7 +56,7 @@ func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
 				}
 				assertStored := func(t *testing.T, want core.IssueRoleHolderSetEntryForTest) {
 					t.Helper()
-					testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, database, issue), []api.IssueRoleHolderForTest{{Role: want.Role, Session: want.Session}})
+					testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, database, issue), []issues.IssueRoleHolderForTest{{Role: want.Role, Session: want.Session}})
 					got := readSession(t).Holders
 					if len(got) != 1 || got[0].Role != want.Role || got[0].Session != want.Session ||
 						got[0].Claim != want.Claim || got[0].WorksStep != want.WorksStep {
@@ -116,7 +116,7 @@ func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
 						}
 						return
 					}
-					got := apitest.DecodeBody[api.IssueRoleHoldersForTest](t, answer)
+					got := apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, answer)
 					if got.Issue != issue || len(got.Holders) != 1 ||
 						got.Holders[0].Role != next.Role || got.Holders[0].Session != next.Session {
 						t.Errorf("%s answered %+v, want issue %s with holder %+v", stage, got, issue, next)

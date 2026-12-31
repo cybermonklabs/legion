@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -183,11 +184,11 @@ func TestDaemonProofCensusUsesExplicitGateClaim(t *testing.T) {
 	witness[r.repo] = botPass
 
 	report := r.gate.DaemonProofCensus(t.Context(), []string{r.repo}, witness)
-	want := []api.DaemonProofRow{{
+	want := []apiMoveDelivery.DaemonProofRow{{
 		Repo: r.repo, Number: 70, Head: head, Issue: r.issue,
-		Losses: []api.DaemonProofLoss{
-			{Selector: "current_gate", Reason: "standing_daemon_acceptance", Issue: r.issue, Runs: []api.DaemonProofRun{{Task: "a", Place: 1, ID: run}}},
-			{Selector: "cutover_gate", Reason: "standing_daemon_acceptance", Issue: r.issue, Runs: []api.DaemonProofRun{{Task: "a", Place: 1, ID: run}}},
+		Losses: []apiMoveDelivery.DaemonProofLoss{
+			{Selector: "current_gate", Reason: "standing_daemon_acceptance", Issue: r.issue, Runs: []apiMoveDelivery.DaemonProofRun{{Task: "a", Place: 1, ID: run}}},
+			{Selector: "cutover_gate", Reason: "standing_daemon_acceptance", Issue: r.issue, Runs: []apiMoveDelivery.DaemonProofRun{{Task: "a", Place: 1, ID: run}}},
 		},
 	}}
 	if report.Status != "complete" || report.Examined != 1 || !reflect.DeepEqual(report.Rows, want) {
@@ -202,10 +203,10 @@ func TestDaemonProofCensusReportsUnknownInsteadOfZero(t *testing.T) {
 	head := h.Origin.SHA("p11")
 	repos := []string{r.repo}
 	known := map[int]string{70: head, 71: head}
-	check := func(witness map[string]delivery.OpenPullInventory, status, reason string, stored, inventory int, unread ...api.DaemonProofRow) {
+	check := func(witness map[string]delivery.OpenPullInventory, status, reason string, stored, inventory int, unread ...apiMoveDelivery.DaemonProofRow) {
 		t.Helper()
 		report := r.gate.DaemonProofCensus(t.Context(), repos, witness)
-		if report.Status != status || !slices.EqualFunc(report.Rows, unread, func(got, want api.DaemonProofRow) bool {
+		if report.Status != status || !slices.EqualFunc(report.Rows, unread, func(got, want apiMoveDelivery.DaemonProofRow) bool {
 			return reflect.DeepEqual(got, want)
 		}) {
 			t.Fatalf("census status/rows = %s/%+v, want %s/%+v", report.Status, report.Rows, status, unread)
@@ -231,7 +232,7 @@ func TestDaemonProofCensusReportsUnknownInsteadOfZero(t *testing.T) {
 		}
 	}
 	check(censusInventory(r.repo, known), "incomplete", "inventory_mismatch", 1, 2,
-		api.DaemonProofRow{Repo: r.repo, Number: 71, Head: head, Unread: []string{"stored_head_missing"}})
+		apiMoveDelivery.DaemonProofRow{Repo: r.repo, Number: 71, Head: head, Unread: []string{"stored_head_missing"}})
 	apitest.WriteHead(t, db, r.repo, 71, head, "open", r.issue)
 	check(censusInventory(r.repo, known), "complete", "", 2, 2)
 	check(nil, "incomplete", "every_pull_request_pass_missing", 2, 0)
@@ -241,20 +242,20 @@ func TestDaemonProofCensusReportsUnknownInsteadOfZero(t *testing.T) {
 	wrongRepo[r.repo] = pass
 	check(wrongRepo, "incomplete", "every_pull_request_pass_missing", 2, 0)
 	check(censusInventory(r.repo, map[int]string{}), "incomplete", "inventory_mismatch", 2, 0,
-		api.DaemonProofRow{Repo: r.repo, Number: 70, Head: head, Issue: r.issue, Unread: []string{"not_in_open_inventory"}},
-		api.DaemonProofRow{Repo: r.repo, Number: 71, Head: head, Issue: r.issue, Unread: []string{"not_in_open_inventory"}})
+		apiMoveDelivery.DaemonProofRow{Repo: r.repo, Number: 70, Head: head, Issue: r.issue, Unread: []string{"not_in_open_inventory"}},
+		apiMoveDelivery.DaemonProofRow{Repo: r.repo, Number: 71, Head: head, Issue: r.issue, Unread: []string{"not_in_open_inventory"}})
 	check(censusInventory(r.repo, map[int]string{70: apitest.HeadX, 71: head}), "incomplete", "inventory_mismatch", 2, 2,
-		api.DaemonProofRow{Repo: r.repo, Number: 70, Head: head, InventoryHead: apitest.HeadX, Issue: r.issue, Unread: []string{"head_mismatch"}})
+		apiMoveDelivery.DaemonProofRow{Repo: r.repo, Number: 70, Head: head, InventoryHead: apitest.HeadX, Issue: r.issue, Unread: []string{"head_mismatch"}})
 	apitest.WriteHead(t, db, r.repo, 71, head, "open", "")
 	check(censusInventory(r.repo, known), "complete", "", 2, 2)
 	h.Exec(`update pull_request_heads set checked_at = null where repo = $1 and number = 71`, r.repo)
 	check(censusInventory(r.repo, known), "incomplete", "pull_request_unread", 2, 2,
-		api.DaemonProofRow{Repo: r.repo, Number: 71, Head: head, Unread: []string{"attribution_unread"}})
+		apiMoveDelivery.DaemonProofRow{Repo: r.repo, Number: 71, Head: head, Unread: []string{"attribution_unread"}})
 	apitest.WriteHead(t, db, r.repo, 71, head, "open", r.issue)
 	h.Exec(`update pull_request_heads set checked_at = now() where repo = $1 and number = 71`, r.repo)
 	acceptancePlan(t, r, []string{"acceptance:owner"}, 2)
 	censusRun(t, r, "GATE", false, 1, 10, apitest.HeadX, 0)
-	withoutWorker := api.NewGateReader((*api.ServerDepsForTest(api.GateReaderSForTest(r.gate))), nil)
+	withoutWorker := apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(api.GateReaderSForTest(r.gate))), nil)
 	unavailable := withoutWorker.DaemonProofCensus(t.Context(), repos, censusInventory(r.repo, known))
 	if unavailable.Status != "incomplete" || unavailable.Examined != 0 || len(unavailable.Rows) != 2 {
 		t.Fatalf("missing carry evidence should be incomplete for both heads: %+v", unavailable)

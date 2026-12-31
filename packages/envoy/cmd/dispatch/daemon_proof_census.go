@@ -8,11 +8,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-func runDaemonProofCensus(ctx context.Context, request, release string, repos []string, logger *slog.Logger, read func(context.Context) api.DaemonProofCensusReport) {
+func runDaemonProofCensus(ctx context.Context, request, release string, repos []string, logger *slog.Logger, read func(context.Context) apiMoveDelivery.DaemonProofCensusReport) {
 	if request == "" {
 		return
 	}

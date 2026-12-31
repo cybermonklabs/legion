@@ -13,10 +13,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -774,7 +774,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			check := *api.NewResolvedCheckForTest(api.ResolvedCheckFieldsForTest{CheckBlockRef: api.CheckBlockRefForTest{BlockID: "k1"}})
+			check := *issues.NewResolvedCheckForTest(issues.ResolvedCheckFieldsForTest{CheckBlockRef: issues.CheckBlockRefForTest{BlockID: "k1"}})
 			check.Attributes.When = "before_merge"
 			result := displaymodel.CheckResult{
 				Role: "implementer", Verdict: "pass", CommitSHA: apitest.HeadCommit, Observed: row.reading,
@@ -785,7 +785,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			} else {
 				recordedWant += row.want
 			}
-			recorded := api.CheckResultLineForTest(check, result, words)
+			recorded := issues.CheckResultLineForTest(check, result, words)
 			if recorded != recordedWant {
 				t.Errorf("recorded line = %q, want %q", recorded, recordedWant)
 			}

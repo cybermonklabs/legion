@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -41,8 +41,8 @@ func TestDaemonProofCensusRunsOnlyWhenRequested(t *testing.T) {
 			logger := slog.New(slog.NewJSONHandler(&output, nil))
 			calls := 0
 			repos := []string{"acme/widgets"}
-			reader := api.NewGateReader(core.Deps{}, nil)
-			runDaemonProofCensus(t.Context(), boot.DaemonProofCensus, "test-release", repos, logger, func(ctx context.Context) api.DaemonProofCensusReport {
+			reader := apiMoveDelivery.NewGateReader(core.Deps{}, nil)
+			runDaemonProofCensus(t.Context(), boot.DaemonProofCensus, "test-release", repos, logger, func(ctx context.Context) apiMoveDelivery.DaemonProofCensusReport {
 				calls++
 				return reader.DaemonProofCensus(ctx, repos, nil)
 			})
@@ -172,7 +172,7 @@ func TestTheCensusTakesAWitnessForEachRepositoryOfItsScope(t *testing.T) {
 				from pull_request_heads where repo = $1 and number = 42`, botOn); err != nil {
 				t.Fatal(err)
 			}
-			report := api.NewGateReader(core.Deps{Store: database}, nil).DaemonProofCensus(t.Context(), repos, witnesses)
+			report := apiMoveDelivery.NewGateReader(core.Deps{Store: database}, nil).DaemonProofCensus(t.Context(), repos, witnesses)
 			wantStatus, wantReason, wantExamined := "complete", "", 3
 			if tc.err != nil {
 				wantStatus, wantReason, wantExamined = "incomplete", "every_pull_request_pass_missing", 1

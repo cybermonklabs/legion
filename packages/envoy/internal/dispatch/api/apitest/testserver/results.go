@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -48,13 +49,13 @@ func RecordResultFromHolder(t *testing.T, handler http.Handler, issue string, bo
 
 func HoldRole(t *testing.T, daemon apitest.ProvenDaemon, issue, role, session string) {
 	t.Helper()
-	holders := []api.IssueRoleHolderForTest{{Role: role, Session: session}}
+	holders := []issues.IssueRoleHolderForTest{{Role: role, Session: session}}
 	for _, stored := range ReadRoleHolders(t, daemon, issue).Holders {
 		if stored.Role == role && stored.Session == session {
 			return
 		}
 		if stored.Role != role && stored.Session != session {
-			holders = append(holders, api.IssueRoleHolderForTest{Role: stored.Role, Session: stored.Session})
+			holders = append(holders, issues.IssueRoleHolderForTest{Role: stored.Role, Session: stored.Session})
 		}
 	}
 	response := apitest.DaemonStepRequest(t, daemon, "/api/v1/issues/"+issue+"/role-holders", map[string]any{

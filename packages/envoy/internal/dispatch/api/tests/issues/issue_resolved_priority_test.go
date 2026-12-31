@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -228,7 +229,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 	t.Run("restore with priority 0 restores M0c's thread", func(t *testing.T) {
 		handler, database, seed := seeded(t)
 		ids := threads(t, handler, seed.M0c)
-		if dismissed := testserver.DismissRows(t, handler, database, "alice", api.InboxDismissReplyPrefixForTest+ids[0]); dismissed != 1 {
+		if dismissed := testserver.DismissRows(t, handler, database, "alice", inbox.InboxDismissReplyPrefixForTest+ids[0]); dismissed != 1 {
 			t.Fatalf("dismiss the thread on %s by name: dismissed %d, want 1", seed.Name(seed.M0c), dismissed)
 		}
 		restored := apitest.PostInboxDismiss(t, handler, "alice", map[string]any{

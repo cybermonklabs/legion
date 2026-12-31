@@ -1,0 +1,473 @@
+package issues
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+type stepIdentityInput struct {
+	Actor      *model.Actor `json:"actor"`
+	Task       *string      `json:"task"`
+	Step       *int         `json:"step"`
+	Kind       *string      `json:"kind" enum:"step,retro,merge"`
+	Role       *string      `json:"role"`
+	Type       *string      `json:"type"`
+	Agent      *string      `json:"agent"`
+	Generation *int64       `json:"generation"`
+}
+
+func (input stepIdentityInput) identityWrite() workflowstore.StepWrite {
+	return workflowstore.StepWrite{
+		Task: input.Task, Kind: input.Kind, Role: input.Role, Type: input.Type, Agent: input.Agent,
+		Generation: input.Generation, Place: input.Step,
+	}
+}
+
+type stepRecordInput struct {
+	stepIdentityInput
+	Session     *string            `json:"session"`
+	Model       *string            `json:"model"`
+	SetModel    *string            `json:"set_model"`
+	Profile     *string            `json:"profile"`
+	Answers     *[]stepAnswerInput `json:"answers"`
+	StartedAt   *time.Time         `json:"started_at"`
+	EndedAt     *time.Time         `json:"ended_at"`
+	Result      *string            `json:"result" enum:"passed,failed,stopped"`
+	ReturnedTo  *int               `json:"returned_to"`
+	Report      *string            `json:"report"`
+	Repo        *string            `json:"repo"`
+	PullRequest *int               `json:"pull_request"`
+}
+
+type stepWriteInput struct {
+	stepRecordInput
+	EndCommit    *string `json:"end_commit"`
+	StartOrdinal *int64  `json:"start_ordinal" minimum:"1"`
+}
+
+type stepAnswerInput struct {
+	Model string `json:"model" required:"true"`
+	Calls int64  `json:"calls" required:"true"`
+}
+
+func (input stepRecordInput) write() workflowstore.StepWrite {
+	write := input.identityWrite()
+	write.Session, write.Model, write.SetModel, write.Profile = input.Session, input.Model, input.SetModel, input.Profile
+	write.Result, write.Report, write.ReturnedTo = input.Result, input.Report, input.ReturnedTo
+	write.StartedAt, write.EndedAt = input.StartedAt, input.EndedAt
+	if input.Answers != nil {
+		answers := make([]workflowstore.StepAnswer, len(*input.Answers))
+		for index, answer := range *input.Answers {
+			answers[index] = workflowstore.StepAnswer(answer)
+		}
+		write.Answers = &answers
+	}
+	if repo := core.Deref(input.Repo); repo != "" || input.PullRequest != nil {
+		pulled := workflowstore.StepPullRequest{Repo: repo}
+		if input.PullRequest != nil {
+			pulled.Number = *input.PullRequest
+		}
+		write.PullRequest = &pulled
+	}
+	return write
+}
+
+type stepRatingInput struct {
+	stepRecordInput
+	Rating       *int    `json:"rating" required:"true"`
+	RatingReason *string `json:"rating_reason" required:"true"`
+}
+
+type stepExperimentInput struct {
+	stepRecordInput
+	Experiment *string `json:"experiment" required:"true"`
+	Variant    *string `json:"variant" required:"true"`
+}
+
+type stepCommitsInput struct {
+	stepIdentityInput
+	StartCommit *string `json:"start_commit"`
+	EndCommit   *string `json:"end_commit"`
+	FixCheck    *string `json:"fix_check"`
+}
+
+func (s *Server) putIssueStep(w http.ResponseWriter, r *http.Request) {
+	var input stepWriteInput
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.putIssueStepFrom(w, r, input, apicode.StepInput, nil, false)
+}
+
+// putIssueStepFrom writes input as the step route does (writeIssueStep), or with check judges it
+// alone, and says whether the route takes it.
+func (s *Server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepWriteInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool, check bool) bool {
+	actor, assignee, ok := s.provenStepWriter(w, r, input.Actor)
+	if !ok {
+		return false
+	}
+	return s.writeIssueStep(w, r, input.StepWrite(assignee), actor, r.PathValue("key"), assignee, unmade, unchanged, check)
+}
+
+// stepWrite is the write the step route makes of input: end_commit only for a person's acceptance.
+func (input stepWriteInput) StepWrite(assignee bool) workflowstore.StepWrite {
+	write := input.write()
+	write.StartOrdinal = input.StartOrdinal
+	if assignee {
+		write.EndCommit = input.EndCommit
+	}
+	return write
+}
+
+// commitsWrite is the write the commit-set route makes of input.
+func (input stepCommitsInput) commitsWrite() workflowstore.StepWrite {
+	write := input.identityWrite()
+	write.StartCommit, write.EndCommit, write.FixCheck = input.StartCommit, input.EndCommit, input.FixCheck
+	return write
+}
+
+func (s *Server) putIssueStepRating(w http.ResponseWriter, r *http.Request) {
+	var input stepRatingInput
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.putIssueStepRatingFrom(w, r, input, apicode.StepInput, nil)
+}
+
+func (s *Server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, input stepRatingInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
+	actor, ok := s.RequireActor(w, r, input.Actor)
+	if !ok {
+		return
+	}
+	key := r.PathValue("key")
+	if input.Rating == nil {
+		core.WriteError(w, r, apicode.StepInput, fmt.Sprintf(
+			"rating is required: the rating route writes a retro's rating, %d to %d, with its rating_reason", contracts.PlanRatingLeast, contracts.PlanRatingMost))
+		return
+	}
+	write := input.write()
+	write.Rating = &workflowstore.StepRating{Rating: *input.Rating}
+	if input.RatingReason != nil {
+		write.Rating.Reason = lineending.ToLF(*input.RatingReason)
+	}
+	s.writeIssueStep(w, r, write, actor, key, false, unmade, unchanged, false)
+}
+
+func (s *Server) putIssueStepExperiment(w http.ResponseWriter, r *http.Request) {
+	var input stepExperimentInput
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.putIssueStepExperimentFrom(w, r, input, apicode.StepInput, nil, false)
+}
+
+// putIssueStepExperimentFrom writes input as the experiment route does (writeIssueStep), or with
+// check judges it alone, and says whether the route takes it.
+func (s *Server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Request, input stepExperimentInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool, check bool) bool {
+	actor, ok := s.provenRecordWriter(w, r, input.Actor, stepRecordProof)
+	if !ok {
+		return false
+	}
+	key := r.PathValue("key")
+	if input.Experiment == nil && input.Variant == nil {
+		core.WriteError(w, r, apicode.StepInput,
+			"experiment and variant are required: the experiment route writes the experiment and the variant of the run's issue")
+		return false
+	}
+	write := input.write()
+	write.Experiment = &workflowstore.StepExperiment{}
+	if input.Experiment != nil {
+		write.Experiment.Experiment = *input.Experiment
+	}
+	if input.Variant != nil {
+		write.Experiment.Variant = *input.Variant
+	}
+	return s.writeIssueStep(w, r, write, actor, key, false, unmade, unchanged, check)
+}
+
+func (s *Server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
+	s.putIssueStepCommitsAs(w, r, false)
+}
+
+// putIssueStepCommitsAs writes the commit-set route's body (writeIssueStep), or with check judges
+// it alone, and says whether the route takes it.
+func (s *Server) putIssueStepCommitsAs(w http.ResponseWriter, r *http.Request, check bool) bool {
+	key := r.PathValue("key")
+	if !s.RequireIssueV2(w, r, key) {
+		return false
+	}
+	input := core.V2Body[stepCommitsInput](r)
+	actor, assignee, ok := s.provenStepWriter(w, r, input.Actor)
+	if !ok {
+		return false
+	}
+	if input.FixCheck != nil && !check {
+		apiform.WarnLoneCR(r.Context(), "fix_check", *input.FixCheck)
+	}
+	write := input.commitsWrite()
+	unchanged := func(stored workflowstore.StepRead) bool {
+		return apiform.ChangesNothing(input, commitsHeld(input, stored), apiform.NoSetterRecorded, "")
+	}
+	return s.writeIssueStep(w, r, write, actor, key, assignee, apicode.StepNotFound, unchanged, check)
+}
+
+// writeIssueStep makes write as actor, as the step routes write a run, and answers the record, or
+// answers the refusal it meets. With check it answers only a refusal: it makes the write in a
+// transaction it rolls back, and answers nothing where the route takes the write. That is how the
+// AuthorizeStoredSuccess hooks ask a repeat under an Idempotency-Key what the route asks the write.
+// It says whether the route takes the write.
+func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write workflowstore.StepWrite, actor model.Actor, key string, assignee bool, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool, check bool) bool {
+	if unchanged != nil && !assignee {
+		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
+			steps, err := workflowstore.IssueSteps(r.Context(), s.Deps.Store.Pool, key)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return false
+			}
+			index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == id.String() })
+			if index >= 0 && unchanged(steps[index]) {
+				if !check {
+					core.WriteJSON(w, http.StatusOK, steps[index].Record())
+				}
+				return true
+			}
+		}
+	}
+
+	tx, err := s.Begin(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	defer tx.Rollback(r.Context())
+	written, set, ok := s.putIssueRun(w, r, tx, write, actor, key, assignee, unmade)
+	if !ok || check {
+		return ok
+	}
+	steps, err := workflowstore.IssueSteps(r.Context(), tx, key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == written.ID })
+	if index < 0 {
+		s.WriteHandlerError(w, r, fmt.Errorf("the read of %s does not list step %s, which this write holds", key, written.ID))
+		return false
+	}
+	record := steps[index].Record()
+	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
+		return model.StepRecorded.New(model.Event{}, actor, model.StepRecordedEventPayload{StepRecord: record, Changed: changed})
+	}, record)
+	return true
+}
+
+// putIssueRun makes write in tx as actor, as the step routes write a run: a person's write as the
+// issue's assignee and only its own acceptance (refuseAllButTheAssignee, PutOwnAcceptance), every
+// other writer's with PutStep. It answers the refusal it meets, and ok is false after one.
+func (s *Server) putIssueRun(w http.ResponseWriter, r *http.Request, tx pgx.Tx, write workflowstore.StepWrite, actor model.Actor, key string, assignee bool, unmade apicode.Code) (workflowstore.Step, []string, bool) {
+	project, ok := s.lockRecordedIssue(w, r, tx, key)
+	if !ok {
+		return workflowstore.Step{}, nil, false
+	}
+	write.ID, write.Issue, write.Project = r.PathValue("id"), key, &project
+	put := workflowstore.PutStep
+	if assignee {
+		if err := refuseAllButTheAssignee(r.Context(), tx, key, actor); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return workflowstore.Step{}, nil, false
+		}
+		put = workflowstore.PutOwnAcceptance
+	}
+	written, set, err := put(r.Context(), tx, write, actor, time.Now())
+	switch {
+	case errors.Is(err, workflowstore.ErrStepUnmade):
+		core.WriteError(w, r, unmade, err.Error())
+	case errors.Is(err, workflowstore.ErrStepInput):
+		core.WriteError(w, r, apicode.StepInput, err.Error())
+	case errors.Is(err, workflowstore.ErrStepOtherIssue):
+		core.WriteError(w, r, apicode.StepOtherIssue, err.Error())
+	case errors.Is(err, workflowstore.ErrStepOtherWriter):
+		reason := err.Error()
+		if assignee {
+			reason += fmt.Sprintf(". The daemon session for %s is %s.", key, core.LegionDaemonSessionOf(key))
+		}
+		core.WriteError(w, r, apicode.StepWriter, reason)
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+	default:
+		return written, set, true
+	}
+	return workflowstore.Step{}, nil, false
+}
+
+func (s *Server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, set []string, eventOf func(changed []string) model.Event, record any, appended ...model.Event) {
+	changed := workflowstore.RecordFields(set)
+	if len(changed) > 0 {
+		event, err := s.AppendEvent(r.Context(), tx, eventOf(changed))
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		appended = append(appended, event)
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.Publish(r.Context(), appended...)
+	core.WriteJSON(w, http.StatusOK, record)
+}
+
+// The records requireDaemonRecordProof names, so a hook and its handler refuse a writer in one text.
+const (
+	stepRecordProof        = "this step record"
+	attestationRecordProof = "an attestation record"
+	planRecordProof        = "a plan record"
+)
+
+func requireDaemonStepProof(w http.ResponseWriter, r *http.Request, actor model.Actor) bool {
+	return requireDaemonRecordProof(w, r, actor, stepRecordProof)
+}
+
+func requireDaemonRecordProof(w http.ResponseWriter, r *http.Request, actor model.Actor, record string) bool {
+	if actor.Proven {
+		return true
+	}
+	core.WriteError(w, r, apicode.StepWriter, fmt.Sprintf("the credential must prove the daemon session %s to write %s", actor.ID, record))
+	return false
+}
+
+// provenRecordWriter is the writer of a daemon record: a credential that proves the daemon session
+// it names, and no other (requireDaemonRecordProof).
+func (s *Server) provenRecordWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor, record string) (model.Actor, bool) {
+	actor, ok := s.RequireActor(w, r, supplied)
+	return actor, ok && requireDaemonRecordProof(w, r, actor, record)
+}
+
+const stepAssigneeText = "A credential that acts for a person, a sign-in, a personal agent token or a broker token " +
+	"that holds person, writes only a run of role acceptance and kind step, and only as the issue's assignee, on " +
+	"any issue, Legion's included: the run records that person as its maker, with the session the credential " +
+	"acted through, and the person writes only a run it made. Its id is a random (version 4) uuid, or its " +
+	"acceptance id: the version 5 uuid, in the namespace defc261e-1c99-5eb3-8b55-0df00d117e45, of the name " +
+	"<issue>/<repo>/<pull_request>/<end_commit> of the record's own values, so the write that makes it names its " +
+	"repo, pull_request and end_commit; any other id is 400 STEP_INPUT. It states only its task, step, kind, " +
+	"role, generation, started_at, ended_at, result, repo, pull_request, start_commit and end_commit. The " +
+	"issue's claim confers nothing. The merge bot's gate can count such a run only on a non-Legion pull " +
+	"request. A pull request is Legion if it uses its issue's Legion branch or a record from a proven " +
+	"Legion daemon session for the issue names it. Another person, an issue with no assignee, a run " +
+	"another writer made, a run of another role or kind, any other field and any other route of the " +
+	"run are 403 STEP_WRITER, even where the body changes nothing the run holds. "
+
+func (s *Server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, assignee, ok bool) {
+	if s.CallerHoldsScope(r, model.ScopePerson) {
+		person, ok := s.ActingPerson(w, r)
+		if ok {
+			person, ok = s.ActSessionFromBody(w, r, person, supplied)
+		}
+		return person, true, ok
+	}
+	actor, ok = s.RequireActor(w, r, supplied)
+	return actor, false, ok
+}
+
+// provenStepWriter is the writer of the step and commit-set routes: a credential that holds person
+// writes as that person, an assignee's acceptance alone (stepWriter), and every other writer must
+// prove the daemon session it names (requireDaemonStepProof).
+func (s *Server) provenStepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, assignee, ok bool) {
+	actor, assignee, ok = s.stepWriter(w, r, supplied)
+	if ok && !assignee {
+		ok = requireDaemonStepProof(w, r, actor)
+	}
+	return actor, assignee, ok
+}
+
+// The AuthorizeStoredSuccess hooks of the v2 step, commit-set, experiment, attestation and
+// pull-request attestation rows. A key's answers are kept per person (requestKeyLogin), so two
+// credentials of one person reach the stored answer of one key: a daemon's broker token and its
+// owner's personal token, or the broker tokens of two of that person's daemons. The keyed layer
+// replays that answer before the handler runs. Each hook asks the credential that repeats the
+// request what its handler asks a writer, so a stored 200 reaches only a credential the write would
+// be taken from now. The step, commit-set and experiment hooks run the route's own handler in check
+// mode (writeIssueStep): the writer's proof, the assignee check of a person, the store's checks of
+// the run's maker and its fields, in a transaction they roll back.
+func (s *Server) authorizeStoredStep(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	return s.putIssueStepV2As(w, r, true)
+}
+
+func (s *Server) authorizeStoredStepCommits(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	return s.putIssueStepCommitsAs(w, r, true)
+}
+
+func (s *Server) authorizeStoredStepExperiment(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	return s.putIssueStepExperimentV2As(w, r, true)
+}
+
+func (s *Server) authorizeStoredAttestation(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	_, ok := s.provenRecordWriter(w, r, core.V2Body[attestationInput](r).Actor, attestationRecordProof)
+	return ok
+}
+
+func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
+	var assignee *string
+	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
+		return fmt.Errorf("read the assignee of %s: %w", key, err)
+	}
+	if assignee == nil || model.CanonicalLogin(*assignee) != actor.ID {
+		held := "no assignee"
+		if assignee != nil {
+			held = "the assignee " + *assignee
+		}
+		return core.Errorf(apicode.StepWriter,
+			"a person records an acceptance only of an issue it is the assignee of, and %s has %s; %s is not that person",
+			key, held, actor.ID)
+	}
+	return nil
+}
+
+func (s *Server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pgx.Tx, key string) (string, bool) {
+	err := core.RefuseMissingIssue(r.Context(), tx, key)
+	if err == nil {
+		err = store.LockOwnersShared(r.Context(), tx, store.IssueOwner(key))
+	}
+	var project string
+	if err == nil {
+		err = tx.QueryRow(r.Context(), `
+		select project_key from issues where key = $1
+	`, key).Scan(&project)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
+		return "", false
+	}
+	return project, true
+}
+
+func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	read, err := s.ReadIssueSteps(r.Context(), key)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, read)
+}

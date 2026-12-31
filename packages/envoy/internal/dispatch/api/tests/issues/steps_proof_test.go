@@ -17,7 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -341,7 +342,7 @@ func TestAStoredDaemonAnswerReplaysOnlyToAProvenCredential(t *testing.T) {
 			if first.Code != http.StatusOK || apitest.Replayed(first) {
 				t.Fatalf("the daemon's write: status=%d replayed=%t body=%s, want a first 200", first.Code, apitest.Replayed(first), first.Body.String())
 			}
-			keepAnswerFor(t, database, key, api.RequestKeyAgentTokenForTest)
+			keepAnswerFor(t, database, key, core.RequestKeyAgentTokenForTest)
 			shared := func(body map[string]any) *http.Request {
 				return apitest.BrokerRequest(t, http.MethodPut, route.path, body, "Bearer agent-token", "")
 			}
