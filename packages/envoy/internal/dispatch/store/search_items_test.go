@@ -636,9 +636,8 @@ func searchVectorsOf(t *testing.T, store *Store, query string) map[SearchItemKey
 }
 
 // With searchColumnTriggers off, each batch of the worker writes the vectors that it writes where
-// they keep their columns, after each write of each kind, as the worker makes each vector from its
-// item's text and a new version of an issue's primary document queues the issue. That database
-// also has its document_search vectors emptied, so a document's vector read from them would differ.
+// they keep their columns, after each write of each kind, as the worker reads no vector that those
+// triggers make and a new version of an issue's primary document queues the issue.
 func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) {
 	t.Parallel()
 	kept := openMigratedTestStore(t, latestVersion)
@@ -652,9 +651,8 @@ func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) 
 	issueComment, documentComment, longComment := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	issueAsk, blockAsk, message := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	steps := []struct {
-		name    string
-		offOnly bool
-		write   func(t *testing.T, store *Store)
+		name  string
+		write func(t *testing.T, store *Store)
 	}{
 		{name: "the issue", write: func(t *testing.T, store *Store) {
 			seedSearchItemsProject(t, store)
@@ -709,9 +707,6 @@ func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) 
 			seedSearchItemsExec(t, store, "the message's edit",
 				`update messages set body = 'A message on the issue, edited.', edited_at = now() where id = $1`, message)
 		}},
-		{name: "document_search's vectors emptied", offOnly: true, write: func(t *testing.T, store *Store) {
-			seedSearchItemsExec(t, store, "the empty vectors", `update document_search set search = ''::tsvector`)
-		}},
 	}
 	const stored = `select kind, id, search::text from search_items`
 	const vectors = `
@@ -722,10 +717,8 @@ func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) 
 		union all select 'message', id::text, coalesce(search, ''::tsvector)::text from messages`
 	var want map[SearchItemKey]string
 	for _, step := range steps {
-		if !step.offOnly {
-			step.write(t, kept)
-			drainSearchItems(t, kept)
-		}
+		step.write(t, kept)
+		drainSearchItems(t, kept)
 		step.write(t, off)
 		drainSearchItems(t, off)
 		want = searchVectorsOf(t, kept, stored)
@@ -755,6 +748,36 @@ func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) 
 	}
 	if fmt.Sprint(kinds) != fmt.Sprint(map[string]int{"issue": 1, "document": 2, "comment": 3, "ask": 2, "message": 1}) {
 		t.Errorf("search_items holds the kinds %v, want the steps' one issue, two documents, three comments, two asks and one message", kinds)
+	}
+}
+
+func TestSearchTableTakesADocumentsVectorFromItsVersion(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	seedSearchItemsProject(t, store)
+	document := seedSearchItemsRow(t, store, "the project document", `
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('SRCH', 'whales-md', 'whales.md', 'doc', $1) returning id::text`, searchItemsAlice)
+	seedSearchItemsVersion(t, store, document, 1, "The spec now names the narwhal.\n\n"+searchItemsMarkdown)
+	var want string
+	if err := store.Pool.QueryRow(ctx, `select search_vector('', search_document_text(markdown))::text from artifact_versions where artifact_id = $1`, document).Scan(&want); err != nil {
+		t.Fatalf("make the vector of the version's text: %v", err)
+	}
+	seedSearchItemsExec(t, store, "a vector function that refuses the document's text", `
+		create or replace function public.search_vector(head text, body text) returns tsvector
+		language plpgsql immutable strict as $$
+		begin
+		  if body like '%narwhal%' then
+		    raise exception 'the worker makes the vector of a document that has one';
+		  end if;
+		  return to_tsvector('english', head) || to_tsvector('english', body);
+		end $$`)
+
+	drainSearchItems(t, store)
+
+	if got := searchVectorsOf(t, store, `select kind, id, search::text from search_items`)[SearchItemKey{"document", document}]; got != want {
+		t.Errorf("the document's vector is %.200q, want its version's %.200q", got, want)
 	}
 }
 

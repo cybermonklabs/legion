@@ -134,7 +134,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
 		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(` + form.TextOf("v") + `, '')),
-		       search_vector('', search_document_text(coalesce(` + form.TextOf("v") + `, '')))::text
+		       d.search::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
 		  join document_search d on d.artifact_id = a.id
