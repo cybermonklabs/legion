@@ -303,11 +303,10 @@ func TestARetroAtWorkAndOneThatWaitsRunInThePodOfOneRound(t *testing.T) {
 			}}); err != nil {
 				t.Fatal(err)
 			}
-			testwait.Eventually(t, "the retro at work to go on in its session", func() bool {
-				resumed := p.rt.CallsOf("Resume")
-				return len(resumed) == 1 && resumed[0].Spec.ResumeSession == runningRetroSession
-			})
 			p.nextPacedRead(p.dispatch.asked())
+			if resumed := p.rt.CallsOf("Resume"); len(resumed) != 1 || resumed[0].Spec.ResumeSession != runningRetroSession {
+				t.Fatalf("the retro at work was resumed by %+v, want once in its session %s", resumed, runningRetroSession)
+			}
 			p.bothRunAfterOneRound(s)
 		})
 	}

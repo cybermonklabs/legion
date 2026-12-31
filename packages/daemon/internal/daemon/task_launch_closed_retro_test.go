@@ -36,6 +36,7 @@ func newRetroRig(t *testing.T, root string) *pacedLaunchRig {
 		s.PullRequests, s.Tasks[0].Serves = openPullAt(pacedLaunchHead), new("default/build")
 		grantOwnTeamPlan(s)
 	})
+	p.sup.deps.TaskClaim, p.sup.deps.TaskProcessHeld = p.st.HasTaskClaim, p.st.TaskProcessHeld
 	if root != "" {
 		p.asChildOf(root)
 	}
