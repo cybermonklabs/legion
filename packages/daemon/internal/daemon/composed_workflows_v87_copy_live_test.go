@@ -301,6 +301,9 @@ func startV87CopyDispatch(t *testing.T, out earlyV87Databases, role string) *scr
 	nats := os.Getenv(liveNATSURLEnv)
 	board := newScratchDispatch(t, root, filepath.Join(filepath.Dir(driver), "bin", "dispatch"), out.dispatch, t.TempDir())
 	board.natsURL, board.env = nats, sharedScratchBroker().dispatchEnv()
+	if role == "PREPLAN" {
+		board.index = "/api/v1"
+	}
 	if _, err := testnatsstream.Provision([]string{nats}, testnatsstream.Settings{Environment: environLookup(board.env)}); err != nil {
 		t.Fatalf("provision the copy's Dispatch bus: %v", err)
 	}

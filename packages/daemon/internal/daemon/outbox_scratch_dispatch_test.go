@@ -1073,11 +1073,13 @@ func scratchDispatchListening(output, addr string) bool {
 	return false
 }
 
-func scratchDispatchReady(output, addr, base string) bool {
+const scratchDispatchIndex = "/api/v2"
+
+func scratchDispatchReady(output, addr, index string) bool {
 	if !scratchDispatchListening(output, addr) {
 		return false
 	}
-	if response, err := pollClient.Get(base + "/livez"); err == nil {
+	if response, err := pollClient.Get(index); err == nil {
 		response.Body.Close()
 		return response.StatusCode == http.StatusOK
 	}
@@ -1335,6 +1337,7 @@ type scratchDispatch struct {
 	socket       *os.File
 	port         int
 	base         string
+	index        string
 	command      *exec.Cmd
 	exited       chan error
 	output       *syncBuffer
@@ -1346,7 +1349,7 @@ func newScratchDispatch(t *testing.T, root, binary, database, home string) *scra
 	return &scratchDispatch{
 		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),
 		webDist: filepath.Join(root, "packages", "dispatch", "web", "dist"), database: database,
-		token: scratchAgentToken, home: home,
+		token: scratchAgentToken, home: home, index: scratchDispatchIndex,
 	}
 }
 
@@ -1473,7 +1476,7 @@ func (d *scratchDispatch) start() {
 			t.Fatalf("scratch Dispatch exited before it was ready (%v):\n%s", err, output.String())
 		default:
 		}
-		return scratchDispatchReady(output.String(), listening, d.base)
+		return scratchDispatchReady(output.String(), listening, d.base+d.index)
 	}) {
 		t.Fatalf("scratch Dispatch did not become ready:\n%s", output.String())
 	}
