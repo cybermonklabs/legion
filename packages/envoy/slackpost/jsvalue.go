@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -156,61 +155,6 @@ func (v jsValue) String() string {
 		return strings.Join(parts, ",")
 	}
 	return "[object Object]"
-}
-
-func (v jsValue) stringify() string {
-	switch v.kind {
-	case jsNull, jsUndefined:
-		return "null"
-	case jsBool:
-		return strconv.FormatBool(v.b)
-	case jsNumber:
-		if math.IsInf(v.n, 0) || math.IsNaN(v.n) {
-			return "null"
-		}
-		return jsNumberString(v.n)
-	case jsString:
-		return jsQuote(v.s)
-	case jsArray:
-		parts := make([]string, len(v.items))
-		for i, item := range v.items {
-			parts[i] = item.stringify()
-		}
-		return "[" + strings.Join(parts, ",") + "]"
-	}
-	var members []string
-	for _, key := range ownKeys(v.keys) {
-		members = append(members, jsQuote(key)+":"+v.props[key].stringify())
-	}
-	return "{" + strings.Join(members, ",") + "}"
-}
-
-func ownKeys(keys []string) []string {
-	var indexes, names []string
-	for _, key := range keys {
-		if _, ok := arrayIndex(key); ok {
-			indexes = append(indexes, key)
-		} else {
-			names = append(names, key)
-		}
-	}
-	slices.SortFunc(indexes, func(a, b string) int {
-		x, _ := arrayIndex(a)
-		y, _ := arrayIndex(b)
-		return int(x) - int(y)
-	})
-	return append(indexes, names...)
-}
-
-func arrayIndex(key string) (int64, bool) {
-	if key == "" || len(key) > 10 || key[0] == '0' && key != "0" {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(key, 10, 64)
-	if err != nil || n < 0 || n >= math.MaxUint32 || strconv.FormatInt(n, 10) != key {
-		return 0, false
-	}
-	return n, true
 }
 
 func jsNumberString(f float64) string {

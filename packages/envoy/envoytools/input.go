@@ -335,7 +335,7 @@ func schema(fields []field) json.RawMessage {
 			required = append(required, f.name)
 		}
 	}
-	out := map[string]any{"type": "object", "properties": properties}
+	out := map[string]any{"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "properties": properties, "additionalProperties": false}
 	if len(required) > 0 {
 		out["required"] = required
 	}

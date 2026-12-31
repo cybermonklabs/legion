@@ -243,6 +243,8 @@ func (c *caller) handler(s spec) mcp.ToolHandler {
 		switch {
 		case errors.As(err, &refusal):
 			return c.problemResult(s, args, refusal.Problem), nil
+		case err != nil && ctx.Err() != nil:
+			return c.problemResult(s, args, cancelled(envoyops.Problem(err))), nil
 		case err != nil:
 			return c.problemResult(s, args, envoyops.Problem(err)), nil
 		}
@@ -250,9 +252,20 @@ func (c *caller) handler(s spec) mcp.ToolHandler {
 	}
 }
 
-const uncertainPublish = "Check whether the message arrived before publishing again: a new publish uses a new key."
+const (
+	uncertainPublish    = "Check whether the message arrived before publishing again: a new publish uses a new key."
+	incompleteBroadcast = "Send it again with the same invocation_id and inputs: each recipient's key comes from it, and the listener does not deliver one key twice."
+)
+
+func cancelled(p problem.Problem) problem.Problem {
+	return problem.Problem{Code: "CANCELLED", Detail: "The client cancelled the call before it finished.", Applied: p.Applied, IdempotencyKey: p.IdempotencyKey,
+		InvocationID: p.InvocationID, Steps: p.Steps, Hint: p.Hint}
+}
 
 func (c *caller) problemResult(s spec, a arguments, p problem.Problem) *mcp.CallToolResult {
+	if s.name == "envoy_broadcast" && p.Code == "BROADCAST_INCOMPLETE" && p.Applied == problem.AppliedUnknown {
+		p.Hint = incompleteBroadcast
+	}
 	if s.name == "envoy_publish" && p.Applied == problem.AppliedUnknown {
 		p.Hint = uncertainPublish
 		if c.choices.TodaysErrorTexts {
@@ -429,7 +442,7 @@ func callSend(ctx context.Context, c *caller, a arguments) (any, error) {
 			return keyTakenOf(result.Raw, "envoy_send"), nil
 		case "KEPT":
 			if refusal.Kept == nil || refusal.Kept.EventID == "" {
-				return nil, &listenerclient.Error{Code: "INVALID_ANSWER", Detail: "the listener kept the message, and its receipt could not be read", Status: refusal.Status, Applied: listenerclient.AppliedYes, IdempotencyKey: refusal.IdempotencyKey}
+				return nil, &listenerclient.Error{Code: "INVALID_ANSWER", Detail: "the listener kept the message, and its receipt could not be read", Status: refusal.Status, Applied: listenerclient.AppliedAnswerLost, IdempotencyKey: refusal.IdempotencyKey}
 			}
 			if c.choices.SendKeptAsSent {
 				return sentOf(result.Value, target), nil
@@ -440,7 +453,14 @@ func callSend(ctx context.Context, c *caller, a arguments) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if result.Value.EventID == "" {
+		return nil, noEventID(result.Status)
+	}
 	return sentOf(result.Value, target), nil
+}
+
+func noEventID(status int) error {
+	return &listenerclient.Error{Code: "INVALID_ANSWER", Detail: "the listener's answer names no event_id", Status: status, Applied: listenerclient.AppliedAnswerLost}
 }
 
 func callPublish(ctx context.Context, c *caller, a arguments) (any, error) {
@@ -451,11 +471,17 @@ func callPublish(ctx context.Context, c *caller, a arguments) (any, error) {
 		case "KEY_TAKEN":
 			return keyTakenOf(result.Raw, "envoy_publish"), nil
 		case "KEPT":
+			if result.Value.EventID == "" {
+				return nil, noEventID(refusal.Status)
+			}
 			return publishedOf(result.Value, c.named), nil
 		}
 	}
 	if err != nil {
 		return nil, err
+	}
+	if result.Value.EventID == "" {
+		return nil, noEventID(result.Status)
 	}
 	return publishedOf(result.Value, c.named), nil
 }

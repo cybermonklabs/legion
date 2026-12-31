@@ -294,14 +294,14 @@ type delivery struct {
 }
 
 type roleHolder struct {
-	Role             string `json:"role"`
-	Holder           string `json:"holder"`
-	Host             string `json:"host,omitempty"`
-	LastSeen         int64  `json:"last_seen"`
-	State            string `json:"state"`
-	HolderState      string `json:"holder_state,omitempty"`
-	ClientInstanceID string `json:"client_instance_id,omitempty"`
-	HandedBack       *bool  `json:"handed_back,omitempty"`
+	Role             string  `json:"role"`
+	Holder           string  `json:"holder"`
+	Host             *string `json:"host,omitempty"`
+	LastSeen         int64   `json:"last_seen"`
+	State            string  `json:"state"`
+	HolderState      string  `json:"holder_state,omitempty"`
+	ClientInstanceID string  `json:"client_instance_id,omitempty"`
+	HandedBack       *bool   `json:"handed_back,omitempty"`
 }
 
 type todaysDelivery struct {
@@ -314,7 +314,7 @@ type todaysDelivery struct {
 type sessionItem struct {
 	SessionID      string   `json:"session_id"`
 	MachineID      string   `json:"machine_id"`
-	Host           string   `json:"host,omitempty"`
+	Host           string   `json:"host"`
 	MachineLabel   string   `json:"machine_label,omitempty"`
 	Dir            string   `json:"dir"`
 	Port           int      `json:"port"`
@@ -323,18 +323,25 @@ type sessionItem struct {
 	Roles          []string `json:"roles"`
 	Capabilities   []string `json:"capabilities"`
 	SelfSubscribed bool     `json:"self_subscribed"`
-	LastSeen       int64    `json:"last_seen,omitempty"`
+	LastSeen       int64    `json:"last_seen"`
 	State          string   `json:"state"`
 	Plugin         string   `json:"plugin,omitempty"`
 	PluginVersion  string   `json:"plugin_version,omitempty"`
-	Delivery       string   `json:"delivery,omitempty"`
+	Delivery       string   `json:"delivery"`
+}
+
+func stateOf(state listenerwire.SessionState) string {
+	if state == "" {
+		return string(listenerwire.SessionLive)
+	}
+	return string(state)
 }
 
 func sessionItemOf(s listenerwire.SessionInfo) sessionItem {
 	return sessionItem{
 		SessionID: s.SessionID, MachineID: s.MachineID, Host: s.Host, MachineLabel: s.MachineLabel, Dir: s.Dir, Port: s.Port,
 		Title: s.Title, Topics: list(s.Topics), Roles: list(s.Roles), Capabilities: list(s.Capabilities), SelfSubscribed: s.SelfSubscribed,
-		LastSeen: max(s.LastSeen, 0), State: string(s.State), Plugin: s.Plugin, PluginVersion: s.PluginVersion, Delivery: s.Delivery,
+		LastSeen: max(s.LastSeen, 0), State: stateOf(s.State), Plugin: s.Plugin, PluginVersion: s.PluginVersion, Delivery: s.Delivery,
 	}
 }
 

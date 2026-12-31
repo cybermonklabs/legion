@@ -143,7 +143,7 @@ func answer(ctx context.Context, lookup func(string) (string, bool), token, user
 	var body []string
 	for _, name := range []string{"channel", "thread_ts", "text"} {
 		if value := input.get(name); value.defined() {
-			body = append(body, jsQuote(name)+":"+value.stringify())
+			body = append(body, jsQuote(name)+":"+jsQuote(value.s))
 		}
 	}
 	posted, ok := call(ctx, client, http.MethodPost, base+"/chat.postMessage", token, userAgent, []byte("{"+strings.Join(body, ",")+"}"))
@@ -177,7 +177,7 @@ func answer(ctx context.Context, lookup func(string) (string, bool), token, user
 	if !answered.defined() {
 		return `{"ts":` + jsQuote(ts.s) + `}`
 	}
-	return `{"ts":` + jsQuote(ts.s) + `,"channel":` + answered.stringify() + `}`
+	return `{"ts":` + jsQuote(ts.s) + `,"channel":` + jsQuote(answered.s) + `}`
 }
 
 func proxyVariable(lookup func(string) (string, bool), lower, upper string) string {
