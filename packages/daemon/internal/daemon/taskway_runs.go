@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/launcherwire"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -44,6 +46,7 @@ type taskwayRuns struct {
 	log         *slog.Logger
 	recorder    taskwayRunRecorder
 	reports     *savedReports
+	waits       *savedWaits
 	now         func() time.Time
 	launches    taskwayLaunchReader
 	claimOf     func(claim.Token) (supervise.Claim, bool)
@@ -476,14 +479,25 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	return nil
 }
 
-// SendReport sends a report that the agent of a claim saved. Until the daemon can send one it says so,
-// and the launcher keeps the report.
+func (t *taskwayRuns) declares(waits savedWaits) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.waits = &waits
+}
+
+// SendReport sends a report or a wait that the agent of a claim saved. Until the daemon can send one it
+// says so, and the launcher keeps the request.
 func (t *taskwayRuns) SendReport(ctx context.Context, token claim.Token, file json.RawMessage) (int, string, error) {
 	t.mu.RLock()
-	reports := t.reports
+	reports, waits := t.reports, t.waits
 	t.mu.RUnlock()
-	if reports == nil {
+	request, _ := launcherwire.DecodeSavedRequest(file)
+	wait, is := request.(launcherwire.SavedWait)
+	switch {
+	case reports == nil || is && waits == nil:
 		return 0, "", errReportsUnwired
+	case is:
+		return waits.declare(ctx, token, wait)
 	}
 	return reports.send(ctx, token, file)
 }
@@ -577,11 +591,9 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	if !ok {
 		return errors.New("the daemon runs agent programs, and its Dispatch client cannot say whether a task launch is the current one")
 	}
-	workflows, ok := w.dispatch.(interface {
-		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
-	})
+	workflows, ok := w.dispatch.(dispatch.TaskWaitClient)
 	if !ok {
-		return errors.New("the daemon runs agent programs, and its Dispatch client cannot say whether a task has a report")
+		return errors.New("the daemon runs agent programs, and its Dispatch client cannot say whether a task has a report or a wait")
 	}
 	w.agentRuns, w.agentProgramRole = p.agentRuns, p.agentProgramRole
 	w.custodyRefusals.mu.Lock()
@@ -596,7 +608,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	if w.outbox != nil {
 		send = w.outbox.reportSender
 	}
-	idle := idleAgents{ends: st, snapshot: workflows.WorkflowSnapshot, tellArchitect: noticeKeeper(st),
+	idle := idleAgents{ends: st, snapshot: workflows.WorkflowSnapshot, endWait: workflows.EndTaskWait, tellArchitect: noticeKeeper(st),
 		connection: func(token claim.Token) (uint64, bool) {
 			conn, connected := sup.deps.Conns.Conn(token)
 			if !connected {

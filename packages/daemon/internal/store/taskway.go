@@ -100,6 +100,58 @@ func (s *Store) TurnEndOf(ctx context.Context, session, turn string) (end shimwi
 	return end, true, nil
 }
 
+const (
+	takenWait       = "saved-wait"
+	takenOwnJobWait = "saved-wait-own-job"
+)
+
+// TakenWait is a wait that an agent saved in a turn that has ended, and that Dispatch took.
+type TakenWait struct {
+	Turn       string
+	Generation uint64
+	OwnJob     bool
+}
+
+// KeepTakenWait keeps that Dispatch took the wait of an agent, and whether the agent waits for a job of its own.
+func (s *Store) KeepTakenWait(ctx context.Context, id string, ownJob bool) error {
+	source := takenWait
+	if ownJob {
+		source = takenOwnJobWait
+	}
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ($1, $2) on conflict do nothing`, source, id)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("keep that Dispatch took the wait %s: %w", id, err)
+	}
+	return nil
+}
+
+// TakenWaits reads the waits that Dispatch took from the ended turns of a session, by their IDs.
+func (s *Store) TakenWaits(ctx context.Context, session string) (map[string]TakenWait, error) {
+	return ReadOnly(ctx, s.pool, "read the waits of a session", func(ctx context.Context, tx pgx.Tx) (map[string]TakenWait, error) {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return nil, err
+		}
+		rows, err := tx.Query(ctx, `select taken.event_id, ended.turn, ended.generation, taken.source = $2 from taskway_turn_ends ended
+			cross join lateral jsonb_array_elements_text(ended.record->'saved') as saved(key)
+			join processed_events taken on taken.source in ($2, $3) and taken.event_id = saved.key
+			where ended.session = $1`, session, takenOwnJobWait, takenWait)
+		if err != nil {
+			return nil, err
+		}
+		waits := map[string]TakenWait{}
+		var id string
+		var wait TakenWait
+		_, err = pgx.ForEachRow(rows, []any{&id, &wait.Turn, &wait.Generation, &wait.OwnJob}, func() error {
+			waits[id] = wait
+			return nil
+		})
+		return waits, err
+	})
+}
+
 // AskedForReport keeps the end of a turn after which the agent of a launch is asked for its report. An
 // attempt keeps the first one, and the answer is whether that is this turn. still is called last, and
 // after its error nothing is kept.

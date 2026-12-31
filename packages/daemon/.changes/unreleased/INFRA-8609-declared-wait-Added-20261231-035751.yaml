@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    An agent that has a task by command can declare what it waits for with the `dispatch` command, and the
+    daemon records the wait in Dispatch. The wait ends at the agent's next turn or at its time. While the
+    agent waits for a job of its own, a planned replacement of the pod waits for it until the limit of the
+    update round. When the agent was started again, and the job is gone with the old process, the agent
+    hears it once. An agent that rests without such a job no longer holds a replacement back.
+time: 2026-12-31T03:57:51Z
+custom:
+    Issue: INFRA-8609

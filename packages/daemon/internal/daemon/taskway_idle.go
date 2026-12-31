@@ -26,12 +26,15 @@ var errNoLongerIdle = errors.New("the agent is no longer idle")
 type taskwayTurnEnds interface {
 	TurnEndOf(ctx context.Context, session, turn string) (shimwire.LauncherTurnEnd, bool, error)
 	AskedForReport(ctx context.Context, launch claim.TaskLaunch, turn string, still func() error) (bool, error)
+	TakenWaits(ctx context.Context, session string) (map[string]store.TakenWait, error)
+	PutClaimActivity(ctx context.Context, token claim.Token, generation uint64, activity claim.SessionActivity) (bool, error)
 }
 
 type idleAgents struct {
 	connection    func(claim.Token) (sequence uint64, connected bool)
 	ends          taskwayTurnEnds
 	snapshot      func(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error)
+	endWait       func(ctx context.Context, issue, id string, proof report.TaskWaitProof) (report.TaskWait, error)
 	tellArchitect func(ctx context.Context, issue, key, reason string) error
 }
 
@@ -43,6 +46,7 @@ type restSince struct {
 type agentRest struct {
 	state taskway.AgentState
 	end   shimwire.LauncherTurnEnd
+	known bool
 	idle  bool
 }
 
@@ -60,9 +64,10 @@ func (n *taskwayNotices) restOf(ctx context.Context, token claim.Token, run task
 	if err != nil {
 		return agentRest{}, fmt.Errorf("read the last ended turn of %s: %w", token, err)
 	}
-	rest := agentRest{state: state, end: end}
+	present := n.stands(token, state)
+	rest := agentRest{state: state, end: end, known: present && (saved || state.Ended == "")}
 	itself := end.Reason == launcherwire.EndReasonCompleted || end.Reason == launcherwire.EndReasonInterrupted
-	if !saved || !itself || state.Turn != "" || !n.stands(token, state) {
+	if !saved || !itself || state.Turn != "" || !present {
 		n.atRest(token, "")
 		return rest, nil
 	}
@@ -158,9 +163,7 @@ func owesReport(snapshot dispatch.WorkflowSnapshot, row store.SavedTaskLaunch) b
 }
 
 func hasOpenWait(snapshot dispatch.WorkflowSnapshot, token claim.Token, row store.SavedTaskLaunch, now time.Time) bool {
-	if slices.ContainsFunc(snapshot.TaskWaits(), func(wait report.TaskWait) bool {
-		return wait.Current && wait.EndedAt == nil && wait.Attempt == row.Attempt && wait.Launch == row.Launch && wait.Session == row.Session
-	}) {
+	if slices.ContainsFunc(snapshot.TaskWaits(), func(wait report.TaskWait) bool { return standsFor(wait, row) }) {
 		return true
 	}
 	slot, _ := token.Slot()
@@ -169,19 +172,22 @@ func hasOpenWait(snapshot dispatch.WorkflowSnapshot, token claim.Token, row stor
 }
 
 func (n *taskwayNotices) askOnce(ctx context.Context, row store.SavedTaskLaunch) error {
+	return n.say(ctx, row, "report-missing", "legion-task-report/"+row.Issue+"/"+row.Attempt,
+		fmt.Sprintf("You are idle, and your task %s of %s (attempt %s, launch %d) has no report and no declared wait.\n"+
+			"If the work is done, run `dispatch start-task` first, and then report as the end of that text says. "+
+			"If you wait for something, declare the wait as your role's instructions say. Otherwise go on with the work.\n"+
+			"Legion asks this once. When you are idle again without a report or a declared wait, the architect of %s hears of it.",
+			row.Task, row.Issue, row.Attempt, row.Launch, row.Issue))
+}
+
+func (n *taskwayNotices) say(ctx context.Context, row store.SavedTaskLaunch, kind, key, text string) error {
 	if n.send == nil {
-		return fmt.Errorf("the daemon cannot ask %s for its report without a session sender", row.Session)
+		return fmt.Errorf("the daemon cannot send %s a message without a session sender", row.Session)
 	}
-	payload, err := json.Marshal(taskWaitingNotice{Kind: "report-missing", Issue: row.Issue, Task: row.Task,
-		Attempt: row.Attempt, Launch: row.Launch})
+	payload, err := json.Marshal(taskWaitingNotice{Kind: kind, Issue: row.Issue, Task: row.Task, Attempt: row.Attempt, Launch: row.Launch})
 	if err != nil {
 		return err
 	}
 	return n.send(ctx, notify.Message{Target: row.Session, SourceSession: dispatch.DaemonSession(n.project), Payload: string(payload),
-		IdempotencyKey: "legion-task-report/" + row.Issue + "/" + row.Attempt, LiveOnly: true,
-		Text: fmt.Sprintf("You are idle, and your task %s of %s (attempt %s, launch %d) has no report and no declared wait.\n"+
-			"If the work is done, run `dispatch start-task` first, and then report as the end of that text says. "+
-			"If you wait for something, declare the wait as your role's instructions say. Otherwise go on with the work.\n"+
-			"Legion asks this once. When you are idle again without a report or a declared wait, the architect of %s hears of it.",
-			row.Task, row.Issue, row.Attempt, row.Launch, row.Issue)})
+		IdempotencyKey: key, LiveOnly: true, Text: text})
 }

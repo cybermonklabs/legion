@@ -29,12 +29,14 @@ type taskNoticeRig struct {
 	early     int
 	workflow  *workflowRuntime
 
-	ends      *endRecorder
-	away      bool
-	board     dispatch.WorkflowSnapshot
-	unread    error
-	snapshots int
-	architect map[string]string
+	generation uint64
+	ends       *endRecorder
+	away       bool
+	endFails   error
+	board      dispatch.WorkflowSnapshot
+	unread     error
+	snapshots  int
+	architect  map[string]string
 }
 
 func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWorkHold, error),
@@ -46,7 +48,8 @@ func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWork
 		t.Fatal(err)
 	}
 	rig := &taskNoticeRig{token: token, authority: &startTaskAuthority{eligible: true},
-		at: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC), ends: &endRecorder{}, architect: map[string]string{}}
+		at: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC), generation: startTaskGeneration, ends: &endRecorder{taken: map[string]bool{}},
+		architect: map[string]string{}}
 	if rows == nil {
 		rows = []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration)}
 	}
@@ -61,7 +64,7 @@ func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWork
 
 func (r *taskNoticeRig) newDaemon(launches taskwayLaunchReader, hold func(context.Context, string) (taskWorkHold, error)) {
 	registry, agents := taskway.NewRegistry(), taskway.NewAgents()
-	registry.Ordered(r.token, taskway.Run{Generation: startTaskGeneration, PodUID: "pod-8"})
+	registry.Ordered(r.token, taskway.Run{Generation: r.generation, PodUID: "pod-8"})
 	r.notices = newTaskwayNotices(registry, agents, launches, r.authority, hold,
 		func(_ context.Context, msg notify.Message) error {
 			if r.sendFails == nil {
@@ -78,6 +81,7 @@ func (r *taskNoticeRig) newDaemon(launches taskwayLaunchReader, hold func(contex
 				r.snapshots++
 				return r.board, r.unread
 			},
+			endWait: r.endWait,
 			tellArchitect: func(_ context.Context, _, key, reason string) error {
 				if _, told := r.architect[key]; !told {
 					r.architect[key] = reason
