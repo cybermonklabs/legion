@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -613,19 +614,25 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 			if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the authority fixture: %v", err)
 			}
+			const leading = `{"name":"cluster","leader":"n1","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`
 			for _, authority := range []struct {
-				name    string
-				cluster string
-				copies  int
-				leader  bool
+				name     string
+				cluster  string
+				copies   int
+				replaced map[string]any
+				leader   bool
 			}{
 				{name: "missing cluster", cluster: `null`},
 				{name: "missing leader", cluster: `{"name":"cluster","replicas":[{"name":"n1","current":true},{"name":"n2","current":true}]}`},
 				{name: "preferred nonleader", cluster: `{"name":"cluster","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}`},
 				{name: "member with no Raft node", cluster: `{"name":"cluster","leader":"n1"}`, copies: 3},
 				{name: "malformed authority", cluster: `{"leader":17}`},
-				{name: "cluster leader", cluster: `{"name":"cluster","leader":"n1","leader_since":"2026-12-28T03:00:00Z","replicas":[{"name":"n2","current":true},{"name":"n3","current":true}]}`, copies: 3, leader: true},
+				{name: "cluster leader", cluster: leading, copies: 3, leader: true},
 				{name: "standalone leader", cluster: `{"name":"cluster","leader":"n1"}`, copies: 1, leader: true},
+				{name: "another stream's leader", cluster: leading, copies: 3, replaced: map[string]any{"config": map[string]any{"name": "KV_envoy_sessions"}}},
+				{name: "a leader naming no stream", cluster: leading, copies: 3, replaced: map[string]any{"config": nil}},
+				{name: "a leader's answer of another API", cluster: leading, copies: 3, replaced: map[string]any{"type": "io.nats.jetstream.api.v1.consumer_info_response"}},
+				{name: "a leader's untyped answer", cluster: leading, copies: 3, replaced: map[string]any{"type": nil}},
 			} {
 				for _, ending := range []struct {
 					name   string
@@ -636,13 +643,15 @@ func TestAStoredReadNeedsTheLeadersAuthorityBeforeAcceptingAnEnd(t *testing.T) {
 						if ending.listed {
 							count, subjects[subject] = 1, 1
 						}
-						answer, err := json.Marshal(map[string]any{
+						fields := map[string]any{
 							"type":    "io.nats.jetstream.api.v1.stream_info_response",
 							"config":  map[string]any{"name": bus.Stream, "num_replicas": authority.copies},
 							"state":   map[string]any{"messages": count, "first_seq": stored, "last_seq": stored, "subjects": subjects},
 							"total":   count,
 							"cluster": json.RawMessage(authority.cluster),
-						})
+						}
+						maps.Copy(fields, authority.replaced)
+						answer, err := json.Marshal(fields)
 						if err != nil {
 							t.Fatalf("encode the authority fixture: %v", err)
 						}
@@ -730,6 +739,99 @@ func TestATimeReadDoesNotTakeAMissingNewestTimestampForTheEnd(t *testing.T) {
 	gets.Misdirect(0, 0, "")
 	_, err = reader.FirstStoredMessageSince(testwait.Context(t), subject, time.Now().Add(-time.Minute))
 	requireUnreadable(t, "the same read with the real newest timestamp", 0, err, subject)
+}
+
+func TestAStoredReadTakesNoOtherSubjectsNewestMessageForItsEnd(t *testing.T) {
+	t.Parallel()
+	for _, row := range storedReads {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			gets := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
+			reads := bustest.StartUnreadableReads(t, gets.URL())
+			client, err := bus.ConnectOwningStream([]string{reads.URL()}, bus.WithKeepInterval(time.Hour))
+			if err != nil {
+				t.Fatalf("connect through the newest-message relay: %v", err)
+			}
+			t.Cleanup(client.Close)
+			direct := testnats.Connect(t, url)
+			t.Cleanup(direct.Close)
+			js, err := direct.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open JetStream beside the relay: %v", err)
+			}
+			s := unreadableStream{client: client, reads: reads, js: js}
+			lanes, lane, other := bus.KeptTopicPrefix+">", bus.KeptRoleSubject("end-subject"), unreadableSubject()
+			stored := s.store(t, lane, 1)[0]
+			s.store(t, other, 1)
+			newestOf := func(asked string) []byte {
+				t.Helper()
+				request, err := json.Marshal(map[string]any{"last_by_subj": asked, "no_hdr": true})
+				if err != nil {
+					t.Fatalf("encode the newest-message read of %s: %v", asked, err)
+				}
+				answer, err := direct.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.MSG.GET."+bus.Stream, request)
+				if err != nil {
+					t.Fatalf("read the server's newest message of %s: %v", asked, err)
+				}
+				return answer.Data
+			}
+			var reply atomic.Pointer[[]byte]
+			var answered atomic.Int64
+			replySubject := "test.stored-end-subject." + id.New()
+			if _, err := direct.Subscribe(replySubject, func(request *natsgo.Msg) {
+				answered.Add(1)
+				if err := request.Respond(*reply.Load()); err != nil {
+					t.Errorf("answer the newest-message read: %v", err)
+				}
+			}); err != nil {
+				t.Fatalf("subscribe the newest-message fixture: %v", err)
+			}
+			if err := direct.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the newest-message fixture: %v", err)
+			}
+			for _, newest := range []struct {
+				name   string
+				answer []byte
+				own    bool
+			}{
+				{name: "another subject's newest message", answer: newestOf(other)},
+				{name: "the newest message under the asked pattern", answer: newestOf(lanes), own: true},
+			} {
+				t.Run(newest.name, func(t *testing.T) {
+					reply.Store(&newest.answer)
+					reads.Heal()
+					before := 1
+					switch {
+					case row.end:
+						before = 0
+					case row.kind == bustest.LastRead:
+						reads.Fail(bustest.LastRead, lanes, 1)
+					}
+					gets.Misdirect(before, 1, replySubject)
+					asked := answered.Load()
+					seq, err := row.read(testwait.Context(t), client, lanes, stored+1, time.Now().Add(time.Hour))
+					if answered.Load() == asked {
+						t.Fatal("the read never asked for the newest message under its pattern, so the test shows nothing")
+					}
+					switch {
+					case !newest.own:
+						if err == nil || errors.Is(err, natsgo.ErrMsgNotFound) || errors.Is(err, bus.ErrUnreadableSubject) || seq != 0 {
+							t.Errorf("a read whose end read answered the newest message of %s answered %d, %v; want an error: that message neither ends %s nor lists a message under it", other, seq, err, lanes)
+						}
+					case row.kind == bustest.LastRead:
+						if err != nil || seq != stored {
+							t.Errorf("the read given the newest message under %s answered %d, %v; want %d", lanes, seq, err, stored)
+						}
+					default:
+						if !errors.Is(err, natsgo.ErrMsgNotFound) || seq != 0 {
+							t.Errorf("the read past the newest message under %s answered %d, %v; want nats.ErrMsgNotFound", lanes, seq, err)
+						}
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestEachStoredReadTheLeaderCannotServeCountsOnceOnItsWritersSeries(t *testing.T) {
@@ -1011,6 +1113,8 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 		Deleted    []uint64 `json:"deleted,omitempty"`
 	}
 	type streamInfo struct {
+		Type    string          `json:"type"`
+		Config  json.RawMessage `json:"config"`
 		State   *streamState    `json:"state"`
 		Cluster json.RawMessage `json:"cluster"`
 		listed  *streamState
@@ -1106,7 +1210,8 @@ func TestAMissAtASequenceIsJudgedByTheLeadersState(t *testing.T) {
 			if row.setup != nil {
 				row.setup(t)
 			}
-			info := &streamInfo{State: &row.state, Cluster: json.RawMessage(row.cluster)}
+			info := &streamInfo{Type: "io.nats.jetstream.api.v1.stream_info_response", Config: json.RawMessage(`{"name":"` + bus.Stream + `"}`),
+				State: &row.state, Cluster: json.RawMessage(row.cluster)}
 			if row.answer != nil {
 				row.answer(info)
 			}

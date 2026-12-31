@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"regexp"
 	"slices"
@@ -35,27 +36,39 @@ const askedOn = "`request` was typed by a person in Dispatch's command bar on `p
 
 const writesNothing = "No write. The words name or describe something to find or open: a key, a title or a few words of one (a " +
 	"title can read like an instruction or a bug report), a topic, a person, a document's name, or words quoted from an item. " +
-	"Or they only ask a question, or ask for an answer that Dispatch's records give: a fact, a status, a summary, an " +
-	"explanation, a list, a count, a table, a chart or a trend, also about changes that were made. Or they ask for a write " +
-	"that only an agent session makes, such as a phase handoff."
+	"Or they only ask the assistant a question, also one about people or agent sessions, or ask for what Dispatch's records " +
+	"tell: a fact, a status, a summary, an explanation, a list, a count, a table, a chart or a trend, also about changes " +
+	"that were made. Or they ask for a write that only an agent session makes, such as a phase handoff."
 
-const writeRules = "A message, a request or work for an AI agent session is a message on the issue that the session works on; " +
-	"a message to the session itself is only for a session that works on no issue. A comment, a reply or feedback on one of " +
-	"an issue's documents (its spec, plan, design or notes) is a comment on that issue; only a project's own documents take " +
-	"comments of their own. A change of what a document says, also a suggested one, is a change of the text of a document. "
+const writeRules = "A message, a request or work for an AI agent session, which words often name by its role on an issue, " +
+	"such as its architect, planner or tester, is a message on the issue that the session works on; a message to the " +
+	"session itself is only for a session that works on no issue. A comment, a reply or feedback on one of an issue's " +
+	"documents (its spec, plan, design or notes), or a reply on one of its asks that does not answer the ask, is a comment " +
+	"on that issue; only a project's own documents take comments of their own. A change of what a document says, also a " +
+	"suggested one, is a change of the text of a document. Words that ask to file, add or log a bug, a task, an idea, a " +
+	"follow-up or a sub-issue ask for a new issue, also one that is to go under another issue; a problem told with no ask " +
+	"to record it names something to find. The reason a person gives for a change of an issue, such as why it closes, is " +
+	"a comment on that issue beside the change. "
 
 const documentWords = "Change the text of a document: add, replace or remove words in an issue's spec, plan, design or notes, " +
 	"or in a project's document, directly or as a suggestion for its author to accept. For example: “in the spec, add at the end " +
 	"that exports keep 30 days”."
 
 const severalQuestion = "Does `request` ask the assistant for two or more different writes in Dispatch, such as a change of " +
-	"an issue and a comment, a claim and a new priority, or a new project and a new issue in it? Answer no when it asks for " +
+	"an issue and a comment, a claim and a new priority, or a new project and a new issue in it? Answer yes when it asks for " +
+	"a change of an issue and gives the reason for it, since that reason is kept as a comment. Answer no when it asks for " +
 	"one write, also when it asks for it on several records, when it asks for one write and a question that the assistant " +
 	"answers, and when it asks for no write."
 
-const nextRules = "Answer no when `request` asks for nothing beyond those writes. One change is one write: a comment is " +
-	"never also a message, and a change of an issue's state, priority, assignee or labels that a write above makes is not " +
-	"asked again. "
+const changeQuestion = "Count the changes in Dispatch that `request` asks the assistant to make, one by one in the order " +
+	"its words say them: each new or changed record is one change, and so is each field of an issue that it changes, such " +
+	"as its assignee, its state or its priority. The words that a comment, a message or a new issue is to hold are no " +
+	"change of their own, and neither is a question that the assistant answers; the reason given for a change of an issue " +
+	"is a comment, a change of its own. %sWhich write makes change number %d? " +
+	"When a write chosen for an earlier change makes this one too, such as one change of an issue that sets its assignee " +
+	"and its state, choose that write."
+
+const fewerChanges = "None: `request` asks for fewer than %d changes."
 
 // ChooseOperations is the names of the catalogue's write operations that request asks for, in the
 // order chosen, and none when it asks for no write. Typed judgments choose them, against the request
@@ -63,11 +76,16 @@ const nextRules = "Answer no when `request` asks for nothing beyond those writes
 // explicit answer that the words ask for none. Each write is offered as what it does to which kind
 // of record, the first sentence of its route's description, and an example of words that ask for
 // it. Every write that changes a document's text is one option, and code chooses which of them
-// plans the change; a write whose route names another that makes its change is not offered. A
+// plans the change. A write whose route names another that makes its change is offered only for
+// the members it alone carries, and the other write's offer names the changes it makes for it;
+// when such a write is chosen, a further call asks whether the words ask for one of those members,
+// and the other write stands in for it when they do not. A
 // first write chosen with less than one and a half times the likelihood of the answer that there
-// is none counts as none. The first call also asks whether the words ask for more than one write;
-// when they do, each further call asks whether they ask for one more beside those chosen, and
-// which among the writes not chosen yet, until the answer is no, or four writes are chosen.
+// is none counts as none. The first call also asks whether the words ask for more than one write.
+// When they do, the words are read change by change: each further call shows the write chosen for
+// each earlier change and asks which write makes the next change, among every write and the
+// answer that there is no such change. A write chosen for an earlier change may make it too, and
+// is then not chosen twice. The calls end at that answer, or at the fourth change.
 func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, error) {
 	var writes []goingapi.Operation
 	for _, operation := range catalogue.Operations() {
@@ -109,38 +127,82 @@ func (c chooser) choose() ([]string, error) {
 	if route == noWrite || found["route"].Probabilities[noWrite]*nothingMargin > chosenLikelihood(found["route"]) {
 		return nil, nil
 	}
-	chosen := []string{route}
-	if !found.yes("several") {
-		return c.named(chosen), nil
-	}
-	for len(chosen) < maxWrites {
-		asked := c.listed(chosen)
-		found, err := c.decide(map[string]agentloop.Question{
-			"more": noul("%s%sBeside these writes, which it asks for: %s does `request` also ask the assistant for another write in Dispatch? %s", askedOn, writeRules, asked, nextRules),
-			"next": choice(c.options(chosen, noRoute, "None: `request` asks for no other write."), "%s%sBeside these writes, which it asks for: %s which other write in Dispatch does `request` also ask the assistant to make?",
-				askedOn, writeRules, asked),
+	changes := []string{route}
+	several := found.yes("several")
+	for number := 2; several && number <= maxWrites; number++ {
+		answer, err := c.decide(map[string]agentloop.Question{
+			"change": choice(c.options(changes, noRoute, fmt.Sprintf(fewerChanges, number)), "%s%s"+changeQuestion, askedOn, writeRules, c.listed(changes), number),
 		})
 		if err != nil {
 			return nil, err
 		}
-		next := found.pick("next")
-		if !found.yes("more") || next == noRoute {
+		next := answer.pick("change")
+		if next == noRoute {
 			break
 		}
-		chosen = append(chosen, next)
+		changes = append(changes, next)
 	}
-	return c.named(chosen), nil
+	var chosen []string
+	for _, name := range changes {
+		if !slices.Contains(chosen, name) {
+			chosen = append(chosen, name)
+		}
+	}
+	return c.beyondAsked(c.named(chosen))
 }
 
-func (c chooser) options(taken []string, unfit, said string) map[string]string {
+func (c chooser) beyondAsked(chosen []string) ([]string, error) {
+	questions := map[string]agentloop.Question{}
+	for _, name := range chosen {
+		operation, _ := c.catalogue.Named(name)
+		if _, same := c.catalogue.Named(operation.Same); same && len(operation.Beyond) != 0 {
+			head := rowHead(c.catalogue, operation)
+			questions["beyond:"+name] = noul("%sDoes `request` ask the assistant to %s %s? Answer no when the words ask for that change "+
+				"without any of these.", askedOn, strings.ToLower(head[:1])+head[1:], oneOf(beyondWords(operation)))
+		}
+	}
+	if len(questions) == 0 {
+		return chosen, nil
+	}
+	found, err := c.decide(questions)
+	if err != nil {
+		return nil, err
+	}
+	var kept []string
+	for _, name := range chosen {
+		if _, asked := questions["beyond:"+name]; asked && !found.yes("beyond:"+name) {
+			operation, _ := c.catalogue.Named(name)
+			other, _ := c.catalogue.Named(operation.Same)
+			name = other.Name
+		}
+		if !slices.Contains(kept, name) {
+			kept = append(kept, name)
+		}
+	}
+	return kept, nil
+}
+
+func beyondWords(operation goingapi.Operation) []string {
+	words := make([]string, 0, len(operation.Beyond))
+	for _, member := range operation.Beyond {
+		words = append(words, cmp.Or(operation.Words[member], memberWords(member)))
+	}
+	return words
+}
+
+func (c chooser) options(changes []string, unfit, said string) map[string]string {
 	options := map[string]string{unfit: said}
 	for _, operation := range c.writes {
 		name := operation.Name
 		if operation.Edits != "" {
 			name = documentText
 		}
-		if _, same := c.catalogue.Named(operation.Same); !same && !slices.Contains(taken, name) {
-			options[name] = c.offered(operation)
+		if _, same := c.catalogue.Named(operation.Same); same && len(operation.Beyond) == 0 {
+			continue
+		}
+		options[name] = c.offered(operation)
+		if at := slices.Index(changes, name); at >= 0 {
+			options[name] = fmt.Sprintf("The write chosen for change %d. %s", at+1, options[name])
 		}
 	}
 	return options
@@ -150,14 +212,61 @@ func (c chooser) offered(operation goingapi.Operation) string {
 	if operation.Edits != "" {
 		return documentWords
 	}
-	said := summary(operation)
+	said := described(operation) + picksSaid(operation)
 	if operation.Row != "" {
 		said = rowHead(c.catalogue, operation) + ". " + said
 	}
+	if other, same := c.catalogue.Named(operation.Same); same && len(operation.Beyond) != 0 {
+		said = rowHead(c.catalogue, operation) + " " + oneOf(beyondWords(operation)) + ". Only for those: “" + rowHead(c.catalogue, other) +
+			"” makes every other such change." + picksSaid(operation)
+	}
+	said += c.alsoMade(operation)
 	if operation.Example != "" {
 		said += " For example: “" + operation.Example + "”."
 	}
 	return said
+}
+
+func (c chooser) alsoMade(operation goingapi.Operation) string {
+	var heads []string
+	values := map[string][]string{}
+	for _, other := range c.writes {
+		if named, same := c.catalogue.Named(other.Same); !same || named.Name != operation.Name {
+			continue
+		}
+		head := rowHead(c.catalogue, other)
+		if !slices.Contains(heads, head) {
+			heads = append(heads, head)
+		}
+		for _, member := range slices.Sorted(maps.Keys(other.Picks)) {
+			value, _ := json.Marshal(other.Picks[member])
+			values[head] = append(values[head], strings.Trim(string(value), `"`))
+		}
+	}
+	if len(heads) == 0 {
+		return ""
+	}
+	made := make([]string, 0, len(heads))
+	for _, head := range heads {
+		one := strings.ToLower(head[:1]) + head[1:]
+		if len(values[head]) != 0 {
+			one += " to " + oneOf(values[head])
+		}
+		made = append(made, one)
+	}
+	return " It also makes by itself each change of these writes: " + strings.Join(made, "; ") + "."
+}
+
+func oneOf(words []string) string {
+	switch len(words) {
+	case 0:
+		return ""
+	case 1:
+		return words[0]
+	case 2:
+		return words[0] + " or " + words[1]
+	}
+	return strings.Join(words[:len(words)-1], ", ") + ", or " + words[len(words)-1]
 }
 
 func rowHead(catalogue goingapi.Catalogue, operation goingapi.Operation) string {
@@ -187,12 +296,12 @@ func withArticle(noun string) string {
 	return "a " + noun
 }
 
-func (c chooser) listed(chosen []string) string {
+func (c chooser) listed(changes []string) string {
 	var b strings.Builder
-	for _, name := range chosen {
+	for at, name := range changes {
 		for _, operation := range c.writes {
 			if operation.Name == name || name == documentText && operation.Edits != "" {
-				b.WriteString("- " + c.offered(operation) + " ")
+				fmt.Fprintf(&b, "Change %d is made by this write: %s ", at+1, c.offered(operation))
 				break
 			}
 		}
@@ -254,6 +363,10 @@ func (c chooser) weighed(answer agentloop.Decision) []string {
 }
 
 func summary(operation goingapi.Operation) string {
+	return described(operation) + picksSaid(operation)
+}
+
+func described(operation goingapi.Operation) string {
 	said := operation.Description
 	if end := sentenceEnd.FindStringIndex(said); end != nil {
 		said = said[:end[0]+1]
@@ -266,6 +379,11 @@ func summary(operation goingapi.Operation) string {
 		}
 		said = cut + "…"
 	}
+	return said
+}
+
+func picksSaid(operation goingapi.Operation) string {
+	var said string
 	for _, member := range slices.Sorted(maps.Keys(operation.Picks)) {
 		value, _ := json.Marshal(operation.Picks[member])
 		said += " This one is " + member + " " + strings.Trim(string(value), `"`) + "."

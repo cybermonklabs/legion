@@ -7,8 +7,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -30,7 +32,7 @@ func TestTheIssueReadPlansItsRowOnceOnEachConnection(t *testing.T) {
 		ctx := context.WithValue(t.Context(), core.MountKeyForTest{}, &core.Mount{Version: version})
 		form := core.IssueRowFormAt(ctx, true)
 		for range reads {
-			if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{}, fixture.Key, false, api.EveryIssueReadPartForTest); err != nil {
+			if _, err := api.ServerReadIssueForTest(served, ctx, model.Actor{}, fixture.Key, false, apiissues.EveryIssueReadPartForTest); err != nil {
 				t.Fatalf("read %s on API v%d: %v", fixture.Key, version, err)
 			}
 		}

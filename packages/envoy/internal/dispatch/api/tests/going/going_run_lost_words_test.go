@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -98,7 +99,7 @@ func TestARunWithoutSourcesIsHiddenByWordsThatSayMoreThanTheKeyItsPersonTyped(t 
 	}
 	paths := map[string]string{}
 	for reply := range runs {
-		paths[reply] = w.Ask(t, api.GoingRunInputForTest{Words: "read " + strings.ToLower(private), Line: "ask"})
+		paths[reply] = w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "read " + strings.ToLower(private), Line: "ask"})
 		w.Tell(t, paths[reply], replyFrame(t, reply))
 		w.Stop(t, paths[reply])
 	}
@@ -134,7 +135,7 @@ func TestTheReviewOfAPlanAnswersWithoutWordsFromASourceItsReaderLost(t *testing.
 	path, plan := w.PlanFromVault(t, fileFromVault, filesOneIssue())
 	w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
 	res := apitest.DispatchRequest(t, w.Bob, http.MethodPut, path+"/plan-review",
-		api.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version}, "")
+		apiMoveGoing.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version}, "")
 	apitest.RequireCommandStatus(t, "reject the plan", res, http.StatusOK)
 	if said := res.Body.String(); strings.Contains(said, "Change the lock") || !strings.Contains(said, `"rejected"`) {
 		t.Errorf("after bob lost VAULT, the answer to his rejection is %s, want the rejected plan without its title", said)
@@ -148,7 +149,7 @@ func TestAStoredReviewIsGivenAgainOnlyWhileItsPersonSeesItsSources(t *testing.T)
 	reject := func() (int, string) {
 		t.Helper()
 		req := apitest.NewDispatchRequest(t, http.MethodPut, path+"/plan-review",
-			api.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version}, "")
+			apiMoveGoing.GoingReviewInputForTest{Decision: "reject", Plan: plan.Number, Version: plan.Version}, "")
 		req.Header.Set(contracts.IdempotencyKeyHeader, "reject-once")
 		res := httptest.NewRecorder()
 		w.Bob.ServeHTTP(res, req)
@@ -187,7 +188,7 @@ func TestAPlanIsApprovedOnlyWhileItsPersonSeesWhatItWasMadeFrom(t *testing.T) {
 				t.Errorf("the refusal says %s, want the reason and nothing of what bob lost", said)
 			}
 			read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, "")
-			if run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, read); run.State != "waiting" || run.Plan.State != "waiting" {
+			if run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, read); run.State != "waiting" || run.Plan.State != "waiting" {
 				t.Fatalf("after the refusal the run is %s and its plan %s, want both waiting", run.State, run.Plan.State)
 			}
 			w.SetVisibility(t, "VAULT", model.ProjectPublic, apitest.CommandWitnessAlice)
@@ -227,7 +228,7 @@ func TestAnApprovedRowIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *te
 				t.Errorf("the new issue answers %d %s, want it filed: %t", filed.Code, filed.Body, !loses)
 			}
 			read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, "")
-			for _, row := range apitest.DecodeBody[api.GoingRunWithPlanForTest](t, read).Plan.Rows {
+			for _, row := range apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, read).Plan.Rows {
 				want := "done"
 				if call, err := goingapi.ParseCall(row.Arguments); err == nil && loses && call.Method == http.MethodPost && call.Path == "/api/v2/issues" {
 					want = "skipped"
@@ -238,7 +239,7 @@ func TestAnApprovedRowIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *te
 			}
 			w.SetVisibility(t, "VAULT", model.ProjectPublic, apitest.CommandWitnessAlice)
 			read = apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, "")
-			for _, row := range apitest.DecodeBody[api.GoingRunWithPlanForTest](t, read).Plan.Rows {
+			for _, row := range apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, read).Plan.Rows {
 				if row.State == "skipped" && !strings.Contains(row.Reason, "you could no longer see") {
 					t.Errorf("once bob sees VAULT again, row %d gives the reason %q, want why it was not made", row.Number, row.Reason)
 				}

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 )
 
 type undoWalkSeed struct {
@@ -362,7 +363,7 @@ func undoWalkCases() []undoWalkCase {
 
 func requireUndoWalkRefused(t *testing.T, w testserver.CommandWitness, change agentwire.PlanChange, refused string) {
 	t.Helper()
-	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "change the refit"}, "")
+	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "change the refit"}, "")
 	apitest.RequireCommandStatus(t, "start command run", created, http.StatusCreated)
 	client, request := testserver.E4Lease(t, w.Server, apitest.DecodeBody[struct{ ID string }](t, created).ID)
 	request.Proposal = &agentwire.PlanProposal{Summary: "change the refit", Changes: []agentwire.PlanChange{change}}

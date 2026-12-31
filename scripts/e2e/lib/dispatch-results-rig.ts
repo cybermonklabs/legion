@@ -73,6 +73,12 @@ export async function publishRoleHolders(
   );
 }
 
+export function repositoryIdOf(ids: Readonly<Record<string, number>>, repository: string): number {
+  const id = ids[repository];
+  if (id === undefined) throw new Error(`the fixture names no GitHub id for ${repository}`);
+  return id;
+}
+
 export async function publishPullRequestEnvelope(
   nats: NatsConnection,
   repo: string,

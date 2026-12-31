@@ -546,6 +546,16 @@ func TestEachImplementationTaskStartBypassesBranchPreparation(t *testing.T) {
 func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 	t.Parallel()
 	f, attempt := legacyImplementerStart(t)
+	readmitLegacyStart(t, f)
+
+	settleOnce(t, f.pool, f.engine, f.issue.Key)
+	assertRecoveredImplementationStart(t, f, attempt)
+	settleOnce(t, f.pool, f.engine, f.issue.Key)
+	assertRecoveredImplementationStart(t, f, attempt)
+}
+
+func readmitLegacyStart(t *testing.T, f *attestationFixture) {
+	t.Helper()
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		next := f.issue
 		next.Generation++
@@ -557,11 +567,6 @@ func TestAJoinThatWaitedAtAReadmissionStartsAgain(t *testing.T) {
 		}
 		return f.engine.store.MarkRunStarted(t.Context(), tx, next.Key, next.Generation, next.Key, stepClock, true)
 	})
-
-	settleOnce(t, f.pool, f.engine, f.issue.Key)
-	assertRecoveredImplementationStart(t, f, attempt)
-	settleOnce(t, f.pool, f.engine, f.issue.Key)
-	assertRecoveredImplementationStart(t, f, attempt)
 }
 
 func TestALegacyImplementationJoinWaitsAgainForRegressedInputs(t *testing.T) {

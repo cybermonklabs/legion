@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -37,47 +38,47 @@ func TestACommandBarRunKeepsTheTickedIssuesTheSelectionAndTheAgentOnThePage(t *t
 		return refs
 	}
 	for name, tc := range map[string]struct {
-		context api.GoingContextInputForTest
+		context apiMoveGoing.GoingContextInputForTest
 		refusal string
 	}{
-		"51 ticked issues":       {api.GoingContextInputForTest{Issues: ticked(51)}, "context.issues holds 51 issues, and one plan changes at most 50; select fewer"},
-		"a ticked word":          {api.GoingContextInputForTest{Issues: []string{"FERRY-1", "ferry"}}, "context.issues must hold issue keys only"},
-		"a session with a space": {api.GoingContextInputForTest{Session: "ses one"}, "context.session must be an agent session id or empty"},
-		"a bare block id":        {api.GoingContextInputForTest{Block: "c1"}, "context.block and context.blocks must hold references of blocks of documents"},
-		"a bare block id among blocks": {api.GoingContextInputForTest{Blocks: []string{"dispatch://FERRY-1/spec#b-c1", "c2"}},
+		"51 ticked issues":       {apiMoveGoing.GoingContextInputForTest{Issues: ticked(51)}, "context.issues holds 51 issues, and one plan changes at most 50; select fewer"},
+		"a ticked word":          {apiMoveGoing.GoingContextInputForTest{Issues: []string{"FERRY-1", "ferry"}}, "context.issues must hold issue keys only"},
+		"a session with a space": {apiMoveGoing.GoingContextInputForTest{Session: "ses one"}, "context.session must be an agent session id or empty"},
+		"a bare block id":        {apiMoveGoing.GoingContextInputForTest{Block: "c1"}, "context.block and context.blocks must hold references of blocks of documents"},
+		"a bare block id among blocks": {apiMoveGoing.GoingContextInputForTest{Blocks: []string{"dispatch://FERRY-1/spec#b-c1", "c2"}},
 			"context.block and context.blocks must hold references of blocks of documents"},
-		"21 blocks":                  {api.GoingContextInputForTest{Blocks: blocks(21)}, "context.blocks holds 21 blocks, and a selection touches at most 20; select less text"},
-		"4001 selected characters":   {api.GoingContextInputForTest{Blocks: blocks(1), Selection: strings.Repeat("a", 4001)}, "context.selection is longer than 4000 characters"},
-		"2001 selected faces":        {api.GoingContextInputForTest{Blocks: blocks(1), Selection: strings.Repeat("\U0001F600", 2001)}, "context.selection is longer than 4000 characters"},
-		"a selection with no blocks": {api.GoingContextInputForTest{Selection: "nightly"}, "context.selection needs context.blocks"},
-		"a block that is not the first of blocks": {api.GoingContextInputForTest{Block: blocks(2)[1], Blocks: blocks(2)},
+		"21 blocks":                  {apiMoveGoing.GoingContextInputForTest{Blocks: blocks(21)}, "context.blocks holds 21 blocks, and a selection touches at most 20; select less text"},
+		"4001 selected characters":   {apiMoveGoing.GoingContextInputForTest{Blocks: blocks(1), Selection: strings.Repeat("a", 4001)}, "context.selection is longer than 4000 characters"},
+		"2001 selected faces":        {apiMoveGoing.GoingContextInputForTest{Blocks: blocks(1), Selection: strings.Repeat("\U0001F600", 2001)}, "context.selection is longer than 4000 characters"},
+		"a selection with no blocks": {apiMoveGoing.GoingContextInputForTest{Selection: "nightly"}, "context.selection needs context.blocks"},
+		"a block that is not the first of blocks": {apiMoveGoing.GoingContextInputForTest{Block: blocks(2)[1], Blocks: blocks(2)},
 			"context.block must be the first of context.blocks"},
 	} {
-		res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "close these", Context: &tc.context}, "alice")
+		res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "close these", Context: &tc.context}, "alice")
 		if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), tc.refusal) {
 			t.Errorf("%s: start a run = %d %s, want 400 %q", name, res.Code, res.Body, tc.refusal)
 		}
 	}
 	for name, tc := range map[string]struct {
-		context api.GoingContextInputForTest
+		context apiMoveGoing.GoingContextInputForTest
 		want    goingrun.Context
 	}{
-		"50 ticked issues": {api.GoingContextInputForTest{Issues: ticked(50)}, goingrun.Context{Issues: ticked(50)}},
+		"50 ticked issues": {apiMoveGoing.GoingContextInputForTest{Issues: ticked(50)}, goingrun.Context{Issues: ticked(50)}},
 		"the whole screen": {
-			api.GoingContextInputForTest{Project: "FERRY", Issues: []string{" FERRY-2", "FERRY-1", "FERRY-2"}, Block: "dispatch://FERRY-1/spec#b-c1", Session: "ses_01"},
+			apiMoveGoing.GoingContextInputForTest{Project: "FERRY", Issues: []string{" FERRY-2", "FERRY-1", "FERRY-2"}, Block: "dispatch://FERRY-1/spec#b-c1", Session: "ses_01"},
 			goingrun.Context{Project: "FERRY", Issues: []string{"FERRY-2", "FERRY-1"}, Block: "dispatch://FERRY-1/spec#b-c1",
 				Blocks: []string{"dispatch://FERRY-1/spec#b-c1"}, Session: "ses_01"},
 		},
 		"20 blocks and 4000 selected characters": {
-			api.GoingContextInputForTest{Blocks: blocks(20), Selection: strings.Repeat("a", 4000)},
+			apiMoveGoing.GoingContextInputForTest{Blocks: blocks(20), Selection: strings.Repeat("a", 4000)},
 			goingrun.Context{Block: blocks(1)[0], Blocks: blocks(20), Selection: strings.Repeat("a", 4000)},
 		},
 		"blocks, a repeat and the first of them as block": {
-			api.GoingContextInputForTest{Block: blocks(1)[0], Blocks: append(blocks(2), blocks(1)...), Selection: " nightly at 02:00. It takes "},
+			apiMoveGoing.GoingContextInputForTest{Block: blocks(1)[0], Blocks: append(blocks(2), blocks(1)...), Selection: " nightly at 02:00. It takes "},
 			goingrun.Context{Block: blocks(1)[0], Blocks: blocks(2), Selection: "nightly at 02:00. It takes"},
 		},
 	} {
-		res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "close these", Context: &tc.context}, "alice")
+		res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "close these", Context: &tc.context}, "alice")
 		if res.Code != http.StatusCreated {
 			t.Errorf("%s: start a run = %d %s, want 201", name, res.Code, res.Body)
 			continue
@@ -133,7 +134,7 @@ func TestThePlannerReadsTheTickedIssuesAndTheSelectedTextAsThePerson(t *testing.
 		return told
 	}
 
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "close these", Line: "do", Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close these", Line: "do", Context: &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
 		Issues: []string{first, vault.Key, second}, Block: shownBlock, Selection: "The ferry leaves at noon."}})
 	w.Reaches(t, path, "waiting")
 	var planned []string
@@ -161,7 +162,7 @@ func TestThePlannerReadsTheTickedIssuesAndTheSelectedTextAsThePerson(t *testing.
 		t.Errorf("alice's stream of the run does not say %q:\n%s", want, streamed)
 	}
 
-	hidden := w.Ask(t, api.GoingRunInputForTest{Words: "close these", Line: "do", Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
+	hidden := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close these", Line: "do", Context: &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
 		Issues: []string{first}, Block: vaultBlock, Selection: "The vault opens at dawn."}})
 	w.Reaches(t, hidden, "waiting")
 	if told := events(hidden); strings.Contains(told, "Read the selected text") || strings.Contains(heard.All(), "vault opens") {
@@ -211,7 +212,7 @@ func TestThePlannerKeepsTheSelectedTextOnlyWhereThePersonMayReadBlocksThatHoldIt
 	} {
 		heard := &apitest.ShownStates{}
 		script.Store(&apitest.ScriptedDecisions{Yes: []string{"op:status", "selected"}, Picks: map[string]string{"status:" + first: "done"}, Shown: heard})
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "close these: " + name, Line: "do", Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close these: " + name, Line: "do", Context: &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
 			Issues: []string{first}, Block: tc.block, Blocks: tc.blocks, Selection: tc.selection}})
 		w.Reaches(t, path, "waiting")
 		heard.Lock()
@@ -268,7 +269,7 @@ func TestARunMadeFromSelectedTextIsWithheldOnceItsReaderLosesTheDocument(t *test
 			block = "dispatch://" + spec.Key + "/spec#b-" + text.EncodeBlockID(id)
 		}
 		script.Store(&apitest.ScriptedDecisions{Yes: []string{"op:status", "selected"}, Picks: map[string]string{"status:" + first: "done"}})
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "close these", Line: "do", Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close these", Line: "do", Context: &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
 			Issues: []string{first}, Block: block, Selection: tc.words}})
 		w.Reaches(t, path, "waiting")
 		run := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")

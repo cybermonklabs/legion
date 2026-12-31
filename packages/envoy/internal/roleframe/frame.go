@@ -84,17 +84,14 @@ func TrimBOM(data []byte) []byte {
 // EachTopLevelField visits borrowed key tokens and values and refuses trailing text.
 // It scans ignored values at any depth without validating their contents.
 func EachTopLevelField(data []byte, visit func(key, value []byte)) error {
-	end, err := TopLevelJSONFields(data, visit)
+	end, err := topLevelJSONFields(data, visit)
 	if err != nil {
 		return err
 	}
 	return endOfJSONDocument(data, end)
 }
 
-// TopLevelJSONFields visits borrowed key tokens and values through an object's end.
-// It returns the offset after the object and does not examine trailing text.
-// Ignored values are scanned at any depth without validating their contents.
-func TopLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error) {
+func topLevelJSONFields(data []byte, visit func(key, value []byte)) (int, error) {
 	i := skipJSONSpace(data, 0)
 	if i == len(data) || data[i] != '{' {
 		return 0, errors.New("it does not start with {")

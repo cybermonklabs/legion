@@ -10,10 +10,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
@@ -94,8 +94,8 @@ func TestBlockEditsWriteTheBlocksAndAnswerTheBodyThatPutsThemBack(t *testing.T) 
 		{"block": d.blocks[1].ID, "markdown": "North gate opens at nine."},
 	}})
 	apitest.RequireCommandStatus(t, "the block edit", res, http.StatusOK)
-	answer := apitest.DecodeBody[api.BlockEditsResponseForTest](t, res)
-	want := []api.EditedBlockForTest{
+	answer := apitest.DecodeBody[apiMoveDocuments.BlockEditsResponseForTest](t, res)
+	want := []apiMoveDocuments.EditedBlockForTest{
 		{Block: d.blocks[1].ID, Before: "North gate opens at eight.", After: "North gate opens at nine."},
 		{Block: d.blocks[2].ID, Before: "See the old ferry map."},
 	}
