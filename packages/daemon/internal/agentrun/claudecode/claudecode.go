@@ -1,5 +1,10 @@
 // Package claudecode is the file of the agent program Claude Code: how it starts behind its ACP
 // adapter (@agentclientprotocol/claude-agent-acp), and what the messages of the two mean.
+//
+// The code relies on what Claude Code 2.1.355 did: it writes rows of an assistant by itself, with the model
+// "<synthetic>", when a request failed and when it loads a conversation after a death. All parts of one answer have the
+// same message ID. The turn of the command /compact ends with end_turn also when nothing was compacted. After a stop,
+// a turn can need more than four seconds to end.
 package claudecode
 
 import (

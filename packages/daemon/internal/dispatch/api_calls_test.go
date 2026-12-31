@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -298,6 +299,55 @@ var documentedCalls = map[string]documentedCall{
 		refusals:    []string{dispatch.IssueNotFound},
 		routes:      []string{"PUT /api/v2/issues/{key}/role-holder-session-set"},
 	},
+	"PutStep": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutStep(ctx, callIssue, callUUID, sampled[report.StepWrite](d, "StepWriteInput"))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound, dispatch.StepNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
+		routes:      []string{"PUT /api/v2/issues/{key}/steps/{id}"},
+	},
+	"PutStepRating": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutStepRating(ctx, callIssue, callUUID, sampled[report.StepRatingWrite](d, "StepRatingInput"))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound, dispatch.StepNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
+		routes:      []string{"PUT /api/v2/issues/{key}/steps/{id}/rating"},
+	},
+	"PutStepExperiment": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutStepExperiment(ctx, callIssue, callUUID, sampled[report.StepExperimentWrite](d, "StepExperimentInput"))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound, dispatch.StepNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
+		routes:      []string{"PUT /api/v2/issues/{key}/steps/{id}/experiment"},
+	},
+	"PutStepCommits": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutStepCommits(ctx, callIssue, callUUID, sampled[report.StepCommitsWrite](d, "StepCommitsInput"))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound, dispatch.StepNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
+		routes:      []string{"PUT /api/v2/issues/{key}/steps/{id}/commit-set"},
+	},
+	"PutPlan": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutPlan(ctx, callIssue, callUUID, sampled[report.PlanWrite](d, "PlanRecordInput"))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound, steprecord.CodeWriter, steprecord.CodePlanOtherIssue},
+		routes:      []string{"PUT /api/v2/issues/{key}/plans/{id}"},
+	},
+	"PutAttestation": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutAttestation(ctx, callIssue, dispatch.AttestationKey{Generation: 1, Task: "build", Attester: "check", Place: 1},
+				sampled[report.AttestationWrite](d, "AttestationInput"))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound, steprecord.CodeWriter},
+		routes:      []string{"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"},
+	},
 	"BindReportLaunch": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return c.BindReportLaunch(ctx, callIssue, callUUID, 1, sampled[report.Binding](d, "Binding"))
@@ -494,6 +544,42 @@ var documentedCalls = map[string]documentedCall{
 		},
 		routes: []string{"PUT /api/v2/issues/{key}/workflow/import/continuation"},
 	},
+	"PostComment": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.PostComment(ctx, callIssue, "body", "key")
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IdempotencyKeyReused, dispatch.IdempotencyKeyInFlight, dispatch.IdempotencyKeyCommitted},
+		routes:      []string{"POST /api/v2/issues/{key}/comments"},
+	},
+	"ReplyInThread": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyInThread(ctx, callIssue, callUUID, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/issues/{key}/comments"},
+	},
+	"ReplyOnAsk": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyOnAsk(ctx, callIssue, callUUID, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/issues/{key}/comments"},
+	},
+	"ReplyToComment": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyToComment(ctx, callUUID, "role:tester", 1, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/comments/{id}/replies"},
+	},
+	"ReplyToMessage": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return c.ReplyToMessage(ctx, callUUID, 1, "ses_tester", "body")
+		},
+		dropsAnswer: true,
+		routes:      []string{"POST /api/v2/messages/{id}/replies"},
+	},
 }
 
 var rawValues = map[string]reflect.Type{
@@ -638,20 +724,26 @@ var ownStructs = map[string][]string{
 		"unnamed AskResolutionWithTrees",
 		"unnamed AskThread",
 		"unnamed AskV2",
+		"unnamed AttestationInput",
 		"unnamed CommentReadV2",
+		"unnamed CommentReplyInput",
+		"unnamed CreateCommentInput",
 		"unnamed LegionSetting",
 		"unnamed LogPageOfEvent",
 		"unnamed MessageReadV2",
+		"unnamed MessageReplyInput",
 		"unnamed NoticeCommentInput",
 		"unnamed PageOfScopedEvent",
 		"unnamed PlanRecordInput",
+		"unnamed StepCommitsInput",
+		"unnamed StepExperimentInput",
+		"unnamed StepRatingInput",
+		"unnamed StepWriteInput",
 		"unnamed WorkflowWait",
 	},
 	besideActor: {
 		"dispatch.IssueLink",
 		"dispatch.PlanDocument",
-		"dispatch.PlanTaskCancellation",
-		"dispatch.PlanTaskTransfer",
 		"dispatch.RoleHolder",
 		"dispatch.TaskPlanWrite",
 		"dispatch.WorkflowApprovalBasis",
@@ -663,7 +755,6 @@ var ownStructs = map[string][]string{
 	},
 	exportedUnused: {
 		"dispatch.PlanAttemptSummary",
-		"dispatch.PlanTaskArchive",
 		"dispatch.TaskCapability",
 		"dispatch.TaskGrant",
 		"dispatch.TaskImportPlanTask",

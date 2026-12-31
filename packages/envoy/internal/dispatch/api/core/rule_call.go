@@ -32,7 +32,7 @@ type RuleCaller struct {
 	Human      bool              `json:"-" dispatch:"private"`
 	Credential *model.Credential `json:"-" dispatch:"private"`
 	Broker     bool              `json:"-" dispatch:"private"`
-	Project    string            `json:"-" dispatch:"private"`
+	Project    ProjectTie        `json:"-" dispatch:"private"`
 	Session    string            `json:"-" dispatch:"private"`
 	Viewer     model.Viewer      `json:"-" dispatch:"private"`
 }
@@ -56,6 +56,18 @@ func (caller RuleCaller) WithViewer(ctx context.Context, q Queryer) (RuleCaller,
 	}
 	caller.Viewer = viewer
 	return caller, nil
+}
+
+// Reader is the caller as the reader of rows, with the sight that the context holds for it, or its
+// own where the context holds none.
+func (caller RuleCaller) Reader(ctx context.Context) model.Actor {
+	viewer := caller.Viewer
+	if held, carried := ViewerFrom(ctx); carried {
+		viewer = held
+	}
+	reader := caller.Actor.Reader()
+	reader.Viewer = &viewer
+	return reader
 }
 
 func (caller RuleCaller) ReadsProjects(context.Context) (model.Viewer, error) {

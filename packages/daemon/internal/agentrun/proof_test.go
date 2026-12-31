@@ -784,7 +784,7 @@ func TestARowSoonAfterALaterTurnIsWaitedFor(t *testing.T) {
 			pass(100 * time.Millisecond)
 			v.prompt("m-82", "Go on.")
 			pass(time.Hour)
-			wantPrompts(t, r, "Do it.", "Go on.")
+			wantPrompts(t, r, "Do it.", "Go on.", pointing)
 			wantShown(t, r, "Use main.", 1)
 			v.wantStates("m-81", "saved")
 		})
@@ -935,6 +935,7 @@ func TestASteeredMessageThatTheModelDidNotReadGetsATurn(t *testing.T) {
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
 					if turn.Text() != "Do it." {
+						s.unseen.Store(false)
 						return agentruntest.Outcome{}
 					}
 					turn.ShowSteered(<-turn.Steers())
@@ -958,6 +959,92 @@ func TestASteeredMessageThatTheModelDidNotReadGetsATurn(t *testing.T) {
 				pass(time.Hour)
 				wantPrompts(t, r, tc.want...)
 				v.wantStates("m-81", "saved")
+			})
+		})
+	}
+}
+
+func TestAnUnreadMessageGetsItsTurnAfterACompaction(t *testing.T) {
+	t.Parallel()
+	const reads = "What came in before this message, at the very end of your turn"
+	person := func(_ *rig, v *viewer) { v.prompt("m-82", "/compact") }
+	dies := func(r *rig, v *viewer) {
+		person(r, v)
+		pass(time.Second)
+		r.dies()
+	}
+	for name, tc := range map[string]struct {
+		ends     agentruntest.Outcome
+		stops    bool
+		read     bool
+		compacts func(r *rig, v *viewer)
+		takes    time.Duration
+		later    []string
+	}{
+		"of a person":     {compacts: person, later: []string{"/compact", reads}},
+		"of the daemon":   {compacts: func(r *rig, _ *viewer) { r.compact() }, later: []string{"/compact", reads}},
+		"after a failure": {ends: agentruntest.Overloaded(), compacts: person, later: []string{"/compact", reads}},
+		"that takes long": {compacts: person, takes: time.Minute, later: []string{"/compact", reads}},
+		"two of them": {compacts: func(r *rig, v *viewer) {
+			person(r, v)
+			pass(time.Second)
+			r.compact()
+		}, later: []string{"/compact", "/compact", reads}},
+		"one more after its turn": {compacts: func(r *rig, v *viewer) {
+			person(r, v)
+			pass(time.Minute)
+			r.compact()
+		}, later: []string{"/compact", reads, "/compact"}},
+		"the launcher dies in it":    {compacts: dies, takes: time.Minute, later: []string{"/compact", reads}},
+		"the launcher dies after it": {compacts: dies, later: []string{"/compact", reads}},
+		"a person stops it": {compacts: func(r *rig, v *viewer) {
+			person(r, v)
+			pass(time.Second)
+			v.stop(r.running())
+		}, takes: time.Minute, later: []string{"/compact"}},
+		"after a person's stop":               {stops: true, compacts: person, later: []string{"/compact"}},
+		"the model read it right before":      {read: true, compacts: person, later: []string{"/compact"}},
+		"the model read it before a long one": {read: true, compacts: person, takes: time.Minute, later: []string{"/compact"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				r.agent.Steering, r.agent.Unshown, r.settings.NewTries = true, true, 0
+				r.launch()
+				s.unseen.Store(true)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					switch {
+					case strings.HasPrefix(turn.Text(), "/compact"):
+						defer s.unseen.Store(!tc.read)
+						return s.compacts(turn, tc.takes)
+					case turn.Text() != "Do it.":
+						turn.Show()
+						return agentruntest.Outcome{}
+					}
+					turn.Show()
+					turn.ShowSteered(<-turn.Steers())
+					if tc.stops {
+						return turn.Hold()
+					}
+					return tc.ends
+				}
+				v := r.viewAs(ana, "write")
+				r.turn("m-1", "Do it.").next()
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(time.Second)
+				v.wantStates("m-81", "saved")
+				if tc.stops {
+					v.stop(r.running())
+					pass(time.Second)
+				}
+				wantPrompts(t, r, "Do it.")
+				s.unseen.Store(!tc.read)
+				tc.compacts(r, v)
+				pass(time.Hour)
+				wantPrompts(t, r, append([]string{"Do it."}, tc.later...)...)
+				wantShown(t, r, "Use main.", 1)
 			})
 		})
 	}
@@ -1144,7 +1231,7 @@ func TestOnlyAnUnreadMessageGetsATurnAfterARestart(t *testing.T) {
 				r.turn("m-1", "Do it.").next()
 				pass(time.Second)
 				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
-				pass(1100 * time.Millisecond)
+				pass(3 * time.Second)
 				v.wantStates("m-81", "saved")
 				s.unseen.Store(true)
 				r.dies()

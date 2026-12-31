@@ -101,17 +101,29 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The launcher remembers a name for seven days when it did not find the row in the conversation; a later repeat can go in again.
   For an order of the daemon and for the result of a job, only the conversation counts.
   A picture counts by its place and not by its data, because a program can make it smaller, and Codex writes a text in the place of one that it cannot use.
-  A message that went into a turn and left no trace there goes in again only as a prompt, unless a person stopped that turn.
+  When a message went into a turn that ended well or died, and left no trace there, it goes in again only as a prompt.
+  After a stopped or failed turn it can also go into a turn that runs.
   The journal counts the turns of its own that the program or the launcher did not survive; after the third one the message is refused, and stays so.
-  Codex can write a message into the conversation at the very end of a turn and ask the model nothing more, so the launcher then starts a turn that points to the message.
-  The journal says until then that the message is unread, so a new launcher does the same.
-  A command of the program, such as `/compact`, never stands there as a message, and a program runs it only as a prompt.
+
+- When a message went into a turn that ran and the conversation has it, it is unread until the model answers a request that had it.
+  No start or end of a turn, no failure, no compaction and no new launcher changes that: the journal keeps the mark, and only `readUnread` takes it away.
+  Codex can write a message into the conversation at the very end of a turn and ask the model nothing more, so when no turn runs and nothing else starts one, the launcher starts one turn that points to all unread messages.
+  The count of the failed tries goes on in that turn, so after a last new try it has one try.
+  No message gets a second such turn: when it fails for good, the next turn has the messages.
+  Only a message that the launcher found in the conversation after that turn began gets one of its own.
+  After a person's stop, a full context or a refusal of the model no such turn starts before the turn of another prompt has ended.
+  The end of a job that went into a turn that ran follows the same rule, and the journal has it before the program gets it.
+  The launcher can send it before the program began the turn, and the program then answers that no turn runs; so the launcher sends it into that turn again, at most five times.
+  When the launcher dies before it finds that end in the conversation, the next one cannot tell whether the agent has the result.
+  So its one turn says both: that something is unread, and that the result may be lost.
+
+- A command of the program, such as `/compact`, never stands in the conversation as a message, and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
   A program also runs commands that its list does not name: an order that is one is saved when the conversation still does not show it a few looks after its turn completed.
   Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row (`proof.go`).
   A row, or a part of one, proves one message: the launcher saves which message has it before it says that the message is saved, so a second message with the same words needs a row of its own.
   When several messages in flight fit a row, the row goes to the one that the program itself named, else to the one of the newest turn, the longest first.
-  When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
+  When a person stops a turn and the conversation does not show a message that went into it, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
   A prompt with it before that is refused and starts nothing.
   Its sender can still send it into a turn that runs, and when that turn fails without it, the stop holds it as before.
   A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
@@ -136,7 +148,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Dispatch records only the first reading of a task's text, so the launcher says in its state, also after its own restart, whether the agent's last question that went to the daemon got no may-start, and the daemon then tells that agent of a task whose text it read.
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
-  Retained news-only rows finish without starting that process; other retained starts keep their start record and omit their words with a warning.
+  What a start says to such a process that its task and its catch-up do not say goes as one stored message to the session the claim runs: when the start is done, the message takes the place of its outbox row under the same ID, and it waits there until that session answered.
   Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
   An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
 
@@ -375,6 +387,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An `issue.stopped` notice can leave out the stopped ancestor, where the daemon may not know that issue.
   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
+  A listing that shows a stopped issue at `todo` records that status at the move it proves, and no later than a `todo` the record shows whose event has not arrived; that event still resumes the stop, once.
   Resuming a parent does not resume its stopped descendants.
   Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
   Verification parks with no stop recorded still resume on an in-workflow status.
@@ -719,6 +732,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role an issue's plan defines acts by its type: the implement App for the type implementation, the review App for any other.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
+- A daemon that mints with an App's own key keeps that App's installation list for five minutes (`installationListKept` in `internal/appauth/appauth.go`), the window it already keeps a refused narrowing for, so the sandbox credential refresh, which builds every bundle each minute, reads `GET /app/installations` about once in five minutes for each App, not once for each bundle.
+  It reads the list again at once when a mint needs an owner the list lacks, when an installation answers 404, when a token GitHub refused is forgotten, and when the controller's default owner is not in the list; a rate refusal reads nothing again.
+  A failed read fails each bundle as before, and no list is served past its five minutes.
+  Each mint still reads its installation before the exchange (`exchangeGranted` in `internal/appauth/permissions.go`), so the kept list changes which installations a bundle asks for and never the permissions a token asks for.
+  A mint that finds its installation suspended takes that owner out of the kept list, as a fresh list would, so no later bundle reads or exchanges for it.
+  So a new installation of an owner no pod names, an uninstall, a suspension no mint finds, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes.
+  An App on `token_command` reads its installations as before.
+
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may name an agent to stop, retry or compact, to give a fresh session, or whose turn to cancel.
   A round its `replace_pod` opens reads no workspace, and nobody looks for unpushed work first: what is not on origin when Legion replaces the pod is lost with its disk, unless the replacement reuses the pod's kept volume.
   A replacement check that finds the project paused holds the round.
@@ -728,9 +749,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An operation that ends an issue's work, such as `close_root`, stops its agents except those that a retro or a production check keeps.
 
 - A failed role-lane delivery starts no worker recovery task.
-  `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
-  Both go by the answer to the daemon's own publish: the daemon hears no listener's report of a role message that was not delivered, since such a report carries the text of any project's message.
-  A receipt timeout queues the notice again at most three times.
+  `noticeAnswered` in `internal/daemon/notice_exceptions.go` decides whether to retry a notice, leave it waiting or end it.
+  It goes by the answer to the daemon's own publish: the daemon hears no listener's report of a role message that was not delivered, since such a report carries the text of any project's message.
+  A notice that the listener could not deliver is tried again from its own row, under its own key, with no limit on the tries: the daemon queues no copy of a notice.
+  A copy that an earlier release queued is still sent.
   `settleStoredNotice` in `internal/daemon/stored_notices.go` ends a notice that nobody read in its keep window, or that its reader refused, once Envoy stores word of it.
   Only Envoy's services write `notifications.envoy.kept.daemon.>`, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
   A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that the daemon forgot for it when it recorded them as told.
@@ -827,13 +849,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The outbox's one publish path makes each outbox attempt's key (`record.SendKey`) and counts each refusal on the row under its lease before the executor decides on it, and the executor of a held role message counts a take the same way, so no outbox executor makes another key.
   The executor of the notice about a closed child's failed check makes that same key itself, when it keeps the notice's first message with the architect it goes to.
   The answer loop derives its forward key from its question's durable refusal count and raises that count on a recorded refusal, without an outbox lease.
-  Every retry of one row under one key sends the bytes the first attempt of that row under it kept, and a counted refusal or take drops them, so the first attempt under the next key keeps what its executor composes then; a re-held copy is a row of its own, which normally goes out first under the copied attempt's key with the bytes it composes.
+  Every retry of one row under one key sends the bytes the first attempt of that row under it kept, and a counted refusal or take drops them, so the first attempt under the next key keeps what its executor composes then; a copy that an earlier release queued is a row of its own, which normally goes out first under the copied attempt's key with the bytes it composes.
   The state lane's message, a direct message to a session and an alert are no role sends, and keep their keys.
 
 - A saved publication (`outbox.first_publish`) wins as a whole, including its key, message and payload, before notice-key retention, controller read-back retention and publication.
   A decoded saved publication with no key, no message or no valid JSON payload remains pending before any executor exit or publish, with its saved record unchanged and a durable row-and-field diagnostic that includes no payload bytes.
   It sends nothing and borrows no fields from a new composition; later notices for that architect wait behind it until its saved field is repaired.
-  When the daemon enqueues a copy of an older id-only notice key, it records that origin in `processed_events`, under its own source and keyed by the physical copy row, in the same transaction that enqueues it.
+  An earlier release that queued a copy of an older id-only notice key recorded that origin in `processed_events`, under its own source and keyed by the physical copy row, in the transaction that queued it.
   Without a saved publication, that copy keeps the exact id-only key before its first recorded refusal; afterward its key names the original row, the copy's stable database `created_at` and the refusal count.
   That first refusal changes a legacy copy's base once; a timestamped copy retains the base of the attempt it copies.
   The origin mark survives a rollback and has no expiry: notice copies receive fresh outbox ids, so a mark left after its physical row ends is inert and cannot affect another copy.
@@ -841,7 +863,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Both older enqueue paths qualify: a listener exception report and a saved id-only publication answered `504 receipt_timeout`.
   The daemon does not recover its copied key from a surviving source record; an id-only original and its inherited timed copy can deliver the same notice twice.
   This population is unmeasured, and source recovery is not proved impossible.
-  This first-copy limitation changes neither the literal identity of a newly marked copy nor full saved-publication replay, incomplete-record preservation, later retry rules or the limit of a rollback, that the listener serves the Legion roles.
+  This first-copy limitation changes neither the literal identity of a marked copy nor full saved-publication replay, incomplete-record preservation, later retry rules or the limit of a rollback, that the listener serves the Legion roles.
   A catch-up's decision to withhold the approval it keeps is written in the transaction that keeps those bytes, under the same lease, so the settlement after a delivery reads the decision of the text delivered, not of an earlier composition.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.

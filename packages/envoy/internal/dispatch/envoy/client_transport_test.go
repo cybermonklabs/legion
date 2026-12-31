@@ -143,6 +143,26 @@ func TestAReadItsWindowEndsNamesTheWindowInItsLogFields(t *testing.T) {
 	}
 }
 
+func TestTheDefaultListenerClientBoundsEachTransportStepAtFiveSeconds(t *testing.T) {
+	client := New("http://listener.invalid")
+	transport, ok := client.httpClient.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("the default client's transport is a %T, want *http.Transport", client.httpClient.Transport)
+	}
+	for _, step := range []struct {
+		name string
+		got  time.Duration
+	}{
+		{"dial", client.listenerDialer().Timeout},
+		{"TLS handshake", transport.TLSHandshakeTimeout},
+		{"response header", transport.ResponseHeaderTimeout},
+	} {
+		if step.got != 5*time.Second {
+			t.Errorf("the default client's %s timeout is %v, want 5s", step.name, step.got)
+		}
+	}
+}
+
 type cancelledOnItsNextCheck struct {
 	context.Context
 	cancel context.CancelFunc

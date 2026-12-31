@@ -17,7 +17,7 @@ the guest watch runs whatever that block says, `enabled: false` included, and a 
 
 **In the controller's pod.**
 Where `type` is `microvm`, the controller's launcher runs the guest watch by the rules of this section, with an issue pod's classifier (`podClassifier`) and role-init's drain.
-The watch's lines are in the `controller` container's log, with the prefix `controller: `, and the daemon tells the controller of each kill as "Whom it tells" in [The memory guard in the controller's pod](the-memory-guard-in-the-controllers-pod.md#the-memory-guard-in-the-controllers-pod) says.
+The watch's lines are in the `controller` container's log, with the prefix `controller: `, and the daemon logs each kill of a process of the controller as "Whom it tells" in [The memory guard in the controller's pod](the-memory-guard-in-the-controllers-pod.md#the-memory-guard-in-the-controllers-pod) says.
 
 **The score.**
 The watch lists the container's processes every 100 ms, the guard's default interval, which `interval_milliseconds` does not change.

@@ -178,6 +178,7 @@ type TestServerOptions struct {
 	// list, so a test of the composed routes gives the mount of the composition.
 	Register               RegisterServer
 	TestHooks              bool
+	TestHookProcessID      func() string
 	ServedOrigins          []string
 	FormerOrigins          []string
 	PushPublicKey          string
@@ -374,7 +375,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Events:                 broker,
 		DeliveryDepsInput:      deliveryTestInput(options.DeliveryTestOptions),
 		GitHubDepsInput:        githubTestInput(options.GithubTestOptions),
-		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks},
+		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
 		EnvoyTimeout:           options.EnvoyTimeout,
@@ -399,7 +400,6 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		Shares:                 options.Shares,
 		DeploysDepsInput:       deploysTestInput(options.DeploysTestOptions),
 		ProjectsDepsInput:      projectsTestInput(options.ProjectsTestOptions),
-		ListenerRosterUncached: options.ListenerRosterUncached,
 		Clock:                  serverClock,
 		Logger:                 cmp.Or(options.Logger, logs),
 	})

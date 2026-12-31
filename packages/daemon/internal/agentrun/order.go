@@ -163,7 +163,7 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 
 func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *journal.Ending {
 	ending := r.program.Ending(response, failure)
-	r.running = running(r.program.Background()) // The end can say that the program died, with no update after it.
+	r.running = running(r.program.Background())
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}
@@ -296,7 +296,7 @@ func (r *runner) saveStart(t *turn) error {
 	if err := r.failure(err); err != nil {
 		return err
 	}
-	t.id, t.conversation, t.started = begun.ID, begun.Conversation, begun.Started
+	t.id, t.conversation, t.started, t.kind = begun.ID, begun.Conversation, begun.Started, begun.Kind
 	r.turn = t
 	r.hub.TurnStarted(t.id, t.messageID())
 	r.announce()
@@ -311,7 +311,7 @@ func (r *runner) saveEnd(t *turn) error {
 	}
 	ending := *t.ending
 	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact {
-		ending.NextTry = r.nextTry(ending.Error)
+		ending.NextTry, ending.LastTry = r.nextTry(ending.Error)
 	}
 	r.saveRunning()
 	owed := t.message != "" && r.journal.Message(t.message).State != journal.MessageStarted

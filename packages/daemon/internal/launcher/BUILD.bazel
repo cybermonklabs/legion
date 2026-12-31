@@ -140,6 +140,7 @@ go_test(
     name = "launcher_test",
     size = "medium",  # keep
     srcs = [
+        "agent_last_try_test.go",
         "agentanswer_test.go",
         "agentbeside_test.go",
         "agentclients_namespace_test.go",

@@ -48,13 +48,17 @@ type part struct {
 // Shows reads each file of the conversation, because Codex begins a new one when a message is taken back.
 func (c *Codex) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	files, err := c.files(id)
+	kinds := marks
+	if sought.Seen {
+		kinds = append(slices.Clone(marks), after...)
+	}
 	var places []agentrun.Place
 	for _, file := range files {
 		if err != nil {
 			break
 		}
-		before, seen, newest := len(places), len(places), false
-		_, err = rows.Read(file, 0, marks, func(line row) bool {
+		seen, asked, newest := len(places), 0, false
+		_, err = rows.Read(file, 0, kinds, func(line row) bool {
 			switch {
 			case line.is(sought):
 				places, newest = append(places, line.place(sought)), true
@@ -62,10 +66,12 @@ func (c *Codex) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, erro
 				places[len(places)-1].Message, newest = line.Payload.Item.ID, false
 			case line.isMessage():
 				newest = false
-			case line.Type == "compacted":
-				seen = before
-			case line.seen():
-				before, seen = seen, len(places)
+			case line.answers():
+				asked = len(places)
+			case line.starts(), line.Type == "compacted":
+				asked = 0
+			case line.goesOn():
+				seen = max(seen, asked)
 			}
 			return true
 		})
@@ -76,14 +82,15 @@ func (c *Codex) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, erro
 	return places, err
 }
 
-// seen says whether the model saw each message that is in the conversation before this row. At the end of a
-// turn, Codex writes what waits and asks the model nothing more, so a message alone does not say it. The answer
-// to a request after it does say it, and so does a person's stop after it: the request that was stopped had the
-// message, or else the next one has it. But the request right before the row of a compaction only wrote the summary,
-// and the agent does nothing on it.
-func (r row) seen() bool {
-	return r.Type == "token_usage_record" || r.Payload.Type == "turn_aborted"
+func (r row) answers() bool { return r.Type == "token_usage_record" }
+
+func (r row) starts() bool { return r.Payload.Type == "task_started" }
+
+func (r row) goesOn() bool {
+	return strings.HasSuffix(r.Payload.Type, "_output") || r.Payload.Type == "task_complete" || r.Payload.Type == "turn_aborted"
 }
+
+func (r row) seen() bool { return r.answers() || r.Payload.Type == "turn_aborted" }
 
 // Place looks only into the newest file and after its last compaction. The model can still see an older
 // message, and the runner then gives it the whole message again. When Codex sends the conversation again,
@@ -182,15 +189,6 @@ func begins(held, want []part, more bool) bool {
 	return len(want) > 0 && (len(held) == len(want) || more && len(held) > len(want)) && slices.Equal(held[:len(want)], want)
 }
 
-// heard says of each job, a command that ended, whether the model heard of its end.
-//
-// With a request, Codex 0.180.0 tells the model which commands run on after their first answer and which of them
-// ended, where that changed, and writes the same into the conversation. What this list says of a command is right.
-// But it names 16 at the most, and Codex 0.171.0 has no such list. Of a command that no list names, the answers that
-// the model got say it (answer.tells).
-//
-// Codex writes the end of a command before it says that it ended. So one is missing here only when it had no such
-// end, or when nobody can read the conversation.
 func (c *Codex) heard(agent string) map[string]bool {
 	type line struct {
 		Timestamp time.Time `json:"timestamp"`
@@ -278,23 +276,17 @@ func (c *Codex) heard(agent string) map[string]bool {
 	return heard
 }
 
-// end is the end of a command. Script is the time when the script that started it began: the last one before the
-// command. It is zero when the model started the command with a call of its own.
 type end struct {
 	process              string
 	began, ended, script time.Time
 }
 
-// call is a call of the model. Script is the time when it began, if it is a script. Asks are the processes whose
-// output it collects.
 type call struct {
 	id     string
 	script time.Time
 	asks   []string
 }
 
-// answer is the last answer of a call. A script that runs on has it with a later call, which waits for the script.
-// Running are the processes of which it says that they run on.
 type answer struct {
 	call
 	at      time.Time
@@ -302,11 +294,6 @@ type answer struct {
 	exited  bool
 }
 
-// tells says whether this answer told the model of the end of a command. The answer to the command's own call says
-// that it runs on, that it ended, or that a person's stop took it from the model, which waited for it. The one to a call
-// that collects its output says that it ended, or that the call failed. Both can come some milliseconds before the end.
-// What a script answers are the model's own words. It had the end when it started the command, or collected its output,
-// and answered after the end.
 func (a answer) tells(id string, e end) bool {
 	asked := slices.Contains(a.asks, e.process)
 	switch {
@@ -319,7 +306,6 @@ func (a answer) tells(id string, e end) bool {
 	}
 }
 
-// all gives the first group of each match.
 func all(pattern *regexp.Regexp, text string) (groups []string) {
 	for _, match := range pattern.FindAllStringSubmatch(text, -1) {
 		groups = append(groups, match[1])
@@ -327,9 +313,6 @@ func all(pattern *regexp.Regexp, text string) (groups []string) {
 	return groups
 }
 
-// knows says whether the model has this many results of a subagent from after since, as the agent's own
-// files show it. Codex puts such a result into the conversation as a row whose author is the subagent's path,
-// which the first row of the subagent's own file gives.
 func (c *Codex) knows(agent, thread string, since time.Time, ends int) bool {
 	own, err := c.files(thread)
 	if err != nil || len(own) == 0 {
@@ -349,17 +332,21 @@ func (c *Codex) knows(agent, thread string, since time.Time, ends int) bool {
 		return false
 	}
 	files, err := c.files(agent)
-	waiting, seen, before := make(map[string]bool), make(map[string]bool), make(map[string]bool)
+	waiting, seen, before, turns := make(map[string]bool), make(map[string]bool), make(map[string]bool), false
 	for _, file := range files {
 		if err != nil {
 			return false
 		}
 		_, err = rows.Read(file, 0, results, func(line row) bool {
 			switch {
+			case line.starts():
+				before, turns = maps.Clone(seen), true
 			case line.Type == "compacted":
-				seen = before
+				seen = maps.Clone(before)
 			case line.seen():
-				before = maps.Clone(seen)
+				if !turns {
+					before = maps.Clone(seen)
+				}
 				maps.Copy(seen, waiting)
 			case line.Payload.Type == "agent_message" && line.Payload.Author == path && line.Timestamp.After(since) &&
 				len(line.Payload.Content) > 0 && strings.HasPrefix(line.Payload.Content[0].Text, "Message Type: FINAL_ANSWER"):
@@ -406,11 +393,11 @@ func link(name, uri string) string {
 }
 
 var (
-	marks    = []string{`"role":"user"`, `"type":"compacted"`, `"type":"UserMessage"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
-	results  = []string{`"type":"agent_message"`, `"type":"compacted"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
+	marks    = []string{`"role":"user"`, `"type":"compacted"`, `"type":"UserMessage"`, `"type":"token_usage_record"`, `"type":"task_started"`}
+	after    = []string{`_output"`, `"type":"task_complete"`, `"type":"turn_aborted"`}
+	results  = []string{`"type":"agent_message"`, `"type":"compacted"`, `"type":"task_started"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
 	commands = []string{`"type":"world_state"`, `"type":"CommandExecution"`, `"type":"function_call`, `"type":"custom_tool_call`}
 	process  = regexp.MustCompile(`session(?:_id\W+| ID )(\d+)`)
-	// Only at the start of an answer: a command can print these words too.
-	runsOn = regexp.MustCompile(`^(?:\[\{"type":"input_text","text":)?"Script running with cell ID ([\w:.-]+)`)
-	waits  = regexp.MustCompile(`"cell_id"\s*:\s*"([^"]+)"`)
+	runsOn   = regexp.MustCompile(`^(?:\[\{"type":"input_text","text":)?"Script running with cell ID ([\w:.-]+)`)
+	waits    = regexp.MustCompile(`"cell_id"\s*:\s*"([^"]+)"`)
 )
