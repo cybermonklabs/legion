@@ -234,6 +234,10 @@ harness_test(
 
 postgres_server(
     name = "server_dispatch",
+    args = [
+        "-c",
+        "shared_preload_libraries=pg_textsearch,pg_stat_statements",
+    ],
     medium_shm_mib = 2048,
     snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
