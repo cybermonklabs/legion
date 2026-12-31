@@ -4,7 +4,6 @@ import (
 	"cmp"
 
 	acp "github.com/coder/acp-go-sdk"
-	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
@@ -99,34 +98,41 @@ func (r *runner) prove(id string, t *turn, line written) bool {
 // untilRead waits until the model has a message that is in the conversation, and starts one turn when it does not come
 // to that. So it does after a bad end too, because the launcher does not owe a turn after each of them. But after a
 // person's stop, a full context or a refusal of the model no turn starts by itself, and a new try has the message too.
+// A compaction asks the model only for a summary, so that is no answer, and the turn comes after it.
 func (r *runner) untilRead(id string) {
 	message := r.journal.Message(id)
-	for wait, late := firstLook, 0; late < missedLooks; wait = min(2*wait, slowestLook) {
-		_, over := r.journal.End(message.Turn)
-		shown, _, read := r.shows(id, message.Conversation, message.Sent)
-		switch {
-		case shown.Read:
+	for wait, late := firstLook, 0; late < missedLooks || !r.readsNow(id, message); wait = min(2*wait, slowestLook) {
+		if open, _ := r.journal.OpenTurn(); open.Kind == journal.KindCompact {
+			late = 0
+		} else if shown, _, read := r.shows(id, message.Conversation, message.Sent); shown.Read {
 			if err := r.failure(r.journal.Seen(id)); err != nil {
 				r.log.Error("the journal does not say that the model read a message", "message", id, "error", err)
 			}
 			return
-		case read && over:
+		} else if read && open.ID != message.Turn {
 			late++
 		}
 		if backoff.Sleep(r.life, wait) != nil {
 			return
 		}
 	}
+}
+
+// readsNow starts the turn for an unread message, when one is due. While a compaction runs, it says no.
+func (r *runner) readsNow(id string, message journal.Message) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.turn != nil && r.turn.kind == journal.KindCompact {
+		return false
+	}
 	end, _ := r.journal.LastEnd()
-	holds := end.Reason == launcherwire.EndReasonStopped || end.Error.Code == journal.CodeContextOverflow || end.Error.Code == journal.CodeModelRefused
-	if end.Turn != message.Turn || holds || !r.free() || r.owes() || r.triesAgain() {
-		return
+	if !r.journal.Message(id).Unread || end.Conversation != message.Conversation || end.Holds() || !r.free() || r.owes() || r.triesAgain() {
+		return true
 	}
 	if err := r.begin(journal.KindWork, "", unreadPrompt()); err != nil {
 		r.log.Error("the turn for a message that the model did not read did not start", "message", id, "turn", message.Turn, "error", err)
 	}
+	return true
 }
 
 func (r *runner) watchUnread() {

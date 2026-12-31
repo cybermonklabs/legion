@@ -101,6 +101,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The same turn comes when a request to the model fails for good after a message went into its turn, or when the program dies, and nothing else is due, as after a saved report.
   After a person's stop none comes: the next turn reads the message, and so it does with the result of a job that is in the conversation.
   The journal says until then that the message is unread, so a new launcher does the same.
+  A compaction, which a person or the daemon can order in that time, reads no message for the agent: the turn comes after it.
   Before the launcher says that a message is saved, it syncs the program's conversation file, once for all messages that came into it since the last time (`rows.Disk`).
   Only a message whose own turn ended well is saved without that, when the launcher did not find its row.
   A command of the program, such as `/compact`, never stands there as a message, and a program runs it only as a prompt.

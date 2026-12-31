@@ -62,6 +62,13 @@ func (r *rig) begin(message string) string {
 	return turn.ID
 }
 
+func (r *rig) compact() string {
+	r.t.Helper()
+	turn, err := r.BeginTurn(KindCompact, "", "", 0, false)
+	r.must(err)
+	return turn.ID
+}
+
 func (r *rig) steer(message, actor string) string {
 	r.t.Helper()
 	sent, err := r.Steer(message, actor, 2)
@@ -501,6 +508,10 @@ func TestAMessageInsideATurnIsUnreadUntilTheModelHadIt(t *testing.T) {
 	for name, read := range map[string]func(r *rig){
 		"the model read it": func(r *rig) { r.must(r.Seen("inside")) },
 		"a new turn began":  func(r *rig) { r.begin("") },
+		"a compaction began after a stop": func(r *rig) {
+			r.end(r.compact(), launcherwire.EndReasonStopped)
+			r.compact()
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -512,8 +523,9 @@ func TestAMessageInsideATurnIsUnreadUntilTheModelHadIt(t *testing.T) {
 			r.end(turn, launcherwire.EndReasonCompleted)
 			r.wantMessage("after the end", "inside", Message{State: MessageStarted, Turn: turn, Proof: launcherwire.ProofTurn, Unread: true})
 			r.reopen()
+			r.end(r.compact(), launcherwire.EndReasonCompleted)
 			if got := r.Unread(); !slices.Equal(got, []string{"inside"}) {
-				t.Errorf("unread are %q, want only the message that went into the turn", got)
+				t.Errorf("unread after a compaction are %q, want only the message that went into the turn", got)
 			}
 			read(r)
 			if got := r.Unread(); len(got) > 0 {
