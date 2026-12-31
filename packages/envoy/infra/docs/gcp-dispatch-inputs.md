@@ -101,11 +101,13 @@ With the three inputs unset, the component mounts no broker certificate and sets
 Each URL must be an absolute HTTP or HTTPS URL with no user, password, query or fragment.
 `brokerUrl` must use HTTPS or loopback HTTP, with no path.
 `brokerCaConfigMap` must be a Kubernetes object name.
-The optional `brokerServiceAccount` identifies the Google service account that the broker already serves as `dispatch-writer`.
+`brokerServiceAccount` identifies the Google service account that the broker already serves as `dispatch-writer`.
 Set it only with all three broker inputs, and use a nonblank value.
 The component trims surrounding whitespace and sets `DISPATCH_BROKER_SERVICE_ACCOUNT` in the app container, not the migration job.
 Omit it to leave that variable unset.
-It grants no permissions and does not change the Dispatch image.
+It grants no permissions.
+The input stays optional for the component, but Dispatch names no default account: while the three broker inputs are set, a merge window that writes with the GitHub App's key refuses to start without `DISPATCH_BROKER_SERVICE_ACCOUNT`, naming the setting, so a deployment that runs such a window sets this input too, on its current image, before it pins an image that requires it.
+The read-only merge window, `dispatch config check` and `dispatch migrate` open no writer session at the broker, so they need no account, and the migration job carries none.
 The component refuses any broker input with `clusterOnly` and reports invalid inputs by name, without their values.
 Dispatch reads and checks the three settings at startup, and the merge bot writes to GitHub only with the broker's profiles: a repository in stage, drain or land mode needs them. Dispatch refuses to start when the broker refuses a profile that its mode needs, and waits, not ready, while the broker does not answer (the merge bot site guide describes the profiles).
 
