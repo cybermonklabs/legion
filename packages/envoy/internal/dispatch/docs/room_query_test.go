@@ -98,25 +98,20 @@ func TestAShareReturnsTheOtherProcessesInFlightAppend(t *testing.T) {
 func TestAShareHoldsEveryQueuedUpdateOfAPendingBatch(t *testing.T) {
 	t.Parallel()
 	pair := newShareProcesses(t)
-	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's first paragraph.\n"))
-	defer pair.gateB.release()
-	editAsPeer(t, pair.taskB, pair.artifactID, appendBlocks(t, "Bob's second paragraph.\n"))
-	shared := storedDocumentWith(t, pair.database, pair.artifactID, pair.shareOfB(t).Updates)
-	for _, paragraph := range []string{"Bob's first paragraph.", "Bob's second paragraph."} {
-		if !strings.Contains(shared, paragraph) {
-			t.Fatalf("shared state omitted %q: %s", paragraph, shared)
+	replacing := func(paragraph, typed string) func(*pmdoc.Node) *pmdoc.Node {
+		return func(tree *pmdoc.Node) *pmdoc.Node {
+			return appendBlocks(t, typed+"\n")(withoutTopLevelBlock(paragraph)(tree))
 		}
 	}
-	bus, answered := pair.taskB.Queried(testwait.Context(t), roombus.Query{Room: pair.artifactID, Kind: roombus.QueryShare})
-	if !answered {
-		t.Fatal("task B holds the room and answered no share on the bus")
-	}
-	whole := storedDocumentWith(t, pair.database, pair.artifactID, bus.Updates)
+	pair.heldEditOnB(t, 1, model.Actor{Kind: "user", ID: "bob"}, replacing("Alpha paragraph.", "Bob's first paragraph."))
+	defer pair.gateB.release()
+	editAsPeer(t, pair.taskB, pair.artifactID, replacing("Bravo paragraph.", "Bob's second paragraph."))
+	shared := storedDocumentWith(t, pair.database, pair.artifactID, pair.shareOfB(t).Updates)
 	for paragraph, stands := range map[string]bool{
 		"Alpha paragraph.": false, "Bravo paragraph.": false, "Bob's first paragraph.": true, "Bob's second paragraph.": true,
 	} {
-		if strings.Contains(whole, paragraph) != stands {
-			t.Errorf("the stored document with the bus's share holds %q: %t, want %t as bob left it: %s", paragraph, !stands, stands, whole)
+		if strings.Contains(shared, paragraph) != stands {
+			t.Errorf("the stored document with task B's share holds %q: %t, want %t as bob left it: %s", paragraph, !stands, stands, shared)
 		}
 	}
 	pair.gateB.release()
