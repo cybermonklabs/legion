@@ -519,6 +519,16 @@ func TestFarClaimsShareOneWalkWhateverBecomesOfTheSweep(t *testing.T) {
 	}
 }
 
+func awaitSweepsPassOver(t *testing.T, cfg listenerDeliveryHandlerConfig) {
+	t.Helper()
+	walks := &cfg.roleKeepDrains.walks
+	testwait.Eventually(t, "the end of the sweep's pass and of its handovers", func() bool {
+		walks.mu.Lock()
+		defer walks.mu.Unlock()
+		return walks.term == nil || !walks.term.passing && len(walks.term.sweep.slots) == 0
+	})
+}
+
 func TestAWalkWithNoSweepOnlyReads(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -528,12 +538,18 @@ func TestAWalkWithNoSweepOnlyReads(t *testing.T) {
 	walking := *far.lane.deps.delivery
 	walking.clock = clk
 	wire := watchTakeoverWire(t, testnats.URL(t))
-	first := clk.Now().Add(unwokenWalkInterval)
-	second := first.Add(unwokenWalkInterval)
+	due := clk.Now().Add(unwokenWalkInterval)
+	passComesDue := func() {
+		t.Helper()
+		clk.Set(due)
+		due = due.Add(unwokenWalkInterval)
+		clk.AwaitArmedAt(t, "the loop's next pass, which it plans once the former one is over", due)
+	}
 	startWalksThatOnlyClaimsWake(t, walking)
-	clk.AwaitArmedAt(t, "the loop's first pass", first)
-	clk.Set(first)
-	clk.AwaitArmedAt(t, "the loop's second pass", second)
+	clk.AwaitArmedAt(t, "the loop's first pass", due)
+	passComesDue()
+	passComesDue()
+	awaitSweepsPassOver(t, walking)
 	if starts := keptSearchStarts(wire.count(harness.client).nexts); len(starts) != 0 {
 		t.Errorf("with no sweep and no claim, a pass that came due searched the kept messages from %v, want no search", starts)
 	}
@@ -542,13 +558,14 @@ func TestAWalkWithNoSweepOnlyReads(t *testing.T) {
 	far.lane.claim(t, keptHolderOf(claimed), claimed)
 	far.lane.await(t, 2)
 	endedKeptWalk(t, walking)
-	clk.AwaitArmedAt(t, "the loop's second pass, after the one that the claim woke", second)
+	passComesDue()
+	awaitSweepsPassOver(t, walking)
 	if wakes := sweptRoleWakes(t, harness.client, unheld); len(wakes) != 0 {
-		t.Errorf("a walk with no sweep raised %v for role %s, whose copies it only read", wakes, unheld)
+		t.Fatalf("a walk with no sweep raised %v for role %s, whose copies it only read", wakes, unheld)
 	}
 
 	startSweepUntilStopped(t, walking)
-	clk.Set(second)
+	clk.Set(due)
 	testwait.Eventually(t, "the sweep's wake report of role "+unheld, func() bool {
 		return len(sweptRoleWakes(t, harness.client, unheld)) == 1
 	})
