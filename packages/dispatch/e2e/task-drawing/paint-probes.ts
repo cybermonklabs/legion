@@ -29,11 +29,11 @@ const refs = "packages/dispatch/web/src/features/refs";
 const TARGETS: readonly ProbeTarget[] = [
   {
     body: "createDocumentFragment",
-    declaration: /^export const paintInlineMarkdown\b/,
+    declaration: /^export function paintInlineMarkdown\(/,
     document: 1,
-    form: "arrow",
+    form: "function",
     name: "paintInlineMarkdown",
-    parameters: 5,
+    parameters: 6,
     scope: 3,
     source: `${refs}/paint-inline-markdown.ts`,
   },
@@ -149,10 +149,13 @@ function declarationLine(target: ProbeTarget): number {
 }
 
 function insertionFor(target: ProbeTarget, code: string, from: number, chunk: string): Insertion {
+  const binding = /(?:[A-Za-z_$][\w$]*|\{[\w$,:]+\})/.source;
+  const parameter = target.form === "arrow" ? binding : `${binding}(?:=(?:![01]|true|false))?`;
+  const parameterList = `\\((${parameter}(?:,${parameter})*)\\)`;
   const header =
     target.form === "arrow"
-      ? /\(((?:[A-Za-z_$][\w$]*|\{[\w$,:]+\})(?:,(?:[A-Za-z_$][\w$]*|\{[\w$,:]+\}))*)\)=>\{/g
-      : /function\*?\s*[A-Za-z_$][\w$]*\s*\(([A-Za-z_$][\w$]*(?:,[A-Za-z_$][\w$]*)*)\)\{/g;
+      ? new RegExp(String.raw`${parameterList}=>\{`, "g")
+      : new RegExp(String.raw`function\*?\s*[A-Za-z_$][\w$]*\s*${parameterList}\{`, "g");
   header.lastIndex = from;
   const match = header.exec(code);
   if (match === null || match.index > from + 400) {

@@ -1,23 +1,23 @@
 diff --git a/packages/dispatch/e2e/task-drawing/paint-probes.ts b/packages/dispatch/e2e/task-drawing/paint-probes.ts
-index c44426f7e6b75..47194d406a193 100644
+index 734f4ffdef594..e19d74a268180 100644
 --- a/packages/dispatch/e2e/task-drawing/paint-probes.ts
 +++ b/packages/dispatch/e2e/task-drawing/paint-probes.ts
-@@ -65,12 +65,12 @@ const refs = "packages/dispatch/web/src/features/refs";
+@@ -28,12 +28,12 @@
  
  const TARGETS: readonly ProbeTarget[] = [
    {
 -    body: "createDocumentFragment",
 +    body: ".replaceChildren()",
-     declaration: /^export const paintInlineMarkdown\b/,
+     declaration: /^export function paintInlineMarkdown\(/,
      document: 1,
-     form: "arrow",
+     form: "function",
      name: "paintInlineMarkdown",
--    parameters: 5,
-+    parameters: 4,
+-    parameters: 6,
++    parameters: 5,
      scope: 3,
      source: `${refs}/paint-inline-markdown.ts`,
    },
-@@ -80,7 +80,7 @@ const TARGETS: readonly ProbeTarget[] = [
+@@ -43,7 +43,7 @@
      document: 1,
      form: "arrow",
      name: "paintBlock",
@@ -26,7 +26,7 @@ index c44426f7e6b75..47194d406a193 100644
      scope: 3,
      source: `${refs}/MarkdownBody.tsx`,
    },
-@@ -90,7 +90,7 @@ const TARGETS: readonly ProbeTarget[] = [
+@@ -53,7 +53,7 @@
      document: 1,
      form: "function",
      name: "replaceBlockInSlices",
