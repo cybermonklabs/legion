@@ -4,14 +4,15 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { quietConsoleError } from "../../__tests__/act-warnings";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
-import type { Agent } from "../../api/types";
+import type { Agent, Message } from "../../api/types";
 import * as resilience from "../shell/DeploymentResilience";
 import { AgentsPage } from "./AgentsPage";
+import { resetMessageList } from "./message-list-store";
 
-const code = Promise.withResolvers<never>();
+const refused = Promise.withResolvers<never>();
 
 function agent(name: string): Agent {
   return {
@@ -29,13 +30,28 @@ function agent(name: string): Agent {
   };
 }
 
+const question: Message = {
+  author: { id: "alice", kind: "user" },
+  body: "Which lease goes first?",
+  broadcast_id: null,
+  created_at: "2026-09-14T00:00:00Z",
+  deliveries: [],
+  ...messageCorrectionFields(),
+  id: "message-1",
+  in_reply_to: null,
+  issue_key: null,
+  reply_block: null,
+  target: "session:planner-session",
+};
+
 const spies = [
-  spyOn(resilience, "importWhenOnline").mockImplementation(() => code.promise),
-  quietConsoleError(),
+  spyOn(resilience, "importWhenOnline")
+    .mockImplementation((ask) => ask())
+    .mockImplementationOnce(() => refused.promise),
   ...Object.values(answerRegistry([agent("Planner"), agent("Reviewer")])),
   spyOn(api, "getSessionAskCounts").mockResolvedValue({ sessions: [] }),
   spyOn(api, "getMyAgentState").mockResolvedValue({}),
-  spyOn(api, "listAgentMessages").mockResolvedValue([]),
+  spyOn(api, "listAgentMessages").mockResolvedValue([{ message: question, replies: [] }]),
   spyOn(api, "listAgentPods").mockResolvedValue([]),
   spyOn(api, "listIssues").mockResolvedValue([]),
   spyOn(api, "listProjects").mockResolvedValue([]),
@@ -44,9 +60,11 @@ const spies = [
 afterEach(() => {
   cleanup();
   for (const spy of spies) spy.mockRestore();
+  resetMessageList();
 });
 
-test("the page asks for the conversation code before a row opens, and an open row whose code does not load says so in its own place, and its message, the rows and a selection stay", async () => {
+test("the page asks for the conversation code before a row opens; an open row whose code does not load says so in its own place and keeps its message and the selection, and Retry asks again", async () => {
+  resetMessageList();
   const user = userEvent.setup();
   render(
     <MemoryRouter initialEntries={["/agents"]}>
@@ -72,14 +90,19 @@ test("the page asks for the conversation code before a row opens, and an open ro
   expect(within(row).queryByRole("alert")).toBeNull();
 
   await act(async () => {
-    code.reject(new TypeError("Failed to fetch dynamically imported module"));
-    await code.promise.catch(() => undefined);
+    refused.reject(new TypeError("Failed to fetch dynamically imported module"));
+    await refused.promise.catch(() => undefined);
   });
 
   const alert = await within(row).findByRole("alert");
-  expect(alert).toHaveTextContent("Something went wrong in this conversation.");
-  expect(within(alert).getByRole("button", { name: "Reload Dispatch" })).toBeVisible();
+  expect(alert).toHaveTextContent("Could not load this conversation.");
   expect(within(row).getByRole("textbox", { name: "Comment" })).toBe(field);
   expect(field).toHaveValue("Read the spec first");
   expect(reviewer).toBeChecked();
+
+  await user.click(within(alert).getByRole("button", { name: "Retry" }));
+  expect(await within(row).findByText(question.body)).toBeVisible();
+  expect(within(row).queryByRole("alert")).toBeNull();
+  expect(resilience.importWhenOnline).toHaveBeenCalledTimes(2);
+  expect(field).toHaveValue("Read the spec first");
 });

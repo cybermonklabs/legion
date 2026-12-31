@@ -23,6 +23,7 @@ import {
   patchIssue,
   seedAgentStreamConversations,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
 import {
   chooseDisplay,
@@ -768,7 +769,7 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
 });
 
 for (const width of [390, 1280]) {
-  // SLOW(>=2s): a project and two issues seeded, one page load, then eight taps on or beside three boxes.
+  // SLOW(>=2s): a project and two issues seeded, five page loads, and eight taps on or beside three boxes.
   test(`by touch at ${width} px a tap beside a 16 px box of the table's header or rows ticks that box alone`, async ({
     browser,
   }) => {
@@ -796,9 +797,6 @@ for (const width of [390, 1280]) {
       for (const box of [every, one, two]) {
         expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
       }
-      for (const box of [one, two]) {
-        expect.soft(await pressFaults(box, "th button, td :is(a, button)")).toEqual([]);
-      }
       for (const [box, other] of [
         [one, two],
         [two, one],
@@ -809,7 +807,9 @@ for (const width of [390, 1280]) {
         await tapBeside(box, 21, 21);
         await expect(box).not.toBeChecked();
       }
+      const chosen = page.getByRole("toolbar", { name: "Selected issues" });
       await one.tap();
+      await expect(chosen).toContainText("1 selected");
       await expect(every).not.toBeChecked();
       await two.tap();
       await expect(every).toBeChecked();
@@ -820,9 +820,40 @@ for (const width of [390, 1280]) {
       await expect(every).toBeChecked();
       await expect(one).toBeChecked();
       await expect(two).toBeChecked();
-      await expect(page.getByRole("toolbar", { name: "Selected issues" })).toContainText(
-        "2 selected"
-      );
+      await expect(chosen).toContainText("2 selected");
+
+      for (const [query, font] of [
+        ["", 16],
+        ["?group=status", 16],
+        ["", 32],
+        ["?group=status", 32],
+      ] as const) {
+        await page.goto(`/projects/CORE/issues${query}`);
+        await setDefaultFont(page, font);
+        await expect(one).toBeVisible();
+        for (const box of [every, one, two]) {
+          expect
+            .soft(
+              await pressFaults(box, "th button, td :is(a, button):not([data-list-group-toggle])"),
+              `${await box.getAttribute("aria-label")} at ${query || "no group"}, font ${font} px`
+            )
+            .toEqual([]);
+        }
+        const folds = page.locator("[data-list-group-toggle]");
+        await expect(folds).toHaveCount(query === "" ? 0 : 1);
+        for (const fold of await folds.all()) {
+          const hears = await fold.evaluate((button) => {
+            button.scrollIntoView({ block: "center" });
+            const { bottom, left, top } = button.getBoundingClientRect();
+            return [top + 1, bottom - 1].map((y) =>
+              button.contains(document.elementFromPoint(left + 8, y))
+            );
+          });
+          expect
+            .soft(hears, `the first and last pixel of the group's button, font ${font} px`)
+            .toEqual([true, true]);
+        }
+      }
     } finally {
       await context.close();
     }

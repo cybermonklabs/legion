@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { Checkbox } from "./Checkbox";
+import { Checkbox, type CheckboxProps } from "./Checkbox";
 
 test("a checkbox is named by its label and draws the state it is given", () => {
   const { rerender } = render(<Checkbox checked={false} label="Notify" />);
@@ -78,3 +78,6 @@ test("Ctrl+Enter and Cmd+Enter on a checkbox reach the page around it; Enter alo
     ["Enter", false],
   ]);
 });
+
+// @ts-expect-error a press square is for a box whose label is hidden
+void ({ label: "Notify", pressSquare: true } satisfies CheckboxProps);

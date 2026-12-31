@@ -37,7 +37,12 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
 import type { AgentReply } from "./AgentMessageComposer";
 import { deliveryAttempts, replyRetry } from "./attempts";
 import { agentReplyTo } from "./exchange-delivery";
-import { storeAgentState, useMarkRepliesRead, useUnreadAtOpen } from "./unread";
+import {
+  CONVERSATION_NOT_LOADED,
+  storeAgentState,
+  useMarkRepliesRead,
+  useUnreadAtOpen,
+} from "./unread";
 
 function rowTarget(agent: Agent): AgentPart {
   return { sessionId: agent.session_id, storedTitle: agent.title };
@@ -254,8 +259,6 @@ function exchangesAfter(
   if (clearedBefore === undefined) return exchanges;
   return exchanges.filter((read) => compareTimestamps(exchangeActivityAt(read), clearedBefore) > 0);
 }
-
-const CONVERSATION_NOT_LOADED = "Could not load this conversation.";
 
 export function AgentMessageList({
   agent,

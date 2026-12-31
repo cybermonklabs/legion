@@ -38,6 +38,7 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { recordClipboard } from "./clipboard";
+import { setDefaultFont } from "./default-font";
 import { coveredPresses, pressFaults } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
@@ -795,6 +796,53 @@ test("the header checkbox selects and clears only the rows the filters match, by
   }
 });
 
+// SLOW(>=2s): the messages' script is held until a broadcast is typed, then refused, then asked for again.
+test("a refused script of the messages keeps the typed broadcast and its agents, and Retry brings the messages", async ({
+  browser,
+}) => {
+  await setLiveSessions([planner, reviewer]);
+  const question = "Which lease goes first?";
+  await createAgentMessage(planner.session_id, { body: question, delivery: "btw" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const typed = Promise.withResolvers<void>();
+    let asks = 0;
+    let refused = true;
+    await page.route(/\/assets\/AgentMessageList-[\w-]+\.js$/, async (route) => {
+      asks += 1;
+      if (!refused) return route.continue();
+      await typed.promise;
+      await route.fulfill({ status: 404 });
+    });
+    await page.goto("/agents");
+    const agents = page.getByRole("region", { name: "Agents" });
+    const box = agents.getByRole("checkbox", { name: `Select ${planner.title} for broadcast` });
+    await box.check();
+    const message = page.getByRole("textbox", { name: "Broadcast message" });
+    await message.fill("Report status.");
+    await expect.poll(() => asks, { message: "the page asked for the script" }).toBe(1);
+
+    typed.resolve();
+    const row = agentRow(page, planner.session_id);
+    await row.locator("[data-agent-toggle]").click();
+    const failed = row.getByRole("alert");
+    await expect(failed, "the page stayed and says what failed").toContainText(
+      "Could not load this conversation."
+    );
+    await expect(message).toHaveValue("Report status.");
+    refused = false;
+    await failed.getByRole("button", { name: "Retry" }).click();
+    await expect(row.getByText(question)).toBeVisible();
+    await expect(failed).toHaveCount(0);
+    await expect(row.locator(":focus"), "the focus Retry held stays in the row").toHaveCount(1);
+    await expect(message).toHaveValue("Report status.");
+    await expect(box).toBeChecked();
+  } finally {
+    await alice.close();
+  }
+});
+
 for (const width of [360, 1280]) {
   // SLOW(>=2s): two sessions seeded, one page load, then six taps beside three boxes and two on names.
   test(`by touch at ${width} px a tap beside an agent's box ticks it, and the names and the next row keep their own taps`, async ({
@@ -822,7 +870,7 @@ for (const width of [360, 1280]) {
       const ada = agents.getByRole("checkbox", { name: "Select Ada for broadcast" });
       const bea = agents.getByRole("checkbox", { name: `Select ${long} for broadcast` });
       const tapBeside = (box: Locator, side: -1 | 1) =>
-        box.tap({ position: { x: 7 + side * 20, y: 7 + side * 20 } });
+        box.tap({ position: { x: 7 + side * 16, y: 7 + side * 16 } });
       await expect(ada).toBeVisible();
       for (const box of [ada, bea, every]) {
         expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
@@ -833,7 +881,7 @@ for (const width of [360, 1280]) {
         }
         await tapBeside(box, 1);
         await expect(box).not.toBeChecked();
-        expect.soft(await pressFaults(box, "[data-agent-row] :is(a, button)")).toEqual([]);
+        expect.soft(await pressFaults(box, "main :is(a, button, input)")).toEqual([]);
       }
 
       for (const [id, box] of [
@@ -846,6 +894,14 @@ for (const width of [360, 1280]) {
         await expect(name).toHaveAttribute("aria-expanded", "true");
         await expect(box).not.toBeChecked();
       }
+
+      await setDefaultFont(page, 32);
+      for (const box of [ada, bea, every]) {
+        expect.soft(await pressFaults(box, "main :is(a, button, input)"), "font 32 px").toEqual([]);
+      }
+      expect(await ada.locator("..").boundingBox(), "the line of a box").toMatchObject({
+        height: 44,
+      });
     } finally {
       await alice.close();
     }

@@ -208,6 +208,12 @@ export default defineConfig({
       "dialog-parts",
       "importDialogParts"
     ),
+    nativeImport(
+      "./src/features/agents/message-list-loader.ts",
+      "./src/features/agents/AgentMessageList.tsx",
+      "AgentMessageList",
+      "importMessageList"
+    ),
   ],
   worker: {
     format: "es",

@@ -15,6 +15,8 @@ import type {
 import { compareTimestamps } from "../../lib/timestamps";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 
+export const CONVERSATION_NOT_LOADED = "Could not load this conversation.";
+
 export function unreadRepliesLabel(count: number): string {
   return count === 1 ? "New reply 1" : `New replies ${count}`;
 }

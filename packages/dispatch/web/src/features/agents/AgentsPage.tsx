@@ -5,7 +5,6 @@ import {
   Component,
   type ReactNode,
   type RefObject,
-  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -42,11 +41,9 @@ import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
-import { preloadableLazy } from "../../lib/preloadable-lazy";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
-  borderTransparent,
   card,
   dangerText,
   disclosureButtonText,
@@ -68,8 +65,6 @@ import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentNam
 import { useAgentRows } from "../refs/agent-registry";
 import { buildMachinePath } from "../refs/routes";
 import { sessionMachine, sessionMachineAndHost } from "../refs/session-machine";
-import { importWhenOnline } from "../shell/DeploymentResilience";
-import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { closestMatching, focusOnDocument } from "../shell/roving";
 import { MD_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -98,19 +93,14 @@ import { compositionDelivery, useBroadcastComposition } from "./broadcast-compos
 import { composedBroadcast } from "./broadcast-plan";
 import { EndedAgentsWithReplies } from "./EndedAgentsWithReplies";
 import { AGENT_ROW_SELECTOR, foldToggleOf, leaveAgentComposer, useAgentsKeymap } from "./keyboard";
+import { LateMessageList } from "./LateMessageList";
+import { loadMessageList } from "./message-list-store";
 import { useAgentPinWrite, usePinnedAgents } from "./pins";
 import { matchingSelection, selectionSummary, toggleMatching } from "./selection";
 import { BroadcastFoot } from "./ui/BroadcastFoot";
 import { GroupHeading } from "./ui/GroupHeading";
 import { unreadRepliesLabel } from "./unread";
 import { useAgentPods } from "./useAgentPods";
-
-const agentMessageList = preloadableLazy(() =>
-  importWhenOnline(() => import("./AgentMessageList")).then((module) => module.AgentMessageList)
-);
-const AgentMessageList = agentMessageList.component;
-
-const BOX_PLACE = "flex h-4 shrink-0 items-center any-pointer-coarse:-ml-3";
 
 /** A whose-turn pill: a non-zero ask count linking to the Inbox narrowed to this agent's asks.
  *  `assignees` is the list's own filter: absent leaves the Inbox's default, the reader's own,
@@ -276,16 +266,14 @@ function AgentRow({
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5">
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 max-md:any-pointer-coarse:gap-x-0">
-          <span
-            className={`${BOX_PLACE} any-pointer-coarse:-mr-2 max-md:any-pointer-coarse:h-11 md:any-pointer-coarse:-mr-4`}
-          >
+          <span className="flex shrink-0 items-center max-md:any-pointer-coarse:me-2 max-md:any-pointer-coarse:h-[min(44px,2.75rem)]">
             <Checkbox
               checked={selected}
               data-agent-select=""
               label={`Select ${label} for broadcast`}
               labelHidden
               onCheckedChange={(checked) => onSelect(checked)}
-              touchSlot
+              pressSquare
             />
           </span>
           {/* The row's toggle keeps the name; `AgentName` draws the running state before it and
@@ -509,32 +497,28 @@ function AgentRowDetails({
           Seen <Timestamp at={new Date(agent.last_seen).toISOString()} />
         </span>
       </div>
-      <ErrorBoundary region="this conversation">
-        <Suspense fallback={null}>
-          <AgentMessageList
-            agent={agent}
-            liveAgents={liveAgents}
-            // The composer answers the quoted message, with the quote at the end of what it holds.
-            onQuoteReply={
-              modes.length === 0 || hold.sending
-                ? undefined
-                : (next, blocks) => {
-                    if (hold.sendingNow()) return;
-                    setReplyTo(next);
-                    quoteInto(sendKey, blocks);
-                  }
-            }
-            onReply={(next) => {
-              if (!hold.sendingNow()) setReplyTo(next);
-            }}
-            // Open means on screen: an expanded row a closed fold or a filter hides is as unseen as
-            // a collapsed one, so it marks nothing read, and showing it again is an open that
-            // freezes its unread set afresh.
-            open={expanded && !hidden}
-            replyDisabled={hold.sending}
-          />
-        </Suspense>
-      </ErrorBoundary>
+      <LateMessageList
+        agent={agent}
+        liveAgents={liveAgents}
+        // The composer answers the quoted message, with the quote at the end of what it holds.
+        onQuoteReply={
+          modes.length === 0 || hold.sending
+            ? undefined
+            : (next, blocks) => {
+                if (hold.sendingNow()) return;
+                setReplyTo(next);
+                quoteInto(sendKey, blocks);
+              }
+        }
+        onReply={(next) => {
+          if (!hold.sendingNow()) setReplyTo(next);
+        }}
+        // Open means on screen: an expanded row a closed fold or a filter hides is as unseen as
+        // a collapsed one, so it marks nothing read, and showing it again is an open that
+        // freezes its unread set afresh.
+        open={expanded && !hidden}
+        replyDisabled={hold.sending}
+      />
       <div data-agent-composer="">
         <AgentMessageComposer
           agent={agent}
@@ -740,25 +724,25 @@ function SelectionHeader({
     () => null
   );
   return (
+    // Reserve 44 px for Clear selection on touch below 1280 px so selecting a row does not
+    // move the list. With a mouse alone, the header stays 32 px from 768 px.
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own.
     <div
-      className={`mb-2 flex min-h-11 items-center gap-x-2 border-x px-3 md:min-h-8 any-pointer-coarse:min-h-11 ${borderTransparent}`}
+      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8 touch-floor:min-h-11"
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={header}
     >
-      <span className={`${BOX_PLACE} any-pointer-coarse:-mr-4`}>
-        <Checkbox
-          aria-describedby={countId}
-          checked={state === "all"}
-          disabled={matching.length === 0}
-          indeterminate={state === "some"}
-          label="Select all matching agents"
-          labelHidden
-          onCheckedChange={() => onToggle()}
-          touchSlot
-        />
-      </span>
+      <Checkbox
+        aria-describedby={countId}
+        checked={state === "all"}
+        disabled={matching.length === 0}
+        indeterminate={state === "some"}
+        label="Select all matching agents"
+        labelHidden
+        onCheckedChange={() => onToggle()}
+        pressSquare
+      />
       <span className={`min-w-0 flex-1 text-xs ${textMutedOnCanvas}`} id={countId}>
         {selectionSummary(selection)}
       </span>
@@ -1118,7 +1102,7 @@ function useGroupingHold(out: boolean): boolean {
 export function AgentsPage(): ReactNode {
   useDocumentTitle("Agents · Dispatch");
   useEffect(() => {
-    agentMessageList.preload().catch(() => undefined);
+    loadMessageList().catch(() => undefined);
   }, []);
   const { agents, current, error, isError, isPending, refilling } = useAgentRows();
   // Which side of Tailwind's `md` the page is on, read once for the list rather than once per

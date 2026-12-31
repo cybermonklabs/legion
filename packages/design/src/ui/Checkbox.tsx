@@ -9,23 +9,21 @@ export type CheckboxProps = Omit<
   "children" | "className" | "nativeButton" | "render" | "style"
 > & {
   readonly label: string;
-  readonly labelHidden?: boolean;
-  readonly touchSlot?: boolean;
   readonly weight?: "normal" | "medium";
-};
-
-const TOUCH_SLOT = "inline-flex shrink-0 items-center justify-center any-pointer-coarse:size-11";
+} & (
+    | { readonly labelHidden: true; readonly pressSquare?: boolean }
+    | { readonly labelHidden?: boolean; readonly pressSquare?: never }
+  );
 
 export function Checkbox({
   label,
   labelHidden = false,
   id,
   onKeyDown,
-  touchSlot = false,
+  pressSquare = false,
   weight = "normal",
   ...props
 }: CheckboxProps) {
-  const slotted = labelHidden && touchSlot;
   const ownId = useId();
   const controlId = id ?? ownId;
   const palette = usePaletteMark();
@@ -34,7 +32,7 @@ export function Checkbox({
       {...props}
       {...palette}
       aria-label={labelHidden ? label : props["aria-label"]}
-      className={`${slotted ? CONTROL_TARGET : "relative"} inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-choice bg-bg text-on-primary disabled:cursor-default disabled:opacity-60 aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary data-[indeterminate]:border-primary data-[indeterminate]:bg-primary`}
+      className={`${pressSquare ? CONTROL_TARGET : "relative"} inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-choice bg-bg text-on-primary disabled:cursor-default disabled:opacity-60 aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary data-[indeterminate]:border-primary data-[indeterminate]:bg-primary`}
       data-checkbox-alone={labelHidden ? "" : undefined}
       data-design-checkbox=""
       data-design-focus=""
@@ -59,7 +57,7 @@ export function Checkbox({
       </BaseCheckbox.Indicator>
     </BaseCheckbox.Root>
   );
-  if (labelHidden) return slotted ? <span className={TOUCH_SLOT}>{box}</span> : box;
+  if (labelHidden) return box;
   return (
     <label
       {...palette}

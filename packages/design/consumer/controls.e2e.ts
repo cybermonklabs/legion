@@ -274,14 +274,24 @@ test.describe("with a touch screen", () => {
     await measureTargets(page);
   });
 
-  test("a checkbox with a hidden label and a touch slot keeps 44 px free, and takes a tap in all of it", async ({
+  test("a checkbox with a hidden label and a press square takes a tap on 44 px, and no room beyond its box", async ({
     page,
   }) => {
     await open(page, 1440);
     const box = page.getByRole("checkbox", { name: "Select INFRA-1" });
     const other = page.getByRole("checkbox", { name: "Select INFRA-2" });
     expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
-    expect(await box.locator("..").boundingBox()).toMatchObject({ height: 44, width: 44 });
+    const inset = await box.evaluate((face) => {
+      const cell = face.closest("td");
+      if (cell === null) throw new Error("the box stands in no cell");
+      const own = face.getBoundingClientRect();
+      return (
+        own.left -
+        cell.getBoundingClientRect().left -
+        parseFloat(getComputedStyle(cell).paddingLeft)
+      );
+    });
+    expect(inset, "the room beside the box in its cell").toBe(0);
     await box.tap({ position: { x: 28, y: 28 } });
     await expect(box).toBeChecked();
     await box.tap({ position: { x: -14, y: -14 } });
