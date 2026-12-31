@@ -45,7 +45,7 @@ func TestDeliveryRankOrderExplainsLinkRemovalAndDoneReopening(t *testing.T) {
 			}
 			patch := func(fields map[string]any) {
 				t.Helper()
-				response := rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+m, fields)
+				response := rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+m, fields)
 				if response.Code != http.StatusOK {
 					t.Fatalf("patch M: %d %s", response.Code, response.Body.String())
 				}
@@ -95,7 +95,7 @@ func TestDeliveryRankOrderHidesPrivateDoneBoundaries(t *testing.T) {
 			q := rig.Issue(t, apitest.PrivateTestProject, "Private done boundary", map[string]any{"blocked_by": []string{n}})
 			behind := rig.Issue(t, apitest.PrivateTestProject, "Behind the private done boundary", map[string]any{"blocked_by": []string{q}})
 			for _, key := range []string{q, behind} {
-				response := rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"})
+				response := rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": "done"})
 				if response.Code != http.StatusOK {
 					t.Fatalf("close %s: %d %s", key, response.Code, response.Body.String())
 				}

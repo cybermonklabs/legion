@@ -26,7 +26,7 @@ func TestAClosesEventCarriesTheRowsFinalClosedAt(t *testing.T) {
 		testserver.SafeHorizon(t, served)
 	}
 	const project = "CLAT"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The stamp of a close"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "The stamp of a close"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Close, then reopen"})
 	apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": "Does the close withdraw this ask?"})
 	settle()

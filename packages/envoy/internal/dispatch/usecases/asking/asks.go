@@ -75,6 +75,10 @@ type Server interface {
 	// nil where that could not be read.
 	Advise(ctx context.Context, tx store.Tx, issue string, who model.Actor, askID, status string) *displaymodel.WriteAdvice
 
+	// KeepOpened keeps what the answer to an opened ask holds beside the ask's row, for a repeat of a
+	// request whose answer was lost. It writes in b, after the other writes of the ask.
+	KeepOpened(ctx context.Context, b *store.WriteBatch, opened Written) error
+
 	// QueueReplies adds to a batch the read of the replies to asks, without what CompleteReplies gives
 	// them. They are there once the batch has closed.
 	QueueReplies(b *store.ReadBatch, ids []string) *Replies
@@ -125,6 +129,8 @@ type Written struct {
 	// Advice is Server.Advise's, for an ask that a session opened on an issue.
 	Advice *displaymodel.WriteAdvice
 	Under  string
+	// Sent is the actor that the request named, or nil.
+	Sent *model.Actor
 }
 
 func (a *Asks) withDocuments(

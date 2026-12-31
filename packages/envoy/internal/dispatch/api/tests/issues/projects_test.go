@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -34,7 +35,7 @@ func TestEveryProjectNamesAPerson(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 
-	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "NAMED", "name": "Named", "default_assignee": " Bob ",
 	}, "alice")
 	if named.Code != http.StatusCreated {
@@ -44,7 +45,7 @@ func TestEveryProjectNamesAPerson(t *testing.T) {
 		t.Fatalf("a create naming a default = %#v, want bob", created)
 	}
 
-	own := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	own := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "OWN", "name": "Own",
 	}, "alice")
 	if own.Code != http.StatusCreated {
@@ -54,7 +55,7 @@ func TestEveryProjectNamesAPerson(t *testing.T) {
 		t.Fatalf("a person's own project = %#v, want it defaulting to alice", created)
 	}
 
-	acting := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
+	acting := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": "ACTS", "name": "Acts for bob", "actor": apitest.SessionActor(),
 	}, testserver.PersonalTokenOwnedBy(t, database, "bob"))
 	if acting.Code != http.StatusCreated {
@@ -64,7 +65,7 @@ func TestEveryProjectNamesAPerson(t *testing.T) {
 		t.Fatalf("a session acting for bob created %#v, want it defaulting to bob", created)
 	}
 
-	nobody := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
+	nobody := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": "NOBODY", "name": "For nobody", "actor": apitest.SessionActor(),
 	})
 	refusal := nobody.Body.String()
@@ -73,14 +74,14 @@ func TestEveryProjectNamesAPerson(t *testing.T) {
 		t.Fatalf("a session acting for nobody and naming none: status=%d body=%s, want 400 INVALID_PROJECT naming default_assignee", nobody.Code, refusal)
 	}
 
-	unknown := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	unknown := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "UNKNOWN", "name": "Unknown", "default_assignee": "mallory",
 	}, "alice")
 	if unknown.Code != http.StatusBadRequest || !strings.Contains(unknown.Body.String(), `"code":"ASSIGNEE_NOT_ALLOWED"`) {
 		t.Fatalf("a create naming a login nobody has signed in with: status=%d body=%s, want 400 ASSIGNEE_NOT_ALLOWED", unknown.Code, unknown.Body.String())
 	}
 
-	unseen := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
+	unseen := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": "UNSEEN", "name": "Acts for mallory", "actor": apitest.SessionActor(),
 	}, testserver.PersonalTokenOwnedBy(t, database, "mallory"))
 	if unseen.Code != http.StatusBadRequest || !strings.Contains(unseen.Body.String(), `"code":"ASSIGNEE_NOT_ALLOWED"`) {
@@ -96,8 +97,8 @@ func TestEveryProjectNamesAPerson(t *testing.T) {
 		t.Fatalf("a refused create stored %d project(s)", refused)
 	}
 
-	cleared := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/NAMED/default-assignee",
-		map[string]any{"assignee": nil}, "alice")
+	cleared := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/NAMED",
+		map[string]any{"default_assignee": ""}, "alice")
 	if cleared.Code != http.StatusBadRequest || !strings.Contains(cleared.Body.String(), `"code":"INVALID_PROJECT"`) {
 		t.Fatalf("clearing a stored default: status=%d body=%s, want 400 INVALID_PROJECT", cleared.Code, cleared.Body.String())
 	}
@@ -125,7 +126,7 @@ func TestASessionBearerCreatesAProject(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": "AGENT", "name": "Agent project", "default_assignee": "alice", "actor": apitest.SessionActor(),
 	})
 	if created.Code != http.StatusCreated {
@@ -150,15 +151,15 @@ func TestASessionBearerCreatesAProject(t *testing.T) {
 		t.Fatalf("project.created actor = %s, want the creating session", actor)
 	}
 
-	listed := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/projects", nil)
+	listed := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/projects", nil)
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list projects: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	projects := apitest.DecodeBody[[]projectResponse](t, listed)
+	projects := apitest.DecodeBody[core.PageForTest[projectResponse]](t, listed).Items
 	if len(projects) != 1 || projects[0].Key != "AGENT" || projects[0].Name != "Agent project" {
 		t.Fatalf("listed projects = %#v, want the session's AGENT", projects)
 	}
-	if listedProjects := apitest.DecodeBody[[]map[string]any](t, listed); len(listedProjects) != 1 {
+	if listedProjects := apitest.DecodeBody[core.PageForTest[map[string]any]](t, listed).Items; len(listedProjects) != 1 {
 		t.Fatalf("listed projects = %#v, want one", listedProjects)
 	} else if _, carried := listedProjects[0]["default_assignee"]; carried {
 		t.Fatalf("the project list carried default_assignee: %s", listed.Body.String())
@@ -171,7 +172,7 @@ func TestCreatingATakenProjectKeyIsRefusedForABearerAndACookie(t *testing.T) {
 	apitest.SeedPeople(t, database, "alice@d.example")
 	handler, _, _, withCookie, _ := testserver.NewCookieServerOn(t, database, 0)
 
-	if first := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
+	if first := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": "TAKEN", "name": "First", "default_assignee": "alice@d.example", "actor": apitest.SessionActor(),
 	}); first.Code != http.StatusCreated {
 		t.Fatalf("create TAKEN: status=%d body=%s", first.Code, first.Body.String())
@@ -180,18 +181,18 @@ func TestCreatingATakenProjectKeyIsRefusedForABearerAndACookie(t *testing.T) {
 		caller   string
 		response *httptest.ResponseRecorder
 	}{
-		{"bearer", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
+		{"bearer", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]any{
 			"key": "TAKEN", "name": "Again", "default_assignee": "alice@d.example", "actor": apitest.SessionActor(),
 		})},
-		{"cookie", withCookie(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TAKEN", "name": "Again"})},
+		{"cookie", withCookie(http.MethodPost, "/api/v2/projects", map[string]string{"key": "TAKEN", "name": "Again"})},
 	} {
 		if attempt.response.Code != http.StatusConflict || !strings.Contains(attempt.response.Body.String(), `"code":"PROJECT_EXISTS"`) {
 			t.Fatalf("a %s creating a taken key: status=%d body=%s", attempt.caller, attempt.response.Code, attempt.response.Body.String())
 		}
 	}
 
-	listed := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/projects", nil)
-	projects := apitest.DecodeBody[[]projectResponse](t, listed)
+	listed := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/projects", nil)
+	projects := apitest.DecodeBody[core.PageForTest[projectResponse]](t, listed).Items
 	if len(projects) != 1 || projects[0].Name != "First" {
 		t.Fatalf("listed projects = %#v, want TAKEN still named First", projects)
 	}
@@ -204,7 +205,7 @@ func TestEveryRouteRefusesABadProjectKeyInOneWording(t *testing.T) {
 		name, method, target, code string
 		body                       any
 	}{
-		{"create project", http.MethodPost, "/api/v1/projects", "INVALID_PROJECT", map[string]string{"key": "bad", "name": "Bad"}},
+		{"create project", http.MethodPost, "/api/v2/projects", "INVALID_PROJECT", map[string]string{"key": "bad", "name": "Bad"}},
 		{"create issue", http.MethodPost, "/api/v1/issues", "INVALID_ISSUE", map[string]string{"project": "bad", "title": "Title"}},
 		{"search", http.MethodGet, "/api/v1/search?q=ok&project=bad", "INVALID_PROJECT", nil},
 		{"related-item check", http.MethodGet, "/api/v1/projects/bad/related?title=ok", "INVALID_PROJECT", nil},
@@ -252,10 +253,10 @@ func TestAnInvalidProjectIsRefusedForABearerAndAPerson(t *testing.T) {
 				caller   string
 				response *httptest.ResponseRecorder
 			}{
-				{"bearer", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
-					"key": input.key, "name": input.projectName, "actor": apitest.SessionActor(),
+				{"bearer", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]any{
+					"key": input.key, "name": input.projectName, "default_assignee": "alice", "actor": apitest.SessionActor(),
 				})},
-				{"person", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+				{"person", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 					"key": input.key, "name": input.projectName,
 				}, "alice")},
 			} {
@@ -286,14 +287,14 @@ func TestAVisibleNameWithFormatCharactersIsAcceptedForABearerAndAPerson(t *testi
 		"🫩",
 		"Team 🫩",
 	} {
-		bearer := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
+		bearer := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]any{
 			"key": fmt.Sprintf("VISB%d", index), "name": name,
 			"default_assignee": "alice", "actor": apitest.SessionActor(),
 		})
 		if bearer.Code != http.StatusCreated {
 			t.Errorf("a bearer creating name %q: status=%d body=%s, want 201", name, bearer.Code, bearer.Body.String())
 		}
-		person := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		person := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": fmt.Sprintf("VISP%d", index), "name": name,
 		}, "alice")
 		if person.Code != http.StatusCreated {
@@ -316,12 +317,12 @@ func TestACodePointGoLeavesUnassignedIsVisibleForABearerAndAPerson(t *testing.T)
 	}
 	handler := testserver.NewTestHandler(t)
 	name := string(unassigned)
-	if bearer := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
+	if bearer := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": "UNASB", "name": name, "default_assignee": "alice", "actor": apitest.SessionActor(),
 	}); bearer.Code != http.StatusCreated {
 		t.Errorf("a bearer creating name U+%04X: status=%d body=%s, want 201", unassigned, bearer.Code, bearer.Body.String())
 	}
-	if person := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if person := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "UNASP", "name": name,
 	}, "alice"); person.Code != http.StatusCreated {
 		t.Errorf("a person creating name U+%04X: status=%d body=%s, want 201", unassigned, person.Code, person.Body.String())
@@ -338,10 +339,10 @@ func TestAProjectNameOverTheCapIsCapExceededForABearerAndAPerson(t *testing.T) {
 		{"bearer", "CAPB", func(body map[string]any) *httptest.ResponseRecorder {
 			body["actor"] = apitest.SessionActor()
 			body["default_assignee"] = "alice"
-			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/projects", body)
+			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/projects", body)
 		}},
 		{"person", "CAPP", func(body map[string]any) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", body, "alice")
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", body, "alice")
 		}},
 	} {
 		for name, test := range apitest.OverCapCases(contracts.ProjectNameMax) {
@@ -359,32 +360,78 @@ func TestListProjectsIncludesCreatedAt(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects", nil, "alice")
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects", nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list projects: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	projects := apitest.DecodeBody[[]projectResponse](t, listed)
+	projects := apitest.DecodeBody[core.PageForTest[projectResponse]](t, listed).Items
 	if len(projects) != 1 || projects[0].Key != "CORE" || projects[0].CreatedAt == "" {
 		t.Fatalf("listed projects: got %#v", projects)
 	}
 }
 
+func TestProjectListsDropAProjectAfterItsDirectGrantIsRemoved(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	const reader = "reader@example.com"
+	for _, key := range []string{"HID", "OPEN"} {
+		apitest.WantStatus(t, "create "+key, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
+			map[string]string{"key": key, "name": key}, "alice"), http.StatusCreated)
+	}
+	apitest.SeedExec(t, database, "give the reader its only access to HID", `
+		update projects set visibility = 'private' where key = 'HID';
+		insert into project_access (project_key, principal_kind, principal, added_by)
+		values ('HID', 'person', 'reader@example.com', '{"kind":"user","id":"alice"}')`)
+	read := func(login string, keys []string) {
+		t.Helper()
+		same := func(listed []projectResponse, want []string) {
+			t.Helper()
+			if len(listed) != len(want) {
+				t.Fatalf("%s sees %+v, want %v", login, listed, want)
+			}
+			for i, key := range want {
+				if listed[i].Key != key {
+					t.Fatalf("%s sees %+v, want %v", login, listed, want)
+				}
+			}
+		}
+		v1 := apitest.WantStatus(t, "read the v1 project list",
+			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects", nil, login), http.StatusOK)
+		same(apitest.DecodeBody[[]projectResponse](t, v1), keys)
+		v2 := apitest.WantStatus(t, "read the v2 first page",
+			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects?limit=1", nil, login), http.StatusOK)
+		page := apitest.DecodeBody[struct {
+			Items []projectResponse `json:"items"`
+			Total int               `json:"total"`
+		}](t, v2)
+		same(page.Items, keys[:1])
+		if page.Total != len(keys) {
+			t.Fatalf("%s sees total %d, want %d", login, page.Total, len(keys))
+		}
+	}
+	read(reader, []string{"HID", "OPEN"})
+	apitest.WantStatus(t, "remove the reader's direct grant", apitest.DispatchRequest(t, handler,
+		http.MethodDelete, "/api/v2/projects/HID/access/persons/reader%40example.com", nil, "alice"), http.StatusOK)
+	read(reader, []string{"OPEN"})
+	read("alice", []string{"HID", "OPEN"})
+}
+
 func TestProjectAndSettingsMutationsAppendLiveEvents(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/CORE/default-repository", map[string]string{
-		"repo": "owner/repo",
+	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/CORE", map[string]string{
+		"default_repository": "owner/repo",
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("set the default repository: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -448,7 +495,7 @@ func TestProjectAndSettingsMutationsAppendLiveEvents(t *testing.T) {
 func TestListProjectsCountsOpenAsksOnIssuesAndDocuments(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -498,11 +545,11 @@ func TestListProjectsCountsOpenAsksOnIssuesAndDocuments(t *testing.T) {
 		t.Fatalf("close issue: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects", nil, "alice")
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects", nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list projects: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	projects := apitest.DecodeBody[[]model.Project](t, listed)
+	projects := apitest.DecodeBody[core.PageForTest[model.Project]](t, listed).Items
 	if len(projects) != 1 || projects[0].Key != "CORE" || projects[0].OpenAsks != 2 {
 		t.Fatalf("listed projects = %#v, want CORE with two open asks", projects)
 	}

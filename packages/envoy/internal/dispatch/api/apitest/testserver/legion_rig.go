@@ -114,13 +114,13 @@ func (rig *LegionStatusRig) Issue(t *testing.T, labels []string, parent, status 
 	if parent != "" {
 		body["parent"] = parent
 	}
-	created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body)
+	created := rig.AsPerson(t, http.MethodPost, "/api/v2/issues", body)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("make an issue as a person: status=%d body=%s", created.Code, created.Body.String())
 	}
 	key := apitest.DecodeBody[model.Issue](t, created).Key
 	if status != "" && status != model.IssueStatusTriage {
-		if moved := rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": status}); moved.Code != http.StatusOK {
+		if moved := rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": status}); moved.Code != http.StatusOK {
 			t.Fatalf("move %s to %s as a person: status=%d body=%s", key, status, moved.Code, moved.Body.String())
 		}
 	}
