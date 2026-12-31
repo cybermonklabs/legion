@@ -44,9 +44,9 @@ export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
 
 export interface ReturnTarget {
   readonly element: HTMLElement;
-  readonly fromPlace: () => void;
+  readonly fromPlace: (within: Element | null) => boolean;
   readonly readLoss: (() => boolean) | null;
-  readonly row: HTMLElement | null | undefined;
+  readonly row: HTMLElement | null;
 }
 
 function returnTarget(element: HTMLElement): ReturnTarget {
@@ -54,14 +54,8 @@ function returnTarget(element: HTMLElement): ReturnTarget {
     element,
     fromPlace: returnFromPlaceOf(element),
     readLoss: focusLossOwnerOf(element),
-    row: element.parentElement?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`),
+    row: element.parentElement?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`) ?? null,
   };
-}
-
-export function focusReturnTarget({ element, fromPlace, row }: ReturnTarget): void {
-  if (element.isConnected) element.focus({ preventScroll: true });
-  else if (row?.isConnected === true) row.focus({ preventScroll: true });
-  else fromPlace();
 }
 
 export function pressedControl(): ReturnTarget | null {
@@ -88,6 +82,26 @@ export function dialogOpenWithin(layers: Iterable<Element | null>): boolean {
     for (const container of focusRecords.keys()) if (layer.contains(container)) return true;
   }
   return false;
+}
+
+function openDialog(): HTMLElement | null {
+  const modal = innermostModal();
+  return modal !== null && focusRecords.has(modal) ? modal : null;
+}
+
+export function focusReturnTarget(target: ReturnTarget | null): void {
+  const modal = openDialog();
+  const kept = [target?.element, target?.row].find(
+    (element) =>
+      element?.isConnected === true && (modal === null || dialogOwnsFocus(modal, element))
+  );
+  if (kept != null) kept.focus({ preventScroll: true });
+  else if (target?.fromPlace(modal) === true) return;
+  else if (modal === null) {
+    if (target === null) document.body.focus({ preventScroll: true });
+  } else if (!dialogOwnsFocus(modal, document.activeElement)) {
+    firstFieldOf(modal)?.focus({ preventScroll: true });
+  }
 }
 
 function takeOverTargetOfInner(
@@ -131,6 +145,10 @@ function ownField(container: HTMLElement): HTMLElement | undefined {
     (other) => other !== container && container.contains(other)
   );
   return firstFocusableIn(container, (control) => !inner.some((other) => other.contains(control)));
+}
+
+function firstFieldOf(container: HTMLElement): HTMLElement | undefined {
+  return focusRecords.get(container)?.namedField?.current ?? ownField(container);
 }
 
 function giveBackToField(container: HTMLElement, field: HTMLElement): void {
@@ -239,14 +257,10 @@ function stopBeingFocusable(container: HTMLElement, record: FocusRecord): void {
   record.madeFocusable = false;
 }
 
-function focusFieldNextFrame(
-  container: HTMLElement,
-  record: FocusRecord,
-  initialFocusRef: RefObject<HTMLElement | null> | undefined
-): () => void {
+function focusFieldNextFrame(container: HTMLElement, record: FocusRecord): () => void {
   const frame = window.requestAnimationFrame(() => {
     record.firstFramePending = false;
-    const field = initialFocusRef?.current ?? ownField(container);
+    const field = firstFieldOf(container);
     if (field === undefined) return;
     const active = document.activeElement;
     if (
@@ -275,7 +289,7 @@ function giveFocusBack(
         : returnTarget(override);
   if (handOverFocus(container, giveBackTo) || override === null) return;
   if (override !== undefined) {
-    override.focus({ preventScroll: true });
+    focusReturnTarget(giveBackTo);
     return;
   }
   const opener = giveBackTo?.element;
@@ -292,23 +306,10 @@ function giveFocusBack(
       return;
     }
   }
-  if (giveBackTo === null) {
-    document.body.focus({ preventScroll: true });
-    return;
-  }
   focusReturnTarget(giveBackTo);
-  if (container !== null && document.activeElement === opener) {
-    armHeldControl(giveBackTo.element, container);
+  if (container !== null && opener !== undefined && document.activeElement === opener) {
+    armHeldControl(opener, container);
   }
-}
-
-function focusOpenDialog(): void {
-  const modal = innermostModal();
-  const record = modal === null ? undefined : focusRecords.get(modal);
-  if (modal === null || record === undefined || dialogOwnsFocus(modal, document.activeElement)) {
-    return;
-  }
-  (record.namedField?.current ?? ownField(modal))?.focus({ preventScroll: true });
 }
 
 export interface UseDialogOptions {
@@ -361,9 +362,7 @@ export function useDialog<T extends HTMLElement>({
     const container = containerRef.current;
     const record = focusRecord.current;
     const dropFrame =
-      container === null || record === null
-        ? undefined
-        : focusFieldNextFrame(container, record, initialFocusRef);
+      container === null || record === null ? undefined : focusFieldNextFrame(container, record);
 
     const releaseModal = container === null ? undefined : holdModal(container);
 
@@ -398,11 +397,9 @@ export function useDialog<T extends HTMLElement>({
       releaseModal?.();
       container?.removeEventListener("keydown", handleTab);
       if (container !== null && record !== null) stopBeingFocusable(container, record);
-      const override = restoreFocusToRef.current?.();
-      giveFocusBack(container, record, override);
-      if (override !== null) focusOpenDialog();
+      giveFocusBack(container, record, restoreFocusToRef.current?.());
     };
-  }, [open, initialFocusRef]);
+  }, [open]);
 
   return { containerRef };
 }
@@ -460,15 +457,12 @@ export function usePackageDialog({
       return;
     }
     const record = focusRecord.current;
-    const dropFrame =
-      record === null ? undefined : focusFieldNextFrame(container, record, initialFocusRef);
+    const dropFrame = record === null ? undefined : focusFieldNextFrame(container, record);
     return () => {
       dropFrame?.();
-      if (awayRef.current) return;
-      giveFocusBack(container, record, undefined);
-      focusOpenDialog();
+      if (!awayRef.current) giveFocusBack(container, record, undefined);
     };
-  }, [container, initialFocusRef]);
+  }, [container]);
 
   return {
     popup: {

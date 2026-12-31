@@ -2,13 +2,13 @@ import { Button, dialogBackdropLook, dialogLook, innermostModal } from "@legion/
 import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { focusLost, LONE_MODIFIERS } from "../../components/focus-place";
+import { focusLost } from "../../components/focus-place";
 import { loadPanelParts } from "../../components/panel-parts-store";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
 import type { AppDialogProps } from "./AppDialogBody";
-import { DIALOG_SCOPE, takesText, useKeymapScope } from "./keymap";
+import { DIALOG_SCOPE, MODIFIER_KEYS, takesText, useKeymapScope } from "./keymap";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 import { focusReturnTarget, type ReturnTarget, useDialog } from "./useDialog";
 
@@ -58,7 +58,7 @@ export function WaitingDialog({
       onClose();
       return;
     }
-    if (LONE_MODIFIERS[event.key] === true || event.key === "Tab") return;
+    if (MODIFIER_KEYS[event.key] === true || event.key === "Tab") return;
     if (event.key !== "Escape") {
       if (event.target !== document.body) moveOn(event);
       return;
@@ -66,7 +66,7 @@ export function WaitingDialog({
     if (inputMethodKey(event)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (document.activeElement === null || !takesText(document.activeElement)) focusOpener();
+    focusOpener();
     onClose();
   });
 

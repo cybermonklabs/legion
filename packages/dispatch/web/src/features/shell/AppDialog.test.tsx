@@ -70,6 +70,7 @@ function OtherDialog({ onClose }: { onClose: () => void }) {
       <button onClick={onClose} type="button">
         Other action
       </button>
+      <button type="button">Other choice</button>
     </div>
   );
 }
@@ -170,14 +171,32 @@ test("a reader who only went on with Tab gets the dialog, and its close gives th
 
 test("Escape before the code has come takes the press back, and nothing opens as it comes", async () => {
   const { opener, user } = openPage();
+  const heard: string[] = [];
+  screen.getByRole("main").addEventListener("keydown", ({ key }) => heard.push(key));
   await user.click(opener);
   await user.tab();
   await user.keyboard("{Escape}");
   expect(waiting()).toBeNull();
   expect(opener).toHaveFocus();
+  expect(heard).toEqual(["Tab"]);
 
   await arrives();
   expect(dialog()).toBeNull();
+});
+
+test("Escape after Back and Forward takes the press back also from a text field, as it closes the open dialog", async () => {
+  const user = userEvent.setup();
+  render(<RenameInAPanel />);
+  const opener = screen.getByRole("button", { name: "Rename…" });
+  await user.click(opener);
+  moveInHistory();
+  await waitFor(() => expect(waiting()).toBeNull());
+  await user.click(screen.getByRole("textbox", { name: "Search" }));
+  moveInHistory();
+  await waitFor(() => expect(waiting()).not.toBeNull());
+  await user.keyboard("{Escape}");
+  expect(waiting()).toBeNull();
+  expect(opener).toHaveFocus();
 });
 
 test("Escape that an input method takes leaves the press as it is", async () => {
@@ -321,6 +340,7 @@ for (const [where, listTakesLostFocus] of [
       window.dispatchEvent(new Event("resize"));
     });
     expect(document.body).toHaveFocus();
+    await user.keyboard("a");
 
     await arrives();
     expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
@@ -461,6 +481,7 @@ function RenameInAPanel({ drawsAnew = false }: { drawsAnew?: boolean }) {
         <button onClick={() => setOther(true)} type="button">
           Open the other
         </button>
+        <input aria-label="Search" />
       </main>
       {other ? <OtherDialog onClose={() => setOther(false)} /> : null}
     </KeymapProvider>
@@ -568,3 +589,26 @@ for (const [closed, left] of [
     expect(left === "Rename" ? field : action).toHaveFocus();
   });
 }
+
+test("Escape after Forward, with a dialog opened meanwhile, ends the wait and leaves the focus where it is in that dialog", async () => {
+  const user = userEvent.setup();
+  render(<RenameInAPanel />);
+  await user.click(screen.getByRole("button", { name: "Rename…" }));
+  moveInHistory();
+  await waitFor(() => expect(waiting()).toBeNull());
+  await user.click(screen.getByRole("button", { name: "Open the other" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Other action" })).toHaveFocus());
+  await user.tab();
+  const choice = screen.getByRole("button", { name: "Other choice" });
+  expect(choice).toHaveFocus();
+  moveInHistory();
+  await waitFor(() => expect(waiting()).not.toBeNull());
+
+  await user.keyboard("{Escape}");
+  expect(waiting()).toBeNull();
+  expect(choice).toHaveFocus();
+  await arrives();
+  expect(dialog()).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog", { name: "Other" })).toBeNull();
+});

@@ -1368,7 +1368,7 @@ async function closeFixture(
     projectDocument?: boolean;
     automaticOpen?: boolean;
     path?: string;
-    pressLeaves?: "outside" | "card" | "nothing" | "Details";
+    pressLeaves?: "outside" | "panel" | "card" | "nothing" | "Details";
   } = {}
 ) {
   const details = site === "Details" || inDetails;
@@ -1424,7 +1424,9 @@ async function closeFixture(
     const card = await screen.findByTestId(`margin-comment-${comment.id}`);
     const toggle = within(card).getByRole("button", { expanded: false });
     act(() => {
-      persistentOpener.focus();
+      if (pressLeaves === "panel") {
+        screen.getByRole("button", { name: /^Close review panel/ }).focus();
+      } else persistentOpener.focus();
       if (pressLeaves === "card") toggle.focus();
       else if (pressLeaves === "nothing") persistentOpener.blur();
       else if (pressLeaves === "Details") screen.getByTestId("desktop-margin-shell").focus();
@@ -1658,7 +1660,7 @@ for (const close of ["Close", "backdrop", "drag", "Escape"] as const) {
 
 for (const close of ["Back", "Escape", "Cancel reply"] as const) {
   test(`the reader's Thread ${close} keeps its return`, async () => {
-    const fixture = await closeFixture("Thread");
+    const fixture = await closeFixture("Thread", { pressLeaves: "panel" });
     try {
       if (close === "Escape") await fixture.user.keyboard("{Escape}");
       else {
@@ -1669,7 +1671,7 @@ for (const close of ["Back", "Escape", "Cancel reply"] as const) {
         `${close} left the Thread open`
       ).toBeNull();
       expect(document.activeElement, `the reader's ${close} lost the Thread return`).toBe(
-        fixture.opener
+        cardButton()
       );
     } finally {
       fixture.restore();
@@ -1813,7 +1815,7 @@ for (const site of ["Review panel", "Thread"] as const) {
 
 for (const site of ["Review panel", "Thread", "Details"] as const) {
   test(`a real viewport crossing keeps ${site}'s return`, async () => {
-    const fixture = await closeFixture(site);
+    const fixture = await closeFixture(site, { pressLeaves: "panel" });
     try {
       act(() => {
         fixture.field.blur();
@@ -1824,7 +1826,7 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
         "the breakpoint left modal behavior active"
       ).toBeNull();
       expect(document.activeElement, `the viewport crossing lost ${site}'s return`).toBe(
-        fixture.opener
+        site === "Thread" ? cardButton() : fixture.opener
       );
     } finally {
       fixture.restore();
@@ -1861,7 +1863,7 @@ test("a reader link in Details' portal closes the phone dialog and keeps its ret
 });
 
 test("the reader's Discard draft closes the phone Thread and keeps its return", async () => {
-  const fixture = await closeFixture("Thread");
+  const fixture = await closeFixture("Thread", { pressLeaves: "panel" });
   const send = spyOn(api, "createComment").mockRejectedValue(
     new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
   );
@@ -1877,7 +1879,7 @@ test("the reader's Discard draft closes the phone Thread and keeps its return", 
       "Discard left the Thread open"
     ).toBeNull();
     expect(document.activeElement, "the reader's Discard draft lost the Thread return").toBe(
-      fixture.opener
+      cardButton()
     );
   } finally {
     fixture.restore();
