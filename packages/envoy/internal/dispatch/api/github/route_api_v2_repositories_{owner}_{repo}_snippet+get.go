@@ -3,6 +3,7 @@ package github
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -23,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				"the claim of the connection, then the rotated sealed token pair, reconnect_required with both tokens removed, or the claim's release where GitHub spent nothing. " +
 				"No read-only token reaches the refresh: snippetReader links a verified browser person's account alone."},
 		Description: "Read the lines of a GitHub file link as snippet {commit, path, lines}, or snippet null. " +
-			"blob contains the ref and path. A full hexadecimal ref of 40 digits, or 64 for a SHA-256 repository, names a commit. Other refs use the shortest " +
+			"blob contains the ref and path. A ref of " + commitid.Words + ", names a commit, and uppercase digits are read as lowercase. Other refs use the shortest " +
 			"split that resolves to a commit containing the file, including branch names with slashes. " +
 			"One GraphQL request resolves all candidates and reads repository identity, visibility and file bytes together. " +
 			"from and to count lines from 1. Omit to for one line. " +

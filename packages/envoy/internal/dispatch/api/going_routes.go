@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -337,6 +336,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	after := goingResumeFrom(r)
+	r = core.ObserveAndClearAuthTime(r)
 	var answer *core.GoingAnswerTree
 	read := after
 	if texttrees.Wanted(r) {
@@ -346,8 +346,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	stream := http.NewResponseController(w)
-	if err := stream.Flush(); err != nil {
+	if err := http.NewResponseController(w).Flush(); err != nil {
 		return
 	}
 
@@ -382,28 +381,25 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			}
 			state.Withdrawn = !visible
 		}
+		if s.CallerStillResolves(r) != nil {
+			return
+		}
 		if state.Withdrawn {
 			ending, err := s.goingWithdrawal(ctx, id, state)
 			if err != nil {
 				slog.Warn("dispatch going: end a withdrawn run", "request", id, "error", err)
 				return
 			}
-			if after < ending.Sequence && writeGoingFrame(w, ending) == nil {
-				_ = stream.Flush()
+			if after < ending.Sequence {
+				s.sendGoingFrame(w, r, ending)
 			}
 			return
 		}
 		for _, frame := range frames {
-			if err := writeGoingFrame(w, frame); err != nil {
+			if !s.sendGoingFrame(w, r, frame) || frame.Event.Terminal() {
 				return
 			}
 			after = frame.Sequence
-			if err := stream.Flush(); err != nil {
-				return
-			}
-			if frame.Event.Terminal() {
-				return
-			}
 		}
 		switch {
 		case state.Terminal > 0:
@@ -431,13 +427,11 @@ func goingResumeFrom(r *http.Request) int {
 	return resume
 }
 
-func writeGoingFrame(w http.ResponseWriter, frame core.GoingEvent) error {
+const goingFrameLines = "id: %d\nevent: %s\ndata: %s\n\n"
+
+func (s *server) sendGoingFrame(w http.ResponseWriter, r *http.Request, frame core.GoingEvent) bool {
 	data, err := json.Marshal(frame.Event.Data)
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Event.Name, data)
-	return err
+	return err == nil && s.sendFrame(w, r, goingFrameLines, frame.Sequence, frame.Event.Name, data)
 }
 
 func writeGoingRequestNotFound(w http.ResponseWriter, r *http.Request) {
