@@ -3085,14 +3085,21 @@ func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.Outb
 	if payload.Op != "start" || payload.Task == "" || payload.PlanTask == "" || payload.Entry <= 0 || payload.Phase == "" ||
 		payload.Role == claim.RoleArchitect || payload.Role == claim.RoleMerger || payload.OwnerStep != nil ||
 		!workflowStart(payload) || payload.Phase == phase.Retro || payload.RetroRun != 0 || payload.RetroWake || payload.AfterSignOff ||
-		payload.WaitID != "" || payload.WakeKind != "" || payload.News || payload.ResumeTask || payload.ResendEntry ||
+		payload.WaitID != "" || payload.WakeKind != "" || payload.News || payload.ResumeTask ||
 		payload.FreshSession || payload.Relaunch || payload.RuleResume || payload.Readmission != nil {
 		return false, nil
 	}
-	ready, err := store.ReadOnly(ctx, r.pool, "read the imported task of an older worker start", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var ready bool
+	type startHandOff struct{ handed, ready bool }
+	start, err := store.ReadOnly(ctx, r.pool, "read the imported task of an older worker start", func(ctx context.Context, tx pgx.Tx) (startHandOff, error) {
+		var start startHandOff
 		err := tx.QueryRow(ctx, `
-			select i.imported_at is not null and i.pending_run is null
+			select not $9::boolean or exists (
+					select from jsonb_array_elements(i.legacy->'runs') run
+					join jsonb_array_elements(i.legacy->'claims') worker on worker->>'token' = run->>'claim'
+					where run->'generation' = to_jsonb($2::bigint) and run->>'task' = $5 and run->>'kind' = 'step' and run->>'run' = 'open'
+						and run->'entry' = to_jsonb($7::bigint) and ($8::text = '' or run->>'claim' = $8) and worker->>'state' = 'failed'
+				),
+				i.imported_at is not null and i.pending_run is null
 				and (i.receipt->>'import_id' = i.import_id::text) is true
 				and (i.receipt->>'plan_id' = i.payload->'plan'->>'id') is true
 				and not exists (select from task_workflow_import_reports r where r.issue = i.issue and r.receipt is null)
@@ -3111,8 +3118,9 @@ func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.Outb
 			where i.issue = $1 and i.generation = $2::bigint and exists (
 				select from jsonb_array_elements(i.legacy->'outbox') archived
 				where archived->'id' = to_jsonb($3::bigint) and archived->>'kind' = 'supervise' and archived->'payload' = $4::jsonb
-			)`, row.Issue, int64(payload.Generation), row.ID, row.Payload, payload.PlanTask, string(payload.Role), payload.Entry, string(payload.Claim)).Scan(&ready)
-		return ready, err
+			)`, row.Issue, int64(payload.Generation), row.ID, row.Payload, payload.PlanTask, string(payload.Role), payload.Entry, string(payload.Claim),
+			payload.ResendEntry).Scan(&start.handed, &start.ready)
+		return start, err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -3120,7 +3128,10 @@ func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.Outb
 	if err != nil {
 		return true, err
 	}
-	if !ready {
+	if !start.handed {
+		return false, nil
+	}
+	if !start.ready {
 		return true, wait.Routine(wait.Errorf("archived start %d waits for the task import and reports of %s", row.ID, row.Issue))
 	}
 	if r.readAffectedIssue == nil {
