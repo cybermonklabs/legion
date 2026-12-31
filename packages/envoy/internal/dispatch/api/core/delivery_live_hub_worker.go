@@ -173,6 +173,9 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 			err, refused = unchecked, false
 		}
 	}
+	if cause == deliveryCauseChange && spec.kind == deliveryLiveTimeline {
+		time.Sleep(2 * time.Second)
+	}
 	now := h.Clock.Now()
 	h.mu.Lock()
 	view.computing, view.readingSeq = false, 0
