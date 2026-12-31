@@ -3,7 +3,7 @@ import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import { issueAsksQuery, issueDocumentAsksQuery, issueOpenAsksQuery } from "../../api/queries";
-import { DispatchQueryClient, readFailed } from "../../api/query-client";
+import { DispatchQueryClient, useFailedRead } from "../../api/query-client";
 import type { AskWithTrees } from "../../api/types";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
@@ -76,6 +76,8 @@ export function useAnsweredAsks(
     ...freshness,
     notifyOnChangeProps: "all",
   });
+  const scopedFailed = useFailedRead(scopedKey) !== undefined;
+  const everyFailed = useFailedRead(everyKey) !== undefined;
   const scopedAsks = query.data ?? NO_ASKS;
   const everyAsk = pinnedRead === undefined ? undefined : every.data;
   const readTime = (read: AsksRead | undefined) =>
@@ -155,14 +157,13 @@ export function useAnsweredAsks(
     [all, artifactID, owner?.kind]
   );
 
-  const scopedFailed = readFailed(client, scopedKey);
   const pinnedQuery =
     pinnedRead !== undefined
       ? every
       : pinned && issueKey !== undefined && read.everyAskAtOnce
         ? query
         : undefined;
-  const pinnedFailed = pinnedRead === undefined ? scopedFailed : readFailed(client, everyKey);
+  const pinnedFailed = pinnedRead === undefined ? scopedFailed : everyFailed;
   const pinnedAsksStatus: PinnedAsksStatus | undefined =
     pinnedQuery === undefined
       ? undefined

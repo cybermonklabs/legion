@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
@@ -206,7 +208,7 @@ const latticePublished = "legion-published"
 
 // RecordLatticePublish keeps the GitHub head paired with the native commit in the saved repository.
 func RecordLatticePublish(repo, git, native string) error {
-	if len(git) != 40 || !commitID.MatchString(git) || len(native) != 64 || !commitID.MatchString(native) {
+	if len(git) != 40 || !commitid.Valid(git) || len(native) != 64 || !commitid.Valid(native) {
 		return errors.New("Lattice publish did not yield a pair of full Git and native commit ids")
 	}
 	root, err := os.OpenRoot(repo)
@@ -230,7 +232,7 @@ func RecordLatticePublish(repo, git, native string) error {
 
 // LatticePublishedCommits reads the native commits recorded for an exact GitHub head.
 func LatticePublishedCommits(repo, git string) ([]string, error) {
-	if len(git) != 40 || !commitID.MatchString(git) {
+	if len(git) != 40 || !commitid.Valid(git) {
 		return nil, fmt.Errorf("%q is not a full GitHub commit id", git)
 	}
 	root, err := os.OpenRoot(repo)
@@ -253,7 +255,7 @@ func LatticePublishedCommits(repo, git string) ([]string, error) {
 	var ids []string
 	for _, entry := range entries {
 		id := entry.Name()
-		if !entry.Type().IsRegular() || len(id) != 64 || !commitID.MatchString(id) {
+		if !entry.Type().IsRegular() || len(id) != 64 || !commitid.Valid(id) {
 			return nil, fmt.Errorf("invalid published Lattice commit entry %q for %s", id, git)
 		}
 		ids = append(ids, id)
@@ -338,7 +340,7 @@ func (r jjRead) mapLatticeIDs(from string, ids []string) ([]string, error) {
 	}
 	for i, line := range lines {
 		fields := strings.Fields(line)
-		if len(fields) != 2 || fields[0] != ids[i] || (fields[1] != "-" && (len(fields[1]) != wantLength || !commitID.MatchString(fields[1]))) {
+		if len(fields) != 2 || fields[0] != ids[i] || (fields[1] != "-" && (len(fields[1]) != wantLength || !commitid.Valid(fields[1]))) {
 			return nil, fmt.Errorf("invalid Lattice identifier mapping for %s: %q", ids[i], line)
 		}
 		if fields[1] != "-" {
@@ -474,7 +476,7 @@ func recoverLatticeTask(ctx, checkout context.Context, run Runner, issue, task W
 		if saved == "" {
 			return false, nil
 		}
-		if !commitID.MatchString(saved) {
+		if !commitid.Valid(saved) {
 			return false, fmt.Errorf("jj answered %q for the saved working copy of %s, not a commit id", saved, task.Dir)
 		}
 		if err := createFile(marker, saved); err != nil {
@@ -483,7 +485,7 @@ func recoverLatticeTask(ctx, checkout context.Context, run Runner, issue, task W
 	} else if err != nil {
 		return false, err
 	}
-	if !commitID.MatchString(saved) {
+	if !commitid.Valid(saved) {
 		return false, fmt.Errorf("the saved working copy marker %s does not name a commit id", marker)
 	}
 	revision := byCommitID(saved)
