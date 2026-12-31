@@ -352,22 +352,19 @@ func readableKeptNames(ctx context.Context, tx pgx.Tx, caller model.Actor, place
 	return readable, nil
 }
 
-// keptAnswerFor is a kept answer less the hidden issues that its own members name, and a kept review of a run's plan as a
-// fresh read of the plan shows it. It reads the caller's sight where no gate has, as none does for a route of the caller's
-// own things such as the review. What the stored answer has behind its last brace stays, since the encoder of a cut one
-// leaves it out and the repeat would tell by that that it was cut.
+// keptAnswerFor is a kept answer less the hidden issues that its own members name. What the stored answer has behind its
+// last brace stays, since the encoder of a cut one leaves it out and the repeat would tell by that that it was cut.
 func (s *server) keptAnswerFor(r *http.Request, held core.HeldRequestKey) ([]byte, error) {
-	stored := held.StoredSuccess()
-	route, mounted := core.MountedRoute(r.Context())
+	ctx, stored := r.Context(), held.StoredSuccess()
+	route, mounted := core.MountedRoute(ctx)
 	if stored == nil || !mounted {
 		return held.Response, nil
 	}
-	r, _, _, err := s.RequestViewerOf(r)
-	if err != nil || !core.ViewerHidesRows(r.Context()) {
-		return held.Response, err
+	if _, review := route.Shape.Response.(goingplan.Plan); !review && !core.ViewerHidesRows(ctx) {
+		return held.Response, nil
 	}
-	ctx := r.Context()
 	var cut []byte
+	var err error
 	switch route.Shape.Response.(type) {
 	case goingplan.Plan:
 		cut, err = (&apigoing.Server{Server: s.Server}).ProjectKeptReview(r, stored)
