@@ -20,7 +20,7 @@ import (
 const retiredExecutable = "envoy-send"
 
 var (
-	commandPosition = regexp.MustCompile(`(?:^[ \t]*(?:[$>][ \t]+)?|\$\(|[|;&!][ \t]*|\b(?:then|do|else|exec|command|time|nohup|sudo|env)[ \t]+|\btimeout[ \t]+\S+[ \t]+)$`)
+	commandPosition = regexp.MustCompile(`(?:^[ \t]*(?:[$>][ \t]+)?|\$\(|[|;&!][ \t]*|\b(?:if|elif|while|until|then|do|else|exec|command|time|nohup|sudo|env)[ \t]+|\btimeout[ \t]+\S+[ \t]+)$`)
 	blockItem       = regexp.MustCompile(`^([ \t]*)-[ \t]+["']?envoy["']?[ \t]*$`)
 	commentMarker   = regexp.MustCompile(`^[ \t]*(//|#|\*|>)`)
 	binDirectory    = regexp.MustCompile(`(?:^|/)(?:\.{1,2}|~|bin|\$\{?\w+\}?)$`)
@@ -34,6 +34,9 @@ var (
 	plainLine       = regexp.MustCompile(`^[ \t]*\r?\n`)
 	continuedLine   = regexp.MustCompile(`\\\r?\n`)
 	argumentStart   = regexp.MustCompile(`^[\w$-]`)
+	shellAlias      = regexp.MustCompile(`(?m)(?:^|[;&|({]|\b(?:export|local|readonly|typeset|declare(?:[ \t]+-[A-Za-z]+)*))[ \t]*([A-Za-z_][A-Za-z0-9_]*)=["']?((?:[^\s"';|&()]*/)?envoy|\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=]envoy\}|\$\((?:command[ \t]+-v|which)[ \t]+envoy\))["']?(?:[ \t;)]|$)`)
+	codeAlias       = regexp.MustCompile("(?m)\\b([A-Za-z_][A-Za-z0-9_]*)[ \\t]*(?::[ \\t]*[A-Za-z_][\\w.\\[\\]|<> ]*?[ \\t]*)?(?::=|=)[ \\t]*(?:[^=\\n;][^\\n;]*?)?[\"'`]envoy[\"'`][ \\t]*\\)?[ \\t]*;?[ \\t]*$")
+	defaultEnvoy    = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=]envoy\}`)
 )
 
 const shellEnd = "`|;&)]}<>"
@@ -614,6 +617,101 @@ func (f fileText) extract(s, e int) extraction {
 	return extraction{words: words, strict: strict, end: e + stop + shift, flagStrict: true}
 }
 
+type boundUse struct {
+	s, e int
+	x    extraction
+}
+
+// boundUses reads the commands that run envoy through a name: a shell variable set to envoy (or to
+// ${VAR:-envoy}, or a path to envoy in a bin directory) and expanded at a command position, an
+// expansion ${VAR:-envoy} at a command position, and a code name set to the string "envoy" that
+// starts an argument list whose next element is a string.
+func (f fileText) boundUses() []boundUse {
+	text := f.text
+	var uses []boundUse
+	atCommand := func(s, e int) {
+		_, start, _ := f.line(s)
+		if !commandPosition.MatchString(strings.TrimSuffix(text[start:s], `"`)) {
+			return
+		}
+		if x := f.extract(s, e); len(x.words) > 0 {
+			uses = append(uses, boundUse{s, e, x})
+		}
+	}
+	shellNames, codeNames := map[string]bool{}, map[string]bool{}
+	for at := 0; at < len(text); {
+		k := strings.Index(text[at:], "envoy")
+		if k < 0 {
+			break
+		}
+		_, start, end := f.line(at + k)
+		line := text[start:end]
+		at = end + 1
+		if !strings.ContainsAny(line, "=$") {
+			continue
+		}
+		for _, m := range shellAlias.FindAllStringSubmatch(line, -1) {
+			if slash := strings.LastIndexByte(m[2], '/'); slash >= 0 && !strings.HasPrefix(m[2], "${") && !binDirectory.MatchString(m[2][:slash]) {
+				continue
+			}
+			shellNames[m[1]] = true
+		}
+		if strings.Contains(line, `"envoy"`) || strings.Contains(line, "'envoy'") || strings.Contains(line, "`envoy`") {
+			for _, m := range codeAlias.FindAllStringSubmatch(line, -1) {
+				codeNames[m[1]] = true
+			}
+		}
+		for _, m := range defaultEnvoy.FindAllStringIndex(line, -1) {
+			atCommand(start+m[0], start+m[1])
+		}
+	}
+	for name := range shellNames {
+		for _, expansion := range []string{"${" + name + "}", "$" + name} {
+			for at := 0; ; {
+				k := strings.Index(text[at:], expansion)
+				if k < 0 {
+					break
+				}
+				s, e := at+k, at+k+len(expansion)
+				at = e
+				if e < len(text) && boundaryByte(text[e], "") && expansion[1] != '{' {
+					continue
+				}
+				atCommand(s, e)
+			}
+		}
+	}
+	for name := range codeNames {
+		for at := 0; ; {
+			k := strings.Index(text[at:], name)
+			if k < 0 {
+				break
+			}
+			s, e := at+k, at+k+len(name)
+			at = e
+			if (s > 0 && boundaryByte(text[s-1], "$")) || (e < len(text) && boundaryByte(text[e], "")) {
+				continue
+			}
+			before := strings.TrimRight(text[:s], " \t\r\n")
+			if before == "" || (before[len(before)-1] != '[' && before[len(before)-1] != '(') || (name == "envoy" && before[len(before)-1] == '[') {
+				continue
+			}
+			k = e
+			for k < len(text) && strings.IndexByte(" \t\r\n", text[k]) >= 0 {
+				k++
+			}
+			if k >= len(text) || text[k] != ',' {
+				continue
+			}
+			if words := listWords(text, k); len(words) > 0 && words[0].quoted {
+				uses = append(uses, boundUse{s, e, extraction{words: words, end: k}})
+			}
+		}
+	}
+	sort.Slice(uses, func(i, j int) bool { return uses[i].s < uses[j].s })
+	return uses
+}
+
 type textScan struct {
 	forms    []textForm
 	texts    int
@@ -627,6 +725,23 @@ func (c formCheck) text(path string, content []byte) textScan {
 	}
 	f := newFileText(path, string(content))
 	text := f.text
+	record := func(s int, head string, x extraction) {
+		scan.texts++
+		strict := x.strict || (x.flagStrict && slices.ContainsFunc(x.words, isFlag))
+		v := c.problem(x.words, strict)
+		if v.logWord != "" {
+			scan.logWords[v.logWord] = true
+		}
+		if v.problem == "" {
+			return
+		}
+		number, start, _ := f.line(s)
+		parts := []string{head}
+		for _, w := range x.words {
+			parts = append(parts, w.text)
+		}
+		scan.forms = append(scan.forms, textForm{path, number, s - start, strings.Join(parts, " "), v.problem, v.replacements})
+	}
 	consumed := 0
 	for at := 0; ; {
 		k := strings.Index(text[at:], "envoy")
@@ -636,7 +751,7 @@ func (c formCheck) text(path string, content []byte) textScan {
 		s := at + k
 		e := s + len("envoy")
 		at = e
-		if s < consumed || (s > 0 && boundaryByte(text[s-1], ".@-")) || (e < len(text) && boundaryByte(text[e], "-")) {
+		if s < consumed || (s > 0 && boundaryByte(text[s-1], ".@-$")) || strings.HasSuffix(text[:s], "${") || (e < len(text) && boundaryByte(text[e], "-")) {
 			continue
 		}
 		x := f.extract(s, e)
@@ -644,21 +759,10 @@ func (c formCheck) text(path string, content []byte) textScan {
 			continue
 		}
 		consumed = max(consumed, x.end)
-		scan.texts++
-		strict := x.strict || (x.flagStrict && slices.ContainsFunc(x.words, isFlag))
-		v := c.problem(x.words, strict)
-		if v.logWord != "" {
-			scan.logWords[v.logWord] = true
-		}
-		if v.problem == "" {
-			continue
-		}
-		number, start, _ := f.line(s)
-		parts := []string{"envoy"}
-		for _, w := range x.words {
-			parts = append(parts, w.text)
-		}
-		scan.forms = append(scan.forms, textForm{path, number, s - start, strings.Join(parts, " "), v.problem, v.replacements})
+		record(s, "envoy", x)
+	}
+	for _, use := range f.boundUses() {
+		record(use.s, text[use.s:use.e], use.x)
 	}
 	for _, retired := range []struct{ name, before, after, problem string }{
 		{retiredExecutable, ".@-", "-", retiredExecutable + " is retired: use envoy session send SESSION --message-file -"},
@@ -877,6 +981,13 @@ func TestTheFormCheckFindsPlantedForms(t *testing.T) {
 		{"words after --", "docs/example.md", "Run `envoy -- ps`.\n", 1, "envoy runs no command after --"},
 		{"the retired executable", "packages/example/README.md", "Send it with `bun bin/envoy-send.ts SESSION hello`.\n", 1, "envoy-send is retired: "},
 		{"the retired bash envoy", "scripts/example.sh", "#!/bin/sh\n~/.dotfiles/scripts/envoy session list\n", 2, "scripts/envoy is retired: "},
+		{"a shell variable that holds envoy", "scripts/example.sh", "#!/bin/sh\nenvoy_bin=envoy\n\"$envoy_bin\" ps --json\n", 3, "envoy ps "},
+		{"a shell variable named envoy", "scripts/example.sh", "#!/bin/bash\nreadonly envoy=\"${ENVOY_BIN:-envoy}\"\nif ${envoy} notify ops ready; then :; fi\n", 3, "envoy notify "},
+		{"a default of envoy", "scripts/example.sh", "#!/bin/sh\n\"${ENVOY_BIN:-envoy}\" send --message-file - \"$to\"\n", 2, "envoy send "},
+		{"a path to envoy in a variable", "docs/example.md", "```sh\nbin=$HOME/.local/bin/envoy\n$bin config-path\n```\n", 3, "envoy config-path "},
+		{"a Python name that holds envoy", "scripts/example.py", "import os, subprocess\nENVOY = os.environ.get(\"ENVOY_BIN\", \"envoy\")\nsubprocess.run([ENVOY, \"ps\", \"--json\"])\n", 3, "envoy ps "},
+		{"a Go name that holds envoy", "cmd/example/main.go", "bin := \"envoy\"\nout, err := exec.Command(bin, \"bearer-check\", path).Output()\n", 2, "envoy bearer-check "},
+		{"a TypeScript name that holds envoy", "packages/example/src/run.ts", "const envoyBinary = process.env.ENVOY_BIN ?? \"envoy\";\nspawnSync(envoyBinary, [\"broadcast\", text]);\n", 2, "envoy broadcast "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -932,6 +1043,11 @@ func TestTheFormCheckPassesCurrentForms(t *testing.T) {
 		{"scripts/example.sh", "jq -r 'if .script then \"packages/envoy\" else .dir end'"},
 		{"scripts/example.sh", "./bin/envoy session list --json"},
 		{"go.mod", "require github.com/sjawhar/envoy v0.0.0"},
+		{"scripts/example.sh", "readonly job_namespace=envoy\nkubectl -n \"$job_namespace\" get pods\n"},
+		{"scripts/example.sh", "envoy_bin=${ENVOY_BIN:-envoy}\nif \"$envoy_bin\" session view \"$session\" --json; then :; fi\n"},
+		{"scripts/example.sh", "envoy=$repo/packages/envoy\n(cd \"$envoy\" && go test ./cmd/envoy/)\n\"$envoy/scripts/check.sh\" --all\n"},
+		{"cmd/example/main.go", "const SourceEnvoy Source = \"envoy\"\nvar sources = []Source{SourceEnvoy, SourceDispatch}\nfunc kind() (Source, error) { return SourceEnvoy, nil }\n"},
+		{"scripts/example.py", "ENVOY = \"envoy\"\nsubprocess.run([ENVOY, \"session\", \"list\", \"--json\"])\n"},
 	} {
 		if found := check.text(tc.path, []byte(tc.text)); len(found.forms) != 0 {
 			t.Errorf("the check found %+v in %q, a current form", found.forms, tc.text)
