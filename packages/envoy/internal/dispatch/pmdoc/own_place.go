@@ -50,8 +50,9 @@ type PlacePart struct {
 // some of the stretch has no mark and no other such stretch holds all the marked text of this one.
 // A stretch over several textblocks begins and ends in one that holds marked text of it. It takes no words of a textblock
 // without the mark between them while other marked words, which are no copy of the ones it holds, are left outside it, in
-// the named block where that holds the stretch. An end of a stretch that has no mark is the end of a word, where sky-high
-// and it's are one word each: up to the next white space, no letter and no digit goes on from it.
+// the named block where that holds the stretch. An end of a stretch that has no mark is white space, or nothing but closing
+// punctuation stands between it and the next white space, before a first word nothing but opening punctuation: sky-high, C++
+// and 10% are one word each. No hard line break stands between such an end and the marked text.
 type PlaceFinder struct {
 	text   *QuoteFinder
 	marks  map[MarkRef][]MarkFound
@@ -60,6 +61,7 @@ type PlaceFinder struct {
 	unread []Range
 	cells  []Range
 	worded []Range
+	breaks []int
 }
 
 // NewPlaceFinder reads the marks of rows in the document of text.
@@ -435,7 +437,7 @@ func (f *PlaceFinder) places(row PlaceRow, runs []MarkFound, parts []markedPart)
 	}
 	texts := f.textsOf(row, pieces)
 	for _, stretch := range stretches {
-		if f.crossesCells(stretch.Range) || f.takesAnotherBlock(row, stretch, parts, pieces, texts) || f.text.cutsAWord(stretch, pieces) {
+		if f.crossesCells(stretch.Range) || f.takesAnotherBlock(row, stretch, parts, pieces, texts) || !f.endsBetweenWords(stretch, pieces) {
 			continue
 		}
 		run := runs[pieces[stretch.first].run]
@@ -667,27 +669,44 @@ func (f *QuoteFinder) clearStretches(quote string, pieces []markedPart) ([]clear
 	return clear, nil
 }
 
-func (f *QuoteFinder) cutsAWord(stretch clearStretch, pieces []markedPart) bool {
-	return stretch.From < pieces[stretch.first].From && f.wordGoesOn(stretch.From, -1) ||
-		pieces[stretch.last].To < stretch.To && f.wordGoesOn(stretch.To, 1)
+func (f *PlaceFinder) endsBetweenWords(stretch clearStretch, pieces []markedPart) bool {
+	before := Range{From: stretch.From, To: pieces[stretch.first].From}
+	after := Range{From: pieces[stretch.last].To, To: stretch.To}
+	return (before.From >= before.To || f.text.wordEnds(before.From, -1) && !f.breaksLine(before)) &&
+		(after.From >= after.To || f.text.wordEnds(after.To, 1) && !f.breaksLine(after))
 }
 
-func (f *QuoteFinder) wordGoesOn(position, step int) bool {
-	units := f.text.units16()
-	at, _ := slices.BinarySearch(f.text.positions, position)
-	if step < 0 {
-		at--
-	}
-	for ; 0 <= at && at < len(units) && !unicode.IsSpace(rune(units[at])); at += step {
-		char := rune(units[at])
-		if utf16.IsSurrogate(char) && at+1 < len(units) {
-			char = utf16.DecodeRune(char, rune(units[at+1]))
-		}
-		if isWordRune(char) || unicode.IsMark(char) {
+func (f *PlaceFinder) breaksLine(within Range) bool {
+	if f.breaks == nil {
+		f.breaks = []int{}
+		walk(f.text.doc, func(node *Node, _ []int, pos, _ int) bool {
+			if node.Type == "hardbreak" && !attrsOf[HardbreakAttrs](node.Attrs.Core).IsInline.Value() {
+				f.breaks = append(f.breaks, pos)
+			}
 			return true
+		})
+	}
+	at, _ := slices.BinarySearch(f.breaks, within.From)
+	return at < len(f.breaks) && f.breaks[at] < within.To
+}
+
+var (
+	openingSigns = []*unicode.RangeTable{unicode.Ps, unicode.Quotation_Mark}
+	closingSigns = []*unicode.RangeTable{unicode.Pe, unicode.Quotation_Mark, unicode.Terminal_Punctuation, {R16: []unicode.Range16{{Lo: '…', Hi: '…', Stride: 1}}}}
+)
+
+func (f *QuoteFinder) wordEnds(position, step int) bool {
+	units, signs := f.text.units16(), openingSigns
+	last, _ := slices.BinarySearch(f.text.positions, position)
+	if step > 0 {
+		last, signs = last-1, closingSigns
+	}
+	for at := last; 0 <= at && at < len(units) && !unicode.IsSpace(rune(units[at])); at += step {
+		if at != last && !unicode.In(rune(units[at]), signs...) {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 type placeText struct {

@@ -219,8 +219,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Where only other blocks hold the quote, the marked text of the named block is the place if it and the quote share more than half of the words of each.
   A comment can stand on several table cells, and then it names the block that holds them all, the row or the table.
   A stretch of text never crosses the border of a table cell.
-  A stretch over several paragraphs begins and ends in one that holds marked words of the comment, and where its first or its last word has no mark, no letter and no digit goes on from there before the next white space.
-  Otherwise the next paragraph's "skyline", or "sky-high" in the same one, would be read for the deleted "sky" of a comment on "blue sky", and an accept would remove a part of it.
+  A stretch over several paragraphs begins and ends in one that holds marked words of the comment.
+  Where its last word has no mark, nothing but closing punctuation stands between that word and the next white space, before a first word nothing but opening punctuation, and no hard line break stands between such a word and the marked ones.
+  Otherwise the "sky" of "skyline" or "sky-high", or one on the next line, would be read for the deleted "sky" of a comment on "blue sky", and an accept would remove it.
   It takes no text of a paragraph without the mark between them while other words of the comment are marked outside it: a copy of one commented paragraph between two of them is not part of the comment.
   A settlement, an upload, an accept, an issue's close and the backfills of block ids all ask it, so they agree on the place.
   An upload asks it for all but an inserted suggestion, which has no single place.

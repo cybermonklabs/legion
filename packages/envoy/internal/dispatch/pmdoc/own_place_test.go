@@ -226,6 +226,17 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 		{name: "the last word lost the mark, a full stop after it", text: "own:A [blue] sky.", quote: "blue sky", block: "own", want: "own:A [blue sky].", reads: "blue sky"},
 		{name: "both words in brackets, the last one lost the mark", text: "own:(A [blue] sky) here", quote: "blue sky", block: "own", want: "own:(A [blue sky]) here", reads: "blue sky"},
 		{name: "the first word lost the mark, a quotation mark before it", text: "own:\"blue [sky]\" here", quote: "blue sky", block: "own", want: "own:\"[blue sky]\" here", reads: "blue sky"},
+		{name: "the last word deleted, its letters with signs after them", text: "own:We [use ]C++ here.", quote: "use C", block: "own", want: "own:We [use ]C++ here.", reads: "use "},
+		{name: "the last word deleted, its digits with a percent sign after them", text: "own:Cut it [by ]10% now.", quote: "by 10", block: "own", want: "own:Cut it [by ]10% now.", reads: "by "},
+		{name: "the first word deleted, a minus before its digits", text: "own:It costs -5[ points] now.", quote: "5 points", block: "own", want: "own:It costs -5[ points] now.", reads: " points"},
+		{name: "the last word deleted, its letter with a raised digit after it", text: "own:Take [5 ]m\u00b2 here.", quote: "5 m", block: "own", want: "own:Take [5 ]m\u00b2 here.", reads: "5 "},
+		{name: "the last word deleted, a picture sign of two units after its letters", text: "own:A [blue] sky\U0001f600 here.", quote: "blue sky", block: "own", want: "own:A [blue] sky\U0001f600 here.", reads: "blue"},
+		{name: "the quote ends in a space, the last word lost the mark", text: "own:A [blue] sky is wide", quote: "blue sky ", block: "own", want: "own:A [blue sky ]is wide", reads: "blue sky "},
+		{name: "the quote begins with a space, the first word lost the mark", text: "own:A blue [sky] is wide", quote: " blue sky", block: "own", want: "own:A[ blue sky] is wide", reads: " blue sky"},
+		{name: "the same word right behind the deleted one", text: "own:Please [log] in the morning.", quote: "log in", block: "own", want: "own:Please [log in] the morning.", reads: "log in"},
+		{name: "in brackets and quotation marks, the last word lost the mark", text: "own:(\"[blue] sky\"), then", quote: "blue sky", block: "own", want: "own:(\"[blue sky]\"), then", reads: "blue sky"},
+		{name: "in typographic quotation marks, the first word lost the mark", text: "own:He said \u201cblue [sky]\u201d\u2026 then", quote: "blue sky", block: "own", want: "own:He said \u201c[blue sky]\u201d\u2026 then", reads: "blue sky"},
+		{name: "a closing bracket before the first word", text: "own:A (red)blue [sky] here.", quote: "blue sky", block: "own", want: "own:A (red)blue [sky] here.", reads: "sky"},
 		{name: "a mark that begins and ends inside a word", text: "own:sky[blue s]k[y]line", quote: "blue sky", block: "own",
 			want: "own:sky[blue sky]line", reads: "blue sky"},
 		{name: "the named quote holds the place in one of its paragraphs", text: "red:[blue]|x:x|own>a:the [blue]|own>b:the", quote: "blue", block: "own",
@@ -257,13 +268,32 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 	}
 }
 
-func TestAPlaceEndsBeforeAHardLineBreak(t *testing.T) {
+func TestAPlaceDoesNotEndBehindAHardLineBreak(t *testing.T) {
 	t.Parallel()
 	plain := func(text string) *Node { return &Node{Type: "text", Text: text} }
-	marked := &Node{Type: "text", Text: "blue", Marks: []Mark{placeMark}}
-	doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{marked, plain(" sky"), {Type: "hardbreak"}, plain("high")}}}}
-	if place, found := findPlace(t, doc, "blue sky", ""); !found || place.Quote != "blue sky" || place.Range != (Range{From: 1, To: 9}) {
-		t.Errorf("the place is %+v, found %t, want the words before the line break", place, found)
+	marked := func(text string) *Node { return &Node{Type: "text", Text: text, Marks: []Mark{placeMark}} }
+	hard := &Node{Type: "hardbreak"}
+	soft := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}}
+	for _, row := range []struct {
+		name  string
+		line  []*Node
+		reads string
+		place Range
+	}{
+		{"the last word lost the mark, the break after it", []*Node{marked("blue"), plain(" sky"), hard, plain("high")}, "blue sky", Range{From: 1, To: 9}},
+		{"the first word lost the mark, the break before it", []*Node{plain("high"), hard, plain("blue "), marked("sky")}, "blue sky", Range{From: 6, To: 14}},
+		{"the last word deleted, the next line begins with it", []*Node{plain("A "), marked("blue"), hard, plain("sky is grey.")}, "blue", Range{From: 3, To: 7}},
+		{"the first word deleted, the line before ends with it", []*Node{plain("It is blue"), hard, marked("sky"), plain(" is grey.")}, "sky", Range{From: 12, To: 15}},
+		{"the break between two marked words", []*Node{plain("A "), marked("blue"), hard, marked("sky"), plain(" is grey.")}, "blue sky", Range{From: 3, To: 11}},
+		{"the last word lost the mark, a soft line break before it", []*Node{plain("A "), marked("blue"), soft, plain("sky is grey.")}, "blue sky", Range{From: 3, To: 11}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.line}}}
+			if place, found := findPlace(t, doc, "blue sky", ""); !found || place.Quote != row.reads || place.Range != row.place {
+				t.Errorf("the place is %+v, found %t, want %q at %v", place, found, row.reads, row.place)
+			}
+		})
 	}
 }
 
