@@ -145,7 +145,7 @@ const (
 			- (clock_timestamp() - transaction_timestamp())) as remaining) held`
 )
 
-var keyFillRanOut = []string{pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, "25P04"}
+var keyFillRanOut = []string{pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, TransactionTimeout}
 
 var errKeyFillOutOfTime error = &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.QueryCanceled,
 	Message: "the fill's transaction has no time left for its next statement"}
@@ -162,7 +162,7 @@ func boundStatement(ctx context.Context, tx pgx.Tx) error {
 }
 
 func ranOutOfTime(ctx context.Context, err error) bool {
-	return ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled, "25P04")
+	return ctx.Err() == nil && ReadSQLState(err).Is(pgerrcode.QueryCanceled, TransactionTimeout)
 }
 
 func prepareBounded(ctx context.Context, tx pgx.Tx, statement string) error {
@@ -337,6 +337,32 @@ const keyFillMarkSeen = `select not exists (
 // It commits batches of blocks, or parts of a block that does not fit, and records each batch's
 // counts and completed blocks in key_fills. A later call repeats any partly filled block.
 // A table is done after a walk over all its blocks finds no row left to fill.
+//
+// keyFills lists the steps of the key fill in the order in which they run. A change that adds a step to the fill is
+// released before the fill starts, or its migration sets paused = true in key_fill_control. After the fill has ended the
+// row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release would
+// begin the new step at once, with nobody watching it. A release that takes a step out of the fill deletes the step's row
+// in a migration, because every row without a done_at keeps the fill from being done.
+//
+// The steps comment_deliveries_error_author and message_deliveries_error_author run just before the step of their table,
+// and so before events, which takes projects from the deliveries. The steps comment_deliveries_error_receipts and
+// message_deliveries_error_receipts run just after the step of their table.
+//
+// The error text of a delivery belongs to whoever wrote it, and error_author says who that is. A text from before that
+// column gets its author from the newest receipt in events (comment.delivery, message.delivery) of the same attempt that
+// has the same text (authorsIn). Where Dispatch wrote the text itself, the receipt names whoever asked for the delivery.
+// Nobody knows who wrote a text without such a receipt, so its delivery gets the project *, which only a reader who sees
+// every project passes. The fill counts and logs those rows.
+//
+// countAfterTheLastSource counts a table's rows without their source after the step of its last source. Where two tables
+// take keys from each other, a row of the one that is filled first can wait for the other, so its number is counted once
+// the other one's step has ended. That count is a statement of its own, because the check of a batch lets the batch write
+// one row of key_fills.
+//
+// unnamedHolderWaits finds an answer of the command bar about an issue that an agent held. Such an answer waits for good
+// where no source names that agent, and the expected keys of its row do not know that rule. So the fill, which walks a
+// table until no row differs from its expected keys, gives the row its project, then passes over it and counts it
+// (fillRows).
 func (s *Store) FillKeys(ctx context.Context, log *slog.Logger) error {
 	return s.fillKeys(ctx, log, RowSecurityClasses, rowSecurityKeyFills())
 }
@@ -355,7 +381,12 @@ func RowSecurityOwedTables() []string {
 
 // KeyFillsDone says whether every key fill has its done_at, a step that only another release knows included, the fill is not paused,
 // and no class-declared stored-key repair mark remains. A watch that has ended does not count as a pause here, because
-// whoever watches the fill leaves once it is done.
+// whoever watches the fill leaves once it is done. A session tuple mark is such a mark, so the answer can go from true back
+// to false: a session that names more than 200 tuples gets a mark each time its keys change, also long after the fill.
+//
+// It says that the walks have ended, not that every row has its keys: a row that names a source which nothing knows yet
+// stays without keys, and key_fills.unsourced counts it. The checks of the stored keys that a later release adds are the
+// proof, once they are validated.
 func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 	left, err := keyFillsLeft(ctx, s.Pool)
 	return err == nil && len(left) == 0, err

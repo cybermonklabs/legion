@@ -253,7 +253,7 @@ var boardMoveTypes = []string{"issue.created", "issue.updated", "issue.closed"}
 
 // commit stores move as the event Dispatch commits for it, with the child.status event Dispatch
 // writes on the parent's log when the move changes a child's status, and answers the notification of
-// each: the move's lifecycle hint first. A move at a revision the board holds already is that event delivered again, with its own
+// each: the move's own hint first. A move at a revision the board holds already is that event delivered again, with its own
 // event ID. Any other event at that revision fails the test.
 func (b *childArchitectBoard) commit(move intake.DispatchIssue) []intake.IssueHint {
 	b.rig.t.Helper()
@@ -905,9 +905,10 @@ func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, r
 		Parent: &parent, Title: key, Phase: at, Generation: 1, Status: status, Rank: rank, LastDispatchSeq: 1}
 }
 
-// apply delivers fact as the daemon delivers it. A status move Dispatch commits with its actor (a
-// person or a session) reaches the workflow through the task issue queue, as consume's handoffIssue
-// offers every issue event of the project; every other fact applies through the rig's handlers.
+// apply delivers fact as the daemon delivers it. A status move, or on the task-native rig a close,
+// that Dispatch commits with its actor (a person or a session) reaches the workflow through the task
+// issue queue, as consume's handoffIssue offers every issue event of the project; every other fact
+// applies through the rig's handlers.
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
 	if move, ok := fact.(intake.DispatchIssue); ok && (move.Type == "issue.updated" || r.taskNative && move.Type == "issue.closed") &&
@@ -1062,6 +1063,8 @@ func (r *childArchitectRig) wantChildsArchitectToldItsIssues(want []string) {
 	}
 }
 
+// Each door admits the child through the task workflow. Admission leaves a first-phase child at the
+// admitted phase, in_progress, and starts only its own architect (StartAdmittedChildArchitect).
 func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 	t.Parallel()
 	t.Run("release_children", func(t *testing.T) {
@@ -1074,7 +1077,7 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		rig := newTaskNativeChildArchitectRig(t)
 		rig.put(rig.member(doorChild, doorRoot, phase.Done, "done", "V"), rig.member(doorGrandchild, doorChild, phase.Done, "done", "W"))
 		confirmOutboxNeverMerged(t, rig.pool, doorChild)
-		rig.personMoves("rerun", childAt("todo", 2), doorRootArchitect)
+		rig.personMoves("rerun", childAt("todo", 2), dispatch.Actor{Kind: "user", ID: "a-person"})
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild, doorGrandchild})
 	})
 
@@ -1170,6 +1173,8 @@ func TestAHeldChildStartsOnceAcrossARepeatedTodoAndARestart(t *testing.T) {
 	}
 }
 
+// The architect above a child hears once of the child's admission (ChildAdmittedNotice), and neither
+// the other architect nor the child's own architect does.
 func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
 	const parent = "LEGION-5"

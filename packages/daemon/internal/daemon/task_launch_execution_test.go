@@ -290,7 +290,7 @@ func TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently(t *test
 	attempt := dispatch.WorkflowAttempt{ID: identity.Attempt, TaskKey: identity.Task,
 		Launches: []dispatch.WorkflowLaunch{{Number: identity.Launch, Session: claimState.Session, Placement: place}}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Attempts: []dispatch.WorkflowAttempt{attempt}}
-	if !taskSessionOwnsLaunch(claimState, held, team) || !taskSessionPlacementMatches(snapshot, claimState, []store.SavedTaskLaunch{held}, held, attempt, place.Repository) {
+	if !taskSessionOwnsLaunch(claimState, held, team) || !taskSessionPlacementMatches(snapshot, claimState, []store.SavedTaskLaunch{held}, held, attempt, place.Repository, place.Revision) {
 		t.Fatal("the matching bound process cannot be reused")
 	}
 	if taskSessionOwnsLaunch(claimState, held, "different-team") {
@@ -306,7 +306,7 @@ func TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently(t *test
 	if !taskSessionOwnsLaunch(claimState, wanted, team) {
 		t.Fatal("the placement test did not hold the owner and process fixed")
 	}
-	if taskSessionPlacementMatches(snapshot, claimState, []store.SavedTaskLaunch{held}, wanted, newAttempt, place.Repository) {
+	if taskSessionPlacementMatches(snapshot, claimState, []store.SavedTaskLaunch{held}, wanted, newAttempt, place.Repository, "") {
 		t.Fatal("the same holder reused a process in a different physical workspace")
 	}
 	newAttempt.Launches[0].Placement = &report.Placement{
@@ -316,8 +316,19 @@ func TestNativeSessionReuseChecksPlacementAndOutsideCustodyIndependently(t *test
 	if !taskSessionOwnsLaunch(claimState, wanted, team) {
 		t.Fatal("the repository control must keep the owner and process fixed")
 	}
-	if taskSessionPlacementMatches(snapshot, claimState, []store.SavedTaskLaunch{held}, wanted, newAttempt, "example-org/other") {
+	if taskSessionPlacementMatches(snapshot, claimState, []store.SavedTaskLaunch{held}, wanted, newAttempt, "example-org/other", "") {
 		t.Fatal("the same holder and placement key reused a process in a different repository")
+	}
+	const head = "abcdef0123456789abcdef0123456789abcdef01"
+	newAttempt.Launches[0].Placement.Repository = place.Repository
+	newAttempt.Launches[0].Placement.Revision = head
+	snapshot.Attempts[1] = newAttempt
+	if taskSessionPlacementMatches(snapshot, claimState, []store.SavedTaskLaunch{held}, wanted, newAttempt, place.Repository, head) {
+		t.Fatal("the same holder and worktree key reused a process at a different Git revision")
+	}
+	place.Revision = head
+	if !taskSessionPlacementMatches(snapshot, claimState, []store.SavedTaskLaunch{held}, wanted, newAttempt, place.Repository, head) {
+		t.Fatal("the same holder could not reuse the worktree at the same Git revision")
 	}
 }
 
@@ -332,14 +343,14 @@ func TestArchitectSessionReuseRequiresItsRecordedRepository(t *testing.T) {
 	snapshot := dispatch.WorkflowSnapshot{Issue: issue}
 	var launch store.SavedTaskLaunch
 	var attempt dispatch.WorkflowAttempt
-	if !taskSessionPlacementMatches(snapshot, state, nil, launch, attempt, "EXAMPLE-ORG/SOURCE") {
+	if !taskSessionPlacementMatches(snapshot, state, nil, launch, attempt, "EXAMPLE-ORG/SOURCE", "") {
 		t.Fatal("the architect could not reuse the issue workspace for its recorded repository")
 	}
-	if taskSessionPlacementMatches(snapshot, state, nil, launch, attempt, "example-org/other") {
+	if taskSessionPlacementMatches(snapshot, state, nil, launch, attempt, "example-org/other", "") {
 		t.Fatal("the architect reused its workspace for a different repository")
 	}
 	state.WorkingRepository = nil
-	if taskSessionPlacementMatches(snapshot, state, nil, launch, attempt, "example-org/source") {
+	if taskSessionPlacementMatches(snapshot, state, nil, launch, attempt, "example-org/source", "") {
 		t.Fatal("an architect with no recorded repository reused its session for a repository-bound task")
 	}
 }

@@ -342,12 +342,12 @@ Where the fill's record cannot be read, a search leaves its meaning half out and
 A search leaves out a large project's comments or documents rather than read all their vectors, because at ten times production's size such a read sorts tens of millions of copies.
 The cause says which part, and where several apply, the first in this order is named:
 
-- `graph_missing`: a large project's comment or document graph is not built, or its rows stand in the default partition, as a private project's do; or a project's vectors are on their way into or out of its partition, after a change of its visibility.
+- `graph_missing`: a large project's comment or document graph is not built, or its rows stand in the default partition, as a private project's do; or a project's vectors are on their way into or out of its partition, after a change of its visibility, or moved while the search ran and it had lost the connection that holds them in place.
 
 - `graph_cold`: a graph is not recorded as read into shared buffers, as after a restart of the database or a rebuild of the graph, until a pass of the prewarm has read it.
   An issue, ask or message graph in that state is still walked, so for those the cause says that the time for such walks ran out first.
 
-- `reach_failed`: the search could not read which vectors it can reach, or whether the fill is done.
+- `reach_failed`: the search could not read which vectors it can reach, whether they moved while it ran, or whether the fill is done.
 
 - `graph_held`: a rebuild swapped in a new comment or document graph while the search read the old one.
 
@@ -370,7 +370,7 @@ A helper that gets no connection within 5 ms stays out, so where the pool is ful
 
 A search of the present that a caller waits on gives its query embedding `searchEmbedBudget`, or until its keyword read answers where that is later, and then answers by keywords marked `degraded: embedder_unavailable`.
 The answerer's search has no such budget.
-A search at a past time has none either: it embeds before its statement.
+A search at a past time has none either: the statement of its page waits for the embedding.
 
 Each query embedding sends two calls to the model service at once and takes the first answer, so that one slow call does not decide how long the search waits.
 So query calls take twice the quota that their number suggests.
@@ -441,13 +441,13 @@ A text whose distance is not a number, as that of a zero vector, is left out, as
 The comparison is a function so that PostgreSQL plans it by itself and gives it up to two parallel workers: the search's own statement gets none, because it calls functions that no worker may run.
 The function lowers the planner's costs of a worker, because the planner does not count that each vector is read from outside its row, which is most of the work.
 A search by meaning at a past time with no status, author or `updated_since` ranks the texts by their words in a statement of its own (`searchAsOfWordsQuery`), which it sends while its query is embedded.
+That statement alone runs with a `work_mem` of 64 MB (`searchWordsMemory`): with less, the bitmap of the texts that hold a common word keeps whole pages, and PostgreSQL tests every text on them again.
 The page's statement takes that ranking as a parameter, and builds an issue only when its own rank, or that of a text on it, can reach the page.
+It reads the ranks of the issues from one `jsonb` object, because PostgreSQL expects one row from the ranked words and would compare each of them with each issue.
 The ranking reads every matching document with its project, so for a document only its issue waits for the rank.
 So the search holds its connection while it waits for the embedding, as a search of the present does.
 Its transaction is `REPEATABLE READ`: with a snapshot for each statement, a write between the two would give an answer that was right at no moment.
-A search that names a project its reader may not see searches by keywords alone, so that neither the wait for an embedding nor a comparison of embedded texts tells that the project exists.
-At a past time its time does not tell how many texts the project holds either.
-At the present its time still grows with the number of the project's texts that match the words, because the search counts and ranks them before it drops them.
+A search that names only projects its reader may not see answers as one of a project that does not exist, before it runs any step of the search, so that its time tells nothing of the project.
 A document whose text changed after the past time is matched by the text it held then before its issue is read at that time, because reading an issue at a past time costs more than matching a text.
 With the setting on, a search by meaning at a past time first tests every ask and message of the projects it searches, and it still reads `embeddings` for the small projects whose texts it compares one by one (`searchAsOfMeaningItems`).
 The past-time keyword statement for comments and documents alone inlines `q` too unless the caller asked for `keywords_only`, so Query Insights lists it under another statement hash than the other past-time statement.
@@ -541,7 +541,8 @@ When paging search records to a window's end, keep that end at least the search'
 Keep `searchRecordsWindowMax` small, because each page tests every record of its window.
 Retry an opened-hit report that arrived before its search record under a new key so a stored `404` is not replayed.
 An opened hit of a search record that the caller may not list gets the same `404 SEARCH_RECORD_NOT_FOUND` as an id that no record has, so neither a `403` nor a `409` tells the caller that such a search exists or what it found.
-The hit's read also takes a search that named no project and no issue key when the caller is the session that made it or the person who made it, at their own sign-in, though the list leaves that search out for a restricted member, because its maker saw its answer; a search that named a project its maker may no longer see still gets the `404`.
+The hit's read also takes a search that named no project and no issue key when the caller is the session that made it, the person who made it at their own sign-in, or the personal token or service account that made it, though the list leaves that search out for a restricted member or while a private project is hidden from its maker, because its maker saw its answer; a search that named a project its maker may no longer see still gets the `404`.
+A record does not say which personal token made it, so another personal token of the same person can also record a hit on that search; each hit is still checked against what that token may read now.
 
 ### Snippets
 
@@ -575,6 +576,15 @@ The related-item check prefers open-issue owners in its own project's list becau
 Near the edge of a time window, or after the write of an offer row failed, `other_project_offers` can differ from what the window's checks show, because offer rows and check rows are written separately and only check rows are retried.
 The related-item and near-copy checks build the text whose terms they score with `search_document_text`, as the stored document vectors are now built, so that the two compare like with like.
 Both weigh a word by the counts kept on `search_items` (`search_word_counts`), which follow a write when the search items worker takes it; a project that the counts' walk has not filled yet is counted live, which costs far more.
+While a project is on the list, the near-copy check and the related-item check count the words of a new text in `search_items` itself, each for at most half a second (`relatedCountBound`), so a new issue, which runs both, waits for these counts for a second at most.
+That count reads rows of this project alone, since the planner's statistics of `search_items` cover every project, and with them a row that the reader may not read would change the reader's answer.
+It counts up to 3,001 items for each word, the title's words first and then the longest first, and last the items of the project, up to 30,001 (`relatedItemsCountMax`).
+So a larger project weighs as one of 30,001 items: from there on a word is common once it is in more than 3,000 items, which is also the most that a check matches.
+When that limit ends the count, each word that it reached keeps its count, and the project weighs as one of 30,001 items.
+Such weights are too rough for a refusal, since the words of a template can weigh as much as the name that tells two of its issues apart.
+So the near-copy check then refuses only a copy of an open issue with the same title and text lexemes, and it looks for that one first.
+Where there is none, and the text has at least `duplicateMinTerms` scored terms and more lexemes than that, it scores the project's issues for at most half a second (`duplicateCutScoreBound`), with the words that the count did not reach as common ones after the counted ones, and the closest issue is only named.
+The related-item check leaves such words out, and takes three of them where it has no other word.
 Send the match of the chosen words and the read of the counts unnamed, so that no run takes a generic plan: one does not know the project, and the other makes the vector of the chosen words again for each row of the checked item.
 A term-statistics pass applies the queued changes where it can, because a count of every item again costs far more, so both must give the same counts.
 Count every queued change that a term-statistics pass's snapshot sees before the pass moves `refreshed_at`, because the related-item check of a release before the kept word counts takes each older item of its own issue or document as counted and subtracts it.

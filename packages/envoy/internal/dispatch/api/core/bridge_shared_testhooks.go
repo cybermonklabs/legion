@@ -16,6 +16,7 @@ import (
 	pgx "github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -40,7 +41,7 @@ const AdviceBoundForTest = adviceBound
 
 const AgentTokenUseForTest = agentTokenUse
 
-const SessionUseBeginForTest = sessionUseBegin
+const SessionUseBeginForTest = "begin isolation level read committed; " + sessionUseSettings
 
 type AmbiguousIDErrorForTest = ambiguousIDError
 
@@ -408,7 +409,7 @@ func DeliveryHubNoteViewForTest(v *deliveryHubNote) string { return v.view }
 
 func DeliveryHubNoteWhatForTest(v *deliveryHubNote) string { return v.what }
 
-func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.observe }
+func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.observe }
 
 func DeliveryHubWaitFuncForTest(v *DeliveryHub) func() { return v.Wait }
 
@@ -954,7 +955,9 @@ const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 const OptionUnlinkChildrenForTest = OptionUnlinkChildren
 
-var OutsideProjectScopeErrorForTest = OutsideProjectScopeError
+func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
+	return OutsideProjectScopeError(TiedTo(covers))
+}
 
 func OwnerEventForTest(own Owner, eventType string, actor model.Actor, payload any) model.Event {
 	event := own.Event(actor)
@@ -1649,3 +1652,6 @@ type TaskNoticeMessageFieldsForTest struct {
 }
 
 type TaskNoticeMessageForTest = TaskNoticeMessage
+
+// Ref is the reference of the declaration the route was mounted from.
+func (r Route) Ref() RouteRef { return r.Route.Ref }

@@ -107,7 +107,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/users":           {Target: "/api/v1/users", Statement: apitest.StatementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},
 	"GET /api/v1/people":          {Target: "/api/v1/people", Statement: apitest.StatementOf(`\bselect\s+name,\s*email\s+from\s+people\s+order\s+by\s+email\b`)},
 	"GET /api/v1/people/{login}/nodes": {Target: "/api/v1/people/$person/nodes",
-		Statement: apitest.StatementOf(`\bjoin\s+comments\s+c\s+on\s+h\.from_kind\b`)},
+		Statement: apitest.StatementOf(`\bfrom\s+written\s+group\s+by\s+issue_key\b`)},
 	"GET /api/v1/whoami": {Target: "/api/v1/whoami", FromMemory: "it answers the credential the request resolved", Credential: &apitest.CredentialAnswer{
 		Reason:  "whoami answers the credential's own scopes: a read-only one's hold read and never approve, its writer's do not hold read",
 		Members: []string{"scopes"},
@@ -186,7 +186,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/issues/{key}/constraints":  {Target: "/api/v1/issues/$issue/constraints", Statement: apitest.StatementOf(`\bt\.to_kind\s*=\s*'issue'\s+and\s+t\.to_id\s*=\s*\$1\s+and\s+t\.kind\s*=\s*'part_of'\s+and\s+t\.from_kind\s*=\s*'constraint'`)},
 	"GET /api/v1/issues/{key}/proposed":     {Target: "/api/v1/issues/$issue/proposed", Statement: apitest.StatementOf(`\bfrom\s+graph_nodes\s+held\s+where\s+held\.state\s*=\s*'proposed'`)},
 	"GET /api/v1/issues/{key}/role-holders": {Target: "/api/v1/issues/$issue/role-holders", Statement: apitest.StatementOf(`\bleft\s+join\s+issue_role_session_holders\b`)},
-	"GET /api/v1/issues/{key}/legion":       {Target: "/api/v1/issues/$issue/legion", Statement: apitest.StatementOf(`\bfrom\s+workflow_tuples\s+part,\s*lateral\b`)},
 	"GET /api/v1/handoffs/{id}":             {Target: "/api/v1/handoffs/$handoff", Statement: apitest.StatementOf(`\bfrom\s+handoffs\s+where\s+id\s*=\s*\$1\b`)},
 	"GET /api/v1/messages/{id}":             {Target: "/api/v1/messages/$message", Statement: apitest.StatementOf(`\bwith\s+recursive\s+thread\s+as\b`)},
 	"GET /api/v1/messages/{id}/blocks":      {Target: "/api/v1/messages/$message/blocks", Statement: apitest.StatementOf(`\bfrom\s+messages\s+m\s+left\s+join\s+message_bl`)},

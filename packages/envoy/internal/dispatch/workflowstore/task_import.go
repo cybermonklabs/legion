@@ -176,7 +176,11 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 	results := make(map[string]bool)
 	for _, attempt := range input.Attempts {
 		task, found := bySlug[attempt.Task]
-		if !found || completed[attempt.Task] || attempt.ID == "" || attempt.TeamRun == "" || attempts[attempt.ID].ID != "" || attempt.Current && current[task.ID] {
+		if !found || attempt.ID == "" || attempt.TeamRun == "" || attempts[attempt.ID].ID != "" || attempt.Current && current[task.ID] {
+			return answer, false, ErrTaskStale
+		}
+		if completed[attempt.Task] && (attempt.Current || attempt.Result || attempt.LegacyReviewID != 0 || attempt.Report == nil ||
+			slices.ContainsFunc(attempt.Launches, func(launch TaskImportLaunch) bool { return !launch.Retired })) {
 			return answer, false, ErrTaskStale
 		}
 		// A selected result is one per task, it is not the attempt that holds custody, and it carries
@@ -243,6 +247,17 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		}
 		if err := importTaskLaunches(ctx, tx, w.Issue, attempt); err != nil {
 			return answer, false, err
+		}
+		if completed[attempt.Task] {
+			var active bool
+			if err := tx.QueryRow(ctx, `select exists (
+				select 1 from workflow_run_launches where issue_key = $1 and run_id = $2::uuid and not retired
+			)`, w.Issue, attempt.ID).Scan(&active); err != nil {
+				return answer, false, err
+			}
+			if active {
+				return answer, false, ErrTaskStale
+			}
 		}
 	}
 	for _, wait := range input.Waits {

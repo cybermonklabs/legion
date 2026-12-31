@@ -1721,6 +1721,12 @@ no Inbox lists them, and its `requesters` entry admits no session. The broker re
 account the deployment names (`BROKER_DIRECTORY_ACCOUNT`); with none, it reads no group, and every
 group admits nobody ([Operate](/legion/broker/operate/#what-to-run)).
 
+A sync outside the broker may also send it every group's members, the whole set at once, at
+`PUT /v1/groups`, as the caller `BROKER_API_ACCOUNTS` names `group-sync`
+([Operate](/legion/broker/operate/#what-to-run)). The broker keeps that set in its database
+(`groups.Directory` in `packages/envoy/internal/cipher/groups`), and no decision reads it yet:
+everything this section says of who is a member is still the Workspace read above.
+
 Who is a member is no part of the policy's version, so the broker checks every grant of a group's
 secret again at each release and at each reuse, whatever the version, as it checks every grant of
 a secret with a `requesters` list (`anyGroupOwned` in
@@ -2334,6 +2340,8 @@ Where a machine holds the name, the trade and those tokens are held to the Dispa
 person that machine acts for: the person its exchange entry names or, for a name it took in a pane's
 trade, the person of the pane's registration, whatever becomes of the entry.
 Where that is nobody, the broker asks Dispatch nothing, and no hold reaches the trade or its tokens.
+The person whose hold counts is also the one whose member kind the word `member` in the rights of
+such a token states, where the trade asks for that word.
 All this keeps the name only for as long as its binding stands, which is until 90 days after the last
 token minted under the name has expired; then the next claim takes the name, also while the person is
 held.
@@ -3574,12 +3582,13 @@ bound, and the ask read has a 5-second bound of its own, both inside the run's 3
 slow Dispatch leaves the model call and the row's write their time. On a
 broker with `BROKER_PROJECT_ACCESS_URL` set, the policy check asks what kind of member the
 session's person is and reads the state of a tagged secret's
-project, and the project check asks with the broker's account token whether a project the request
+project, and the project check asks with the broker's account token, read again from its file once
+the copy it holds is 30 seconds old or 10 seconds from its expiry, whether a project the request
 names is private: each key's `dispatch-project` tag, the projects of the credential that asked,
 and the project of each issue key in the signed reason. The reads of what the reason points at are
-the issue it names and the text of its spec document, and the ask it cites, with the broker's own
-projected ServiceAccount token, read again from its file once the copy it holds is 30 seconds old
-or 10 seconds from its expiry.
+the issue it names and the text of its spec document, and the ask it cites, with a token that the
+broker's own exchange issues for the pod token that `BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE`
+names.
 A read its bound cuts short fails its check, and the request goes to its person. Another read,
 with the same token, is one GET of the issue a Legion worker pod's claim names, for its assignee
 alone ([Approvals](#approvals)); the reads of a person's project access and member kind at

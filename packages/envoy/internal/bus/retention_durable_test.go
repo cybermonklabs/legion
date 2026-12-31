@@ -6,8 +6,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -34,6 +36,41 @@ func TestTheRetentionDurableFiltersAreAcceptedAndOverlappingFiltersAreRefused(t 
 	durable := RetentionDurableConfig()
 	if _, err := js.AddConsumer(Stream, &durable); err != nil {
 		t.Fatalf("create the retention durable: %v", err)
+	}
+}
+
+func TestAnUnansweredCreateOfTheRetentionDurableIsSentAgainAndTheStartGoesOnWithinOneTry(t *testing.T) {
+	t.Parallel()
+	url, _, js := ownServer(t)
+	start := time.Now()
+	fake := clocktest.New(start)
+	relay := testnats.StartUnansweredRelayOn(t, url, jsAPI("CONSUMER.CREATE", Stream, RetentionDurable))
+	_, held := heldKeeper()
+	client := startOwning(t, relay.URL(), held, WithClock(fake), WithStartHangGuard(startHangGuard))
+	AwaitClientTimers(t, client, fake)
+	idle := fake.Armed()
+
+	relay.Arm(1)
+	holding := runCall(func() (struct{}, error) {
+		client.HoldRetention()
+		return struct{}{}, nil
+	})
+	awaitSent(t, relay, 1, "the start's first create of the retention durable, which the relay drops")
+	waits := clocktest.ArmedSince(idle, fake.Armed())
+	if len(waits) == 0 {
+		t.Fatal("the start waits for the lost create with no end armed on its clock")
+	}
+	fake.Set(waits[0])
+	testwait.Receive(t, "the start to go on once the first end of its wait for the lost create passed", holding.done)
+
+	if took := fake.Now().Sub(start); took > retentionCreateTry {
+		t.Fatalf("a start whose first create of %s drew no answer went on after %s, want it within one try, %s", RetentionDurable, took, retentionCreateTry)
+	}
+	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
+		t.Fatalf("the retention durable %s after the start: %v", RetentionDurable, err)
+	}
+	if sends := relay.Sent(); sends != 2 {
+		t.Fatalf("creates of %s sent = %d, want 2: the lost one and the one that made it", RetentionDurable, sends)
 	}
 }
 

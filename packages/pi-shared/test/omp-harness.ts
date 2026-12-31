@@ -126,6 +126,17 @@ export interface RelayConnection {
   ): Promise<{ readonly data: Uint8Array }>;
 }
 
+export function natsConnection<C>(
+  connect: (options: { readonly servers: string; readonly timeout: number }) => Promise<C>,
+  servers: string,
+  purpose: string
+): Promise<C> {
+  return settled(
+    `the NATS server at ${servers} to take the connection for ${purpose}`,
+    connect({ servers, timeout: LONGEST_TIMER_MS })
+  );
+}
+
 export interface RelayFrameHeaders {
   set(name: string, value: string): void;
 }
@@ -518,7 +529,7 @@ export function spawnRpc(
     },
     async end() {
       child.stdin.end();
-      await child.exited;
+      await settled(`omp (pid ${child.pid}) to exit after its stdin closed`, child.exited);
     },
     closed,
     exited: child.exited,

@@ -14,7 +14,7 @@ The cluster has three workers, each in a zone of its own, since the hub puts one
 `HUB_FILE_RESTART_NATS_IMAGE` names another image of nats-server, by digest.
 
 The driver is `TestHubFileOnKubernetes` in `packages/envoy/infra/gcp/clusteredhub_file_kind_test.go`.
-No CI job runs it: its Bazel target, `//packages/envoy/infra/gcp:gcp_hubkind_test`, is tagged `manual`.
+No CI job runs it: Bazel only compiles it, as `//packages/envoy/infra/gcp:gcp_hubkind_binary`, which `gcp_hubkind_build_test` builds.
 Each deploy runs a preview first, and leaves the StatefulSet with one volume for the file.
 Each step compares what `cat` prints in each pod with what `infra/hubfile` finds, and reads the server's start time, its last reload and its accounts from `/varz` and `/accountz`.
 The first roll is the first change of the StatefulSet since its creation.

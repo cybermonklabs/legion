@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -35,7 +36,7 @@ func TestGoingStoredContentRefusesMissingRequestsAndPlanRows(t *testing.T) {
 		`insert into going_plan_landings (run_id, plan, row, step, call, answer)
 			values ('99000000-0000-4000-8000-000000000001', 1, 0, 1, 1, '{"ok":true}')`,
 	} {
-		if _, err := database.Pool.Exec(t.Context(), statement); !ReadSQLState(err).Is("23503") {
+		if _, err := database.Pool.Exec(t.Context(), statement); !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
 			t.Errorf("missing Going parent returned %v, want foreign_key_violation", err)
 		}
 	}

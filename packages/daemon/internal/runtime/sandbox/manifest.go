@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/omprules"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -107,6 +108,7 @@ var runtimeOwned = func() map[string]bool {
 	owned[workspace.ReviewComparisonEnv] = true
 	owned[workspace.ReviewCheckoutOnlyEnv] = true
 	owned[workspace.ReviewGitExecEnv] = true
+	owned[workspace.TaskWorktreeEnv] = true
 	owned[workspace.TaskRepositoryVariable] = true
 	owned[workspace.TaskDefaultBranchVariable] = true
 	return owned
@@ -250,6 +252,7 @@ type launch struct {
 	codex            codexInputs
 	codexArms        codexArmExposure
 	omp              ompInputs
+	ompRules         bool
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
@@ -675,7 +678,11 @@ func (l launch) agentArgv(agent []string) []string {
 		slot := l.slot()
 		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slot), l.spec.Generation))
 	}
-	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
+	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion)
+	if l.ompRules {
+		argv = append(argv, "--extension", generationDir(l.spec.Generation)+"/"+omprules.Dir)
+	}
+	argv = append(argv, "--model", l.spec.OhMyPiModel())
 	resumed := true
 	switch {
 	case l.spec.ResumeSession != "":

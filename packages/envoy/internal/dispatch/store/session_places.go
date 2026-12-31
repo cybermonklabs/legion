@@ -64,7 +64,9 @@ type sessionPlace struct {
 
 // PlaceSessions gives each of sessions that has a row and no project the project of its earliest entry in the event log
 // that notes one which exists. Only a broker's token of exactly one project notes one, and that token gives a session its
-// project at a use too. A session whose entries note none stays without.
+// project at a use too, so the entry proves what a use of that token would. An entry's target_project_keys proves nothing
+// by itself: it also lists the projects of a person's token and of a token of several projects. A session whose entries
+// note none stays without.
 //
 // It reads a session's entries in pages, each in a transaction with the limits of a key fill's batch, so no number of
 // entries that note nothing stops it. around runs before and after each transaction, guard checks what each one writes,

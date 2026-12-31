@@ -1418,7 +1418,7 @@ Each removal from the merge queue in the window that is no merge: `pull_request`
 
 ### events.repository_ci_double_runs
 
-Each job that ran in a pull request's merge group after a job of the same workflow file and name ran on that pull request: the double runs of `events.repository_ci_rework`, which it and `events.repository_ci_r5_counts` read. It has no `_public` view.
+Lists jobs that ran in a pull request's merge group after a job from the same workflow file with the same name ran on that pull request. The rework and R5 views compute double runs from `events.repository_ci_jobs`. This view has no `_public` view.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -3941,6 +3941,14 @@ Migration `20261222073103_project_deploys` makes the views below: every deploy D
 
 A deploy recorded before the Dispatch release that appends `deploy.written` has no event, so no row, until its program deploys again.
 
+One write appends one more `deploy.written` than it stores rows when the pass leaves the pair's current build on a row it did not write.
+The reconciler's rerun can move a row to an earlier completion and so behind a runner-up (`delivery/deploys.go`, `RecordProductionDeploys`).
+The pass then appends an event for the row that is now current, which it did not write, with `current` true.
+Without it the runner-up's newest event would still say `current` false, the selection this view reads, and the project would show no current deploy.
+The extra event names a deploy id the view already holds, so it adds no row; it only moves the selection.
+
+**Since migration `20261229070239_project_deploys_selection_fact`, `current` reads each deploy's selection fact.** A `deploy.written` payload carries a boolean `current`: true when, after that write, the current pointer of the deploy's `(repo, program)` names this row, and false when it does not. A payload written before the member existed carries none, and counts as a row the pointer may name. So the view marks current the greatest `(deployed_at, deploy_id)` of the rows whose newest payload does not say `current` false, and a stored row can hold the newest `deployed_at` or the greatest `deploy_id` and be history all the same. The member says what was true after that write; the view reads the newest payload of each deploy, so a row whose first write did not make it current and whose newest write did is current.
+
 ### events.project_deploys
 
 One row for each project and deploy, the row as its newest `deploy.written` left it (the greatest event id): a production run's rerun writes the same deploy again, moved to its new build, time or attempt.
@@ -3964,7 +3972,7 @@ One row for each project and deploy, the row as its newest `deploy.written` left
 | `config_fingerprint` | `Nullable(String)` | The config fingerprint its sender gave; NULL where it gave none. |
 | `written_at` | `DateTime64(3, 'UTC')` | When Dispatch appended the newest `deploy.written` of the deploy on the project. |
 | `event_id` | `UInt64` | That event. |
-| `current` | `UInt8` | 1 for each program's deployed build as `GET /api/v1/deploys` reads it: of the deploys of its repository and program the project holds, the greatest `deployed_at`, then the greatest `deploy_id`. |
+| `current` | `UInt8` | 1 for each program's deployed build as `GET /api/v1/deploys` reads it: of the deploys of its repository and program the project holds whose newest `deploy.written` does not say `current` false, the greatest `deployed_at`, then the greatest `deploy_id`. 0 for every row of a program whose rows all say `current` false. |
 
 ### events.project_deploys_public
 
@@ -3997,7 +4005,7 @@ Migration `20261222150032_review_rounds` makes `events.review_rounds`: each revi
 
 Its one source is GitHub's `pull_request_review` deliveries on the GitHub lane. They hold every review GitHub took on a repository the App is installed on, whoever posted it: a Legion reviewer, a reviewing session on a dev box or a person. A review GitHub refused is never delivered, so it is no round. The Legion daemon's own record of the reviews it posts (its table `submitted_reviews`) holds only the reviews it posted through `submit_review`, and only from daemon schema 20261217084901 on; a reviewing session's report says what it meant to post, not what GitHub took.
 
-A Legion reviewer's footer, `<!-- legion: {"session": ..., "phase": ..., "head": ..., "entry": ...} -->`, names the session that posted the review; the view reads it from the stored body. The GitHub lane keeps a review's first 49,152 runes (2,048 for a delivery stored before that cap; `body_truncated` says it cut one), so a footer past them is cut off: `footer_state` is then `cut`, from the lane's `legion_footer`, which it computes from the whole body, and `session`, `phase`, `footer_head` and `entry` are empty.
+A Legion reviewer's footer, `<!-- legion: {"session": ..., "phase": ..., "head": ..., "entry": ...} -->`, names the session that posted the review; the view reads it from the stored body. A body can quote an earlier footer, as a reply citing the round before does, so the view reads the last footer of the body, the one its writer added (migration `20261224151320_review_rounds_last_footer`; a row stored before that migration keeps the first). The GitHub lane keeps a review's first 49,152 runes (2,048 for a delivery stored before that cap; `body_truncated` says it cut one), so a footer past them is cut off: `footer_state` is then `cut`, from the lane's `legion_footer`, which it computes from the whole body, and `session`, `phase`, `footer_head` and `entry` are empty.
 
 Read it as the timeline's per-issue views are read: name the issues in the query's `WHERE`, by `project` and `issue_key`, and the read joins only those issues' credited pull requests (`events.pull_request_credits`) to their reviews (`events.pull_request_reviews`, by pull request), with `query_plan_join_swap_table = 0`, which the roles `legion_reader` and `legion_dispatch_reader` carry. `legion_dispatch_reader` reads the view and its table; `legion_reader` reads `events.review_rounds_public`.
 
@@ -4032,7 +4040,7 @@ GitHub's review deliveries of each pull request, filled by `events.pull_request_
 | `body` | `String` | The review's body, as the GitHub lane keeps it: its first 49,152 runes (2,048 for a delivery stored before that cap). |
 | `body_truncated` | `UInt8` | 1 where the GitHub lane cut the body. |
 | `legion_footer` | `UInt8` | 1 where the whole body held a Legion footer, `<!-- legion:`. |
-| `footer` | `String` | The JSON of the Legion footer the stored body holds; empty where it holds none. |
+| `footer` | `String` | The JSON of the last Legion footer the stored body holds; empty where it holds none. |
 | `url` | `String` | The review's page on GitHub. |
 
 ### events.review_rounds

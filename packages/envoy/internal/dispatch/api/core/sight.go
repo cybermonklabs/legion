@@ -88,9 +88,9 @@ func HoldListed(lazy *LazyViewer, viewer model.Viewer, listed string) {
 	lazy.hold.Store(&viewer)
 }
 
-func ListedCredential(ctx context.Context, caller string) access.Credential {
+func ListedCredential(ctx context.Context, caller ProjectTie) access.Credential {
 	viewer, _ := ViewerFrom(ctx)
-	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
+	return caller.Credential(viewer.Restricted)
 }
 
 func ViewerHidesRows(ctx context.Context) bool {
@@ -405,8 +405,13 @@ func FullMemberRefusal(message string, viewer model.Viewer) error {
 	return nil
 }
 
+// Administers reports whether viewer is one of admins and no limited member.
+func Administers(viewer model.Viewer, admins []string) bool {
+	return !viewer.Restricted && viewer.Person != "" && slices.Contains(admins, viewer.Person)
+}
+
 func AdminReachesCaller(viewer model.Viewer, caller model.Actor, ownSignIn bool, key string, admins []string) bool {
-	if viewer.Restricted || viewer.Person == "" || !slices.Contains(admins, viewer.Person) {
+	if !Administers(viewer, admins) {
 		return false
 	}
 	return ownSignIn || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)

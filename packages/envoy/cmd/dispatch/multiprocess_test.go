@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -187,14 +188,13 @@ func (p *dispatchProcess) holdPersistence(t *testing.T, artifactID string, durat
 		fmt.Sprintf(`{"duration":%q}`, duration.String()), http.StatusNoContent)
 }
 
-func (p *dispatchProcess) holdPersistenceUntilFlush(t *testing.T, artifactID string) {
+func (p *dispatchProcess) holdPersistenceUntilRelease(t *testing.T, artifactID string) {
 	t.Helper()
 	bound := time.Duration(math.MaxInt64)
 	if end, bounded := testwait.GiveUpAt(t); bounded {
 		bound = time.Until(end)
 	}
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/_test/hold-persistence",
-		fmt.Sprintf(`{"duration":%q,"until_flush":true}`, bound.String()), http.StatusNoContent)
+	p.holdPersistence(t, artifactID, bound)
 }
 
 func (p *dispatchProcess) releasePersistenceHold(t *testing.T, artifactID string) {
@@ -725,6 +725,9 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 
 	perMessage := map[string]int{}
 	for _, message := range readStreamMessagesFrom(t, js, head) {
+		if message.item.Topic == "" || strings.HasPrefix(message.item.Topic, contracts.GithubRateTopicPrefix) {
+			continue
+		}
 		perMessage[message.item.DedupeKey+" on "+message.item.Topic]++
 	}
 	if len(perMessage) == 0 {
@@ -2083,6 +2086,7 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 		}
 	}
 	scene.waitDelivered(t)
+	apitest.AwaitNoSettlementOwed(t, pair.database)
 
 	stopped, unfinished := scene.stopInsideAWrite(t, publisher, scene.issues[0])
 	stop := scene.writeAtRate(t, 4, standby)
@@ -3695,6 +3699,10 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	fake.Release()
 	waitForLease(t, pair, leaseRan, "webhook-redelivery")
 	requireLeasedOncePerPeriod(t, pair, "webhook-redelivery")
+	var redeliveryPeriod int64
+	if err := pair.database.Pool.QueryRow(testwait.Context(t), `select period_ns from duty_passes where lease = 'webhook-redelivery'`).Scan(&redeliveryPeriod); err != nil || time.Duration(redeliveryPeriod) != duty.LeasePeriod(redeliver.Interval) {
+		t.Errorf("the webhook-redelivery pass recorded the period %v (%v), want %v, the period of redeliver.Interval", time.Duration(redeliveryPeriod), err, duty.LeasePeriod(redeliver.Interval))
+	}
 
 	if err := excerptGate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release reference_excerpt_freshness that the reference-excerpt pass is waiting on: %v", err)
@@ -3775,10 +3783,11 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	waitOutABucketBoundary(t, duty.LeasePeriod(redeliver.Interval))
 	fake := startGitHubFake(t)
 	fake.Release()
 	env := githubAppEnv(t, fake.URL())
+	interval, began := redeliveryIntervalStartingAPeriod(t)
+	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = interval.String()
 
 	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
 		NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env,
@@ -3798,12 +3807,24 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	testwait.Until(t, "the second process to report a webhook-redelivery pass", func() (fmt.Stringer, bool) {
 		return pair.b.Output, countLease(pair.b, leaseRan, "webhook-redelivery")+countLease(pair.b, leaseSkipped, "webhook-redelivery") > 0
 	})
+	t.Logf("the second process reported its first webhook-redelivery pass %v into the period of %v that began before the first started",
+		time.Since(began).Round(time.Millisecond), duty.LeasePeriod(interval))
 
 	requireLeasedOnce(t, pair, "webhook-redelivery")
 	if listed := fake.deliveryListings(); listed != listedByA {
 		t.Errorf("the two processes listed the webhook's deliveries %d times for one sweep window; the first alone listed them %d times, and the lease is what keeps N processes from being N times those list calls",
 			listed, listedByA)
 	}
+}
+
+func redeliveryIntervalStartingAPeriod(t *testing.T) (time.Duration, time.Time) {
+	t.Helper()
+	now := time.Now().UnixNano()
+	periods := now / duty.LeasePeriod(redeliver.Interval).Nanoseconds()
+	tenth := now / (9 * periods)
+	interval, began := time.Duration(10*tenth), time.Unix(0, 9*tenth*periods)
+	t.Logf("the webhook redelivery interval is %v: its period of %v began %v ago", interval, duty.LeasePeriod(interval), time.Since(began))
+	return interval, began
 }
 
 func waitOutABucketBoundary(t *testing.T, period time.Duration) {
@@ -5661,13 +5682,10 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 
 	t.Run("before the fork: an edit into a paragraph deleted on the other process is refused", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted before the agent forks")
-		pair.b.holdPersistenceUntilFlush(t, artifactID)
+		pair.b.holdPersistenceUntilRelease(t, artifactID)
 		t.Cleanup(func() { pair.b.releasePersistenceHold(t, artifactID) })
 		deleteP(t, artifactID, bob, bobsOtherTab)
 		answer := pair.a.send(t, http.MethodPost, editPath(artifactID), editBody(t, "pear", "plum", "", true), asAgent())
-		if released := pair.b.roomCounters(t, artifactID).FlushReleasedHolds; released != 0 {
-			t.Fatalf("the write released B's held append %d times, want none", released)
-		}
 		if answer.status != http.StatusConflict || answer.code() != "EDIT_LOST_TO_CONCURRENT_CHANGE" {
 			t.Fatalf("the agent's edit of a paragraph bob deleted on B answered %v, want 409 EDIT_LOST_TO_CONCURRENT_CHANGE", answer)
 		}
@@ -5753,7 +5771,7 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		})
 		write := pair.a.requestInBackground(http.MethodPost, editPath(artifactID), editBody(t, "pear", "pear tart", "", true), asAgent())
 		pair.a.awaitLiveWriteParked(t, artifactID, docs.PauseAfterCommit)
-		pair.b.holdPersistenceUntilFlush(t, artifactID)
+		pair.b.holdPersistenceUntilRelease(t, artifactID)
 		t.Cleanup(func() { pair.b.releasePersistenceHold(t, artifactID) })
 		deleteP(t, artifactID, bob, bobsOtherTab)
 		released = true
@@ -5766,9 +5784,6 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		}
 		if lost := decodeLostEdit(t, answer).LostOps; lost == nil || len(*lost) != 0 && !slices.Equal(*lost, []int{0}) {
 			t.Fatalf("the agent's committed write into P, which bob deleted on B before A published it, answered %v; want lost_ops [], or [0] where A heard of the delete", answer)
-		}
-		if flushed := pair.b.roomCounters(t, artifactID).FlushReleasedHolds; flushed != 0 {
-			t.Fatalf("the write released B's held append %d times, want none", flushed)
 		}
 		held, err := tryStoredUpdates(testwait.Context(t), pair, artifactID)
 		if err != nil {

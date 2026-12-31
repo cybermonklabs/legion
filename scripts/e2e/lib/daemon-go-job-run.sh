@@ -371,11 +371,11 @@ daemon_go_jj() {
 }
 
 daemon_go_postgres() {
-  local config=$1 key=$2 dsn=$3 setting shown identity rolsuper datcollate datctype datlocprovider problems='' i
+  local config=$1 dsn=$2 setting shown identity rolsuper datcollate datctype datlocprovider problems='' i
   local endpoint=${dsn##*@}
   local -a settings=() shows=() values=()
-  mapfile -t settings < <(jq -r --arg key "$key" '.[$key] // [] | .[]' "$config")
-  [ "${#settings[@]}" -gt 0 ] || { echo "invalid PostgreSQL settings: the configuration names no PostgreSQL settings in $key to hold the server to" >&2; return 1; }
+  mapfile -t settings < <(jq -r '.postgres_settings // [] | .[]' "$config")
+  [ "${#settings[@]}" -gt 0 ] || { echo "invalid PostgreSQL settings: the configuration names no PostgreSQL settings to hold the server to" >&2; return 1; }
   for setting in "${settings[@]}"; do shows+=(-c "show ${setting%%=*}"); done
   shown=$(psql "$dsn" -XAtq -v ON_ERROR_STOP=1 "${shows[@]}") || { echo "invalid PostgreSQL settings: the server at $endpoint did not answer them" >&2; return 1; }
   mapfile -t values <<<"$shown"
@@ -402,25 +402,16 @@ daemon_go_module_downloads() {
     LC_ALL=C sort
 }
 
-# daemon_go_database_from KIND prints the setting a step's `env` takes for its database, or nothing.
-daemon_go_database_from() {
-  case "$1" in
-    postgres | postgres_bun) ;;
-    pg_stat) echo DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL ;;
-    *) echo "database the Job does not run: $1" >&2; return 3 ;;
-  esac
-}
-
-# daemon_go_on_database KIND BUN_DSN COMMAND... runs COMMAND with the URLs of KIND's server in its
+# daemon_go_on_database KIND BUN_DSN COMMAND... runs COMMAND with the URLs of KIND's login in its
 # environment: every user of the machine can read a process's arguments.
 daemon_go_on_database() {
   local kind=$1 bun_dsn=$2
   shift 2
-  if [ "$kind" = postgres_bun ]; then
-    LEGION_TEST_PG_DSN="$bun_dsn" DISPATCH_TEST_DATABASE_URL="$bun_dsn" BROKER_TEST_DATABASE_URL="$bun_dsn" "$@"
-  else
-    "$@"
-  fi
+  case "$kind" in
+    postgres) "$@" ;;
+    postgres_bun) LEGION_TEST_PG_DSN="$bun_dsn" DISPATCH_TEST_DATABASE_URL="$bun_dsn" BROKER_TEST_DATABASE_URL="$bun_dsn" "$@" ;;
+    *) echo "database the Job does not run: $kind" >&2; return 3 ;;
+  esac
 }
 
 daemon_go_setup_error() {
@@ -614,7 +605,7 @@ daemon_go_script_step() {
     { mkdir -p "$step_tmp" "${receipts%/*}" && : >"$receipts"; } || return 3
     set +e
     DATABASE_URL="${database_server%/*}/$database?sslmode=disable" \
-      env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL -u BROKER_TEST_DATABASE_URL -u DISPATCH_PG_STAT_DATABASE_URL \
+      env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL -u BROKER_TEST_DATABASE_URL \
       -u LEGION_TEST_PG_DSN -u LEGION_E2E_PG_DSN -u LEGION_TEST_NATS_URL -u LEGION_TEST_NATS_MONITOR_URL -u JOB_NATS_SERVER \
       PATH="$path" TMPDIR="$step_tmp" GOTOOLCHAIN=local LEGION_E2E_CASE_RECEIPTS="$receipts" "$@" \
       bash "$script" </dev/null 2>&1 | tee -a "$logged"
@@ -674,7 +665,7 @@ daemon_go_step_record() {
 
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir product go_tags packages status port nats_pid='' server postgresql
-  local database_kind database_from
+  local database_kind
   local -a race=() stamp=() go_flags=() go_test=() setup_failed_steps=() comparison_env=()
   local fixtures_dir=$scratch/fixtures comparison_notice=''
   # shellcheck disable=SC1091
@@ -700,10 +691,8 @@ daemon_go_main() {
   local cache_baseline=$scratch/module-downloads-before
   daemon_go_module_downloads "$download_cache" > "$cache_baseline" || cache_baseline=''
   local dsn='postgres://postgres:ci@localhost:5432/postgres?sslmode=disable'
-  local pg_stat_dsn='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable'
   local bun_dsn="postgres://postgres_bun:ci@${dsn##*@}"
   export DISPATCH_TEST_DATABASE_URL="$dsn" BROKER_TEST_DATABASE_URL="$dsn" LEGION_TEST_PG_DSN="$dsn" LEGION_E2E_PG_DSN="$dsn"
-  export DISPATCH_PG_STAT_DATABASE_URL="$pg_stat_dsn"
   export LEGION_GO_JOB_ARTIFACTS="$out/artifacts"
   daemon_go_prepush_strace "$config" "$scratch/bin/prepush-strace" || return 3
   local jj
@@ -713,10 +702,8 @@ daemon_go_main() {
       { echo "could not install the tested tree's CI-pinned Jujutsu executable" >&2; return 3; }
     export PATH="$scratch/bin:$PATH"
   fi
-  daemon_go_postgres "$config" postgres_settings "$dsn" || return 3
+  daemon_go_postgres "$config" "$dsn" || return 3
   postgresql=$(jq -c '{postgres: .}' <<<"$server")
-  daemon_go_postgres "$config" postgres_pg_stat_settings "$pg_stat_dsn" || return 3
-  postgresql=$(jq -c --argjson server "$server" '.postgres_pg_stat = $server' <<<"$postgresql")
   if jq -e 'any(.steps[] | (.runs // [.])[]; .database == "postgres_bun")' "$config" >/dev/null; then
     if ! psql "$dsn" -Xqw -v ON_ERROR_STOP=1 \
       -c "SET password_encryption = 'scram-sha-256'; SET scram_iterations = 4096; CREATE ROLE postgres_bun WITH LOGIN SUPERUSER PASSWORD 'ci'"; then
@@ -771,7 +758,7 @@ daemon_go_main() {
   local -a caller_env=() step_env=()
   mapfile -d '' -t caller_env < <(jq -j '(.env // {}) | del(.LEGION_BASE_SHA, .CI_COMPARISON_KIND) |
     to_entries[] | "\(.key)=\(.value)\u0000"' "$config")
-  step_env=(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM "${caller_env[@]}")
+  step_env=(env -u OUTPUT -u INPUT "${caller_env[@]}")
   [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
   [ ! -f packages/envoy/scripts/nats-server-stamp.sh ] || mapfile -t stamp < <(packages/envoy/scripts/nats-server-stamp.sh)
   go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" "${stamp[@]}")
@@ -825,12 +812,12 @@ daemon_go_main() {
         runfiles=("LEGION_TEST_NATS_IMAGE_HELPER=$go_helper")
       fi
       mapfile -t packages < <(jq -r '.packages[]' <<<"$step")
-      local package_paths envoy_packages names pattern pg_names pg_pattern listing inventory import_path='' recorded count_skips=true check_mode=named
+      local package_paths envoy_packages names pattern listing inventory import_path='' recorded count_skips=true check_mode=named
       local setup_error=$scratch/step-setup.stderr
       local selection runnable_names skip_pattern
       local -a group_packages=()
       if ! jq -r '.ordinary_without_bazel[]? |
-        "daemon-go-job: \(.): patch-only Go package with no Bazel BUILD. Using ordinary PostgreSQL."' \
+        "daemon-go-job: \(.): patch-only Go package with no Bazel BUILD. Using the ordinary PostgreSQL login."' \
         <<<"$step" >"$errors"; then
         echo "step $n: could not write its error log" >&2
         return 3
@@ -847,12 +834,11 @@ daemon_go_main() {
       package_paths=$(jq -c '[.package_metadata | to_entries[] | {key: .value.import_path, value: .key}] | from_entries' <<<"$step") ||
         return 3
       database_kind=$(jq -r '.database // "postgres"' <<<"$step")
-      database_from=$(daemon_go_database_from "$database_kind") || return 3
       whole=$(jq -r '.whole_package // false' <<<"$step")
       step_status=0
       if [ "$whole" = true ]; then
         if ! listing=$(daemon_go_on_database "$database_kind" "$bun_dsn" "${step_env[@]}" \
-          LEGION_TEST_WAIT_LIST_CHILDREN=1 ${database_from:+"$database_from"} "${runfiles[@]}" \
+          LEGION_TEST_WAIT_LIST_CHILDREN=1 "${runfiles[@]}" \
           "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
           printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
           cat "$errors" >&2
@@ -878,21 +864,13 @@ daemon_go_main() {
       ci_only=$(jq -c '.ci_only' <<<"$selection")
       runnable_names=$(jq -c '[.groups[].tests[]] | unique' <<<"$selection")
       if [ "$whole" = true ]; then
-        pg_names=$(jq -c --slurpfile names <(printf '%s' "$runnable_names") '
-          [.pg_stat_tests[] | select(. as $name | $names[0] | index($name) != null)] | unique' <<<"$step")
-        pg_pattern=$(jq -r 'join("|")' <<<"$pg_names")
-        if [ "$(jq length <<<"$pg_names")" -lt "$(jq length <<<"$runnable_names")" ]; then
+        if [ "$(jq length <<<"$runnable_names")" -gt 0 ]; then
           local -a skip=()
-          skip_pattern=$(jq -r --slurpfile ci_only <(printf '%s' "$ci_only") '. + ($ci_only[0] | keys) | join("|")' <<<"$pg_names")
+          skip_pattern=$(jq -r 'keys | join("|")' <<<"$ci_only")
           [ -z "$skip_pattern" ] || skip=(-skip "^($skip_pattern)\$")
           daemon_go_on_database "$database_kind" "$bun_dsn" daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
-            ${database_from:+"$database_from"} "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
+            "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
           step_status=$status
-        fi
-        if [ -n "$pg_pattern" ]; then
-          daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL \
-            "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pg_pattern)\$" "${packages[@]}" || return 3
-          [ "$status" -eq 0 ] || step_status=$status
         fi
       else
         local invocation invocations
@@ -902,9 +880,8 @@ daemon_go_main() {
           pattern=$(jq -r '.tests | join("|")' <<<"$invocation")
           mapfile -t group_packages < <(jq -r '.packages[]' <<<"$invocation")
           database_kind=$(jq -r '.database' <<<"$invocation")
-          database_from=$(daemon_go_database_from "$database_kind") || return 3
           daemon_go_on_database "$database_kind" "$bun_dsn" daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
-            ${database_from:+"$database_from"} "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${group_packages[@]}" || return 3
+            "${runfiles[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${group_packages[@]}" || return 3
           [ "$status" -eq 0 ] || step_status=$status
         done <<<"$invocations"
       fi

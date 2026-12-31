@@ -20,6 +20,9 @@ func launchesSince(rt *fake.Runtime, token claim.Token, after int) []fake.Call {
 	return launches
 }
 
+// The owning architect's backlog and rerun of a child reach the daemon as Dispatch commits them,
+// each at the child's next revision on the board. Admission leaves the rerun child at the admitted
+// phase and resumes its architect there.
 func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *testing.T) {
 	t.Parallel()
 	rig := newTaskNativeChildArchitectRig(t)

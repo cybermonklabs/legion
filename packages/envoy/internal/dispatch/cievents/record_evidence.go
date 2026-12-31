@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -30,7 +31,9 @@ const evidenceRows = `with ` + askedRepositories + `
 			select 1 from ci_check_suites suite where lower(suite.repo) = lower(asked.repo) and suite.head_sha = asked.sha
 				and (not suite.stub or exists (
 					select 1 from ci_workflow_runs attempt where attempt.check_suite_id = suite.check_suite_id and not attempt.stub))),
-		coalesce(status.context, '') <> '' and exists (select 1 from ` + uncoveredReceipts + ` and context = status.context),
+		case when part.name = '` + evidenceOfHead + `' then
+			array(select distinct context from ` + uncoveredReceipts + ` and context <> '')
+			else '{}'::text[] end,
 		run.*, status.*
 	from asked join named on named.repo = asked.repo
 	cross join unnest(array['` + evidenceOfHead + `', '` + evidenceOfRuns + `', '` + evidenceOfStatuses + `']) part(name)
@@ -42,10 +45,11 @@ const evidenceRows = `with ` + askedRepositories + `
 	order by part.name, run.check_run_id, status.context`
 
 type evidenceRow struct {
-	part              string
-	suites, uncovered bool
-	run               runRow
-	status            statusRow
+	part      string
+	suites    bool
+	uncovered []string
+	run       runRow
+	status    statusRow
 }
 
 func (r *evidenceRow) scan(rows pgx.Rows) error {
@@ -77,7 +81,7 @@ func (e *Evidence) add(row *evidenceRow) {
 		}
 	case evidenceOfStatuses:
 		e.Known = true
-		if !row.uncovered && !row.status.BodyOmitted && row.status.State != nil {
+		if !row.status.BodyOmitted && row.status.State != nil {
 			e.Statuses = append(e.Statuses, row.status.status(row.status.Context))
 		}
 	}
@@ -97,15 +101,26 @@ func ReadEvidence(ctx context.Context, q store.Queryer, repo, sha string) (Evide
 	}
 	defer rows.Close()
 	var evidence Evidence
+	var uncovered []string
 	for rows.Next() {
 		var row evidenceRow
 		if err := row.scan(rows); err != nil {
 			return Evidence{}, fmt.Errorf("cievents: read the evidence of %s: %w", asked, err)
 		}
+		if row.part == evidenceOfHead {
+			uncovered = row.uncovered
+		}
 		evidence.add(&row)
 	}
 	if err := rows.Err(); err != nil {
 		return Evidence{}, fmt.Errorf("cievents: read the evidence of %s: %w", asked, err)
+	}
+	if len(uncovered) != 0 {
+		evidence.Statuses = slices.DeleteFunc(evidence.Statuses, func(status cievidence.Status) bool {
+			return slices.ContainsFunc(uncovered, func(owed string) bool {
+				return strings.EqualFold(owed, status.Context)
+			})
+		})
 	}
 	return evidence, nil
 }

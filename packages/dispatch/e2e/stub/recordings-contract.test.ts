@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   AskResolutionSchema,
@@ -15,7 +16,8 @@ import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 import { recordedOrigin } from "../stub/origin";
 import {
   bodyUnread,
-  captureReads,
+  type CapturedReads,
+  capturedReads,
   type Har,
   type HarEntry,
   normalise,
@@ -55,9 +57,15 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "CheckResult.observed",
   "CommentWithTrees.body",
   "CommentWriteResponse.body",
+  "ConstraintRead.measurement",
+  "ConstraintRead.reference",
+  "ConstraintRead.standard",
+  "ConstraintRead.taken_where",
+  "ConstraintRead.value",
   "Decision.text",
   "DecisionEntry.answer",
   "DecisionEntry.text",
+  "GraphExcerpt.text",
   "GraphExcerptWithTrees.text",
   "GraphNodeRead.text",
   "IssueMessageResponse.body",
@@ -88,6 +96,9 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "RiskRead.early_warning",
   "RiskRead.heading",
   "RiskRead.prevention",
+  "RiskWritten.early_warning",
+  "RiskWritten.heading",
+  "RiskWritten.prevention",
   "SearchResult.snippet",
   "SessionAnswer.selected",
   "SessionAnswer.text",
@@ -104,12 +115,6 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
   "AskThreadRow.question",
   "AskWithTrees.question",
   "CheckBlock.text",
-  "ConstraintRead.measurement",
-  "ConstraintRead.reference",
-  "ConstraintRead.standard",
-  "ConstraintRead.taken_where",
-  "ConstraintRead.value",
-  "GraphExcerpt.text",
   "InboxRow.question",
   "IssueAskRow.question",
   "IssueOpenAsk.question",
@@ -121,9 +126,6 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
   "PremortemRisk.prevention",
   "ReferenceLink.name",
   "ReferencedBy.excerpt",
-  "RiskWritten.early_warning",
-  "RiskWritten.heading",
-  "RiskWritten.prevention",
 ];
 
 const V2_ONLY_TREE_PAIRS: readonly string[] = [
@@ -190,13 +192,10 @@ function readDocument(file: string): OpenApiDocument {
 }
 
 interface Contract {
-  /** The id each Ajv instance below holds the document under. */
   readonly id: keyof typeof TREE_PAIRS;
-  /** Every path under this prefix is a route of `document`. */
   readonly prefix: string;
   readonly document: OpenApiDocument;
   readonly routes: readonly { readonly route: string; readonly segments: readonly string[] }[];
-  /** The `$ref` of each schema in `document` that is an event with its display trees. */
   readonly eventRefs: ReadonlySet<string>;
 }
 
@@ -655,7 +654,6 @@ function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
   return events;
 }
 
-// The one answer that carries a credential in plaintext: a minted personal token.
 const MINTED_TOKEN = '"#/components/schemas/CreatedAgentToken"';
 
 function answersMintedToken(answer: unknown): boolean {
@@ -713,9 +711,6 @@ function checkContract(har: Har, file: string): void {
         "a public repository"
     ).toBe(false);
     if (declared[code]?.content?.["application/json"]?.schema === undefined) continue;
-    // The page dropped this request before it was answered (`status` -1), or the browser never
-    // read the body, so the recording holds no answer to check: the layout rows, which read their
-    // answers, refuse the second below.
     if (entry.response.status <= 0 || bodyUnread(entry)) continue;
     const body = entry.response.content.text ?? "";
     const mime = entry.response.content.mimeType ?? "";
@@ -782,9 +777,54 @@ const MINTED = {
   prefix: "dsp_planted",
   projects: [],
   revoked_at: null,
+  revoked_by: null,
   scopes: ["person"],
   token: "dsp_planted_0123456789abcdef",
 };
+
+async function capturing(quietMs?: number, captured: CapturedReads = capturedReads(quietMs)) {
+  let handle: ((route: Route) => Promise<unknown>) | undefined;
+  const page = {
+    route: async (_url: unknown, handler: (route: Route) => Promise<unknown>) => {
+      handle = handler;
+    },
+  };
+  await captured.capture(page as unknown as Pick<Page, "route">);
+  const send = async (method: string, url: string, answer: unknown, answeredAt?: Promise<void>) => {
+    let outcome = "";
+    const route = {
+      abort: async () => {
+        outcome = "abort";
+      },
+      continue: async () => {
+        outcome = "continue";
+      },
+      fetch: async () => {
+        await answeredAt;
+        return {
+          body: async () => Buffer.from(JSON.stringify(answer)),
+          headers: () => ({ "content-type": "application/json" }),
+          headersArray: () => [{ name: "content-type", value: "application/json" }],
+          status: () => 200,
+          statusText: () => "OK",
+        };
+      },
+      fulfill: async () => {
+        outcome = "fulfill";
+      },
+      request: () => ({
+        headersArray: async () => [],
+        headerValue: async () => "application/json",
+        method: () => method,
+        postDataBuffer: () => (method === "GET" ? null : Buffer.from("{}")),
+        url: () => url,
+      }),
+    };
+    await handle?.(route as unknown as Route);
+    return outcome;
+  };
+  return { captured, send };
+}
 
 describe("every committed recording answers what the generated contract declares", () => {
   test("there is at least one recording to check", () => {
@@ -968,7 +1008,6 @@ describe("every committed recording answers what the generated contract declares
     write.read.request = { ...write.read.request, method: "PATCH" };
     expect(() => checkContract(write.har, boardRow)).toThrow("reads alone of /api/v2");
 
-    // `/api/v1` records its writes; a mint under `/api/v2` already fails the reads-alone check.
     const minted = boardRecording();
     minted.har.log.entries.push(
       answered("POST", `${recordedOrigin}/api/v1/me/agent-tokens`, 201, MINTED)
@@ -982,20 +1021,12 @@ describe("every committed recording answers what the generated contract declares
     const live = "http://127.0.0.1:4319";
     const write = (path: string) =>
       normalise({ log: { entries: [answered("POST", `${live}${path}`, 201, MINTED)] } }, live);
-    // `/api/v1` records its writes, so the normaliser refuses the mint; `/api/v2` records its
-    // reads alone, so the mint never reaches the refusal.
     expect(() => write("/api/v1/me/agent-tokens")).toThrow("minted token in plaintext");
     expect(write("/api/v2/me/agent-tokens").log.entries).toEqual([]);
   });
 
   test("a recording run sends a mint and a /api/v2 write on unkept, and keeps the rest", async () => {
-    let handle: ((route: Route) => Promise<unknown>) | undefined;
-    const page = {
-      route: async (_url: unknown, handler: (route: Route) => Promise<unknown>) => {
-        handle = handler;
-      },
-    };
-    const captured = await captureReads(page as unknown as Pick<Page, "route">);
+    const { captured, send } = await capturing();
     const live = "http://127.0.0.1:4319";
     const done: string[] = [];
     for (const [method, path] of [
@@ -1006,27 +1037,8 @@ describe("every committed recording answers what the generated contract declares
       ["GET", "/api/v1/me/agent-tokens"],
       ["PATCH", "/api/v1/issues/CORE-1"],
     ] as const) {
-      const answer = Buffer.from(JSON.stringify(method === "POST" ? MINTED : {}));
-      const route = {
-        abort: async () => done.push(`abort ${method} ${path}`),
-        continue: async () => done.push(`continue ${method} ${path}`),
-        fetch: async () => ({
-          body: async () => answer,
-          headers: () => ({ "content-type": "application/json" }),
-          headersArray: () => [{ name: "content-type", value: "application/json" }],
-          status: () => 200,
-          statusText: () => "OK",
-        }),
-        fulfill: async () => done.push(`fulfill ${method} ${path}`),
-        request: () => ({
-          headersArray: async () => [],
-          headerValue: async () => "application/json",
-          method: () => method,
-          postDataBuffer: () => (method === "GET" ? null : Buffer.from("{}")),
-          url: () => `${live}${path}`,
-        }),
-      };
-      await handle?.(route as unknown as Route);
+      const outcome = await send(method, `${live}${path}`, method === "POST" ? MINTED : {});
+      done.push(`${outcome} ${method} ${path}`);
     }
     expect(done).toEqual([
       "fulfill GET /api/v2/projects/CORE/issues?status=todo",
@@ -1037,7 +1049,7 @@ describe("every committed recording answers what the generated contract declares
       "fulfill PATCH /api/v1/issues/CORE-1",
     ]);
     expect(
-      captured.log.entries.map(
+      captured.har.log.entries.map(
         ({ request }) => `${request.method} ${request.url.slice(live.length)}`
       )
     ).toEqual([
@@ -1045,7 +1057,49 @@ describe("every committed recording answers what the generated contract declares
       "GET /api/v1/me/agent-tokens",
       "PATCH /api/v1/issues/CORE-1",
     ]);
-    expect(JSON.stringify(captured)).not.toContain(MINTED.token);
+    expect(JSON.stringify(captured.har)).not.toContain(MINTED.token);
+  });
+
+  test("a recording settles once the request a row left out as it ended is answered and kept", async () => {
+    const { captured, send } = await capturing(1);
+    const answer = Promise.withResolvers<void>();
+    const left = send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {}, answer.promise);
+    const settled = captured.settled().then(() => "settled");
+    expect(await Promise.race([settled, sleep(200, "waiting")])).toBe("waiting");
+    answer.resolve();
+    expect(await settled).toBe("settled");
+    expect(await left).toBe("fulfill");
+    expect(captured.har.log.entries).toHaveLength(1);
+  });
+
+  test("a recording holds what each page of its row read, and settles once the last page is answered", async () => {
+    const { captured, send } = await capturing(1);
+    const another = await capturing(1, captured);
+    const answer = Promise.withResolvers<void>();
+    expect(await send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {})).toBe("fulfill");
+    const left = another.send(
+      "GET",
+      "http://127.0.0.1:4319/api/v1/issues/CORE-2",
+      {},
+      answer.promise
+    );
+    const settled = captured.settled().then(() => "settled");
+    expect(await Promise.race([settled, sleep(200, "waiting")])).toBe("waiting");
+    answer.resolve();
+    expect(await settled).toBe("settled");
+    expect(await left).toBe("fulfill");
+    expect(captured.har.log.entries.map(({ request }) => request.url)).toEqual([
+      "http://127.0.0.1:4319/api/v1/issues/CORE-1",
+      "http://127.0.0.1:4319/api/v1/issues/CORE-2",
+    ]);
+  });
+
+  test("a recording that ends with no request out keeps one that goes out within the quiet time", async () => {
+    const { captured, send } = await capturing(200);
+    const kept = captured.settled().then(() => captured.har.log.entries.length);
+    const left = send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {}, sleep(20));
+    expect(await kept).toBe(1);
+    expect(await left).toBe("fulfill");
   });
 
   test("the normaliser keeps every /api/v1 request and the reads alone of /api/v2", () => {
