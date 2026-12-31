@@ -354,7 +354,7 @@ test.each(["1800000000000", "3", "0"])(
 
 const advance = (ms: number) => tick(ms, 50);
 
-test.each(["access change", "incomplete restart", "access change during a restart"])(
+test.each(["access change", "access change during a restart"])(
   "%s discards old Finished and Steps answers before refreshing the cache",
   async (boundary) => {
     jest.useFakeTimers();
@@ -388,22 +388,27 @@ test.each(["access change", "incomplete restart", "access change during a restar
     try {
       const { socket, sub } = openFeed("5", true);
       expect(reads.map(({ calls }) => calls())).toEqual([1, 1]);
-      const current = boundary === "access change" ? socket : rotate();
-      if (boundary !== "access change") {
+      let current = socket;
+      if (boundary === "access change during a restart") {
+        for (const { old } of reads) old.resolve("previously readable");
+        await advance(MIN_REFETCH_INTERVAL_MS);
+        current = rotate();
         receive(current, { type: "events_start", sub, since: "6", replay_complete: false });
-        if (boundary === "access change during a restart") await advance(1);
+        await advance(1);
+        expect(reads.map(({ calls }) => calls())).toEqual([2, 2]);
+        for (const { queryKey } of reads) {
+          expect(queryClient.getQueryData<string>(queryKey)).toBe("previously readable");
+        }
       }
-      if (boundary !== "incomplete restart") {
-        receive(
-          current,
-          eventFrame(sub, {
-            ...quietEvent(7),
-            payload: { change: "person_removed", project: "OTHER" },
-            project: "OTHER",
-            type: "project.access_changed",
-          } as DispatchEvent)
-        );
-      }
+      receive(
+        current,
+        eventFrame(sub, {
+          ...quietEvent(7),
+          payload: { change: "person_removed", project: "OTHER" },
+          project: "OTHER",
+          type: "project.access_changed",
+        } as DispatchEvent)
+      );
       for (const { queryKey, old, duringRestart } of reads) {
         expect(queryClient.getQueryData(queryKey)).toBeUndefined();
         old.resolve("obsolete authorized response");
@@ -435,7 +440,7 @@ test.each(["access change", "incomplete restart", "access change during a restar
 );
 
 test.each(["an ended subscription", "a closed socket"])(
-  "%s clears access-sensitive answers before the replacement feed starts",
+  "%s keeps the access-sensitive answer that a page draws, and reads it again at once",
   async (gap) => {
     jest.useFakeTimers();
     const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
@@ -456,10 +461,13 @@ test.each(["an ended subscription", "a closed socket"])(
       } else {
         act(() => socket.drop(1006));
       }
-      expect(queryClient.getQueryData(key), "cleared when the old feed ends").toBeUndefined();
+      expect(queryClient.getQueryData<string>(key)).toBe("private work from the earlier grant");
       old.resolve("late private work from the earlier grant");
+      await advance(MIN_REFETCH_INTERVAL_MS + 300);
+      expect(fetch, "the read from before the gap does not stand").toHaveBeenCalledTimes(2);
+      replacement.resolve("authorized replacement");
       await advance(10);
-      expect(queryClient.getQueryData(key), "the late old answer was discarded").toBeUndefined();
+      expect(queryClient.getQueryData<string>(key)).toBe("authorized replacement");
     } finally {
       hook.unmount();
       stop();
