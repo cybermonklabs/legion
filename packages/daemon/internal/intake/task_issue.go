@@ -57,7 +57,7 @@ func eventNotStoredAlone(err error, hint IssueHint) (*EventNotStoredError, bool)
 			return true
 		case *EventNotStoredError:
 			found = e
-			return e.Issue == hint.Issue && e.Event == hint.Event
+			return e.Issue == hint.Issue || e.Event == hint.Event
 		case interface{ Unwrap() []error }:
 			for _, joined := range e.Unwrap() {
 				if !alone(joined) {
