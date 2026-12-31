@@ -146,7 +146,7 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 	}
 	requireGroupProofDatabase(t)
 	db := storetest.Open(t)
-	bot := newMergeBot(boot, db.Pool, nil, core.Deps{}, nil, mergeBotWriter{})
+	bot := newMergeBot(boot, db.Pool, nil, core.Deps{}, nil, mergeBotWriter{}, nil)
 	if bot.NewStagingTester != mergebot.TesterBuild || bot.BuildTester == nil || bot.BuildTester.Settings.Namespace != "builds" ||
 		bot.BuildTester.Manager == nil || bot.BuildTester.Bucket == nil || bot.BuildTester.Journal == nil {
 		t.Fatalf("the bot's tester %q, build tester %+v", bot.NewStagingTester, bot.BuildTester)
@@ -203,7 +203,7 @@ func TestMergeBotGetsTheBuildTesterOfItsSettings(t *testing.T) {
 		t.Fatalf("another repository's base runs = %v, %v; want none", found, err)
 	}
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "absent.json"))
-	bot = newMergeBot(boot, nil, nil, core.Deps{}, nil, mergeBotWriter{})
+	bot = newMergeBot(boot, nil, nil, core.Deps{}, nil, mergeBotWriter{}, nil)
 	if bot.BuildTester != nil || bot.NewStagingTester != mergebot.TesterBuild {
 		t.Fatalf("with no credentials the bot holds tester %+v, chosen %q; want none, and the build tester still chosen", bot.BuildTester, bot.NewStagingTester)
 	}

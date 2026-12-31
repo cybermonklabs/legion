@@ -41,7 +41,7 @@ func TestTheBootsEvaluatorLoadsEveryOpenPullRequestOfABotRepository(t *testing.T
 			h.Stack(2, 2, "release")
 			boot := bootConfig{MergeBotModes: mergebot.Modes{mergewindowtest.Repo: row.mode}}
 			repos := []string{mergewindowtest.Repo}
-			bot := newMergeBot(boot, database.Pool, nil, core.Deps{Store: database}, nil, mergeBotWriter{})
+			bot := newMergeBot(boot, database.Pool, nil, core.Deps{Store: database}, nil, mergeBotWriter{}, nil)
 			evaluator := mergeWindowEvaluator(boot, database.Pool, nil, 0, repos, bot, delivery.NewAttributor(), nil, nil)
 			s, err := evaluator.Load(t.Context(), mergewindowtest.Repo, h.Clock.Now())
 			if err != nil {

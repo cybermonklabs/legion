@@ -30,7 +30,7 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	database := storetest.Open(t)
 	repos := []string{"acme/widgets", "acme/gadgets"}
 	bot := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff},
-		MergeBotGroupSizes: mergebot.GroupSizes{"acme/widgets": 4}}, database.Pool, nil, core.Deps{Store: database}, nil, mergeBotWriter{})
+		MergeBotGroupSizes: mergebot.GroupSizes{"acme/widgets": 4}}, database.Pool, nil, core.Deps{Store: database}, nil, mergeBotWriter{}, nil)
 	evaluator := mergeWindowEvaluator(bootConfig{}, database.Pool, nil, 0, repos, bot, delivery.NewAttributor(), nil, nil)
 	if evaluator.OnEvaluation == nil || evaluator.OnPass == nil || evaluator.WantsJudgement == nil {
 		t.Fatal("the boot's evaluator does not forward evaluations, lease-held passes and mode policy")
@@ -72,7 +72,7 @@ func TestTheBootsMergeBotReadsItsPullRequestsOwnCIThroughTheApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if newMergeBot(bootConfig{}, nil, client, core.Deps{}, nil, mergeBotWriter{}).OwnCI == nil {
+	if newMergeBot(bootConfig{}, nil, client, core.Deps{}, nil, mergeBotWriter{}, nil).OwnCI == nil {
 		t.Fatal("the boot's merge bot reads no fact on a pull request's own ci, though it has the App's client")
 	}
 }
@@ -257,6 +257,23 @@ func (r *bootRules) set(mergeQueue bool) (reads int) {
 	defer r.mu.Unlock()
 	r.mergeQueue = mergeQueue
 	return r.reads
+}
+
+// The boot's merge bot reads the rules of the default branch through the reader newMergeBot is
+// handed, the one the window judges with; a bot handed none holds no reader, and so takes the rules
+// as never current (mergebot's TestAMergeBotWithNoRulesReaderStartsAndLandsNothing).
+//
+// Fails where newMergeBot leaves the bot's reader unset, so the bot reads the rules only where a
+// caller remembers to set the reader after it.
+func TestTheBootsMergeBotReadsTheRulesThroughTheReaderItIsHanded(t *testing.T) {
+	t.Parallel()
+	rules := &bootRules{}
+	if bot := newMergeBot(bootConfig{}, nil, nil, core.Deps{}, nil, mergeBotWriter{}, rules); bot.Rules != mergewindow.BranchRulesReader(rules) {
+		t.Fatalf("the boot's merge bot reads the rules through %v, want the reader it was handed", bot.Rules)
+	}
+	if bot := newMergeBot(bootConfig{}, nil, nil, core.Deps{}, nil, mergeBotWriter{}, nil); bot.Rules != nil {
+		t.Fatalf("a merge bot handed no reader reads the rules through %v", bot.Rules)
+	}
 }
 
 // The boot's evaluator chooses a repository's producer by the rules GitHub applies to its default

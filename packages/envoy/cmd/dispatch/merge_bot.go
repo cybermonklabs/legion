@@ -90,7 +90,7 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 	return evaluator
 }
 
-func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps core.Deps, worker *conflicts.Client, writer mergeBotWriter) *mergebot.Bot {
+func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps core.Deps, worker *conflicts.Client, writer mergeBotWriter, _ mergewindow.BranchRulesReader) *mergebot.Bot {
 	gate := api.NewGateReader(deps, worker)
 	records := mergebotstore.New(pool).WithEvents(deps.Events)
 	reads := mergebotgithub.New(gitHub)
