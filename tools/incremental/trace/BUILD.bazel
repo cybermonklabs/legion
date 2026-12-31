@@ -11,6 +11,8 @@ genrule(
     outs = ["trace.txt"],
     cmd = """
         python=$(execpath @trace_python//:python)
+        # Python keeps what it compiled beside its modules. Else the first run finds a module without it, and the next one with it.
+        $$python -I -c 'import compileall, re, sysconfig; compileall.compile_dir(sysconfig.get_path("stdlib"), quiet=2, workers=8, rx=re.compile("/(test|idlelib|site-packages)/"))'
         $$python -I $(location stamps.py) > $@.stamps 2>&1 &
         sleep 2
         for i in 1 2 3; do $$python -I $(location reads.py) $(execpath //tools/incremental:engine) $(location plugin.py); sleep 4; done > $@ 2>&1
