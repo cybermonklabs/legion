@@ -742,6 +742,8 @@ fn whole(
         ..Maker::default()
     };
     let mut engine = Engine::new(world, store, Some(&mut plugin), maker)?;
+    // What a stage writes besides its outputs is not in its record, and a stage that was decided before it can have read that.
+    engine.look_back();
     engine.take_over(asked.take_over);
     engine.own_first(asked.own);
     let told = if asked.does_run {
