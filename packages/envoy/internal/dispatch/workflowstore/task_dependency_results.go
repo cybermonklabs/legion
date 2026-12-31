@@ -773,14 +773,16 @@ func ChildContainingMerges(ctx context.Context, q store.Queryer, child, reposito
 	return candidates, nil
 }
 
-// sameRepository answers whether two repositories are one: whether a walk that starts at the other
-// repository takes a record of the first (store.RepositoryWalk.Takes). By GitHub's ids where both
-// are known, since a rename keeps the id and a repository that later takes the old name has another,
-// and else by name, without case. Where either id is missing, as on a record written before Dispatch
+// sameRepository answers whether two repositories are one: by GitHub's ids where both are known,
+// since a rename keeps the id and a repository that later takes the old name has another, and
+// else by name, without case. Where either id is missing, as on a record written before Dispatch
 // kept GitHub's ids, a repository that took the other's old name passes for it: no record tells the
 // two apart.
 func sameRepository(name string, id int64, otherName string, otherID int64) bool {
-	return store.RepositoryWalk{Source: otherName, Expected: otherID}.Takes(name, id)
+	if id > 0 && otherID > 0 {
+		return id == otherID
+	}
+	return strings.EqualFold(name, otherName)
 }
 
 // placedRepositoryID is GitHub's id of the repository that the latest launch of task's result

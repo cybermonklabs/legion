@@ -105,11 +105,11 @@ func (c *ComparisonReader) branchRowRepository(ctx context.Context, issueKey str
 
 // renamedOwn answers whether commitRepo, the repository a result row names, is a name of the
 // issue's own repository by GitHub's id: a merged pull request of the issue is stored under that
-// name, and a walk that starts at the issue's repository takes it (mergedIn), which, under another
-// name than the issue's, it does only by the id that the issue's project recorded for its
-// repository (ownRepositoryID). GitHub keeps a repository's id across a rename, and a repository
-// that later takes a name has another. The before_merge read keeps comparing names, as a renamed
-// repository's pull request bases there name the new name (headBasis), which the row names too.
+// name with the id that the issue's project recorded for its repository (ownRepositoryID), as a read
+// that crosses names takes it (mergedIn). GitHub keeps a repository's id across a rename, and a
+// repository that later takes a name has another. The before_merge read keeps comparing names, as a
+// renamed repository's pull request bases there name the new name (headBasis), which the row names
+// too.
 func (c *ComparisonReader) renamedOwn(ctx context.Context, issueKey string, commitRepo *string) bool {
 	if commitRepo == nil {
 		return false
@@ -119,9 +119,9 @@ func (c *ComparisonReader) renamedOwn(ctx context.Context, issueKey string, comm
 	if !read || id <= 0 || !answered || own == nil {
 		return false
 	}
-	at := mergeRepository{name: *own, id: id}
+	byID := mergeRepository{name: *own, id: id, crossed: true}
 	return slices.ContainsFunc(c.mergesIn(ctx, issueKey, *own, false).pulls, func(pull delivery.MergedPullRequest) bool {
-		return mergedIn(pull, at) && strings.EqualFold(pull.Repo, *commitRepo)
+		return mergedIn(pull, byID) && strings.EqualFold(pull.Repo, *commitRepo)
 	})
 }
 

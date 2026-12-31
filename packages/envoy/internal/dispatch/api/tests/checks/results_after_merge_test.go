@@ -597,15 +597,14 @@ func TestALandingIsTakenInTheIssuesOwnRepositoryByItsGitHubID(t *testing.T) {
 	}
 }
 
-// A walk from an issue's merge to the default branch takes each landing as its repository's by the
-// same condition (store.RepositoryWalk): once it has taken a row under another name than the issue's,
-// it takes only a landing whose GitHub repository id is the one it expects, since a landing without
-// an id may be a pull request of a repository that took the old name. Here the issue's #70 is stored
-// under the new name with the repository's id and merged into an integration branch; #80, stored
-// under the old name before the rename with the id, took that branch to release; and #90, of the
-// repository that took the old name, is stored there without an id and took release to main. Neither
-// branch check may place a pass at #90's merge. Where #90 carries the repository's id, or where no
-// row crosses to another name, the walk lands at #90's merge as it does on main.
+// A read that crosses names takes each row as its repository's only by GitHub's repository id
+// (store.RepositoryWalk), since a landing without an id may be a pull request of a repository that
+// took the old name. Here the issue's #70 is stored under the new name with the repository's id and
+// merged into an integration branch, which makes the read cross names; #80, stored under the old name
+// before the rename with the id, took that branch to release; and #90, of the repository that took the
+// old name, is stored there without an id and took release to main. Neither branch check may place a
+// pass at #90's merge. Where #90 carries the repository's id, or where no row is under another name,
+// so the read does not cross names, the read lands at #90's merge as it does on main.
 func TestAfterARenameALandingWithoutAGitHubIDLandsNoMerge(t *testing.T) {
 	t.Parallel()
 	const (
@@ -678,6 +677,181 @@ func TestAfterARenameALandingWithoutAGitHubIDLandsNoMerge(t *testing.T) {
 			for _, id := range []string{"k5", "k6"} {
 				check := read[id]
 				apitest.WantBases(t, id+" after #90 landed release on main", check, apitest.BranchBasis("main", m3))
+				apitest.WantStands(t, id+" at a commit of main that holds #90's merge", check.PassStands, "yes", "", []string{passes[id]}, onMain)
+			}
+		})
+	}
+}
+
+// A read decides once, at its start, whether it crosses names, and every lookup of the read takes
+// rows that way (mergeTargetOf), so two merges of the issue under two names cannot each be walked by
+// its own name. Here the issue's #71 is stored under the new name with the repository's id and merged
+// into a branch that nothing landed; its newer #70 is stored under the old name with the id and merged
+// into an integration branch; and #80, of the repository that took the old name, is stored there
+// without an id and took the integration branch to main. The new name's default branch is main, and
+// the old name's is trunk. #71 makes the read cross names, so the read asks about main under the new
+// name and no lookup takes #80: neither check may place a pass at #80's merge. Where #80 carries the
+// repository's id, both checks land at its merge.
+func TestAMergeUnderTheNewNameMakesTheWholeReadCrossNames(t *testing.T) {
+	t.Parallel()
+	const (
+		renamed     = "acme/widgets-renamed"
+		integration = "legion/ACME-0"
+		feature     = "legion/ACME-0-feature"
+		h71         = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+		m0          = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+		m1          = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+		m2          = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+		f80         = "f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8"
+		onMain      = "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4"
+	)
+	for _, tc := range []struct {
+		name      string
+		carriesID bool
+	}{
+		{name: "the landing carries no id"},
+		{name: "the landing carries the repository's id", carriesID: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewAfterMergeRig(t)
+			issue := rig.Issue(t, "Work on two branches", apitest.AfterMergeChecks)
+			rig.Github.Carry(integration, m1, f80)
+			rig.Github.Carry("main", m2, onMain)
+			rig.Github.Hold(m1, f80, m2, onMain)
+			rig.Github.Hold(m2, onMain)
+			apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 71, h71, issue, feature, m0)
+			apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 70, afterMergeH1, issue, integration, m1)
+			apitest.SeedExec(t, rig.Database, "store the issue's older merge under the renamed repository's new name",
+				`update pull_request_heads set repo = $2, merged_at = merged_at - interval '1 day' where number = $1`, 71, renamed)
+			landedAt := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
+			if err := delivery.UpsertPullRequestHead(t.Context(), rig.Database.Pool, nil, apitest.WithTestPullIDs(delivery.PullRequestHead{
+				Repo: "acme/widgets", Number: 80, HeadSHA: f80, HeadRef: integration, BaseRef: "main", State: "merged",
+				Title: "Land " + integration, URL: "https://github.com/acme/widgets/pull/80", MergedAt: &landedAt, MergeCommitSHA: m2,
+			})); err != nil {
+				t.Fatalf("store the merge of #80: %v", err)
+			}
+			if !tc.carriesID {
+				apitest.SeedExec(t, rig.Database, "store #80 without GitHub's ids, as a row of the repository that took the old name may be",
+					`update pull_request_heads set pull_repository_id = null, pull_request_id = null where number = $1`, 80)
+			}
+			rig.Github.Replace("acme/widgets", "trunk", apitest.TestRepositoryIDOf("acme/gizmos"))
+			apitest.SeedExec(t, rig.Database, "store the default branch the old name now has",
+				`update repository_default_branches set default_branch = 'trunk' where repo = 'acme/widgets'`)
+			passes := map[string]string{
+				"k5": rig.Record(t, issue, "k5", "tester", "pass", onMain),
+				"k6": rig.Record(t, issue, "k6", "tester", "pass", onMain),
+			}
+			read := rig.Read(t, issue)
+			if !tc.carriesID {
+				if k5 := read["k5"]; k5.ComparedNothing != "not_merged" || len(k5.ComparedWith) != 0 || k5.PassStands.Answer != "no" {
+					t.Errorf("k5 after a landing without an id in a read that crosses names: compared_with=%+v compared_nothing=%q pass_stands=%+v, want not_merged and no",
+						k5.ComparedWith, k5.ComparedNothing, k5.PassStands)
+				}
+				apitest.WantBases(t, "k6 after a landing without an id in a read that crosses names", read["k6"], apitest.BranchBasis("main", ""))
+				return
+			}
+			for _, id := range []string{"k5", "k6"} {
+				check := read[id]
+				apitest.WantBases(t, id+" after #80 landed the integration branch on main", check, apitest.BranchBasis("main", m2))
+				apitest.WantStands(t, id+" at a commit of main that holds #80's merge", check.PassStands, "yes", "", []string{passes[id]}, onMain)
+			}
+		})
+	}
+}
+
+// A refresh can store a pull request of the repository that took the old name, with that repository's
+// id, at the name and number of a landing the read took (delivery.MergedPullRequestOf). The read takes
+// the refreshed row as it takes every row, so the refresh lends the read nothing. Here the issue's #70
+// is stored under the new name with the repository's id and merged into an integration branch, and
+// #80, stored under the old name with the id before the rename, landed that branch with no base or
+// merge commit stored. GitHub now answers for #80 of the old name with the other repository's pull
+// request, which merged into a release branch that #90, with the repository's id, landed on main.
+// Neither check may place a pass at #90's merge. Where GitHub answers with the repository's own #80,
+// both checks land at #90's merge.
+func TestARefreshThatStoresAnotherRepositorysPullRequestLendsTheReadNothing(t *testing.T) {
+	t.Parallel()
+	const (
+		renamed     = "acme/widgets-renamed"
+		integration = "legion/ACME-0"
+		release     = "release"
+		m1          = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
+		mX          = "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
+		m3          = "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+		f80         = "f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f8"
+		fX          = "e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8"
+		f90         = "f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9"
+		onMain      = "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4"
+	)
+	for _, tc := range []struct {
+		name    string
+		another bool
+	}{
+		{name: "GitHub answers with another repository's pull request", another: true},
+		{name: "GitHub answers with the repository's own pull request"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewAfterMergeRig(t)
+			issue := rig.Issue(t, "Work on an integration branch", apitest.AfterMergeChecks)
+			rig.Github.Carry(integration, m1, f80)
+			rig.Github.Carry(release, mX, f90)
+			rig.Github.Carry("main", m3, onMain)
+			rig.Github.Hold(m1, f80)
+			rig.Github.Hold(mX, f90, m3, onMain)
+			rig.Github.Hold(m3, onMain)
+			apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 70, afterMergeH1, issue, integration, m1)
+			apitest.SeedExec(t, rig.Database, "store the issue's merge under the renamed repository's new name",
+				`update pull_request_heads set repo = $2 where number = $1`, 70, renamed)
+			for k, landing := range []struct {
+				number           int
+				head, from, onto string
+				merge            string
+			}{{80, f80, integration, release, mX}, {90, f90, release, "main", m3}} {
+				landedAt := time.Date(2026, 11, 21+2*k, 12, 0, 0, 0, time.UTC)
+				if err := delivery.UpsertPullRequestHead(t.Context(), rig.Database.Pool, nil, apitest.WithTestPullIDs(delivery.PullRequestHead{
+					Repo: "acme/widgets", Number: landing.number, HeadSHA: landing.head, HeadRef: landing.from, BaseRef: landing.onto, State: "merged",
+					Title: "Land " + landing.from, URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", landing.number), MergedAt: &landedAt,
+					MergeCommitSHA: landing.merge,
+				})); err != nil {
+					t.Fatalf("store the merge of #%d: %v", landing.number, err)
+				}
+			}
+			apitest.SeedExec(t, rig.Database, "store #80 with no base or merge commit, so a read refreshes it",
+				`update pull_request_heads set base_ref = '', merge_commit_sha = '' where number = $1`, 80)
+			answer := apitest.AfterMergePull(issue, 80, f80, integration, release, mX, "2026-11-22T12:00:00Z")
+			if tc.another {
+				other := apitest.TestRepositoryIDOf("acme/gizmos")
+				answer = apitest.AfterMergePull(issue, 80, fX, "other-work", release, mX, "2026-11-22T12:00:00Z")
+				answer["id"] = apitest.TestPullID(other, 80)
+				for _, side := range []string{"head", "base"} {
+					answer[side].(map[string]any)["repo"] = map[string]any{"id": other, "full_name": "acme/widgets"}
+				}
+			}
+			answer["title"] = "Land a branch"
+			rig.Github.SetPull(80, answer, 0)
+			passes := map[string]string{
+				"k5": rig.Record(t, issue, "k5", "tester", "pass", onMain),
+				"k6": rig.Record(t, issue, "k6", "tester", "pass", onMain),
+			}
+			read := rig.Read(t, issue)
+			if reads := rig.Github.PullReadsOf(80); reads == 0 {
+				t.Fatalf("the read asked GitHub for #80 %d times, want a refresh: this test cannot see what a refresh lends the read", reads)
+			}
+			atNinety := func(basis apitest.AfterMergeBasis) bool { return basis.MergeCommit == m3 }
+			if tc.another {
+				if k5 := read["k5"]; slices.ContainsFunc(k5.ComparedWith, atNinety) || k5.PassStands.Answer == "yes" {
+					t.Errorf("k5 after a refresh stored another repository's #80: compared_with=%+v pass_stands=%+v, want no comparison at #90's merge and no pass that stands",
+						k5.ComparedWith, k5.PassStands)
+				}
+				if k6 := read["k6"]; slices.ContainsFunc(k6.ComparedWith, atNinety) {
+					t.Errorf("k6 after a refresh stored another repository's #80: compared_with=%+v, want no comparison at #90's merge", k6.ComparedWith)
+				}
+				return
+			}
+			for _, id := range []string{"k5", "k6"} {
+				check := read[id]
+				apitest.WantBases(t, id+" after the repository's own #80 and #90 landed the integration branch on main", check, apitest.BranchBasis("main", m3))
 				apitest.WantStands(t, id+" at a commit of main that holds #90's merge", check.PassStands, "yes", "", []string{passes[id]}, onMain)
 			}
 		})

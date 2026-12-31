@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type GateOpenHeads struct {
@@ -124,7 +125,9 @@ func (c *ComparisonReader) mergedInOrder(ctx context.Context, heads []delivery.A
 	for index, head := range heads {
 		rows[index] = head.MergeTime()
 	}
-	return c.server.fillMergeTimes(ctx, &c.fills, rows)
+	// A read of an issue's pull request heads orders them as they are stored, under any name; it walks
+	// no merge to a landing, so a refresh reads each row as stored (store.RepositoryWalk{}).
+	return c.server.fillMergeTimes(ctx, &c.fills, rows, store.RepositoryWalk{})
 }
 
 func repositoryHeads(heads []delivery.AttributedHead, repo string) []delivery.AttributedHead {

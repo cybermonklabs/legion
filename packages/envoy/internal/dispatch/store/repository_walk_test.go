@@ -2,15 +2,16 @@ package store
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
-// The walk's one condition is written twice, in Go (RepositoryWalk) and in SQL (WalkTakes,
-// walkExpectedAfter, walkCrossedAfter): each walk of a merge to its landing takes its rows by one or
-// the other. This test holds the two to the same answer for each row a walk can meet, and holds
-// WalkFinds, which narrows the rows to those an index serves, to every row WalkTakes takes. As a
-// control, it shows that the condition the landing read used before, which took a landing without
-// an id after the walk had crossed to another name, gives another answer on that row.
+// The walk's one condition is written twice, in Go (RepositoryWalk.Takes) and in SQL (WalkTakes):
+// each walk of a merge to its landing takes its rows by one or the other. This test holds the two to
+// the same answer for each row a walk can meet, and holds WalkFinds, which narrows the rows to those
+// an index serves, to every row WalkTakes takes. As a control, it shows that the condition of the
+// previous revision, by which a walk that had not crossed names took a row under another name by the
+// id and then changed how it took rows, gives another answer on those rows.
 func TestAWalkTakesARowInSQLAsItDoesInGo(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -36,43 +37,37 @@ func TestAWalkTakesARowInSQLAsItDoesInGo(t *testing.T) {
 			walks = append(walks, RepositoryWalk{Source: source, Expected: expected, Crossed: crossed})
 		}
 	}
-	const formerLandingCondition = `((lower(r.repo) = lower(w.source) or r.pull_repository_id = nullif(w.expected, 0))
-		and not (coalesce(w.expected, 0) > 0 and coalesce(r.pull_repository_id, 0) > 0 and r.pull_repository_id <> w.expected))`
+	const formerCondition = `(case when coalesce(r.pull_repository_id, 0) > 0 and coalesce(w.expected, 0) > 0
+		then r.pull_repository_id = w.expected
+		else not w.crossed and lower(r.repo) = lower(w.source) end)`
 	query := `select ` + WalkTakes("r", "w.source", "w.expected", "w.crossed") + `,
-			` + walkExpectedAfter("r", "w.expected") + `,
-			` + walkCrossedAfter("r", "w.source", "w.crossed") + `,
 			coalesce(` + WalkFinds("r", "w.source", "w.expected") + `, false),
-			coalesce(` + formerLandingCondition + `, false)
+			coalesce(` + formerCondition + `, false)
 		from (select $1::text as repo, nullif($2::bigint, 0) as pull_repository_id) r,
 			(select $3::text as source, nullif($4::bigint, 0) as expected, $5::boolean as crossed) w`
 	formerDiffers := false
 	for _, w := range walks {
 		for _, r := range rows {
-			what := fmt.Sprintf("a walk at %+v meeting %s with the id %d", w, r.repo, r.id)
-			var takes, crossed, finds, former bool
-			var expected int64
-			if err := pool.QueryRow(ctx, query, r.repo, r.id, w.Source, w.Expected, w.Crossed).
-				Scan(&takes, &expected, &crossed, &finds, &former); err != nil {
+			what := fmt.Sprintf("a walk %+v meeting %s with the id %d", w, r.repo, r.id)
+			var takes, finds, former bool
+			if err := pool.QueryRow(ctx, query, r.repo, r.id, w.Source, w.Expected, w.Crossed).Scan(&takes, &finds, &former); err != nil {
 				t.Fatalf("%s: %v", what, err)
 			}
 			if want := w.Takes(r.repo, r.id); takes != want {
 				t.Errorf("%s: WalkTakes = %t, RepositoryWalk.Takes = %t", what, takes, want)
-			}
-			if after := w.After(r.repo, r.id); expected != after.Expected || crossed != after.Crossed {
-				t.Errorf("%s: the SQL walk stands at expected %d, crossed %t after the row; RepositoryWalk.After at %+v", what, expected, crossed, after)
 			}
 			if takes && !finds {
 				t.Errorf("%s: WalkTakes takes the row but WalkFinds does not find it", what)
 			}
 			if former != takes {
 				formerDiffers = true
-				if !(w.Crossed && former && !takes) {
-					t.Errorf("%s: the former landing condition = %t, WalkTakes = %t; want them to differ only where the former takes a row after a crossing", what, former, takes)
+				if w.Crossed || !former || strings.EqualFold(r.repo, source) {
+					t.Errorf("%s: the former condition = %t, WalkTakes = %t; want them to differ only where a walk that does not cross names meets a row under another name that the former took by the id", what, former, takes)
 				}
 			}
 		}
 	}
 	if !formerDiffers {
-		t.Errorf("the former landing condition answers as WalkTakes on every row: this test cannot see a walk that takes a row without an id after a crossing")
+		t.Errorf("the former condition answers as WalkTakes on every row: this test cannot see a walk that does not cross names take a row under another name")
 	}
 }

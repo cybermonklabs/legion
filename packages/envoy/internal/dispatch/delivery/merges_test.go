@@ -390,7 +390,8 @@ func TestTheLandingOfABranchIsItsNewestMergedPullRequestWhoseFinalHeadHoldsTheMe
 	write("acme/widgets", 8, headOfFive, branch, "open", "", "", "2026-03-05T10:00:00Z")
 	write("acme/widgets", 9, headOfFive, "legion/ACME-9", "merged", mergeOfFive, "2026-03-05T10:00:00Z", "2026-03-05T10:00:00Z")
 	write("acme/tools", 10, headOfFive, branch, "merged", mergeOfFive, "2026-03-05T10:00:00Z", "2026-03-05T10:00:00Z")
-	// A rename keeps a repository's GitHub id, so a landing stored under the new name is read by it.
+	// A rename keeps a repository's GitHub id, so a read that crosses names takes a landing stored
+	// under the new name by it.
 	renamedAt := mergeTestTime(t, "2026-03-06T10:00:00Z")
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
 		Repo: "acme/widgets-renamed", Number: 11, HeadSHA: headOfFive, HeadRef: branch, BaseRef: "main", State: "merged",
@@ -398,20 +399,18 @@ func TestTheLandingOfABranchIsItsNewestMergedPullRequestWhoseFinalHeadHoldsTheMe
 	}); err != nil {
 		t.Fatalf("store acme/widgets-renamed#11: %v", err)
 	}
-	if byID, err := LandingOf(ctx, pool, store.RepositoryWalk{Source: "acme/widgets", Expected: 41}, branch, HeadAnswers{}); err != nil || !slices.Equal(numbersOf(byID), []int{11, 6, 5, 7}) {
-		t.Fatalf("LandingOf(%s) with the repository's GitHub id = %v, %v; want #11, #6, #5, #7", branch, numbersOf(byID), err)
-	}
-	// Once a walk has crossed to another name, a landing without an id may be a pull request of a
-	// repository that took the old name, so the walk takes only the landing that carries its id.
+	// A read that crosses names takes only the landing that carries its id: a landing without an id
+	// may be a pull request of a repository that took the old name.
 	crossed := store.RepositoryWalk{Source: "acme/widgets", Expected: 41, Crossed: true}
 	if byID, err := LandingOf(ctx, pool, crossed, branch, HeadAnswers{}); err != nil || !slices.Equal(numbersOf(byID), []int{11}) {
-		t.Fatalf("LandingOf(%s) for a walk at %+v = %v, %v; want #11 alone", branch, crossed, numbersOf(byID), err)
+		t.Fatalf("LandingOf(%s) for a walk %+v = %v, %v; want #11 alone", branch, crossed, numbersOf(byID), err)
 	}
-	// A walk that expects another id takes no landing of this one, and, before any crossing, each
-	// landing without an id under its name.
-	another := store.RepositoryWalk{Source: "acme/widgets", Expected: 42}
-	if byName, err := LandingOf(ctx, pool, another, branch, HeadAnswers{}); err != nil || !slices.Equal(numbersOf(byName), []int{6, 5, 7}) {
-		t.Fatalf("LandingOf(%s) for a walk at %+v = %v, %v; want #6, #5, #7", branch, another, numbersOf(byName), err)
+	// A read that does not cross names takes each landing under its name, and none under another
+	// name, though it carries the id the read expects, as main takes none there.
+	for _, walk := range []store.RepositoryWalk{{Source: "acme/widgets", Expected: 41}, {Source: "acme/widgets", Expected: 42}} {
+		if byName, err := LandingOf(ctx, pool, walk, branch, HeadAnswers{}); err != nil || !slices.Equal(numbersOf(byName), []int{6, 5, 7}) {
+			t.Fatalf("LandingOf(%s) for a walk %+v = %v, %v; want #6, #5, #7", branch, walk, numbersOf(byName), err)
+		}
 	}
 
 	landed, err := LandingOf(ctx, pool, store.RepositoryWalk{Source: "acme/widgets"}, branch, HeadAnswers{})
@@ -592,11 +591,12 @@ func TestAMergedPullRequestIsReadByItsRepositoryAndNumber(t *testing.T) {
 	}
 }
 
-// A merge is followed through a joiner of its own repository, told by GitHub's repository id where
-// both rows carry one: a rename keeps the id, so a joiner stored under the new name counts, and a
-// pull request of the repository that later took the old name does not, though it has the same
-// base and the merge as its head. Where the joiner carries no id, the names decide, and the landed
-// merge carries the id its own row holds.
+// A merge is followed through a joiner of its own repository as the read's walk takes the joiner
+// (store.RepositoryWalk). A walk that does not cross names follows a joiner under the merge's name,
+// as main does, but not one that carries another id, though it has the same base and the merge as its
+// head, nor one under another name. A walk that crosses names follows only a joiner that carries the
+// repository's id: a rename keeps the id, so a joiner stored under the new name counts, and one
+// without an id does not. The landed merge carries the id its own row holds.
 func TestAMergeIsFollowedThroughAJoinerOfItsOwnRepositoryByItsGitHubID(t *testing.T) {
 	t.Parallel()
 	const (
@@ -606,20 +606,21 @@ func TestAMergeIsFollowedThroughAJoinerOfItsOwnRepositoryByItsGitHubID(t *testin
 		mergeOfSeventy = "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7"
 		mergeOfJoiner  = "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
 	)
+	stays := store.RepositoryWalk{}
+	crosses := store.RepositoryWalk{Source: "acme/widgets", Expected: own, Crossed: true}
 	for _, tc := range []struct {
-		name           string
-		repo           string
-		repositoryID   int64
-		wantThrough    bool
-		wantLandedRepo string
-		wantLandedID   int64
+		name         string
+		repo         string
+		repositoryID int64
+		walk         store.RepositoryWalk
+		wantThrough  bool
 	}{
-		{name: "a pull request of the repository that took the old name", repo: "acme/widgets", repositoryID: other,
-			wantLandedRepo: "acme/widgets", wantLandedID: own},
-		{name: "a joiner stored under the new name", repo: "acme/widgets-renamed", repositoryID: own,
-			wantThrough: true, wantLandedRepo: "acme/widgets-renamed", wantLandedID: own},
-		{name: "a joiner under the old name that carries no id", repo: "acme/widgets",
-			wantThrough: true, wantLandedRepo: "acme/widgets"},
+		{name: "a pull request of the repository that took the old name, in a read that does not cross names", repo: "acme/widgets", repositoryID: other, walk: stays},
+		{name: "a pull request of the repository that took the old name, in a read that crosses names", repo: "acme/widgets", repositoryID: other, walk: crosses},
+		{name: "a joiner stored under the new name, in a read that does not cross names", repo: "acme/widgets-renamed", repositoryID: own, walk: stays},
+		{name: "a joiner stored under the new name, in a read that crosses names", repo: "acme/widgets-renamed", repositoryID: own, walk: crosses, wantThrough: true},
+		{name: "a joiner under the old name that carries no id, in a read that does not cross names", repo: "acme/widgets", walk: stays, wantThrough: true},
+		{name: "a joiner under the old name that carries no id, in a read that crosses names", repo: "acme/widgets", walk: crosses},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -641,71 +642,63 @@ func TestAMergeIsFollowedThroughAJoinerOfItsOwnRepositoryByItsGitHubID(t *testin
 					t.Fatalf("store %s#%d: %v", row.Repo, row.Number, err)
 				}
 			}
-			pull, found, err := MergedPullRequestOf(ctx, pool, "acme/widgets", 70, store.RepositoryWalk{}, HeadAnswers{})
+			pull, found, err := MergedPullRequestOf(ctx, pool, "acme/widgets", 70, tc.walk, HeadAnswers{})
 			if err != nil || !found {
 				t.Fatalf("MergedPullRequestOf(acme/widgets, 70) = %+v, %t, %v; want acme/widgets#70", pull, found, err)
 			}
 			if pull.MergedThrough != tc.wantThrough {
 				t.Errorf("acme/widgets#70 merged through %s#80 = %t, want %t", tc.repo, pull.MergedThrough, tc.wantThrough)
 			}
-			landed, known := pull.LandedMerge()
-			wantCommit := mergeOfSeventy
+			wantRepo, wantCommit, wantID := "acme/widgets", mergeOfSeventy, own
 			if tc.wantThrough {
-				wantCommit = mergeOfJoiner
+				wantRepo, wantCommit, wantID = tc.repo, mergeOfJoiner, tc.repositoryID
 			}
-			if !known || landed.Repo != tc.wantLandedRepo || landed.MergeCommitSHA != wantCommit || landed.RepositoryID != tc.wantLandedID {
+			if landed, known := pull.LandedMerge(); !known || landed.Repo != wantRepo || landed.MergeCommitSHA != wantCommit || landed.RepositoryID != wantID {
 				t.Errorf("acme/widgets#70 landed at %s#%d's merge %s with the repository id %d (known %t), want %s's merge %s with the id %d",
-					landed.Repo, landed.Number, landed.MergeCommitSHA, landed.RepositoryID, known, tc.wantLandedRepo, wantCommit, tc.wantLandedID)
+					landed.Repo, landed.Number, landed.MergeCommitSHA, landed.RepositoryID, known, wantRepo, wantCommit, wantID)
+			}
+			if wantOther := tc.wantThrough && tc.repo != "acme/widgets"; pull.OtherName != wantOther {
+				t.Errorf("acme/widgets#70 read with %s#80 under another name = %t, want %t", tc.repo, pull.OtherName, wantOther)
 			}
 		})
 	}
 }
 
-// Once the walk has followed a joiner under another name by GitHub's repository id, it follows only
-// joiners whose known id is the one it expects: a joiner without an id under the old name may be a
-// pull request of the repository that took the name, so it lands no merge. Before any such hop, a
-// joiner without an id is followed by its name, as before, and a joiner of another id is refused.
-// A read that starts its walk where an earlier walk stood (store.RepositoryWalk) has crossed at a
-// merge stored under another name than the walk's source, so it follows no joiner without an id
-// from there. The landed merge carries the id its own row holds, and the read says where the walk
-// stands once it has taken it.
+// A read's walk takes the merged row itself and each joiner by one condition that does not change
+// during the walk (store.RepositoryWalk). A walk that crosses names follows only joiners that carry
+// the id it expects: a joiner without an id under the old name may be a pull request of the
+// repository that took the name, so it lands no merge. A walk that does not cross names follows a
+// joiner without an id under its name, as main does, and one of another id there is refused. Neither
+// reads a merged row it does not take, so a refresh that stored another repository's pull request at
+// the same name and number lends the read nothing. The landed merge carries the id its own row holds.
 func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 	t.Parallel()
 	const (
 		base       = "main"
 		own, other = int64(41), int64(42)
 	)
+	crosses := store.RepositoryWalk{Source: "acme/widgets", Expected: own, Crossed: true}
 	for _, tc := range []struct {
 		name       string
 		source     string
-		from       store.RepositoryWalk
+		walk       store.RepositoryWalk
 		rows       []PullRequestHead
 		wantNumber int
 		wantID     int64
-		wantWalk   store.RepositoryWalk
+		wantOther  bool
 	}{{
-		name:   "after a hop to the old name by the id, through a joiner without an id to one of another id",
+		name:   "a read that crosses names, through a joiner without an id to one of another id",
 		source: "acme/widgets-renamed",
+		walk:   crosses,
 		rows: []PullRequestHead{
 			{Repo: "acme/widgets-renamed", Number: 70, PullRepositoryID: own},
 			{Repo: "acme/widgets", Number: 80, PullRepositoryID: own},
 			{Repo: "acme/widgets", Number: 90},
 			{Repo: "acme/widgets", Number: 100, PullRepositoryID: other},
 		},
-		wantNumber: 80, wantID: own,
-		wantWalk: store.RepositoryWalk{Source: "acme/widgets-renamed", Expected: own, Crossed: true},
+		wantNumber: 80, wantID: own, wantOther: true,
 	}, {
-		name:   "after a hop to the old name by the id, a last joiner without an id",
-		source: "acme/widgets-renamed",
-		rows: []PullRequestHead{
-			{Repo: "acme/widgets-renamed", Number: 70, PullRepositoryID: own},
-			{Repo: "acme/widgets", Number: 80, PullRepositoryID: own},
-			{Repo: "acme/widgets", Number: 90},
-		},
-		wantNumber: 80, wantID: own,
-		wantWalk: store.RepositoryWalk{Source: "acme/widgets-renamed", Expected: own, Crossed: true},
-	}, {
-		name:   "every row under the old name",
+		name:   "a read that does not cross names, through a joiner without an id to one of another id",
 		source: "acme/widgets",
 		rows: []PullRequestHead{
 			{Repo: "acme/widgets", Number: 70, PullRepositoryID: own},
@@ -713,26 +706,21 @@ func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 			{Repo: "acme/widgets", Number: 100, PullRepositoryID: other},
 		},
 		wantNumber: 90,
-		wantWalk:   store.RepositoryWalk{Source: "acme/widgets", Expected: own},
 	}, {
-		name:   "a walk from the old name reads a merge under the new name, whose joiner carries no id",
+		name:   "a read that does not cross names reads no merge under another name",
 		source: "acme/widgets-renamed",
-		from:   store.RepositoryWalk{Source: "acme/widgets", Expected: own},
-		rows: []PullRequestHead{
-			{Repo: "acme/widgets-renamed", Number: 70, PullRepositoryID: own},
-			{Repo: "acme/widgets-renamed", Number: 80},
-		},
-		wantNumber: 70, wantID: own,
-		wantWalk: store.RepositoryWalk{Source: "acme/widgets", Expected: own, Crossed: true},
+		walk:   store.RepositoryWalk{Source: "acme/widgets", Expected: own},
+		rows:   []PullRequestHead{{Repo: "acme/widgets-renamed", Number: 70, PullRepositoryID: own}},
 	}, {
-		name:   "a walk that starts at the merge under the new name follows its joiner without an id",
-		source: "acme/widgets-renamed",
-		rows: []PullRequestHead{
-			{Repo: "acme/widgets-renamed", Number: 70, PullRepositoryID: own},
-			{Repo: "acme/widgets-renamed", Number: 80},
-		},
-		wantNumber: 80,
-		wantWalk:   store.RepositoryWalk{Source: "acme/widgets-renamed", Expected: own},
+		name:   "a read that crosses names reads no merge without an id",
+		source: "acme/widgets",
+		walk:   crosses,
+		rows:   []PullRequestHead{{Repo: "acme/widgets", Number: 70}},
+	}, {
+		name:   "a read that crosses names reads no merge of another id at the name",
+		source: "acme/widgets",
+		walk:   crosses,
+		rows:   []PullRequestHead{{Repo: "acme/widgets", Number: 70, PullRepositoryID: other}},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -750,9 +738,18 @@ func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 				}
 				head = row.MergeCommitSHA
 			}
-			pull, found, err := MergedPullRequestOf(ctx, pool, tc.source, 70, tc.from, HeadAnswers{})
-			if err != nil || !found {
-				t.Fatalf("MergedPullRequestOf(%s, 70) = %+v, %t, %v; want %s#70", tc.source, pull, found, err, tc.source)
+			pull, found, err := MergedPullRequestOf(ctx, pool, tc.source, 70, tc.walk, HeadAnswers{})
+			if err != nil {
+				t.Fatalf("MergedPullRequestOf(%s, 70): %v", tc.source, err)
+			}
+			if tc.wantNumber == 0 {
+				if found {
+					t.Errorf("a walk %+v read %s#70 as %+v; want no merge: it does not take the row", tc.walk, tc.source, pull)
+				}
+				return
+			}
+			if !found {
+				t.Fatalf("MergedPullRequestOf(%s, 70) found no merge for a walk %+v; want %s#70", tc.source, tc.walk, tc.source)
 			}
 			wantMerge := fmt.Sprintf("%040d", tc.wantNumber)
 			wantThrough := tc.wantNumber != 70
@@ -760,28 +757,29 @@ func TestAJoinerWithoutAGitHubIDDoesNotBridgeTwoRepositories(t *testing.T) {
 				t.Errorf("%s#70 merged through %t, landed at %s#%d's merge %s with the repository id %d (known %t); want merged through %t, #%d's merge with the id %d",
 					tc.source, pull.MergedThrough, landed.Repo, landed.Number, landed.MergeCommitSHA, landed.RepositoryID, known, wantThrough, tc.wantNumber, tc.wantID)
 			}
-			if pull.Walk != tc.wantWalk {
-				t.Errorf("the walk stands at %+v once it has taken %s#70 and what it merged through, want %+v", pull.Walk, tc.source, tc.wantWalk)
+			if pull.OtherName != tc.wantOther {
+				t.Errorf("%s#70 or a pull request it merged through is under another name than the walk's = %t, want %t", tc.source, pull.OtherName, tc.wantOther)
 			}
 		})
 	}
 }
 
-// The attributed walk (store.AttributedPullRequestMergeTargetJoin) follows only joiners that carry
-// the attributed pull request's repository id and a pull request id of their own, and asks whether
-// its last pull request merged through one more by the condition every walk takes rows by
-// (store.RepositoryWalk): before the walk has crossed to another name, a joiner without an id under
-// the attributed pull request's name counts, so the last merge is not the delivered one; once the
-// walk has crossed, a joiner without an id counts for nothing, and the last merge is delivered.
-func TestTheAttributedWalkTakesAJoinerWithoutAGitHubIDOnlyBeforeACrossing(t *testing.T) {
+// The attributed walk (store.AttributedPullRequestMergeTargetJoin) does not cross names, as on main:
+// it follows only joiners under the attributed pull request's name that carry its repository id and
+// a pull request id of their own. Whether its last pull request merged through one more is asked by
+// the condition every walk takes rows by (store.RepositoryWalk): a joiner without an id under the
+// name counts, so the last merge is not the delivered one, and a joiner of another id does not.
+func TestTheAttributedWalkDoesNotCrossNames(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		joinedAs   string
+		lastID     int64
 		wantLanded bool
 	}{
-		{name: "the joiners are stored under the new name", joinedAs: "acme/widgets-renamed", wantLanded: true},
+		{name: "the joiners are stored under the new name", joinedAs: "acme/widgets-renamed"},
 		{name: "every row is stored under the attributed pull request's name", joinedAs: deliveryRepo},
+		{name: "the last joiner carries another repository's id", joinedAs: deliveryRepo, lastID: 4242, wantLanded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -796,7 +794,7 @@ func TestTheAttributedWalkTakesAJoinerWithoutAGitHubIDOnlyBeforeACrossing(t *tes
 					row.Repo = tc.joinedAs
 				}
 				if number == 90 {
-					row.PullRepositoryID, row.PullRequestID = 0, 0
+					row.PullRepositoryID, row.PullRequestID = tc.lastID, tc.lastID*100+90
 				}
 				if err := UpsertPullRequestHead(ctx, pool, nil, row); err != nil {
 					t.Fatalf("store %s#%d: %v", row.Repo, number, err)
@@ -804,7 +802,7 @@ func TestTheAttributedWalkTakesAJoinerWithoutAGitHubIDOnlyBeforeACrossing(t *tes
 				head = row.MergeCommitSHA
 			}
 			if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1, attribution_complete = true
-				where number in (70, 80) and pull_repository_id is not null`, issue); err != nil {
+				where number in (70, 80)`, issue); err != nil {
 				t.Fatalf("credit #70 and #80 to %s: %v", issue, err)
 			}
 			var landed int
@@ -814,9 +812,9 @@ func TestTheAttributedWalkTakesAJoinerWithoutAGitHubIDOnlyBeforeACrossing(t *tes
 				where h.repo = $1 and h.number = 70`, deliveryRepo).Scan(&landed, &merge)
 			switch {
 			case tc.wantLanded && (err != nil || landed != 80 || merge != fmt.Sprintf("%040d", 80)):
-				t.Errorf("the attributed walk from #70 landed at #%d's merge %s, %v; want #80's: #90 carries no id and the walk crossed to %s", landed, merge, err, tc.joinedAs)
+				t.Errorf("the attributed walk from #70 landed at #%d's merge %s, %v; want #80's: #90 carries another repository's id", landed, merge, err)
 			case !tc.wantLanded && !errors.Is(err, pgx.ErrNoRows):
-				t.Errorf("the attributed walk from #70 landed at #%d's merge %s, %v; want no delivered merge: #80 merged through #90 under its own name", landed, merge, err)
+				t.Errorf("the attributed walk from #70 landed at #%d's merge %s, %v; want no delivered merge", landed, merge, err)
 			}
 		})
 	}

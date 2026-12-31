@@ -106,7 +106,8 @@ type ComparisonReader struct {
 	headGeneration    uint64
 	linkedBases       map[[3]string]comparison
 	linkedMerges      map[string]linkedMergesAnswer
-	mergeSets         map[[2]string]mergeSet
+	mergeSets         map[mergeSetKey]mergeSet
+	mergeTargets      map[mergeTargetKey]mergeTargetRead
 	afterMerges       map[[2]string]afterMergeSelection
 	containingMerges  map[[2]string][]workflowstore.ContainingMerge
 	landingSets       map[landingKey]mergeSet
@@ -213,7 +214,8 @@ func NewComparisonReader(s *Server, at string, readOnly bool, repos map[string]R
 		applying:       map[applyKey][]string{},
 		linkedBases:    map[[3]string]comparison{},
 		linkedMerges:   map[string]linkedMergesAnswer{},
-		mergeSets:      map[[2]string]mergeSet{},
+		mergeSets:      map[mergeSetKey]mergeSet{},
+		mergeTargets:   map[mergeTargetKey]mergeTargetRead{},
 		afterMerges:    map[[2]string]afterMergeSelection{},
 		landingSets:    map[landingKey]mergeSet{},
 		merges:         map[[3]string]mergeAnswer{},
@@ -363,6 +365,7 @@ func (c *ComparisonReader) clearHeadComparisons() {
 	clear(c.linkedBases)
 	clear(c.linkedMerges)
 	clear(c.mergeSets)
+	clear(c.mergeTargets)
 	clear(c.afterMerges)
 	clear(c.landingSets)
 	clear(c.merges)
@@ -505,9 +508,8 @@ func (c *ComparisonReader) branchesIn(ctx context.Context, check displaymodel.Ch
 	var at mergeRepository
 	defaultBranch, idRead := noDefaultBranchNamed, false
 	if len(set.pulls) > 0 {
-		var target mergeTarget
-		target, idRead = c.mergeTargetOf(ctx, check.IssueKey, repo, linked, set.pulls)
-		at, defaultBranch = target.at, target.branch
+		target, unread := c.mergeTargetOf(ctx, check.IssueKey, repo, linked, false)
+		at, defaultBranch, idRead = target.at, target.branch, unread == ""
 	}
 	if !idRead {
 		// No merge, or a store that did not answer the id, which leaves the issue's name; mergeOn then
