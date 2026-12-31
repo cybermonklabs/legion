@@ -83,6 +83,30 @@ for profile in ("normal", "slow"):
             parts.append(f"{dist} {mid:+.0f} [{low:+.0f} to {high:+.0f}] later in {sum(1 for d in diffs if d > 0)}/{len(diffs)}")
         print(f"{profile:6} {page:6} | " + " | ".join(parts))
 
+for mark, words in (("title", "the issue's title"), ("text", "the issue's text")):
+    if not rows or mark not in rows[0]:
+        continue
+    print(f"paired by run against {BASE}: median of (build - {BASE}) for {words}, [quartiles], later = runs where the build drew it later; n/a = not drawn")
+    for profile in ("normal", "slow"):
+        for page in READ_PAGES:
+            base_by_run = {r["run"]: r[mark] for r in rows if r["dist"] == BASE and r["page"] == page and r["profile"] == profile and r.get(mark, -1) > 0}
+            parts = []
+            for dist in DISTS:
+                mine = [r for r in rows if r["dist"] == dist and r["page"] == page and r["profile"] == profile]
+                if not mine:
+                    continue
+                shown = [r[mark] for r in mine if r.get(mark, -1) > 0]
+                if dist == BASE:
+                    parts.append(f"{dist} {statistics.median(shown):.0f}" if shown else f"{dist} n/a")
+                    continue
+                diffs = [r[mark] - base_by_run[r["run"]] for r in mine if r.get(mark, -1) > 0 and r["run"] in base_by_run]
+                if not diffs:
+                    parts.append(f"{dist} n/a")
+                    continue
+                mid, low, high = spread(diffs)
+                parts.append(f"{dist} {mid:+.0f} [{low:+.0f} to {high:+.0f}] later in {sum(1 for d in diffs if d > 0)}/{len(diffs)}")
+            print(f"{profile:6} {page:5} | " + " | ".join(parts))
+
 if rows and "code" in rows[0]:
     print("medians: first draw, block, last script end, last read end, card, scripts, script bytes")
     for profile in ("normal", "slow"):

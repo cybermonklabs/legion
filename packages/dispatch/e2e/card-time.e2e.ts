@@ -190,9 +190,41 @@ function blockOf(card: string): string {
   return option === -1 ? card : card.slice(0, option);
 }
 
-async function watch(page: Page, card: string): Promise<void> {
+async function watch(page: Page, card: string, title: string | undefined): Promise<void> {
   await page.addInitScript(
-    ({ block, selector }: { block: string; selector: string }) => {
+    ({ block, heading, selector }: { block: string; heading: string | null; selector: string }) => {
+      const shown = (element: Element) => {
+        const box = element.getBoundingClientRect();
+        return (
+          box.height > 0 &&
+          box.width > 0 &&
+          box.top < window.innerHeight &&
+          element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+        );
+      };
+      const page = () => {
+        const marks = document.documentElement.dataset;
+        if (heading !== null && marks.titleTime === undefined) {
+          for (const element of document.querySelectorAll("#main-content h1")) {
+            if (element.textContent?.trim() === heading && shown(element)) {
+              marks.titleTime = String(performance.now());
+              break;
+            }
+          }
+        }
+        if (heading !== null && marks.textTime === undefined) {
+          for (const element of document.querySelectorAll("#main-content p")) {
+            if (element.textContent?.trim() === "Context" && shown(element)) {
+              marks.textTime = String(performance.now());
+              break;
+            }
+          }
+        }
+        if (performance.now() < 30_000 && (marks.titleTime === undefined || marks.textTime === undefined)) {
+          requestAnimationFrame(page);
+        }
+      };
+      requestAnimationFrame(page);
       const tick = () => {
         const marks = document.documentElement.dataset;
         const wrapper = document.querySelector(block);
@@ -240,9 +272,11 @@ async function watch(page: Page, card: string): Promise<void> {
       };
       requestAnimationFrame(tick);
     },
-    { block: blockOf(card), selector: card }
+    { block: blockOf(card), heading: title ?? null, selector: card }
   );
 }
+
+const PAGE_TITLES: Record<string, string> = { comment: "A comment", conversation: "A comment", issue: "Ask block" };
 
 async function sample(
   browser: Parameters<typeof asUser>[0],
@@ -320,7 +354,7 @@ async function sample(
       failures.push(`failed ${event.errorText} ${event.type ?? ""} ${event.requestId}`);
     });
     tab.on("pageerror", (error) => failures.push(`pageerror ${String(error).slice(0, 200)}`));
-    await watch(tab, card);
+    await watch(tab, card, PAGE_TITLES[page]);
     await tab.goto(FRONT === undefined ? path : `${FRONT.origin}${path}`, { timeout: 120_000 });
     try {
       await tab.waitForFunction(() => document.documentElement.dataset.cardTime !== undefined, undefined, {
@@ -369,6 +403,8 @@ async function sample(
         code: last((path) => path.endsWith(".js")),
         data: last((path) => path.startsWith("/api/")),
         fcp: paint?.startTime ?? -1,
+        text: Number(document.documentElement.dataset.textTime ?? "-1"),
+        title: Number(document.documentElement.dataset.titleTime ?? "-1"),
         scriptBytes: scripts.reduce((sum, entry) => sum + entry.encodedBodySize, 0),
         scripts: scripts.length,
       };
