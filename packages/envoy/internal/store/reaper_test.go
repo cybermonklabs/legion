@@ -213,17 +213,19 @@ func restoredRoleClaimRegistry(t *testing.T, seed func(roles natsgo.KeyValue, st
 	if err != nil {
 		t.Fatalf("create the role bucket: %v", err)
 	}
-	start := time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC)
+	start := time.Now()
 	seed(raw, start)
-	fake := clocktest.New(start)
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(fake.Now))
+	serviceSince := time.Now()
+	fake := clocktest.New(serviceSince)
+	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(fake.Now),
+		WithServiceSince(func() time.Time { return serviceSince }))
 	if err != nil {
 		t.Fatalf("open a registry over the stored claims: %v", err)
 	}
 	if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("WaitForCacheReady: %v", err)
 	}
-	return reg, func(since time.Duration) { fake.Set(start.Add(since)) }
+	return reg, func(since time.Duration) { fake.Set(serviceSince.Add(since)) }
 }
 
 func TestTheRestartGraceOfARestoredClaimStillHolds(t *testing.T) {

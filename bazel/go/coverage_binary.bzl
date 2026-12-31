@@ -16,7 +16,8 @@ build reads and //:go_work, so an edit to a file no Go build reads builds no new
 (bazel/go/srcs.bzl) over the package's test, or over its library beside the test files to run, each
 of which then compiles without the package's others. The action copies the srcs, links dereferenced (a
 go:embed refuses a link), to their workspace paths in a temporary tree, and runs the
-SDK's go test -c in the package's directory there: that SDK as GOROOT, the declared module tree
+SDK's go test -c in the package's directory there, with the call's gotags as its -tags (testhooks
+in the Envoy module, whose every test builds with it): that SDK as GOROOT, the declared module tree
 (bazel/go/module_proxy.bzl) as its one module source, build and module caches of its own, no go env
 file or toolchain switch, without cgo, and with -trimpath. The declared action runner stages those
 files and turns go list's output into the comma-separated -coverpkg argument without host tools.
@@ -24,6 +25,10 @@ files and turns go list's output into the comma-separated -coverpkg argument wit
 An explicit coverpkg selects packages such as the standard-library packages above. Alternatively,
 modules emits the go list mapping of every non-standard dependency to its module. The same
 list selects the instrumented packages, so counts grouped by module cannot drift from the build.
+
+Every build takes the stamp of nats-server's gitCommit (nats_server_stamp.bzl): go test -c reads the
+module's own source, without the patch that stamps Bazel's go_library of the server, and Go's
+linker ignores the -X of a package that the binary does not link.
 
 Two more attributes, each empty by default, change what the binary counts. std_coverpkg adds
 standard-library packages to the -coverpkg that modules derives; the modules file still names
@@ -34,7 +39,7 @@ test -c then reads by -overlay, and beside it a private SDK at goroot/. The runn
 to that SDK so the cover subprocess, which opens source paths without applying -overlay, sees
 real replacement and added files. A repository file the JSON names is among the srcs.
 
-A target that sets neither passes the runner its ten arguments; the two arguments more and the
+A target that sets neither passes the runner its twelve arguments; the two arguments more and the
 tool come only with a target that sets one. The runner is a tool of every target's action, so any
 change to it, its handling of these two attributes too, makes Bazel build each target's binary
 again.
@@ -46,6 +51,10 @@ CPU, so three stay in use, and an action that reserves two or more is passed ove
 others come. The memory is the real reservation: it alone decides which large builds run side by
 side, so it must cover the build's peak.
 """
+
+load(":nats_server_stamp.bzl", "NATS_SERVER_GIT_COMMIT")
+
+_NATS_SERVER_STAMP = "-X=github.com/nats-io/nats-server/v2/server.gitCommit=" + NATS_SERVER_GIT_COMMIT
 
 def _resources(_os, _inputs_size):
     return {"cpu": 1, "memory": 1500}
@@ -75,6 +84,8 @@ def _go_coverage_test_binary_impl(ctx):
     args.add(ctx.attr.covermode)
     args.add(",".join(ctx.attr.coverpkg))
     args.add(modules.path if modules else "")
+    args.add(",".join(ctx.attr.gotags))
+    args.add(_NATS_SERVER_STAMP)
 
     sources = ctx.actions.args()
     sources.set_param_file_format("multiline")
@@ -111,6 +122,7 @@ go_coverage_test_binary = rule(
     attrs = {
         "covermode": attr.string(default = "atomic", values = ["atomic", "count"], doc = "The Go coverage counter mode."),
         "coverpkg": attr.string_list(doc = "The packages whose statements the binary counts, go test's -coverpkg."),
+        "gotags": attr.string_list(doc = "The build tags of the binary, go test's -tags: in the Envoy module, testhooks, which every test of the module builds with."),
         "modules": attr.output(doc = "Instead of coverpkg, count every non-standard dependency and write the package to module mapping to this file."),
         "overlay_tool": attr.label(executable = True, cfg = "exec", doc = "A tool the action runs as `<tool> <GOROOT> <file>` before go test -c: it writes go's overlay JSON at <file> and a private SDK at <directory of file>/goroot, which the action selects as GOROOT."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: //:go_work; a go_srcs (bazel/go/srcs.bzl) over the package's test, or over its library beside the test files to run; and each file overlay_tool's overlay adds."),

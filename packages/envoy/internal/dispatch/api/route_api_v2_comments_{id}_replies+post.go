@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/comments/{id}/replies", Caller: callerRule{Kind: callerBearer, Refusal: apicode.ReplyForbidden}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/comments/{id}/replies", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "The mentioned session's answer to one delivery attempt of a comment, " +
 			"under a bearer credential: the session names itself in actor, and the " +
 			"attempt, of the mention target names (required where the comment has several mentions, 400 " +
@@ -25,24 +26,27 @@ var _ = declareRow(func(s *server) routeRow {
 			"sent; answers 201 the reply with ask_waiting_on, and appends comment.answered. An attempt already answered " +
 			"posts nothing and answers 200 the stored reply. An error marks the attempt failed and answers 200 the " +
 			"attempt. 404 COMMENT_NOT_FOUND for an id no comment has, or an attempt the mention does not have. " +
-			replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
-		Handler:  s.replyCommentV2,
-		Resource: "replies", Kind: kindCollection, Key: "{id}",
-		Body: requestBody{Kind: bodyJSON, Type: commentReplyInput{}},
-		Shape: routeShape{
-			Status: http.StatusCreated, Response: commentWriteResponse{},
-			Also: []routeAnswer{
+			core.CommentQuoteDescription(),
+		Handler:  (&server{Server: s}).replyCommentV2,
+		Resource: "replies", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: commentReplyInput{}},
+		Shape: core.RouteShape{
+			Status: http.StatusCreated, Response: core.CommentWriteResponse{},
+			Also: []core.RouteAnswer{
 				{Status: http.StatusOK, Body: model.Comment{}},
 				{Status: http.StatusOK, Body: model.CommentDelivery{}},
 			},
 		},
-		Scope: scopeProject, ProjectOf: projectPathComment,
-		IDs:    v2CommentIDs(),
-		Reread: (*server).rereadCommentReply,
-		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, commentMissingRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
-			mentionInvalidRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,
-			targetMissingRefusal, quoteAmbiguousRefusal,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI,
+		IDs: v2CommentIDs(),
+		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+			(&server{Server: apiMoveServer}).rereadCommentReply(arg0, arg1, arg2, arg3, arg4)
 		},
+		Refusals: []apicode.Refusal{
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.AnchorDocumentMissingRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
+			core.MentionInvalidRefusal, core.CommentInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
+			core.TargetMissingRefusal, core.QuoteAmbiguousRefusal,
+		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

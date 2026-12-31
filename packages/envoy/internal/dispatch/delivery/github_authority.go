@@ -2,20 +2,18 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-var errGitHubAuthorityNotApplied = errors.New("the authority a GitHub event ends was not stored")
 
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
 
@@ -43,7 +41,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	}
 	applied, ended, err := in.endGitHubAuthority(ctx, change)
 	if err != nil {
-		return fmt.Errorf("%w: delivery %s (%s %s): %w", errGitHubAuthorityNotApplied, event.Delivery, event.Kind, event.Action, err)
+		return fmt.Errorf("end the authority that a GitHub event ends (%s %s): %w", event.Kind, event.Action, err)
 	}
 	if !applied {
 		in.tuning.log.Info("dispatch delivery: a GitHub authority event's delivery was applied before; it ends nothing again",
@@ -73,16 +71,16 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAut
 	}
 	var invalidated []model.Event
 	if len(change.RepositoryIDs) > 0 || change.EveryRepository {
-		payload := model.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{}, EveryRepository: change.EveryRepository}
+		payload := wireevents.GitHubRepositoryInvalidatedEventPayload{RepositoryIDs: []string{}, EveryRepository: change.EveryRepository}
 		if !change.EveryRepository {
 			payload.RepositoryIDs = make([]string, 0, len(change.RepositoryIDs))
 			for _, id := range change.RepositoryIDs {
 				payload.RepositoryIDs = append(payload.RepositoryIDs, strconv.FormatInt(id, 10))
 			}
 		}
-		event, err := in.events.Append(ctx, tx, model.Event{Type: model.GitHubRepositoryInvalidatedEvent, Actor: gitHubAuthorityActor, Payload: payload})
+		event, err := in.events.Append(ctx, tx, model.GitHubRepositoryInvalidated.New(model.Event{}, gitHubAuthorityActor, payload))
 		if err != nil {
-			return false, ended, fmt.Errorf("append %s: %w", model.GitHubRepositoryInvalidatedEvent, err)
+			return false, ended, fmt.Errorf("append %s: %w", wireevents.GitHubRepositoryInvalidatedEvent, err)
 		}
 		invalidated = append(invalidated, event)
 	}

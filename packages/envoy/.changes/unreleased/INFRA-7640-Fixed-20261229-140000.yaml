@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  File-upload capability advice refuses inline content or primary beside a file before it checks the acting session, as the upload does.
+  A session-answer read on a server with no store still validates its query instead of panicking while checking session ownership.
+time: 2026-12-29T14:00:00Z
+custom:
+  Issue: INFRA-7640

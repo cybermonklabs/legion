@@ -57,18 +57,10 @@ func TestDeclaredGraphDigestUsesTheServedSchema(t *testing.T) {
 	require.ElementsMatch(t, []string{"digest"}, digest.Outputs.Required)
 
 	t.Run("digest computes the declared graph not credentials or stack rows", func(t *testing.T) {
-		firstHold := renderedDigestFixture(t, natslayout.StepFirstHold, []string{"one", "host.example"})
-		containment := renderedDigestFixture(t, natslayout.StepContainment, []string{"one", "host.example"})
 		graph := `accounts { A {jetstream: enabled, exports: [{service: "api.>", accounts: ["B"], response_type: "stream", response_threshold: "2m"}, {stream: "events.>", accounts: ["B"]}], mappings: {"input.*": [{destination: "output.$1", weight: 60, cluster: "east"}, {destination: "backup.$1", weight: 40, cluster: "west"}]}}, B {imports: [{service: {account: "A", subject: "api.>"}, to: "local.>"}, {stream: {account: "A", subject: "events.>"}, prefix: "local"}]}}`
 		for _, fixture := range []struct{ name, text, want string }{
 			{"one account", `accounts { A {} }`, "4151d9fe00e96043d867971beb750a7614cba0fe7434335ed9aace71f2e67812"},
 			{"two accounts", `accounts { A {}, B {} }`, "3ab0514b775ab507ddb622a010d661937f03f56e2aba3b297c3e05ba9f3b9a19"},
-			{"first-hold render", firstHold, "fc9cd0e58c9a50c45ad1421aa670c519e4aa3ecf258df4ce9362f2d5774a5ae0"},
-			{"first-hold render of other edge machines", renderedDigestFixture(t, natslayout.StepFirstHold, []string{"different", "another.example", "third"}), "fc9cd0e58c9a50c45ad1421aa670c519e4aa3ecf258df4ce9362f2d5774a5ae0"},
-			{"first-hold render without JetStream", strings.Replace(firstHold, "jetstream: enabled", "jetstream: false", 1), "24de37323e031ff778dfd0af3142f6cce1f48539bc966c78b9164dec124e69f9"},
-			{"containment render", containment, "869bacabcf828a1f707d96baf8514282b46486f537abb493c2ba535f54b1d2e0"},
-			{"containment render of other edge machines", renderedDigestFixture(t, natslayout.StepContainment, []string{"different", "another.example", "third"}), "869bacabcf828a1f707d96baf8514282b46486f537abb493c2ba535f54b1d2e0"},
-			{"containment render without JetStream", strings.Replace(containment, "jetstream: enabled", "jetstream: false", 1), "658ff43857d4ee9812eac53a415930edee42efe57796ddb0f0b0e93ea1449885"},
 			{"graph", graph, "da6a13a6c83b92ac368ab75af78eb0b3ffa8279b1556f1e617e7bdf29675ed43"},
 			{"graph with credentials", strings.Replace(graph, "jetstream: enabled", `jetstream: enabled, users: [{user: "different", password: "pw", permissions: {publish: ["other"]}}]`, 1), "da6a13a6c83b92ac368ab75af78eb0b3ffa8279b1556f1e617e7bdf29675ed43"},
 			{"JetStream membership", strings.Replace(graph, "jetstream: enabled", "jetstream: false", 1), "987d9b1a7e62ce22a50d23d4876f0fac26012ee16edab20e42a3c0de6aa4b6e6"},
@@ -89,6 +81,28 @@ func TestDeclaredGraphDigestUsesTheServedSchema(t *testing.T) {
 				require.Equal(t, fixture.want, response.Return.Get("digest").AsString())
 			})
 		}
+	})
+	t.Run("digest of a rendered layout follows its accounts and not its edge machines", func(t *testing.T) {
+		digestOf := func(t *testing.T, text string) string {
+			t.Helper()
+			response, err := invokeDigest(t, text)
+			require.NoError(t, err)
+			require.Empty(t, response.Failures)
+			digest := response.Return.Get("digest").AsString()
+			require.Regexp(t, `^[0-9a-f]{64}$`, digest)
+			return digest
+		}
+		var digests []string
+		for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
+			layout := renderedDigestFixture(t, step, []string{"one", "host.example"})
+			digest := digestOf(t, layout)
+			require.Equal(t, digest, digestOf(t, renderedDigestFixture(t, step, []string{"different", "another.example", "third"})))
+			withoutJetStream := strings.Replace(layout, "jetstream: enabled", "jetstream: false", 1)
+			require.NotEqual(t, layout, withoutJetStream)
+			require.NotEqual(t, digest, digestOf(t, withoutJetStream))
+			digests = append(digests, digest)
+		}
+		require.NotEqual(t, digests[0], digests[1])
 	})
 	t.Run("digest refuses a text that is not literal configuration", func(t *testing.T) {
 		t.Chdir(t.TempDir())

@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/map", Caller: callerRule{Kind: callerSignedIn},
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/map", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight: core.SightPathForAPI,
 		Description: "Read the map of one issue tree in one request: drawn cards in lanes, their arrows, and the outside issues the cards wait on. " +
 			"The cards are the issue's children and grandchildren, at most 200; more answer too_many.cards and empty lanes, arrows and outside lists. " +
 			"Each drawn issue carries its status, claim, own and resolved priority, the resolved priority's source issue " +
@@ -20,12 +21,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"The read walks at most 10,000 descendants to find their links; more answer 422 MAP_TOO_LARGE with found, the count read before stopping, and limit, the bound. " +
 			"The walk reads one descendant past that bound and stops there. " +
 			"A missing issue is 404 ISSUE_NOT_FOUND.",
-		Handler:  s.getIssueMap,
-		Read:     readNoHistory,
-		Resource: "map", Kind: kindSingleton,
-		Shape: routeShape{Status: http.StatusOK, Response: issueMapResponse{}, Refusals: []routeAnswer{
+		Handler:  (&server{Server: s}).getIssueMap,
+		Read:     core.ReadNoHistory,
+		Resource: "map", Kind: core.KindSingletonForAPI,
+		Shape: core.RouteShape{Status: http.StatusOK, Response: issueMapResponse{}, Refusals: []core.RouteAnswer{
 			{Status: http.StatusUnprocessableEntity, Body: issueMapTooLarge{}},
 		}},
-		Refusals: []apicode.Refusal{issueMissingRefusal, {Condition: apicode.MapWalkTooLarge, Code: apicode.MapTooLarge}},
+		Refusals:    []apicode.Refusal{core.IssueMissingRefusal, {Condition: apicode.MapWalkTooLarge, Code: apicode.MapTooLarge}},
+		RefusalForm: core.RefusalProblem,
 	}
 })

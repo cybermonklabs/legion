@@ -1,5 +1,5 @@
 // Package bus stands in for Envoy's bus in the census's -jsapi test: four of its request helpers
-// and one of its wrappers, which census/callers.go lists by package, receiver and name.
+// and one of its wrappers, which census/callers.go lists, and a forwarder, which jsapi.go lists.
 package bus
 
 import (

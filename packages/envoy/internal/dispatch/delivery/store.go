@@ -402,9 +402,21 @@ func firstShipCompletion(repo, jobNames, applyStep, created string) string {
 			limit 1`
 }
 
-func DeletePullRequest(ctx context.Context, pool *store.Pool, repo string, number int) error {
-	_, err := duty.ExecFenced(ctx, pool, `delete from delivery_pull_requests where repo = $1 and number = $2`, repo, number)
-	return err
+// DeletePullRequest deletes the delivery row of repo's pull request number, which a read of GitHub
+// begun at readFrom, by the database's clock, judged outside the population of settings. It leaves
+// a row that was written since readFrom, and any row once newer settings are saved: it can hold
+// newer facts than that judgment. It reports whether it left one, for the caller to judge again.
+func DeletePullRequest(ctx context.Context, pool *store.Pool, settings DeliverySettings, repo string, number int, readFrom time.Time) (left bool, err error) {
+	found, err := duty.CollectFenced(ctx, pool, pgx.RowTo[bool], `
+		with deleted as (
+			delete from delivery_pull_requests
+			where repo = $1 and number = $2 and updated_at < $3
+				and not exists (select from delivery_settings where updated_at > $4)
+			returning 1
+		)
+		select exists (select from delivery_pull_requests where repo = $1 and number = $2) and not exists (select from deleted)
+	`, repo, number, readFrom, settings.UpdatedAt)
+	return slices.Contains(found, true), err
 }
 
 func MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo string, number int, reason string) error {
@@ -564,7 +576,6 @@ type JobsListing struct {
 	attempt  *int
 }
 
-func ListedWhileRunning() JobsListing { return JobsListing{} }
 func ListedAfterEnd(attempt *int) JobsListing {
 	return listedAfterEnd(attempt, true)
 }
@@ -661,7 +672,7 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		return nil
 	}
 	if !final {
-		return appliedOnce(ctx, pool, effectRunJobs, write)
+		return duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error { return write(tx) })
 	}
 	return appliedInTx(ctx, pool, effectRunJobs, func(q dbWriter) error {
 		if err := write(q); err != nil || !proved {
@@ -696,12 +707,6 @@ func jobsComplete(jobs []DeliveryRunJob) bool {
 
 func jobUnfinished(job DeliveryRunJob) bool {
 	return job.CompletedAt == nil && job.Conclusion == nil
-}
-
-func RunTracked(ctx context.Context, q store.Queryer, repo string, runID int64) (bool, error) {
-	var tracked bool
-	err := q.QueryRow(ctx, `select exists(select 1 from delivery_runs where repo = $1 and run_id = $2)`, repo, runID).Scan(&tracked)
-	return tracked, err
 }
 
 func StoredRunAttempt(ctx context.Context, q store.Queryer, repo string, runID int64) (*int, error) {

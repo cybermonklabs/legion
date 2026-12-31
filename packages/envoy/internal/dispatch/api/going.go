@@ -12,11 +12,13 @@ import (
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const goingRequestColumns = `id::text, author, project, words, created_at, ends_at`
@@ -37,17 +39,12 @@ type goingRequest struct {
 	EndsAt    time.Time                `json:"ends_at"`
 }
 
-func (request *goingRequest) texts(visit textVisit) {
-	visitTreeText(visit, &request.WordsTree, request.Words)
+func (request *goingRequest) texts(visit core.TextVisit) {
+	core.VisitTreeText(visit, &request.WordsTree, request.Words)
 }
 
-func (request *goingRequest) shape(reader *displayTreeReader) {
-	request.texts(reader.text)
-}
-
-type goingEvent struct {
-	Sequence int
-	Event    going.Event
+func (request *goingRequest) shape(reader *texttrees.Reader) {
+	request.texts(reader.Text)
 }
 
 type goingRunState struct {
@@ -62,7 +59,7 @@ func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, pro
 	if err != nil {
 		return goingRequest{}, err
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.Begin(ctx)
 	if err != nil {
 		return goingRequest{}, err
 	}
@@ -88,16 +85,17 @@ func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, pro
 }
 
 func (s *server) readGoingRequest(ctx context.Context, id string) (goingRequest, error) {
-	return scanGoingRequest(s.deps.Store.Pool.QueryRow(ctx, `
+	return scanGoingRequest(s.Deps.Store.Pool.QueryRow(ctx, `
 		select `+goingRequestColumns+` from going_requests where id = $1::uuid
 	`, id))
 }
 
 // readLiveGoingRun is the run id names as a write made for it reads it (withinGoingRun): its
 func (s *server) readLiveGoingRun(ctx context.Context, id string) (model.Actor, bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	var stored []byte
 	var live bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, `
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select author, now() < ends_at from going_requests where id = $1::uuid
 	`, id).Scan(&stored, &live); err != nil {
 		return model.Actor{}, false, err
@@ -221,30 +219,30 @@ func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
 	return nil
 }
 
-func endGoingRun(ctx context.Context, pool goingFrameStore, requestID string, event going.Event) (goingEvent, error) {
+func endGoingRun(ctx context.Context, pool goingFrameStore, requestID string, event going.Event) (core.GoingEvent, error) {
 	if !event.Terminal() {
-		return goingEvent{}, fmt.Errorf("end going run %s: %s is not a terminal event", requestID, event.Name)
+		return core.GoingEvent{}, fmt.Errorf("end going run %s: %s is not a terminal event", requestID, event.Name)
 	}
 	for range goingTerminalWrites {
 		sequence, err := appendGoingEvent(ctx, pool, requestID, event)
 		if err == nil {
-			return goingEvent{Sequence: sequence, Event: event}, nil
+			return core.GoingEvent{Sequence: sequence, Event: event}, nil
 		}
 		if errors.Is(err, errGoingRunGone) || !errors.Is(err, pgx.ErrNoRows) {
-			return goingEvent{}, err
+			return core.GoingEvent{}, err
 		}
 		stored, err := readGoingTerminalEvent(ctx, pool, requestID)
 		if err == nil {
 			return stored, nil
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
-			return goingEvent{}, err
+			return core.GoingEvent{}, err
 		}
 	}
-	return goingEvent{}, fmt.Errorf("end going run %s: %d writes each lost their sequence", requestID, goingTerminalWrites)
+	return core.GoingEvent{}, fmt.Errorf("end going run %s: %d writes each lost their sequence", requestID, goingTerminalWrites)
 }
 
-func readGoingTerminalEvent(ctx context.Context, pool goingFrameStore, requestID string) (goingEvent, error) {
+func readGoingTerminalEvent(ctx context.Context, pool goingFrameStore, requestID string) (core.GoingEvent, error) {
 	return scanGoingEvent(pool.QueryRow(ctx, `
 		select `+goingEventColumns+`
 		from going_events
@@ -271,16 +269,16 @@ var goingRunStateOf = `
 	from going_requests r
 	where r.id = $1::uuid`
 
-func (s *server) readGoingStream(ctx context.Context, requestID string, after int) ([]goingEvent, goingRunState, error) {
+func (s *server) readGoingStream(ctx context.Context, requestID string, after int) ([]core.GoingEvent, goingRunState, error) {
 	return s.readGoingStreamAt(ctx, requestID, after, nil)
 }
 
-func (s *server) readGoingStreamAt(ctx context.Context, requestID string, after int, cut *time.Time) ([]goingEvent, goingRunState, error) {
-	var frames []goingEvent
+func (s *server) readGoingStreamAt(ctx context.Context, requestID string, after int, cut *time.Time) ([]core.GoingEvent, goingRunState, error) {
+	var frames []core.GoingEvent
 	var state goingRunState
 	batch := &pgx.Batch{}
 	batch.Queue(goingEventsAfter, requestID, after).Query(func(rows pgx.Rows) error {
-		collected, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (goingEvent, error) {
+		collected, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (core.GoingEvent, error) {
 			return scanGoingEvent(row)
 		})
 		frames = collected
@@ -289,22 +287,22 @@ func (s *server) readGoingStreamAt(ctx context.Context, requestID string, after 
 	batch.Queue(goingRunStateOf, requestID, cut).QueryRow(func(row pgx.Row) error {
 		return row.Scan(&state.Terminal, &state.PastDeadline, &state.Withdrawn)
 	})
-	if err := s.deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+	if err := s.Deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, goingRunState{}, err
 	}
 	return frames, state, nil
 }
 
-func (s *server) goingWithdrawal(ctx context.Context, requestID string, state goingRunState) (goingEvent, error) {
+func (s *server) goingWithdrawal(ctx context.Context, requestID string, state goingRunState) (core.GoingEvent, error) {
 	ending := state.Terminal
 	if ending == 0 {
-		stored, err := endGoingRun(ctx, s.deps.Store.Pool, requestID, graphstore.RunWithdrawal)
+		stored, err := endGoingRun(ctx, s.Deps.Store.Pool, requestID, graphstore.RunWithdrawal)
 		if err != nil {
-			return goingEvent{}, err
+			return core.GoingEvent{}, err
 		}
 		ending = stored.Sequence
 	}
-	return goingEvent{Sequence: ending, Event: graphstore.RunWithdrawal}, nil
+	return core.GoingEvent{Sequence: ending, Event: graphstore.RunWithdrawal}, nil
 }
 
 func (s *server) recordGoingSources(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body, counted []string) error {
@@ -328,7 +326,7 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 	for _, key := range counted {
 		kinds, ids = append(kinds, "issue"), append(ids, key)
 	}
-	_, err := s.deps.Store.Pool.Exec(ctx, `
+	return s.ExecRecord(ctx, `
 		with sources as (
 			insert into going_request_sources (request_id, kind, item_id)
 			select $1::uuid, source.kind, source.item_id from unnest($2::text[], $3::text[]) as source(kind, item_id)
@@ -339,7 +337,6 @@ func (s *server) recordGoingSources(ctx context.Context, requestID string, hits 
 		union all
 		select $1::uuid, null::uuid, post from unnest($5::uuid[]) as post
 	`, requestID, kinds, ids, comments, messages)
-	return err
 }
 
 func scanGoingRequest(row pgx.Row) (goingRequest, error) {
@@ -354,11 +351,11 @@ func scanGoingRequest(row pgx.Row) (goingRequest, error) {
 	return request, nil
 }
 
-func scanGoingEvent(row pgx.Row) (goingEvent, error) {
-	var event goingEvent
+func scanGoingEvent(row pgx.Row) (core.GoingEvent, error) {
+	var event core.GoingEvent
 	var data []byte
 	if err := row.Scan(&event.Sequence, &event.Event.Name, &data); err != nil {
-		return goingEvent{}, err
+		return core.GoingEvent{}, err
 	}
 	event.Event.Data = json.RawMessage(data)
 	return event, nil

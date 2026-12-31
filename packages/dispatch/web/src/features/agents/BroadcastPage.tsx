@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -13,7 +14,7 @@ import type {
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
@@ -26,8 +27,6 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  secondaryButtonBorder,
-  secondaryButtonText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -41,6 +40,7 @@ import {
   capabilitiesForTarget,
   DeliveryRetry,
   DeliveryStatus,
+  takenAsUserTurn,
 } from "../conversation/TargetedMessageCard";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
@@ -117,6 +117,7 @@ function BroadcastRecipientRow({
     recipient.message.target
   );
   const latest = attempts.at(-1);
+  const taken = takenAsUserTurn(attempts);
   const stranded =
     latest?.state === "pending" && Date.now() - Date.parse(latest.createdAt) > CLAIM_LEASE_MS;
   return (
@@ -138,11 +139,12 @@ function BroadcastRecipientRow({
         <DeliveryStatus
           answeredBy={answeredBy}
           deliveries={attempts}
-          retryRow={answeredBy === undefined && latest.state === "failed"}
+          retryRow={answeredBy === undefined && latest.state === "failed" && !taken}
           targetName={recipientAgent}
         />
       )}
-      {answeredBy !== undefined || latest?.state === "sent" ? null : latest?.state === "failed" ? (
+      {answeredBy !== undefined || taken || latest?.state === "sent" ? null : latest?.state ===
+        "failed" ? (
         <DeliveryRetry
           capabilities={{ judged: capabilitiesForTarget(recipient.message.target, liveAgents) }}
           latest={latest}
@@ -152,13 +154,17 @@ function BroadcastRecipientRow({
         />
       ) : latest === undefined || stranded ? (
         <div className="mt-3">
-          <button
-            className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            {...heldPress(retrying, () => retry.mutate(latest?.delivery ?? delivery))}
-            type="button"
-          >
-            Retry
-          </button>
+          <div className="flex">
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                retry.mutate(latest?.delivery ?? delivery);
+              }}
+              pending={retrying}
+            >
+              Retry
+            </Button>
+          </div>
           <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>
             {strandedRetryGuidance(latest?.delivery ?? delivery, latest?.createdAt)}
           </p>

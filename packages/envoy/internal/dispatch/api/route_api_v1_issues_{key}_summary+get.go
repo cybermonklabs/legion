@@ -2,18 +2,22 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/{key}/summary",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightPath,
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightPathForAPI,
 	Description: "What a reference to an issue shows, read without the full issue: {key, project, title, status, documents}, documents every artifact of the issue in the order the issue read lists them, each {id, slug, name, kind, latest_version, primary}, primary whether the document is the issue's spec; 404 NOT_FOUND for no such issue." +
 		" A reference to a spec block names the primary document. The handler queries the issue and its " +
 		"artifacts separately. It does not read version history, approvals, children or open asks.",
-	Handler:   (*server).getIssueSummary,
-	Successor: deletedFor(http.MethodGet, "/issues/{key}"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:     routeShape{Status: http.StatusOK, Response: issueSummary{}},
+	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&server{Server: apiMoveServer}).getIssueSummary(arg0, arg1)
+	},
+	Successor: core.DeletedFor(http.MethodGet, "/issues/{key}"),
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Shape:     core.RouteShape{Status: http.StatusOK, Response: core.IssueSummary{}},
 })

@@ -4,14 +4,15 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/reference-targets", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
-		Read:  s.declaredRead("GET /api/v1/reference-targets"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/reference-targets", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/reference-targets"),
 		Description: fmt.Sprintf("What many dispatch:// references point at, in one read: ref=<dispatch ref> once per "+
 			"reference, at most %d of them; more than that is 400 CAP_EXCEEDED naming the cap. One member per ref in "+
 			"the request's order (a reference named twice answered twice): "+
@@ -46,12 +47,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"to %d (default %d, so one read of at most the cap is one page) and offset page the members; "+
 			"total the count of refs named. The answer carries an ETag over the page, each tree, each ambiguous, each "+
 			"issue's status, author, ask_part and document_name included; If-None-Match answers 304. This answers no "+
-			"edges: GET /api/v2/references reads one node's edges.", referenceTargetsMax, referenceTargetsMax, referenceTargetsMax),
-		Handler:  s.listReferenceTargetsV2,
-		Resource: "reference-targets", Kind: kindCollection,
-		Query:    referenceTargetsV2Query{},
-		List:     listBounds{Default: referenceTargetsMax, Max: referenceTargetsMax},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[displaymodel.ReferenceTarget]{}},
-		Refusals: listRefusals(referenceInvalidRefusal, valuePastBoundRefusal),
+			"edges: GET /api/v2/references reads one node's edges.", core.ReferenceTargetsMax, core.ReferenceTargetsMax, core.ReferenceTargetsMax),
+		Handler:  (&server{Server: s}).listReferenceTargetsV2,
+		Resource: "reference-targets", Kind: core.KindCollectionForAPI,
+		Query:       referenceTargetsV2Query{},
+		List:        core.ListBoundsForAPI{Default: core.ReferenceTargetsMax, Max: core.ReferenceTargetsMax},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ReferenceTarget]{}},
+		Refusals:    core.ListRefusals(referenceInvalidRefusal, core.ValuePastBoundRefusal, core.DocumentServiceDownRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

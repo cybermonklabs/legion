@@ -90,22 +90,23 @@ func TestATodoIssueNotHandedToLegionWakesTheControllerWhileASlotIsFree(t *testin
 	})
 }
 
-func TestTheControllerTickWakesARegisteredControllerWhateverTheSlots(t *testing.T) {
+// The tick wakes no controller: the controller gets only the creation, close and priority-change feeds
+// (dispatch://INFRA-3570/spec#b-w-engine-controller-feeds).
+func TestTheControllerTickWakesNoControllerWhateverTheSlots(t *testing.T) {
 	t.Parallel()
-	tickNotice := []effect{{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice}}}
 	t.Run("no controller registered", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		tick(t, pool, admission, "tick-1")
 		assertControllerNotices(t, pool, nil)
 	})
-	t.Run("a free slot, one wake for repeated ticks", func(t *testing.T) {
+	t.Run("a free slot and repeated ticks", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		registerController(t, pool)
 		tick(t, pool, admission, "tick-1")
 		tick(t, pool, admission, "tick-2")
-		assertControllerNotices(t, pool, tickNotice)
+		assertControllerNotices(t, pool, nil)
 	})
 	t.Run("the only slot held by a tree whose root has not started", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -115,7 +116,7 @@ func TestTheControllerTickWakesARegisteredControllerWhateverTheSlots(t *testing.
 		for i := range 24 {
 			tick(t, pool, admission, fmt.Sprintf("tick-%d", i))
 		}
-		assertControllerNotices(t, pool, tickNotice)
+		assertControllerNotices(t, pool, nil)
 	})
 	t.Run("the only slot held by a started tree", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -126,43 +127,13 @@ func TestTheControllerTickWakesARegisteredControllerWhateverTheSlots(t *testing.
 		running.Phase = phase.Planning
 		putIssue(t, pool, running)
 		tick(t, pool, admission, "tick-1")
-		assertControllerNotices(t, pool, tickNotice)
+		assertControllerNotices(t, pool, nil)
 	})
 }
 
-func TestTheTickAloneCarriesTheOpenCapabilities(t *testing.T) {
+func TestNoControllerWakeCarriesWhatLegionWaitsOn(t *testing.T) {
 	t.Parallel()
-	t.Run("a tick names the gaps, a todo wake does not", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		admission.ReportCapabilities(func() []string { return []string{"secrets", "resource-limits"} })
-		registerController(t, pool)
-		apply(t, pool, admission, "todo-1", unlabelledTodo("LEGION-1"), engineStub{})
-		tick(t, pool, admission, "tick-1")
-		assertControllerNotices(t, pool, []effect{
-			{kind: record.OutboxKindControllerNotice, issue: "LEGION-1", payload: record.ControllerNotice{Kind: record.TodoNotice}},
-			{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice, OpenCapabilities: []string{"secrets", "resource-limits"}}},
-		})
-	})
-	t.Run("no gap, and no function registered", func(t *testing.T) {
-		for name, report := range map[string]func() []string{"none open": func() []string { return nil }, "not registered": nil} {
-			t.Run(name, func(t *testing.T) {
-				pool := migratedPool(t)
-				admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-				if report != nil {
-					admission.ReportCapabilities(report)
-				}
-				registerController(t, pool)
-				tick(t, pool, admission, "tick-1")
-				assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice}}})
-			})
-		}
-	})
-}
-
-func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
-	t.Parallel()
-	t.Run("a tick names them, a todo wake does not", func(t *testing.T) {
+	t.Run("the tick queues nothing and a todo wake carries no lists", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
 		registerController(t, pool)
@@ -181,15 +152,9 @@ func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
 
 		assertControllerNotices(t, pool, []effect{
 			{kind: record.OutboxKindControllerNotice, issue: "LEGION-1", payload: record.ControllerNotice{Kind: record.TodoNotice}},
-			{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice, Blocked: []record.BlockedIssue{
-				{Issue: "LEGION-209", BlockedBy: []string{"LEGION-300"}},
-				{Issue: "LEGION-211", BlockedBy: []string{"LEGION-301"}},
-			}, Held: []record.HeldIssue{
-				{Issue: "LEGION-209", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-208"}},
-			}}},
 		})
 	})
-	t.Run("a slot-free wake does not", func(t *testing.T) {
+	t.Run("a slot-free wake carries no lists", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
 		registerController(t, pool)
@@ -202,16 +167,6 @@ func TestTheTickAloneCarriesWhatLegionWaitsOn(t *testing.T) {
 		assertControllerNotices(t, pool, []effect{
 			{kind: record.OutboxKindControllerNotice, issue: "LEGION-208", payload: record.ControllerNotice{Kind: record.SlotFreeNotice}},
 		})
-	})
-	t.Run("nothing blocked", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 1)
-		registerController(t, pool)
-		seedSlotted(t, pool, "LEGION-208", "A")
-
-		tick(t, pool, admission, "tick-1")
-
-		assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice}}})
 	})
 }
 

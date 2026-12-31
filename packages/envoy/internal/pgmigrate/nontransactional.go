@@ -385,7 +385,7 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		timedOut.Drop = true
 	}
 	if statement.Build.Unique {
-		return UniqueBuildError(execErr, statement.Build.Idxname)
+		return UniqueBuildError(execErr, statement.Build.Idxname, options.DeferLeftover)
 	}
 	return execErr
 }
@@ -397,8 +397,9 @@ func (m Migration) buildStatementTimeout(override time.Duration) time.Duration {
 const uniqueViolation = "23505"
 
 // UniqueBuildError adds the duplicate key's detail and repair to a unique build's failure.
-// Other errors are returned unchanged.
-func UniqueBuildError(err error, index string) error {
+// Other errors are returned unchanged. Where callerDrops, the caller and no next attempt of the
+// runner drops the INVALID index.
+func UniqueBuildError(err error, index string, callerDrops bool) error {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != uniqueViolation {
 		return err
@@ -407,7 +408,11 @@ func UniqueBuildError(err error, index string) error {
 	if detail != "" {
 		detail += " "
 	}
-	return fmt.Errorf("%w: %sThe build left the index %s INVALID, and the next attempt drops it and builds it again: delete or change the rows that share a key first", err, detail, pgx.Identifier{index}.Sanitize())
+	next := ", and the next attempt drops it and builds it again: delete or change the rows that share a key first"
+	if callerDrops {
+		next = ": delete or change the rows that share a key before its next build"
+	}
+	return fmt.Errorf("%w: %sThe build left the index %s INVALID%s", err, detail, pgx.Identifier{index}.Sanitize(), next)
 }
 
 // IndexNameTakenError is each of dropOwnLeftover's three refusals: a relation of the index's name

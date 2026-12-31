@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// c-index-give-way part (1). At bound 1, with the small-build budget shortened to B
+// At bound 1, with the small-build budget shortened to B
 // (partialBuildGiveWayBudget) by its setting, a job process builds ib_slow_p, a partial index of ib_slow
 // whose predicate sleeps for each row while its build scans the table (ib_scan_sleep), until the
 // moment one row of ib_scan_until holds, 'infinity' at first. The predicate reads that row through
@@ -76,7 +76,7 @@ create table ib_small (a integer, b integer);
 	p.WaitExit(t, "SIGTERM")
 	replaced := startDispatchProcessWith(t, rig.url, jobProcessEnv(second))
 	replaced.waitHealthy(t)
-	replaced.awaitLog(t, `msg="`+owedIndexBuildWaitsLine+`"`, "another session holds the owed index build's advisory lock")
+	replaced.awaitLoggedLine(t, logLine(owedIndexBuildWaitsLine).holding("why", "another session holds the owed index build's advisory lock"))
 	testwait.Until(t, "the job's build of ib_slow_p to end its scan", func() (string, bool) {
 		phase := buildPhase(t, rig.database, pid)
 		return phase, phase != "building index: scanning table"
@@ -87,11 +87,11 @@ create table ib_small (a integer, b integer);
 		t.Errorf("the scan of ib_slow ended %s after migrate's start; want more than %s, 3B", scanned.Round(time.Millisecond), 3*partialBuildGiveWayBudget)
 	}
 	awaitValidIndex(t, rig.database, "ib_slow_p")
-	replaced.awaitLog(t, `msg="`+owedIndexBuildingLine+`"`, " index=public.ib_small_p ")
+	replaced.awaitLoggedLine(t, logLine(owedIndexBuildingLine, "index", "public.ib_small_p"))
 	awaitValidIndex(t, rig.database, "ib_small_p")
 }
 
-// c-index-give-way part (2). At bound 1, with ib_things_kind owed and an INVALID index of its name
+// At bound 1, with ib_things_kind owed and an INVALID index of its name
 // on ib_things (leaveAnInvalidIndex), a session of the test's own opens a transaction, sets a
 // savepoint and reads ib_things (holdGivenBackLock). A job process's drop of the leftover waits on
 // that transaction's virtualxid, holding ib_things in share update exclusive mode on the job's
@@ -138,5 +138,5 @@ func TestIndexBuildTheJobsDropGivesWayToAMigrationOfItsTable(t *testing.T) {
 	if oid := awaitValidIndex(t, rig.database, "ib_things_kind"); oid == leftover {
 		t.Errorf("ib_things_kind turned valid under the leftover's oid %d; want the leftover dropped and the index built again", leftover)
 	}
-	process.awaitLog(t, `msg="dispatch: dropped the INVALID index of an owed build"`, " index=public.ib_things_kind ")
+	process.awaitLoggedLine(t, logLine("dispatch: dropped the INVALID index of an owed build", "index", "public.ib_things_kind"))
 }

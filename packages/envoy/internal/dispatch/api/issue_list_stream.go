@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -44,7 +45,7 @@ type issueStream struct {
 	ended                  bool
 	keyed                  issueRun
 	read                   int
-	roster                 routeRoster
+	roster                 core.RouteRoster
 	now                    time.Time
 	issues                 []displaymodel.IssueSummary
 	encoder                entryJSON
@@ -53,24 +54,32 @@ type issueStream struct {
 }
 
 func (s *server) issueStreamBound() time.Duration {
-	return cmp.Or(s.deps.IssueStreamBound, DefaultIssueStreamBound)
+	return cmp.Or(s.Deps.IssueStreamBound, DefaultIssueStreamBound)
 }
 
-func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing string, arguments []any, moved bool, roster *routeRoster) {
-	line := accesslog.StartStream(r.Context())
-	if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		slog.Warn("dispatch: a streamed issue listing could not set its connection's write deadline", "error", err)
-	}
+func setListStreamDeadline(controller *http.ResponseController, line accesslog.Stream, deadline time.Time) {
 	line.Deadline(deadline)
+	if err := controller.SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		slog.Warn("dispatch: set a listing stream's read deadline", "error", err)
+	}
+	if err := controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		slog.Warn("dispatch: set a listing stream's write deadline", "error", err)
+	}
+}
+
+func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing string, arguments []any, moved bool, roster *core.RouteRoster) {
+	line := accesslog.StartStream(r.Context())
+	setListStreamDeadline(http.NewResponseController(w), line, deadline)
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 
 	if roster == nil {
-		current := s.routeRosterOrUnknown(ctx)
+		current, err := s.ReadRouteRoster(ctx)
+		current = core.RouteRosterOrUnknown(ctx, current, err)
 		roster = &current
 	}
 	stream := &issueStream{
-		s: s, w: w, r: r, line: line, listing: listing, arguments: arguments, reader: newIssueBlock(moved), roster: *roster, now: s.clock().Now(),
+		s: s, w: w, r: r, line: line, listing: listing, arguments: arguments, reader: newIssueBlock(moved), roster: *roster, now: s.Clock().Now(),
 	}
 	if cause, err := stream.run(ctx, s.issueStreamBound()); err != nil {
 		stream.fail(ctx, cause, err)
@@ -89,8 +98,8 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 	})
 	defer release()
 
-	statementBound := cmp.Or(stream.s.issueStreamStatementTimeout, defaultIssueStreamStatementTimeout)
-	first := max(cmp.Or(stream.s.issueStreamBlockSize, defaultIssueStreamBlockSize), cmp.Or(stream.s.issueStreamBlockCap, defaultIssueStreamBlockCap))
+	statementBound := cmp.Or(stream.s.IssueStreamStatementTimeout, defaultIssueStreamStatementTimeout)
+	first := max(cmp.Or(stream.s.IssueStreamBlockSize, defaultIssueStreamBlockSize), cmp.Or(stream.s.IssueStreamBlockCap, defaultIssueStreamBlockCap))
 	if err := read.begin(ctx, func(batch *pgx.Batch) {
 		store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
 			"select set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), "+issueStreamPlanSettings,
@@ -105,7 +114,7 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 
 	shapingRequest := stream.r.WithContext(ctx)
 	for blocks := 1; ; blocks++ {
-		if hook := stream.s.issueStreamBeforeFetch; hook != nil {
+		if hook := stream.s.IssueStreamBeforeFetch; hook != nil {
 			if err := hook(ctx, blocks, read.tx); err != nil {
 				return accesslog.StreamEndDatabase, err
 			}
@@ -153,7 +162,7 @@ func (stream *issueStream) next(ctx context.Context, read *issueListRead) (issue
 		}
 		stream.keyed.queue(batch)
 	}
-	to := min(stream.read+cmp.Or(stream.s.issueStreamBlockCap, defaultIssueStreamBlockCap), len(stream.keyed.keys))
+	to := min(stream.read+cmp.Or(stream.s.IssueStreamBlockCap, defaultIssueStreamBlockCap), len(stream.keyed.keys))
 	last = stream.ended && len(stream.keys) == 0 && to == len(stream.keyed.keys)
 	stream.reader.queue(batch, &stream.keyed, stream.read, to, &stream.issues)
 	if err := read.send(ctx, batch, last); err != nil {
@@ -161,15 +170,15 @@ func (stream *issueStream) next(ctx context.Context, read *issueListRead) (issue
 	}
 	stream.read = to
 	for index := range stream.issues {
-		stream.roster.judge(&stream.issues[index], stream.now)
+		stream.roster.Judge(&stream.issues[index], stream.now)
 	}
 	return stream.issues, last, nil
 }
 
 func (stream *issueStream) nextRun(ctx context.Context, tx pgx.Tx) error {
-	size := cmp.Or(stream.s.issueStreamRun, defaultIssueStreamRun)
+	size := cmp.Or(stream.s.IssueStreamRun, defaultIssueStreamRun)
 	if stream.keyed.keys == nil && !stream.ended {
-		size = cmp.Or(stream.s.issueStreamBlockSize, defaultIssueStreamBlockSize)
+		size = cmp.Or(stream.s.IssueStreamBlockSize, defaultIssueStreamBlockSize)
 	}
 	if wanted := size - len(stream.keys); wanted > 0 && !stream.ended {
 		fetched, err := readIssueKeys(ctx, tx, issueStreamFetch(wanted), pgx.QueryExecModeExec)
@@ -220,7 +229,7 @@ func (stream *issueStream) write(ctx context.Context, issues []displaymodel.Issu
 	if err != nil {
 		return err
 	}
-	if !last && (stream.flushed || stream.written >= compressibleMinimum) {
+	if !last && (stream.flushed || stream.written >= core.CompressibleMinimum) {
 		stream.flushed = true
 		if err := http.NewResponseController(stream.w).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return err
@@ -231,7 +240,7 @@ func (stream *issueStream) write(ctx context.Context, issues []displaymodel.Issu
 
 func (stream *issueStream) fail(ctx context.Context, cause string, err error) {
 	if !stream.began {
-		stream.s.writeHandlerError(stream.w, stream.r, err)
+		stream.s.WriteHandlerError(stream.w, stream.r, err)
 		return
 	}
 	if stream.r.Context().Err() != nil && accesslog.MarkClosedByClient(stream.w) {

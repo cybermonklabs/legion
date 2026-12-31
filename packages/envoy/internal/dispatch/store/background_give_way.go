@@ -92,13 +92,16 @@ func (s *Store) bm25BuildHoldingTable(ctx context.Context, migration pgmigrate.M
 	if readErr != nil {
 		return err
 	}
-	missing, readErr := missingSearchIndexes(ctx, s.Pool, ranking)
-	if readErr != nil {
-		return err
-	}
 	var owed []string
 	for _, search := range ranking.needs(searchIndexes) {
-		if search.bm25() && search.Name != name && missing.Has(search.Name) {
+		if !search.bm25() || name == search.Name || name == searchIndexNext(search.Name) {
+			continue
+		}
+		catalog, readErr := searchIndexCatalogOn(ctx, s.Pool, search)
+		if readErr != nil {
+			return err
+		}
+		if catalog.current != searchIndexValid || !catalog.currentDefined && !catalog.nextBuilt() {
 			owed = append(owed, search.Name)
 		}
 	}

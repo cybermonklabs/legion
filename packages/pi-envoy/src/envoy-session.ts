@@ -2,33 +2,52 @@ import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
+import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity";
 import type { SubscribeResult } from "@legion/envoy-client/transport";
+import { CHILD_STOPPED_UNANSWERED, ChildHoldsMailError } from "./ended-subagent-mail";
+import type { FollowSaves } from "./follow-saves";
 
 type SubagentTopicFrame = Pick<ConsumerFrame, "data" | "subject" | "streamID" | "streamSeq">;
+
+type SubagentDirectRender = RenderInboundResult & {
+  readonly subagentIdentity?: HandledIdentity;
+  readonly mayBeRepeat?: boolean;
+};
 
 export interface SubagentTopicTarget {
   readonly topics: Map<string, number>;
   readonly open: () => boolean;
+  /** `writtenLate` is called when the message is written after the returned promise rejected. */
   readonly deliver: (
     frame: SubagentTopicFrame,
-    direct?: RenderInboundResult
+    direct?: SubagentDirectRender,
+    writtenLate?: () => Promise<void>
   ) => void | Promise<void>;
 }
 
 export interface SubagentTopicRelay {
   subscribe(
     target: SubagentTopicTarget,
-    topics: readonly string[]
+    topics: readonly string[],
+    saves?: FollowSaves
   ): Promise<{
     readonly answer: SubscribeResult;
     readonly added: string[];
     readonly already: string[];
     readonly refused: string[];
   }>;
-  directAddress(target: SubagentTopicTarget, childID: string): Promise<string | undefined>;
+  directAddress(
+    target: SubagentTopicTarget,
+    childID: string,
+    saves?: FollowSaves
+  ): Promise<string | undefined>;
   attachDirect(target: SubagentTopicTarget, childID: string): void;
   detachDirect(target: SubagentTopicTarget, childID: string): Promise<void>;
-  unsubscribe(target: SubagentTopicTarget, topics: readonly string[]): Promise<string[]>;
+  unsubscribe(
+    target: SubagentTopicTarget,
+    topics: readonly string[],
+    saves?: FollowSaves
+  ): Promise<string[]>;
 }
 
 interface EnvoySessionRecord {
@@ -134,6 +153,7 @@ function isAnswer(data: unknown): data is Answer {
 
 export interface WorkerDirectReplyLink {
   address(): Promise<string>;
+  /** Waits for each write under way, so its caller settles them first. */
   close(): Promise<void>;
 }
 
@@ -163,6 +183,7 @@ type DirectWaiters = Map<number, PromiseWithResolvers<string>>;
 const WORKER_ADDRESS_MS = 10_000;
 const WORKER_DELIVERY_MS = 5_000;
 const WORKER_CLOSE_MS = 1_000;
+const LINK_CLOSED = "the worker reply link closed";
 
 function isRequestID(id: unknown): id is number {
   return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
@@ -222,8 +243,8 @@ function acceptDirectResult(data: unknown, kind: string, waiters: DirectWaiters)
   else if (typeof value === "string") waiter.resolve(value);
 }
 
-function rejectDirectWaiters(waiters: DirectWaiters): void {
-  for (const waiter of waiters.values()) waiter.reject(new Error("the worker reply link closed"));
+function rejectDirectWaiters(waiters: DirectWaiters, words: string): void {
+  for (const waiter of waiters.values()) waiter.reject(new Error(words));
   waiters.clear();
 }
 
@@ -232,20 +253,21 @@ async function waitForDirectResult(
   requestID: number,
   send: () => void,
   timeoutMs: number,
-  timeoutMessage: string
+  timedOut: () => Error,
+  late?: PromiseWithResolvers<string>
 ): Promise<string> {
   const waiter = Promise.withResolvers<string>();
   waiters.set(requestID, waiter);
   const timer = setTimeout(() => {
-    waiters.delete(requestID);
-    waiter.reject(new Error(timeoutMessage));
+    if (late !== undefined) waiters.set(requestID, late);
+    waiter.reject(timedOut());
   }, timeoutMs);
   try {
     send();
     return await waiter.promise;
   } finally {
     clearTimeout(timer);
-    waiters.delete(requestID);
+    if (waiters.get(requestID) === waiter) waiters.delete(requestID);
   }
 }
 
@@ -268,7 +290,7 @@ function isDirectFrame(frame: unknown): frame is SubagentTopicFrame {
   );
 }
 
-function isDirectRender(render: unknown): render is RenderInboundResult {
+function isDirectRender(render: unknown): render is SubagentDirectRender {
   return (
     typeof render === "object" &&
     render !== null &&
@@ -277,6 +299,9 @@ function isDirectRender(render: unknown): render is RenderInboundResult {
     "content" in render &&
     typeof render.content === "string" &&
     !("delivery" in render && render.delivery !== undefined) &&
+    (!("subagentIdentity" in render) ||
+      HandledIdentitySchema.safeParse(render.subagentIdentity).success) &&
+    (!("mayBeRepeat" in render) || typeof render.mayBeRepeat === "boolean") &&
     "envelope" in render &&
     typeof render.envelope === "object" &&
     render.envelope !== null &&
@@ -303,11 +328,14 @@ function openMainWorkerDirectLink(
   const target: SubagentTopicTarget = {
     topics: new Map(),
     open: () => open,
-    async deliver({ data, subject, streamID, streamSeq }, render) {
+    async deliver({ data, subject, streamID, streamSeq }, render, writtenLate) {
       if (!open || render === undefined) {
         throw new Error("the worker reply link cannot take the frame");
       }
       const requestID = ++nextDelivery;
+      const late = Promise.withResolvers<string>();
+      const end = late.promise.then(writtenLate);
+      end.catch(() => undefined);
       await waitForDirectResult(
         pending,
         requestID,
@@ -319,13 +347,14 @@ function openMainWorkerDirectLink(
             render,
           }),
         WORKER_DELIVERY_MS,
-        "the worker did not write its direct Envoy message in time"
+        () => new ChildHoldsMailError(end),
+        late
       );
     },
   };
   const stop = () => {
     open = false;
-    rejectDirectWaiters(pending);
+    rejectDirectWaiters(pending, CHILD_STOPPED_UNANSWERED);
   };
   const link: MainWorkerDirectLink = {
     owner,
@@ -418,6 +447,7 @@ export function createWorkerDirectReplyLink(
   const pending: DirectWaiters = new Map();
   let nextRequest = 0;
   let latestDelivery = 0;
+  const answering = new Set<Promise<void>>();
   let closing: Promise<void> | undefined;
   const receive = async (data: unknown): Promise<void> => {
     if (typeof data !== "object" || data === null || !("kind" in data)) return;
@@ -445,12 +475,12 @@ export function createWorkerDirectReplyLink(
     } catch (error) {
       result = directError(error);
     }
-    if (closing === undefined) {
-      channel.postMessage({ kind: "direct-written", requestID, ...result });
-    }
+    channel.postMessage({ kind: "direct-written", requestID, ...result });
   };
   channel.addEventListener("message", (event) => {
-    void receive(event.data);
+    const answered = receive(event.data);
+    answering.add(answered);
+    void answered.finally(() => answering.delete(answered));
   });
   const request = (kind: WorkerDirectRequest["kind"]): WorkerDirectRequest => {
     return { kind, linkID, childID, sessionFile: sessionFile ?? null, requestID: ++nextRequest };
@@ -462,7 +492,7 @@ export function createWorkerDirectReplyLink(
       message.requestID,
       () => discovery.postMessage(message),
       timeoutMs,
-      `the main thread did not answer the worker's ${kind} request in time`
+      () => new Error(`the main thread did not answer the worker's ${kind} request in time`)
     );
   };
   try {
@@ -476,10 +506,12 @@ export function createWorkerDirectReplyLink(
     address: () =>
       closing === undefined
         ? ask("direct-address", WORKER_ADDRESS_MS)
-        : Promise.reject(new Error("the worker reply link closed")),
+        : Promise.reject(new Error(LINK_CLOSED)),
     close: () =>
       (closing ??= (async () => {
-        rejectDirectWaiters(pending);
+        rejectDirectWaiters(pending, LINK_CLOSED);
+        // The parent stops listening at the close, so each answer goes out before it.
+        await Promise.allSettled(answering);
         try {
           await ask("direct-close", WORKER_CLOSE_MS);
         } finally {

@@ -209,50 +209,36 @@ func (c *templateConn) reconnectWhereLost(end time.Time, bounded bool) error {
 	return nil
 }
 
-func (c *templateConn) holdTemplate(s scheme, digest string) (name, login string, err error) {
+func serverTemplate(c *templateConn, s scheme, digest, from string, migrate func(databaseURL string) error, end time.Time, bounded bool) (name string, made bool, swept []string, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	ctx := context.Background()
-	login = ""
+	var login string
 	if err := c.conn.QueryRow(ctx, "select current_user").Scan(&login); err != nil {
-		return "", "", fmt.Errorf("read the login: %w", err)
+		return "", false, nil, fmt.Errorf("read the login: %w", err)
 	}
 	name = s.templateName(digest, login)
 	if !c.held[name] {
 		if _, err := c.conn.Exec(ctx, "select pg_advisory_lock_shared(hashtext($1), hashtext($2))", s.holdClass, name); err != nil {
-			return "", "", fmt.Errorf("take the hold on the template %s, pg_advisory_lock_shared(hashtext('%s'), hashtext('%s')): %w", name, s.holdClass, name, err)
+			return "", false, nil, fmt.Errorf("take the hold on the template %s, pg_advisory_lock_shared(hashtext('%s'), hashtext('%s')): %w", name, s.holdClass, name, err)
 		}
 		c.held[name] = true
 	}
-	return name, login, nil
-}
-
-func (c *templateConn) snapshotTemplate(s scheme, digest string) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	name, _, err := c.holdTemplate(s, digest)
-	if err != nil {
-		return "", err
-	}
-	var present bool
-	err = c.conn.QueryRow(context.Background(), `select exists (
-		select from pg_database
-		where datname = $1 and not datallowconn and datconnlimit <> -2
-			and shobj_description(oid, 'pg_database') = $2
-	)`, name, digest).Scan(&present)
-	if err != nil {
-		return "", fmt.Errorf("read the Bazel snapshot's template %s: %w", name, err)
-	}
-	if !present {
-		return "", fmt.Errorf("Bazel snapshot has no current template %s", name)
-	}
-	return name, nil
-}
-
-func serverTemplate(c *templateConn, s scheme, digest, from string, migrate func(databaseURL string) error, end time.Time, bounded bool) (name string, made bool, swept []string, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	name, login, err := c.holdTemplate(s, digest)
-	if err != nil {
-		return "", false, nil, err
+	if migrate == nil {
+		// A service with a declared snapshot must never migrate a replacement.
+		var present bool
+		err := c.conn.QueryRow(ctx, `select exists (
+			select from pg_database
+			where datname = $1 and not datallowconn and datconnlimit <> -2
+				and shobj_description(oid, 'pg_database') = $2
+		)`, name, digest).Scan(&present)
+		if err != nil {
+			return "", false, nil, fmt.Errorf("read the Bazel snapshot's template %s: %w", name, err)
+		}
+		if !present {
+			return "", false, nil, fmt.Errorf("Bazel snapshot has no current template %s", name)
+		}
+		return name, false, nil, nil
 	}
 	found, err := c.exists(name)
 	if err != nil {
@@ -313,7 +299,7 @@ func (c *templateConn) buildUnderLock(s scheme, name, login, from string, migrat
 		return false, err
 	}
 	if err := migrate(connect); err != nil {
-		return false, fmt.Errorf("prepare the template's build %s: %w", build, err)
+		return false, fmt.Errorf("migrate the template's build %s: %w", build, err)
 	}
 	if err := c.endSessionsOn(build); err != nil {
 		return false, err
@@ -516,7 +502,7 @@ func findOrMakeOpen(end time.Time, bounded bool) (name string, made bool, host s
 	if os.Getenv(bazelTemplateEnv) == "1" {
 		snapshot := openSet.scheme
 		snapshot.suffix = ""
-		name, err = c.snapshotTemplate(snapshot, digest)
+		name, _, _, err = serverTemplate(c, snapshot, digest, emptyTemplate, nil, end, bounded)
 		if err != nil || !withoutOwableIndexes {
 			return name, false, server.Host, err
 		}

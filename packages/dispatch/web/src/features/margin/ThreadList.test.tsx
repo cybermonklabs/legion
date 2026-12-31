@@ -66,7 +66,7 @@ function list(overrides: Partial<ComponentProps<typeof ThreadList>> = {}) {
           editingCommentId={undefined}
           savingCommentEditId={undefined}
           onEditingChange={() => {}}
-          actionFailure={undefined}
+          actionFailures={new Map()}
           artifactSlug="spec"
           expandedThreadKey={open.key}
           hoveredMarkId="open-mark"
@@ -123,7 +123,9 @@ test("Resolved (N) reveals resolved threads only when the toggle is on", async (
   });
   try {
     expect(screen.queryByRole("region", { name: "Resolved" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Resolved (1)" }));
+    const toggle = screen.getByRole("button", { name: "Resolved (1)" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
     expect(showResolved).toBe(true);
   } finally {
     view.unmount();
@@ -133,8 +135,44 @@ test("Resolved (N) reveals resolved threads only when the toggle is on", async (
 test("a toggled resolved section contains resolved comment threads", () => {
   const view = renderList({ showResolved: true });
   try {
+    expect(screen.getByRole("button", { name: "Resolved (1)" })).toHaveAttribute(
+      "aria-expanded",
+      "true"
+    );
     expect(screen.getByRole("region", { name: "Resolved" })).not.toBeNull();
     expect(screen.getByTestId("margin-comment-resolved")).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a refused action on a thread folded under Resolved stays in sight while Resolved is folded", () => {
+  const view = renderList({
+    actionFailures: new Map([
+      ["resolved", { id: "resolved", message: "Could not save this action.", retryable: true }],
+    ]),
+  });
+  try {
+    expect(screen.getByRole("button", { name: "Resolved (1)" })).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    expect(screen.getByText("Could not save this action.")).not.toBeNull();
+    expect(screen.getByTestId("margin-comment-resolved")).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a refused thread under an open Resolved is drawn once", () => {
+  const view = renderList({
+    actionFailures: new Map([
+      ["resolved", { id: "resolved", message: "Could not save this action.", retryable: true }],
+    ]),
+    showResolved: true,
+  });
+  try {
+    expect(screen.getAllByTestId("margin-comment-resolved")).toHaveLength(1);
   } finally {
     view.unmount();
   }
