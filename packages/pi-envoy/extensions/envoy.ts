@@ -5087,7 +5087,8 @@ function installDelivery(
     const { follows, ended } = delivery.snapshot();
     for (const topic of drainingFollows) {
       const since = follows[topic];
-      if (since !== undefined) yield [topic, { since, until: ended?.[topic] }];
+      const until = ended?.[topic];
+      if (since !== undefined && until !== undefined) yield [topic, { since, until }];
     }
   }
   function* subagentFollows({ topics }: SubagentTopicTarget): Iterable<Follow> {
@@ -8903,7 +8904,6 @@ function installReconcile(
     host: string,
     since: number
   ): Promise<void> => {
-    vars.relay?.delivery.adoptFollows(roleTopicFollows.subjects(), since);
     await registerRoleTopics(handle, host);
   };
 
@@ -8943,6 +8943,7 @@ function installReconcile(
     if (held === undefined || listenerRoleKey(held) !== listenerRoleKey(role)) {
       let claimed: RoleClaimOutcome;
       try {
+        await handle.handBackHeldRole(false);
         claimed = await handle.claimRole(role, {
           soft: true,
           keepsHeldRole: true,
