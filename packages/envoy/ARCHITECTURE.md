@@ -303,6 +303,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Two changed neighbours can each stand in the other's place, so such readings never agree, and past its bound the comparison decides nothing for the blocks that are left.
   Where a comment's mark lies inside one block and no block stands for that one, for whatever reason, a second comparison looks for it by its words, and no block id moves with what it finds.
   The one uploaded block left that holds the comment's quote stands in if the two share more than half of their words and neither has another block as alike that can hold the mark.
+  A live block that is as alike and has its own block in the upload refuses nothing where both texts hold as many blocks above and below the comment's, up to the next unchanged ones: the order then tells the two apart.
   An old block that has its own uploaded block, unchanged or with more than half of the words in common, is in the way only if it also shares at least three quarters as many words with the block that would stand in as the commented one does.
   A second such block that holds the quote leaves the comment an orphan, and so does the end of that comparison's own budget.
   A changed block that stands by its place alone, with half of the words or less, keeps the comment only if no other uploaded block with the quote shares more than half of them; a block that stands unchanged for another live one, or reads exactly as one, does not count.
@@ -347,21 +348,21 @@ The four share one module, which pins their dependency versions, and one image; 
   The text that an accept writes takes each other mark that stands on all the words with the suggestion's mark, so a word of the quote that lost its marks drops no comment.
   The reject of an insert leaves the same things in the document.
   A settlement that writes no version leaves every quote as it is, so words that lost their mark and stand in the text again are still part of it.
-  An upload asks once, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
+  A document that is stored with a mark on several places is settled before the first edit that a page sends to its room, and an agent's edit takes such marks off in its own transaction.
+  The tokens that a caller names are compared with the document as the caller could read it, before those marks come off.
+  A refusal and the answer of an edit that changes nothing name tokens of that same document, because both put the marks back, and any other token would refuse the next edit.
+  A read, and a page that only opens the document, changes nothing.
+
+- An upload asks `pmdoc.PlaceFinder` once for a place, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
   Words without the mark that stand inside the place get none, unless they are in the quote too: an accept would else remove words that the suggestion never showed.
   An upload looks for the text beside the place by the words of that text alone.
   Where the whole place is not found, and unmarked words stand inside it or text beside it, it looks for each marked piece of it in its own block, so a comment around a code block keeps the pieces that the upload left alone.
   Where no piece of the place stands any more, the text beside it loses the mark too, unless it is the quote: the comment would else move to its far words, and an accept would replace those alone.
   A suggestion to replace or to delete loses every mark where the first run of its marked words does not stand whole, for the same reason: the next settlement would make the rest its quote.
   Where the text to mark again stands in several textblocks, or is not the live text, the upload leaves the mark off each textblock that cannot carry it, as a question's mark in a code block.
-  An upload that makes such a block of the live text of one textblock is refused.
+  An upload that makes such a block of the live text of one textblock is refused, also where text beside the place has the mark.
   For an inserted suggestion it never looks for the quote.
   In each paragraph that it changes, it looks for all the text from the first marked piece to the last, and where that text has no certain place, the pieces lose their mark: a mark on words of somebody else would let a reject remove them.
-
-- A document that is stored with a mark on several places is settled before the first edit that a page sends to its room, and an agent's edit takes such marks off in its own transaction.
-  The tokens that a caller names are compared with the document as the caller could read it, before those marks come off.
-  A refusal and the answer of an edit that changes nothing name tokens of that same document, because both put the marks back, and any other token would refuse the next edit.
-  A read, and a page that only opens the document, changes nothing.
 
 - Request-time diagnostic writes and access lines never wait for the log pipe.
   Their bounded queues keep separate accounting, so diagnostic loss cannot appear as a lost access line.
