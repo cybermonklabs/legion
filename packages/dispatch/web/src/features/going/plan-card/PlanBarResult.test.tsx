@@ -8,6 +8,7 @@ import {
   type Bar,
   flush,
   give,
+  message,
   openBar,
   planFoot,
   planRowElement,
@@ -171,6 +172,62 @@ test("an Undo whose answer did not come back claims nothing", async () => {
     await undoWith(bar, null);
     expect(planFoot().textContent).toBe("Undo sent. Dispatch did not say what it reversed.");
     expect(runView().querySelector('[data-plan-mark="undone"]')).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Undo's sentence counts only the changes that Undo can reverse", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(
+        [
+          { ...planRow(0), state: "done" },
+          { ...message, state: "done" },
+          { ...planRow(2, { issue: "DEMO-16", item: "DEMO-16", undoable: false }), state: "done" },
+          { ...planRow(3, { issue: "DEMO-17", item: "DEMO-17" }), state: "done" },
+        ],
+        { state: "done" }
+      ),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(planFoot().textContent).toBe(
+      "Made 4 changesUndo reverses 2 of the 4 changes that were made, newest first. Undo leaves a sent message sent.Undo"
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an Undo that restored one value of a change and kept another says which was undone and which stays", async () => {
+  const bar = openBar();
+  const both = planRow(0, {
+    after: { priority: 1, status: "done" },
+    before: { priority: null, priority_from: null, resolved_priority: null, status: "todo" },
+    fields: ["priority", "status"],
+  });
+  try {
+    await undoWith(
+      bar,
+      {
+        lines: [{ fields: [reversed, { ...changed, field: "status" }], plan: 1, row: 0 }],
+        run: "run-1",
+      },
+      [{ ...both, state: "done" }]
+    );
+    expect(planFoot().textContent).toBe("Undone in part");
+    expect(spoken()).toBe("Undone in part");
+    expect(header()).toContain("Plan · undone in part");
+    expect(planRowElement(0).textContent).toContain("Undone in part");
+    expect(planRowElement(0).textContent).toContain("Priority undone.");
+    expect(planRowElement(0).textContent).toContain(
+      "Status stays: it changed after this run, by ben@example.com."
+    );
   } finally {
     bar.restore();
   }
