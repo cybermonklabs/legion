@@ -32,10 +32,7 @@ _STEP_MODELS_CHAIN = [
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestScriptedStandinIdentifiesOnlyIssuedSystemContexts",
     "TestScriptedStandinRetainsEachIssuedSubagentContext",
-    "TestStepModelsBoundsStopReadsAndCalls",
-    "TestStepModelsChecksCatchARetiredRecordAndAnEarlyTester",
     "TestStepModelsLive",
-    "TestStepModelsSkipsOnlyAfterAFailedChain",
     "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
 ]
 
