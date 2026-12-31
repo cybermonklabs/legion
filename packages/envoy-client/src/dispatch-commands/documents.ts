@@ -26,10 +26,11 @@ import { ToolInputError } from "../tool-input-errors";
 import { otherAdviceLines, renderAdvice } from "./advice";
 import { leftOutAt, leftOutWords } from "./as-of";
 import {
-  askOnceWithinDryRun,
+  askOnceWithin,
   asObject,
   type CommandContext,
   type DispatchToolResult,
+  DRY_RUN_DEADLINE_MS,
   type DryRunContext,
   type DryRunVerdict,
   numberArg,
@@ -56,6 +57,7 @@ import {
   versionApprovalLine,
 } from "./document-targets";
 import { dispatchAnswered, refusalWithCode } from "./failures";
+import { comparedByMeaning } from "./meaning-check";
 import { attributeValueText } from "./one-line-json";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
 import {
@@ -225,7 +227,19 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
       .find((text) => text !== undefined) ??
     resolved.issue?.title ??
     "";
-  const checkLines = decisionBlockLines(edited.advice, {
+  const appliedLine = `${applied}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`;
+  const advice = await comparedByMeaning(
+    context,
+    {
+      line: appliedLine,
+      project: resolved.artifact.project,
+      issue: resolved.artifact.issue_key,
+      document: resolved.artifact.id,
+      checked: "ask_blocks",
+    },
+    edited.advice
+  );
+  const checkLines = decisionBlockLines(advice, {
     project: resolved.artifact.project,
     text: editAskText,
     linkBase,
@@ -252,7 +266,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   return withWriteRecipients(
     {
       text: [
-        `${applied}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
+        appliedLine,
         ...checkLines,
         ...declinedLines,
         ...unguardedLines,
@@ -267,7 +281,7 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
         ...(lostOps === undefined ? {} : { lost_ops: lostOps }),
         ...(unguarded.length === 0 ? {} : { unguarded_blocks: unguarded }),
         ...(edited.token === undefined ? {} : { token: edited.token }),
-        ...(edited.advice === undefined ? {} : { advice: edited.advice }),
+        ...(advice === undefined ? {} : { advice }),
       }),
     },
     edited
@@ -732,7 +746,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   const file = path === undefined ? undefined : uploadedFile(input.cwd, path, name);
   const heldBytes = input.uploadBytes === undefined ? undefined : new Uint8Array(input.uploadBytes);
   const documentBytes = file === undefined ? undefined : await documentFileBytes(file, heldBytes);
-  const askOnce = () => newClient(askOnceWithinDryRun());
+  const askOnce = () => newClient(askOnceWithin(DRY_RUN_DEADLINE_MS));
   const check = artifactTextCheck({
     tool: input.tool,
     name,

@@ -149,6 +149,7 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/delivery",
         "//packages/envoy/internal/dispatch/auth",

@@ -69,8 +69,18 @@ export interface CodexTakes {
   isLost(thread: string, identity: HandledIdentity, signal: AbortSignal): Promise<boolean>
 }
 
+export interface CodexAdds {
+  readonly running: Map<string, PromiseWithResolvers<HeldEnd>>
+  readonly refused: Set<string>
+}
+
+export function codexAdds(): CodexAdds {
+  return { running: new Map(), refused: new Set() }
+}
+
 export interface CodexTakeOptions {
   readonly stateDirectory: string
+  readonly adds: CodexAdds
   readonly command: () => CodexCommand
   readonly warn: (text: string) => void
   readonly sessionOf: (thread: string) => string
@@ -108,6 +118,7 @@ const isUnavailable = (answer: { readonly kind: string }): answer is Unavailable
 export function codexTakes(options: CodexTakeOptions): CodexTakes {
   const {
     stateDirectory,
+    adds: { running, refused },
     warn,
     outageOf,
     signal: ends,
@@ -143,9 +154,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
     }
   }
 
-  const running = new Map<string, PromiseWithResolvers<HeldEnd>>()
   const over = new Set<string>()
-  const refused = new Set<string>()
 
   let reader: CodexQueueReader | undefined
   let lookers = 0
@@ -454,25 +463,33 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       let held: string | undefined
       for (;;) {
         const startedAt = Date.now()
-        run =
-          identity?.person === undefined
-            ? undefined
-            : await untilSaved(sessionId, () =>
-                store().recordRun(identity, argument, clientId, runId),
-              )
-        recordQueued(
-          codexInboxDirectory(stateDirectory, thread),
-          argument,
-          item,
-          undefined,
-          clientId,
-          run?.runId,
-        )
-        if (identity !== undefined) {
-          const heldId = crypto.randomUUID()
-          held = await untilSaved(sessionId, () =>
-            store().recordHeld(identity, argument, thread, options.process(), heldId, clientId),
+        const earlier = held
+        const heldId = crypto.randomUUID()
+        try {
+          run =
+            identity?.person === undefined
+              ? undefined
+              : await untilSaved(sessionId, () =>
+                  store().recordRun(identity, argument, clientId, runId),
+                )
+          recordQueued(
+            codexInboxDirectory(stateDirectory, thread),
+            argument,
+            item,
+            undefined,
+            clientId,
+            run?.runId,
           )
+          if (identity !== undefined) {
+            held = await untilSaved(sessionId, () =>
+              store().recordHeld(identity, argument, thread, options.process(), heldId, clientId),
+            )
+          }
+        } catch (error) {
+          refused.add(heldId)
+          throw error
+        } finally {
+          if (earlier !== undefined) refused.add(earlier)
         }
         if (Date.now() - startedAt < RUN_SAVE_MAX_MS) break
       }
