@@ -30,7 +30,6 @@ import {
   requestApproval,
   reviewArtifact,
   uploadIssueFile,
-  userHeaders,
   withOpenedAsk,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
@@ -68,24 +67,6 @@ const PULL_NUMBER = 7;
 
 const EARLIER_SHA = "e".repeat(40);
 const EARLIER_PULL_NUMBER = 8;
-
-export interface MainHolds {
-  readonly decisionsAreNodes: boolean;
-  readonly treeRead: boolean;
-}
-
-export async function mainHolds(): Promise<MainHolds> {
-  const project = `P${randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase()}`;
-  await createProject({ key: project, name: "Which main this is" });
-  const probe = await createIssue({ project, title: "A probe of the tree route" });
-  const tree = await fetch(new URL(`/api/v1/issues/${probe.key}/tree`, baseUrl), {
-    headers: await userHeaders(READER),
-  });
-  if (tree.status !== 200 && tree.status !== 404) {
-    throw new Error(`GET /api/v1/issues/${probe.key}/tree answered ${tree.status}`);
-  }
-  return { decisionsAreNodes: true, treeRead: tree.status === 200 };
-}
 
 export const UNLISTED = "unknown_state";
 
@@ -206,7 +187,6 @@ export interface TileCount {
 }
 
 export interface DashboardSeed {
-  readonly holds: MainHolds;
   readonly key: string;
   readonly decisionsDocumentId: string;
   readonly specArtifactId: string;
@@ -410,7 +390,6 @@ async function readDecisions(key: string): Promise<readonly DecisionRead[]> {
 
 export async function awaitDecisions(
   key: string,
-  _holds: MainHolds,
   what: string,
   ready: (decisions: readonly DecisionRead[]) => boolean
 ): Promise<readonly DecisionRead[]> {
@@ -469,7 +448,6 @@ async function awaitApproval(
 }
 
 export async function seedDashboard(
-  holds: MainHolds,
   legion: LegionStateSeed = SEEDED_LEGION
 ): Promise<DashboardSeed> {
   await createProject({ key: DASHBOARD_PROJECT, name: "Acme" });
@@ -498,17 +476,6 @@ export async function seedDashboard(
       },
     },
   });
-  if (holds.treeRead) {
-    const tree = await fetch(new URL(`/api/v1/issues/${key}/tree`, baseUrl), {
-      headers: await userHeaders(READER),
-    });
-    const body: unknown = await tree.json();
-    if (typeof body !== "object" || body === null || !("converted" in body)) {
-      throw new Error(`${key}'s tree read answers no conversion`);
-    }
-    if (body.converted !== true) throw new Error(`${key} is not born converted`);
-  }
-
   const children: string[] = [];
   for (const index of CHILD_STATUSES.keys()) {
     const child = await createIssue({
@@ -575,14 +542,14 @@ export async function seedDashboard(
     selected: [],
     text: "Where the question is drawn.",
   });
-  const written = await writeDecisions(key, specArtifactId, holds, words);
+  const written = await writeDecisions(key, specArtifactId, words);
   const keptId = written.ids.kept;
   const kept = written.read.find((decision) => decision.id === keptId);
   await keepDecision(written.documentId, keptId, kept?.textSha256 ?? "");
-  await awaitDecisions(key, holds, "the first waiting and one kept", (decisions) =>
+  await awaitDecisions(key, "the first waiting and one kept", (decisions) =>
     decisions.some((one) => one.id === keptId && one.kept && !one.waiting)
   );
-  const second = await writeSecondDecision(key, specArtifactId, written.documentId, holds, words);
+  const second = await writeSecondDecision(key, specArtifactId, written.documentId, words);
 
   await reviewArtifact(specArtifactId, { state: "approved" }, { login: READER });
   await editArtifact(
@@ -670,7 +637,7 @@ export async function seedDashboard(
     },
     decisionsDocumentId: written.documentId,
     decisions: {
-      author: holds.decisionsAreNodes ? (PLANNER.origin?.session_title ?? "") : "Author unknown",
+      author: PLANNER.origin?.session_title ?? "",
       first: {
         heading: words.first.heading,
         id: written.ids.first,
@@ -685,7 +652,6 @@ export async function seedDashboard(
         words: quotedWords(words.second.words),
       },
     },
-    holds,
     items: [
       { id: message.id, kind: "thread" },
       { id: comment.id, kind: "thread" },
@@ -741,7 +707,6 @@ function decisionBlock(
 async function writeDecisions(
   key: string,
   specArtifactId: string,
-  holds: MainHolds,
   words: SeededDecisions
 ): Promise<{
   readonly documentId: string;
@@ -767,7 +732,7 @@ async function writeDecisions(
   );
   const person = await awaitBlockAsk(key, "a-person");
   await answerAsk(person, { expected_edited_at: null, selected: [], text: words.person.words });
-  const read = await awaitDecisions(key, holds, "each decision block", (decisions) =>
+  const read = await awaitDecisions(key, "each decision block", (decisions) =>
     ["d-kept", "d-first", "d-replaced"].every((id) => decisions.some((one) => one.id === id))
   );
   return {
@@ -789,7 +754,6 @@ interface DecisionDocuments {
 export async function writeDecision(
   _key: string,
   documents: DecisionDocuments,
-  _holds: MainHolds,
   decision: DecisionWrite,
   writer: { readonly actor: Actor; readonly as: "agent" }
 ): Promise<void> {
@@ -805,17 +769,15 @@ async function writeSecondDecision(
   key: string,
   specArtifactId: string,
   _documentId: string,
-  holds: MainHolds,
   words: SeededDecisions
 ): Promise<string> {
   await writeDecision(
     key,
     { spec: specArtifactId },
-    holds,
     { ...words.second, id: "d-second", shaped: statement(key, "r4") },
     asPlanner
   );
-  await awaitDecisions(key, holds, "the second decision block", (decisions) =>
+  await awaitDecisions(key, "the second decision block", (decisions) =>
     decisions.some((one) => one.id === "d-second")
   );
   return "d-second";
@@ -875,8 +837,8 @@ export interface AskTodaySeed extends DashboardSeed {
   readonly decisionCases: readonly AskTodayDecision[];
 }
 
-export async function seedAskToday(holds: MainHolds): Promise<AskTodaySeed> {
-  const seed = await seedDashboard(holds);
+export async function seedAskToday(): Promise<AskTodaySeed> {
+  const seed = await seedDashboard();
   const { key } = seed;
   const picture = await uploadIssueFile(key, {
     bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
