@@ -56,7 +56,6 @@ func catchupResponseType(call string) (topology.ResponseType, error) {
 	case strings.HasPrefix(operation, "STREAM.INFO."), strings.HasPrefix(operation, "STREAM.MSG.GET."):
 		return topology.ResponseSingleton, nil
 	case strings.HasPrefix(operation, "DIRECT.GET.") && strings.Count(operation, ".") > 2:
-		// With no subject after its stream, a direct get can be a batch, which answers more than once.
 		return topology.ResponseSingleton, nil
 	}
 	return 0, fmt.Errorf("natslayout: catch-up's storage grant permits %s, and the layout does not know whether it answers once or more", call)

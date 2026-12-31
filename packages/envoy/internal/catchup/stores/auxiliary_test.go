@@ -83,6 +83,9 @@ func TestTheListOfPrivateProjectsIsWholeOrNothingGoesOut(t *testing.T) {
 			got, err := store.ReadPrivateProjects(t.Context())
 			if !row.valid {
 				require.ErrorIs(t, err, ErrPrivateProjectsProvenance)
+				for subject := range row.subjects {
+					require.ErrorContains(t, err, "the key "+strings.TrimPrefix(subject, "$KV.envoy_private_projects.")+" of the private projects")
+				}
 				require.Equal(t, PrivateProjects{}, got)
 				return
 			}

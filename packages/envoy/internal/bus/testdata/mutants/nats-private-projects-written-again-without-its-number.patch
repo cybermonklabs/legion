@@ -3,7 +3,7 @@
 # must fail: TestAKeyWrittenDuringTheComparisonIsNotWrittenAgain
 --- a/packages/envoy/internal/bus/private_projects_writer.go
 +++ b/packages/envoy/internal/bus/private_projects_writer.go
-@@ -245,7 +245,7 @@
+@@ -284,7 +284,7 @@
  	if key.at == 0 {
  		return p.kv.DeleteWithin(ctx, project, jetstream.LastRevision(deletedAt))
  	}
