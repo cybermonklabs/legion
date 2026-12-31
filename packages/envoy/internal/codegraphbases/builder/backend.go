@@ -250,9 +250,14 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 		}
 		return preparedBuild{}, err
 	}
+	var tree string
 	if err := j.phase(ctx, "fetch", func() error {
 		bytes, err := b.fetch(ctx)
 		j.result.Bytes += bytes
+		if err != nil {
+			return err
+		}
+		tree, err = sourceTree(ctx, filepath.Join(b.scratch, "source"), b.request.Commit)
 		return err
 	}); err != nil {
 		return preparedBuild{}, err
@@ -311,10 +316,12 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 	if output.WriteBytes != nil {
 		fmt.Fprintf(b.stderr, "codegraph update wrote %d bytes\n", *output.WriteBytes)
 	}
-	return b.compress(ctx, j, output, input.TracePath)
+	return b.compress(ctx, j, output, input.TracePath, tree)
 }
 
-func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutput, tracePath string) (preparedBuild, error) {
+// compress prepares the sealed generation for publication. tree is the tree of the requested
+// commit in the builder's checkout, which the sealed manifest must name.
+func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutput, tracePath, tree string) (preparedBuild, error) {
 	var prepared preparedBuild
 	err := j.phase(ctx, "compress", func() error {
 		if tracePath != "" {
@@ -335,6 +342,11 @@ func (b jobStorage) compress(ctx context.Context, j *buildJob, output BuildOutpu
 			return err
 		}
 		manifest := prepared.generation.Manifest()
+		if manifest.Tree != tree {
+			// Consumers match a checkout against the published tree, and the store checks only
+			// that the manifest names one. The reason holds none of the engine's bytes (ruling 145).
+			return errors.New("sealed generation manifest names a tree other than the requested commit's tree")
+		}
 		prepared.entry = codegraphbases.Entry{
 			RepositoryID: manifest.RepositoryID,
 			Generation:   manifest.Generation, Parent: manifest.Parent, Commit: manifest.Commit, Tree: manifest.Tree,

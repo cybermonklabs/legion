@@ -81,27 +81,14 @@ func CheckoutSource(ctx context.Context, in SourceInputs) error {
 	}
 	defer os.RemoveAll(private)
 
-	env := append(builderProcessEnv(private),
-		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1",
-		"GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=http.followRedirects", "GIT_CONFIG_VALUE_0=false",
-	)
+	env := sourceGitEnv(private)
 	protocol := "https"
 	if in.BundlePath != "" {
 		protocol = "file"
 	}
 	env = append(env, "GIT_ALLOW_PROTOCOL="+protocol)
 	git := func(args ...string) (string, error) {
-		cmd := builderCommand(ctx, "git", append([]string{"-C", in.Dir}, args...)...)
-		cmd.Env, cmd.Dir = env, private
-		out, err := cmd.Output()
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		if err != nil {
-			return "", fmt.Errorf("git %s: %w", args[0], err)
-		}
-		return strings.TrimSpace(string(out)), nil
+		return sourceGit(ctx, env, private, in.Dir, args...)
 	}
 	if _, err := git("init", "--quiet", "--template=", "--object-format=sha1"); err != nil {
 		return err
@@ -156,6 +143,52 @@ func CheckoutSource(ctx context.Context, in SourceInputs) error {
 	}
 	ready = true
 	return nil
+}
+
+// sourceTree returns the tree of commit in the checkout at dir that CheckoutSource made. The build
+// Job reads it before the engine starts, so the engine's run cannot change the answer.
+func sourceTree(ctx context.Context, dir, commit string) (string, error) {
+	if !commitID.MatchString(commit) || !filepath.IsAbs(dir) {
+		return "", errors.New("source tree requires a full commit and an absolute checkout path")
+	}
+	private, err := os.MkdirTemp(filepath.Dir(dir), ".source-tree-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(private)
+	tree, err := sourceGit(ctx, sourceGitEnv(private), private, dir, "rev-parse", "--verify", commit+"^{tree}")
+	if err != nil {
+		return "", err
+	}
+	if !commitID.MatchString(tree) {
+		return "", errors.New("source tree is not a full object ID")
+	}
+	return tree, nil
+}
+
+// sourceGitEnv is the environment of each Git command on the source checkout: no system or global
+// configuration, no attributes file, no prompt and no HTTP redirect.
+func sourceGitEnv(private string) []string {
+	return append(builderProcessEnv(private),
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ATTR_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=http.followRedirects", "GIT_CONFIG_VALUE_0=false",
+	)
+}
+
+// sourceGit runs git with args on the checkout at dir and returns its trimmed stdout. The error
+// names only the Git subcommand: Git's stderr can hold repository paths.
+func sourceGit(ctx context.Context, env []string, private, dir string, args ...string) (string, error) {
+	cmd := builderCommand(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env, cmd.Dir = env, private
+	out, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w", args[0], err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 func sourceBrokerCommand(ctx context.Context, brokerURL, repo, private, reason string, env []string, command ...string) (*exec.Cmd, error) {
