@@ -1160,7 +1160,7 @@ jobs:
             bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}" || status=$?
           fi
           # Only check-records fills the upload directory: an older or missing recorder uploads no record.
-          bash "$recorder" check-records || status=$?
+          bash "$recorder" check-records || status=$((status ? status : $?))
           exit "$status"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

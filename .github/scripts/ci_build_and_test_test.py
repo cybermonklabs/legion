@@ -793,6 +793,35 @@ class CheckedUploadTest(LocalBuildStep):
                 self.assertNotEqual(ran.returncode, 0, ran.stderr)
                 self.assertEqual(holding(runner / "bazel-bep", self.MARKER), ["marker.json"], "control: the marker stays")
 
+    def test_the_record_step_keeps_the_first_failure(self):
+        """The step runs check-records after a failed record, and exits with the record's status."""
+        runner = self.plant("both fail")
+        for name, body, status in (
+            ("both fail", '[[ $1 == record ]] && exit 23\n[[ $1 == check-records ]] && exit 2', 23),
+            ("only the check fails", '[[ $1 == check-records ]] && exit 2', 2),
+        ):
+            with self.subTest(name):
+                ran = self.step("Record failed targets and how Bazel ended", runner,
+                                GITHUB_WORKSPACE=self.recorder(name, body))
+                self.assertEqual(ran.returncode, status, ran.stderr)
+
+    def test_a_directory_that_check_records_cannot_list_fails_the_check(self):
+        if os.geteuid() == 0:
+            self.skipTest("root lists every directory")
+        runner = self.plant("unlisted directory")
+        hidden = runner / "bazel-bep/hidden"
+        hidden.mkdir()
+        (hidden / "inner.json").write_text(self.MARKER + "\n")
+        hidden.chmod(0)
+        try:
+            ran = self.step("Record failed targets and how Bazel ended", runner)
+        finally:
+            hidden.chmod(0o755)
+        self.assertNotEqual(ran.returncode, 0, ran.stderr)
+        self.assertIn("::error::hidden is left out of the upload, since it could not be listed", ran.stderr)
+        self.assertEqual(holding(runner / UPLOAD, self.MARKER), ["marker.json"], "control: a listed file goes up")
+        self.assertEqual(holding(hidden, self.MARKER), ["inner.json"], "control: the file stays where it was")
+
     def test_main_cache_records_and_uploads_as_ci_does(self):
         self.assertEqual(UPLOAD, "bazel-bep-checked")
         self.assertEqual(uploaded_by("main-cache.yaml", "main-cache"), (RECORD_STEP, UPLOAD))
@@ -1181,7 +1210,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")' "${{@:2}}"
                     # The record alone, as the build step's own call makes it: check-records moves the files out.
                     self.assertEqual(self.step("Release report disk reserve", runner).returncode, 0)
                     ran = self.step("Record failed targets and how Bazel ended", runner,
-                                    ('bash "$recorder" check-records || status=$?', ":"))
+                                    ('bash "$recorder" check-records || status=$((status ? status : $?))', ":"))
                     self.assertEqual(ran.returncode, 0, ran.stderr)
                     cut(records / "go-work-sum-bep.json", 1)
                 self.assertEqual(self.record(runner), want)

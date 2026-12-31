@@ -323,7 +323,18 @@ def mask_compressed(path):
 
 
 masked, unchecked, links = 0, 0, 0
-for directory, folders, names in os.walk(root):
+
+
+def unreadable(error):
+    """os.walk passes over a directory it cannot list: what it holds is left out, so the check fails."""
+    global unchecked
+    unchecked += 1
+    relative = os.path.relpath(error.filename, root) if error.filename else root
+    print(f'::error::{relative} is left out of the upload, since it could not be listed ({type(error).__name__}: '
+          f'{error}).', file=sys.stderr)
+
+
+for directory, folders, names in os.walk(root, onerror=unreadable):
     for folder in folders:
         if os.path.islink(os.path.join(directory, folder)):
             links += 1
