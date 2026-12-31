@@ -907,8 +907,8 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		select r.id::text, r.run_id::text, r.launch, l.session, r.summary, r.verdict, r.commit_id,
 		       coalesce(h.body, ''), r.return_to, r.failed_tasks, r.result_pull_request, r.rating, r.rating_reason,
 		       coalesce(h.id::text, ''),
-		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
-		       r.protected_test_evidence,
+		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.notice, ''), coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
+		       coalesce(r.tested_commit, ''), r.checks_not_passed, r.protected_test_evidence,
 		       coalesce(r.pull_repository_id, 0), coalesce(r.pull_request_id, 0), r.pull_identity_checked
 		from workflow_run_reports r join workflow_run_launches l using (issue_key, run_id, launch)
 		left join handoffs h on h.id = r.handoff_id
@@ -916,17 +916,20 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		r := report.Receipt{Issue: issue}
 		var launch, serial int64
 		var decision report.TaskDecision
+		var tested string
+		var notPassed []string
 		var protectedTest *protectedTestEvidence
 		var repositoryID, pullID int64
 		var identityChecked bool
 		if err := row.Scan(&r.ID, &r.Run, &launch, &r.Session, &r.Summary, &r.Verdict, &r.Commit, &r.Body, &r.ReturnTo,
-			&r.FailedTasks, &r.PullRequest, &r.Rating, &r.RatingReason, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason,
-			&serial, &decision, &protectedTest, &repositoryID, &pullID, &identityChecked); err != nil {
+			&r.FailedTasks, &r.PullRequest, &r.Rating, &r.RatingReason, &r.HandoffID, &r.HandoffVersion, &r.Status, &r.Reason, &r.Notice,
+			&serial, &decision, &tested, &notPassed, &protectedTest, &repositoryID, &pullID, &identityChecked); err != nil {
 			return err
 		}
 		r.Launch = uint64(launch)
 		if a := w.Attempt(r.Run); a != nil {
 			a.Report, a.Decision, a.CheckSerial = &r, decision, serial
+			a.TestedCommit, a.ChecksNotPassed = tested, notPassed
 			state := w.byAttempt[a.ID]
 			state.decision, state.protectedTestEvidence = decision, protectedTest
 			state.pullRepositoryID, state.pullRequestID = repositoryID, pullID
@@ -1312,10 +1315,11 @@ func (w *TaskWorkflow) ReviewLaunchPullIdentity(ctx context.Context, q store.Que
 }
 
 // TestingDecision judges a tester's launch from the checks published at its tested head.
-// A historical report with checks still pending waits rather than fails.
-func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placement, commit string, historical bool) (report.TaskDecision, int64) {
-	head := TestedHead(placement, commit)
+// A historical report with checks still pending waits rather than fails. At a failure it also
+// names each applicable check, other than CI, that did not pass, in order.
+func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placement, head string, historical bool) (report.TaskDecision, int64, []string) {
 	var serial int64
+	var notPassed []string
 	waiting, failed, scopeKnown := false, false, true
 	bound := w.visitTestingCheckTargets(a, placement, head, func(repo string, pull *TaskPull, number int) {
 		set := w.checkSet(repo, head)
@@ -1336,22 +1340,24 @@ func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placeme
 				return
 			}
 		}
-		pending, failure := testingCheckVerdicts(set, ids)
+		pending, failure, names := testingCheckVerdicts(set, ids)
 		waiting, failed = waiting || pending, failed || failure
+		notPassed = unionTaskIDs(notPassed, names)
 	})
 	if !bound || !scopeKnown {
-		return report.TaskWaiting, serial
+		return report.TaskWaiting, serial, nil
 	}
 	if failed && !(historical && waiting) {
-		return report.TaskFail, serial
+		slices.Sort(notPassed)
+		return report.TaskFail, serial, notPassed
 	}
 	if waiting {
-		return report.TaskWaiting, serial
+		return report.TaskWaiting, serial, nil
 	}
-	return report.TaskPass, serial
+	return report.TaskPass, serial, nil
 }
 
-func testingCheckVerdicts(set *TaskCheckSet, ids []string) (waiting, failed bool) {
+func testingCheckVerdicts(set *TaskCheckSet, ids []string) (waiting, failed bool, notPassed []string) {
 	matched := 0
 	for _, check := range set.Checks {
 		if ids != nil && !slices.Contains(ids, check.ID) {
@@ -1368,9 +1374,17 @@ func testingCheckVerdicts(set *TaskCheckSet, ids []string) (waiting, failed bool
 			failed = true
 		case check.State != model.PassStandsYes:
 			waiting = true
+		default:
+			continue
+		}
+		notPassed = append(notPassed, check.ID)
+	}
+	for _, id := range ids {
+		if !slices.ContainsFunc(set.Checks, func(check TaskCheck) bool { return check.ID == id }) {
+			notPassed = append(notPassed, id)
 		}
 	}
-	return waiting || ids != nil && matched != len(ids), failed
+	return waiting || ids != nil && matched != len(ids), failed, notPassed
 }
 
 func (w *TaskWorkflow) PullRequestsForClose() []TaskPull {
@@ -1737,7 +1751,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 			continue
 		}
 		if latest != nil && latest.Placement != nil && uint64(latest.Number) == a.Report.Launch {
-			decision, serial := w.TestingDecision(a, latest.Placement, a.Report.Commit, false)
+			decision, serial, _ := w.TestingDecision(a, latest.Placement, testedHead(a, latest.Placement), false)
 			if decision == report.TaskPass && serial >= a.CheckSerial {
 				continue
 			}

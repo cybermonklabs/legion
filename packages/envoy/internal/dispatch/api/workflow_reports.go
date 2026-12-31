@@ -991,6 +991,9 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		return receipt, err
 	}
 	receipt = report.Receipt{Issue: write.Issue, Run: write.Run, Launch: input.Launch, Session: launch.Session, Status: report.Accepted, Facts: input.Facts}
+	if taskReport != nil {
+		receipt.Notice = taskReport.notice
+	}
 	var eventBuffer [2]model.Event
 	events := eventBuffer[:0]
 	needsPullIdentity := taskReport != nil && workflowstore.PlanTask(taskReport.attempt.Definition).ProducesWork()
@@ -1013,7 +1016,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	var noticeBasis workflowstore.TaskNoticeBasis
 	if taskReport != nil {
 		noticeBasis = taskReport.workflow.TaskNoticeBasis()
-		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed); err != nil {
+		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed, taskReport.tested); err != nil {
 			return nil, taskWriteError(err)
 		}
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {

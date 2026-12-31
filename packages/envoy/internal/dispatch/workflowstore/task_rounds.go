@@ -53,12 +53,19 @@ func taskIDOverlap(a, b []string) bool {
 	return slices.ContainsFunc(a, func(id string) bool { return slices.Contains(b, id) })
 }
 
+// TestingResult is what a testing task's decision read: the commit whose checks decide it and, at a
+// failure, each applicable check, other than CI, that did not pass there. Other tasks give none.
+type TestingResult struct {
+	Head      string
+	NotPassed []string
+}
+
 // RecordTaskDecision records a report's decision and the failure round it opens.
 // It is the one recorder for a live report, a settled check and an import. A
 // failed delivered input records a defect against the receipt; when every failed
 // input was delivered, the decision stands as a pass while the attempt and its
 // inputs stay current, except for a production check.
-func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *TaskAttempt, r report.Receipt, decision report.TaskDecision, serial int64, failed []string) error {
+func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *TaskAttempt, r report.Receipt, decision report.TaskDecision, serial int64, failed []string, tested TestingResult) error {
 	var unmerged []string
 	delivered := false
 	_, production := w.ProductionSource(a)
@@ -102,12 +109,15 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 	if !production && delivered && len(unmerged) == 0 && a.Current && w.InputsCurrent(a) {
 		decision = report.TaskPass
 	}
-	if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0) where id = $1`,
-		r.ID, decision, serial); err != nil {
+	if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0),
+		tested_commit = coalesce(nullif($4, ''), tested_commit), checks_not_passed = $5 where id = $1`,
+		r.ID, decision, serial, tested.Head, tested.NotPassed); err != nil {
 		return err
 	}
-	a.Report, a.Decision, a.CheckSerial = &r, decision, serial
-	w.rememberTaskDecision(a.ID, decision)
+	a.Report, a.Decision, a.CheckSerial, a.ChecksNotPassed = &r, decision, serial, tested.NotPassed
+	if tested.Head != "" {
+		a.TestedCommit = tested.Head
+	}
 	if len(unmerged) > 0 && a.Current {
 		if err := w.captureFailureRound(ctx, tx, a, r.ID, unmerged); err != nil {
 			return err

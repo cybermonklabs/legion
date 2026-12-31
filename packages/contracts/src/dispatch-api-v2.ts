@@ -82,6 +82,7 @@ export const WorkflowRunReportReceiptSchema = z.object({
     })
     .optional(),
   reason: z.string().optional(),
+  notice: z.string().optional(),
   handoff_id: z.uuid().optional(),
   handoff_version: z.number().int().positive().optional(),
   write_recipients: WriteRecipientsSchema.optional(),

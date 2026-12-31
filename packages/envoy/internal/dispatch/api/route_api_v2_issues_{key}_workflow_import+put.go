@@ -225,11 +225,11 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 			}
 			facts.ReturnTo = nil
 		}
-		decision, serial, failed, err := taskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
+		result, err := taskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
 		if err != nil {
 			return err
 		}
-		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, decision, serial, failed); err != nil {
+		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, result.decision, result.serial, result.failed, result.tested); err != nil {
 			return err
 		}
 	}
@@ -312,13 +312,13 @@ func settleImportedReview(ctx context.Context, tx pgx.Tx, workflow *workflowstor
 	if !hasSource || !workflow.MatchesCurrentInputs(attempt) || !workflow.InputsCurrent(attempt) {
 		return nil
 	}
-	decision, serial, failed, err := taskReportDecision(workflow, attempt, launch.Placement, receipt.Facts, false, false)
-	if err != nil || decision != "pass" {
+	result, err := taskReportDecision(workflow, attempt, launch.Placement, receipt.Facts, false, false)
+	if err != nil || result.decision != "pass" {
 		return err
 	}
 	if err := settleImportedReceipt(ctx, tx, receipt, report.Applied); err != nil {
 		return err
 	}
 	receipt.Status = report.Applied
-	return workflow.RecordTaskDecision(ctx, tx, attempt, receipt, decision, serial, failed)
+	return workflow.RecordTaskDecision(ctx, tx, attempt, receipt, result.decision, result.serial, result.failed, result.tested)
 }

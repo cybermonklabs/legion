@@ -1021,6 +1021,45 @@ test.each([
   expect(sent).toEqual([sent[0], sent[0]]);
 });
 
+test("a tester that gives a verdict gets Dispatch's notice in the tool's answer", async () => {
+  const { ops } = runtime({ ...implementer, role: "tester" });
+  const run = "00000000-0000-4000-8000-000000000154";
+  const receipt = {
+    id: "00000000-0000-4000-8000-000000000155",
+    issue: "LEGION-208",
+    run,
+    launch: 3,
+    session: ops.claim.sessionID,
+    summary: "Tests failed.",
+    verdict: "fail",
+    body: IMPLEMENTED,
+    status: "accepted",
+    notice: "Dispatch did not use your verdict; the recorded checks decide.",
+  };
+  const bound = {
+    ...ops,
+    env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
+    dispatch: async () =>
+      new DispatchClient("http://dispatch.test", bearerCredential("session-token"), (async () =>
+        Response.json(receipt)) as unknown as typeof fetch),
+  } satisfies PhaseOpRuntime;
+  await expect(
+    executePhaseOp(bound, {
+      op: "handoff_complete",
+      summary: receipt.summary,
+      verdict: "fail",
+      report: IMPLEMENTED,
+      task_report: {
+        run,
+        launch: 3,
+        binding_id: "00000000-0000-4000-8000-000000000156",
+        phase: "testing",
+        report_write_route: "reports",
+      },
+    })
+  ).resolves.toEqual(receipt);
+});
+
 test("a bound report can be repeated unchanged after a lost answer without contacting the daemon", async () => {
   const { ops, routes } = runtime({ ...implementer, role: "tester" });
   const run = "00000000-0000-4000-8000-000000000007";
