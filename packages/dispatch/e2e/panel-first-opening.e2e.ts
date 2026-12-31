@@ -19,6 +19,7 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const PANELS = /\/assets\/panel-parts-[\w-]+\.js$/;
+const DIALOGS = /\/assets\/dialog-parts-[\w-]+\.js$/;
 
 test.beforeEach(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -30,10 +31,13 @@ test.beforeEach(async () => {
   );
 });
 
-async function holdPanels(page: Page): Promise<{ asked: Promise<void>; release: () => void }> {
+async function holdPanels(
+  page: Page,
+  script = PANELS
+): Promise<{ asked: Promise<void>; release: () => void }> {
   const asked = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
-  await page.route(PANELS, async (route) => {
+  await page.route(script, async (route) => {
     asked.resolve();
     await released.promise;
     await route.continue();
@@ -112,6 +116,152 @@ for (const { by, hasTouch, press } of presses) {
     }
   });
 }
+
+for (const { field, key, name } of [
+  { field: "Filter shortcuts", key: "?", name: "Keyboard shortcuts" },
+  { field: "Title", key: "c", name: "Create issue" },
+]) {
+  // SLOW(>=2s): the script is held until the dialog has been typed in, then the dialog is closed.
+  test(`${key} before the dialogs' script has come opens ${name} once, and keeps what is typed until then @webkit @firefox`, async ({
+    browser,
+  }) => {
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      const dialogs = await holdPanels(page, DIALOGS);
+      await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
+      await expect(page.getByText("First opening row")).toBeVisible();
+      await dialogs.asked;
+      await page.keyboard.press(key);
+      await page.keyboard.type("spec c");
+      const dialog = page.getByRole("dialog", { exact: true, name });
+      const box = dialog.getByLabel(field, { exact: true });
+      await expect(dialog.getByRole("status").filter({ hasText: "Loading…" })).toBeVisible();
+      await expect(box).toHaveValue("spec c");
+
+      dialogs.release();
+      await expect(dialog.getByText("Loading…")).toHaveCount(0);
+      await expect(box).toBeFocused();
+      await page.keyboard.type("!");
+      await expect(box).toHaveValue("spec c!");
+      await expect(dialog).toHaveCount(1);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  // SLOW(>=2s): the script is held until the dialog has been typed in, then it comes.
+  test(`${name} keeps the caret where a person left it as the dialogs' script comes @webkit @firefox`, async ({
+    browser,
+  }) => {
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      const dialogs = await holdPanels(page, DIALOGS);
+      await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
+      await expect(page.getByText("First opening row")).toBeVisible();
+      await dialogs.asked;
+      await page.keyboard.press(key);
+      await page.keyboard.type("abc def");
+      for (let left = 0; left < 4; left += 1) await page.keyboard.press("ArrowLeft");
+      dialogs.release();
+      const dialog = page.getByRole("dialog", { exact: true, name });
+      await expect(dialog.getByText("Loading…")).toHaveCount(0);
+      const box = dialog.getByLabel(field, { exact: true });
+      await expect(box).toBeFocused();
+      await page.keyboard.type("X");
+      await expect(box).toHaveValue("abcX def");
+    } finally {
+      await context.close();
+    }
+  });
+
+  // SLOW(>=2s): the script is held until the dialog has been typed in, and then it fails.
+  test(`${name} on an issue keeps what a person types while the dialogs' script fails, and no key reaches the issue @webkit @firefox`, async ({
+    browser,
+  }) => {
+    const issue = await createIssue({ project: "CORE", title: "The issue under the dialog" });
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      const asked = Promise.withResolvers<void>();
+      const failed = Promise.withResolvers<void>();
+      await page.route(DIALOGS, async (route) => {
+        asked.resolve();
+        await failed.promise;
+        await route.abort();
+      });
+      await page.goto(`/issues/${issue.key}/spec`, { waitUntil: "commit" });
+      await issueRead(page, `/issues/${issue.key}/spec`);
+      await asked.promise;
+      const address = page.url();
+      const changes: string[] = [];
+      page.on("request", (request) => {
+        const { pathname } = new URL(request.url());
+        const makes = request.method() === "POST" && pathname === "/api/v1/issues";
+        if (makes || request.method() === "PATCH") changes.push(`${request.method()} ${pathname}`);
+      });
+      await page.keyboard.press(key);
+      await page.keyboard.type("fix the");
+      const dialog = page.getByRole("dialog", { exact: true, name });
+      const box = dialog.getByLabel(field, { exact: true });
+      await expect(box).toHaveValue("fix the");
+      failed.resolve();
+      await expect(dialog.getByRole("alert")).toHaveText(`Could not open ${name}.`);
+      await expect(box).toBeFocused();
+      await page.keyboard.type(" e2e row 2");
+      await expect(box).toHaveValue("fix the e2e row 2");
+      await expect(dialog.getByText("Reload loses what you typed here.")).toBeVisible();
+      await expect(dialog.getByRole("button", { exact: true, name: "Reload" })).toBeVisible();
+
+      await dialog.getByRole("button", { exact: true, name: "Close" }).click();
+      await expect(dialog).toHaveCount(0);
+      expect(page.url(), "a key typed in the dialog moved the page").toBe(address);
+      await page.keyboard.press("2");
+      await expect
+        .poll(() => changes, "only the key pressed after the dialog had closed changes the issue")
+        .toEqual([`PATCH /api/v1/issues/${issue.key}`]);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+// SLOW(>=2s): the script is held until the title has been sent with Enter, then the new issue's page is drawn.
+test("Enter in the title before the dialogs' script has come creates one issue as it comes, though it is pressed twice @webkit @firefox", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const dialogs = await holdPanels(page, DIALOGS);
+    const made: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/api/v1/issues")
+        made.push((request.postDataJSON() as { title: string }).title);
+    });
+    await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
+    await expect(page.getByText("First opening row")).toBeVisible();
+    await dialogs.asked;
+    await page.keyboard.press("c");
+    await page.keyboard.type("Sent with Enter");
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { exact: true, name: "Create issue" });
+    await expect(dialog.getByRole("status")).toHaveText(
+      "Creates the issue as soon as the form has loaded…"
+    );
+    expect(made, "sent before the form was there").toEqual([]);
+    dialogs.release();
+    await expect(page).toHaveURL((url) => url.pathname.startsWith("/issues/CORE-"));
+    await expect(dialog).toHaveCount(0);
+    expect(made).toEqual(["Sent with Enter"]);
+  } finally {
+    await context.close();
+  }
+});
 
 // SLOW(>=2s): an issue is drawn in a window of one column, and its menu opened before its script.
 test("ArrowDown on the view chooser of an issue before the panels' script has come opens the menu as it comes, with the focus on the chosen view @webkit @firefox", async ({
