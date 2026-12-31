@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -490,7 +491,10 @@ func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
 	defer p.mu.Unlock()
 	require.Equal(t, "d1", p.waiting[0])
 	require.Equal(t, "person:ana@example.com", p.writers["d1"])
-	require.Equal(t, []acp.ContentBlock{acp.TextBlock(text), acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(picture)), "image/png")}, p.blocks["d1"])
+	require.Equal(t, []acp.ContentBlock{
+		acp.TextBlock(text), acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(picture)), "image/png"),
+		acp.TextBlock("(A picture could not be loaded: dispatch://INFRA-12/artifact/gone@v1)"),
+	}, p.blocks["d1"])
 	require.Equal(t, "agent:session-2", p.writers[p.waiting[1]])
 	require.Contains(t, p.hub.texts[p.waiting[1]], "from: session-2")
 }
@@ -518,4 +522,31 @@ func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
 	require.Equal(t, []string{"d1"}, p.waiting)
 	require.Equal(t, "person:ana@example.com", p.writers["d1"])
 	require.Equal(t, "Please start.", p.hub.texts["d1"])
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestThePicturesOfOneMessageHaveOneLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const picture = "\x89PNG\r\n\x1a\nthe rest"
+		slow := roundTrip(func(r *http.Request) (*http.Response, error) {
+			select {
+			case <-time.After(20 * time.Second):
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(picture)), Request: r}, nil
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		})
+		l := &link{Settings: Settings{DispatchURL: "http://dispatch.test", Log: slog.New(slog.DiscardHandler)}, http: &http.Client{Transport: slow, Timeout: callTimeout}}
+		began := time.Now()
+		blocks := l.pictures(t.Context(), "![a](dispatch://INFRA-1/artifact/a@v1) ![b](dispatch://agent/session-1/artifact/b@v2) ![c](dispatch://INFRA/artifact/c@v3)")
+		require.Equal(t, 30*time.Second, time.Since(began))
+		require.Equal(t, []acp.ContentBlock{
+			acp.ImageBlock(base64.StdEncoding.EncodeToString([]byte(picture)), "image/png"),
+			acp.TextBlock("(A picture could not be loaded: dispatch://agent/session-1/artifact/b@v2)"),
+			acp.TextBlock("(A picture could not be loaded: dispatch://INFRA/artifact/c@v3)"),
+		}, blocks)
+	})
 }
