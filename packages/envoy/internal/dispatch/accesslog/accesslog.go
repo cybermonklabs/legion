@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
@@ -1705,10 +1706,10 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		slog.String(fieldRoute, route),
 		slog.String(fieldPath, ClipShown(path)),
 		slog.String(fieldCallerKind, kind),
-		slog.String(fieldCaller, ClipShown(id)),
+		slog.String(fieldCaller, shownID(id)),
 		slog.String(fieldHost, ClipShown(r.Host)),
 		slog.String(fieldAddress, ClipShown(auth.ForwardedAddress(r))),
-		slog.String(fieldPeer, peerAddress(r)),
+		slog.String(fieldPeer, ClipShown(peerAddress(r))),
 		slog.String(fieldUserAgent, ClipShown(r.UserAgent())),
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
@@ -1912,10 +1913,10 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		slog.String(fieldRoute, rec.route),
 		slog.String(fieldPath, ClipShown(r.URL.EscapedPath())),
 		slog.String(fieldCallerKind, lineKind),
-		slog.String(fieldCaller, ClipShown(lineID)),
+		slog.String(fieldCaller, shownID(lineID)),
 		slog.String(fieldHost, ClipShown(r.Host)),
 		slog.String(fieldAddress, ClipShown(address)),
-		slog.String(fieldPeer, peerAddress(r)),
+		slog.String(fieldPeer, ClipShown(peerAddress(r))),
 		slog.String(fieldUserAgent, ClipShown(r.UserAgent())),
 		slog.Int(fieldStatus, status),
 		slog.Int64(fieldElapsedMS, elapsed.Milliseconds()),
@@ -2113,7 +2114,7 @@ func peerAddress(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
 	}
-	return ClipShown(r.RemoteAddr)
+	return r.RemoteAddr
 }
 
 func pageBuild(route string, r *http.Request) string {
@@ -2142,4 +2143,11 @@ func ClipID(id string) string {
 func ClipShown(text string) string {
 	text, _ = credentialform.MaskCut(text, fieldBytes)
 	return text
+}
+
+func shownID(id string) string {
+	if len(id) <= fieldBytes-utf8.UTFMax || len(id) > fieldBytes {
+		return ClipShown(id)
+	}
+	return credentialform.MaskCutAgain(id, fieldBytes)
 }

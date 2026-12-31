@@ -26,7 +26,10 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/credentialform"
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -425,6 +428,28 @@ func TestARefusedOrResolvingKeyedWriteIsChargedAlikeAtBothCalls(t *testing.T) {
 			t.Fatalf("the key keeps %d or more bytes of the session it was charged to, want the %d the line and the share keep", len(kept), len(accesslog.ClipID(overlong)))
 		}
 		measured.Send(t, upload(), accesslog.ClipID(overlong))
+	})
+
+	t.Run("both calls of a refused keyed upload whose body names a session with a credential across the line's cut", func(t *testing.T) {
+		rig := newSharesRig(t)
+		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
+		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload names a session that holds a credential", "A spec")
+		shown := strings.Repeat("s", 230) + " "
+		session := shown + credentialformtest.Named(t, "a classic GitHub token").Text
+		upload := func() *http.Request {
+			req := chargedRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", "agent-token",
+				map[string]any{"name": "", "content": "# Notes\n", "actor": map[string]any{"kind": "session", "id": session}})
+			req.Header.Set("Idempotency-Key", "a-keyed-upload-by-a-session-of-a-credential")
+			return req
+		}
+		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusBadRequest)
+		for _, call := range []string{"first", "second"} {
+			measured.Send(t, upload(), accesslog.ClipID(session))
+			lines := apitest.AccessLines(t, rig.logged)
+			if got, want := accesslogtest.Field(lines[len(lines)-1], "caller"), shown+credentialform.Mark; got != want {
+				t.Errorf("the line of the %s call shows the caller %q, want %q", call, got, want)
+			}
+		}
 	})
 
 	t.Run("both calls of a keyed role-holder write its daemon gate refuses, by the shared token naming a session", func(t *testing.T) {
