@@ -92,6 +92,12 @@ func (s *Server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input core.ResultWrite) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.recordCheckResultFrom(w, r, input)
+		})
+		return
+	}
 	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return
@@ -171,6 +177,12 @@ func (s *Server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input core.ResultWrite) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.dryRunCheckResultFrom(w, r, input)
+		})
+		return
+	}
 	request, ok := s.readResultRequest(w, r, input)
 	if !ok {
 		return
