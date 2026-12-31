@@ -182,7 +182,10 @@ func (w *archWorld) setupDispatch(work string) {
 	client := "architect-checks-dispatch"
 	w.scratch = startScratchDispatchOn(t, scratchDispatchOptions{
 		natsURL: w.nats.dispatchURL, natsSetupURL: w.nats.fixtureURL, root: proofCheckoutRoot(t),
-		env: []string{"ENVOY_URL=" + w.listenerURL, "ENVOY_TOKEN=" + w.listenerToken},
+		// This daemon registers a task-form plan only with each task's role, so the deployment it
+		// runs in must create a plan task's role, agent, model, fixes_defect and attests. The live
+		// arms show that deployment, so this Dispatch gets the setting that creates the five.
+		env: []string{"ENVOY_URL=" + w.listenerURL, "ENVOY_TOKEN=" + w.listenerToken, "DISPATCH_CREATE_HELD_PLAN_FIELDS=on"},
 		addressed: func(base string) []string {
 			w.issuer = w.startIssuer(client, secret, base+"/auth/callback")
 			return []string{

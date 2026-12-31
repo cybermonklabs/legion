@@ -102,7 +102,11 @@ The council studies the plan Legion runs, not a draft.
    List the next required results and each hold on the work.
    Give each hold one line with a link to its evidence (a `dispatch://` reference or a URL; for an issue's record or step runs, `dispatch://<KEY>`), its start time and who can act.
    Take the start time from Dispatch's record and write it in RFC 3339 to the second, such as `2026-12-24T16:41:37Z`.
-   For an issue that another issue blocks, use the `created_at` of the first event in `dispatch api --path /api/v1/issues/<KEY>/events` whose `payload.changed` lists `blocked_by` and whose `payload.blocked_by` names the blocker.
+   For an issue that another issue blocks, the start time is when Dispatch last added the blocker to the blocked issue's `blocked_by`:
+   - Read the blocked issue's events with `dispatch api --path '/api/v1/issues/<KEY>/events?after=0'`. Dispatch returns them oldest first, at most 200 at a time; while a page holds 200, read the next one with `after=<the last event's seq>`.
+   - Keep only the `issue.created`, `issue.updated` and `issue.closed` events, and drop each `issue.updated` or `issue.closed` whose `payload.changed` is present and does not list `blocked_by`. Each event you keep holds in `payload.blocked_by` the issue's blockers after that event.
+   - Go through the kept events of all pages in `seq` order, and find the last one whose `payload.blocked_by` names the blocker when the kept event before it did not. Before `issue.created` the list is empty. The `created_at` of the event you find is the start time.
+
    Write `unknown` only if no record gives the time.
    For a list you confirm is empty, write `None`.
 

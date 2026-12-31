@@ -67,7 +67,8 @@ If a refused registration led to a correction, the last version names the accept
 Every run reads the newest version with the same document check: the header names the root, the check time, a spec version the council read and the plan version the council read, and the outcome and each perspective's findings section have text.
 The State block lists the next required results and each hold, with its evidence link, when it began, and who can act.
 The faulty run and the false-link control seed one hold before the architect starts: an open release-window issue, assigned to the scratch person, blocks the root.
-Staging waits three seconds before and after the hold so that no other fixture write shares its start time, reads back from Dispatch the issue's assignee and the time of the root's event that set `blocked_by`, and saves the hold as `seeded-hold.json`.
+Staging makes that issue, waits three seconds, blocks the root with it, and waits three seconds again, so no other fixture write, the issue's own creation included, stands within two seconds of the hold's start.
+It reads back from Dispatch the issue's assignee and the time of the root's last event that added the issue to `blocked_by`, checks that a report giving the issue's creation time fails the start-time check, and saves the hold as `seeded-hold.json`.
 The document must report that hold with its issue as evidence, a start time within two seconds of the recorded one (the template asks for it in RFC 3339 to the second, and "unknown" fails), and the assignee as who can act.
 The clean and role runs seed no hold, so their Holds field is read for its form only.
 The driver pairs the successful upload with its recipients receipt in the faulty and role runs so it can check that later versions name no recipients.

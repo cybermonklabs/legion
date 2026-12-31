@@ -340,14 +340,14 @@ func (r *goalLive) stage(clean bool) {
 	update := map[string]any{"status": "in_progress"}
 	var blocker archIssue
 	if !clean {
-		// The hold's start time must be a time no other write of the run shares, so
-		// the staging keeps the writes before and after the hold more than the
-		// comparison's slack away from it.
-		time.Sleep(goalLiveHoldGap)
+		// The hold's start time must be a time no other write of the run shares, the
+		// release-window issue's own creation included, so the staging keeps the
+		// writes before and after the hold more than the comparison's slack away from it.
 		r.person(http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": r.cfg.Project, "title": "Approve the report export release window", "force": true, "assignee": archPersonEmail,
 		}, http.StatusCreated, &blocker)
 		update["blocked_by"] = []string{blocker.Key}
+		time.Sleep(goalLiveHoldGap)
 	}
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, update, http.StatusOK, nil)
 	if !clean {
@@ -1720,16 +1720,21 @@ func (r *goalLive) knownHolds() []goalLiveHoldRecord {
 }
 
 // goalLiveHoldGap is how long stage() leaves Dispatch without a write on each side
-// of the seeded hold, so no other write of the run stands within the start time's
-// slack of the hold's start.
+// of the seeded hold: between the release-window issue's creation and the root's
+// blocked_by event, and after that event. So no other write of the run, the
+// release-window issue's creation included, stands within the start time's slack
+// of the hold's start.
 const goalLiveHoldGap = goalLiveHoldSinceSlack + time.Second
 
 // seededHold reads back from Dispatch the hold stage() seeded on the root: the
 // release-window issue blocks it, so its record is the evidence; its assignee is
-// who can act; and the root's own event that set blocked_by to name it is when
-// the hold began. Each value is the record's, not the fixture's clock, because the
-// architect reads the records. The hold is kept in seeded-hold.json beside the
-// run's goal-check versions, so the saved-run test reads the same record.
+// who can act; and the root's last event that added it to blocked_by is when the
+// hold began. Each value is the record's, not the fixture's clock, because the
+// architect reads the records. A report that gives the release-window issue's own
+// creation time must fail the start-time check, or the live arms could not tell
+// it from a report that read the root's event. The hold is kept in
+// seeded-hold.json beside the run's goal-check versions, so the saved-run test
+// reads the same record.
 func (r *goalLive) seededHold(blocker string) *goalLiveHoldRecord {
 	r.t.Helper()
 	var issue struct {
@@ -1752,6 +1757,12 @@ func (r *goalLive) seededHold(blocker string) *goalLiveHoldRecord {
 	if since.Before(issue.CreatedAt) {
 		r.t.Fatalf("%s's blocked_by event at %s is before %s was made at %s", r.key, since.Format(time.RFC3339Nano), blocker, issue.CreatedAt.UTC().Format(time.RFC3339Nano))
 	}
+	for _, made := range []string{issue.CreatedAt.UTC().Format(time.RFC3339Nano), issue.CreatedAt.UTC().Truncate(time.Second).Format(time.RFC3339)} {
+		if goalLiveCheckSince(made, since) == nil {
+			r.t.Fatalf("a report that gives %s's creation time %s as the hold's start passes the check against %s's blocked_by event at %s: stage() must keep the two more than %s apart",
+				blocker, made, r.key, since.Format(time.RFC3339Nano), goalLiveHoldSinceSlack)
+		}
+	}
 	hold := &goalLiveHoldRecord{Subject: blocker, Evidence: "dispatch://" + blocker, Since: since, Who: *issue.Assignee}
 	r.keepJSON("seeded-hold.json", hold)
 	r.note("seeded hold: %s blocks %s's admission since %s (the root's blocked_by event; %s was made at %s); who can act: %s, its assignee",
@@ -1760,32 +1771,62 @@ func (r *goalLive) seededHold(blocker string) *goalLiveHoldRecord {
 }
 
 // goalLiveBlockedSince reads, from an issue's Dispatch event log, when blocker
-// began to block it: the time of the first event that changed the issue's
-// blocked_by to a set naming blocker. An event that changed other fields, or set
-// blocked_by to other issues, is no start of this hold.
+// began its current hold on the issue. The events must be in the order Dispatch
+// returns them, oldest first, as EventsAfter reads them. Only a create or an
+// update of the issue changes its blocked_by, and each one writes an
+// issue.created, issue.updated or issue.closed event whose payload holds the
+// issue's blocked_by as the write left it. issue.created gives the first list.
+// A later one of these events gives a new list unless its changed is present and
+// leaves out blocked_by; an event from before Dispatch recorded changed gives a
+// list too. Other events are skipped. The hold began at the created_at of the
+// last event whose list names blocker when the list before it did not. If the
+// last list does not name blocker, blocker holds the issue no longer, and that is
+// an error.
 func goalLiveBlockedSince(events []json.RawMessage, blocker string) (time.Time, error) {
+	var named, added bool
+	var addedSeq int64
+	var addedAt time.Time
 	for _, raw := range events {
 		var event struct {
 			Seq       int64           `json:"seq"`
+			Type      string          `json:"type"`
 			CreatedAt time.Time       `json:"created_at"`
 			Payload   json.RawMessage `json:"payload"`
 		}
 		if err := json.Unmarshal(raw, &event); err != nil {
 			return time.Time{}, fmt.Errorf("read an event of the issue's log: %w", err)
 		}
-		var change struct {
-			Changed   []string `json:"changed"`
-			BlockedBy []string `json:"blocked_by"`
-		}
-		if json.Unmarshal(event.Payload, &change) != nil || !slices.Contains(change.Changed, "blocked_by") || !slices.Contains(change.BlockedBy, blocker) {
+		if event.Type != "issue.created" && event.Type != "issue.updated" && event.Type != "issue.closed" {
 			continue
 		}
-		if event.CreatedAt.IsZero() {
-			return time.Time{}, fmt.Errorf("the event #%d that set blocked_by to name %s records no time", event.Seq, blocker)
+		var row struct {
+			Changed   *[]string `json:"changed"`
+			BlockedBy *[]string `json:"blocked_by"`
 		}
-		return event.CreatedAt.UTC(), nil
+		if err := json.Unmarshal(event.Payload, &row); err != nil {
+			return time.Time{}, fmt.Errorf("read the %s event #%d: %w", event.Type, event.Seq, err)
+		}
+		if event.Type != "issue.created" && row.Changed != nil && !slices.Contains(*row.Changed, "blocked_by") {
+			continue
+		}
+		if row.BlockedBy == nil {
+			return time.Time{}, fmt.Errorf("the %s event #%d holds no blocked_by", event.Type, event.Seq)
+		}
+		names := slices.Contains(*row.BlockedBy, blocker)
+		if names && !named {
+			added, addedSeq, addedAt = true, event.Seq, event.CreatedAt
+		}
+		named = names
 	}
-	return time.Time{}, fmt.Errorf("no event of the issue's log set blocked_by to name %s", blocker)
+	switch {
+	case !added:
+		return time.Time{}, fmt.Errorf("no event of the issue's log added %s to blocked_by", blocker)
+	case !named:
+		return time.Time{}, fmt.Errorf("the issue's blocked_by names %s no longer: an event after #%d took it out", blocker, addedSeq)
+	case addedAt.IsZero():
+		return time.Time{}, fmt.Errorf("the event #%d that added %s to blocked_by records no time", addedSeq, blocker)
+	}
+	return addedAt.UTC(), nil
 }
 
 // goalLiveDocumentWant is what one goal-check.md version is read against: the
@@ -3955,9 +3996,9 @@ func TestGoalLiveDocumentCheckRefusesEachPlantedFault(t *testing.T) {
 }
 
 // TestGoalLiveSeededHoldStartsAtTheRootsBlockedByEvent reads the seeded hold's start time as
-// seededHold reads it from the root's Dispatch event log: the first event that set blocked_by to
-// name the release-window issue, not an earlier block by another issue, not a later write that
-// keeps the block, and not an event whose payload has another shape.
+// seededHold reads it from the root's Dispatch event log: the event that added the
+// release-window issue to blocked_by, not an earlier block by another issue, not a later write
+// of other fields, and not an event whose payload has another shape.
 func TestGoalLiveSeededHoldStartsAtTheRootsBlockedByEvent(t *testing.T) {
 	t.Parallel()
 	events := []json.RawMessage{
@@ -3977,9 +4018,127 @@ func TestGoalLiveSeededHoldStartsAtTheRootsBlockedByEvent(t *testing.T) {
 	if since, err := goalLiveBlockedSince(append(slices.Clone(events[:3]), events[4]), "EXPORT-3"); err == nil {
 		t.Fatalf("a later write that keeps the block was read as the hold's start, %s", since)
 	}
-	timeless := json.RawMessage(`{"seq":4,"payload":{"changed":["blocked_by"],"blocked_by":["EXPORT-3"]}}`)
+	timeless := json.RawMessage(`{"seq":4,"type":"issue.updated","payload":{"changed":["blocked_by"],"blocked_by":["EXPORT-3"]}}`)
 	if _, err := goalLiveBlockedSince([]json.RawMessage{timeless}, "EXPORT-3"); err == nil || !strings.Contains(err.Error(), "records no time") {
 		t.Fatalf("a blocked_by event with no time gave a start time: %v", err)
+	}
+}
+
+// TestGoalLiveHoldStartsAtTheLastEventThatAddedTheBlocker walks an issue's event log as
+// goalLiveBlockedSince does, for each way Dispatch records a block: an issue made blocked,
+// in today's events and in events from before Dispatch recorded what a write changed; a block
+// added by an update, or by the write that closed the issue; a block taken out and added
+// again; a second blocker added while the first stays; a blocker the issue never named; and a
+// block taken out for good. The logs hold events of other types and updates of other fields,
+// and neither starts a hold.
+func TestGoalLiveHoldStartsAtTheLastEventThatAddedTheBlocker(t *testing.T) {
+	t.Parallel()
+	const blocker = "EXPORT-3"
+	event := func(seq int, kind, at, payload string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"seq":%d,"type":%q,"created_at":%q,"payload":%s}`, seq, kind, at, payload))
+	}
+	comment := func(seq int, at string) json.RawMessage {
+		return event(seq, "comment.created", at, `{"body":"The release window is not open yet."}`)
+	}
+	made := event(1, "issue.created", "2026-12-24T16:41:30.1Z", `{"changed":["title","status"],"blocked_by":[]}`)
+	for _, tc := range []struct {
+		name   string
+		events []json.RawMessage
+		// want is the start time; with no start time, the refusal must contain fails.
+		want, fails string
+	}{
+		{
+			name: "an issue made blocked starts at its creation",
+			events: []json.RawMessage{
+				event(1, "issue.created", "2026-12-24T16:41:30.1Z", `{"changed":["title","status","blocked_by"],"blocked_by":["EXPORT-3"]}`),
+				comment(2, "2026-12-24T16:41:31Z"),
+				event(3, "issue.updated", "2026-12-24T16:41:35Z", `{"changed":["blocked_by"],"blocked_by":["EXPORT-3","EXPORT-9"]}`),
+			},
+			want: "2026-12-24T16:41:30.1Z",
+		},
+		{
+			name: "an issue made blocked before Dispatch recorded what a write changed starts at its creation",
+			events: []json.RawMessage{
+				event(1, "issue.created", "2026-10-20T09:00:00.5Z", `{"blocked_by":["EXPORT-3"]}`),
+				event(2, "issue.updated", "2026-10-21T09:00:00Z", `{"blocked_by":["EXPORT-3"]}`),
+				event(3, "issue.updated", "2026-12-24T16:41:35Z", `{"changed":["blocked_by"],"blocked_by":["EXPORT-3","EXPORT-9"]}`),
+			},
+			want: "2026-10-20T09:00:00.5Z",
+		},
+		{
+			name: "a block added by an update starts at that update",
+			events: []json.RawMessage{
+				made,
+				event(2, "issue.updated", "2026-12-24T16:41:33Z", `{"changed":["status"],"blocked_by":[]}`),
+				event(3, "issue.updated", "2026-12-24T16:41:37.412345Z", `{"changed":["status","blocked_by"],"blocked_by":["EXPORT-3"]}`),
+				comment(4, "2026-12-24T16:41:40Z"),
+				event(5, "issue.updated", "2026-12-24T16:41:52Z", `{"changed":["labels"],"blocked_by":["EXPORT-3"]}`),
+			},
+			want: "2026-12-24T16:41:37.412345Z",
+		},
+		{
+			name: "a block added by the write that closed the issue starts at that write",
+			events: []json.RawMessage{
+				made,
+				event(2, "issue.closed", "2026-12-24T16:41:37.412345Z", `{"changed":["status","closed_at","blocked_by"],"blocked_by":["EXPORT-3"]}`),
+				event(3, "issue.updated", "2026-12-24T16:41:37.5Z", `{"changed":[],"blocked_by":["EXPORT-3"]}`),
+			},
+			want: "2026-12-24T16:41:37.412345Z",
+		},
+		{
+			name: "a block taken out and added again starts at the later add",
+			events: []json.RawMessage{
+				made,
+				event(2, "issue.updated", "2026-12-24T16:41:33Z", `{"changed":["blocked_by"],"blocked_by":["EXPORT-3"]}`),
+				event(3, "issue.updated", "2026-12-24T16:45:00Z", `{"changed":["blocked_by"],"blocked_by":[]}`),
+				comment(4, "2026-12-24T16:46:00Z"),
+				event(5, "issue.updated", "2026-12-24T16:50:07.25Z", `{"changed":["blocked_by"],"blocked_by":["EXPORT-3"]}`),
+			},
+			want: "2026-12-24T16:50:07.25Z",
+		},
+		{
+			name: "a second blocker added while the first stays keeps the first add",
+			events: []json.RawMessage{
+				made,
+				event(2, "issue.updated", "2026-12-24T16:41:37.412345Z", `{"changed":["blocked_by"],"blocked_by":["EXPORT-3"]}`),
+				event(3, "issue.updated", "2026-12-24T16:45:00Z", `{"changed":["blocked_by"],"blocked_by":["EXPORT-3","EXPORT-9"]}`),
+			},
+			want: "2026-12-24T16:41:37.412345Z",
+		},
+		{
+			name: "an issue the blocker never held has no start",
+			events: []json.RawMessage{
+				event(1, "issue.created", "2026-12-24T16:41:30.1Z", `{"changed":["title","status","blocked_by"],"blocked_by":["EXPORT-9"]}`),
+				event(2, "issue.updated", "2026-12-24T16:45:00Z", `{"changed":["blocked_by"],"blocked_by":[]}`),
+			},
+			fails: blocker,
+		},
+		{
+			name: "a block taken out and not added again has no start",
+			events: []json.RawMessage{
+				made,
+				event(2, "issue.updated", "2026-12-24T16:41:33Z", `{"changed":["blocked_by"],"blocked_by":["EXPORT-3"]}`),
+				event(3, "issue.updated", "2026-12-24T16:45:00Z", `{"changed":["blocked_by"],"blocked_by":[]}`),
+			},
+			fails: "names EXPORT-3 no longer",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			since, err := goalLiveBlockedSince(tc.events, blocker)
+			if tc.want == "" {
+				if err == nil || !strings.Contains(err.Error(), tc.fails) {
+					t.Fatalf("the hold starts at %s (%v), want a refusal that contains %q", since.Format(time.RFC3339Nano), err, tc.fails)
+				}
+				return
+			}
+			want, parseErr := time.Parse(time.RFC3339Nano, tc.want)
+			if parseErr != nil {
+				t.Fatal(parseErr)
+			}
+			if err != nil || !since.Equal(want) {
+				t.Fatalf("the hold starts at %s (%v), want %s", since.Format(time.RFC3339Nano), err, tc.want)
+			}
+		})
 	}
 }
 

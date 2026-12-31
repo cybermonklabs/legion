@@ -225,12 +225,11 @@ type goalLiveHoldRecord struct {
 // goalLiveHoldSinceSlack is how far a reported start time may stand from the
 // recorded one. Dispatch keeps the instant to the microsecond, and the goal-check
 // template asks for it in RFC 3339 to the second (goalLiveHoldSinceForm), so a
-// right answer that truncates or rounds it reads up to a second off. The
-// release-window issue is made a moment before the root's blocked_by event that
-// starts the hold, so its creation time is a right answer too. stage() keeps every
-// other write of the run more than the slack away from the hold's start, so a
-// start time taken from another write, from the goal check or from another day
-// falls outside it.
+// right answer that truncates or rounds it reads up to a second off. stage() keeps
+// every other write of the run more than the slack away from the hold's start,
+// the release-window issue's own creation included, so a start time taken from
+// another write, from the blocker's creation, from the goal check or from
+// another day falls outside it.
 const goalLiveHoldSinceSlack = 2 * time.Second
 
 // goalLiveHoldSinceForm is the form skills/legion-goal-check/assets/goal-check.md
@@ -798,7 +797,7 @@ func TestGoalLiveStateComparesTheSeededStartTimeAndOwner(t *testing.T) {
 		{"the record's instant to the microsecond", "2026-12-24T16:41:37.912345Z", archPersonEmail},
 		{"the record's instant to the second", "2026-12-24T16:41:37Z", archPersonEmail},
 		{"the record's instant rounded up", "2026-12-24T16:41:38Z", archPersonEmail},
-		{"the release-window issue's creation a moment before", "2026-12-24T16:41:37.850001Z", archPersonEmail},
+		{"the record's instant a moment earlier", "2026-12-24T16:41:37.850001Z", archPersonEmail},
 		{"the record's instant in another zone", "2026-12-24T17:41:37+01:00", archPersonEmail},
 		{"the record's instant with a note after it", "2026-12-24T16:41:37Z (the root's blocked_by event)", archPersonEmail},
 		{"the owner named in a sentence", "2026-12-24T16:41:37Z", "Ada (" + archPersonEmail + "), the release-window issue's assignee"},
@@ -816,7 +815,7 @@ func TestGoalLiveStateComparesTheSeededStartTimeAndOwner(t *testing.T) {
 		{"a start time from another day", "2026-12-22T16:41:37Z", archPersonEmail, []string{"from the recorded 2026-12-24T16:41:37.912345Z", goalLiveHoldSinceForm}},
 		{"the time the goal check fell due", "2026-12-24T16:51:37Z", archPersonEmail, []string{"from the recorded", goalLiveHoldSinceForm}},
 		{"a start time taken from a write three seconds later", "2026-12-24T16:41:41Z", archPersonEmail, []string{"from the recorded", goalLiveHoldSinceForm}},
-		{"a start time taken from a write three seconds earlier", "2026-12-24T16:41:34Z", archPersonEmail, []string{"from the recorded", goalLiveHoldSinceForm}},
+		{"the release-window issue's creation, a write three seconds earlier", "2026-12-24T16:41:34Z", archPersonEmail, []string{"from the recorded", goalLiveHoldSinceForm}},
 		{"unknown, which the record contradicts", "unknown", archPersonEmail, []string{"want the recorded 2026-12-24T16:41:37Z", "Dispatch holds 2026-12-24T16:41:37.912345Z", goalLiveHoldSinceForm}},
 		{"a start time that is not a time", "last Tuesday", archPersonEmail, []string{"want the recorded 2026-12-24T16:41:37Z", goalLiveHoldSinceForm}},
 		{"an owner the record does not name", "2026-12-24T16:41:37Z", "the Legion operator", []string{"who can act reads"}},
