@@ -1,4 +1,4 @@
-import { expect, setSystemTime, spyOn, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test, vi } from "bun:test";
 import { workTimeClassification } from "../../../shared/timeline";
 import { type SurfaceStepContext, surfaceStepBudgetMs } from "../../model";
 import { surfaceGenerationRead } from "../../model/surface-steps";
@@ -574,6 +574,51 @@ test("an admission statement still running when the read's share ends refuses th
       "the step's budget ended"
     );
   } finally {
+    setSystemTime();
+  }
+});
+
+// Fails if a read that answers before its share ends leaves its timer running: at the share's end
+// the timer would stop the signal the read sent its statements with, after the read answered.
+test("an admission read that answers before its share ends leaves no timer to stop its statements' signal at the share's end", async () => {
+  const now = Date.now();
+  const endsAt = now + surfaceStepBudgetMs - admissionReserveMs;
+  // The batch's earlier reads leave the admission read 1.1 s of its share.
+  const leaving = (sql: string) => {
+    if (sql.includes("events.legion_worker_events_public")) setSystemTime(new Date(endsAt - 1_100));
+  };
+  vi.useFakeTimers();
+  try {
+    setSystemTime(new Date(now));
+    let sentWith: AbortSignal | undefined;
+    const quick = await admissionRefresh(
+      async function* (_statement, signal) {
+        sentWith = signal;
+        yield snapshotRow(day.from, 1, 0);
+      },
+      0,
+      leaving
+    );
+    expect(rowCounts(quick.answers)).toEqual([1]);
+    vi.advanceTimersByTime(1_100);
+    expect(sentWith?.aborted).toBe(false);
+    // Its control: the same move of the clock stops a statement still running at the share's end.
+    setSystemTime(new Date(now));
+    const sent = Promise.withResolvers<AbortSignal>();
+    const stopped = admissionRefresh(
+      async function* (statement, signal) {
+        sent.resolve(signal);
+        yield* hung(statement, signal);
+      },
+      0,
+      leaving
+    );
+    const running = await sent.promise;
+    vi.advanceTimersByTime(1_100);
+    expect(running.aborted).toBe(true);
+    expect((await stopped).answers).toEqual([{ asked: ["ACME"], refused: admissionPastBudget }]);
+  } finally {
+    vi.useRealTimers();
     setSystemTime();
   }
 });
