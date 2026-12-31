@@ -50,7 +50,7 @@ var CodexRuntimeVariables = []string{
 	"LEGION_CODEX_LAUNCH_LOCK_FD",
 	CodexMarketplaceVariable, CodexPluginVariable, CodexBunVariable, CodexRoleEntryVariable, CodexBinaryVariable,
 	CodexWorkDirectoryVariable,
-	CodexRepositoryVariable,
+	CodexRepositoryVariable, CodexTagsVariable,
 	"LEGION_CODEX_QUEUE_REMOTE", "LEGION_CODEX_CLAIM_FILE", "LEGION_CODEX_LEGION_BINARY", "LEGION_CODEX_PANE_RECEIPT",
 }
 
@@ -248,7 +248,14 @@ case "$1" in
   *) fail 'The Codex worker needs an absolute Legion executable' ;;
 esac
 export LEGION_CODEX_LEGION_BINARY="$1"
-unset AGENT_SESSION_OMP_ID CODEX_THREAD_ID
+unset AGENT_SESSION_OMP_ID CODEX_THREAD_ID ` + CodexTagsVariable + `
+if [ -n "${` + CodexTagsCommandVariable + `:-}" ]; then
+  tags=$(/bin/sh -c "$` + CodexTagsCommandVariable + `" </dev/null) || fail 'The gateway tag command ` + CodexTagsCommandVariable + ` failed'
+  case "$tags" in
+    *[[:cntrl:]]*) fail 'The gateway tag command ` + CodexTagsCommandVariable + ` printed a control character' ;;
+  esac
+  [ -z "$tags" ] || export ` + CodexTagsVariable + `="$tags"
+fi
 exec "$@"
 `
 
@@ -295,6 +302,7 @@ name = "Legion Responses gateway"
 base_url = %s
 wire_api = "responses"
 requires_openai_auth = false
+env_http_headers = { "x-litellm-tags" = "`+CodexTagsVariable+`" }
 [model_providers.legion.auth]
 command = "/bin/cat"
 args = [%s]

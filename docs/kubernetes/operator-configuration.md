@@ -538,7 +538,8 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **Which repository each model call worked in.**
   A launch of an issue's role carries `legion.repository` in `OTEL_RESOURCE_ATTRIBUTES` after its role: the repository the issue works in, as `owner/name` (`legion.repository=acme/widgets` once decoded).
-  The value is the launch's repository as the issue names it now, so a launch in a kept pod whose checkout is of the repository's old name after a configured rename names the new one.
+  After a configured rename (`repository_renames`), the rename pass leaves an issue's record on the old name while the runtime keeps its pod or volume, and the launch still works the checkout under that name.
+  The value names the new one once the rename pass's own reading confirms that GitHub serves the repository under it; until then it names the old one.
 
 - **Which arm each model call ran in.**
   A launch in an arm of a declared experiment carries `legion.arms` in `OTEL_RESOURCE_ATTRIBUTES`, after `legion.issue`, `legion.role` and `legion.repository`: one `<experiment>:<variant>` for each arm whose every overlay it runs with, comma-joined in the order the project's file declares the experiments (`legion.arms=memory:memory,plan-length:long` once decoded).

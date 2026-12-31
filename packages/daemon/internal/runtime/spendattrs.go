@@ -56,8 +56,12 @@ func SpendResourceAttributes(operator string, spec SpawnSpec) string {
 	if spec.Role != "" {
 		spendMember(&b, SpendRoleAttribute, role)
 	}
-	if !spec.Repository.IsZero() {
-		spendMember(&b, SpendRepositoryAttribute, spendEncode(spec.Repository.String()))
+	repository := spec.Repository
+	if !spec.CurrentRepository.IsZero() {
+		repository = spec.CurrentRepository
+	}
+	if !repository.IsZero() {
+		spendMember(&b, SpendRepositoryAttribute, spendEncode(repository.String()))
 	}
 	if len(spec.Variants) > 0 {
 		spendMember(&b, SpendArmsAttribute, spendEncode(SpendArmsValue(spec.Variants)))

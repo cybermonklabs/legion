@@ -1,0 +1,5 @@
+kind: Added
+body: 'A native Codex launch runs `LEGION_CODEX_TAGS_COMMAND`, when the operator sets it, once in its own environment and sends what it prints as the gateway''s `x-litellm-tags` header on every Responses request, fresh and resumed, so Codex''s gateway calls carry the tags Oh My Pi''s carry. A command that fails or prints a control character stops the launch. While a kept pod holds an issue''s record on a renamed repository''s old name, the launch''s `legion.repository` names the new one once the rename pass''s reading confirms the move.'
+time: 2026-12-31T15:37:09Z
+custom:
+    Issue: INFRA-9284

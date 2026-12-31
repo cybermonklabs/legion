@@ -207,7 +207,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the repository of %s: %w", c.Token, err)
 		}
-		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
+		spec.Repository, spec.DefaultBranch, corrected, spec.CurrentRepository = read.Repo, read.DefaultBranch, read.Corrected, read.Current
 	}
 	if exact {
 		if task.Placement.Repository != "" {
@@ -215,7 +215,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			if err != nil {
 				return runtime.SpawnSpec{}, err
 			}
-			spec.Repository = repo
+			spec.Repository, spec.CurrentRepository = repo, ghrepo.Repository{}
 		}
 		if s.hostWorkspaces && task.Placement.Workspace == "worktree" {
 			worktree := task.taskWorktree(c.Issue)
@@ -713,6 +713,8 @@ type launchRepository struct {
 	Repo          ghrepo.Repository
 	DefaultBranch string
 	Corrected     *RepositoryCorrection
+	// Current is GitHub's name for Repo when the record still holds a configured rename's old name.
+	Current ghrepo.Repository
 }
 
 func RepositoriesClause(owners []string) string {

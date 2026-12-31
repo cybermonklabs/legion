@@ -1457,6 +1457,14 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 		}
 		w.workLaunched(ctx, repo)
 	}
+	if to, moved := w.renames().MovedTo(repo); moved {
+		// The rename pass leaves the record on the old name while the runtime keeps the issue's checkout under it.
+		// The launch still works that checkout, and its telemetry names the repository GitHub serves now, once the
+		// rename pass's own reading confirms the move.
+		if current, left := w.renameTransfer(ctx, ghrepo.Rename{From: repo, To: to}); left == "" {
+			read.Current = current
+		}
+	}
 	if issue.RepoCorrection != nil {
 		read.Corrected = &RepositoryCorrection{RepositoryCorrection: *issue.RepoCorrection}
 		for _, pull := range left {
