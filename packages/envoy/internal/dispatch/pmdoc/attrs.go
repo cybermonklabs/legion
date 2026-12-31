@@ -441,7 +441,6 @@ func def(name string, editorDefault any) attrDecl {
 	return attrDecl{name: name, editorDefault: editorDefault, omit: true}
 }
 
-// always declares an attribute that the display never leaves out, so nothing would read a default.
 func always(name string) attrDecl { return attrDecl{name: name} }
 
 func (d attrDecl) live(none string) attrDecl {

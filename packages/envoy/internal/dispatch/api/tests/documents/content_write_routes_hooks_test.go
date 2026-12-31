@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -159,9 +160,9 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	reply := map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}, "attempt": 1, "body": "It can ship."}
 	followedThread := remark(t)
 	const threadFollower, askFollowerV1, askFollowerV2 = "session-probe-thread", "session-probe-follows-v1", "session-probe-follows-v2"
-	risks := make([]api.PremortemEntry, 0, 11)
+	risks := make([]documents.PremortemEntry, 0, 11)
 	for risk := range 11 {
-		risks = append(risks, api.PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this issue covers risk %d.", risk)})
+		risks = append(risks, documents.PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this issue covers risk %d.", risk)})
 	}
 	snoozedUntil := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano)
 
@@ -281,6 +282,8 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPut, "/api/v1/me/asks/"+snoozed+"/snooze", map[string]any{"snoozed_until": snoozedUntil})},
 		{"DELETE /api/v1/me/asks/{id}/snooze", questions.ID, http.StatusNoContent,
 			request(http.MethodDelete, "/api/v1/me/asks/"+snoozed+"/snooze", nil)},
+		{"PATCH /api/v2/me/marks/{kind}/{id}", questions.ID, http.StatusOK,
+			request(http.MethodPatch, "/api/v2/me/marks/ask/"+snoozed, map[string]any{"snoozed_until": snoozedUntil})},
 		{"POST /api/v1/asks/{id}/rewrites", rewrites.ID, http.StatusAccepted,
 			request(http.MethodPost, "/api/v1/asks/"+rewritten("rewritten_v1")+"/rewrites", nil)},
 		{"POST /api/v2/asks/{id}/rewrites", rewrites.ID, http.StatusAccepted,

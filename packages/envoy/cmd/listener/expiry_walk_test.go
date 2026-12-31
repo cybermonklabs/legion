@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -1818,6 +1819,55 @@ func TestALossIsToldWhereTheSessionsRecordIsStoredInChunks(t *testing.T) {
 	rig.requireGaps(t, "after the loss", expiryReturn{topics: wide}, true, false)
 }
 
+type unreadChunksKey struct{}
+
+type unreadChunksKV struct {
+	natsgo.KeyValue
+	leader bus.KeyValue
+}
+
+func (kv unreadChunksKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if ctx.Value(unreadChunksKey{}) != nil && kvchunk.IsChunkKey(key) {
+		return nil, &natsgo.APIError{Code: 500, ErrorCode: 10051, Description: "the message block does not open"}
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+func TestTheWalkGoesPastASessionWhoseStoredChunkTheServerCannotRead(t *testing.T) {
+	t.Parallel()
+	const other = "ses_expiry_other"
+	_, url := recordSizeBus(t, 0)
+	rig := expiryRigOn(t, expiryRelayOn(t, timedURL(t, url)),
+		session.WithKnownSessionBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+			return bus.NewKeyValue(unreadChunksKV{KeyValue: kv.Legacy(), leader: kv}, kv.WatchHandle(), kv.Streams())
+		}))
+	rig.join(t, other)
+	wide := wideTopics(recordTestTopicCount, recordTestLongToken, "legion-controller")
+	rig.join(t, expirySession, wide[:len(wide)-1]...)
+	kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("open the known-session bucket: %v", err)
+	}
+	if head, err := kv.Get(expirySession); err != nil || !kvchunk.IsManifest(head.Value()) {
+		t.Fatalf("UNKNOWN: the session's record is not stored in chunks (%v)", err)
+	}
+	skipped := rig.store(t, rig.inbox())
+	owed := rig.store(t, contracts.LegacyAgentSubject(other))
+	if err := rig.walkAt(context.WithValue(testwait.Context(t), unreadChunksKey{}, true), time.Now().Add(walkedAge)); err != nil {
+		t.Fatalf("the walk ended at the message at %d, whose session has a chunk that the server cannot read: %v", skipped, err)
+	}
+	if place := rig.readPlace(t); place.Through != owed {
+		t.Fatalf("the walk stands at %+v, want it through the other session's message at %d", place, owed)
+	}
+	if recorded := expirySequences(rig.readExpiry(t, other).Owed); !slices.Equal(recorded, []uint64{owed}) {
+		t.Fatalf("the walk recorded that the other session is owed %v, want %d", recorded, owed)
+	}
+	where := map[string]any{"level": "WARN", "session_id": expirySession}
+	if lines := linesIn(rig.harness.logs.String(), "the expiry walk skipped a known-session record it cannot read", where); len(lines) != 1 {
+		t.Fatalf("the walk logged %d lines for the session that it skipped, want 1: %v", len(lines), lines)
+	}
+}
+
 func TestALostCIMessageIsToldOnlyToASessionItWasFor(t *testing.T) {
 	t.Parallel()
 	const repository, ci = "notifications.github.acme.widgets.>", "notifications.github.acme.widgets.ci.>"
@@ -1829,6 +1879,7 @@ func TestALostCIMessageIsToldOnlyToASessionItWasFor(t *testing.T) {
 		told  bool
 	}{
 		{"a full CI message and a repository's wildcard", repository, receipt, false},
+		{"a CI copy's reference and a repository's wildcard", repository, reference, false},
 		{"a CI copy's reference and the repository's CI topic", ci, reference, false},
 		{"a full CI message and the repository's CI topic", ci, receipt, true},
 	} {
@@ -1845,6 +1896,187 @@ func TestALostCIMessageIsToldOnlyToASessionItWasFor(t *testing.T) {
 			}
 			back.resume = &rig.resume
 			rig.requireGaps(t, "after the loss", back, false, false)
+		})
+	}
+}
+
+func TestAnExpiredCIDeliveryIsToldOnceToEachKindOfFollow(t *testing.T) {
+	t.Parallel()
+	reference, receipt := expiryCIMail(t)
+	for _, follow := range ciFollows {
+		t.Run(follow.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t, follow.topics...)
+			lost := rig.storeRaw(t, reference.Topic, marshalListenerEnvelope(t, reference))
+			last := rig.storeRaw(t, receipt.Topic, marshalListenerEnvelope(t, receipt))
+			if follow.receipt {
+				lost = last
+			}
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, last)
+			back := expiryReturn{topics: follow.topics, resume: &rig.resume}
+			told := rig.requireLoss(t, "after the loss", back, lost)
+			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
+		})
+	}
+}
+
+func TestARelayThatCannotReadACICopyIsOwedWhatTheWalkWouldOwe(t *testing.T) {
+	t.Parallel()
+	reference, receipt := expiryCIMail(t)
+	for _, follow := range ciFollows {
+		t.Run(follow.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t, follow.topics...)
+			held := rig.storeRaw(t, reference.Topic, marshalListenerEnvelope(t, reference))
+			behind := rig.storeRaw(t, receipt.Topic, marshalListenerEnvelope(t, receipt))
+			last := rig.store(t, rig.inbox())
+			sent, owed := []uint64{last}, []uint64{held}
+			if follow.receipt {
+				sent, owed = []uint64{behind, last}, nil
+			}
+			standIn := rig.attach(t, answerDone)
+			for _, want := range sent {
+				if frame := standIn.receive(t, 1)[0]; frame.seq != want {
+					t.Fatalf("with no stream of copies the session was sent the message at %d, want %d, since a copy that cannot be read can still be there", frame.seq, want)
+				}
+			}
+			awaitAckState(t, rig.consumers, rig.sessionID, 1, held-1)
+			rig.pass(t, walkedAge)
+			if err := rig.relays.judgeExpiry(testwait.Context(t), rig.sessionID); err != nil {
+				t.Fatalf("judge the record of %s: %v", rig.sessionID, err)
+			}
+			rig.requireOwed(t, "with the reference given back", owed...)
+		})
+	}
+}
+
+func TestAFollowOfTheReceiptStandsForACICopyOnlyFromItsPlace(t *testing.T) {
+	t.Parallel()
+	for _, expired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the reference expired: %t", expired), func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t, ciCopyTopic)
+			js := rig.harness.client.JS()
+			addCICopies(t, js)
+			copied, reference, receipt := storeCIDelivery(t, js, "d1")
+			dropCICopies(t, js)
+			back := expiryReturn{topics: []string{ciCopyTopic, ciLaneTopic}}
+			rig.comeBack(t, back)
+			if !expired {
+				requireCICopyWithoutBody(t, rig.sessionID, rig.attach(t, answerDone).receive(t, 1)[0].item, copied)
+				return
+			}
+			rig.pass(t, walkedAge)
+			rig.ageOut(t, receipt)
+			rig.requireLoss(t, "after the loss", back, reference)
+		})
+	}
+}
+
+// publishRenamedCIDelivery publishes the reference and the receipt of the copy at place as the listener does for a
+// repository with a former name. It answers the copy and its reference under that name, and the receipt.
+func publishRenamedCIDelivery(t *testing.T, client *bus.Client, renames ghrename.Renames, place uint64, epoch int64) (copied contracts.Envelope, reference, receipt uint64) {
+	t.Helper()
+	copied, input := ciDelivery(t, "d1")
+	item := ciReceipt(t, input, place, epoch)
+	publisher := ghrename.Publishing(client, renames, logging.New("test"))
+	for _, stored := range []contracts.Envelope{contracts.GitHubCICopyReference(copied, item), item} {
+		var err error
+		if receipt, err = publisher.PublishStoredEachWithin(testwait.Context(t), stored, bus.Stream, stored.EventID, nil); err != nil {
+			t.Fatalf("publish a message on %s: %v", stored.Topic, err)
+		}
+	}
+	held, err := client.JS().GetLastMsg(bus.Stream, ciFormerCopy)
+	if err != nil {
+		t.Fatalf("read the reference under the repository's former name: %v", err)
+	}
+	copied.Topic = ciFormerCopy
+	return copied, held.Sequence, receipt
+}
+
+func TestACICopyUnderAFormerNameReachesEachKindOfFollowOnce(t *testing.T) {
+	t.Parallel()
+	renames, err := ghrename.Parse("acme/old-widgets=acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, follow := range []struct {
+		name    string
+		topics  []string
+		receipt bool
+	}{
+		{"the whole lane under the former name", []string{ciFormerLane}, false},
+		{"the copy's subject under the former name and the receipt's", []string{ciFormerCopy, ciReceiptTopic}, true},
+	} {
+		renamed := func(t *testing.T) *expiryRig {
+			t.Helper()
+			rig := newExpiryRig(t, follow.topics...)
+			rig.relays.cfg.repositoryRenames = renames
+			return rig
+		}
+		t.Run(follow.name+", once the body is gone", func(t *testing.T) {
+			t.Parallel()
+			rig := renamed(t)
+			js := rig.harness.client.JS()
+			addCICopies(t, js)
+			body, _ := ciDelivery(t, "d1")
+			copied, want, receipt := publishRenamedCIDelivery(t, rig.harness.client, renames, storeCIBody(t, js, body), testCopyEpoch(t, js))
+			dropCICopies(t, js)
+			if follow.receipt {
+				want = receipt
+			}
+			last := rig.store(t, rig.inbox())
+			standIn := rig.attach(t, answerDone)
+			frame := standIn.receive(t, 1)[0]
+			if frame.seq != want {
+				t.Fatalf("the session was sent the message at %d on %s first, want the one at %d", frame.seq, frame.item.Topic, want)
+			}
+			if !follow.receipt {
+				requireCICopyWithoutBody(t, rig.sessionID, frame.item, copied)
+			}
+			if next := standIn.receive(t, 1)[0]; next.seq != last {
+				t.Fatalf("the session was sent the message at %d on %s as well, want only the one at %d", next.seq, next.item.Topic, want)
+			}
+		})
+		t.Run(follow.name+", while the copies cannot be read", func(t *testing.T) {
+			t.Parallel()
+			rig := renamed(t)
+			_, reference, receipt := publishRenamedCIDelivery(t, rig.harness.client, renames, 1, 1)
+			last := rig.store(t, rig.inbox())
+			sent, owed := []uint64{last}, []uint64{reference}
+			if follow.receipt {
+				sent, owed = []uint64{receipt, last}, nil
+			}
+			standIn := rig.attach(t, answerDone)
+			for _, want := range sent {
+				if frame := standIn.receive(t, 1)[0]; frame.seq != want {
+					t.Fatalf("the session was sent the message at %d on %s, want the one at %d", frame.seq, frame.item.Topic, want)
+				}
+			}
+			testwait.Eventually(t, "the consumer to wait for the reference alone", func() bool {
+				info, err := rig.consumers.Info(testwait.Context(t), rig.sessionID)
+				return err == nil && info.NumAckPending == 1
+			})
+			rig.pass(t, walkedAge)
+			if err := rig.relays.judgeExpiry(testwait.Context(t), rig.sessionID); err != nil {
+				t.Fatalf("judge the record of %s: %v", rig.sessionID, err)
+			}
+			rig.requireOwed(t, "with the reference given back", owed...)
+		})
+		t.Run(follow.name+", once it expired", func(t *testing.T) {
+			t.Parallel()
+			rig := renamed(t)
+			_, lost, receipt := publishRenamedCIDelivery(t, rig.harness.client, renames, 1, 1)
+			if follow.receipt {
+				lost = receipt
+			}
+			rig.pass(t, walkedAge)
+			rig.requireOwed(t, "after the walk", lost)
+			rig.ageOut(t, receipt)
+			back := expiryReturn{topics: follow.topics, resume: &rig.resume}
+			told := rig.requireLoss(t, "after the loss", back, lost)
+			rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
 		})
 	}
 }
