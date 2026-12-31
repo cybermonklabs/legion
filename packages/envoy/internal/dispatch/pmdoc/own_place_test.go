@@ -9,8 +9,6 @@ import (
 
 var placeMark = Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}}}
 
-// placeLayout reads "id:text|id:text" as one paragraph for each part, with the mark on the text in brackets.
-// "outer>id:text" puts the paragraph into the blockquote of that id, together with its neighbours there.
 func placeLayout(layout string) *Node {
 	doc := &Node{Type: "doc"}
 	for _, line := range strings.Split(layout, "|") {
@@ -45,7 +43,6 @@ func placeLayout(layout string) *Node {
 	return doc
 }
 
-// layoutOf writes doc as placeLayout reads it, with brackets around the text that shown accepts.
 func layoutOf(doc *Node, shown func(position int, marked bool) bool) string {
 	var lines []string
 	walk(doc, func(node *Node, path []int, pos, _ int) bool {
@@ -313,7 +310,6 @@ func TestKeepMarksWithinTakesAMarkOffAllOtherText(t *testing.T) {
 	}
 }
 
-// placeTable reads each row as "cell|cell", with the mark on the text in brackets. The first row is the header.
 func placeTable(id string, rows ...string) *Node {
 	table := &Node{Type: "table"}
 	table.Attrs.BlockID = Some(id)
