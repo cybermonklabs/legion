@@ -62,7 +62,7 @@ func (b *stopFanoutBoard) issue(project, parent, status string, labels ...string
 		body["parent"] = parent
 	}
 	var made scratchIssue
-	dispatchCall(b.t, b.d.base, http.MethodPost, "/api/v1/issues", body, &made)
+	dispatchCall(b.t, b.d.base, http.MethodPost, "/api/v2/issues", body, &made)
 	if status != "" && status != "triage" {
 		b.move(made.Key, status)
 	}

@@ -847,7 +847,7 @@ func (p *handoffReportLive) awaitTesting(mark int) {
 
 func (p *handoffReportLive) steps() []stepRecordRead {
 	var read stepRecordsRead
-	p.dispatch.user(http.MethodGet, "/api/v1/issues/"+p.key+"/steps", nil, http.StatusOK, &read)
+	p.dispatch.user(http.MethodGet, stepTasksPath(p.key), nil, http.StatusOK, &read)
 	return read.records()
 }
 

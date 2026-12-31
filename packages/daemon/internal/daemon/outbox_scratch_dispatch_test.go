@@ -161,8 +161,8 @@ func TestOutboxPostsDespiteAnEditedCutDaemonMarkerAgainstScratchDispatch(t *test
 	var messageIssue struct {
 		Key string `json:"key"`
 	}
-	dispatchCall(t, scratch.base, http.MethodPost, "/api/v1/issues",
-		map[string]string{"project": "LEGION", "title": "A long message with an edited marker"}, &messageIssue)
+	dispatchCall(t, scratch.base, http.MethodPost, "/api/v2/issues",
+		map[string]any{"force": true, "project": "LEGION", "title": "A long message with an edited marker"}, &messageIssue)
 	issues := map[string]string{"comments": commentIssue, "messages": messageIssue.Key}
 	for index, route := range []string{"comments", "messages"} {
 		t.Run(route, func(t *testing.T) {
@@ -195,7 +195,7 @@ func TestOutboxPostsDespiteAnEditedCutDaemonMarkerAgainstScratchDispatch(t *test
 				t.Fatal(err)
 			}
 			edit, err := http.NewRequestWithContext(t.Context(), http.MethodPatch,
-				scratch.base+"/api/v1/"+route+"/"+events[index].Payload.ID, bytes.NewReader(editBody))
+				scratch.base+"/api/v2/"+route+"/"+events[index].Payload.ID, bytes.NewReader(editBody))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -387,7 +387,7 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 				Key string `json:"key"`
 			}
 			body, escaped := row.body, row.escaped
-			dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": fmt.Sprintf("Legacy %d %s", index, kind)}, &created)
+			dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": "LEGION", "title": fmt.Sprintf("Legacy %d %s", index, kind)}, &created)
 			observedStatus, targetStatus := "done", "done"
 			if row.name == "193 CRLF pairs at the canonical base" && kind == "status" {
 				observedStatus, targetStatus = "todo", "in_progress"
@@ -518,11 +518,11 @@ func TestOutboxPostsALongPacketWholeAndOnceAgainstScratchDispatch(t *testing.T) 
 			if keys := requests.noticeKeys(); !slices.Equal(keys, []string{messageKey("LEGION", legacyID)}) {
 				t.Fatalf("%s/%s recovery sent keys %q, want only the original attempt under its row's key", row.name, kind, keys)
 			}
-			var comments []struct {
+			var comments wholeList[struct {
 				ID   string `json:"id"`
 				Body string `json:"body"`
-			}
-			dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+created.Key+"/comments", nil, &comments)
+			}]
+			dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+created.Key+"/comments?limit=200", nil, &comments)
 			want := escaped
 			if row.artifact && kind == "notice" {
 				want += "\n\nDispatch refused the full list that this comment links, with status 409 and code ISSUE_CLOSED."
@@ -714,7 +714,7 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 	var control struct {
 		Key string `json:"key"`
 	}
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": "Independent notice audience controls"}, &control)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": "LEGION", "title": "Independent notice audience controls"}, &control)
 	var personControl struct {
 		ID string `json:"id"`
 	}
@@ -803,10 +803,10 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 	if remaining := outboxRows(t, pool); remaining != 0 {
 		t.Fatalf("outbox rows after the run = %d, want the notice and the status write posted and finished, none refused", remaining)
 	}
-	var threads []struct {
+	var threads wholeList[struct {
 		ID string `json:"id"`
-	}
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+issue+"/comments", nil, &threads)
+	}]
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+issue+"/comments?limit=200", nil, &threads)
 	stored := map[string]string{
 		moved + posted.String() + "\n\n" + record.MessageMarker(notice): "the notice",
 		posted.String() + "\n\n" + record.MessageMarker(reason):         "the reason",
@@ -816,23 +816,21 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 	}
 	for _, thread := range threads {
 		var read struct {
-			Comment struct {
-				Body       string            `json:"body"`
-				Mentions   []json.RawMessage `json:"mentions"`
-				Deliveries []json.RawMessage `json:"deliveries"`
-			} `json:"comment"`
+			Body       string            `json:"body"`
+			Mentions   []json.RawMessage `json:"mentions"`
+			Deliveries []json.RawMessage `json:"deliveries"`
 		}
-		dispatchCall(t, baseURL, http.MethodGet, "/api/v1/comments/"+thread.ID, nil, &read)
-		what, found := stored[read.Comment.Body]
+		dispatchCall(t, baseURL, http.MethodGet, "/api/v2/comments/"+thread.ID, nil, &read)
+		what, found := stored[read.Body]
 		if !found {
-			t.Errorf("comment %s stores %q, want the notice or the reason with each party address escaped and nothing else changed", thread.ID, read.Comment.Body)
+			t.Errorf("comment %s stores %q, want the notice or the reason with each party address escaped and nothing else changed", thread.ID, read.Body)
 			continue
 		}
-		if len(read.Comment.Mentions) != 0 || len(read.Comment.Deliveries) != 0 {
-			t.Errorf("%s's comment mentions %s and has the delivery attempts %s, want neither", what, read.Comment.Mentions, read.Comment.Deliveries)
+		if len(read.Mentions) != 0 || len(read.Deliveries) != 0 {
+			t.Errorf("%s's comment mentions %s and has the delivery attempts %s, want neither", what, read.Mentions, read.Deliveries)
 		}
 		var html bytes.Buffer
-		if err := goldmark.Convert([]byte(read.Comment.Body), &html); err != nil {
+		if err := goldmark.Convert([]byte(read.Body), &html); err != nil {
 			t.Fatalf("render %s's comment: %v", what, err)
 		}
 		for _, address := range rendered {
@@ -857,7 +855,7 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 		var created struct {
 			Key string `json:"key"`
 		}
-		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": row.Name}, &created)
+		dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": "LEGION", "title": row.Name}, &created)
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, created.Key, record.MessagePost{Body: row.Body}, now))
 		queued = append(queued, fixtureNotice{name: row.Name, issue: created.Key, escaped: row.Escaped, row: newestRowID(t, pool)})
 	}
@@ -868,7 +866,7 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 		t.Fatalf("fixture leaves %d unfinished rows", remaining)
 	}
 	for _, row := range queued {
-		dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+row.issue+"/comments", nil, &threads)
+		dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+row.issue+"/comments?limit=200", nil, &threads)
 		if len(threads) != 1 {
 			t.Errorf("%s's issue %s holds %d comments, want exactly one", row.name, row.issue, len(threads))
 		}
@@ -876,21 +874,19 @@ func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *
 		suffix := "\n\n" + record.MessageMarker(row.row)
 		for _, thread := range threads {
 			var read struct {
-				Comment struct {
-					Body       string            `json:"body"`
-					Mentions   []json.RawMessage `json:"mentions"`
-					Deliveries []json.RawMessage `json:"deliveries"`
-				} `json:"comment"`
+				Body       string            `json:"body"`
+				Mentions   []json.RawMessage `json:"mentions"`
+				Deliveries []json.RawMessage `json:"deliveries"`
 			}
-			dispatchCall(t, baseURL, http.MethodGet, "/api/v1/comments/"+thread.ID, nil, &read)
-			if !strings.HasSuffix(read.Comment.Body, suffix) {
+			dispatchCall(t, baseURL, http.MethodGet, "/api/v2/comments/"+thread.ID, nil, &read)
+			if !strings.HasSuffix(read.Body, suffix) {
 				continue
 			}
 			found++
-			if got := strings.TrimSuffix(read.Comment.Body, suffix); got != row.escaped {
+			if got := strings.TrimSuffix(read.Body, suffix); got != row.escaped {
 				t.Errorf("%s stored %q, want %q", row.name, got, row.escaped)
 			}
-			if len(read.Comment.Mentions) != 0 || len(read.Comment.Deliveries) != 0 {
+			if len(read.Mentions) != 0 || len(read.Deliveries) != 0 {
 				t.Errorf("%s reached an agent", row.name)
 			}
 			var recipients int
@@ -1081,7 +1077,7 @@ func scratchDispatchReady(output, addr, base string) bool {
 	if !scratchDispatchListening(output, addr) {
 		return false
 	}
-	if response, err := pollClient.Get(base + "/api/v1"); err == nil {
+	if response, err := pollClient.Get(base + "/livez"); err == nil {
 		response.Body.Close()
 		return response.StatusCode == http.StatusOK
 	}
@@ -1247,7 +1243,7 @@ func postEvents(t *testing.T, baseURL, token, issue string) []postEvent {
 	t.Helper()
 	replies, cancel := replyContext(t)
 	defer cancel()
-	request, err := http.NewRequestWithContext(replies, http.MethodGet, baseURL+"/api/v1/issues/"+url.PathEscape(issue)+"/events?limit=200", nil)
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, baseURL+"/api/v2/issues/"+url.PathEscape(issue)+"/events?limit=200", nil)
 	if err != nil {
 		t.Fatalf("create the events request: %v", err)
 	}
@@ -1260,7 +1256,7 @@ func postEvents(t *testing.T, baseURL, token, issue string) []postEvent {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("GET the issue's events = %s", response.Status)
 	}
-	var events []postEvent
+	var events wholeList[postEvent]
 	if err := json.NewDecoder(response.Body).Decode(&events); err != nil {
 		t.Fatalf("decode the issue's events: %v", err)
 	}
@@ -1616,17 +1612,17 @@ func createScratchDispatchIssue(t *testing.T, baseURL string, labels ...string) 
 		}
 		return response
 	}
-	project := request("/api/v1/projects", map[string]string{"key": "LEGION", "name": "Scratch Legion"})
+	project := request("/api/v2/projects", map[string]string{"key": "LEGION", "name": "Scratch Legion"})
 	if project.StatusCode != http.StatusCreated {
 		project.Body.Close()
 		t.Fatalf("create scratch project = %s", project.Status)
 	}
 	project.Body.Close()
-	fields := map[string]any{"project": "LEGION", "title": "Crash-safe outbox message"}
+	fields := map[string]any{"project": "LEGION", "title": "Crash-safe outbox message", "force": true}
 	if len(labels) > 0 {
 		fields["labels"] = labels
 	}
-	issue := request("/api/v1/issues", fields)
+	issue := request("/api/v2/issues", fields)
 	defer issue.Body.Close()
 	if issue.StatusCode != http.StatusCreated {
 		t.Fatalf("create scratch issue = %s", issue.Status)

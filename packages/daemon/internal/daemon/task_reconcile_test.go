@@ -740,12 +740,12 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 		map[string]string{"key": project, "name": "Stop-source proof"}, nil, asPerson)
 	create := func(title, parent string) string {
 		t.Helper()
-		body := map[string]any{"project": project, "title": title, "labels": []string{"legion"}}
+		body := map[string]any{"project": project, "title": title, "labels": []string{"legion"}, "force": true}
 		if parent != "" {
 			body["parent"] = parent
 		}
 		var issue scratchIssue
-		dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", body, &issue, asPerson)
+		dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/issues", body, &issue, asPerson)
 		dispatchCallAs(t, board.base, http.MethodPatch, "/api/v2/issues/"+issue.Key,
 			map[string]string{"status": "in_progress"}, nil, asPerson)
 		return issue.Key

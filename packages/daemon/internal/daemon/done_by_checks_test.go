@@ -165,7 +165,8 @@ func (r *doneByChecksRig) fileChild(c *stepClaimant, title string) string {
 	t := r.t
 	t.Helper()
 	r.awaitHolds(c)
-	code, body := r.agent(http.MethodPost, "/api/v1/issues", map[string]any{
+	code, body := r.agent(http.MethodPost, "/api/v2/issues", map[string]any{
+		"force":   true,
 		"project": r.cfg.Project, "title": title, "parent": r.key, "actor": map[string]string{"kind": "session", "id": c.session},
 	})
 	if code != http.StatusCreated {
@@ -340,7 +341,7 @@ func (r *doneByChecksRig) awaitNoRoleHolders(issue string) {
 		var held struct {
 			Holders []dispatch.RoleHolder `json:"holders"`
 		}
-		if err := r.personRead("/api/v1/issues/"+issue+"/role-holders", &held); err != nil {
+		if err := r.personRead("/api/v2/issues/"+issue+"/role-holder-set", &held); err != nil {
 			why = err
 			return false
 		}

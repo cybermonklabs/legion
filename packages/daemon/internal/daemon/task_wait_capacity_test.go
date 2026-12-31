@@ -284,7 +284,7 @@ func testFreshGrantAfterDispatchChange(t *testing.T, probe freshGrantCase) {
 		rankedAfter.Admission.Rank == nil || *before.Admission.Rank >= *rankedAfter.Admission.Rank) {
 		t.Fatalf("the candidate must be eligible and rank before the competitor: %+v and %+v", before.Admission, rankedAfter.Admission)
 	}
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, board.base+"/api/v1/issues/"+candidate,
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, board.base+"/api/v2/issues/"+candidate,
 		strings.NewReader(fmt.Sprintf(`{"expected_sequence":%d,"check_admission":true}`, before.Revision)))
 	if err != nil {
 		t.Fatal(err)
@@ -504,12 +504,12 @@ func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
 		map[string]string{"repo": "acme/widgets"}, nil)
 	create := func(title, parent, status string) string {
 		t.Helper()
-		body := map[string]any{"project": cfg.Project, "title": title, "labels": []string{"legion"}}
+		body := map[string]any{"project": cfg.Project, "title": title, "labels": []string{"legion"}, "force": true}
 		if parent != "" {
 			body["parent"] = parent
 		}
 		var made scratchIssue
-		dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", body, &made)
+		dispatchCall(t, board.base, http.MethodPost, "/api/v2/issues", body, &made)
 		setDispatchStatus(t, board.base, made.Key, status)
 		return made.Key
 	}
@@ -755,8 +755,8 @@ func testReturnedTaskCapacity(t *testing.T, rankCase capacityRankCase) {
 
 func onlyEligibilityMoved(t *testing.T, baseURL, issue, blocker string, revision int64) {
 	t.Helper()
-	var events []scratchEvent
-	dispatchCall(t, baseURL, http.MethodGet, "/api/v1/issues/"+issue+"/events", nil, &events)
+	var events wholeList[scratchEvent]
+	dispatchCall(t, baseURL, http.MethodGet, "/api/v2/issues/"+issue+"/events", nil, &events)
 	moved := slices.DeleteFunc(events, func(event scratchEvent) bool { return event.Seq != revision+1 })
 	var eligibility struct {
 		Key           string   `json:"key"`
@@ -779,10 +779,10 @@ func interceptReturnedGrant(t *testing.T, cfg *config.Config, board *scratchDisp
 		t.Fatal(err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(endpoint)
-	path := "/api/v1/issues/" + issue
+	path := "/api/v2/issues/" + issue
 	var intercepted atomic.Bool
 	changeIssue := func(ctx context.Context) error {
-		change, err := http.NewRequestWithContext(ctx, http.MethodPatch, board.base+"/api/v1/issues/"+changeKey, strings.NewReader(edit))
+		change, err := http.NewRequestWithContext(ctx, http.MethodPatch, board.base+"/api/v2/issues/"+changeKey, strings.NewReader(edit))
 		if err != nil {
 			return err
 		}
@@ -866,8 +866,8 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
 		map[string]string{"repo": "acme/widgets"}, nil)
 	var issue scratchIssue
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": cfg.Project, "title": "Run independent checks", "labels": []string{"legion"}}, &issue)
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/issues",
+		map[string]any{"force": true, "project": cfg.Project, "title": "Run independent checks", "labels": []string{"legion"}}, &issue)
 
 	origin, err := url.Parse(board.base)
 	if err != nil {
@@ -1000,13 +1000,13 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 	var competitor scratchIssue
 	var blocker scratchIssue
 	if terminalStatus == "backlog" {
-		dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": cfg.Project, "title": "An unfinished ordinary issue dependency"}, &blocker)
+		dispatchCall(t, board.base, http.MethodPost, "/api/v2/issues",
+			map[string]any{"force": true, "project": cfg.Project, "title": "An unfinished ordinary issue dependency"}, &blocker)
 		setDispatchStatus(t, board.base, blocker.Key, "in_progress")
 	}
 	if !retained {
-		dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": cfg.Project, "title": "Compete for the only slot", "labels": []string{"legion"}}, &competitor)
+		dispatchCall(t, board.base, http.MethodPost, "/api/v2/issues",
+			map[string]any{"force": true, "project": cfg.Project, "title": "Compete for the only slot", "labels": []string{"legion"}}, &competitor)
 		setDispatchStatus(t, board.base, competitor.Key, "todo")
 		view := readTypedPlan(t, client, competitor.Key)
 		if view.Status != "todo" || !view.Admission.Eligible {

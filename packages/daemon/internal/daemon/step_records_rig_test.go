@@ -136,7 +136,7 @@ func (r *stepRecordsRig) approvedIssue(title string) (createdIssue, string) {
 		createdIssue
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title,
+	r.person(http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": r.cfg.Project, "title": title,
 		"spec": "The issue's change, as its owner states it.\n"}, http.StatusCreated, &created)
 	if created.PrimaryArtifactID == "" {
 		r.t.Fatalf("Dispatch created %s with no primary document", created.Key)
@@ -637,8 +637,8 @@ func (r *stepRecordsRig) personMoves(status, kind string) {
 func (r *stepRecordsRig) relayIssueEvent(key, status, kind string, moved createdIssue) {
 	t := r.t
 	t.Helper()
-	var feed []json.RawMessage
-	if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d", key, moved.LastSeq-1), &feed); err != nil {
+	var feed wholeList[json.RawMessage]
+	if err := r.personRead(fmt.Sprintf("/api/v2/issues/%s/events?after=%d", key, moved.LastSeq-1), &feed); err != nil {
 		t.Fatalf("read the event of %s's move to %s: %v", key, status, err)
 	}
 	var event json.RawMessage
@@ -687,9 +687,13 @@ func (r *stepRecordsRig) send(request *http.Request) (int, []byte) {
 
 func (r *stepRecordsRig) readSteps() (stepRecordsRead, error) { return r.readStepsOf(r.key) }
 
+func stepTasksPath(issue string) string {
+	return "/api/v2/issues/" + issue + "/step-tasks?limit=200"
+}
+
 func (r *stepRecordsRig) readStepsOf(issue string) (stepRecordsRead, error) {
 	var read stepRecordsRead
-	if err := r.personRead("/api/v1/issues/"+issue+"/steps", &read); err != nil {
+	if err := r.personRead(stepTasksPath(issue), &read); err != nil {
 		return stepRecordsRead{}, err
 	}
 	return read, nil
@@ -840,11 +844,10 @@ func logLines[T any](r *stepRecordsRig, msg string) []T {
 }
 
 type stepRecordsRead struct {
-	Issue string `json:"issue"`
 	Tasks []struct {
 		Task  string           `json:"task"`
 		Steps []stepRecordRead `json:"steps"`
-	} `json:"tasks"`
+	} `json:"items"`
 }
 
 type stepRecordRead struct {

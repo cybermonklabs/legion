@@ -58,12 +58,12 @@ func TestTheScratchDispatchLinesAreReadInBothForms(t *testing.T) {
 				t.Fatalf("selected an access line in a form this checkout's server does not write:\n%s", got.Raw)
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/api/v1" {
+				if r.URL.Path != "/livez" {
 					w.WriteHeader(http.StatusNotFound)
 				}
 			}))
 			t.Cleanup(server.Close)
-			if response, err := pollClient.Get(server.URL + "/api/v1"); err != nil {
+			if response, err := pollClient.Get(server.URL + "/livez"); err != nil {
 				t.Fatal(err)
 			} else {
 				response.Body.Close()

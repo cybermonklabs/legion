@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -829,7 +830,9 @@ func createDispatchIssue(t *testing.T, baseURL, title string, body map[string]an
 	var created struct {
 		Key string `json:"key"`
 	}
-	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues", body, &created, identity)
+	body = maps.Clone(body)
+	body["force"] = true
+	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v2/issues", body, &created, identity)
 	if created.Key == "" {
 		t.Fatalf("Dispatch created %q without a key", title)
 	}

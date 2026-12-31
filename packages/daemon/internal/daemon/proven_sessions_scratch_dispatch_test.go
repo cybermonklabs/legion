@@ -72,23 +72,23 @@ type provenSessionsEvent struct {
 }
 
 func (p *provenSessionsRun) setting() error {
-	var projects []struct {
+	var projects wholeList[struct {
 		Key            string `json:"key"`
 		ProvenSessions bool   `json:"proven_sessions"`
-	}
-	if err := p.personRead("/api/v1/projects", &projects); err != nil {
+	}]
+	if err := p.personRead("/api/v2/projects?limit=200", &projects); err != nil {
 		return err
 	}
 	for _, project := range projects {
 		if project.Key == p.cfg.Project {
-			p.say("GET /api/v1/projects lists %s with proven_sessions %t; Dispatch runs with DISPATCH_PARENT_STATUS_RULE_PROJECTS=%s", project.Key, project.ProvenSessions, p.cfg.Project)
+			p.say("GET /api/v2/projects lists %s with proven_sessions %t; Dispatch runs with DISPATCH_PARENT_STATUS_RULE_PROJECTS=%s", project.Key, project.ProvenSessions, p.cfg.Project)
 			if project.ProvenSessions != p.on {
 				return fmt.Errorf("%s has proven_sessions %t, want %t", project.Key, project.ProvenSessions, p.on)
 			}
 			return nil
 		}
 	}
-	return fmt.Errorf("GET /api/v1/projects lists no project %s", p.cfg.Project)
+	return fmt.Errorf("GET /api/v2/projects lists no project %s", p.cfg.Project)
 }
 
 func (p *provenSessionsRun) daemonPublication() error {
@@ -229,7 +229,7 @@ func (p *provenSessionsRun) refusedTodo(child, who string, write func() (int, []
 }
 
 func (p *provenSessionsRun) child(title string) (string, error) {
-	status, answer := p.dispatchRequest(http.MethodPost, "/api/v1/issues", map[string]any{"project": p.cfg.Project, "title": title, "parent": p.key},
+	status, answer := p.dispatchRequest(http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": p.cfg.Project, "title": title, "parent": p.key},
 		"X-Dispatch-User", "step-records")
 	var created struct {
 		Key    string `json:"key"`
@@ -243,8 +243,8 @@ func (p *provenSessionsRun) child(title string) (string, error) {
 }
 
 func (p *provenSessionsRun) events(key string) ([]provenSessionsEvent, error) {
-	var events []provenSessionsEvent
-	err := p.personRead("/api/v1/issues/"+key+"/events", &events)
+	var events wholeList[provenSessionsEvent]
+	err := p.personRead("/api/v2/issues/"+key+"/events", &events)
 	return events, err
 }
 

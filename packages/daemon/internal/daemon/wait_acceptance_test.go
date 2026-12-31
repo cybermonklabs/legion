@@ -85,8 +85,8 @@ func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
 	cfg.EnvoyURL = envoy.URL
 	scratchProject(t, board.base, cfg.Project, "acme/widgets")
 	var issue scratchIssue
-	dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": cfg.Project, "title": "Independent checks with deadlines", "labels": []string{"legion"}}, &issue)
+	dispatchCall(t, board.base, http.MethodPost, "/api/v2/issues",
+		map[string]any{"force": true, "project": cfg.Project, "title": "Independent checks with deadlines", "labels": []string{"legion"}}, &issue)
 	walk.issue = issue.Key
 	walk.held.hold(walk.issue, record.OutboxKindWaitDue)
 	identity := sharedScratchBroker().withDaemonIdentity(nil)

@@ -67,7 +67,7 @@ type liveDocument struct {
 func (r *ownerStepsRig) live(artifact string) liveDocument {
 	r.t.Helper()
 	var read liveDocument
-	r.person(http.MethodGet, "/api/v1/artifacts/"+artifact+"/text?blocks=true", nil, http.StatusOK, &read)
+	r.person(http.MethodGet, "/api/v2/artifacts/"+artifact+"?include=text,blocks", nil, http.StatusOK, &read)
 	if read.Version == nil || read.Token == "" {
 		r.t.Fatalf("the read of %s names no version or no token: %+v", artifact, read)
 	}
@@ -109,7 +109,7 @@ func (r *ownerStepsRig) approval(artifact string) review {
 			LatestVersion int    `json:"latest_version"`
 		} `json:"approval"`
 	}
-	r.person(http.MethodGet, "/api/v1/artifacts/"+artifact, nil, http.StatusOK, &read)
+	r.person(http.MethodGet, "/api/v2/artifacts/"+artifact, nil, http.StatusOK, &read)
 	if read.Approval == nil || read.Approval.Version == nil {
 		return review{}
 	}
@@ -150,15 +150,15 @@ func (r *ownerStepsRig) readPlan(artifact, owner string) plannersPlan {
 		}
 		read.blocks[block.ID] = entry
 	}
-	var comments []struct {
+	var comments wholeList[struct {
 		Body   string `json:"body"`
 		Anchor *struct {
 			ArtifactID string `json:"artifact_id"`
 			Quote      string `json:"quote"`
 			Orphaned   bool   `json:"orphaned"`
 		} `json:"anchor"`
-	}
-	r.person(http.MethodGet, "/api/v1/issues/"+r.key+"/comments?artifact="+artifact, nil, http.StatusOK, &comments)
+	}]
+	r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/comments?limit=200&artifact="+artifact, nil, http.StatusOK, &comments)
 	for _, comment := range comments {
 		if comment.Anchor != nil && comment.Anchor.ArtifactID == artifact {
 			read.comments = append(read.comments, comment.Body+" on "+strconv.Quote(comment.Anchor.Quote)+" orphaned "+strconv.FormatBool(comment.Anchor.Orphaned))

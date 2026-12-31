@@ -74,7 +74,7 @@ func testWaitingProductionChecker(t *testing.T, standing string) {
 			var made struct {
 				Key string `json:"key"`
 			}
-			dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues", map[string]any{
+			dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/issues", map[string]any{
 				"project": r.cfg.Project, "title": issue.name, "spec": issue.name + "\n", "force": true,
 			}, &made, asPerson)
 			if made.Key != issue.key {
@@ -334,7 +334,7 @@ func checkerWaitReport(t *testing.T, r *idleWakeRig, issue idleRigIssue, check r
 
 func checkerWaitClaimDispatch(t *testing.T, d *scratchDispatch, issue, session string) {
 	t.Helper()
-	status, answer := dispatchAnswerWith(t, d.base, http.MethodPost, "/api/v1/issues/"+issue+"/claim",
+	status, answer := dispatchAnswerWith(t, d.base, http.MethodPut, "/api/v2/issues/"+issue+"/claim",
 		map[string]any{"actor": map[string]string{"kind": "session", "id": session}}, bearing(scratchAgentToken))
 	if status != http.StatusOK && status != http.StatusCreated {
 		t.Fatalf("claim %s as its checking session = %d %s", issue, status, answer)

@@ -129,7 +129,7 @@ func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t 
 		p.titleEdit(t, title, map[string]any{"title": "A renamed admitted root", "actor": sessionActor})
 	})
 	p.step("session-park-refused-with-proven-sessions", func(t *testing.T) {
-		dispatchCall(t, p.board.base, http.MethodPut, "/api/v1/projects/"+p.cfg.Project+"/proven-sessions", nil, nil)
+		dispatchCall(t, p.board.base, http.MethodPatch, "/api/v2/projects/"+p.cfg.Project, map[string]any{"proven_sessions": true}, nil)
 		p.setting(t, true)
 		p.refusedPark(t, protected, map[string]any{"status": "backlog", "actor": sessionActor})
 	})
@@ -470,8 +470,8 @@ func (p *admittedParkRig) openGate(t *testing.T, r *idleWakeRig, key string) (id
 		map[string]any{"state": "approved"}, signedInAsThePerson)
 	var review scratchReview
 	if status != http.StatusCreated || json.Unmarshal(answer, &review) != nil {
-		var listed []scratchReview
-		dispatchCall(t, p.board.base, http.MethodGet, "/api/v1/artifacts/"+document+"/reviews", nil, &listed)
+		var listed wholeList[scratchReview]
+		dispatchCall(t, p.board.base, http.MethodGet, "/api/v2/artifacts/"+document+"/reviews?limit=200", nil, &listed)
 		for _, standing := range listed {
 			if standing.State == "approved" && standing.Version > review.Version {
 				review = standing
@@ -1005,11 +1005,11 @@ func (p *admittedParkRig) unstopped(t *testing.T, tree admittedParkTree, child a
 
 func (p *admittedParkRig) setting(t *testing.T, want bool) {
 	t.Helper()
-	var projects []struct {
+	var projects wholeList[struct {
 		Key            string `json:"key"`
 		ProvenSessions bool   `json:"proven_sessions"`
-	}
-	dispatchCall(t, p.board.base, http.MethodGet, "/api/v1/projects", nil, &projects)
+	}]
+	dispatchCall(t, p.board.base, http.MethodGet, "/api/v2/projects?limit=200", nil, &projects)
 	rule := "unset"
 	for _, entry := range p.board.command.Env {
 		if value, ok := strings.CutPrefix(entry, admittedParkRule); ok {
@@ -1020,13 +1020,13 @@ func (p *admittedParkRig) setting(t *testing.T, want bool) {
 		if project.Key != p.cfg.Project {
 			continue
 		}
-		t.Logf("GET /api/v1/projects lists %s with proven_sessions %t; scratch Dispatch runs with %s%s", project.Key, project.ProvenSessions, admittedParkRule, rule)
+		t.Logf("GET /api/v2/projects lists %s with proven_sessions %t; scratch Dispatch runs with %s%s", project.Key, project.ProvenSessions, admittedParkRule, rule)
 		if project.ProvenSessions != want || slices.Contains(strings.Split(strings.Trim(rule, `"`), ","), p.cfg.Project) {
 			t.Fatalf("%s has proven_sessions %t and the parent status rule lists %s, want proven_sessions %t and %s not listed", project.Key, project.ProvenSessions, rule, want, project.Key)
 		}
 		return
 	}
-	t.Fatalf("GET /api/v1/projects lists no project %s", p.cfg.Project)
+	t.Fatalf("GET /api/v2/projects lists no project %s", p.cfg.Project)
 }
 
 func (p *admittedParkRig) replay(t *testing.T, tree admittedParkTree, seq int64) {
@@ -1104,8 +1104,8 @@ func admittedParkEnvelopeSeq(data []byte, key string) int64 {
 
 func (p *admittedParkRig) events(t *testing.T, key string) []admittedParkEvent {
 	t.Helper()
-	var events []admittedParkEvent
-	dispatchCall(t, p.board.base, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, &events)
+	var events wholeList[admittedParkEvent]
+	dispatchCall(t, p.board.base, http.MethodGet, "/api/v2/issues/"+key+"/events", nil, &events)
 	return events
 }
 

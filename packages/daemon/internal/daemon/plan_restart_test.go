@@ -266,7 +266,8 @@ func (r *ownerStepsRig) restartStateOf(key string) restartState {
 func (r *ownerStepsRig) restartChild(title string) string {
 	r.t.Helper()
 	var child createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{
+	r.person(http.MethodPost, "/api/v2/issues", map[string]any{
+		"force":   true,
 		"project": r.cfg.Project, "title": title, "parent": r.key}, http.StatusCreated, &child)
 	testwait.Eventually(r.t, "the mirrored open child "+child.Key, func() bool {
 		var found bool
@@ -357,7 +358,7 @@ type seededChild struct {
 func (r *ownerStepsRig) seededChildOnBoard(title, status string, plan func(key string) string) (seededChild, string) {
 	r.t.Helper()
 	var child seededChild
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title,
+	r.person(http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": r.cfg.Project, "title": title,
 		"parent": r.key, "spec": "Keep the retry within its budget.\n"}, http.StatusCreated, &child)
 	artifact := ""
 	if plan != nil {
