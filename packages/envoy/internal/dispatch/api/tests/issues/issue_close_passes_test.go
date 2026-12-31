@@ -135,12 +135,14 @@ func newCloseRig(t *testing.T) *closeRig {
 			}
 			rig.hooks.holdUntilTheCloseIsRead(t)
 		})
+		rig.closing.LeaveOwedSettlementsAtStopForTest()
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), rig.closing) })
 		rig.hooks.API = rig.closing
 		return rig.hooks
 	})
 	deps.Identity = apitest.HeaderIdentity(rig.database)
 	rig.other, rig.second = otherProcess(t, storetest.SecondProcess(t, rig.database), deps)
+	rig.second.LeaveOwedSettlementsAtStopForTest()
 	rig.second.AfterSettleLockForTest(func(string) { rig.hooks.holdUntilTheCloseIsRead(t) })
 	apitest.RunDocumentRoomSync(t, rig.database, rig.closing)
 	apitest.RunDocumentRoomSync(t, rig.database, rig.second)

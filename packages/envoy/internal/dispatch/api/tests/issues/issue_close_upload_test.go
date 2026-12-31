@@ -18,20 +18,19 @@ import (
 func TestTheEventsOfADocumentUploadedDuringAClose(t *testing.T) {
 	t.Parallel()
 	for _, route := range []struct {
-		name, method string
-		path         func(issue string) string
-		body         map[string]string
-		uploadAfter  string
-		itsRun       int
-		want         []string
+		name        string
+		close       closeRoute
+		uploadAfter string
+		itsRun      int
+		want        []string
 	}{
 		{
-			"PATCH", http.MethodPatch, func(issue string) string { return "/api/v1/issues/" + issue }, map[string]string{"status": "done"},
+			"PATCH", patchRoute,
 			"select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc'", 1,
 			[]string{"artifact.created", "issue.closed"},
 		},
 		{
-			"the state route", http.MethodPut, apitest.IssueStatePath, map[string]string{"state": "done"},
+			"the state route", stateRoute,
 			"begin isolation level read committed", 2,
 			[]string{"artifact.created", "ask.opened", "ask.resolved", "issue.closed"},
 		},
@@ -49,7 +48,7 @@ func TestTheEventsOfADocumentUploadedDuringAClose(t *testing.T) {
 					testserver.UploadIssueDocument(t, handler, issue.Key, "late.md", apitest.CloseDecision)
 				}
 			}
-			apitest.RequireTaken(t, "close the issue", apitest.DispatchRequest(t, hook.On(handler), route.method, route.path(issue.Key), route.body, "alice"), http.StatusOK)
+			apitest.RequireTaken(t, "close the issue", route.close.send(t, hook.On(handler), issue.Key, "done"), http.StatusOK)
 			rows, err := database.Pool.Query(context.Background(), `select type from events where issue_key = $1 and seq > $2 order by seq`, issue.Key, before)
 			if err != nil {
 				t.Fatalf("read the events of the close: %v", err)

@@ -389,6 +389,37 @@ func TestWritingIssueAskStatesOpensOnlyTheDocumentsThatCanShowThem(t *testing.T)
 	}
 }
 
+func TestAnIssuesDocumentsAreFoundWithoutTheIndexRowsOfOtherIssues(t *testing.T) {
+	t.Parallel()
+	service := newIssuePassService(t, nil)
+	documents := createIssueDocuments(t, service, 40)
+	seedSettled(t, service, "Context.\n", documents...)
+	for _, seed := range []string{
+		`insert into issues (key, project_key, number, title, created_by, rank)
+			select 'DOC-' || n, 'DOC', n, 'Small', '{"kind":"user","id":"alice"}', 'V' || lpad(n::text, 6, '0') from generate_series(1001, 3000) n`,
+		`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			select 'DOC-' || n, 'DOC', 'small', 'small.md', 'doc', '{"kind":"user","id":"alice"}'::jsonb from generate_series(1001, 3000) n`,
+		`insert into document_block_versions (artifact_id, version) select id, 1 from artifacts where slug = 'small'`,
+		`insert into document_indexed_versions (artifact_id, version) select id, 1 from artifacts where slug = 'small'`,
+		`analyze issues, artifacts, document_block_versions, document_indexed_versions`,
+	} {
+		if _, err := service.store.Pool.Exec(context.Background(), seed); err != nil {
+			t.Fatalf("seed the documents of other issues: %v", err)
+		}
+	}
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		plan := explainPage(t, service.store, mode, loopStatement{sql: issueDocumentsToShow, args: []any{"DOC-1", "{}", "{region}"}})
+		if plan.root.ActualRows != 0 {
+			t.Errorf("under %s the question opens %v documents, want none, since no document holds it", mode, plan.root.ActualRows)
+		}
+		for _, table := range []string{"document_block_versions", "document_indexed_versions"} {
+			if read, scans := plan.rowsRead(table); read > float64(len(documents)) {
+				t.Errorf("under %s the query reads %v rows of %s in %v, want at most one for each of the issue's %d documents", mode, read, table, scans, len(documents))
+			}
+		}
+	}
+}
+
 func TestTheCostOfFindingAnIssuesDocumentsDoesNotMultiplyItsQuestionsByItsDocuments(t *testing.T) {
 	t.Parallel()
 	service := newIssuePassService(t, nil)

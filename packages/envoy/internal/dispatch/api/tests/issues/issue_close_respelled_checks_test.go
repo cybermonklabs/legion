@@ -302,6 +302,63 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 	}
 }
 
+func TestAPutComparesTheWordsOfASettledOpenDocumentThroughTheIndex(t *testing.T) {
+	t.Parallel()
+	rig := newCloseWordsRig(t)
+	recorded := closeWordsVerification(apitest.CiCheckOrdinary, closeWordsSentence)
+	respelled := func(t *testing.T, issue, document, markdown string) {
+		apitest.RespellText(t, rig.Database, document, rig.upload(t, issue, markdown), "each call.", closeWordsAnotherSpelling)
+	}
+	uploadedBackUnindexed := func(between string) func(t *testing.T, issue, document string) {
+		return func(t *testing.T, issue, document string) {
+			rig.upload(t, issue, between)
+			rig.upload(t, issue, recorded+"\n"+strings.Repeat("- An item.\n", 20))
+			if version := apitest.BlockIndexVersion(t, rig.Database, document); version != nil {
+				t.Fatalf("the block index stands at version %d, want it owed", *version)
+			}
+		}
+	}
+	indexed := func(t *testing.T, _, document string) {
+		if _, err := rig.documents.ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil); err != nil {
+			t.Fatalf("index the documents that owe it: %v", err)
+		}
+		if apitest.BlockIndexVersion(t, rig.Database, document) == nil {
+			t.Fatal("the document still owes its index after the pass")
+		}
+	}
+	recordedAgain := func(t *testing.T, issue, _ string) {
+		rig.Record(t, issue, "k1", "tester", "pass", apitest.HeadCommit)
+	}
+	for number, test := range []struct {
+		name           string
+		change, wayOut func(t *testing.T, issue, document string)
+	}{
+		{"other words since the pass, uploaded back and not indexed yet",
+			uploadedBackUnindexed(closeWordsVerification(apitest.CiCheckOrdinary, closeWordsReworded)), indexed},
+		{"a check removed since the pass, uploaded back and not indexed yet",
+			uploadedBackUnindexed(closeWordsNote + "\n\n" + apitest.CiCheckBlock("k2", apitest.CiCheckOrdinary)), indexed},
+		{"other words since the pass, uploaded back in another spelling", func(t *testing.T, issue, document string) {
+			rig.upload(t, issue, closeWordsVerification(apitest.CiCheckOrdinary, closeWordsReworded))
+			respelled(t, issue, document, recorded)
+		}, recordedAgain},
+		{"other branches since the pass, in another spelling", func(t *testing.T, issue, document string) {
+			respelled(t, issue, document, closeWordsVerification(apitest.CiCheckOrdinary+` branches="legion/work"`, closeWordsSentence))
+		}, recordedAgain},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			issue, document := rig.passedIssue(t, 230+number, recorded, "", "")
+			test.change(t, issue, document)
+			peer := apitest.ConnectBrowserPeer(t, rig.documents, document)
+			defer peer.CloseAndWait(t)
+			apitest.SettleIssue(t, rig.documents, issue)
+			put := closeWordsRoutes[0]
+			rig.requireClose(t, put, issue, false)
+			test.wayOut(t, issue, document)
+			rig.requireClose(t, put, issue, true)
+		})
+	}
+}
+
 func TestACloseCountsAPassOnlyForTheApprovedWordsOfItsCheck(t *testing.T) {
 	t.Parallel()
 	rig := newCloseWordsRig(t)

@@ -319,6 +319,29 @@ func peakConnections(service *Service) (most func() int32) {
 	return func() int32 { close(stop); return <-peak }
 }
 
+func overlappingSettlements(service *Service) (overlaps func() []string) {
+	var mu sync.Mutex
+	var latest string
+	var found []string
+	service.afterSettleWarm = func(document string) {
+		mu.Lock()
+		defer mu.Unlock()
+		latest = document
+	}
+	service.beforeSettleCommit = func(document string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if latest != document {
+			found = append(found, latest+" began before "+document+" ended")
+		}
+	}
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(found)
+	}
+}
+
 func TestTheSettlementsOfAnIssueRunOneAtATime(t *testing.T) {
 	t.Parallel()
 	yes := "Yes"
@@ -346,7 +369,7 @@ func TestTheSettlementsOfAnIssueRunOneAtATime(t *testing.T) {
 				t.Fatalf("resume the owed settlements: %v", err)
 			}
 		}},
-		{"a write into every document", `state="answered"`, func(t *testing.T, service *Service, _ string, _ []string, region asks.Ask) {
+		{"a write into every document", `multiple="false" copied_from=`, func(t *testing.T, service *Service, _ string, _ []string, region asks.Ask) {
 			shown := region
 			shown.State = asks.StateAnswered
 			shown.Answer = &model.AskAnswer{User: "alice", Selected: []string{}, Text: &yes, At: time.Now().UTC()}
@@ -360,6 +383,7 @@ func TestTheSettlementsOfAnIssueRunOneAtATime(t *testing.T) {
 		t.Run(arming.name, func(t *testing.T) {
 			t.Parallel()
 			service, source, copied, region := newLineService(t, 40)
+			overlaps := overlappingSettlements(service)
 			arming.arm(t, service, source, copied, region)
 			if owing := owingOf(t, service, copied); len(owing) < len(copied)/2 {
 				t.Fatalf("%d of %d documents owe a settlement, want most of them", len(owing), len(copied))
@@ -369,11 +393,12 @@ func TestTheSettlementsOfAnIssueRunOneAtATime(t *testing.T) {
 			if held := most(); held > 6 {
 				t.Errorf("the settlements held %d connections at once, want a few", held)
 			}
-			if arming.name != "a write into every document" {
-				for _, document := range copied {
-					if markdown := storedMarkdown(t, service.store, document); !strings.Contains(markdown, arming.state) {
-						t.Errorf("document %s reads %q after its settlement, want %s", document, markdown, arming.state)
-					}
+			if found := overlaps(); len(found) > 0 {
+				t.Errorf("%d settlements of the issue ran beside another, want none: %s", len(found), found[0])
+			}
+			for _, document := range copied {
+				if markdown := storedMarkdown(t, service.store, document); !strings.Contains(markdown, arming.state) {
+					t.Errorf("document %s reads %q after its settlement, want %s", document, markdown, arming.state)
 				}
 			}
 		})
