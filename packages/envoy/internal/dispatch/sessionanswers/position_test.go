@@ -103,10 +103,12 @@ func TestACursorWaitsForTheOldestUnpublishedEventItsReaderMayRead(t *testing.T) 
 			payload: map[string]any{"id": uuid.NewString()}, at: ago(unpublished.minutes)})
 	}
 	f.send()
-	if outside := f.positionFor(t, privateProjectNonmember); !outside.Unsettled.Equal(ago(6)) {
+	outsider, member := privateProjectNonmember, privateProjectMember
+	outsider.Sees, member.Sees = []string{"PU"}, []string{"AN", "PU"}
+	if outside := f.positionFor(t, outsider); !outside.Unsettled.Equal(ago(6)) {
 		t.Errorf("a reader who does not see the project gets Unsettled %v, want %v, the oldest event they may read", outside.Unsettled, ago(6))
 	}
-	if inside := f.positionFor(t, privateProjectMember); !inside.Unsettled.Equal(ago(10)) {
+	if inside := f.positionFor(t, member); !inside.Unsettled.Equal(ago(10)) {
 		t.Errorf("a reader who sees the project gets Unsettled %v, want %v, the oldest event of all", inside.Unsettled, ago(10))
 	}
 }
