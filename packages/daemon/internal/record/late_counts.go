@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -166,6 +167,8 @@ func LegacyLateCountEnd(ctx context.Context, tx pgx.Tx, count LateCount) (time.T
 const legacyAwaitingEnd = `cardinality(awaits) > 0
 	and not (count ?| array['endBoundary', 'starts', 'awaitRead', 'startGeneration'])`
 
+const lateCountKeptAt = `coalesce((count->>'keptAt')::timestamptz, kept_at)`
+
 // LegacyLateCounts lists the predecessor's pending rows for recovery beside the event path.
 func (s *Postgres) LegacyLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error) {
 	rows, err := tx.Query(ctx, `select count from step_late_counts
@@ -176,25 +179,42 @@ func (s *Postgres) LegacyLateCounts(ctx context.Context, tx pgx.Tx, project stri
 	return pgx.CollectRows(rows, pgx.RowTo[LateCount])
 }
 
-// KeepLegacyStepEnd installs a proven end only while the matching legacy row still waits.
-func (s *Postgres) KeepLegacyStepEnd(ctx context.Context, tx pgx.Tx, old LateCount, end time.Time) error {
+// ResolveLegacyStepEnd installs a proven end, or drops an expired count after
+// Dispatch confirms its end is absent and the outbox still has no end.
+func (s *Postgres) ResolveLegacyStepEnd(ctx context.Context, tx pgx.Tx, old LateCount, end time.Time) (dropped, pending bool, err error) {
 	var current LateCount
-	err := tx.QueryRow(ctx, `select count from step_late_counts where project = $1 and issue = $2
-		and id = $3 and agent = $4 for update`, old.Project, old.Issue, old.Record.ID, old.Record.Agent).Scan(&current)
+	var expired bool
+	err = tx.QueryRow(ctx, `select count, `+lateCountKeptAt+` < now() - make_interval(secs => $5)
+		from step_late_counts where project = $1 and issue = $2 and id = $3 and agent = $4 for update`,
+		old.Project, old.Issue, old.Record.ID, old.Record.Agent, LateCountKept.Seconds()).Scan(&current, &expired)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return false, false, nil
 	}
 	if err != nil {
-		return err
+		return false, false, err
 	}
 	write, was := current.Record, old.Record
-	if !current.NeedsLegacyStepEnd() || !current.StartedAt.Equal(old.StartedAt) ||
+	if current.Project != old.Project || current.Issue != old.Issue ||
+		!current.NeedsLegacyStepEnd() || !current.StartedAt.Equal(old.StartedAt) ||
 		write.ID != was.ID || write.Task != was.Task || write.Step != was.Step || write.Kind != was.Kind ||
-		write.Agent != was.Agent || write.Generation != was.Generation {
-		return nil
+		write.Agent != was.Agent || write.Generation != was.Generation || write.Role != was.Role || write.Type != was.Type ||
+		!slices.Equal(current.Awaits, old.Awaits) {
+		return false, false, nil
+	}
+	if end.IsZero() {
+		var retained bool
+		end, retained, err = LegacyLateCountEnd(ctx, tx, current)
+		switch {
+		case err != nil:
+			return false, false, err
+		case !retained && expired:
+			return true, false, s.DropLateCount(ctx, tx, current.Record.ID)
+		case end.IsZero():
+			return false, true, nil
+		}
 	}
 	current.EndBoundary = end
-	return s.KeepLateCount(ctx, tx, current)
+	return false, false, s.KeepLateCount(ctx, tx, current)
 }
 
 // KeepAwaitedEndRead preserves a covering authenticated read for the exact end that awaits it.
@@ -216,7 +236,7 @@ func KeepAwaitedEndRead(ctx context.Context, tx pgx.Tx, project, issue string, b
 
 func (s *Postgres) DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string, keepLegacy bool) ([]LateCount, error) {
 	rows, err := tx.Query(ctx, `delete from step_late_counts where project = $1
-		and coalesce((count->>'keptAt')::timestamptz, kept_at) < now() - make_interval(secs => $2)
+		and `+lateCountKeptAt+` < now() - make_interval(secs => $2)
 		and (not $3::boolean or not (`+legacyAwaitingEnd+`)) returning count`,
 		project, LateCountKept.Seconds(), keepLegacy)
 	if err != nil {

@@ -1,0 +1,335 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+func TestDeliveredEndRecoveryCountsAnotherIssueWhenTheFirstTimesOut(t *testing.T) {
+	t.Parallel()
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 2, config.Project{}, func(r *ownerStepsRig) {
+		r.tune = func(o *overrides) { o.outboxSweep = 20 * time.Millisecond }
+	})
+	first := seedDeliveredRecoveryCount(t, r, r.issues[0].key, "105d47c9-89ee-55be-8799-b8af898d4e20", "fixture/slow", 7)
+	second := seedDeliveredRecoveryCount(t, r, r.issues[1].key, "205d47c9-89ee-55be-8799-b8af898d4e20", "fixture/healthy", 3)
+	r.heldOutbox.hold(first.Issue, record.OutboxKindStepRecord)
+	r.heldOutbox.hold(second.Issue, record.OutboxKindStepRecord)
+	legacy, err := store.ReadOnly(t.Context(), r.st.Pool(), "read the legacy counts in recovery order", func(ctx context.Context, tx pgx.Tx) ([]record.LateCount, error) {
+		return record.NewStore().LegacyLateCounts(ctx, tx, r.cfg.Project)
+	})
+	if err != nil || len(legacy) != 2 || legacy[0].Record.ID != first.Record.ID || legacy[1].Record.ID != second.Record.ID {
+		t.Fatalf("recovery order = %+v, error %v, want %s before %s", legacy, err, first.Record.ID, second.Record.ID)
+	}
+	reader := &deadlineStepEndReader{
+		HTTPClient: dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil)),
+		heldIssue:  first.Issue,
+		entered:    make(chan context.Context, 1),
+	}
+	recovery := &workflowRuntime{pool: r.st.Pool(), dispatch: reader, dispatchProject: r.cfg.Project, log: quietLogger(),
+		engine: workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)}
+	finished := make(chan error, 1)
+	go func() { finished <- recovery.recoverDeliveredLateCounts(t.Context()) }()
+	blocked := testwait.Receive(t, "the first issue's step read to take the recovery deadline", reader.entered)
+	event, applied := eventProgressTitle(r, second.Issue, "Issue event reaches the daemon during timed-out end recovery")
+	if err := testwait.ReceiveWithin(t, 2*time.Second, "the second issue's event to apply", "the first issue's end read is still held", applied); err != nil {
+		t.Fatal(err)
+	}
+	waitEventProgress(r, &eventProgressRequest{}, blocked, event)
+	if err := testwait.ReceiveWithin(t, keepFinalBound+5*time.Second, "the recovery pass to end", "the first issue consumes its entire read deadline", finished); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the stalled issue returned %v, want its read deadline", err)
+	}
+	if got := second.amendments(t, r); len(got) == 0 {
+		t.Fatalf("first issue %s exhausted its end read; second issue %s still has %d pending rows and no amendment for launch 2", first.Issue, second.Issue, second.pending(t, r))
+	}
+	second.requireAmendment(t, r, 3)
+	if first.pending(t, r) != 1 || len(first.amendments(t, r)) != 0 || first.step(t, r).Answers != nil {
+		t.Fatalf("the first issue's timeout must keep its exact pending row and unknown answers: %+v", first.step(t, r))
+	}
+	r.heldOutbox.release(second.Issue)
+	want := []stepAnswerRead{{Model: second.model, Calls: 3}}
+	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "Dispatch to show the second issue's three-call correction", func() bool {
+		got := second.step(t, r)
+		return got.Answers != nil && slices.Equal(*got.Answers, want)
+	})
+	testwait.Eventually(t, "the amendment to leave the outbox", func() bool { return len(second.amendments(t, r)) == 0 })
+	r.heldOutbox.hold(second.Issue, record.OutboxKindStepRecord)
+	r.restart()
+	if second.pending(t, r) != 0 || len(second.amendments(t, r)) != 0 {
+		t.Fatal("replay restored the settled row or queued another correction for the second issue")
+	}
+	if got := second.step(t, r); got.Answers == nil || !slices.Equal(*got.Answers, want) {
+		t.Fatalf("Dispatch after replay has %+v, want %v", got, want)
+	}
+}
+
+type deadlineStepEndReader struct {
+	*dispatch.HTTPClient
+	heldIssue string
+	entered   chan context.Context
+}
+
+func (r *deadlineStepEndReader) IssueStepEnds(ctx context.Context, issue string) ([]dispatch.StepEnd, error) {
+	if issue != r.heldIssue {
+		return r.HTTPClient.IssueStepEnds(ctx, issue)
+	}
+	r.entered <- ctx
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestDeliveredEndRecoveryExpiresAnUnknownCountAfterAQuietRestart(t *testing.T) {
+	t.Parallel()
+	var mode atomic.Int32
+	responses := make(chan int, 8)
+	var issue, path string
+	r := deliveredRecoveryRig(t, 1, func(w http.ResponseWriter, req *http.Request) bool {
+		status := int(mode.Load())
+		if status == 0 || req.Method != http.MethodGet || req.URL.Path != path {
+			return false
+		}
+		if status == http.StatusServiceUnavailable {
+			http.Error(w, "step reads unavailable", status)
+		} else {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[]}`, issue)
+		}
+		select {
+		case responses <- status:
+		default:
+		}
+		return true
+	})
+	issue = r.issues[0].key
+	path = "/api/v1/issues/" + issue + "/steps"
+	count := seedDeliveredRecoveryCount(t, r, issue, "305d47c9-89ee-55be-8799-b8af898d4e20", "fixture/unknown", 5)
+	r.heldOutbox.hold(issue, record.OutboxKindStepRecord)
+	r.restartWith(func() {
+		mode.Store(http.StatusServiceUnavailable)
+		tag, err := r.st.Pool().Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)
+			where project = $2 and issue = $3 and id = $4 and agent = $5`, record.LateCountKept.Seconds()+1,
+			count.Project, issue, count.Record.ID, count.Record.Agent)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("age the exact pending row: %s, error %v", tag, err)
+		}
+	})
+	if got := testwait.Receive(t, "the recovery read during outage", responses); got != http.StatusServiceUnavailable {
+		t.Fatalf("recovery HTTP status = %d, want an outage", got)
+	}
+	testwait.WithinPolling(t, 4*time.Second, 20*time.Millisecond, "recovery to keep the outage retry", func() bool {
+		return strings.Contains(r.logs.String(), "could not recover delivered legacy step ends; retrying")
+	})
+	if count.pending(t, r) != 1 || len(count.amendments(t, r)) != 0 || count.step(t, r).Answers != nil {
+		t.Fatal("an outage changed the exact pending row or credited a count")
+	}
+	mode.Store(http.StatusOK)
+	for testwait.Receive(t, "the successful empty step read", responses) != http.StatusOK {
+	}
+	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return count.pending(t, r) == 0 }) {
+		t.Fatalf("successful empty step read left the expired pending count for %s launch 2 on a quiet daemon", count.Record.ID)
+	}
+	r.restart()
+	if count.pending(t, r) != 0 || len(count.amendments(t, r)) != 0 {
+		t.Fatal("a second quiet startup restored the discarded row or wrote an amendment")
+	}
+	if got := count.step(t, r); got.Answers != nil || got.EndedAt == nil || !got.EndedAt.Equal(count.endedAt) {
+		t.Fatalf("original Dispatch step after two quiet startups = %+v, want the original end and unknown calls", got)
+	}
+}
+
+func deliveredRecoveryRig(t *testing.T, issues int, respond func(http.ResponseWriter, *http.Request) bool) *ownerStepsRig {
+	t.Helper()
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	origin, err := url.Parse(board.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(origin)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !respond(w, req) {
+			forward.ServeHTTP(w, req)
+		}
+	}))
+	t.Cleanup(proxy.Close)
+	board.acceptProofsAt(proxy.URL)
+	return newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, issues, config.Project{}, func(r *ownerStepsRig) {
+		r.cfg.DispatchURL = proxy.URL
+		r.tune = func(o *overrides) { o.outboxSweep = 20 * time.Millisecond }
+	})
+}
+
+type deliveredRecoveryCount struct {
+	record.LateCount
+	model   string
+	endedAt time.Time
+}
+
+func seedDeliveredRecoveryCount(t *testing.T, r *ownerStepsRig, issue, id, model string, calls uint64) deliveredRecoveryCount {
+	t.Helper()
+	r.on(issue)
+	worker := r.worker(claim.RoleArchitect)
+	if got := r.d.claim(worker.token).Generation; got != 2 {
+		t.Fatalf("%s's original worker is generation %d, want generation 2", issue, got)
+	}
+	end := time.Now().UTC().Truncate(time.Microsecond).Add(600 * time.Nanosecond)
+	start := end.Add(-time.Minute)
+	identity := record.StepRecord{ID: id, Task: "default", Step: 1, Kind: "step", Role: "architect",
+		Type: "implementation", Agent: string(worker.token), Generation: 1}
+	ended := identity
+	ended.StartedAt, ended.EndedAt, ended.Result = &start, &end, new("passed")
+	count := deliveredRecoveryCount{LateCount: record.LateCount{Project: r.cfg.Project, Issue: issue, StartedAt: start, Record: identity,
+		Spans: []record.CountSpan{{SetModel: model, Start: &shimwire.Totals{Read: 1, SetModel: model,
+			Counts: []shimwire.ModelCount{{Model: model, Calls: 2}}}}},
+		Awaits: []record.AwaitedEnd{{Span: 0, Generation: 2}}}, model: model, endedAt: end}
+	row := mustOutboxRow(t, issue, ended, end)
+	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.KeepLateCount(ctx, tx, count.LateCount); err != nil {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, row)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, 8*time.Second, 20*time.Millisecond, "the original end to reach Dispatch and leave no outbox row", func() bool {
+		got := count.step(t, r)
+		return got.EndedAt != nil && got.EndedAt.Equal(end) && len(count.amendments(t, r)) == 0
+	})
+	if got := count.step(t, r); got.Answers != nil || got.Agent != identity.Agent || count.pending(t, r) != 1 {
+		t.Fatalf("original step = %+v, want its exact binding and unknown calls with a pending count", got)
+	}
+	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.KeepFinal(ctx, tx, record.LaunchKey{Claim: worker.token, Generation: 2}, record.LaunchRead{At: end,
+			Totals: shimwire.Totals{Read: 2, SetModel: model, Counts: []shimwire.ModelCount{{Model: model, Calls: 2 + calls}}}}, "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func (c deliveredRecoveryCount) amendments(t *testing.T, r *ownerStepsRig) []record.StepRecord {
+	t.Helper()
+	rows, err := r.st.Pool().Query(t.Context(), `select payload from outbox where issue = $1 and kind = 'step_record' and payload->>'id' = $2`,
+		c.Issue, c.Record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[record.StepRecord])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func (c deliveredRecoveryCount) pending(t *testing.T, r *ownerStepsRig) int {
+	t.Helper()
+	var pending int
+	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from step_late_counts where project = $1 and issue = $2 and id = $3 and agent = $4`,
+		c.Project, c.Issue, c.Record.ID, c.Record.Agent).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	return pending
+}
+
+func (c deliveredRecoveryCount) step(t *testing.T, r *ownerStepsRig) stepRecordRead {
+	t.Helper()
+	read, err := r.readStepsOf(c.Issue)
+	if err != nil || read.Issue != c.Issue {
+		t.Fatalf("read %s's original step: issue %q, error %v", c.Issue, read.Issue, err)
+	}
+	for _, step := range read.records() {
+		if step.ID == c.Record.ID {
+			return step
+		}
+	}
+	return stepRecordRead{}
+}
+
+func (c deliveredRecoveryCount) requireAmendment(t *testing.T, r *ownerStepsRig, calls uint64) {
+	t.Helper()
+	got := c.amendments(t, r)
+	want := []record.ModelCalls{{Model: c.model, Calls: calls}}
+	if len(got) != 1 || got[0].Agent != c.Record.Agent || got[0].Generation != c.Record.Generation || got[0].Answers == nil ||
+		!slices.Equal(*got[0].Answers, want) || c.pending(t, r) != 0 {
+		t.Fatalf("the exact step %s has corrections %+v and %d pending rows, want one amendment with %v and no pending row", c.Record.ID, got, c.pending(t, r), want)
+	}
+}
+
+func TestDeliveredEndRecoveryKeepsCountsWithoutAnExpiredProvenAbsence(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name  string
+		stale bool
+	}{
+		{name: "successful empty read before expiry"},
+		{name: "duplicate matching end after expiry", stale: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			board := startScratchDispatchOn(t, scratchDispatchOptions{})
+			r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), board, 1, config.Project{}, func(r *ownerStepsRig) {
+				r.tune = func(o *overrides) { o.outboxSweep = 20 * time.Millisecond }
+			})
+			count := seedDeliveredRecoveryCount(t, r, r.issues[0].key, "805d47c9-89ee-55be-8799-b8af898d4e20", "fixture/preserved", 3)
+			r.heldOutbox.hold(count.Issue, record.OutboxKindStepRecord)
+			client := dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil))
+			ends, err := client.IssueStepEnds(t.Context(), count.Issue)
+			if err != nil || len(ends) != 1 || ends[0].ID != count.Record.ID || ends[0].EndedAt == nil || !ends[0].EndedAt.Equal(count.endedAt) {
+				t.Fatalf("read back the exact original end: records = %+v, error = %v", ends, err)
+			}
+			var answer []dispatch.StepEnd
+			if tt.stale {
+				tag, err := r.st.Pool().Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)
+					where project = $2 and issue = $3 and id = $4 and agent = $5`, record.LateCountKept.Seconds()+1,
+					count.Project, count.Issue, count.Record.ID, count.Record.Agent)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("age the exact pending row: %s, error %v", tag, err)
+				}
+				answer = []dispatch.StepEnd{ends[0], ends[0]}
+			}
+			cfg := engineConfig(r.cfg, "", nil)
+			cfg.RecoverDeliveredEnds = true
+			recovery := &workflowRuntime{pool: r.st.Pool(), dispatch: recoveryStepEndReply{client, answer}, dispatchProject: r.cfg.Project,
+				log: quietLogger(), engine: workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)}
+			err = recovery.recoverDeliveredLateCounts(t.Context())
+			if pending, amendments := count.pending(t, r), count.amendments(t, r); pending != 1 || len(amendments) != 0 {
+				t.Fatalf("first read left %d pending rows and %d amendments, want one exact pending count and no amendments (recovery returned %v)", pending, len(amendments), err)
+			}
+			recovery.dispatch = client
+			if err := recovery.recoverDeliveredLateCounts(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			count.requireAmendment(t, r, 3)
+		})
+	}
+}
+
+type recoveryStepEndReply struct {
+	*dispatch.HTTPClient
+	ends []dispatch.StepEnd
+}
+
+func (r recoveryStepEndReply) IssueStepEnds(context.Context, string) ([]dispatch.StepEnd, error) {
+	return r.ends, nil
+}
