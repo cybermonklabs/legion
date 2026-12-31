@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -124,6 +125,8 @@ type idleRigOptions struct {
 	Parents                  map[string]string
 	reviewedPulls            []string
 	StageBound               time.Duration
+	// MergingRole names the role whose task merges its issue's pull request in each plan selectTaskPlans holds.
+	MergingRole claim.Role
 }
 
 type idleRigSeed struct {
@@ -213,6 +216,10 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		kube: newIssueSandboxAPI(), kubeconfigs: map[*issueSandboxAPI]string{}, agents: newIdleRigAgents(t, pool),
 		listener: listener, records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, options: options,
 		streamSocket: streamSocket, apiSocket: apiSocket}
+	board.publish = func(subject, eventID, dedupeKey, payload string) error {
+		_, err := rig.publishEnvelope(subject, "dispatch", eventID, dedupeKey, payload)
+		return err
+	}
 	rig.pods = newIdleRigPods(t, func(string, string) (string, bool, bool) { return rig.address(), false, true },
 		cfg.Runtime.Kubernetes.SessionStore.Database,
 		func(context.Context, sessionproxy.Signer) (sessionproxy.Dialer, error) {
@@ -224,6 +231,10 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	}
 	if options.workspaces {
 		rig.work = newIdleRigWorkspaces(t, keys)
+		rig.pods.workspaceOf = func(pod string) (string, bool) {
+			live, ok := rig.work.running(pod)
+			return live.dir, ok
+		}
 		rig.agents.setWorkspaces(func(pod string) (idleRigWorkspaceAnswer, bool) {
 			for _, seeded := range rig.issues {
 				if seeded.key == pod {
@@ -267,6 +278,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		}
 		rig.issues = append(rig.issues, rig.seed(seed, keys[i], i, tree))
 	}
+	rig.selectTaskPlans()
 	if options.controllerPlan != nil {
 		rig.agents.setPlan(idleRigControllerPod, string(claim.RoleController), *options.controllerPlan)
 	}
@@ -448,7 +460,7 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 	if !root {
 		tree, above = parent, &parent
 	}
-	r.board.place(key, "in_progress", parent, root)
+	r.board.create(key, "in_progress", parent, root)
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
 	if err != nil {
@@ -463,13 +475,10 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 		}, phase.Implementing); err != nil {
 			return err
 		}
-		if !root {
-			return nil
-		}
 		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now()}); err != nil {
 			return err
 		}
-		if !seed.pull {
+		if !root || !seed.pull {
 			return nil
 		}
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -973,6 +982,73 @@ func (r *idleWakeRig) childrenOf(parents map[string]string, parent idleRigIssue)
 	return children
 }
 
+// selectTaskPlans holds in Dispatch, for each seeded issue, the plan an owner selected for the phase the rig seeds it
+// in. Since #13801 the daemon gives a phase worker no step from its claim (workflow/catch_up.go claimReady) and starts
+// it only for a task of the issue's selected plan (task_reconcile.go taskgraph.Decide, task_launch.go
+// launchSelectedTask), so each role the seed launches but the architect has its task: its agent is the role, so the
+// task launches the seeded claim (task_launch.go runSelectedTask: claim.AgentToken of the role is claim.NewToken), and
+// its type is the role's type in the deployment, as the daemon's default plan types it (workflow_configuration.go).
+// The daemon still starts the architect from its claim. A parent's plan delegates to each child a task that binds it
+// (child_issue), and the parent's own tasks need those delegations, so no role of the parent works while a child is
+// open.
+func (r *idleWakeRig) selectTaskPlans() {
+	r.t.Helper()
+	roles := r.cfg.Deployment().Roles
+	for _, issue := range r.issues {
+		tasks := []dispatch.WorkflowTask{}
+		needs := []string{}
+		for i, child := range r.childrenOf(r.options.Parents, issue) {
+			id := fmt.Sprintf("child-%d", i+1)
+			needs = append(needs, id)
+			tasks = append(tasks, dispatch.WorkflowTask{ID: id, Role: string(child.role), Type: string(roles[string(child.role)].Type),
+				Needs: []string{}, ChildIssue: child.key, Merges: new(false)})
+		}
+		for _, role := range issue.roles {
+			if role == claim.RoleArchitect {
+				continue
+			}
+			tasks = append(tasks, dispatch.WorkflowTask{ID: string(role), BlockID: string(role), Role: string(role), Agent: string(role),
+				Type: string(roles[string(role)].Type), Needs: slices.Clone(needs), Merges: new(role == r.options.MergingRole)})
+		}
+		if len(tasks) > len(needs) {
+			r.board.selectTaskPlan(issue.key, tasks)
+		}
+	}
+}
+
+// reportTask stands the role of issue as done with its task: the board holds the report its worker sends at the
+// issue's head (liveDispatch.reportTask) and publishes its events as Dispatch's broker does, and the daemon drops the
+// task's delivery. Only that report lets another delivery reach the worker: the claim keeps its task-launch delivery
+// for the life of the launch and refuses every other delivery while it does (supervise/delivery.go:396-397,
+// 1612-1614). The daemon reads the issue's workflow on each Dispatch notification of the issue (task_reconcile.go
+// reconcile), and drops a confirmed task delivery whose attempt's report stands once its worker is out of a turn
+// (task_launch_delivery.go:37-52). So the report waits until the claim is idle with its role's own taken task, and
+// the wait after it reads the drop itself: the claim holds no delivery. Each wait, and the board's report, fails t, the
+// subtest that reports, not the test that built the rig.
+func (r *idleWakeRig) reportTask(t *testing.T, issue idleRigIssue) {
+	t.Helper()
+	token := r.token(issue)
+	idleRigEventually(t, fmt.Sprintf("the %s of %s idle with its own taken task, to report it", issue.role, issue.key), func() bool {
+		c, ok := r.claimsByToken()[token]
+		return ok && c.Pending != nil && idleRigNoUntakenTask(c, issue, issue.role) && claimHeldIn(c, supervise.StateIdle, r.api.stored(token))
+	})
+	receipt := r.board.reportTask(t, issue.key, string(issue.role), idleRigHead(issue.key))
+	idleRigEventually(t, fmt.Sprintf("the daemon dropping the delivery of the %s task of %s, whose report %s Dispatch holds", issue.role, issue.key, receipt.ID), func() bool {
+		c, ok := r.claimsByToken()[token]
+		return ok && c.Pending == nil
+	})
+}
+
+// awaitChildrenWait checks that no role of a parent works while its children are open. The parent's selected plan
+// delegates a task to each child (child_issue), and its own tasks need those delegations. Such a parent holds no
+// awaiting_children phase: its plan is no positional plan, so admission reads no legacy child wait for it and drops
+// the implicit one (admit/admit.go:223-229, 3013-3015; record/children_first.go:265-270), and Dispatch holds no task
+// of the parent ready until each child closes (envoy dispatch/workflowstore task_dependency_graph.go:237-238 and
+// task_dependency_results.go:239-243, 255-258). Each custody change of a child's task (its take, close or open) sends
+// the parent a task dependency wake (envoy dispatch/outbox/publisher.go:1436-1451), and the daemon reloads the parent
+// on it (intake/task_issue.go:987-999). So the check waits for a read of the parent's workflow after the latest custody
+// change of each child, then finds that the daemon asked to take no task of the parent, granted or refused, and that
+// no role of it registered and no pod or Sandbox of it exists.
 func (r *idleWakeRig) awaitChildrenWait(parent idleRigIssue, children []idleRigIssue) {
 	r.t.Helper()
 	defer func() {
@@ -984,26 +1060,24 @@ func (r *idleWakeRig) awaitChildrenWait(parent idleRigIssue, children []idleRigI
 	for _, child := range children {
 		keys = append(keys, child.key)
 	}
-	var read *record.Issue
-	idleRigEventually(r.t, "the parent "+parent.key+" standing in awaiting_children on its open children "+strings.Join(keys, ", ")+", or a role of it registering", func() bool {
-		if r.agents.role(parent.key, string(parent.role)).Registered > 0 {
-			return true
-		}
-		read = readIssue(r.t, r.pool, parent.key)
-		return read.Phase == phase.AwaitingChildren && read.ChildrenWait != nil
+	if _, planned := r.board.taskWorkReads(parent.key); !planned {
+		r.t.Fatalf("the board holds no task plan of the parent %s, so no plan of it delegates to its children %v", parent.key, keys)
+	}
+	idleRigEventually(r.t, fmt.Sprintf("a read of the workflow of the parent %s after the latest custody change of each of its open children %s, whose tasks need them, or a role of it registering",
+		parent.key, strings.Join(keys, ", ")), func() bool {
+		return r.agents.role(parent.key, string(parent.role)).Registered > 0 || r.board.readSinceChildChanges(parent.key, keys)
 	})
 	if seen := r.agents.role(parent.key, string(parent.role)); seen.Registered > 0 {
 		r.t.Fatalf("the parent %s ran its %s (%d registrations, session %q) while its children %v are open: a parent with an open child starts no phase and no role of it works (dispatch://INFRA-3320 R9)",
 			parent.key, parent.role, seen.Registered, seen.Session, keys)
 	}
-	for _, key := range keys {
-		if !slices.Contains(read.ChildrenWait.Children, key) {
-			r.t.Fatalf("the parent %s waits in awaiting_children on the children %v, want each of its open children %v", parent.key, read.ChildrenWait.Children, keys)
-		}
+	if takes := r.board.taskTakes(parent.key); takes != 0 {
+		r.t.Fatalf("the daemon asked %d times to take a task of the parent %s while its children %v are open: a parent with an open child starts no phase and no role of it works (dispatch://INFRA-3320 R9)",
+			takes, parent.key, keys)
 	}
 	if r.kube.pod(parent.pod) || r.kube.sandbox(parent.pod) != nil {
-		r.t.Fatalf("the parent %s waits in awaiting_children on %v and has a pod (%t) or a Sandbox (%t): no role of a waiting parent works (dispatch://INFRA-3320 R9)",
-			parent.key, keys, r.kube.pod(parent.pod), r.kube.sandbox(parent.pod) != nil)
+		r.t.Fatalf("the parent %s has a pod (%t) or a Sandbox (%t) while its children %v are open: no role of a waiting parent works (dispatch://INFRA-3320 R9)",
+			parent.key, r.kube.pod(parent.pod), r.kube.sandbox(parent.pod) != nil, keys)
 	}
 }
 
@@ -1017,6 +1091,55 @@ func (r *idleWakeRig) diagnose() string {
 
 func idleRigWorking(c api.OperatorClaim) bool {
 	return claimHeldIn(c, supervise.StateReady, nil) || claimHeldIn(c, supervise.StateWorking, nil)
+}
+
+// idleRigNoUntakenTask says whether the claim of an issue's role holds no task its role has not taken: no delivery,
+// or the confirmed delivery of this role's own task of this issue, whose first line names the task, the issue and the
+// role (task_launch_brief.go:52). It reads the task key as the role, as selectTaskPlans keys each role's task.
+// A task worker keeps its task-launch delivery Pending after it confirms it ((*Machine).settle, supervise/delivery.go:1612-1614).
+func idleRigNoUntakenTask(c api.OperatorClaim, issue idleRigIssue, role claim.Role) bool {
+	if c.Pending == nil {
+		return true
+	}
+	first, _, _ := strings.Cut(c.Pending.Task, "\n")
+	return c.Pending.ConfirmedAt != nil && first == fmt.Sprintf("Work on task %s of %s as %s.", role, issue.key, role)
+}
+
+func TestIdleRigNoUntakenTaskReadsOnlyTheRolesOwnTakenTask(t *testing.T) {
+	t.Parallel()
+	issue := idleRigIssue{key: "T-1"}
+	confirmed := time.Date(2026, 12, 31, 1, 0, 0, 0, time.UTC)
+	// brief renders a task launch's text as the daemon does (renderTaskLaunchBrief, task_launch_brief.go:45-54) for the
+	// role's task of key. The task key is the role: idleRigNoUntakenTask assumes it, as selectTaskPlans sets it.
+	brief := func(key string, role claim.Role) string {
+		t.Helper()
+		c := taskTextOf(string(role))
+		c.snapshot = dispatch.WorkflowSnapshot{Issue: key}
+		c.attempt = dispatch.WorkflowAttempt{Definition: dispatch.WorkflowTask{Role: string(role)}}
+		c.launch = store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: key, Task: string(role)}}
+		text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{})
+		if err != nil {
+			t.Fatalf("render the %s task text of %s: %v", role, key, err)
+		}
+		return text
+	}
+	own := brief(issue.key, claim.RoleImplementer)
+	for _, tc := range []struct {
+		name    string
+		pending *api.DeliveryView
+		want    bool
+	}{
+		{"no delivery", nil, true},
+		{"its own task, taken", &api.DeliveryView{Task: own, ConfirmedAt: &confirmed}, true},
+		{"its own task, not taken", &api.DeliveryView{Task: own}, false},
+		{"another role's task, taken", &api.DeliveryView{Task: brief(issue.key, claim.RoleReviewer), ConfirmedAt: &confirmed}, false},
+		{"its role's task of another issue, taken", &api.DeliveryView{Task: brief("T-10", claim.RoleImplementer), ConfirmedAt: &confirmed}, false},
+		{"a phase prompt, taken", &api.DeliveryView{Task: "Continue Workflow. Issue: T-1. Phase: implementing.", ConfirmedAt: &confirmed}, false},
+	} {
+		if got := idleRigNoUntakenTask(api.OperatorClaim{Pending: tc.pending}, issue, claim.RoleImplementer); got != tc.want {
+			t.Errorf("%s: idleRigNoUntakenTask = %t, want %t", tc.name, got, tc.want)
+		}
+	}
 }
 
 func idleRigRunningWord(state string) bool { return state == string(api.ClaimRunning) }
@@ -1064,25 +1187,30 @@ func (r *idleWakeRig) awaitResumed(issue idleRigIssue, registrations int) {
 
 func (r *idleWakeRig) publish(subject, source, eventID, payload string) uint64 {
 	r.t.Helper()
-	data, err := json.Marshal(map[string]any{
-		"event_id": eventID, "source": source, "source_event_id": eventID + "-source", "topic": subject,
-		"dedupe_key": eventID, "issued_at": time.Now().UnixMilli(), "payload_summary": "idle rig event",
-		"payload": payload, "trace_id": eventID + "-trace",
-	})
-	if err != nil {
-		r.t.Fatalf("encode the %s envelope: %v", subject, err)
-	}
-	ack, err := r.js.Publish(context.Background(), subject, data)
+	sequence, err := r.publishEnvelope(subject, source, eventID, eventID, payload)
 	if err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
 	}
-	return ack.Sequence
+	return sequence
 }
 
-func (r *idleWakeRig) publishDispatch(subject string, event map[string]any) {
-	r.t.Helper()
-	stored, eventID := r.board.storeNext(event)
-	r.publish(subject, "dispatch", eventID, string(stored))
+// publishEnvelope sends payload on subject in the envelope a broker publisher sends, keyed for deduplication by
+// dedupeKey, and answers the stream sequence the broker stored it at. Dispatch gives each task dependency wake it
+// derives from one event that event's id and a dedupe key of its own (envoy dispatch/outbox/publisher.go:1655-1672).
+func (r *idleWakeRig) publishEnvelope(subject, source, eventID, dedupeKey, payload string) (uint64, error) {
+	data, err := json.Marshal(map[string]any{
+		"event_id": eventID, "source": source, "source_event_id": eventID + "-source", "topic": subject,
+		"dedupe_key": dedupeKey, "issued_at": time.Now().UnixMilli(), "payload_summary": "idle rig event",
+		"payload": payload, "trace_id": eventID + "-trace",
+	})
+	if err != nil {
+		return 0, fmt.Errorf("encode the %s envelope: %w", subject, err)
+	}
+	ack, err := r.js.Publish(context.Background(), subject, data)
+	if err != nil {
+		return 0, err
+	}
+	return ack.Sequence, nil
 }
 
 func (r *idleWakeRig) logged(msg string, attributes map[string]string) int {
