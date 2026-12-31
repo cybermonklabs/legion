@@ -4,6 +4,7 @@ package claudecode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -31,6 +32,9 @@ const (
 // the environment of the role, to which the package adds its own variables. Directory is the
 // directory that the agent works in.
 //
+// ModelRoute is the part of the model route that Claude Code reads as settings. Environment holds the
+// rest of it: both come from claudelaunch.PrepareModelRouteOfRole.
+//
 // ConfigDir is Claude Code's own directory, which holds the conversation and the skills of the role.
 // Temporary is a private directory for sockets and temporary files. Its path is short, because
 // Claude Code puts sockets below it. Socket is the path of the agent's socket.
@@ -42,6 +46,7 @@ type Settings struct {
 	Adapter     []string
 	Claude      string
 	Environment []string
+	ModelRoute  claudelaunch.ModelRouteSettings
 	Directory   string
 	ConfigDir   string
 	Temporary   string
@@ -85,7 +90,7 @@ func (c *Claude) Command() agentrun.Command {
 	env := slices.DeleteFunc(slices.Clone(c.settings.Environment), func(entry string) bool {
 		return strings.HasPrefix(entry, claudebridge.InboxVariable+"=")
 	})
-	env = append(claudelaunch.HoldModelRoute(env), claudelaunch.Environment(c.settings.ConfigDir)...)
+	env = append(env, claudelaunch.Environment(c.settings.ConfigDir)...)
 	return agentrun.Command{
 		Argv: c.settings.Adapter,
 		Environment: append(env,
@@ -149,6 +154,12 @@ func (c *Claude) meta() map[string]any {
 	}
 	if c.settings.Model != "" {
 		options["model"] = c.settings.Model
+	}
+	switch route := c.settings.ModelRoute; {
+	case route.File != "":
+		options["settings"] = route.File
+	case route.Inline != "":
+		options["settings"] = json.RawMessage(route.Inline)
 	}
 	return map[string]any{
 		"systemPrompt": map[string]any{"append": c.roleText},

@@ -43,7 +43,7 @@ func TestTheProgramGetsTheSocketPathTheRoleSees(t *testing.T) {
 	command := shimwire.LauncherStart{Generation: 7, Agent: &shimwire.LauncherAgentOrder{
 		Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleTextFile: filepath.Join(role, "role.md"),
 	}}
-	settings, program, err := m.agentSettings(command, []string{"XDG_STATE_HOME=" + state}, dir, "")
+	settings, program, err := m.agentSettings(t.Context(), command, []string{"XDG_STATE_HOME=" + state}, dir, "", nil)
 	if err != nil {
 		t.Fatalf("the launcher does not read the text of the role in its own view: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestTheProgramGetsTheSocketPathTheRoleSees(t *testing.T) {
 		t.Errorf("the runner listens at %s, want the launcher's own path %s", settings.Socket, filepath.Join(dir, agentSocketFile))
 	}
 	command.Agent.RoleTextFile = generationDir(filepath.Join("/var/run/legion", RolePrivateDir), 8) + "/role.md"
-	if _, _, err := m.agentSettings(command, []string{"XDG_STATE_HOME=" + state}, dir, ""); err == nil {
+	if _, _, err := m.agentSettings(t.Context(), command, []string{"XDG_STATE_HOME=" + state}, dir, "", nil); err == nil {
 		t.Error("a start whose text of the role lies outside this role's own files of this generation was taken")
 	}
 	environment := program.Command().Environment
@@ -81,9 +81,9 @@ func TestTheOrderNamesTheProgram(t *testing.T) {
 	}
 	for _, name := range offered {
 		home := homes[name]
-		_, program, err := m.agentSettings(shimwire.LauncherStart{Generation: 7, Argv: []string{"/opt/" + name}, Agent: &shimwire.LauncherAgentOrder{
+		_, program, err := m.agentSettings(t.Context(), shimwire.LauncherStart{Generation: 7, Argv: []string{"/opt/" + name}, Agent: &shimwire.LauncherAgentOrder{
 			Program: name, Role: "tester", RoleTextFile: role,
-		}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}, dir, "postgres://unused")
+		}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}, dir, "postgres://unused", nil)
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
 			continue
@@ -93,9 +93,9 @@ func TestTheOrderNamesTheProgram(t *testing.T) {
 			t.Errorf("%s starts with %+v", name, command)
 		}
 	}
-	if _, _, err := m.agentSettings(shimwire.LauncherStart{Generation: 7, Agent: &shimwire.LauncherAgentOrder{
+	if _, _, err := m.agentSettings(t.Context(), shimwire.LauncherStart{Generation: 7, Agent: &shimwire.LauncherAgentOrder{
 		Program: "another", Role: "tester", RoleTextFile: role,
-	}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state}, dir, ""); err == nil || !strings.Contains(err.Error(), `"another"`) {
+	}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state}, dir, "", nil); err == nil || !strings.Contains(err.Error(), `"another"`) {
 		t.Errorf("a program that the launcher does not know: %v, want an error that names it", err)
 	}
 }
@@ -110,10 +110,10 @@ func TestCodexGetsItsModelAndItsConversationFromTheOrder(t *testing.T) {
 	rollout := filepath.Join("sessions", "2026", "12", "31", "rollout-2026-12-31T00-41-25-"+codexThread+".jsonl")
 	old := filepath.Join(t.TempDir(), rollout)
 	write(t, old, "{}\n", time.Now())
-	_, program, err := m.agentSettings(shimwire.LauncherStart{Generation: 7, Argv: []string{"/opt/codex-acp"}, Agent: &shimwire.LauncherAgentOrder{
+	_, program, err := m.agentSettings(t.Context(), shimwire.LauncherStart{Generation: 7, Argv: []string{"/opt/codex-acp"}, Agent: &shimwire.LauncherAgentOrder{
 		Program: shimwire.AgentProgramCodex, Role: "tester", RoleTextFile: role, Conversation: codexThread, ConversationFile: old,
 		Model: "gpt-example", Effort: "xhigh", ModelGateway: &shimwire.LauncherModelGateway{URL: "https://models.example/v1", TokenFile: "/run/token"},
-	}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state}, dir, "")
+	}}, []string{"HOME=" + state, "XDG_STATE_HOME=" + state}, dir, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

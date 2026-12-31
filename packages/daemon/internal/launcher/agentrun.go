@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -231,6 +232,23 @@ func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	}); err != nil {
 		return fmt.Errorf("%w: %s", err, said.text())
 	}
+	return nil
+}
+
+// modelRoute gives Claude Code the model route of the role. The file of its settings lies in dir, the
+// private directory of the generation, which the next start clears.
+func (h *agentHost) modelRoute(ctx context.Context, claude *claudecode.Settings, dir string) error {
+	run := func(ctx context.Context, argv, env []string) error {
+		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: claude.Directory})
+	}
+	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, claude.Environment, dir, run)
+	if err != nil {
+		return err
+	}
+	if route.File != "" {
+		route.File = filepath.Join(claude.Temporary, filepath.Base(route.File))
+	}
+	claude.ModelRoute, claude.Environment = route, env
 	return nil
 }
 
@@ -531,8 +549,11 @@ func (m *manager) clientsSocket() string {
 }
 
 // agentSettings gives the run's settings and its program. sessions is the URL by which the launcher itself
-// reaches the session database of this generation, or empty where it serves none.
-func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, dir, sessions string) (agentrun.Settings, agentrun.Program, error) {
+// reaches the session database of this generation, or empty where it serves none. host runs a command as the
+// role, for a program whose model key a command prints.
+func (m *manager) agentSettings(
+	ctx context.Context, command shimwire.LauncherStart, env []string, dir, sessions string, host *agentHost,
+) (agentrun.Settings, agentrun.Program, error) {
 	order := command.Agent
 	env = agentEnvironment(env)
 	state := shimwire.EnvValue(env, "XDG_STATE_HOME")
@@ -590,7 +611,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	var program agentrun.Program
 	switch order.Program {
 	case shimwire.AgentProgramClaudeCode:
-		program, err = claudecode.Prepare(claudecode.Settings{
+		claude := claudecode.Settings{
 			Adapter:     command.Argv,
 			Claude:      order.Executable,
 			Environment: env,
@@ -602,7 +623,11 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			Model:       order.Model,
 			Plugins:     order.PluginDirs,
 			ToolServers: servers,
-		})
+		}
+		if err := host.modelRoute(ctx, &claude, dir); err != nil {
+			return agentrun.Settings{}, nil, err
+		}
+		program, err = claudecode.Prepare(claude)
 	case shimwire.AgentProgramCodex:
 		var gateway codex.Gateway
 		if order.ModelGateway != nil {
@@ -716,11 +741,11 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		return fmt.Errorf("open the agent's login: %w", err)
 	}
 	active.agentSecrets = active.login.Identity()
-	settings, program, err := m.agentSettings(command, env, dir, active.sessions)
+	host := &agentHost{m: m, generation: command.Generation, active: active}
+	settings, program, err := m.agentSettings(life, command, env, dir, active.sessions, host)
 	if err != nil {
 		return err
 	}
-	host := &agentHost{m: m, generation: command.Generation, active: active}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
 	running = true
