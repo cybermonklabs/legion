@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  The Go `cipherclient` package trades a broker credential for every identity the TypeScript
+  `@legion/cipher-client` trades, the device login and the pane identity among them, so a Go
+  program and a Bun program on one machine take the same credential the same way. Go reads and
+  refreshes a device login that `dispatch login --device` made, in the same file and under the
+  same lock, and stops at once when the broker ends or replaces that login instead of retrying.
+  It also reads the `dispatch` command's token files (`DISPATCH_BROKER_TOKEN_FILE` and
+  `DISPATCH_BROKER_DPOP_KEY_FILE`) and keeps each session's credential only under
+  `$XDG_RUNTIME_DIR/legion/tokens`. `agent-secrets`, `agent-secrets-helper` and `envoy-probe`
+  refuse `AGENT_SECRETS_MACHINE_IDENTITY=pane` or `device-login` at start and say why, since they
+  prove each trade with a key of their own.
+time: 2026-12-31T00:38:19Z
