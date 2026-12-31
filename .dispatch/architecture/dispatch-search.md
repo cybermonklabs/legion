@@ -3,6 +3,7 @@ title: Dispatch search
 parent: dispatch-server
 depends_on:
   contracts: build
+  dispatch-api: build
   dispatch-asks: build
   dispatch-asks-rows: build
   dispatch-documents: build
