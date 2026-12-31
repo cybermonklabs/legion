@@ -32,6 +32,7 @@ internal/dispatch/api/core.(*Server).repairIssueAsksUnderSchema
 internal/dispatch/api/core.(*Server).respondWithExistingExternalIssue
 internal/dispatch/api/core.(*Server).storeArtifact
 internal/dispatch/api/core.(*Server).writeIssueTransaction
+internal/dispatch/api/core.waitRankOrderOwners
 internal/dispatch/api/delivery.(*GateReader).confirmJoinedApproval
 internal/dispatch/api/delivery.(*GateReader).recordLandedTaskCarry
 internal/dispatch/api/delivery.(*GateReader).recordTaskCarry
