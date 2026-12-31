@@ -29,7 +29,7 @@ const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried,
  coalesce(s.verdict,''), s.halves, s.started_at, coalesce(s.started_mode,''), s.ended_at, coalesce(s.ended_mode,''), ` + stagingPassedAtSQL + `, s.tested_at, s.refs_deleted_at, s.consumed_halves, s.tester,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
- 'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'BuildReadAt',p.build_read_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
+ 'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'BuildReadAt',p.build_read_at,'WaitedAt',p.waited_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb,'TimedOut',p.timed_out,
  'Cancelled',(select jsonb_agg(c.work order by c.work) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
  'CancelReason',coalesce(p.cancel_reason,(select 'outside_cancel' from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n limit 1)),
  'CancelNamed',p.cancel_named_pull_requests`

@@ -26,6 +26,7 @@ func CheckProducer() mergewindow.AdmissionProducer {
 type IssueResults struct {
 	Read               bool
 	DependsOnCI        bool
+	RestOnCI           []string
 	AcceptanceRequired bool
 	AcceptancePassed   bool
 	Failing            []string

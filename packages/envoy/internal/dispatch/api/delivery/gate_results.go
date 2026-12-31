@@ -471,7 +471,10 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) {
 			continue
 		}
-		results.DependsOnCI = results.DependsOnCI || restsOnCI(check)
+		if restsOnCI(check) {
+			results.DependsOnCI = true
+			results.RestOnCI = append(results.RestOnCI, check.BlockID)
+		}
 		if !known {
 			results.Failing = append(results.Failing, check.BlockID)
 			continue

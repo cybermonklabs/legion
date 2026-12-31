@@ -32,6 +32,7 @@ type landing struct {
 	reads  LandReads
 	writes LandWrites
 	s      Staging
+	now    time.Time
 	merged map[string]bool
 }
 
@@ -41,11 +42,11 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 		return false, err
 	}
 	_, err = b.WindowLease(ctx, func(ctx context.Context) error {
-		current, _, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
+		current, now, found, err := b.Stagings.InFlightStaging(ctx, s.Repo)
 		if err != nil || !found || current.ID != s.ID {
 			return err
 		}
-		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current}).step(ctx)
+		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current, now: now}).step(ctx)
 	})
 	return false, err
 }
@@ -414,10 +415,29 @@ func (l *landing) failFrom(ctx context.Context, reason string, cause error, left
 // landing's failure are one write: after a stop between two writes, the next pass would find the
 // departure and fail the landing, also where the member is ready again.
 func (l *landing) failFor(ctx context.Context, member Member, head, reason string, cause error, named []int) error {
+	return l.failFrom(ctx, reason, cause, l.notReadyLeft(member, head, reason, named))
+}
+
+type landingRefusal struct {
+	member Member
+	named  []int
+	fact   string
+	cause  error
+}
+
+func (l *landing) failForAll(ctx context.Context, unready []landingRefusal, prs map[int]mergewindow.PullRequest) error {
+	lefts := make([]StagingLeft, len(unready))
+	for i, u := range unready {
+		lefts[i] = l.notReadyLeft(u.member, prs[u.member.Number].Head, u.fact, u.named)
+	}
+	return l.failFrom(ctx, unready[0].fact, unready[0].cause, lefts...)
+}
+
+func (l *landing) notReadyLeft(member Member, head, reason string, named []int) StagingLeft {
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
 	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
-	return l.failFrom(ctx, reason, cause, left)
+	return left
 }
 
 func (l *landing) rollback(ctx context.Context, waiting bool, reason string) error {
