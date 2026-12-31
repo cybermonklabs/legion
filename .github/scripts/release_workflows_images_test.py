@@ -285,7 +285,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         check_listener_smoke_source(WORKFLOWS, self.work)
 
     def test_listener_contract_generation_uses_the_selected_sources_script(self):
-        job = load_workflow("release.yaml")["jobs"]["envoy_image_build"]
+        job = run_job("release.yaml", "envoy_image_build")
         [step] = [s for s in job["steps"] if s.get("name") == "Generate Go contracts"]
         old, web, fails = "printf 'old\\n' >> generated", "printf 'web\\n' >> generated", "; exit 23"
         for name, scripts, status, generated in (
