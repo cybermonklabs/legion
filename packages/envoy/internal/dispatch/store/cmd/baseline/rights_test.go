@@ -1,23 +1,32 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"fmt"
+	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func rightsSet(reader string) (crafted, []guard) {
-	set := editedFixtureFile().with(crafted{
-		"0001_objects.up.sql": "create table t (id integer primary key, c text, secret text);\n" +
+func rightsSet(reader, app string) (set crafted, repeated, dumped []guard) {
+	set = editedFixtureFile().with(crafted{
+		"0001_objects.up.sql": "create table t (id integer primary key, c text, note text, secret text);\n" +
 			"create function f() returns integer language sql as $$ select 1 $$;\n" +
 			"create sequence q;\n" +
-			"revoke execute on function f() from public;\n",
+			"create materialized view grouped as select id, c from t group by id;\n" +
+			"create function counted() returns bigint language sql begin atomic select count(*) from (select id, c from t group by id) as g; end;\n" +
+			"revoke execute on function counted() from public;\n" +
+			"revoke execute on function f() from public;\n" +
+			"create function fired() returns trigger language plpgsql as $$ begin return new; end $$;\n" +
+			"revoke execute on function fired() from public;\n",
 		"0002_where_the_role_exists.up.sql": "do $$ begin if to_regrole('" + reader + "') is not null then grant select (c) on t to " + reader + "; end if; end $$;\n",
 		"0003_role.up.sql": "do $$ begin if to_regrole('" + reader + "') is null then create role " + reader + " nologin; end if; end $$;\n" +
 			"revoke all on all tables in schema public from " + reader + ";\n" +
@@ -25,13 +34,47 @@ func rightsSet(reader string) (crafted, []guard) {
 			"alter default privileges revoke all on tables from " + reader + ";\n" +
 			"grant usage on schema public to " + reader + ";\ngrant select (id, c) on t to " + reader + ";\n",
 		"0004_setting.up.sql": "do $$ begin execute format('alter role %I in database %I set statement_timeout = %L', current_user, current_database(), '30s'); end $$;\n",
+		"0005_blocks.up.sql": "do $$ begin if to_regrole('" + reader + "') is not null then grant select (\"note\", \"secret\") on \"public\".\"t\" to " + reader + "; end if; end $$;\n" +
+			"do $closed$ begin\n" +
+			"  if has_function_privilege('public', 'f()', 'execute') then raise exception 'f() is open to PUBLIC'; end if;\n" +
+			"  revoke select (secret) on t from " + reader + ";\n" +
+			"end $closed$;\n",
+		"0006_second_role.up.sql": "do $$ begin if to_regrole('" + app + "') is null then create role " + app + " nologin; end if; end $$;\n" +
+			"grant select, insert on all tables in schema public to " + app + ";\n" +
+			"grant usage on all sequences in schema public to " + app + ";\n" +
+			"alter default privileges in schema public grant select, insert on tables to " + app + ";\n" +
+			"alter default privileges in schema public grant usage on sequences to " + app + ";\n",
+		"0007_rights_of_the_second_role.up.sql": "create table later (id integer primary key);\n" +
+			"create function g() returns integer language sql as $$ select 1 $$;\n" +
+			"revoke execute on function g() from public;\n" +
+			"revoke execute on function g() from " + app + ";\n" +
+			"do $judged$ begin\n" +
+			"  if exists (select from pg_proc p cross join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) held\n" +
+			"    where p.pronamespace = 'public'::regnamespace and p.prorettype = 'trigger'::regtype and held.grantee <> p.proowner) then\n" +
+			"    raise exception 'a role may execute a trigger function: %', (select string_agg(p.proacl::text, ' ') from pg_proc p\n" +
+			"      where p.pronamespace = 'public'::regnamespace and p.prorettype = 'trigger'::regtype);\n" +
+			"  end if;\n" +
+			"end $judged$;\n" +
+			"grant execute on function f() to " + app + ";\n" +
+			"grant execute on function counted() to " + app + ";\n" +
+			"grant select on grouped to " + reader + ";\n" +
+			"revoke select, insert on grouped from " + app + ";\n" +
+			"alter table t enable row level security;\n" +
+			"create policy seen on t to " + app + " using (id > 0) with check (id > 0);\n" +
+			"create policy others on t to public using (current_user <> '" + app + "');\n",
 	})
 	return set, []guard{
 		{file: "0003_role.up.sql", statements: []string{"do $$", "alter default privileges"}, role: reader},
 		{file: "0003_role.up.sql", statements: []string{"revoke all on all tables", "revoke all on all sequences"}},
 		{file: "0004_setting.up.sql", statements: []string{"do $$"}},
-	}
+		{file: "0006_second_role.up.sql", statements: []string{"do $$", "grant select, insert on all tables", "grant usage on all sequences"}, role: app},
+		{file: "0006_second_role.up.sql", statements: []string{"alter default privileges in schema public grant select", "alter default privileges in schema public grant usage"}},
+		{file: "0007_rights_of_the_second_role.up.sql", statements: []string{"revoke execute on function g() from " + app, "revoke select, insert on grouped from " + app}},
+		{file: "0007_rights_of_the_second_role.up.sql", statements: []string{"do $judged$"}, afterRights: true},
+	}, []guard{{file: "0005_blocks.up.sql", statements: []string{"do $closed$"}}}
 }
+
+var changedStatement = regexp.MustCompile(`(?m)^[-+][A-Z].*$`)
 
 func requireReported(t *testing.T, reported, ran []string) {
 	t.Helper()
@@ -45,17 +88,29 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	server := testServer(t)
 	ctx := context.Background()
 	reader := "baseline_reader_" + strings.ToLower(rand.Text()[:12])
-	t.Cleanup(func() { execOn(t, server, "drop role if exists "+reader) })
-	set, declared := rightsSet(reader)
+	app := "baseline_app_" + strings.ToLower(rand.Text()[:12])
+	t.Cleanup(func() { execOn(t, server, "drop role if exists "+reader+", "+app) })
+	set, declared, dumped := rightsSet(reader, app)
+	const cut = 7
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, guards: declared})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: cut, version: cutVersion, guards: declared, dumped: dumped})
 	if err != nil {
 		t.Fatalf("cut: %v", err)
 	}
+	if strings.Contains(text, "FOR ROLE") {
+		t.Error("the baseline gives default rights for the role of the server it was cut on")
+	}
+	hidden := repo.commit(set.with(crafted{"0007_rights_of_the_second_role.up.sql": set["0007_rights_of_the_second_role.up.sql"] +
+		"do $$ begin execute 'alter default priv' || 'ileges in schema public gr' || 'ant update on tables to " + app + "'; end $$;\n"}))
+	repo.setMain(hidden)
+	if _, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: hidden, release: hidden, cut: cut, version: cutVersion, guards: declared, dumped: dumped}); err == nil ||
+		!strings.Contains(err.Error(), app+"=arw/") || !strings.Contains(err.Error(), app+"=ar/") {
+		t.Errorf("a cut whose files give a default right that no declared statement gives answers %v; want a refusal that names both", err)
+	}
 	name, source := baselineName(cutVersion), set.load(t)
-	execOn(t, server, "drop role "+reader)
+	execOn(t, server, "drop role "+reader+", "+app)
 	withoutTheRole := migrated(t, server, set.with(crafted{name: text}))
 	withTheRole := migrated(t, server, set.with(crafted{name: text}))
 	a1, a2 := migrated(t, server, set), migrated(t, server, set)
@@ -95,11 +150,41 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 		}
 	}
 
-	for _, form := range []string{"", "in schema public "} {
+	olderRunner := migrated(t, server, set)
+	execOn(t, olderRunner.URL(), "drop table index_build_declarations")
+	onAllTables := "grant select, insert on all tables in schema public to " + app + ";\n"
+	for _, row := range []struct {
+		baseline string
+		missing  bool
+	}{{text, false}, {strings.Replace(text, onAllTables, "", 1), true}} {
+		head := set.with(crafted{name: row.baseline})
+		var log bytes.Buffer
+		o, err := compareHistory(ctx, &log, olderRunner.URL(), a1.URL(), migrated(t, server, head).URL(), nil, source, migration(t, head.load(t), name))
+		if err != nil {
+			t.Fatalf("the history half has no answer for a source whose runner makes no index_build_declarations: %v", err)
+		}
+		if named := hasFinding(o.findings, "version rights", "schema_migrations of "+app); named != row.missing || hasFinding(o.findings, "version rights", "index_build_declarations") || !row.missing && len(o.findings) > 0 {
+			t.Errorf("against a source whose runner makes no index_build_declarations, a baseline that lacks the grant on all tables (%t) gives the findings:%s", row.missing, findingsOf(o.findings))
+		}
+		if want := "version rights: A1 has no index_build_declarations, so its rights are not compared"; !strings.Contains(log.String(), want) {
+			t.Errorf("the log does not say %q", want)
+		}
+	}
+
+	for _, row := range []struct {
+		given, changed []string
+	}{
+		{given: []string{"grant select on tables to " + reader, "grant usage on sequences to " + reader}},
+		{
+			given:   []string{"in schema public grant select on tables to " + reader, "in schema public grant usage on sequences to " + reader},
+			changed: []string{"-GRANT SELECT ON TABLE public.later TO " + reader + ";"},
+		},
+	} {
 		planted := func(files crafted) string {
 			database := testDatabase(t, server)
-			execOn(t, database.URL(), "alter default privileges "+form+"grant select on tables to "+reader)
-			execOn(t, database.URL(), "alter default privileges "+form+"grant usage on sequences to "+reader)
+			for _, right := range row.given {
+				execOn(t, database.URL(), "alter default privileges "+right)
+			}
 			if err := migrateWithTexts(t, database.URL(), files); err != nil {
 				t.Fatal(err)
 			}
@@ -109,12 +194,20 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(findings) > 0 {
-			t.Errorf("after `alter default privileges %sgrant` to the role, the baseline leaves it other rights than the files:%s", form, findingsOf(findings))
+		if changed := changedStatement.FindAllString(findingsOf(findings), -1); !slices.Equal(changed, row.changed) || row.changed == nil && len(findings) > 0 {
+			t.Errorf("after the default rights %q, the baseline (+) and the files (-) differ in %q; want %q; findings:%s", row.given, changed, row.changed, findingsOf(findings))
 		}
 	}
 
-	repeated, err := guardStatements(source, 4, declared)
+	for name, files := range map[string]crafted{"the files": set, "the baseline": set.with(crafted{name: text})} {
+		database := testDatabase(t, server)
+		execOn(t, database.URL(), "alter default privileges grant execute on functions to "+app)
+		if err := migrateWithTexts(t, database.URL(), files); err == nil || !strings.Contains(err.Error(), "a role may execute a trigger function") || !strings.Contains(err.Error(), app+"=X/") {
+			t.Errorf("where a default right opens each function to %s, a database from %s answers %v; want the refusal of the block that looks for it", app, name, err)
+		}
+	}
+
+	repeated, err := guardStatements(source, cut, declared)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +225,7 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 		}
 	}
 
-	setting, err := guardStatements(source, 4, declared[2:])
+	setting, err := guardStatements(source, cut, declared[2:3])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,8 +236,21 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	}{
 		{"a revoke is missing", "REVOKE ALL ON FUNCTION public.f() FROM PUBLIC;\n", "", "schema", []string{"FUNCTION public.f()"}},
 		{"a grant is missing", grant, "", "schema", []string{"SELECT(c)"}},
+		{"a grant of a block with quoted names is missing", fmt.Sprintf("GRANT SELECT(note) ON TABLE public.t TO %s;\n", reader), "", "schema", []string{"SELECT(note)"}},
 		{"a grant is one too many", grant, grant + strings.Replace(grant, "(c)", "(secret)", 1), "schema", []string{"SELECT(secret)"}},
 		{"a role setting is missing", setting[0] + ";\n", "", "settings", []string{"statement_timeout=30s"}},
+		{"a grant on a function is missing", "GRANT ALL ON FUNCTION public.f() TO " + app + ";\n", "", "schema", []string{"GRANT ALL ON FUNCTION public.f() TO " + app}},
+		{"a grant by default rights is missing", "GRANT SELECT,INSERT ON TABLE public.later TO " + app + ";\n", "", "schema", []string{"GRANT SELECT,INSERT ON TABLE public.later TO " + app}},
+		{"the rights on schema_migrations are missing", "grant select, insert on all tables in schema public to " + app + ";\n", "", "version rights", []string{"schema_migrations of " + app, "INSERT, SELECT"}},
+		{"a right on a column of schema_migrations is one too many", "grant select, insert on all tables in schema public to " + app + ";\n", "grant select, insert on all tables in schema public to " + app + ";\ngrant update (version) on schema_migrations to " + app + ";\n", "version rights", []string{"schema_migrations", "version", app, "UPDATE"}},
+		{"the rights on index_build_declarations are missing", "grant select, insert on all tables in schema public to " + app + ";\n", "grant select, insert on schema_migrations to " + app + ";\n", "version rights", []string{"index_build_declarations of " + app, "INSERT, SELECT"}},
+		{"a revoke on a function that the dump writes late is missing", "REVOKE ALL ON FUNCTION public.counted() FROM PUBLIC;\n", "", "schema", []string{"REVOKE ALL ON FUNCTION public.counted() FROM PUBLIC"}},
+		{"a grant on a view that the dump writes late is missing", "GRANT SELECT ON TABLE public.grouped TO " + reader + ";\n", "", "schema", []string{"GRANT SELECT ON TABLE public.grouped TO " + reader}},
+		{"the default rights are missing", "alter default privileges in schema public grant select, insert on tables to " + app + ";\n", "", "schema", []string{"GRANT SELECT,INSERT ON TABLES"}},
+		{"a right on a sequence is missing", "GRANT USAGE ON SEQUENCE public.q TO " + app + ";\n", "", "schema", []string{"GRANT USAGE ON SEQUENCE public.q TO " + app}},
+		{"the default rights on sequences are missing", "alter default privileges in schema public grant usage on sequences to " + app + ";\n", "", "schema", []string{"GRANT USAGE ON SEQUENCES TO " + app}},
+		{"a policy is missing", "CREATE POLICY seen ON public.t TO " + app + " USING ((id > 0)) WITH CHECK ((id > 0));\n", "", "schema", []string{"CREATE POLICY seen"}},
+		{"row security is missing", "ALTER TABLE public.t ENABLE ROW LEVEL SECURITY;\n", "", "schema", []string{"ENABLE ROW LEVEL SECURITY"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -192,8 +298,11 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"truncate public.t",
 		"grant select (c) on t to reader",
 		"grant usage on schema public to reader",
+		"grant execute on function f() to reader",
+		"create policy p on t to reader using (true)",
 		"revoke execute on function f() from public",
 		"do $$ begin if to_regrole('reader') is not null then grant select (id, c) on public.t to reader; end if; end $$",
+		`do $$ begin grant select ("id", "c") on "public"."t" to reader; end $$`,
 	} {
 		if err := refusal(statement); err != nil {
 			t.Errorf("the cut refuses %q: %v", statement, err)
@@ -213,12 +322,21 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"grant create on tablespace pg_default to reader",
 		"grant select on schema_migrations to reader",
 		"grant select on index_build_declarations to reader",
+		`grant select on "public"."index_build_declarations" to reader`,
+		"grant select on information_schema.tables to reader",
+		"grant usage on schema information_schema to reader",
+		"grant execute on function information_schema._pg_truetypid(pg_attribute, pg_type) to reader",
+		"do $$ begin grant select (table_name) on information_schema.tables to reader; end $$",
 		"grant select on all tables in schema public to reader",
+		"grant usage on all sequences in schema public to reader",
+		"alter default privileges in schema public grant select on tables to reader",
+		"alter policy p on t to other",
 		"grant select on t to public",
 		"grant select on t to current_user",
 		"grant usage on schema public to public",
 		"grant execute on function f() to public",
-		"grant execute on function f() to reader",
+		"grant execute on function f() to current_user",
+		"grant execute on all functions in schema public to reader",
 		"grant usage on type ty to public",
 		"revoke select on t from public",
 		"revoke usage on type ty from public",
@@ -227,11 +345,22 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		"revoke execute on all functions in schema public from public",
 		"do $$ begin revoke select on t from reader; end $$",
 		"do $$ begin grant select on t to reader; end $$",
+		"grant select (c) on t to other",
+		"grant usage on schema public to other",
+		"grant execute on function f() to other",
+		"grant execute on function f() to reader, other",
 		"do $$ begin grant select (c) on t to other; end $$",
+		"do $$ begin grant select (version) on public.SCHEMA_MIGRATIONS to reader; end $$",
 		"do $$ begin grant select (c) on t to reader, public; end $$",
 		"do $$ begin grant select (version) on public.schema_migrations to reader; end $$",
 		"do $$ begin grant select (version) on public.index_build_declarations to reader; end $$",
+		"do $$ begin grant select (version) on public.INDEX_BUILD_DECLARATIONS to reader; end $$",
+		`do $$ begin grant select ("version") on "public"."schema_migrations" to reader; end $$`,
+		`do $$ begin grant select ("version") on "public"."index_build_declarations" to reader; end $$`,
+		`do $$ begin grant select ("c") on "public"."t" to other; end $$`,
 		"do $$ begin grant update on public.schema_migrations to public; end $$",
+		"do $$ begin if to_regrole('ops') is not null then create policy p on t to ops using (true); end if; end $$",
+		"do $$ begin if to_regrole('ops') is not null then alter table t enable row level security; end if; end $$",
 		"do $$ begin grant execute on function f() to public; end $$",
 		"do $$ begin grant usage on language sql to reader; end $$",
 		"do $$ begin grant select on large object 1 to reader; end $$",
@@ -247,6 +376,64 @@ func TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold(t *testing.T) {
 		}
 		if err := refusal(statement, statement); err != nil {
 			t.Errorf("the cut refuses %q, which guards declares: %v", statement, err)
+		}
+	}
+}
+
+func TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt(t *testing.T) {
+	t.Parallel()
+	const (
+		databaseGuard = "20261130131125_pull_request_texts.up.sql"
+		rightsJudge   = "20261229060001_check_scope_trigger_owners.up.sql"
+	)
+	files := []string{
+		databaseGuard,
+		"20261224031500_role_statement_timeout.up.sql",
+		"20261224052013_dispatch_reader_columns.up.sql",
+		"20261225163000_request_roles.up.sql",
+		"20261225194952_issue_inheritance_function.up.sql",
+		"20261228210345_dispatch_reader_task_workflow_columns.up.sql",
+		rightsJudge,
+		"20261230125920_one_process_maintenance.up.sql",
+	}
+	set, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := slices.DeleteFunc(slices.Clone(set), func(m pgmigrate.Migration) bool { return !slices.Contains(files, m.Name) })
+	if len(held) != len(files) {
+		t.Fatalf("the shipped set holds %d of the %d files", len(held), len(files))
+	}
+	declared := slices.Concat(guards, dumpedBlocks)
+	for _, g := range declared {
+		if !slices.Contains(files, g.file) {
+			t.Errorf("%s declares a statement and this test does not list it", g.file)
+		}
+	}
+	statements, err := guardStatements(held, math.MaxInt, declared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, last, roles := byPlace(held, math.MaxInt, guards)
+	if !slices.ContainsFunc(last, func(g guard) bool { return g.file == rightsJudge }) {
+		t.Errorf("no baseline repeats the block of %s after its rights", rightsJudge)
+	}
+	if err := refuseUnknownKinds(held, math.MaxInt, statements, roles); err != nil {
+		t.Errorf("the cut refuses a file whose statements are declared: %v", err)
+	}
+	for _, g := range declared {
+		if g.file == databaseGuard {
+			continue
+		}
+		own, err := guardStatements(held, math.MaxInt, []guard{g})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range own {
+			others := slices.DeleteFunc(slices.Clone(statements), func(s string) bool { return s == statement })
+			if err := refuseUnknownKinds(held, math.MaxInt, others, roles); err == nil || !strings.Contains(err.Error(), g.file) {
+				t.Errorf("without the declaration of %q, the cut answers %v; want a refusal that names %s", statement[:min(len(statement), 80)], err, g.file)
+			}
 		}
 	}
 }

@@ -181,8 +181,9 @@ The bound stands on the calibration of `44d6183d` ([run 52492620068](https://git
 The n s figure is the lower of B × n / T and B + (n − T) / c: 1,321,521 blocks for 12 s and 1,810,941 for 20 s, so the bound is 1,810,000.
 A new baseline needs a new calibration, and so does a change of the runner or of the tests' PostgreSQL that makes the target `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
 A change that only adds migrations needs none.
-The next cut (`baseline cut`, below) is due by 2027-01-17, the day the count reaches the 12 s figure: at `44d6183d`, on 2026-12-29, it was 760,299 blocks for 74 migrations, and the set adds about 28,130 blocks a day.
-At that rate the count passes the bound, and the test fails, on 2027-02-04.
+The next cut (`baseline cut`, below) is due when the count reaches the 12 s figure: at `fe63758e`, on 2026-12-30, it was 1,115,883 blocks for 235 migrations.
+The set adds about 28,130 blocks on an ordinary day, and at that rate the count reaches the figure on 2027-01-06.
+The count decides, not that date: one change can add a week of blocks.
 That rate is 23.24 files a day, from 560 ordinary files on `main` at `2a5eadb3` on 2026-12-12 and 955 at `34d30140` on 2026-12-29, times 1,210.86 blocks a file, B_t / 300.
 The newest baseline alone takes about 683,000 of those blocks, so a cut gains little until many files stand after the baseline.
 Its blocks take less time than those of the files that it replaces: about 195,000 of them come from its grants, one for each column, which touch blocks that memory already holds.
@@ -193,21 +194,65 @@ A database whose `schema_migrations` records no version runs the newest baseline
 Every other database never runs the baseline's statements: it applies each file it lacks, and records the baseline once it records every file the baseline names.
 
 Before cutting a baseline, run `baseline inventory` (`cmd/baseline`) on each deployed database's `schema_migrations`, and cut no higher than the highest cut eligible on all of them.
-Cut the next baseline by the due date above, well before a cold migration of the whole set passes `coldMigrationBound` (`cmd/coldmigration/cold_migration_time_test.go`), because each cold start of the store's tests pays for that work.
+Cut the next baseline when the count reaches the 12 s figure above, well before a cold migration of the whole set passes `coldMigrationBound` (`cmd/coldmigration/cold_migration_time_test.go`), because each cold start of the store's tests pays for that work.
 A file merged late with a low number can limit a cut: no deployed database holds it until its release runs, so cut from a commit before its merge, or wait for that release; a file that a cut leaves out runs after the baseline.
 A baseline carries the rights that its files give.
-`pg_dump` writes each `GRANT` and `REVOKE` that a clean server shows, and the baseline repeats from the files what no dump holds: the statements of `20261224052013_dispatch_reader_columns` that make the role `dispatch_reader` where the server has none and that revoke rights from it, the one of `20261224031500_role_statement_timeout` that gives the server's role its `statement_timeout` in the database, the one of `20261230125920_one_process_maintenance` that gives the database its `max_parallel_maintenance_workers` (from the first cut that covers that file), and those of `20261130131125_pull_request_texts` that refuse a database of another encoding or collation.
-The two that revoke its rights on the tables and sequences of schema `public` run after the baseline's tables and before its grants, because a default right that names this schema opens each table to the role as it is made.
-A clean server shows nothing of a statement that acts on what a server or a deployment had before, or that gives a right which the default already gives, so neither the replay nor the proof notices when a baseline lacks it.
-The cut therefore takes only the kinds of statement that `carried` lists (`cmd/baseline/varying.go`) and refuses every other one, with its file, before it replays anything.
+`pg_dump` writes each row policy, and each `GRANT` and `REVOKE` on an object in the database that a clean server shows, with the exceptions below.
+The baseline repeats from the files what no dump holds, such as the statements that make the roles `dispatch_reader`, `dispatch_app` and `dispatch_row_limited` where the server has none, the one that lets the server's role act as `dispatch_app`, those that revoke rights from the first two, the one of `20261224031500_role_statement_timeout` that gives the server's role its `statement_timeout` in the database, the one of `20261230125920_one_process_maintenance` that gives the database its `max_parallel_maintenance_workers` (from the first cut that covers that file), and those of `20261130131125_pull_request_texts` that refuse a database whose encoding is not `UTF8` or whose collation folds ASCII letters in another way than `C`.
+Those that make a role, with the other statements of the same entries of `guards`, come before the baseline's first object; after its data, indexes, triggers and policies come the others, then the dumped rights, and last the block of `20261229060001_check_scope_trigger_owners`.
+So the two that revoke the rights of `dispatch_reader` on the tables and sequences of schema `public` run after every object and before the dumped rights, because a default right that names this schema opens each table to the role as it is made.
+Where default rights that name this schema (`IN SCHEMA public`) already open its tables to `dispatch_reader`, therefore, a table that a covered file makes after `20261224052013_dispatch_reader_columns` keeps the right that they give in a database that the files built, and lacks it in one that the baseline built.
+The grants of `20261225163000_request_roles` to `dispatch_app` on all tables and all sequences run before the baseline's first object, so the only tables of Dispatch that they reach are `schema_migrations` and `index_build_declarations`, whose rights the baseline's dump does not hold: the cut leaves those two tables out of it, because the runner makes them.
+The default rights that this file gives `dispatch_app` are repeated too, after every object, because an object made after them would take rights that the files do not give it; the cut takes them out of the dump: `pg_dump` writes them `FOR ROLE` the role that the cut runs as, which another server can lack.
+A clean server shows nothing of a statement that acts on what a server or a deployment had before, or that gives a right which the default already gives, so no comparison of two databases there shows that a baseline lacks it.
+Of the statements that neither `guards` nor `dumpedBlocks` declares, the cut therefore takes only the kinds that `carried` lists (`cmd/baseline/varying.go`), and refuses every other one, with its file, before it replays anything.
 Add a kind to `carried` where `pg_dump` writes its work, or else declare the statement in `guards`, which makes the baseline repeat it.
-The proof refuses a baseline that does not repeat a declared statement.
-A statement that the cut's parser cannot read, such as a form that PostgreSQL 18 brought, passes only where `guards` declares it or it begins with `ALTER TABLE`, `CREATE FUNCTION` or `CREATE OR REPLACE FUNCTION`.
-Inside a `DO` block that `guards` does not declare, the cut takes one form of `GRANT`, `GRANT SELECT (<columns>) ON <table>` to a role that a covered file makes, on any table but `schema_migrations` and `index_build_declarations`, and refuses a block that holds any other `GRANT`, a `REVOKE`, or the words of a statement on roles or default privileges.
-So it misses a statement that a block builds from parts, a statement that stands behind a quoted text which begins like such a grant, whatever a function does that a file makes and then calls, and a `GRANT` that a block makes only under a condition that a clean server does not meet, other than that the role exists.
-After the replay the cut also refuses, by the object and the role, each right on a table, a column, a sequence, a function, a type or a schema that names a role other than `PUBLIC` and `dispatch_reader`, and each change of an owner's own rights, since a server can lack the one role and give the other another name; it refuses comments, default privileges, rights on the database and other owners too.
-It reads no right on `schema_migrations` and `index_build_declarations`, since the runner gives those after each run.
-The proof compares the rights and the roles' settings in the database in both of its halves.
+In `guards`, an entry with `afterRights` runs after the dumped rights; of the others, one that names a `role` runs before the baseline's first object, and one that names none after the baseline's objects and before those rights.
+The proof refuses a baseline that does not repeat a statement which `guards` declares for one of its files.
+The block of `20261229060001_check_scope_trigger_owners`, which refuses a server where another role holds `EXECUTE` on a trigger function of schema `public`, or `PUBLIC` holds it on one of the block's own twelve, stands last in the baseline that the cut writes, after the dumped rights: before them its own functions are still open to `PUBLIC`.
+So it judges the end state: where a later covered file opens one of its twelve functions, or gives a role any trigger function of schema `public`, the baseline refuses every empty database, and the proof fails.
+Declare a block in `dumpedBlocks` instead where the dump holds all of its work and a repeat would do harm: the block of `20261228210345_dispatch_reader_task_workflow_columns` could give back a right that a later covered file takes.
+A statement that the cut's parser cannot read, such as a form that PostgreSQL 18 brought, passes only where `guards` or `dumpedBlocks` declares it, or where it begins with `ALTER TABLE`, `CREATE FUNCTION` or `CREATE OR REPLACE FUNCTION`.
+An undeclared `GRANT` outside a block passes only in the forms `ON TABLE`, with or without that word, `ON SCHEMA` and `ON FUNCTION`, never on `schema_migrations` or `index_build_declarations`, and only to roles that the baseline makes: `pg_dump` writes no grant that gives an owner what it holds by default, and the role that the cut runs as owns every object that the files make, so such a grant to it would be lost.
+An undeclared `REVOKE` outside a block passes only as `REVOKE … ON FUNCTION … FROM PUBLIC`.
+`pg_dump` writes nothing that a file does in `information_schema`.
+Outside a block the cut refuses each undeclared `GRANT` and `REVOKE` on this schema, or on an object that the statement names with this schema, but it can take another statement that acts on an object there, such as `CREATE TABLE` or `CREATE POLICY`, and the baseline then lacks its work.
+Inside a `DO` block that neither `guards` nor `dumpedBlocks` declares, the cut takes one form of `GRANT`: `GRANT SELECT (<columns>) ON <table> TO <role>;`, to one role that the baseline makes, named in small letters and without quotes.
+The names of the columns can stand in quotes, and so can the table's, which holds only ASCII letters, digits, underscores and dots, does not begin with `information_schema.` and does not end in `schema_migrations` or `index_build_declarations`.
+The cut refuses such a block where it holds any other `GRANT`, a `REVOKE`, the words `DEFAULT PRIVILEGES`, `POLICY`, `ROW LEVEL SECURITY`, `DROP OWNED` or `REASSIGN OWNED`, or one of `CREATE`, `ALTER` and `DROP` directly before `ROLE`, `USER`, `GROUP`, `DATABASE` or `SYSTEM`, in capitals or not.
+It looks for nothing else in a block, so before the replay it misses, among others:
+
+- a statement that holds none of those words whole, because the block builds it from parts, or one that stands between `grant select (` in a quoted text or a comment and the next `)`, where that belongs to such a grant;
+
+- a right on an object of `information_schema` that a statement names without its schema, after a change of the search path, or with the name of the database before that of the schema;
+
+- a comment that a block puts on an extension or an object that belongs to one, on a role, on a database or on a built-in object;
+
+- whatever a function does that a file makes and then calls;
+
+- a block that changes nothing and only refuses some servers;
+
+- a `GRANT` that a block makes only under a condition that a clean server does not meet, other than that the role exists;
+
+- a grant to `dispatch_app` or `dispatch_row_limited` that a block makes if the role exists, in a file numbered below `20261225163000`: whether the replay makes it depends on the server that cuts.
+
+After the replay the cut also refuses, by the object and the role, each right on a table, a column other than a system column, a sequence, a function, a type or a schema that names a role other than `PUBLIC`, the object's owner and the roles that the baseline makes, and each change of the owner's own rights on such an object, since a server can lack the one role and give the other another name.
+It refuses each row policy that names a role other than `PUBLIC` and the roles that the baseline makes.
+It refuses comments on the objects that the files make, save on an extension, on an object that belongs to one, or on a role.
+It refuses a right on the database, and a relation, a function, a type or a schema that the files make and that belongs to another role than the one that the cut runs as.
+In its looks at rights, comments and owners it passes over the objects of PostgreSQL's own schemas and of extensions.
+It refuses default rights that differ from those that the declared `ALTER DEFAULT PRIVILEGES` statements give on an empty database.
+It reads no right on `schema_migrations` or `index_build_declarations`: those come from the runner after each run, and from the declared grants to `dispatch_app`.
+The dump leaves out everything else on those two tables too, so the cut refuses a replay where either is not as the runner makes it: one with a constraint, a row policy, a trigger, an index or a setting of its own; it can miss a change in the order of a table's columns, in its tablespace or in its access method.
+The dump leaves out the rows of those two tables too.
+The proof finds a row that a covered file adds to `schema_migrations` or deletes from it.
+Neither the cut nor the proof reads the rows of `index_build_declarations`, so a baseline loses unseen each row that a covered file writes there, and each one that the runner writes for a marked index build that the baseline covers.
+The proof compares the rights that `pg_dump` writes, those on `schema_migrations` and `index_build_declarations`, and the roles' settings in the database, in both of its halves.
+It does not compare a row policy, a constraint, an index or a trigger that a file which the baseline does not name puts on one of those two tables, so it can miss one that such a file makes in only one of the databases.
+On those two tables it leaves out which columns `dispatch_reader` may read, since the runner of each build that knows the role gives those itself.
+It also leaves out each right on a system column of those two tables, such as `ctid`.
+In the history half, the runner of an older source commit can make no `index_build_declarations`: the proof then compares no right on that table there, and its log says so.
+The upgrade half compares them, because this build's runner makes the table in each of its databases that lacks it; where one of them no longer has it when the proof compares, the log says that its rights are not compared.
 A cut replays on copies of `template0`, and a shipped cut's exact bytes come back only on a server whose `template0` has the encoding `UTF8` and the libc collation `en_US.utf8`.
 Preserve the replayed files' index-build order because PostgreSQL breaks equal-cost plan ties in index OID order.
 `baseline prove` does not compare the order of an upgraded database's indexes, because an upgraded database builds a late migration of a lower version after those of higher versions; so a plan test on a fresh database does not settle which of two equal-cost indexes an upgraded one picks.
