@@ -93,7 +93,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	covers, scoped, err := s.CallerProject(r)
+	covers, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -104,14 +104,10 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		// its person sees that project. A private project's daemon alone goes by its list whoever its person is.
 		viewer, err := s.ViewerAt(r.Context(), caller)
 		unseen := viewer.AnyPrivate && !viewer.Reads(project)
-		if err == nil && scoped {
+		if err == nil && covers.Tied() {
 			var private, found bool
 			private, found, err = core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
-			unseen = !found || !access.CredentialCovers(access.Credential{
-				Listed:     []string{covers},
-				Restricted: viewer.Restricted,
-				Unseen:     !core.WritesByItsListAlone(caller.Credential) && !viewer.Reads(covers),
-			}, project, private)
+			unseen = !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)
 		}
 		if err == nil && unseen {
 			err = core.ErrProjectNotFound()
