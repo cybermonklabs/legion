@@ -108,6 +108,15 @@ func storeClients(t *testing.T, database *store.Store, id, rows string, clients 
 	}
 }
 
+func waitForRoomToHold(t *testing.T, service *Service, id string, page *crdt.Doc) {
+	t.Helper()
+	want := crdt.CaptureSnapshot(page)
+	testwait.Until(t, "the room to hold what the page wrote and deleted", func() (crdt.StateVector, bool) {
+		held := crdt.CaptureSnapshot(service.srv.GetDoc(id))
+		return held.StateVector, crdt.EqualSnapshots(held, want)
+	})
+}
+
 func chargeOf(service *Service, id string) int64 {
 	service.roomSlots.mu.Lock()
 	defer service.roomSlots.mu.Unlock()
@@ -798,12 +807,14 @@ func TestTheChargeWaitsForTheEditsThatAFoldCovers(t *testing.T) {
 			t.Fatalf("type %d: %v", index, err)
 		}
 	}
+	waitForRoomToHold(t, there, id, writer.Doc)
 	waitForLandedAppends(t, there, id)
 	admitSocket(t, hereServer.URL, id, "a page of the first process")
-	opened := chargeOf(here, id)
+	live, opened := here.srv.GetDoc(id), chargeOf(here, id)
 	if _, err := writer.Send(limitParagraph("An edit that the first process has not read.")); err != nil {
 		t.Fatalf("write in the second process: %v", err)
 	}
+	waitForRoomToHold(t, there, id, writer.Doc)
 	waitForLandedAppends(t, there, id)
 	foldAgedRows(t, there, id)
 
@@ -814,8 +825,32 @@ func TestTheChargeWaitsForTheEditsThatAFoldCovers(t *testing.T) {
 	}
 	failing.armed.Store(false)
 	rereadRooms(t, here)
-	if charge := chargeOf(here, id); charge >= opened {
-		t.Errorf("the document is charged %d once it holds every edit of the fold, want less than %d", charge, opened)
+	testwait.Until(t, "the first process to close the document whose missing edit the fold took from the stored rows", func() (int64, bool) {
+		return chargeOf(here, id), here.srv.GetDoc(id) != live
+	})
+}
+
+func TestTheChargeStaysWhenStoredEditsThatTheDocumentHoldsAreGone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, server := newTestServiceInstance(t, storetest.Open(t))
+	id := createDocuments(t, service.store, 1)[0]
+	writer := connectBrowser(t, server.URL, id, "bob")
+	for index := range 400 {
+		if _, err := writer.Send(limitParagraph("x")); err != nil {
+			t.Fatalf("type %d: %v", index, err)
+		}
+	}
+	waitForRoomToHold(t, service, id, writer.Doc)
+	waitForLandedAppends(t, service, id)
+	service.reviseRoomCharge(ctx, id)
+	held := chargeOf(service, id)
+	if _, err := service.store.Pool.Exec(ctx, `delete from doc_updates where artifact_id = $1 and version > 1`, id); err != nil {
+		t.Fatalf("cut the stored history: %v", err)
+	}
+	service.reviseRoomCharge(ctx, id)
+	if charge := chargeOf(service, id); charge != held {
+		t.Errorf("the document is charged %d for a cut history whose edits it still holds, want the %d from before", charge, held)
 	}
 }
 
@@ -828,6 +863,13 @@ func TestADocumentIsChargedForTheClientsItRefuses(t *testing.T) {
 	storeClients(t, service.store, id, refusedClientRows, stored/2)
 	refusals := make(chan error, 1)
 	service.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { refusals <- err }
+	refuse := func(client crdt.ClientID) {
+		service.refuseGuardedLater(id, []crdt.ID{{Client: client, Clock: 1}}, errors.New("a test"))
+		if err, stored := testwait.Received(t, refusals); !stored || err != nil {
+			t.Errorf("store the refusal: answered %t, error %v", stored, err)
+		}
+	}
+	service.afterLoadDeletesRead = func(string) { refuse(stored) }
 	admitSocket(t, server.URL, id, "a page on the document")
 	requireClients := func(when string, clients int64) {
 		t.Helper()
@@ -836,16 +878,13 @@ func TestADocumentIsChargedForTheClientsItRefuses(t *testing.T) {
 			t.Errorf("%s, the document is charged %d, want %d with its %d clients", when, charge, want, clients)
 		}
 	}
-	requireClients("after its load", stored)
+	requireClients("after its load, with one more client refused while it loaded", stored+1)
 	for range 2 {
-		service.refuseGuardedLater(id, []crdt.ID{{Client: stored, Clock: 1}}, errors.New("a test"))
-		if err := testwait.Receive(t, "the refusal to be stored", refusals); err != nil {
-			t.Fatalf("store the refusal: %v", err)
-		}
-		requireClients("with one more client refused", stored+1)
+		refuse(stored + 1)
+		requireClients("with one more client refused", stored+2)
 	}
 	service.reviseRoomCharge(context.Background(), id)
-	requireClients("after a fold", stored+1)
+	requireClients("after a fold", stored+2)
 }
 
 func TestUpdatesThatWaitForAMissingEditAreChargedOnce(t *testing.T) {

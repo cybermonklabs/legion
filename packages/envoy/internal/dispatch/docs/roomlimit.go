@@ -176,11 +176,15 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 		return
 	}
 	received, unstored := s.receivedByRoom(room, instance.resident)
+	held := instance.cursor.heldThrough()
 	stored, err := readStoredLog(ctx, s.store.Pool, room)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log().Warn("dispatch: read what an open document's stored updates fold to; its charge stays as it is", "room", room, "error", err)
 		}
+		return
+	}
+	if stored.generation != instance.cursor.historyGeneration() || stored.stamp.Version < held || instance.cursor.heldInDocument() < stored.stamp.Version {
 		return
 	}
 	charge := foldedRoomCharge(stored.bytes+unstored, live.StructCount())

@@ -164,6 +164,7 @@ interface DocumentAtBlock {
   readonly content: RefObject<HTMLDivElement | null>;
   readonly failed: boolean;
   readonly isClosed: boolean;
+  readonly onBusy: () => void;
   readonly onUnavailable: () => void;
   readonly ready: boolean;
   readonly scroller: RefObject<HTMLDivElement | null>;
@@ -205,7 +206,8 @@ function useDocumentAtBlock({
 
   const artifact = artifactQuery.data;
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
-  const failed = artifactQuery.isError || textQuery.isError || unavailable === artifactId;
+  const [busy, setBusy] = useState(false);
+  const failed = artifactQuery.isError || textQuery.isError || unavailable === artifactId || busy;
   const showsDocument = !failed && artifact !== undefined;
 
   useEffect(() => {
@@ -266,12 +268,13 @@ function useDocumentAtBlock({
     };
   }, [blockId, item, markId, showsDocument]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs and the setter of `busy`.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
       placement.current = undefined;
       cancelBlockScroll();
+      setBusy(false);
     };
   }, [item]);
 
@@ -289,6 +292,7 @@ function useDocumentAtBlock({
     content,
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
+    onBusy: () => setBusy(true),
     onUnavailable: () => setUnavailable(artifactId),
     ready: settled && artifact !== undefined && user !== undefined && textQuery.data !== undefined,
     scroller,
@@ -321,6 +325,7 @@ function PaneDocument({
       isClosed={document.isClosed}
       key={artifact.id}
       onAskAnswered={onAskAnswered}
+      onBusy={document.onBusy}
       onUnavailable={document.onUnavailable}
       onVersionChange={noVersionChange}
       owner={

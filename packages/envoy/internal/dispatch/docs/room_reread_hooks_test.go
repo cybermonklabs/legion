@@ -581,7 +581,7 @@ func TestOneRereadServesEveryRoomWhileEightLongSettlementsRun(t *testing.T) {
 			}
 			statements := &storetest.StatementRecorder{}
 			service, server := newTestServiceInstanceOnClock(t, storetest.TracedStore(t, database, statements), nil, fake)
-			limitRooms(service, 2*roomWorkLimit*roomCharge(1<<10))
+			service.roomSlots.limit = 2 * roomWorkLimit * roomCharge(1<<10)
 			service.roomReread.work = roomwork.New(roomWorkLimit, mergeRoomWork, service.roomReread.perform)
 			holdRoomsResident(t, service)
 			setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true, DropLegacy: legacySignalChannels})

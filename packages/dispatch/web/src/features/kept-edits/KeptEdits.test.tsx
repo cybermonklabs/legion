@@ -38,6 +38,7 @@ import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactText } from "../../api/types";
 import { ConnectionDot } from "../doc/ConnectionDot";
+import { DISPATCH_BUSY } from "../doc/DispatchBusy";
 import { createEditor } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -323,9 +324,12 @@ test("an entry that applies to the current document offers Apply, which saves it
     expect(transport.connections[1]?.destroyed).toBe(false);
     act(() => transport.connections[1]?.callbacks.onPending(waiting));
     expect(transport.connections[1]?.destroyed).toBe(false);
+    act(() => transport.connections[1]?.callbacks.onBusy(true));
+    expect(screen.getByText(DISPATCH_BUSY)).toHaveAttribute("role", "status");
     const sent: PendingState = { count: 0, kept: 0, readOnly: false, stored: true };
     act(() => transport.connections[1]?.callbacks.onPending(sent));
     await waitFor(() => expect(transport.connections[1]?.destroyed).toBe(true));
+    expect(screen.queryByText(DISPATCH_BUSY)).toBeNull();
   } finally {
     getArtifactText.mockRestore();
   }

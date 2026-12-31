@@ -433,7 +433,7 @@ export function KeptEditsPanel({
     }));
   }, [transport.data, groups, current, documentRevision]);
   if (grouped.length === 0) {
-    return null;
+    return busy ? <DispatchBusy /> : null;
   }
   const apply = async (entry: KeptEntry, press: WritePress): Promise<void> => {
     const { applyKeptRows } = await loadKeptStore(login);
