@@ -542,3 +542,77 @@ func TestAnUnfinishedReleaseRestartKeepsTheClaimQueuedForItsTaskImport(t *testin
 		t.Fatalf("the recovery wake did not yield the same session to the native roster: %+v, roster wakes=%d", got, roster.Load())
 	}
 }
+
+// A pause's bare restart of the root architect a daemon end queued reaches the machine as a release restart that
+// binds no generation (ReleaseStart{Generation: 0}). It starts the architect exactly when the start main's outbox
+// sent for the same row (no ReleaseStart) does: at once when native task custody does not hold the claim, and never
+// when it does, where it hands the queued claim to the task roster and records no start row.
+func TestABareRootRestartAfterADaemonEndStartsTheArchitectUnlessNativeCustodyHoldsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		native  bool
+		release bool
+		starts  bool
+		roster  int32
+		row     bool
+	}{
+		{name: "no native custody, the bare restart", release: true, starts: true, row: true},
+		{name: "control: no native custody, main's start", starts: true},
+		{name: "native custody holds the claim, the bare restart", native: true, release: true, roster: 1},
+		{name: "control: native custody holds the claim, main's start", native: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessOf(t, rootClaim())
+			var held atomic.Bool
+			h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) {
+				return token == h.token && held.Load(), nil
+			}
+			var roster atomic.Int32
+			h.deps.TaskStartDue = func(c Claim) {
+				if c.Token == h.token && c.State == StateQueued {
+					roster.Add(1)
+				}
+			}
+			h.restart()
+			h.reach(StateIdle)
+			h.must(RequestEnd{Claim: h.token, Reason: "project legion is paused"})
+			ended := h.claim()
+			if ended.State != StateQueued || ended.ProjectReleaseStopped || !ended.treeRoot() {
+				t.Fatalf("fixture: the daemon's end left %+v, want the root architect queued and not stopped by a release", ended)
+			}
+			held.Store(tc.native)
+			spawn := RequestSpawn{Claim: h.token, Start: StartWork{Generation: 1}, CallerRetriesAdmission: true}
+			row := ended.LastStartRow + 12
+			if tc.release {
+				spawn.ReleaseStart = &ReleaseStart{Generation: 0, Row: row}
+			}
+			if err := h.handle(spawn); err != nil {
+				t.Fatalf("the start answered %v, want it handled", err)
+			}
+			h.advance(h.deps.Timeouts.Probe)
+			stored := h.store.load(h.token)
+			if tc.starts {
+				h.wantStarts(h.token, 2)
+				if stored.Generation != ended.Generation+1 {
+					t.Fatalf("the started architect is at generation %d, want %d", stored.Generation, ended.Generation+1)
+				}
+			} else {
+				h.wantStarts(h.token, 1)
+				if stored.State != StateQueued || stored.Generation != ended.Generation || stored.Session != ended.Session {
+					t.Fatalf("the start native custody holds changed the queued architect: %+v, want it queued at generation %d with session %q",
+						stored, ended.Generation, ended.Session)
+				}
+			}
+			wantRow := ended.LastStartRow
+			if tc.row {
+				wantRow = row
+			}
+			if stored.LastStartRow != wantRow || roster.Load() != tc.roster {
+				t.Fatalf("the start recorded start row %d and asked the roster %d times, want row %d and %d asks",
+					stored.LastStartRow, roster.Load(), wantRow, tc.roster)
+			}
+		})
+	}
+}
