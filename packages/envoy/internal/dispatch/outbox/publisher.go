@@ -483,6 +483,11 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			deps.lanes.release(owner)
 		}
 	}()
+	changed := deps.Publisher.ConnectionChanged()
+	window := deps.Publisher.WindowUntil(hold.Deadline)
+	if pinner, ok := window.(connectionPinner); ok {
+		pinner.PinIfConnected()
+	}
 	if err := resolveDestinations(ctx, deps, events); err != nil {
 		return batchResult{}, err
 	}
@@ -491,8 +496,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	planMentionCopyOrder(ctx, deps, events)
 	chains := planChains(events)
 
-	changed := deps.Publisher.ConnectionChanged()
-	window := deps.Publisher.WindowUntil(hold.Deadline)
 	result.started = time.Now()
 	settled := map[string]struct{}{}
 	var recordErr error
@@ -732,7 +735,7 @@ func sentRange(events []*batchEvent) (sent int, firstID, lastID int64) {
 }
 
 // connectionReplaced reports whether changed, the client's connection-change channel taken before
-// the work it guards (Publisher.ConnectionChanged) - a batch's first send, or the expiry pass
+// the work it guards (Publisher.ConnectionChanged) - a batch's window and sends, or the expiry pass
 // (Outbox.passKeptExpiriesWhileNATSAnswers) - has closed: the connection that work started on was
 // lost or replaced since.
 func connectionReplaced(changed <-chan struct{}) bool {
@@ -742,6 +745,10 @@ func connectionReplaced(changed <-chan struct{}) bool {
 	default:
 		return false
 	}
+}
+
+type connectionPinner interface {
+	PinIfConnected()
 }
 
 // batchResult is what one batch (scanBatch) came to. sendable is how many of its events were due,

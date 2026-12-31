@@ -1068,6 +1068,107 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 	})
 }
 
+type cutDuringControllerRead struct {
+	proxy   *testnats.Proxy
+	once    sync.Once
+	cut     chan struct{}
+	noticed chan struct{}
+}
+
+func (r *cutDuringControllerRead) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{}, nil
+}
+
+func (r *cutDuringControllerRead) ReadControllerHolders(ctx context.Context) (map[string]struct{}, error) {
+	r.once.Do(func() {
+		r.proxy.Cut()
+		close(r.cut)
+		select {
+		case <-r.noticed:
+		case <-ctx.Done():
+		}
+	})
+	return map[string]struct{}{}, nil
+}
+
+func TestABatchWhoseConnectionIsLostWhileItReadsItsDestinationsEndsAsNATSLostAtOnce(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	proxy := testnats.StartProxy(t, url)
+	windows := clocktest.New(time.Time{})
+	client, err := envoybustest.Connect([]string{proxy.URL()}, envoybustest.WithPromptReconnect(), envoybustest.WithWindowClock(windows))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { envoybustest.Close(t, client) })
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	parent := seedMessage(t, database, "T-1", model.Actor{Kind: "user", ID: "alice"}, "the thread's first message", nil)
+	event := appendEvent(t, database, events.NewBroker(), model.Event{
+		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.Message{ID: "0b6f3c1e-5d0a-4c55-9a43-2f7d0f2a9c11", IssueKey: new("T-1"), Body: "a reply", InReplyTo: &parent},
+	})
+	claims := &cutDuringControllerRead{proxy: proxy, cut: make(chan struct{}), noticed: make(chan struct{})}
+	outbox := holding(t, Deps{Store: database, Publisher: client, RoleClaims: claims})
+	done := make(chan scanEnd, 1)
+	go func() { done <- outbox.scan(t.Context(), unfenced{}) }()
+	var end scanEnd
+	ended := false
+	waitFor(t, "the batch's controller-claims read or the scan's end", func() bool {
+		select {
+		case <-claims.cut:
+			return true
+		case end = <-done:
+			ended = true
+			return true
+		default:
+			return false
+		}
+	})
+	if ended {
+		t.Fatalf("the scan ended %+v without reading the controller claims", end)
+	}
+	waitFor(t, "the client noticing the cut", func() bool { return !client.Connected() })
+	close(claims.noticed)
+	var waits []time.Time
+	waitFor(t, "the scan's end or a wait of its window on the clock", func() bool {
+		select {
+		case end = <-done:
+			ended = true
+			return true
+		default:
+		}
+		waits = windows.Armed()
+		return len(waits) != 0
+	})
+	if !ended {
+		windows.MoveAtEachArm(t)
+		testwait.Receive(t, "the scan once its window's waits ran out", done)
+		t.Fatalf("the batch's window waited on the clock until %v for a connection lost while the batch read its destinations, want its sends failed at once", waits)
+	}
+	if !end.natsLost {
+		t.Fatalf("the scan ended %+v, want NATS lost", end)
+	}
+	var attempts int
+	var nextAttempt *time.Time
+	var failure *string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select attempt_count, next_attempt_at, publish_error from events where id = $1`, event.ID).Scan(&attempts, &nextAttempt, &failure); err != nil {
+		t.Fatalf("read the event: %v", err)
+	}
+	if attempts != 0 || nextAttempt != nil || failure != nil || publishedAt(t, database, event.ID) != nil {
+		t.Fatalf("attempt_count %d, next_attempt_at %v, publish_error %v after a lost connection, want it released untouched",
+			attempts, nextAttempt, failure)
+	}
+	proxy.Restore()
+	waitFor(t, "the client reconnecting", client.Connected)
+	outbox.scan(context.Background(), unfenced{})
+	if publishedAt(t, database, event.ID) == nil {
+		t.Fatal("the released event was not published once NATS was back")
+	}
+}
+
 // countingQueryer counts every statement loadLookups sends and keeps its SQL.
 type countingQueryer struct {
 	store.Queryer

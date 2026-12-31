@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -404,16 +405,6 @@ func TestAWorkReplyReachesItsArchitectWhenTheOldRouteNamesAController(t *testing
 	}
 }
 
-type publisherBeforeWindow struct {
-	*envoybustest.Client
-	beforeWindow func()
-}
-
-func (p publisherBeforeWindow) WindowUntil(deadline func() time.Time) envoybustest.Sender {
-	p.beforeWindow()
-	return p.Client.WindowUntil(deadline)
-}
-
 func TestAReplyStillReachesItsAuthorWhoClaimsControllerJustBeforePublish(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -431,7 +422,8 @@ func TestAReplyStillReachesItsAuthorWhoClaimsControllerJustBeforePublish(t *test
 	})
 	deps := rig.deps()
 	claimed := false
-	deps.Publisher = publisherBeforeWindow{Client: rig.client, beforeWindow: func() {
+	deps.Publisher = rig.client
+	deps.RoleClaims = replyClaimRead{Buckets: deps.RoleClaims.(*roleresolution.Buckets), read: func(map[string]struct{}) {
 		if !claimed {
 			rig.claim(t, feedRole, feedHolder, entry)
 			claimed = true
@@ -439,7 +431,7 @@ func TestAReplyStillReachesItsAuthorWhoClaimsControllerJustBeforePublish(t *test
 	}}
 	holding(t, deps).scan(ctx, unfenced{})
 	if !claimed {
-		t.Fatal("the recipient did not take the controller role before the publish window")
+		t.Fatal("the recipient did not take the controller role after the batch's selection read")
 	}
 	if got := recipient.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(event.ID) {
 		t.Fatalf("the newly claimed controller received %v, want its addressed reply %d once", got, event.ID)
@@ -467,7 +459,8 @@ func TestAnAgentCommentAnswerReachesItsAuthorWhoClaimsTheFirstControllerRoleBefo
 		t.Fatalf("write selection before the first controller claim = %+v (%v), want the addressed author's session", selected, err)
 	}
 	claimed := false
-	deps.Publisher = publisherBeforeWindow{Client: rig.client, beforeWindow: func() {
+	deps.Publisher = rig.client
+	deps.RoleClaims = replyClaimRead{Buckets: deps.RoleClaims.(*roleresolution.Buckets), read: func(map[string]struct{}) {
 		if !claimed {
 			rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 			claimed = true
@@ -498,26 +491,48 @@ func (r replyClaimRead) ReadControllerHolders(ctx context.Context) (map[string]s
 
 type replyClaimPublisher struct {
 	Publisher
-	opened func()
-	before func(contracts.Envelope)
+	sending func()
+	before  func(contracts.Envelope)
 }
 
 func (p replyClaimPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
-	p.opened()
-	return replyClaimWindow{Sender: p.Publisher.WindowUntil(deadline), before: p.before}
+	return replyClaimWindow{Sender: p.Publisher.WindowUntil(deadline), sending: p.sending, before: p.before}
 }
 
 type replyClaimWindow struct {
 	envoybustest.Sender
-	before func(contracts.Envelope)
+	sending func()
+	before  func(contracts.Envelope)
+}
+
+func (w replyClaimWindow) BatchRefusals(items []contracts.Envelope) ([]error, error) {
+	w.sending()
+	return w.Sender.BatchRefusals(items)
+}
+
+func (w replyClaimWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+	w.sending()
+	return w.Sender.PublishBatchAsync(ctx, items)
+}
+
+func (w replyClaimWindow) PublishAutomaticBatch(ctx context.Context, items []bus.AutomaticDeliveryBatchItem) bus.BatchSends {
+	w.sending()
+	return w.Sender.PublishAutomaticBatch(ctx, items)
+}
+
+func (w replyClaimWindow) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
+	w.sending()
+	return w.Sender.Request(subject, item, opts)
 }
 
 func (w replyClaimWindow) PublishAsync(item contracts.Envelope) <-chan error {
+	w.sending()
 	w.before(item)
 	return w.Sender.PublishAsync(item)
 }
 
 func (w replyClaimWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+	w.sending()
 	w.before(item)
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
 }
@@ -568,7 +583,8 @@ func addressedAnswerSurvivesControllerRelease(t *testing.T, inAsk bool) {
 	}
 	deps := rig.deps()
 	roles := deps.RoleClaims.(*roleresolution.Buckets)
-	opened, releasedAtSelection, reacquired := false, false, false
+	var sending atomic.Bool
+	releasedAtSelection, reacquired := false, false
 	reclaim := func() {
 		if reacquired {
 			return
@@ -587,14 +603,14 @@ func addressedAnswerSurvivesControllerRelease(t *testing.T, inAsk bool) {
 		if _, alreadyHeld := holders[feedHolder]; alreadyHeld {
 			t.Fatalf("the author's controller claim is present before reacquisition: %v", holders)
 		}
-		if opened {
+		if sending.Load() {
 			t.Log("the final controller read saw the author's role vacant")
 		} else {
 			releasedAtSelection = true
 		}
 	}}
 	key := envelopeKey(answer.ID)
-	deps.Publisher = replyClaimPublisher{Publisher: deps.Publisher, opened: func() { opened = true }, before: func(item contracts.Envelope) {
+	deps.Publisher = replyClaimPublisher{Publisher: deps.Publisher, sending: func() { sending.Store(true) }, before: func(item contracts.Envelope) {
 		if item.EventID == key && item.Topic == contracts.DispatchIssueSubject("TT", issue, answer.Type) {
 			if publishedAt(t, rig.database, answer.ID) != nil {
 				t.Fatal("the outbox settled the answer before the author's reacquisition")
@@ -609,9 +625,9 @@ func addressedAnswerSurvivesControllerRelease(t *testing.T, inAsk bool) {
 
 	publisher := holding(t, deps)
 	publisher.scan(ctx, unfenced{})
-	if !opened || !releasedAtSelection || !reacquired || publishedAt(t, rig.database, answer.ID) == nil {
-		t.Fatalf("answer %d: window opened=%t, author released at selection=%t, reacquired=%t, event settled=%t",
-			answer.ID, opened, releasedAtSelection, reacquired, publishedAt(t, rig.database, answer.ID) != nil)
+	if !sending.Load() || !releasedAtSelection || !reacquired || publishedAt(t, rig.database, answer.ID) == nil {
+		t.Fatalf("answer %d: sends began=%t, author released at selection=%t, reacquired=%t, event settled=%t",
+			answer.ID, sending.Load(), releasedAtSelection, reacquired, publishedAt(t, rig.database, answer.ID) != nil)
 	}
 	publisher.scan(ctx, unfenced{})
 	var copies int
@@ -745,7 +761,8 @@ func TestAutomaticFactsWaitForANonControllerArchitect(t *testing.T) {
 			deps.ControllerDeliveryGate = true
 			claimed := !tc.late
 			if tc.late {
-				deps.Publisher = publisherBeforeWindow{Client: rig.client, beforeWindow: func() {
+				deps.Publisher = rig.client
+				deps.RoleClaims = replyClaimRead{Buckets: deps.RoleClaims.(*roleresolution.Buckets), read: func(map[string]struct{}) {
 					if !claimed {
 						if err := rig.claimWithDeliveryAuthority(ctx, gate, feedRole, feedHolder, entry); err != nil {
 							t.Error(err)
@@ -758,7 +775,7 @@ func TestAutomaticFactsWaitForANonControllerArchitect(t *testing.T) {
 			outbox := holding(t, deps)
 			outbox.scan(ctx, unfenced{})
 			if !claimed {
-				t.Fatal("the holder did not take the controller role before the publish window opened")
+				t.Fatal("the holder did not take the controller role after the batch's selection read")
 			}
 			if got := controller.receivedNow(t, rig.client); len(got) != 0 {
 				t.Fatalf("controller got %d automatic copies of %s %d, want zero", len(got), tc.kind, event.ID)

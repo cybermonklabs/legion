@@ -463,6 +463,20 @@ func (w *window) pinToSend() error {
 	return pinned
 }
 
+// PinIfConnected pins the window to its client's present connection, as its first send would,
+// when the client reads connected; otherwise it does nothing, and the first send waits for a
+// connection as before. It sends nothing. A window pinned before its sender's reads of NATS fails
+// its sends at once (ErrUnavailable) when the connection is lost during those reads.
+func (w *window) PinIfConnected() {
+	w.pinning.Lock()
+	pinned := w.life != nil
+	w.pinning.Unlock()
+	if pinned || !w.client.Connected() {
+		return
+	}
+	_ = w.pinToSend()
+}
+
 func (c *Client) windowTime() clock.Clock {
 	return cmp.Or(c.windowClock, clock.Real())
 }
