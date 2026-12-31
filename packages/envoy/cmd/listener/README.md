@@ -460,6 +460,7 @@ Each try logs `listener state bucket missing, and this process makes no store; r
   A running pod, active or standby, whose check found a copied bucket missing while every other check that can answer `503` passes: the checks of a cache whose bucket is missing are skipped, so its stopped watcher answers this and not `503`.
   The body carries `status`, the repair in `error` and the buckets in `missing_buckets`, beside the `oidc` and `google` every answer carries: no `role` and no other report.
   The pod stays in service for the routes that need no missing bucket, and a write to a missing bucket answers `503`, except for `envoy_known_sessions`: its store writes nothing (`session.KnownSessions.RecordWithin`), a registration is answered `200` with a warning that its principal is not recorded or, where its token leaves out a private project of the session's entry, `503` until two hours after the entry's `updated_at`, and every claim is refused its handover while the bucket is missing (`knownBucketNotOpenWarning`).
+  Without that bucket a session's entry alone says who may change the session: a broker token whose principal and key the entry does not name is answered `503` with `Retry-After: 1` for a registration, a role claim, a deletion or an unsubscribe, a registration only until the same two hours have passed (`entryRule`).
 
 - `503 {"status":"unhealthy",…}`:
   A NATS flush failed (`nats unavailable`), the role lane's subscription is not valid (`role lane subscription inactive`), a cache watcher stopped;
@@ -522,7 +523,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
     The claim route's first write of a record stores only while the record's subject holds nothing (`bus.Client.WriteTakeoverRecord`), so no send of it lands over a pass's write, a finish included; a resend after a first send nobody answered, refused because the subject holds a message, counts as stored only when the subject's newest record names the same claim (role, previous holder and claim time), and fails the write otherwise.
     The claim route writes a new record and runs its passes on whichever pod served the claim, within its handover window (10 min, `roleKeepHandoverWindow`) and not the request's;
     the kept lane's sweep runs the passes of every unfinished record on the lease holder alone.
-    Two pods' passes over one record store each copy once, under its message id (`takenFrameMsgID`), which the stream's 72-hour duplicate window keeps for as long as the frame it copies is stored.
+    Two pods' passes over one record store each copy once, under its message id (`takenCopyIdentity`), which the stream's 72-hour duplicate window keeps for as long as the frame it copies is stored.
 
   A pod whose cache has not seen a registration reads the bucket before `/v1/messages/send` or `/v1/roles/set` answers that the session is unknown.
 
