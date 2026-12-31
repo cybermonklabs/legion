@@ -154,8 +154,8 @@ const (
 	itemWordsEdited = `
 		select exists (select from pull_request_items
 			where repo = $1 and number = $2 and own_inputs->>'read_inputs_digest' is distinct from '` + editedWordsDigest + `'
-				and (own_inputs->'inputs') - '{BranchKeys,CommitKeys,CommitTrailerKeys,HeadRepo}'::text[]
-					<> $3::jsonb - '{BranchKeys,CommitKeys,CommitTrailerKeys,HeadRepo}'::text[])`
+				and lower(((own_inputs->'inputs') - '{BranchKeys,CommitKeys,CommitTrailerKeys,HeadRepo}'::text[])::text)
+					<> lower(($3::jsonb - '{BranchKeys,CommitKeys,CommitTrailerKeys,HeadRepo}'::text[])::text))`
 	oweEditedWords = `
 		update pull_request_items set own_inputs = own_inputs || '{"read_inputs_digest": "` + editedWordsDigest + `"}'
 		where repo = $1 and number = $2 and own_inputs is not null`
@@ -182,7 +182,7 @@ func keepReadWords(ctx context.Context, tx pgx.Tx, item string, head PullRequest
 			return err
 		}
 	}
-	keys := slices.Concat(inputs.TitleKeys, inputs.BodyTrailerKeys, inputs.CommitKeys, inputs.CommitTrailerKeys)
+	keys := inputs.wordKeys()
 	if len(keys) == 0 && len(inputs.CitedIssues) == 0 && !edited {
 		return nil
 	}

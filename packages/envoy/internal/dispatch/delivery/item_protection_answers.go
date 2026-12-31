@@ -296,7 +296,7 @@ func itemAnswerRelations() string {
     from public.delivery_pull_requests d join item_requested p on lower(d.repo) = p.repo and d.number = p.number
     left join item_final_answers a on a.repo = d.repo and a.number = d.number
 ), item_effective_saved as materialized (
-    select i.repo, i.number, i.own_issue_keys, i.item_claims_gone_since,
+    select i.repo, i.number, i.item_claims_gone_since,
         case when a.evidence is not null
             and (i.own_inputs->>'version')::integer = (a.evidence->>'version')::integer
             and i.own_inputs->>'head_sha' = a.evidence->>'head_sha'

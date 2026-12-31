@@ -816,7 +816,7 @@ func TestALaterBodyOfAPullRequestReadThroughAForkCounts(t *testing.T) {
 	const number, sha = 942, "9429429429429429429429429429429429429429"
 	for _, tc := range []struct {
 		name            string
-		body            string
+		before, body    string
 		linked, refused bool
 		hides, owed     bool
 	}{
@@ -824,6 +824,8 @@ func TestALaterBodyOfAPullRequestReadThroughAForkCounts(t *testing.T) {
 		{name: "an issue links it before the second read", body: "The work.\n\nDispatch: " + hiddenIssue, linked: true, hides: true, owed: true},
 		{name: "an issue links it, and its later body cites another issue", body: "Closes https://github.com/acme/gadgets/issues/60.", linked: true, owed: true},
 		{name: "an issue links it, and its later body names nothing", body: "More of the work.", linked: true},
+		{name: "an issue links it, and its later body cites the same issue in other letters", linked: true,
+			before: "Closes https://github.com/Acme/Gadgets/issues/60.", body: "Closes https://github.com/acme/gadgets/issues/60."},
 		{name: "GitHub refuses the commits of the second read", body: "The work.\n\nDispatch: " + hiddenIssue, refused: true, hides: true, owed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -831,6 +833,7 @@ func TestALaterBodyOfAPullRequestReadThroughAForkCounts(t *testing.T) {
 			rig := newItemProtectionRig(t)
 			fake := newFakeGitHub(t)
 			pull, edited := parentPullJSON(number, "Work", "work", sha, "open"), false
+			pull["body"] = tc.before
 			fake.answerInstallation(parentRepo, http.StatusNotFound)
 			serveForkOf(t, fake, forkRepo, parentRepo)
 			fake.handle("GET /repos/"+forkRepo+"/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{pull}) })

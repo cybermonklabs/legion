@@ -723,7 +723,7 @@ func lockNamedKeys(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
 	}
 	var keys []string
 	for _, words := range read {
-		keys = slices.Concat(keys, words.TitleKeys, words.BranchKeys, words.CommitKeys, words.BodyTrailerKeys, words.CommitTrailerKeys)
+		keys = slices.Concat(keys, words.BranchKeys, words.wordKeys())
 	}
 	if len(keys) == 0 {
 		return nil

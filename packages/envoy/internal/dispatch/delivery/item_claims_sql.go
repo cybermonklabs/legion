@@ -34,7 +34,7 @@ create table public.pull_request_items (
     own_cited_issues text[] not null default '{}',
     own_claims_unread boolean not null default false,
     own_words_unread boolean,
-    -- The last whole read of the words, and the commit of a later head whose words are still to be read.
+    -- The last whole read of the words, and the commit of the head whose words changed since and are still to be read.
     own_inputs jsonb,
     own_words_owed_head text,
     -- The time of the write that left claims or words to be read, and null once all are read.

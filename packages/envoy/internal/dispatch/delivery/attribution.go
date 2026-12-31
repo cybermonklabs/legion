@@ -253,6 +253,10 @@ func attributionInputsFrom(facts attributionFacts) AttributionInputs {
 	return inputs
 }
 
+func (i AttributionInputs) wordKeys() []string {
+	return slices.Concat(i.TitleKeys, i.BodyTrailerKeys, i.CommitKeys, i.CommitTrailerKeys)
+}
+
 func (i AttributionInputs) nameAnIssue() bool {
 	return len(i.TitleKeys)+len(i.BranchKeys)+len(i.BodyTrailerKeys)+len(i.CitedIssues)+len(i.CommitKeys)+len(i.CommitTrailerKeys) > 0
 }

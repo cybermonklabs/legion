@@ -158,8 +158,8 @@ func QueueObservedPullRequest(ctx context.Context, q windowDB, repository string
 }
 
 // ListObservedUnreadPullRequests returns up to limit observed pull requests whose words are still
-// to be read: never read whole, or read whole at another head than the present one. One that waits
-// for a retry comes after every other. Without everyWord it returns only those that no head row
+// to be read: never read whole, or changed since by a push or an edit. One that waits for a retry
+// comes after every other. Without everyWord it returns only those that no head row
 // is stored of, since any other head is read by its events and the pass over the stale heads.
 func ListObservedUnreadPullRequests(ctx context.Context, pool *store.Pool, limit int, now time.Time, everyWord bool) ([]PullRequestKey, error) {
 	if limit <= 0 {
