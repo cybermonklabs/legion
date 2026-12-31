@@ -608,6 +608,24 @@ describe("a person's unsubscribe", () => {
       expect(lists).toEqual([RECORDED_SESSION, RECORDED_SESSION]);
     })
   );
+
+  test(
+    "without a time that can be read ends the follow of the session and of its task subagent",
+    inRow(async () => {
+      const sessionDirectory = workDirectory();
+      await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+      const { dispatch, open, reports } = requestingDispatch();
+      const host = await following("no-time", { dispatch, sessionDirectory });
+      const child = await bootSubagent("no-time", sessionDirectory);
+      await child.use("envoy_subscribe", { topics: [TOPIC] });
+      await settlement(host, host.relay(1, sessionMail("before the gap")));
+
+      open.push({ ...requestNow(), requested_at: "no time" });
+      host.relay(1, sessionMail("after the gap"), { stream: "stream-made-again" });
+      await reported(host, reports);
+      expect(child.shown(`ended your subscription to ${TOPIC}.`)).toHaveLength(1);
+    })
+  );
 });
 
 test(
