@@ -130,6 +130,14 @@ func (s *supervision) releaseUnfinishedClaim(ctx context.Context, token claim.To
 	return releaseQueued
 }
 
+// unprovedEnd is the error of a look at a start of which the runtime did not prove that nothing is left.
+type unprovedEnd struct {
+	error
+	launch store.SavedTaskLaunch
+}
+
+func (e unprovedEnd) Unwrap() error { return e.error }
+
 // recoverUnfinishedTaskProcess settles a start of a task that the claim did not finish. With ask it also
 // asks the launcher for the end of the start, which can take as long as a stop.
 func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *supervise.Machine, ask bool) (bool, error) {
@@ -183,7 +191,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		if reader, ok := s.runtime.(runtime.TaskScopeEndReader); ok {
 			ended, err := reader.TaskScopeEnd(ctx, expected, c.Generation)
 			if err != nil {
-				return true, errors.Join(readErr, err)
+				return true, unprovedEnd{errors.Join(readErr, err), launch}
 			}
 			if stopper, ok := s.runtime.(runtime.TaskScopeStopper); ok && ask && !ended && readErr == nil && !found {
 				// The launcher keeps no exit of a start that it refused, so only its answer to a stop says
@@ -193,7 +201,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 					return true, nil
 				}
 				if err := stopper.StopTaskScope(ctx, expected, c.Generation); err != nil {
-					return true, err
+					return true, unprovedEnd{err, launch}
 				}
 				ended = true
 			}
@@ -207,7 +215,7 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 				return true, err
 			}
 		}
-		return true, errors.Join(readErr, fmt.Errorf("the launcher has not reported the bound outside process %s/%s", expected.Claim, expected.Incarnation))
+		return true, unprovedEnd{errors.Join(readErr, fmt.Errorf("the launcher has not reported the bound outside process %s/%s", expected.Claim, expected.Incarnation)), launch}
 	}
 	if readErr != nil {
 		return true, readErr

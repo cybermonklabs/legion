@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -247,40 +248,164 @@ func TestAnOutsideStartThatStillGoesOnIsNotStopped(t *testing.T) {
 	}
 }
 
+func (r *outsideStart) workflow(now *time.Time) (*workflowRuntime, dispatch.WorkflowSnapshot) {
+	return &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, records: record.NewStore(), dispatchProject: "LEGION", projectID: r.project,
+			outbox: &outbox{supervisor: r.sup}, log: quietLogger(), now: func() time.Time { return *now }},
+		outsideBeforeReservationSnapshot(store.SavedTaskTake{Issue: r.launch.Issue, Task: r.launch.Task, TeamRun: r.launch.TeamRun, ReadinessRevision: 1}, true)
+}
+
+// notices returns how many notices the architect has, and the last one.
+func (r *outsideStart) notices() (count int, last string) {
+	r.t.Helper()
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select count(*), coalesce(max(payload->>'reason'), '') from outbox where kind = 'notice' and issue = $1`,
+		custodyTestIssue).Scan(&count, &last); err != nil {
+		r.t.Fatal(err)
+	}
+	return count, last
+}
+
+// passesOver has the daemon look at the start again and again for twenty minutes. It returns the notices
+// that the architect has after ten minutes less a second, after ten and after twenty, and the last one.
+func (r *outsideStart) passesOver(start time.Time, look func(*workflowRuntime, dispatch.WorkflowSnapshot) error) (told []int, last string) {
+	r.t.Helper()
+	now := start
+	w, source := r.workflow(&now)
+	for _, after := range []time.Duration{0, 10*time.Minute - time.Second, 10 * time.Minute, 20 * time.Minute} {
+		now = start.Add(after)
+		if err := look(w, source); err == nil {
+			r.t.Fatalf("after %s a look settled the start", after)
+		}
+		count, reason := r.notices()
+		if last = reason; after > 0 {
+			told = append(told, count)
+		}
+	}
+	return told, last
+}
+
+func taskPass(ctx context.Context) func(*workflowRuntime, dispatch.WorkflowSnapshot) error {
+	return func(w *workflowRuntime, source dispatch.WorkflowSnapshot) error {
+		return w.runSelectedTask(ctx, nil, source, source.Tasks[0], source.Attempts[0])
+	}
+}
+
 func TestTheArchitectHearsOnceOfAnEndThatStaysUnproved(t *testing.T) {
 	t.Parallel()
+	for name, tc := range map[string]struct {
+		state    supervise.ClaimState
+		released bool
+		// other has the task's start ended, and a start of another task on the same claim without an end.
+		other bool
+	}{
+		"a start that is still open":    {state: supervise.StateLaunching},
+		"a start that failed for good":  {state: supervise.StateFailed},
+		"a start whose task was closed": {state: supervise.StateFailed, released: true},
+		"the start of another task":     {state: supervise.StateLaunching, other: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r := newOutsideStart(t, tc.state, 1)
+			if err := r.bind(ctx); err != nil {
+				t.Fatal(err)
+			}
+			held := r.launch
+			if tc.other {
+				launch, _ := r.saved()
+				err := r.st.RecordTaskScopeEnd(ctx, launch, runtime.Observation{Locator: r.loc, Kind: runtime.Gone, At: time.Now()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				held, err = r.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: held.Issue, Task: "check",
+					Attempt: "b73401a7-e801-46bd-b838-598b80b0cae1", Launch: 1}, held.TeamRun, held.Claim)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := r.st.BindTaskProcessAt(ctx, held, r.loc); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.launcher.answer = errors.New("the launcher did not prove it")
+			// The launcher holds no process of the start.
+			for range 4 {
+				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+			}
+			look := taskPass(ctx)
+			if tc.released {
+				look = func(w *workflowRuntime, _ dispatch.WorkflowSnapshot) error {
+					launch, _ := r.saved()
+					return w.endReleasedTaskLaunch(ctx, launch)
+				}
+			}
+			start := time.Now().UTC().Truncate(time.Second)
+			told, last := r.passesOver(start, look)
+			if want := []int{0, 1, 1}; !slices.Equal(told, want) {
+				t.Fatalf("the architect has %v notices short of ten minutes, after ten and after twenty, want %v", told, want)
+			}
+			for _, want := range []string{held.Task + " of " + held.Issue + ", attempt " + held.Attempt, "test/team", "UID team-pod", start.Format(time.RFC3339), r.launcher.answer.Error()} {
+				if !strings.Contains(last, want) {
+					t.Errorf("the notice does not say %q: %s", want, last)
+				}
+			}
+		})
+	}
+}
+
+func TestTheTimeOfAnUnprovedEndStartsAgainAfterTheAgentRan(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
-	r := newOutsideStart(t, supervise.StateLaunching, 1)
+	r := newOutsideStart(t, supervise.StateWorking, 1)
 	if err := r.bind(ctx); err != nil {
 		t.Fatal(err)
 	}
-	r.launcher.answer = errors.New("the launcher did not prove it")
+	r.launcher.answer = errors.New("the launcher is not connected")
 	start := time.Now().UTC().Truncate(time.Second)
 	now := start
-	w := &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, records: record.NewStore(), dispatchProject: "LEGION", projectID: r.project,
-		outbox: &outbox{supervisor: r.sup}, log: quietLogger(), now: func() time.Time { return now }}
-	source := outsideBeforeReservationSnapshot(store.SavedTaskTake{Issue: r.launch.Issue, Task: r.launch.Task, TeamRun: r.launch.TeamRun, ReadinessRevision: 1}, true)
-	var told string
-	for _, pass := range []struct {
-		after time.Duration
-		told  int
-	}{{0, 0}, {unprovedEndNoticeAfter - time.Second, 0}, {unprovedEndNoticeAfter, 1}, {2 * unprovedEndNoticeAfter, 1}} {
-		now = start.Add(pass.after)
-		if err := w.runSelectedTask(ctx, nil, source, source.Tasks[0], source.Attempts[0]); !errors.Is(err, r.launcher.answer) {
-			t.Fatalf("after %s the pass = %v, want the launcher's answer", pass.after, err)
+	w, source := r.workflow(&now)
+	if err := taskPass(ctx)(w, source); err == nil {
+		t.Fatal("control: the first look settled the start")
+	}
+	m, found := r.sup.Machine(r.launch.Claim)
+	if !found {
+		t.Fatal("the supervisor holds no machine of the claim")
+	}
+	if err := m.AdoptTaskProcess(ctx, 1, r.loc); err != nil {
+		t.Fatal(err)
+	}
+	now = start.Add(30 * time.Minute)
+	if err := taskPass(ctx)(w, source); err != nil {
+		t.Fatalf("a pass over the agent that runs: %v", err)
+	}
+	launch, _ := r.saved()
+	for _, after := range []time.Duration{0, 10*time.Minute - time.Second, 10 * time.Minute} {
+		now = start.Add(time.Hour + after)
+		if err := w.endReleasedTaskLaunch(ctx, launch); err == nil {
+			t.Fatal("control: the launcher proved the end of the agent")
 		}
-		var count int
-		if err := r.st.Pool().QueryRow(ctx, `select count(*), coalesce(max(payload->>'reason'), '') from outbox where kind = 'notice' and issue = $1`,
-			custodyTestIssue).Scan(&count, &told); err != nil {
-			t.Fatal(err)
+		want := 0
+		if after == 10*time.Minute {
+			want = 1
 		}
-		if count != pass.told {
-			t.Fatalf("after %s the architect has %d notices, want %d", pass.after, count, pass.told)
+		if told, last := r.notices(); told != want {
+			t.Errorf("%s after the first ask for the end of the agent the architect has %d notices, want %d: %s", after, told, want, last)
 		}
 	}
-	for _, want := range []string{r.launch.Task + " of " + r.launch.Issue, "test/team", "UID team-pod", start.Format(time.RFC3339), r.launcher.answer.Error()} {
-		if !strings.Contains(told, want) {
-			t.Errorf("the notice does not say %q: %s", want, told)
-		}
+}
+
+func TestAnEndThatIsProvedAndNotRecordedTellsNobodyToDeleteThePod(t *testing.T) {
+	t.Parallel()
+	r := newOutsideStart(t, supervise.StateLaunching, 1)
+	if err := r.bind(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.Pool().Exec(t.Context(), `create function refuse_end() returns trigger language plpgsql as $$ begin raise exception 'the end is refused'; end $$;
+		create trigger refuse_end before update of scope_end on task_agent_launches for each row execute function refuse_end()`); err != nil {
+		t.Fatal(err)
+	}
+	if told, last := r.passesOver(time.Now().UTC(), taskPass(t.Context())); !slices.Equal(told, []int{0, 0, 0}) {
+		t.Errorf("the launcher proved the end each time, and the architect has %v notices, the last: %s", told, last)
+	}
+	if len(r.launcher.stopped()) == 0 {
+		t.Error("control: the launcher was never asked")
 	}
 }
