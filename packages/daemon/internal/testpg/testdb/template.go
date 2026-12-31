@@ -298,3 +298,5 @@ func templateAdminConfig(dsn string) (*pgxpool.Config, error) {
 	config.MaxConns = templateAdminConns
 	return config, nil
 }
+
+// INFRA-10310 evidence, do not merge: the pull-request daemon rollback check reads this file as test-database template setup.
