@@ -1,0 +1,16 @@
+# nats-mailrules-unjudged-old-topic-is-later: a missing topic of the old path that cannot be judged now is named as waiting, though the list does not hold it.
+# package: ./internal/catchup/mailrules/
+# must fail: TestALaterListNamesTheOldTopicsAndTakesNone/missing_and_not_judged
+--- a/packages/envoy/internal/catchup/mailrules/list.go
++++ b/packages/envoy/internal/catchup/mailrules/list.go
+@@ -303,7 +303,9 @@
+ 		if verdict == nil {
+ 			return false
+ 		}
+-		if !verdict.Omit {
++		if verdict.Later {
++			out.Later = append(out.Later, topic)
++		} else if !verdict.Omit {
+ 			out.Refused = append(out.Refused, TopicRefusal{topic, cmp.Or(verdict.Reason, "not_taken_over"), verdict.Instead})
+ 		}
+ 	}

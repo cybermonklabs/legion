@@ -567,7 +567,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	case CauseLands:
 		return b.endStaging(ctx, s, push.N, push.Run, StagingLands, nil, nil)
 	case CauseRunsAgain:
-		var works []string
+		works := slices.Clone(cause.NoResult)
 		for _, job := range jobs {
 			if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
 				works = append(works, job.Name)
@@ -667,31 +667,49 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	works = slices.Clone(works)
 	slices.Sort(works)
 	works = slices.Compact(works)
-	counts, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works, named, reason)
+	_, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works, named, reason)
 	if err != nil {
 		return false, err
 	}
 	if !ok {
 		return true, nil
 	}
-	ended := slices.ContainsFunc(slices.Collect(maps.Values(counts)), func(count int) bool { return count >= CancelLimit })
-	if reason == PushOutsideCancel {
-		lost := 1
-		for _, p := range s.Pushes {
-			if p.N <= push.N && p.Reason == PushOutsideCancel {
-				lost++
-			}
+	if noResultRuns(s, push.N, works) >= CancelLimit {
+		numbers := make([]int, len(s.Members))
+		for i, m := range s.Members {
+			numbers[i] = m.Number
 		}
-		ended = ended || lost >= CancelLimit
+		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", "), named), nil)
 	}
-	if !ended {
-		return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
+	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
+}
+
+// noResultRuns counts the runs of the staging's pushes up to n that ended with no result, the run
+// of push n, whose lost work is works, among them. A run whose only cancelled job is the run's
+// private-names is not counted: that job is no recovery evidence.
+func noResultRuns(s Staging, n int, works []string) int {
+	lost := make(map[int][]string, len(s.Pushes))
+	for _, p := range s.Pushes {
+		lost[p.N] = p.Cancelled
 	}
-	numbers := make([]int, len(s.Members))
-	for i, m := range s.Members {
-		numbers[i] = m.Number
+	runs := 0
+	if !privateNamesOnly(works) {
+		runs++
 	}
-	return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", "), named), nil)
+	for _, p := range s.Pushes {
+		if p.N <= n && (p.Reason == PushOutsideCancel || p.Reason == PushRunsAgain) && !privateNamesOnly(lost[p.N-1]) {
+			runs++
+		}
+	}
+	return runs
+}
+
+// privateNamesOnly reports lost work whose only cancelled job is the run's private-names, beside the
+// name of the run's own end.
+func privateNamesOnly(works []string) bool {
+	return slices.Contains(works, PrivateNamesCheck) && !slices.ContainsFunc(works, func(work string) bool {
+		return work != PrivateNamesCheck && work != "workflow" && !strings.HasPrefix(work, "workflow (")
+	})
 }
 func splitStaging(members []Member) [][]int {
 	units := StagingUnits(members)

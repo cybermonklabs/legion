@@ -18,10 +18,6 @@ import (
 // staging that ended before tested_at was recorded. It is null for a staging that never passed.
 const stagingPassedAtSQL = `coalesce(s.tested_at,case when s.verdict in ('passed','lands') then s.ended_at end)`
 
-// stagingAuthoritySQL holds while staging s's passing run may still prove what it tested.
-// A revoked staging keeps its passing verdict, so its discard alone withdraws that proof.
-const stagingAuthoritySQL = `s.verdict in ('passed','lands') and s.discarded_at is null and ` + stagingPassedAtSQL + ` is not null`
-
 // runVerdicts are the ends that a run's result gives a staging.
 var runVerdicts = []mergebot.StagingVerdict{mergebot.StagingPassed, mergebot.StagingLands, mergebot.StagingLeaves, mergebot.StagingSplits, mergebot.StagingUnknown}
 
@@ -101,6 +97,16 @@ func (s *Store) stagingList(ctx context.Context, query string, args ...any) ([]m
 func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error) {
 	from, to := dayBounds(day)
 	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
+}
+
+// StagingMembers is the pull requests of repo's stagings ids, each with the rank that the staging recorded.
+func (s *Store) StagingMembers(ctx context.Context, repo string, ids []uuid.UUID) ([]mergebot.Member, error) {
+	rows, err := s.pool.Query(ctx, `select members from merge_bot_stagings where repo=$1 and id=any($2)`, repo, ids)
+	if err != nil {
+		return nil, err
+	}
+	members, err := pgx.CollectRows(rows, pgx.RowTo[[]memberRow])
+	return membersOf(slices.Concat(members...)), err
 }
 
 // StartStaging starts staging. A half's start (HalfOf) consumes its half of the split and records
@@ -302,7 +308,9 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // The reason and names are the push's own, stored once with that first lost work. Lost work that
 // an earlier build stored has neither: its reason reads as an outside cancel's, and its names as
 // not known.
-// A push with a stored timeout has a result, so a call for it stores nothing and answers false.
+// A push with a stored timeout has a result, so a call for it stores nothing and answers false,
+// unless a pod of an earlier build, which reads no timeout, stored lost work for it: the caller then
+// goes on with that lost work, which a stop before the next push would otherwise leave standing.
 func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
 	works = slices.Compact(slices.Sorted(slices.Values(works)))
 	var counts map[string]int
@@ -314,7 +322,7 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
  from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
 			return false, err
 		}
-		if timedOut {
+		if timedOut && len(stored) == 0 {
 			return false, nil
 		}
 		slices.Sort(stored)
