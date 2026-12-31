@@ -619,6 +619,7 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 	if askType != nil {
 		row.AskType = *askType
 	}
+	row.PriorityFrom = core.ShownIssueKey(ctx, row.PriorityFrom)
 	row.EditedAt = subjectEditedAt
 	var err error
 	if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(subjectDeletedAt, subjectDeletedBy); err != nil {

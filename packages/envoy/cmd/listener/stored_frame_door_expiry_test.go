@@ -29,8 +29,8 @@ func TestTheExpiryWalkReadsACICopyByItsExactKeys(t *testing.T) {
 	reference, receipt := expiryCIMail(t)
 	rig := newExpiryRig(t, reference.Topic)
 	for _, data := range [][]byte{marshalListenerEnvelope(t, reference), withKeyAfter(t, reference, "Topic", "notifications.team.a")} {
-		if got := rig.relays.expiryReceiptSubject(checkedStoredFrame(t, reference.Topic, data)); got != receipt.Topic {
-			t.Errorf("the receipt behind a CI copy's reference is looked for on %q, want %q: %s", got, receipt.Topic, data)
+		if got := rig.relays.expiryReceipt(checkedStoredFrame(t, reference.Topic, data), 2); got.Subject != receipt.Topic {
+			t.Errorf("the receipt before a CI copy's reference is looked for on %q, want %q: %s", got.Subject, receipt.Topic, data)
 		}
 	}
 }
