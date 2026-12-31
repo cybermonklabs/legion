@@ -323,6 +323,9 @@ func withoutReason(body []byte, kept apirefusal.Form) ([]byte, error) {
 	refusal.Error = keptRefusalText
 	if kept == apirefusal.V2Problem {
 		refusal.Steps = nil
+		if refusal.Detail != nil {
+			refusal.Detail = json.RawMessage(`"` + keptRefusalText + `"`)
+		}
 	} else {
 		refusal.InvocationSteps = nil
 		refusal.Type, refusal.Title, refusal.Status, refusal.Detail = nil, nil, nil, nil
