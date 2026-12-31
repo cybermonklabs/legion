@@ -2378,13 +2378,14 @@ func (m *Machine) launchGated(ctx context.Context, charged, exempt, requested bo
 
 // launchPastTaskGate makes a launch that launchGated lets through, or that no slot of the task roster serves
 // (AnswerTaskStart, handedBack). A handed-back launch that waits tries again past the gate, since the roster's pass
-// has already said it starts nothing for the claim.
+// has already said it starts nothing for the claim, unless the claim has since taken a task launch's delivery or a
+// relaunch notice: the roster starts that process, so the retry goes through the gate again (launchGated).
 func (m *Machine) launchPastTaskGate(ctx context.Context, charged, exempt, requested bool, place *wakepace.Place, cause string, retryingEnded, handedBack bool) error {
 	if m.relaunch != nil && m.relaunch.report != (ReportWait{}) {
 		m.relaunch = nil
 	}
 	again := func(ctx context.Context) error {
-		if handedBack {
+		if p := m.claim.Pending; handedBack && (p == nil || holdsMachineTask(p)) {
 			return m.launchPastTaskGate(ctx, charged, exempt, false, nil, cause, retryingEnded, true)
 		}
 		return m.launchGated(ctx, charged, exempt, false, nil, cause, retryingEnded)
