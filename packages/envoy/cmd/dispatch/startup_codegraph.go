@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
@@ -112,7 +114,8 @@ func newCodegraphGitHub(boot bootConfig, app *auth.AppConfig, options ...githuba
 		return nil, err
 	}
 	if len(boot.Codegraph.gitHubReadProfiles) == 0 {
-		client, err := githubapp.New(app, boot.GitHubAPIBase, options...)
+		redirects := &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone(), CheckRedirect: codegraphSameOriginRedirects}
+		client, err := githubapp.New(app, boot.GitHubAPIBase, append(slices.Clip(options), githubapp.WithHTTPClient(redirects))...)
 		if err != nil {
 			return nil, err
 		}
@@ -152,6 +155,7 @@ func newCodegraphAirlock(boot bootConfig, options ...githubapp.Option) (*codegra
 		return nil, fmt.Errorf("open the scheduler's broker session: %w", err)
 	}
 	httpClient := broker.HTTPClient()
+	httpClient.CheckRedirect = codegraphSameOriginRedirects
 	github, err := githubapp.NewRepositoryReader(boot.GitHubAPIBase, func(context.Context, string, string) (string, int64, time.Time, error) {
 		return "", 0, time.Time{}, githubapp.ErrNoInstallation
 	}, append(slices.Clip(options), githubapp.WithHTTPClient(httpClient))...)
@@ -159,6 +163,16 @@ func newCodegraphAirlock(boot bootConfig, options ...githubapp.Option) (*codegra
 		return nil, err
 	}
 	return &codegraphAirlock{broker: broker, profiles: boot.Codegraph.gitHubReadProfiles, github: github, transport: httpClient.Transport}, nil
+}
+
+func codegraphSameOriginRedirects(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if from := via[0].URL; !strings.EqualFold(req.URL.Scheme, from.Scheme) || !strings.EqualFold(req.URL.Host, from.Host) {
+		return fmt.Errorf("refused a redirect from %s://%s to another origin, %s://%s", from.Scheme, from.Host, req.URL.Scheme, req.URL.Host)
+	}
+	return nil
 }
 
 func logCodegraphStartupCatalog(ctx context.Context, database *store.Pool) {
