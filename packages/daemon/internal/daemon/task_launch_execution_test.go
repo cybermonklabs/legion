@@ -432,31 +432,36 @@ func retireUnstartedChildArchitectLaunch(t *testing.T, ownTree bool) {
 	client := &unstartedOwnerLaunchClient{}
 	task := newLocalOwnerAloneTask(t, &client.localOwnerAloneLaunchClient)
 	task.work.dispatch, task.work.taskIssues = client, &taskIssueQueue{client: client}
-	task.rig.sup.deps.Limits.LaunchFailures = 1
-	task.rig.rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("the pod did not start")})
-	if err := task.work.launchSelectedTask(ctx, client.snapshot, task.slot); err == nil {
-		t.Fatal("the refused launch of the child architect's task answered nil, want the refusal")
+	refusal := &runtime.PromptTooLarge{Role: claim.RoleArchitect, Bytes: 1 << 22, Frame: 1 << 23}
+	task.rig.rt.ScriptSpawn(fake.SpawnResult{Err: refusal})
+	var tooLarge *runtime.PromptTooLarge
+	if err := task.work.launchSelectedTask(ctx, client.snapshot, task.slot); !errors.As(err, &tooLarge) {
+		t.Fatalf("the unstarted task launch returned %v, want the prompt refusal", err)
 	}
 	failed, found, err := task.st.ReadClaim(ctx, task.architect)
-	if err != nil || !found || failed.State != supervise.StateFailed || failed.Locator != nil {
-		t.Fatalf("the child architect after its refused launch = %+v, found %t, error %v, want failed with no process", failed, found, err)
+	if err != nil || !found || failed.Locator != nil {
+		t.Fatalf("the child architect after its refused launch = %+v, found %t, error %v, want its claim without a process", failed, found, err)
 	}
 	launch, found, err := task.st.LatestTaskLaunch(ctx, task.member.Key, task.slot.Key, task.attempt.ID)
 	if err != nil || !found || launch.EndedAt != nil || launch.ProcessLocator != nil || launch.Session != "" {
 		t.Fatalf("the refused task launch = %+v, found %t, error %v, want an open launch whose process never started", launch, found, err)
 	}
+	// An earlier daemon could leave this refused launch open and its architect terminally failed.
+	// A fresh supervisor reads that stored state on the next roster pass.
+	failed.State, failed.FailedAt = supervise.StateFailed, time.Now().UTC()
+	failed.Failure, failed.FailureCause = refusal.Error(), supervise.CauseLaunchRefused
 	if ownTree {
-		machine, release, found, err := task.rig.sup.MachineOf(ctx, task.architect)
-		if err != nil || !found {
-			t.Fatalf("load the failed claim: found %t, %v", found, err)
-		}
-		err = machine.Retree(ctx, task.member.Key)
-		tree := machine.Claim().Tree
-		release()
-		if err != nil || tree != task.member.Key {
-			t.Fatalf("the failed claim moved to tree %s (%v), want the child's own tree %s, as an earlier daemon wrote it", tree, err, task.member.Key)
-		}
+		failed.Tree = task.member.Key
 	}
+	if _, err := task.st.PutClaim(ctx, failed); err != nil {
+		t.Fatalf("record the older daemon's failed architect claim: %v", err)
+	}
+	restarted, _ := newOutboxSupervisor(t, task.rig.project, t.TempDir())
+	restarted.store, restarted.deps.Store = task.st, task.st
+	restarted.deps.Runtime = task.rig.rt
+	restarted.deps.CheckProcessStart = task.work.checkArchitectProcessStart
+	restarted.deps.TaskClaim, restarted.deps.TaskProcessHeld = task.st.HasTaskClaim, task.st.TaskProcessHeld
+	task.work.outbox.supervisor = restarted
 	if err := task.work.launchSelectedTask(ctx, client.snapshot, task.slot); err != nil {
 		t.Fatalf("the roster pass over the failed child architect's task: %v", err)
 	}

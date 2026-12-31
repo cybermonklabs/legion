@@ -13,13 +13,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:  s.DeclaredRead("GET /api/v1"),
 		Description: "This index: every /api/v2 route, sorted by path then method; every route is on one page unless the request names a limit (any of 1 or more) or an offset." +
 			" The response uses the list envelope. Its docs member names the skill that guides an agent through the routes, " + routeIndexV2Docs + ".",
-		Handler:     (&server{Server: s}).getRouteIndexV2,
-		Resource:    "routes",
-		Kind:        core.KindCollectionForAPI,
-		List:        core.ListBoundsForAPI{Whole: true},
-		Query:       routeIndexV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: routeIndexV2{}},
-		Refusals:    core.ListRefusals(),
-		RefusalForm: core.RefusalProblem,
+		Handler:  (&server{Server: s}).getRouteIndexV2,
+		Resource: "routes",
+		Kind:     core.KindCollectionForAPI,
+		List:     core.ListBoundsForAPI{Whole: true},
+		Query:    routeIndexV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: routeIndexV2{}},
+		Refusals: core.ListRefusals(),
 	}
 })

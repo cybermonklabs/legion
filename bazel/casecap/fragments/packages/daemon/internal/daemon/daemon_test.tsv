@@ -61,6 +61,7 @@
 ["TestAChildARecoveryFoundNewerThanItsListingIsRecordedByTheNextPass"]	120
 ["TestAChildMovedBackToTodoResetsItsClaims"]	120
 ["TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens"]	120
+["TestAChildsArchitectWhoseLaunchesSpendTheHoursBudgetIsResumedOnItsSessionWhenTheFailureHourEnds"]	120
 ["TestAChildsOwnerStepWaitsForItsOwnArchitect"]	120
 ["TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound"]	120
 ["TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent"]	120
