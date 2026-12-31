@@ -39,5 +39,5 @@ When the shutdown budget expires, it stops each signaled process that still runs
 An actor suspended or resumed on another worker since the signal keeps its process.
 Use `serve --termination-budget` to shorten the budget in a test.
 
-Tests in another Go workspace can import `github.com/sjawhar/legion/atefake`.
-Add the fork replacement from `packages/atefake/go.mod` to the consuming module or workspace: Go does not apply a dependency's replacements.
+A module of the root Go workspace can import `github.com/sjawhar/legion/atefake`, as `packages/daemon` does.
+Its `go.mod` needs the fork replacement from `packages/atefake/go.mod`: Go does not apply a dependency's replacements.

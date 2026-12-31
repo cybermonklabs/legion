@@ -1,0 +1,151 @@
+// Package substrate is the daemon's narrow client of Agent Substrate's Control API.
+//
+// No generated ateapi type appears in a signature here, so the actor runtime and its fakes do not
+// depend on the generated code. grpc.go adapts Client to the Control service.
+package substrate
+
+import (
+	"context"
+	"strconv"
+)
+
+// Ref names one actor. UID is empty only before the actor exists; every lifecycle call needs it.
+type Ref struct{ Atespace, Name, UID string }
+
+// State is an actor's lifecycle state, as ateapi.ActorState names it.
+type State int
+
+const (
+	StateUnspecified State = iota
+	StateResuming
+	StateRunning
+	StateSuspending
+	StateSuspended
+	StateCrashed
+	StateDeleting
+	StateReverting
+)
+
+var stateNames = [...]string{"UNSPECIFIED", "RESUMING", "RUNNING", "SUSPENDING", "SUSPENDED", "CRASHED", "DELETING", "REVERTING"}
+
+func (s State) String() string {
+	if s >= 0 && int(s) < len(stateNames) {
+		return stateNames[s]
+	}
+	return "State(" + strconv.Itoa(int(s)) + ")"
+}
+
+// Actor is what Agent Substrate holds for one actor.
+//
+// Version is the actor's metadata version: it changes on every change to the actor, and
+// UpdateActor takes it as its precondition. Template is the name of the actor's template, in the
+// actor's atespace. ActivationUID names the actor's current activation, and is empty unless the
+// actor runs. Volumes are the names of the ExternalVolumes that back the template's external
+// volumes; Agent Substrate names them when the actor first resumes.
+type Actor struct {
+	Ref
+	Version       string
+	Template      string
+	State         State
+	ActivationUID string
+	Volumes       []string
+}
+
+// RuleKind is the protocol of one egress rule.
+type RuleKind int
+
+const (
+	// RuleHTTP allows cleartext HTTP.
+	RuleHTTP RuleKind = iota + 1
+	// RuleHTTPS allows HTTPS that the egress gateway intercepts, so it can replace request headers.
+	RuleHTTPS
+	// RuleTLSPassthrough allows TLS that the gateway forwards without decryption.
+	RuleTLSPassthrough
+)
+
+// Rule is one allow rule of an actor's egress policy.
+//
+// Ports are the destination ports. The client writes an empty list as the protocol's default
+// port, 80 for HTTP and 443 for HTTPS, so the rule reads back with that port named: a rule that
+// names its ports is the form EgressPolicy returns. A TLS passthrough rule has no default port and
+// needs at least one. Headers are the credentials the gateway puts in place of placeholder
+// request headers, and only an HTTPS rule takes them.
+type Rule struct {
+	Kind      RuleKind
+	Hostnames []string
+	Ports     []int32
+	Headers   []CredentialHeader
+}
+
+// CredentialHeader has the egress gateway replace a request header's value with Prefix and a
+// credential. The credential is a Substrate-issued JWT of the actor that sent the request, whose
+// aud claim is ActorJWTAudiences (1 to 16 audiences) and whose lifetime is ActorJWTSeconds (300 to
+// 3600). When TokenExchange is set, the gateway sends that JWT to a token endpoint as the subject
+// token, and the header carries the token the endpoint returns.
+type CredentialHeader struct {
+	Header, Prefix    string
+	ActorJWTAudiences []string
+	ActorJWTSeconds   int64
+	TokenExchange     *TokenExchange
+}
+
+// TokenExchange is an RFC 8693 token exchange that the egress gateway makes, such as Google's
+// Security Token Service for workload identity federation.
+//
+// URL is the token endpoint: https, a DNS hostname, and no userinfo, query or fragment. Resources,
+// Audiences and Scopes are the RFC 8693 resource, audience and scope parameters, and
+// RequestedTokenType is its requested_token_type, which an empty value leaves out. Parameters are
+// more form entries, in order; Agent Substrate refuses the names RFC 8693 reserves.
+type TokenExchange struct {
+	URL                          string
+	Resources, Audiences, Scopes []string
+	RequestedTokenType           string
+	Parameters                   []FormEntry
+}
+
+// FormEntry is one application/x-www-form-urlencoded entry.
+type FormEntry struct{ Key, Value string }
+
+// Client is the daemon's view of Agent Substrate's Control API. Its errors wrap ErrExists,
+// ErrGone, ErrChanged and ErrNoUID where those apply, and the gRPC status of a refused call.
+//
+// CreateActor creates a suspended actor from a template in the same atespace; a second create of
+// the name is ErrExists. DeleteActor, SuspendActor, ResumeActor, RevertActor, UpdateActor and
+// PutEgressPolicy need ref's atespace, name and UID, and are ErrNoUID without them. The lifecycle
+// calls send the UID, so Agent Substrate refuses a call for an actor that now has another UID.
+//
+// The six calls that change an actor (CreateActor, DeleteActor, SuspendActor, ResumeActor,
+// RevertActor and UpdateActor) each run under a context of their own that ends after 20 minutes
+// and that the caller's cancel and deadline do not end. On the scratch cluster a canceled suspend
+// left an actor in SUSPENDING, and a canceled restore left one in RESUMING, until the same call
+// came again; gRPC passes a client's cancel on to the server, so a call the caller gives up on
+// would leave the actor half done.
+//
+// When Agent Substrate refuses one of them with NOT_FOUND or ABORTED, the client reads the actor
+// again before it answers ErrGone or ErrChanged, because neither code always means the actor: a
+// missing template is NOT_FOUND too, and another call in progress on the same actor is ABORTED
+// too. When the actor is still the one named, the call's own error stands.
+//
+// SuspendActor asks for a synchronous snapshot, so it returns once the snapshot is in durable
+// storage and a restore from it cannot lose what the actor did before the suspend. RevertActor
+// returns the actor to SUSPENDED at its durable snapshot. UpdateActor moves the actor to another
+// template while its version is still version. Each of these and ResumeActor returns the actor as
+// Agent Substrate answers it, and refuses an answer that holds no actor with ErrNoActor.
+//
+// GetActor reads an actor; when ref.UID is set, an actor with another UID is ErrChanged.
+// ListActors reads every actor of one atespace, page by page. EgressPolicy reads the actor's
+// egress policy, and ok is false when the actor has none; it then reads the actor again, so the
+// policy is the named actor's. PutEgressPolicy creates the actor's egress policy, or replaces all
+// of its rules. The reads and PutEgressPolicy take the caller's context.
+type Client interface {
+	CreateActor(ctx context.Context, atespace, name, template string) (Actor, error)
+	GetActor(ctx context.Context, ref Ref) (Actor, error)
+	ListActors(ctx context.Context, atespace string) ([]Actor, error)
+	DeleteActor(ctx context.Context, ref Ref) error
+	SuspendActor(ctx context.Context, ref Ref) (Actor, error)
+	ResumeActor(ctx context.Context, ref Ref) (Actor, error)
+	RevertActor(ctx context.Context, ref Ref) (Actor, error)
+	UpdateActor(ctx context.Context, ref Ref, version, template string) (Actor, error)
+	EgressPolicy(ctx context.Context, ref Ref) (rules []Rule, ok bool, err error)
+	PutEgressPolicy(ctx context.Context, ref Ref, rules []Rule) error
+}

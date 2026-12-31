@@ -84,10 +84,9 @@ Inside them, four differences remain:
 
 ## Build and dependencies
 
-The fixture has its own `go.work` because adding the fork to the root workspace would raise the versions of Testcontainers and other libraries in shipped modules.
+The fixture is a module of the root `go.work`, so Go and Bazel select one version of each dependency across it and the shipped modules.
+The daemon module requires it for the tests of its Agent Substrate client, with the same fork replacement as the fixture's `go.mod`.
 Bazel imports the Control stubs with `go_deps.module` and an `archive_override` of the same Go module zip that the fixture's `go.mod` selects; the override's patch exports the fork files that `TestCopiesMatchTheFork` reads.
 The descriptor pin test checks the generated schema linked by each build against the same fork cut.
-Each module that the fixture's packages and tests compile, and that the root workspace also uses, has the same version in both, so Bazel and the go command build it from the same code.
-The one exception is `k8s.io/utils`: the fixture's `go.mod` selects `v0.0.0-20260626114624-be93311217bd`, and the root workspace, which Bazel builds from, selects `v0.0.0-20260707023825-cf1189d6abe3`.
 
 `.dispatch/architecture/daemon-supervision.md` at the repository root is the note that lists this package.

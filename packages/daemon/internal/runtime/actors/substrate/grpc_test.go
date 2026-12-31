@@ -1,0 +1,661 @@
+package substrate
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
+	"fmt"
+	"math/big"
+	"path"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/atefake"
+	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"golang.org/x/oauth2"
+	"google.golang.org/api/idtoken"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+)
+
+const (
+	space     = "legion-infra"
+	issue     = "issue"
+	next      = "issue-next"
+	absentUID = "00000000-0000-4000-8000-000000000000"
+)
+
+type rig struct {
+	s       *atefake.Server
+	c       Client
+	control ateapi.ControlClient
+}
+
+func serve(t *testing.T, opts ...grpc.ServerOption) (*atefake.Server, string) {
+	t.Helper()
+	s, err := atefake.New(atefake.Config{StateDir: t.TempDir(), Templates: map[string]atefake.Template{
+		issue: {Command: []string{"sleep", "60"}},
+		next:  {Command: []string{"sleep", "60"}},
+	}})
+	must(t, err)
+	t.Cleanup(func() { must(t, s.Close()) })
+	l, err := testport.ListenLoopback()
+	must(t, err)
+	g := grpc.NewServer(opts...)
+	s.Register(g)
+	go func() { _ = g.Serve(l) }()
+	t.Cleanup(g.Stop)
+	return s, l.Addr().String()
+}
+
+func fake(t *testing.T, opts ...grpc.ServerOption) rig {
+	t.Helper()
+	s, addr := serve(t, opts...)
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	must(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	return rig{s: s, c: New(conn), control: ateapi.NewControlClient(conn)}
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func is(t *testing.T, call string, err, want error) {
+	t.Helper()
+	if !errors.Is(err, want) {
+		t.Fatalf("%s: got %v, want %v", call, err, want)
+	}
+}
+
+func create(t *testing.T, c Client, name string) Actor {
+	t.Helper()
+	a, err := c.CreateActor(t.Context(), space, name, issue)
+	must(t, err)
+	return a
+}
+
+func state(t *testing.T, c Client, ref Ref, want State) Actor {
+	t.Helper()
+	a, err := c.GetActor(t.Context(), ref)
+	must(t, err)
+	if a.State != want {
+		t.Fatalf("%s/%s is %v, want %v", ref.Atespace, ref.Name, a.State, want)
+	}
+	return a
+}
+
+func method(info *grpc.UnaryServerInfo) string { return path.Base(info.FullMethod) }
+
+func TestEachCallThroughAtefake(t *testing.T) {
+	t.Parallel()
+	c := fake(t).c
+	ctx := t.Context()
+	name := "infra-1-abcdefgh"
+	created := create(t, c, name)
+	if created.Atespace != space || created.Name != name || created.UID == "" || created.Version == "" || created.Template != issue || created.State != StateSuspended {
+		t.Fatalf("created %+v", created)
+	}
+	_, err := c.CreateActor(ctx, space, name, issue)
+	is(t, "second create", err, ErrExists)
+	ref := created.Ref
+
+	byName, err := c.GetActor(ctx, Ref{Atespace: space, Name: name})
+	must(t, err)
+	if byName.UID != ref.UID {
+		t.Fatalf("get without UID: UID %q, want %q", byName.UID, ref.UID)
+	}
+	byUID := state(t, c, ref, StateSuspended)
+	if !reflect.DeepEqual(byUID, created) {
+		t.Fatalf("get with UID = %+v, want %+v", byUID, created)
+	}
+	listed, err := c.ListActors(ctx, space)
+	must(t, err)
+	if len(listed) != 1 || listed[0].UID != ref.UID {
+		t.Fatalf("list = %+v", listed)
+	}
+
+	running, err := c.ResumeActor(ctx, ref)
+	must(t, err)
+	if running.State != StateRunning || running.ActivationUID == "" || len(running.Volumes) != 1 {
+		t.Fatalf("resumed %+v", running)
+	}
+	suspended, err := c.SuspendActor(ctx, ref)
+	must(t, err)
+	if suspended.State != StateSuspended || suspended.ActivationUID != "" {
+		t.Fatalf("suspended %+v", suspended)
+	}
+	reverted, err := c.RevertActor(ctx, ref)
+	must(t, err)
+	if reverted.State != StateSuspended {
+		t.Fatalf("reverted %+v", reverted)
+	}
+
+	updated, err := c.UpdateActor(ctx, ref, reverted.Version, next)
+	must(t, err)
+	if updated.Template != next || updated.Version == reverted.Version {
+		t.Fatalf("updated %+v from version %s", updated, reverted.Version)
+	}
+	if got := state(t, c, ref, StateSuspended); got.Template != next || got.Version != updated.Version {
+		t.Fatalf("after update %+v", got)
+	}
+	_, err = c.UpdateActor(ctx, ref, reverted.Version, issue)
+	is(t, "update at a stale version", err, ErrChanged)
+
+	must(t, c.DeleteActor(ctx, ref))
+	_, err = c.GetActor(ctx, ref)
+	is(t, "get after delete", err, ErrGone)
+	listed, err = c.ListActors(ctx, space)
+	must(t, err)
+	if len(listed) != 0 {
+		t.Fatalf("list after delete = %+v", listed)
+	}
+}
+
+func TestSuspendReturnsWithItsSnapshotInDurableStorage(t *testing.T) {
+	t.Parallel()
+	r := fake(t)
+	ctx := t.Context()
+	ref := create(t, r.c, "infra-2-abcdefgh").Ref
+	_, err := r.c.ResumeActor(ctx, ref)
+	must(t, err)
+	_, err = r.c.SuspendActor(ctx, ref)
+	must(t, err)
+	a, err := r.control.GetActor(ctx, &ateapi.GetActorRequest{Actor: objectRef(ref)})
+	must(t, err)
+	var latest *ateapi.Snapshot
+	for _, snap := range a.GetStatus().GetSnapshots() {
+		if snap.GetGeneration() > latest.GetGeneration() {
+			latest = snap
+		}
+	}
+	if got := latest.GetDurableSnapshot().GetState(); got != ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED {
+		t.Fatalf("the suspend's snapshot is %v in durable storage when SuspendActor returns, want COMPLETED: %v", got, a.GetStatus().GetSnapshots())
+	}
+}
+
+func TestLifecycleCallsRunUnderTwentyMinutesOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	left := map[string]time.Duration{}
+	r := fake(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		remaining := time.Duration(-1)
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining = time.Until(deadline)
+		}
+		mu.Lock()
+		left[method(info)] = remaining
+		mu.Unlock()
+		return handler(ctx, req)
+	}))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	created, err := r.c.CreateActor(ctx, space, "infra-3-abcdefgh", issue)
+	must(t, err)
+	ref := created.Ref
+	_, err = r.c.ResumeActor(ctx, ref)
+	must(t, err)
+	_, err = r.c.SuspendActor(ctx, ref)
+	must(t, err)
+	reverted, err := r.c.RevertActor(ctx, ref)
+	must(t, err)
+	_, err = r.c.UpdateActor(ctx, ref, reverted.Version, next)
+	must(t, err)
+	must(t, r.c.DeleteActor(ctx, ref))
+	_, err = r.c.GetActor(ctx, ref)
+	is(t, "get after delete", err, ErrGone)
+
+	const want = 20 * time.Minute
+	mu.Lock()
+	defer mu.Unlock()
+	for _, call := range []string{"CreateActor", "ResumeActor", "SuspendActor", "RevertActor", "UpdateActor", "DeleteActor"} {
+		if got := left[call]; got <= want-time.Minute || got > want {
+			t.Errorf("%s reached Agent Substrate with %v left (-1s: no deadline), want about %v of its own rather than the caller's minute", call, got, want)
+		}
+	}
+	if got := left["GetActor"]; got <= 0 || got > time.Minute {
+		t.Errorf("GetActor reached Agent Substrate with %v left, want the caller's minute", got)
+	}
+}
+
+func TestAnotherUIDIsErrChanged(t *testing.T) {
+	t.Parallel()
+	c := fake(t).c
+	ctx := t.Context()
+	name := "infra-4-abcdefgh"
+	old := create(t, c, name)
+	must(t, c.DeleteActor(ctx, old.Ref))
+	current := create(t, c, name)
+	if current.UID == old.UID {
+		t.Fatalf("recreated %s with the same UID %s", name, old.UID)
+	}
+	ref := old.Ref
+	for call, run := range map[string]func() error{
+		"get":     func() error { _, err := c.GetActor(ctx, ref); return err },
+		"suspend": func() error { _, err := c.SuspendActor(ctx, ref); return err },
+		"resume":  func() error { _, err := c.ResumeActor(ctx, ref); return err },
+		"revert":  func() error { _, err := c.RevertActor(ctx, ref); return err },
+		"update":  func() error { _, err := c.UpdateActor(ctx, ref, current.Version, next); return err },
+		"delete":  func() error { return c.DeleteActor(ctx, ref) },
+		"policy":  func() error { _, _, err := c.EgressPolicy(ctx, ref); return err },
+		"put":     func() error { return c.PutEgressPolicy(ctx, ref, nil) },
+	} {
+		t.Run(call, func(t *testing.T) { is(t, call, run(), ErrChanged) })
+	}
+	if got := state(t, c, current.Ref, StateSuspended); !reflect.DeepEqual(got, current) {
+		t.Fatalf("calls with the old UID changed the actor: %+v, was %+v", got, current)
+	}
+	if rules, ok, err := c.EgressPolicy(ctx, current.Ref); err != nil || ok {
+		t.Fatalf("a put with the old UID wrote the egress policy of the actor that took the name: %v, %+v, %v", ok, rules, err)
+	}
+}
+
+func TestAnotherCallInProgressIsNotErrChanged(t *testing.T) {
+	t.Parallel()
+	r := fake(t)
+	ctx := t.Context()
+	ref := create(t, r.c, "infra-5-abcdefgh").Ref
+	_, err := r.c.ResumeActor(ctx, ref)
+	must(t, err)
+	gate := r.s.Hold("SuspendActor")
+	t.Cleanup(gate.Release)
+	suspended := make(chan error, 1)
+	go func() {
+		_, err := r.c.SuspendActor(ctx, ref)
+		suspended <- err
+	}()
+	testwait.Receive(t, "SuspendActor to reach atefake", gate.Entered())
+	_, err = r.c.ResumeActor(ctx, ref)
+	if status.Code(err) != codes.Aborted || errors.Is(err, ErrChanged) || errors.Is(err, ErrGone) {
+		t.Fatalf("ResumeActor beside a held SuspendActor of the same actor = %v, want ABORTED that is neither ErrChanged nor ErrGone", err)
+	}
+	gate.Release()
+	must(t, testwait.Receive(t, "the held SuspendActor's answer", suspended))
+	state(t, r.c, ref, StateSuspended)
+}
+
+func TestMissingActorIsErrGone(t *testing.T) {
+	t.Parallel()
+	c := fake(t).c
+	ctx := t.Context()
+	ref := Ref{Atespace: space, Name: "infra-6-abcdefgh", UID: absentUID}
+	for call, run := range map[string]func() error{
+		"get":     func() error { _, err := c.GetActor(ctx, ref); return err },
+		"suspend": func() error { _, err := c.SuspendActor(ctx, ref); return err },
+		"resume":  func() error { _, err := c.ResumeActor(ctx, ref); return err },
+		"revert":  func() error { _, err := c.RevertActor(ctx, ref); return err },
+		"update":  func() error { _, err := c.UpdateActor(ctx, ref, "1", next); return err },
+		"delete":  func() error { return c.DeleteActor(ctx, ref) },
+		"policy":  func() error { _, _, err := c.EgressPolicy(ctx, ref); return err },
+		"put":     func() error { return c.PutEgressPolicy(ctx, ref, nil) },
+	} {
+		t.Run(call, func(t *testing.T) { is(t, call, run(), ErrGone) })
+	}
+}
+
+func TestMissingTemplateIsNotErrGone(t *testing.T) {
+	t.Parallel()
+	c := fake(t).c
+	ctx := t.Context()
+	created := create(t, c, "infra-7-abcdefgh")
+	_, err := c.CreateActor(ctx, space, "infra-8-abcdefgh", "no-such-template")
+	if err == nil || errors.Is(err, ErrGone) {
+		t.Fatalf("create from a missing template: %v", err)
+	}
+	_, err = c.UpdateActor(ctx, created.Ref, created.Version, "no-such-template")
+	if err == nil || errors.Is(err, ErrGone) || errors.Is(err, ErrChanged) {
+		t.Fatalf("update to a missing template: %v", err)
+	}
+}
+
+func TestLifecycleCallsNeedTheUID(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	r := fake(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		requests.Add(1)
+		return handler(ctx, req)
+	}))
+	c := r.c
+	ctx := t.Context()
+	created := create(t, c, "infra-9-abcdefgh")
+	_, err := c.ResumeActor(ctx, created.Ref)
+	must(t, err)
+	ref := Ref{Atespace: space, Name: created.Name}
+	sent := requests.Load()
+	for call, run := range map[string]func() error{
+		"suspend": func() error { _, err := c.SuspendActor(ctx, ref); return err },
+		"resume":  func() error { _, err := c.ResumeActor(ctx, ref); return err },
+		"revert":  func() error { _, err := c.RevertActor(ctx, ref); return err },
+		"update":  func() error { _, err := c.UpdateActor(ctx, ref, created.Version, next); return err },
+		"delete":  func() error { return c.DeleteActor(ctx, ref) },
+		"put":     func() error { return c.PutEgressPolicy(ctx, ref, nil) },
+	} {
+		t.Run(call, func(t *testing.T) { is(t, call, run(), ErrNoUID) })
+	}
+	if more := requests.Load() - sent; more != 0 {
+		t.Errorf("the calls without a UID sent %d requests, want none", more)
+	}
+	state(t, c, created.Ref, StateRunning)
+}
+
+func TestAnAnswerWithNoActorIsRefused(t *testing.T) {
+	t.Parallel()
+	var empty atomic.Bool
+	r := fake(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		resp, err := handler(ctx, req)
+		if err != nil || !empty.Load() {
+			return resp, err
+		}
+		switch resp.(type) {
+		case *ateapi.SuspendActorResponse:
+			return &ateapi.SuspendActorResponse{}, nil
+		case *ateapi.ResumeActorResponse:
+			return &ateapi.ResumeActorResponse{}, nil
+		case *ateapi.RevertActorResponse:
+			return &ateapi.RevertActorResponse{}, nil
+		}
+		return resp, err
+	}))
+	ctx := t.Context()
+	ref := create(t, r.c, "infra-10-abcdefgh").Ref
+	empty.Store(true)
+	for _, call := range []struct {
+		name string
+		run  func() (Actor, error)
+	}{
+		{"ResumeActor", func() (Actor, error) { return r.c.ResumeActor(ctx, ref) }},
+		{"SuspendActor", func() (Actor, error) { return r.c.SuspendActor(ctx, ref) }},
+		{"RevertActor", func() (Actor, error) { return r.c.RevertActor(ctx, ref) }},
+	} {
+		if a, err := call.run(); !errors.Is(err, ErrNoActor) {
+			t.Errorf("%s answered with no actor = %+v, %v; want %v", call.name, a, err, ErrNoActor)
+		}
+	}
+	must(t, r.c.DeleteActor(ctx, ref))
+}
+
+func TestCanceledSuspendStillCompletes(t *testing.T) {
+	t.Parallel()
+	r := fake(t)
+	ctx := t.Context()
+	ref := create(t, r.c, "infra-11-abcdefgh").Ref
+	_, err := r.c.ResumeActor(ctx, ref)
+	must(t, err)
+	gate := r.s.Hold("SuspendActor")
+	t.Cleanup(gate.Release)
+	callCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		actor Actor
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		a, err := r.c.SuspendActor(callCtx, ref)
+		done <- result{a, err}
+	}()
+	testwait.Receive(t, "SuspendActor to reach atefake", gate.Entered())
+	state(t, r.c, ref, StateSuspending)
+	cancel()
+	if testwait.Holds(500*time.Millisecond, testwait.Poll, func() bool { return len(done) > 0 }) {
+		got := <-done
+		t.Fatalf("SuspendActor returned on the caller's cancel, before atefake finished it: %+v, %v", got.actor, got.err)
+	}
+	gate.Release()
+	got := testwait.Receive(t, "SuspendActor's answer after atefake let it go on", done)
+	must(t, got.err)
+	if got.actor.State != StateSuspended {
+		t.Fatalf("SuspendActor returned %+v", got.actor)
+	}
+	state(t, r.c, ref, StateSuspended)
+}
+
+func TestListActorsReadsEveryPage(t *testing.T) {
+	t.Parallel()
+	var pages atomic.Int32
+	r := fake(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if list, ok := req.(*ateapi.ListActorsRequest); ok {
+			pages.Add(1)
+			list.Options = &ateapi.ListOptions{PageSize: 2, PageToken: list.GetOptions().GetPageToken()}
+		}
+		return handler(ctx, req)
+	}))
+	var want []string
+	for i := range 5 {
+		want = append(want, create(t, r.c, fmt.Sprintf("infra-2%d-abcdefgh", i)).UID)
+	}
+	listed, err := r.c.ListActors(t.Context(), space)
+	must(t, err)
+	var got []string
+	for _, a := range listed {
+		got = append(got, a.UID)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) || pages.Load() != 3 {
+		t.Fatalf("ListActors over pages of 2 read %v in %d pages, want %v in 3", got, pages.Load(), want)
+	}
+}
+
+func TestEgressPolicyReadsBackWhatWasPut(t *testing.T) {
+	t.Parallel()
+	c := fake(t).c
+	ctx := t.Context()
+	ref := create(t, c, "infra-12-abcdefgh").Ref
+	rules, ok, err := c.EgressPolicy(ctx, ref)
+	if err != nil || ok || rules != nil {
+		t.Fatalf("before any put: %v, %v, %v", rules, ok, err)
+	}
+	first := []Rule{
+		{Kind: RuleTLSPassthrough, Hostnames: []string{"stream.legion.internal"}, Ports: []int32{443}},
+		{Kind: RuleHTTPS, Hostnames: []string{"token.legion.internal"}, Ports: []int32{443}, Headers: []CredentialHeader{{
+			Header: "X-Legion-Actor-Token", Prefix: "Bearer ", ActorJWTAudiences: []string{"https://stream.legion.internal"}, ActorJWTSeconds: 600,
+		}}},
+		{Kind: RuleHTTP, Hostnames: []string{"plain.legion.internal"}, Ports: []int32{8080}},
+		{Kind: RuleHTTPS, Hostnames: []string{"storage.googleapis.com"}, Ports: []int32{443}, Headers: []CredentialHeader{{
+			Header: "Authorization", Prefix: "Bearer ", ActorJWTSeconds: 900,
+			ActorJWTAudiences: []string{"https://iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/legion/providers/substrate"},
+			TokenExchange: &TokenExchange{
+				URL:                "https://sts.googleapis.com/v1/token",
+				Resources:          []string{"https://storage.googleapis.com/"},
+				Audiences:          []string{"//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/legion/providers/substrate"},
+				Scopes:             []string{"https://www.googleapis.com/auth/cloud-platform"},
+				RequestedTokenType: "urn:ietf:params:oauth:token-type:access_token",
+				Parameters:         []FormEntry{{Key: "options", Value: `{"userProject":"legion-infra"}`}},
+			},
+		}}},
+	}
+	second := []Rule{{Kind: RuleTLSPassthrough, Hostnames: []string{"stream.legion.internal"}, Ports: []int32{443, 8443}}}
+	noPorts := []Rule{
+		{Kind: RuleHTTPS, Hostnames: []string{"a.example.com"}},
+		{Kind: RuleHTTP, Hostnames: []string{"b.example.com"}},
+	}
+	withPorts := []Rule{
+		{Kind: RuleHTTPS, Hostnames: []string{"a.example.com"}, Ports: []int32{443}},
+		{Kind: RuleHTTP, Hostnames: []string{"b.example.com"}, Ports: []int32{80}},
+	}
+	for _, step := range []struct{ put, want []Rule }{{first, first}, {second, second}, {noPorts, withPorts}} {
+		must(t, c.PutEgressPolicy(ctx, ref, step.put))
+		got, ok, err := c.EgressPolicy(ctx, ref)
+		must(t, err)
+		if !ok || !reflect.DeepEqual(got, step.want) {
+			t.Fatalf("put %+v, read back %v (%+v), want %+v", step.put, ok, got, step.want)
+		}
+	}
+}
+
+func TestARuleWithNoPortIsWrittenWithItsProtocolsPort(t *testing.T) {
+	t.Parallel()
+	p, err := toPolicy(space, []Rule{
+		{Kind: RuleHTTP, Hostnames: []string{"b.example.com"}},
+		{Kind: RuleHTTPS, Hostnames: []string{"a.example.com"}},
+	})
+	must(t, err)
+	if got := [][]int32{p.GetRules()[0].GetHttp().GetPorts().GetNumbers(), p.GetRules()[1].GetHttps().GetPorts().GetNumbers()}; !reflect.DeepEqual(got, [][]int32{{80}, {443}}) {
+		t.Fatalf("the written ports are %v, want [80] for HTTP and [443] for HTTPS", got)
+	}
+}
+
+func TestPolicyARuleCannotHoldIsRefused(t *testing.T) {
+	t.Parallel()
+	jwt := &ateapi.ActorJwtSource{Audiences: []string{"https://stream.legion.internal"}, ExpirationSeconds: 600}
+	exchange := &ateapi.TokenExchangeSource{TokenUrl: "https://sts.googleapis.com/v1/token", SubjectActorJwt: jwt}
+	hosts := []string{"storage.googleapis.com"}
+	https := func(h *ateapi.CredentialHeader) *ateapi.EgressRule {
+		return &ateapi.EgressRule{Https: &ateapi.HttpsRule{Hostnames: hosts,
+			Effects: &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{h}}}}
+	}
+	for name, rule := range map[string]*ateapi.EgressRule{
+		"a provider's secret":                https(&ateapi.CredentialHeader{Header: "Authorization", CredentialUri: "ate-secret://class/name/tail"}),
+		"no credential":                      https(&ateapi.CredentialHeader{Header: "Authorization"}),
+		"both the JWT and a token exchange":  https(&ateapi.CredentialHeader{Header: "Authorization", ActorJwt: jwt, TokenExchange: exchange}),
+		"a provider's secret beside the JWT": https(&ateapi.CredentialHeader{Header: "Authorization", ActorJwt: jwt, CredentialUri: "ate-secret://class/name/tail"}),
+		"a header on cleartext HTTP": {Http: &ateapi.HttpRule{Hostnames: hosts,
+			Effects: &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{{Header: "Authorization", ActorJwt: jwt}}}}},
+		"every port":           {Http: &ateapi.HttpRule{Hostnames: hosts, Ports: &ateapi.Ports{All: &ateapi.AllPorts{}}}},
+		"upstream TLS effects": {Https: &ateapi.HttpsRule{Hostnames: hosts, TlsEffects: &ateapi.HttpsUpstreamTlsEffects{}}},
+		"no protocol":          {},
+		"two protocols":        {Http: &ateapi.HttpRule{Hostnames: hosts}, Https: &ateapi.HttpsRule{Hostnames: hosts}},
+	} {
+		t.Run("read "+name, func(t *testing.T) {
+			if rules, err := fromPolicy(&ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{rule}}); err == nil {
+				t.Fatalf("read %+v, want a refusal", rules)
+			}
+		})
+	}
+	headers := []CredentialHeader{{Header: "Authorization", ActorJWTAudiences: []string{"https://stream.legion.internal"}, ActorJWTSeconds: 600}}
+	for name, rule := range map[string]Rule{
+		"headers on cleartext HTTP":  {Kind: RuleHTTP, Hostnames: hosts, Headers: headers},
+		"headers on TLS passthrough": {Kind: RuleTLSPassthrough, Hostnames: hosts, Ports: []int32{443}, Headers: headers},
+		"no kind":                    {Hostnames: hosts},
+		"an unknown kind":            {Kind: RuleTLSPassthrough + 1, Hostnames: hosts},
+		"TLS passthrough on no port": {Kind: RuleTLSPassthrough, Hostnames: hosts},
+	} {
+		t.Run("write "+name, func(t *testing.T) {
+			if p, err := toPolicy(space, []Rule{rule}); err == nil {
+				t.Fatalf("wrote %v, want a refusal", p)
+			}
+		})
+	}
+}
+
+func TestDialControlTakesOnlyAnHTTPSOrigin(t *testing.T) {
+	t.Parallel()
+	for _, origin := range []string{
+		"http://substrate.example",
+		"https://",
+		"https://user@substrate.example",
+		"https://substrate.example/api",
+		"https://substrate.example/?a=b",
+		"https://substrate.example/#part",
+		"substrate.example:443",
+	} {
+		client, conn, err := DialControl(t.Context(), origin, "")
+		if err == nil || client != nil || conn != nil || !strings.Contains(err.Error(), "must be an HTTPS origin") {
+			t.Errorf("DialControl(%q) = %v, %v, %v", origin, client, conn, err)
+		}
+	}
+}
+
+func TestAnOriginNamesTheTargetTheServerAndTheTokenAudience(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ origin, audience, target, serverName, tokenAudience string }{
+		{"https://substrate.example", "", "substrate.example:443", "substrate.example", "https://substrate.example"},
+		{"https://substrate.example:8443/", "", "substrate.example:8443", "substrate.example", "https://substrate.example:8443"},
+		{"https://substrate.example", "https://audience.example", "substrate.example:443", "substrate.example", "https://audience.example"},
+	} {
+		target, serverName, tokenAudience, err := controlOrigin(c.origin, c.audience)
+		if err != nil || target != c.target || serverName != c.serverName || tokenAudience != c.tokenAudience {
+			t.Errorf("controlOrigin(%q, %q) = %q, %q, %q, %v; want %q, %q, %q", c.origin, c.audience, target, serverName, tokenAudience, err, c.target, c.serverName, c.tokenAudience)
+		}
+	}
+}
+
+//nolint:paralleltest // writes the package variable newTokenSource
+func TestDialControlAsksForAnIDTokenForTheAudience(t *testing.T) {
+	was := newTokenSource
+	t.Cleanup(func() { newTokenSource = was })
+	var asked []string
+	newTokenSource = func(_ context.Context, audience string, _ ...idtoken.ClientOption) (oauth2.TokenSource, error) {
+		asked = append(asked, audience)
+		return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "an-id-token"}), nil
+	}
+	for _, c := range []struct{ origin, audience, want string }{
+		{"https://substrate.example/", "", "https://substrate.example"},
+		{"https://substrate.example:8443", "", "https://substrate.example:8443"},
+		{"https://substrate.example", "https://audience.example", "https://audience.example"},
+	} {
+		asked = nil
+		client, conn, err := DialControl(t.Context(), c.origin, c.audience)
+		must(t, err)
+		must(t, conn.Close())
+		if client == nil || !slices.Equal(asked, []string{c.want}) {
+			t.Errorf("DialControl(%q, %q) asked for ID tokens for %q, want one for %q", c.origin, c.audience, asked, c.want)
+		}
+	}
+}
+
+func TestTheControlConnectionSendsTheIDTokenOverTLS(t *testing.T) {
+	t.Parallel()
+	cert, roots := serverCertificate(t, "substrate.example")
+	var mu sync.Mutex
+	var seen []string
+	_, addr := serve(t, grpc.Creds(credentials.NewServerTLSFromCert(&cert)), grpc.UnaryInterceptor(
+		func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			md, _ := metadata.FromIncomingContext(ctx)
+			mu.Lock()
+			seen = append(seen, md.Get("authorization")...)
+			mu.Unlock()
+			return handler(ctx, req)
+		}))
+	c, conn, err := dialControl(addr, "substrate.example", roots, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "an-id-token"}))
+	must(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	create(t, c, "infra-13-abcdefgh")
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(seen, []string{"Bearer an-id-token"}) {
+		t.Fatalf("Agent Substrate saw authorization %q, want the ID token once", seen)
+	}
+}
+
+func serverCertificate(t *testing.T, host string) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: host},
+		DNSNames:     []string{host},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	must(t, err)
+	leaf, err := x509.ParseCertificate(der)
+	must(t, err)
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, roots
+}
