@@ -1,6 +1,7 @@
 import type { MutationKey } from "@tanstack/react-query";
 import { memo, type ReactNode, useEffect, useMemo } from "react";
 
+import { KeptSelection } from "../../components/KeptSelection";
 import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { FIRST_CARDS, type NearCards } from "../../lib/near-cards";
 import { AskCard } from "../inbox/AskCard";
@@ -223,7 +224,7 @@ export function DrawnTurns({
   }, [focusDrawn, focusId, onFocusDrawn]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `cards`, `shown` and `turnProps` are what the kept elements are drawn from, so a new one of them starts the map afresh; the map reads none of them
   const elements = useMemo(() => new Map<string, ReactNode>(), [cards, shown, turnProps]);
-  return shown.slice(0, drawnCount).map((item, index) => {
+  const turns = shown.slice(0, drawnCount).map((item, index) => {
     const kept = elements.get(item.id);
     if (kept !== undefined) return kept;
     const element = (
@@ -238,4 +239,5 @@ export function DrawnTurns({
     elements.set(item.id, element);
     return element;
   });
+  return <KeptSelection within="[data-turn]">{turns}</KeptSelection>;
 }

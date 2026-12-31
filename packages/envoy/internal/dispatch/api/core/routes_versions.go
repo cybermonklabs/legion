@@ -270,7 +270,6 @@ type RouteRow struct {
 	CacheControl           string
 	DocumentOwner          documentOwnerKind
 	StatusChangeForm       bool
-	AnswersLatency         bool
 	RefusesCut             bool
 	AbsentFields           []asof.AbsentField
 	Freshness              Freshness

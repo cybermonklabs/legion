@@ -15,7 +15,6 @@
 ["TestASentRequestWhoseReadTimedOutIsAReceiptTimeoutInEitherShape"]	300
 ["TestASessionLookupsNotFoundCarriesTheListenersHandoff"]	300
 ["TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne"]	300
-["TestEachCallPresentsTheAccountTokenTheFileHoldsWhenTheCallIsMade"]	300
 ["TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames"]	300
 ["TestEverySendIsMadeOnDispatchsIdentityAlone"]	300
 ["TestEverySessionReadAsksForTheUnresponsiveSessionsToo"]	300
