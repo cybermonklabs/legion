@@ -198,7 +198,7 @@ func beginCausedPass(t *testing.T, database *store.Store, document parentDocumen
 		IssueKey: &document.issue,
 		Type:     "artifact.version",
 		Actor:    causedWriter,
-		Payload:  map[string]any{"artifact_id": document.artifact, "version": map[string]any{"number": 2}},
+		Payload:  model.ArtifactVersionEventPayload{ArtifactID: document.artifact, Version: model.Version{Number: 2}},
 	})
 	if err != nil {
 		t.Fatalf("append the version's event: %v", err)

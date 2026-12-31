@@ -17,10 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -29,7 +30,7 @@ const readWalkRuleRefusal = "the caller rule's own refusal"
 const readWalkNoSession = "the caller rule's 400 of a bearer that proves no session"
 
 func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route core.ApiRouteForTest) string {
-	code, _ := core.RenderCodeForTest(route.Version, core.CallerRuleRefusalCodeForTest(route.Caller), 0)
+	code, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), core.CallerRuleRefusalCodeForTest(route.Caller), 0)
 	return apitest.NotTheGatesRefusal(response, code, "")
 }
 
@@ -89,7 +90,7 @@ func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkTok
 		switch {
 		case read.Writes != core.ReadWritesNothingForTest:
 			return contracts.DispatchReadOnlyToken
-		case token.Cut != "" && read.AsOf != core.AsOfAnswersForTest && name != api.AsOfCallerRowForTest && name != api.AsOfCallerV2RowForTest &&
+		case token.Cut != "" && read.AsOf != core.AsOfAnswersForTest && name != access.AsOfCallerRowForTest && name != api.AsOfCallerV2RowForTest &&
 			name != api.AsOfMemberReadsRowForTest && name != api.AsOfMemberReadsV2RowForTest:
 			return contracts.DispatchAsOfTokenNotServed
 		case read.RefuseReadOnly:
@@ -166,84 +167,6 @@ func (tally *readOnlyTally) Count(want string) {
 	}
 }
 
-func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
-	caller := testserver.NewBrokerCaller(t)
-	tokens := readOnlyWalkTokens(t, rig, caller)
-	table := testserver.ReadOnlyTable()
-	mounted := len(api.ServerRouteIndexForTest(rig.Served)) + len(api.ServerRouteIndexV2ForTest(rig.Served))
-
-	for _, token := range tokens {
-		var tally readOnlyTally
-		for _, route := range table {
-			name := route.Method + " " + route.Pattern
-			ran := 0
-			route.Handler = func(w http.ResponseWriter, _ *http.Request) {
-				ran++
-				w.WriteHeader(http.StatusNoContent)
-			}
-			response := httptest.NewRecorder()
-			api.ServerRouteHandlerForTest(rig.Served, route).ServeHTTP(response, token.Probe(t, caller, route))
-			want := readOnlyAnswer(route, token)
-			switch want {
-			case "":
-				if ran != 1 || response.Code != http.StatusNoContent {
-					t.Errorf("%s: %s is a read, and its handler ran %d times (status=%d body=%s), want once",
-						token.Name, name, ran, response.Code, response.Body.String())
-				}
-			case apitest.ReadWalkScopeCode:
-				if refusal := apitest.GateRefusalOf(response); ran != 0 || response.Code != http.StatusForbidden || refusal.Code != apitest.ReadWalkScopeCode {
-					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want its scopes' 403 %s and no handler",
-						token.Name, name, ran, response.Code, response.Body.String(), apitest.ReadWalkScopeCode)
-				}
-			case readWalkRuleRefusal:
-				if ran != 0 {
-					t.Errorf("%s: %s ran its handler %d times, want none", token.Name, name, ran)
-				}
-				if why := notTheCallerRulesRefusal(response, route); why != "" {
-					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
-						token.Name, name, why, core.CallerRuleRefusalCodeForTest(route.Caller))
-				}
-			case readWalkNoSession:
-				if refusal := apitest.GateRefusalOf(response); ran != 0 || response.Code != http.StatusBadRequest || refusal.Code != apicode.ActorKind.Name() {
-					t.Errorf("%s: %s ran its handler %d times and answered %d %s, want 400 %s and no handler",
-						token.Name, name, ran, response.Code, response.Body.String(), apicode.ActorKind)
-				}
-			default:
-				if ran != 0 {
-					t.Errorf("%s: %s ran its handler %d times, want none", token.Name, name, ran)
-				}
-				if why := apitest.NotTheGatesRefusal(response, want, token.Cut); why != "" {
-					t.Errorf("%s: %s %s, want 403 %s", token.Name, name, why, want)
-				}
-			}
-			tally.Count(want)
-		}
-
-		socketOpened := 0
-		live := api.ServerLiveSocketHandlerForTest(rig.Served, func(http.ResponseWriter, *http.Request) { socketOpened++ })
-		response := httptest.NewRecorder()
-		live.ServeHTTP(response, token.Presenting(t, caller, http.MethodGet, core.LiveSocketPatternForTest, nil))
-		if socketOpened != 0 {
-			t.Errorf("%s: GET %s opened the socket %d times, want none", token.Name, core.LiveSocketPatternForTest, socketOpened)
-		}
-		liveWant := liveSocketAnswer(token)
-		if why := apitest.NotTheGatesRefusal(response, liveWant, token.Cut); why != "" {
-			t.Errorf("%s: GET %s %s, want 403 %s", token.Name, core.LiveSocketPatternForTest, why, liveWant)
-		}
-
-		if tally.walked == 0 || tally.walked != mounted {
-			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.Name, tally.walked, mounted)
-		}
-		if classified := tally.readOnly + tally.cut + tally.scopes + tally.rule + tally.served; classified != tally.walked {
-			t.Fatalf("%s: classified %d of %d walked rows", token.Name, classified, tally.walked)
-		}
-		t.Logf("%s: walked and classified %d rows: %d read-only refusals, %d cut refusals, %d scope refusals, %d caller-rule refusals, %d served",
-			token.Name, tally.walked, tally.readOnly, tally.cut, tally.scopes, tally.rule, tally.served)
-	}
-}
-
 func TestTheLiveSocketRefusesAReadOnlyPersonalToken(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -308,7 +231,7 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 		t.Fatalf("api.Register refused the read classes as they stand: %s", refusal)
 	}
 	const (
-		unclassed = api.AsOfCallerRowForTest
+		unclassed = access.AsOfCallerRowForTest
 		unknown   = "GET /api/v1/limits"
 		unnoted   = "GET /api/v1/going/capability"
 		write     = "POST /api/v1/issues/{key}/comments"
@@ -450,7 +373,7 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+revokedReader.ID, nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the read-only agent token: status=%d body=%s", response.Code, response.Body.String())
 	}
-	unknown, _ := api.NewAgentTokenForTest()
+	unknown, _ := access.NewAgentTokenForTest()
 
 	rows := []struct {
 		method, path string

@@ -3,12 +3,12 @@
 # must fail: TestTheReadRefusesAConfigMapWithoutTheCalloutThatTheHubRuns
 --- a/packages/envoy/infra/barrierread/read.go
 +++ b/packages/envoy/infra/barrierread/read.go
-@@ -324,7 +324,7 @@
- 			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of the auth.conf the hub holds, so no pod has rolled onto that render: an apply of the hub's render writes that annotation, which a rollout restart keeps as the template holds it",
- 				sts.UpdateRevision, core.DenyRenderAnnotation, got, want)}
+@@ -318,7 +318,7 @@
+ 			message: fmt.Sprintf("the update revision %q's pod template carries %s %q, not %q, the deny digest of %s, so no pod has rolled onto that render: an apply of the hub's render writes that annotation, which a rollout restart keeps as the template holds it",
+ 				sts.UpdateRevision, core.DenyRenderAnnotation, got, want, hubsAuthConf(sts.File.ConfigMap))}
  	}
 -	if _, asks := revision.TemplateAnnotations[core.AuthCalloutAnnotation]; asks && !callout {
 +	if _, asks := revision.TemplateAnnotations[core.AuthCalloutAnnotation]; asks && !callout && false {
- 		return &Refusal{Rule: RuleCalloutNotInConfigMap, Object: in.HubConfigMap,
- 			message: fmt.Sprintf("the auth.conf in the ConfigMap %s has no auth_callout, and the update revision %q's pod template carries %s, so the hub's servers ask a login service: this ConfigMap is not the one that they read",
- 				in.HubConfigMap, sts.UpdateRevision, core.AuthCalloutAnnotation)}
+ 		return &Refusal{Rule: RuleCalloutNotInConfigMap, Object: sts.File.ConfigMap,
+ 			message: fmt.Sprintf("%s has no auth_callout, and the update revision %q's pod template carries %s, so the hub's servers ask a login service: this text is not the one that they run",
+ 				hubsAuthConf(sts.File.ConfigMap), sts.UpdateRevision, core.AuthCalloutAnnotation)}

@@ -1,8 +1,14 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "readiness",
-    srcs = ["readiness.go"],
+    srcs = [
+        "nohooks.go",
+        "readiness.go",
+        "testhooks.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/readiness",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -13,7 +19,10 @@ go_library(
 
 go_test(
     name = "readiness_test",
-    srcs = ["readiness_test.go"],
+    srcs = [
+        "native_attempt_keys_upgrade_test.go",
+        "readiness_test.go",
+    ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/readiness/readiness_test.tsv",
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
@@ -21,6 +30,11 @@ go_test(
         ":readiness",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

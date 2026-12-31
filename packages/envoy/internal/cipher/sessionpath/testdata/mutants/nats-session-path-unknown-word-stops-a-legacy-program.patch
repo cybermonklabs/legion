@@ -3,13 +3,13 @@
 # must fail: TestASuccessorReadsNoPathOfAnotherPersonsSession
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -285,10 +285,10 @@
+@@ -323,10 +323,10 @@
  
  func newSessionsPath(rules Rules, r TokenRequest, programs []Path, replaced *Path) (Path, error) {
  	switch {
 +	case replaced != nil && !replaced.Known():
 +		return "", ErrUnknownPath
- 	case !slices.Contains(canRun(r.Actor, programs), Native):
+ 	case r.AwayFromHub && !r.Actor, !slices.Contains(canRun(r.Actor, programs), Native):
  		return Legacy, nil
 -	case replaced != nil && !replaced.Known():
 -		return "", ErrUnknownPath

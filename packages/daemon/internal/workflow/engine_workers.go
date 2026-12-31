@@ -34,11 +34,9 @@ func (e *Engine) superviseIssueClaims(ctx context.Context, tx pgx.Tx, issue reco
 		if err != nil {
 			return err
 		}
-		stop, err := e.store.EnqueueID(ctx, tx, row)
-		if err != nil {
-			return err
-		}
-		if err := store.RecordClaimStartStop(ctx, tx, target.stored, stop); err != nil {
+		if err := store.QueueClaimStop(ctx, tx, target.stored, func() (int64, error) {
+			return e.store.EnqueueID(ctx, tx, row)
+		}); err != nil {
 			return err
 		}
 	}

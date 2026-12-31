@@ -32,6 +32,17 @@
       ]
     },
     "state": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
       "type": "string"
     },
     "unlink_children": {

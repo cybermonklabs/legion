@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -106,6 +105,7 @@ type UnansweredRelay struct {
 	release                   <-chan struct{}
 	writes                    sync.Mutex
 	shift                     func(time.Time) time.Time
+	answersAhead              time.Duration
 	overcounts                bool
 	overcounted               int
 }
@@ -119,7 +119,11 @@ func StartUnansweredRelayOn(t testing.TB, target, subject string) *UnansweredRel
 // a bucket's watch reads the same stream without a filter, at times that no test chooses.
 func StartUnansweredSubjectInfoRelayOn(t testing.TB, target, stream, subject string) *UnansweredRelay {
 	t.Helper()
-	return startUnansweredRelayOn(t, target, "$JS.API.STREAM.INFO."+stream, fmt.Appendf(nil, `"subjects_filter":%q`, subject), nil)
+	asked, err := json.Marshal(subject)
+	if err != nil {
+		t.Fatalf("encode the subject %s as a client does: %v", subject, err)
+	}
+	return startUnansweredRelayOn(t, target, "$JS.API.STREAM.INFO."+stream, append([]byte(`"subjects_filter":`), asked...), nil)
 }
 
 // StartPublishRewriteRelayOn relays to target and rewrites each message published to subject, or below
@@ -157,6 +161,11 @@ func startUnansweredRelayOn(t testing.TB, target, subject string, carries []byte
 		rewrite:  rewrite,
 	}
 	t.Cleanup(func() { _ = listener.Close() })
+	// A helper that looks into the server of a connection finds it by the address that the connection dialed.
+	if behind := ServerAt(target); behind != nil {
+		registerServer(relayed.Host, behind)
+		t.Cleanup(func() { unregisterServer(relayed.Host) })
+	}
 	go relay.serve(server.Host)
 	return relay
 }

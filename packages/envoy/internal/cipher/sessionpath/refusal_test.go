@@ -230,6 +230,7 @@ func TestTheSameRequestInTwoProcessesAtOnceGetsOneAnswer(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			s := fixture(t)
 			connect(t, s, session, Legacy)
+			request := asRead(t, s, request)
 			first, g, firstPID := startChange(t, s, row.first, request, beforeItsCommit)
 			testwait.Receive(t, "the first request to come to its commit", g.entered)
 			second, _, secondPID := startChange(t, s, row.second, request, "")

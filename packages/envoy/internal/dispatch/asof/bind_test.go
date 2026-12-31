@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 func mustCut(t *testing.T, raw string) asof.Cut {
@@ -254,61 +255,46 @@ var passedStatements = []string{
 
 func TestBindRefusesAStatementThatLeavesTheReadOnlyTransaction(t *testing.T) {
 	cut := mustCut(t, "2026-11-10T00:00:00Z")
-	for _, row := range leavingReadOnlyRows() {
-		t.Run(row.sql, func(t *testing.T) {
-			bound, err := asof.Bind(row.sql, cut)
+	for _, sql := range leavingReadOnlyStatements {
+		t.Run(sql, func(t *testing.T) {
+			bound, err := asof.Bind(sql, cut)
 			var refused *asof.RefusedError
 			if !errors.As(err, &refused) {
-				t.Fatalf("Bind(%q) = %q, %v; want an *asof.RefusedError", row.sql, bound, err)
+				t.Fatalf("Bind(%q) = %q, %v; want an *asof.RefusedError", sql, bound, err)
 			}
-			if refused.Statement != row.sql {
-				t.Errorf("Bind(%q) refusal names %q, want the statement", row.sql, refused.Statement)
+			if refused.Statement != sql {
+				t.Errorf("Bind(%q) refusal names %q, want the statement", sql, refused.Statement)
 			}
-			if refused.Reason != row.reason {
-				t.Errorf("Bind(%q) refusal says %q, want %q", row.sql, refused.Reason, row.reason)
+			if leaves := pgmigrate.LeavesReadOnly(sql); (leaves == "") != (sql == "abort") || leaves != "" && refused.Reason != leaves {
+				t.Errorf("Bind(%q) refusal says %q, want %q, and abort alone refused for its first word", sql, refused.Reason, leaves)
 			}
 		})
 	}
 }
 
-func leavingReadOnlyRows() []struct {
-	sql    string
-	reason string
-} {
-	const (
-		modes     = "it sets the modes of a transaction, and read write can make a read at a cut read-write"
-		readOnly  = "it sets transaction_read_only, and off can make a read at a cut read-write"
-		byDefault = "it sets default_transaction_read_only, and off can make a read at a cut read-write"
-		rollsBack = "it ends the transaction rather than roll back to a savepoint, and the statements after it run outside the read-only transaction of the cut"
-		notARead  = "it begins with abort, not with select, values, table or ("
-	)
-	return []struct {
-		sql    string
-		reason string
-	}{
-		{sql: "set transaction read write", reason: modes},
-		{sql: "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE", reason: modes},
-		{sql: "set local transaction read write", reason: modes},
-		{sql: "set session transaction read write", reason: modes},
-		{sql: "set session characteristics as transaction read write", reason: modes},
-		{sql: "set local session characteristics as transaction read write", reason: modes},
-		{sql: "set transaction_read_only = off", reason: readOnly},
-		{sql: "set transaction_read_only to off", reason: readOnly},
-		{sql: "set local transaction_read_only = off", reason: readOnly},
-		{sql: "set session transaction_read_only to off", reason: readOnly},
-		{sql: "SET Transaction_Read_Only = OFF", reason: readOnly},
-		{sql: `set "transaction_read_only" = off`, reason: readOnly},
-		{sql: `set local "TRANSACTION_READ_ONLY" to off`, reason: readOnly},
-		{sql: "set default_transaction_read_only = off", reason: byDefault},
-		{sql: "set session default_transaction_read_only to off", reason: byDefault},
-		{sql: `set "Default_Transaction_Read_Only" = off`, reason: byDefault},
-		{sql: "rollback", reason: rollsBack},
-		{sql: "ROLLBACK WORK", reason: rollsBack},
-		{sql: "rollback transaction", reason: rollsBack},
-		{sql: "rollback and chain", reason: rollsBack},
-		{sql: "rollback;", reason: rollsBack},
-		{sql: "abort", reason: notARead},
-	}
+var leavingReadOnlyStatements = []string{
+	"set transaction read write",
+	"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE",
+	"set local transaction read write",
+	"set session transaction read write",
+	"set session characteristics as transaction read write",
+	"set local session characteristics as transaction read write",
+	"set transaction_read_only = off",
+	"set transaction_read_only to off",
+	"set local transaction_read_only = off",
+	"set session transaction_read_only to off",
+	"SET Transaction_Read_Only = OFF",
+	`set "transaction_read_only" = off`,
+	`set local "TRANSACTION_READ_ONLY" to off`,
+	"set default_transaction_read_only = off",
+	"set session default_transaction_read_only to off",
+	`set "Default_Transaction_Read_Only" = off`,
+	"rollback",
+	"ROLLBACK WORK",
+	"rollback transaction",
+	"rollback and chain",
+	"rollback;",
+	"abort",
 }
 
 func TestBindRefusesAUnicodeEscapedIdentifier(t *testing.T) {
@@ -431,9 +417,7 @@ func boundStatements(t *testing.T) []string {
 	}
 	statements = append(statements, unshadowedWrite)
 	statements = append(statements, passedStatements...)
-	for _, row := range leavingReadOnlyRows() {
-		statements = append(statements, row.sql)
-	}
+	statements = append(statements, leavingReadOnlyStatements...)
 	statements = append(statements, unicodeIdentifierStatements...)
 	statements = append(statements, unicodeLiteral)
 	for _, row := range lexerRefusedRows {

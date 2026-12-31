@@ -1,6 +1,10 @@
+import { readFileSync } from "node:fs";
 import { AGENT_STREAM_LIMITS } from "../../../packages/contracts/src/agent-stream";
 
-export const nativeClaudePin = "2.1.355";
+export const nativeClaudePin = readFileSync(
+  new URL("../../../.claude-code-pin", import.meta.url),
+  "utf8"
+).trim();
 export type NativeAttachmentProfile = "plan" | "normal" | "mentions";
 
 export const nativeStartupPrompt = "Reply CONVERSATION-CLAUDE-READY and call no tools.";

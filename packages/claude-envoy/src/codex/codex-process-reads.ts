@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { processReads, procStarted } from "../session-identity"
+import { processExists, processReads, procStarted, procStat } from "../session-identity"
 
 const PS_ENV = { LC_ALL: "C", PATH: process.env["PATH"] ?? "/usr/bin:/bin", TZ: "UTC" } as const
 
@@ -138,25 +138,56 @@ export async function processStartedLater(pid: number): Promise<string | undefin
   return procStarted(pid) ?? psStarted(await psLater("lstart", pid), () => {})
 }
 
+export interface ProcessIdentity {
+  readonly pid: number
+  readonly started: string
+}
+
+export function processIdentity(pid: number): ProcessIdentity {
+  let failure = "no start was read"
+  const started = processStarted(pid, PS_TIMEOUT_MS, (why) => {
+    failure = why
+  })
+  if (started === undefined) throw new Error(`process ${pid} cannot be named: ${failure}`)
+  return { pid, started }
+}
+
+export async function hasProcessEnded({ pid, started }: ProcessIdentity): Promise<boolean> {
+  if (!processExists(pid)) return true
+  let state = procStat(pid)?.[0]
+  if (state === undefined) {
+    const read = await psLater("stat", pid)
+    if ("stdout" in read) state = read.stdout
+  }
+  if (state !== undefined && /^[XZ]/.test(state)) return true
+  const now = await processStartedLater(pid)
+  return now !== undefined && now !== started
+}
+
 const USER_HZ = 100
 
-function procStartedAt(pid: number): number | undefined {
+function procStartTime(pid: number): number | undefined {
   const ticks = Number(procStarted(pid))
   if (!Number.isSafeInteger(ticks)) return undefined
   try {
-    const boot = /^btime (\d+)$/m.exec(readFileSync(`${processReads.proc}/stat`, "utf8"))?.[1]
-    return boot === undefined ? undefined : Number(boot) * 1000 + ticks * (1000 / USER_HZ)
+    const uptime = Number(readFileSync(`${processReads.proc}/uptime`, "utf8").split(" ")[0])
+    const at = Date.now() - (uptime - ticks / USER_HZ) * 1_000
+    return Number.isFinite(at) ? at : undefined
   } catch {
     return undefined
   }
 }
 
-function psStartedAt(pid: number): number | undefined {
-  const outcome = psNow("lstart", pid)
-  return "stdout" in outcome ? Date.parse(`${outcome.stdout} UTC`) : undefined
+function psStartTime(outcome: PsOutcome): number | undefined {
+  const at = "stdout" in outcome ? Date.parse(`${outcome.stdout} UTC`) : Number.NaN
+  return Number.isFinite(at) ? at : undefined
+}
+
+export async function processStartTime(pid: number): Promise<number | undefined> {
+  return procStartTime(pid) ?? psStartTime(await psLater("lstart", pid))
 }
 
 export function processStartedAt(pid: number, now: number): number {
-  const at = procStartedAt(pid) ?? psStartedAt(pid)
+  const at = procStartTime(pid) ?? psStartTime(psNow("lstart", pid))
   return at !== undefined && at >= 0 && at <= now ? Math.floor(at) : now
 }

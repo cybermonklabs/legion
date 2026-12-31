@@ -55,21 +55,6 @@ func TestEveryStatusFallsInOneGroup(t *testing.T) {
 	}
 }
 
-func newRuleRig(t *testing.T, on bool) testserver.RuleRig {
-	t.Helper()
-	options := testserver.TestServerOptions{DocumentClock: clocktest.Held()}
-	if on {
-		options.ParentStatusRuleProjects = []string{apitest.RuleProject}
-	}
-	handler, database, deps := testserver.NewTestServer(t, options)
-	apitest.CreateTestProject(t, handler, apitest.RuleProject)
-	return testserver.RuleRig{Handler: handler, Database: database, Deps: deps}
-}
-
-func patchOf(key string, body map[string]any) apitest.RuleWrite {
-	return apitest.RuleWrite{Method: http.MethodPatch, Path: "/api/v1/issues/" + key, Body: body}
-}
-
 type ruleHolder struct {
 	key, title, status, relation, sentence string
 }
@@ -83,7 +68,7 @@ var parentDoneBreaches = []ruleBreach{
 	{"a root closed over its child in todo", func(t *testing.T, rig testserver.RuleRig) (apitest.RuleWrite, []ruleHolder) {
 		root := rig.File(t, "Root over a todo child", "in_progress", "")
 		child := rig.File(t, "Todo child", "todo", root)
-		return patchOf(root, map[string]any{"status": "done"}), []ruleHolder{
+		return apitest.PatchOf(root, map[string]any{"status": "done"}), []ruleHolder{
 			{child, "Todo child", "todo", "child", child + " (todo) is a child of " + root + " and is not done"},
 		}
 	}},
@@ -91,7 +76,7 @@ var parentDoneBreaches = []ruleBreach{
 		root := rig.File(t, "Root of three levels", "in_progress", "")
 		middle := rig.File(t, "Middle in work", "in_progress", root)
 		rig.File(t, "Leaf in todo", "todo", middle)
-		return patchOf(root, map[string]any{"status": "done"}), []ruleHolder{
+		return apitest.PatchOf(root, map[string]any{"status": "done"}), []ruleHolder{
 			{middle, "Middle in work", "in_progress", "child", middle + " (in_progress) is a child of " + root + " and is not done"},
 		}
 	}},
@@ -99,8 +84,24 @@ var parentDoneBreaches = []ruleBreach{
 		root := rig.File(t, "Root of an open middle", "in_progress", "")
 		middle := rig.File(t, "Middle over a backlog leaf", "in_progress", root)
 		leaf := rig.File(t, "Backlog leaf", "backlog", middle)
-		return patchOf(middle, map[string]any{"status": "done"}), []ruleHolder{
+		return apitest.PatchOf(middle, map[string]any{"status": "done"}), []ruleHolder{
 			{leaf, "Backlog leaf", "backlog", "child", leaf + " (backlog) is a child of " + middle + " and is not done"},
+		}
+	}},
+	{"a parent closed over a child in work and a child on the backlog", func(t *testing.T, rig testserver.RuleRig) (apitest.RuleWrite, []ruleHolder) {
+		parent := rig.File(t, "Parent of two open children", "in_progress", "")
+		working := rig.File(t, "Child in work", "in_progress", parent)
+		waiting := rig.File(t, "Child on the backlog", "backlog", parent)
+		return apitest.PatchOf(parent, map[string]any{"status": "done"}), []ruleHolder{
+			{working, "Child in work", "in_progress", "child", working + " (in_progress) is a child of " + parent + " and is not done"},
+			{waiting, "Child on the backlog", "backlog", "child", waiting + " (backlog) is a child of " + parent + " and is not done"},
+		}
+	}},
+	{"a listed parent closed over its open child of an unlisted project", func(t *testing.T, rig testserver.RuleRig) (apitest.RuleWrite, []ruleHolder) {
+		parent := rig.File(t, "Listed parent over an unlisted child", "in_progress", "")
+		child := rig.FileIn(t, ruleUnlistedProject, "Unlisted child in work", "in_progress", parent)
+		return apitest.PatchOf(parent, map[string]any{"status": "done"}), []ruleHolder{
+			{child, "Unlisted child in work", "in_progress", "child", child + " (in_progress) is a child of " + parent + " and is not done"},
 		}
 	}},
 }
@@ -109,7 +110,7 @@ var reparentAndCreateBreaches = []ruleBreach{
 	{"an open issue moved under a done parent", func(t *testing.T, rig testserver.RuleRig) (apitest.RuleWrite, []ruleHolder) {
 		parent := rig.File(t, "Finished parent", "done", "")
 		child := rig.File(t, "Open issue to move", "todo", "")
-		return patchOf(child, map[string]any{"parent": parent}), []ruleHolder{
+		return apitest.PatchOf(child, map[string]any{"parent": parent}), []ruleHolder{
 			{parent, "Finished parent", "done", "parent", parent + " (done) is the parent of " + child + " and is done"},
 		}
 	}},
@@ -123,11 +124,16 @@ var reparentAndCreateBreaches = []ruleBreach{
 
 func requireRuleRefusals(t *testing.T, rig testserver.RuleRig, breaches []ruleBreach) {
 	t.Helper()
+	requireRuleRefusalsBy(t, rig, rig.Send, breaches)
+}
+
+func requireRuleRefusalsBy(t *testing.T, rig testserver.RuleRig, send func(*testing.T, apitest.RuleWrite) *httptest.ResponseRecorder, breaches []ruleBreach) {
+	t.Helper()
 	for _, breach := range breaches {
 		t.Run(breach.name, func(t *testing.T) {
 			t.Parallel()
 			write, holders := breach.seed(t, rig)
-			requireRuleRefusal(t, write.String(), rig.Send(t, write), holders)
+			requireRuleRefusal(t, write.String(), send(t, write), holders)
 		})
 	}
 }
@@ -167,12 +173,12 @@ func ruleRefusalBody(holders []ruleHolder) map[string]any {
 // child of it is done.
 func TestAParentIsDoneOnlyWhenEachChildIsDone(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := newListedRuleRig(t)
 	requireRuleRefusals(t, rig, parentDoneBreaches)
 	root := rig.File(t, "Root closed last", "in_progress", "")
 	middle := rig.File(t, "Middle closed second", "in_progress", root)
 	leaf := rig.File(t, "Leaf closed first", "todo", middle)
-	closeMiddle := patchOf(middle, map[string]any{"status": "done"})
+	closeMiddle := apitest.PatchOf(middle, map[string]any{"status": "done"})
 	requireRuleRefusal(t, closeMiddle.String(), rig.Send(t, closeMiddle), []ruleHolder{
 		{leaf, "Leaf closed first", "todo", "child", leaf + " (todo) is a child of " + middle + " and is not done"},
 	})
@@ -189,7 +195,7 @@ func TestAParentIsDoneOnlyWhenEachChildIsDone(t *testing.T) {
 // parent that has not started is taken, since a new issue is in triage.
 func TestAReparentAndACreateAreCheckedToo(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	requireRuleRefusals(t, rig, reparentAndCreateBreaches)
 	parent := rig.File(t, "Parent still on the backlog", "backlog", "")
 	created := rig.Send(t, apitest.CreateUnder(parent, "Child of an unstarted parent"))
@@ -210,7 +216,7 @@ func TestAReparentAndACreateAreCheckedToo(t *testing.T) {
 // is still under the child.
 func TestTheRuleJudgesOnlyThePairsAWriteChanges(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	parent := rig.File(t, "Parent closed before the rule", "in_progress", "")
 	child := rig.File(t, "Child left open", "todo", parent)
 	grandchild := rig.File(t, "Grandchild in work", "in_progress", child)
@@ -220,9 +226,9 @@ func TestTheRuleJudgesOnlyThePairsAWriteChanges(t *testing.T) {
 		t.Fatalf("close %s past the rule: %v", parent, err)
 	}
 	for _, write := range []apitest.RuleWrite{
-		patchOf(child, map[string]any{"status": "todo"}),
-		patchOf(grandchild, map[string]any{"status": "testing"}),
-		patchOf(child, map[string]any{"parent": nil}),
+		apitest.PatchOf(child, map[string]any{"status": "todo"}),
+		apitest.PatchOf(grandchild, map[string]any{"status": "testing"}),
+		apitest.PatchOf(child, map[string]any{"parent": nil}),
 	} {
 		if response := rig.Send(t, write); response.Code != http.StatusOK {
 			t.Errorf("%s %v beside the old breach: status=%d body=%s, want 200", write, write.Body, response.Code, response.Body.String())
@@ -256,7 +262,7 @@ func TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck(t *testing.T) 
 		t.Run(row.write+" over a child of another project in "+row.child+" is "+row.code, func(t *testing.T) {
 			apitest.SetIssueStatus(t, handler, parent, "in_progress")
 			apitest.SetIssueStatus(t, handler, child, row.child)
-			write := patchOf(parent, map[string]any{"status": row.write, "refuse_open_foreign_children": true})
+			write := apitest.PatchOf(parent, map[string]any{"status": row.write, "refuse_open_foreign_children": true})
 			response := rig.Send(t, write)
 			if row.code == "PARENT_STATUS_CONFLICT" {
 				apitest.RequireParentStatusConflict(t, write.String(), response, child)
@@ -279,13 +285,12 @@ func TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck(t *testing.T) 
 
 // TestACreateRacingItsParentsCloseIsRefusedEitherWay: a create under a parent and the close of
 // that parent end the same way in either order, with the rule on. Neither holds a row lock or an
-// owner lock of the other's issues: both take the deployment dependency lock first
-// (lockIssueDependencyWrite), the create because it names a parent and the close because its
-// project is one the rule holds in, so one waits for the other and the second reads what the
-// first committed. Each order is made by a transaction of the test's own that holds that lock and
-// does the first write's work. Each wait is on the backend of the write under test
+// owner lock of the other's issues: both lock the parent's issue tree, so one waits for the other
+// and the second reads what the first committed. Each order is made by a transaction of the test's
+// own that does the first write's work and holds the deployment's dependency lock, which each of
+// the two writes takes before the tree. Each wait is on the backend of the write under test
 // (oneConnectionHandler), which pg_locks shows queued behind the test's transaction
-// (storetest.QueuedBehind): the dependency lock is a blocking advisory lock, so its waiter queues.
+// (storetest.QueuedBehind).
 func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -318,7 +323,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 
 	t.Run("the close's update first", func(t *testing.T) {
 		t.Parallel()
-		rig := newRuleRig(t, true)
+		rig := testserver.NewRuleRig(t, true)
 		parent := rig.File(t, "Parent closed before the create", "in_progress", "")
 		first := hold(t, rig)
 		closeFirst := func() {
@@ -338,7 +343,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 
 	t.Run("the create's insert first", func(t *testing.T) {
 		t.Parallel()
-		rig := newRuleRig(t, true)
+		rig := testserver.NewRuleRig(t, true)
 		parent := rig.File(t, "Parent closed after the create", "in_progress", "")
 		var number int
 		if err := rig.Database.Pool.QueryRow(ctx, `
@@ -356,7 +361,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 				t.Fatalf("insert the create's child: %v", err)
 			}
 		}
-		closeParent := patchOf(parent, map[string]any{"status": "done"})
+		closeParent := apitest.PatchOf(parent, map[string]any{"status": "done"})
 		requireRuleRefusal(t, closeParent.String(), race(t, rig, first, closeParent, createFirst), []ruleHolder{
 			{child, "Child filed before the close", "triage", "child", child + " (triage) is a child of " + parent + " and is not done"},
 		})
@@ -372,7 +377,8 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, false)
+	rig := testserver.NewRuleRig(t, false)
+	apitest.CreateTestProject(t, rig.Handler, ruleUnlistedProject)
 	for _, breaches := range [][]ruleBreach{parentDoneBreaches, reparentAndCreateBreaches} {
 		for _, breach := range breaches {
 			t.Run(breach.name, func(t *testing.T) {
@@ -416,7 +422,7 @@ func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	parent := rig.File(t, "Parent closed with a comment", "in_progress", "")
 	child := rig.File(t, "Child that holds the close", "todo", parent)
 	body := "Dispatch closed this issue once " + child + " was done."
@@ -536,7 +542,9 @@ var ruleStatusWriters = []struct {
 	name  string
 	write func(key, status string) apitest.RuleWrite
 }{
-	{"the PATCH", func(key, status string) apitest.RuleWrite { return patchOf(key, map[string]any{"status": status}) }},
+	{"the PATCH", func(key, status string) apitest.RuleWrite {
+		return apitest.PatchOf(key, map[string]any{"status": status})
+	}},
 	{"the status-change route with no option", func(key, status string) apitest.RuleWrite {
 		return apitest.StatusChangeOf(key, map[string]any{"status": status})
 	}},
@@ -551,7 +559,7 @@ var ruleStatusWriters = []struct {
 // status and gets no event, and no link moves. Each writer of a status alone reopens them.
 func TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	for _, writer := range ruleStatusWriters {
 		t.Run(writer.name, func(t *testing.T) {
 			t.Parallel()
@@ -638,12 +646,65 @@ func ruleStatusEvents(t *testing.T, database *store.Store, key string, seq int) 
 	return events
 }
 
+// TestAReopenThatFailsAfterItsAncestorsWriteLeavesTheChildAndEachAncestorDone: with the rule on, the
+// reopen of C under the done B and the done A fails after it wrote B's status, at the append of
+// B's issue.updated. C, B and A stay done, closed and linked, and the database holds nothing of
+// the write, because the reopen writes the three in one transaction. With the fault gone, the same
+// write takes C to todo and B and A to in_progress.
+func TestAReopenThatFailsAfterItsAncestorsWriteLeavesTheChildAndEachAncestorDone(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRuleRig(t, true)
+	root := rig.File(t, "A: the closed root", "in_progress", "")
+	middle := rig.File(t, "B: the closed middle", "in_progress", root)
+	leaf := rig.File(t, "C: the closed leaf", "done", middle)
+	apitest.SetIssueStatus(t, rig.Handler, middle, "done")
+	apitest.SetIssueStatus(t, rig.Handler, root, "done")
+	if _, err := rig.Database.Pool.Exec(context.Background(), fmt.Sprintf(`
+		create function fail_after_the_status_of_b() returns trigger language plpgsql as $$
+		begin
+			raise exception 'the test fails the reopen after the write of the status of %[1]s';
+		end $$;
+		create trigger fail_after_the_status_of_b before insert on events for each row
+		when (new.issue_key = '%[1]s' and new.type = 'issue.updated') execute function fail_after_the_status_of_b();
+	`, middle)); err != nil {
+		t.Fatalf("make the append of %s's issue.updated fail: %v", middle, err)
+	}
+	before := apitest.DatabaseFingerprint(t, rig.Database)
+	reopen := apitest.PatchOf(leaf, map[string]any{"status": "todo"})
+	if response := rig.Send(t, reopen); response.Code/100 == 2 {
+		t.Fatalf("%s with the fault after the write of %s answered %d %.400s, want it to fail", reopen, middle, response.Code, response.Body.String())
+	}
+	apitest.AssertUnchanged(t, "the failed reopen of "+leaf, before, apitest.DatabaseFingerprint(t, rig.Database))
+	rig.RequireIssue(t, leaf, "done", middle)
+	rig.RequireIssue(t, middle, "done", root)
+	rig.RequireIssue(t, root, "done", "")
+	var open []string
+	if err := rig.Database.Pool.QueryRow(context.Background(), `
+		select coalesce(array_agg(key order by key), '{}') from issues where key = any($1) and closed_at is null
+	`, []string{leaf, middle, root}).Scan(&open); err != nil {
+		t.Fatalf("read closed_at: %v", err)
+	}
+	if len(open) != 0 {
+		t.Errorf("%v hold no closed_at after the failed reopen, want each still closed", open)
+	}
+
+	if _, err := rig.Database.Pool.Exec(context.Background(), `drop trigger fail_after_the_status_of_b on events`); err != nil {
+		t.Fatalf("remove the fault: %v", err)
+	}
+	if response := rig.Send(t, reopen); response.Code != http.StatusOK {
+		t.Fatalf("%s with the fault gone: status=%d body=%.400s, want it taken", reopen, response.Code, response.Body.String())
+	}
+	rig.RequireIssue(t, leaf, "todo", middle)
+	rig.RequireIssue(t, middle, "in_progress", root)
+	rig.RequireIssue(t, root, "in_progress", "")
+}
+
 // TestAHoldOfAParentIsTakenAndChangesNoChild: with the rule on, a parent's move to a hold - backlog,
 // icebox or triage - over children in work is taken, and changes no child: each child keeps its
 // status and its parent. Each writer of a status alone takes it.
 func TestAHoldOfAParentIsTakenAndChangesNoChild(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	for _, hold := range []string{"backlog", "icebox", model.IssueStatusTriage} {
 		for _, writer := range ruleStatusWriters {
 			label := hold + " through " + writer.name
@@ -674,7 +735,7 @@ func TestAHoldOfAParentIsTakenAndChangesNoChild(t *testing.T) {
 // the database, so the test reads only what the children's writes do.
 func TestAWriteUnderAHeldParentIsTaken(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	parent := rig.File(t, "Parent held over a running child", "in_progress", "")
 	running := rig.File(t, "Child running under the hold", "in_progress", parent)
 	waiting := rig.File(t, "Child waiting under the hold", "backlog", parent)
@@ -683,8 +744,8 @@ func TestAWriteUnderAHeldParentIsTaken(t *testing.T) {
 		t.Fatalf("hold %s: %v", parent, err)
 	}
 	for _, write := range []apitest.RuleWrite{
-		patchOf(running, map[string]any{"status": "testing"}),
-		patchOf(waiting, map[string]any{"status": "todo"}),
+		apitest.PatchOf(running, map[string]any{"status": "testing"}),
+		apitest.PatchOf(waiting, map[string]any{"status": "todo"}),
 		apitest.StatusChangeOf(second, map[string]any{"status": "in_progress"}),
 	} {
 		if response := rig.Send(t, write); response.Code != http.StatusOK {
@@ -701,7 +762,7 @@ const ruleUnlistedProject = "OTHR"
 
 func newListedRuleRig(t *testing.T) testserver.RuleRig {
 	t.Helper()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	apitest.CreateTestProject(t, rig.Handler, ruleUnlistedProject)
 	return rig
 }

@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -47,8 +47,8 @@ const (
 	priorityMemberChildrenTerm = "member_children"
 	priorityMemberIssueTerm    = "member_issue"
 	priorityMemberIssueCTE     = "CTE " + priorityMemberIssueTerm
-	priorityNewestEventCTE     = "CTE " + api.PriorityNewestEventTermForTest
-	priorityBacklogListCTE     = "CTE " + api.PriorityBacklogListTermForTest
+	priorityNewestEventCTE     = "CTE " + apiMoveIssues.PriorityNewestEventTermForTest
+	priorityBacklogListCTE     = "CTE " + apiMoveIssues.PriorityBacklogListTermForTest
 )
 
 func priorityBacklogTerms(stated string) string {
@@ -86,17 +86,17 @@ var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + pri
 		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq
 		from (select distinct key collate "C" as key from members) m
 		join issues i on i.key = m.key
-		where ` + api.PriorityProjectFilterForTest + `
+		where ` + apiMoveIssues.PriorityProjectFilterForTest + `
 	), ` + priorityNewestEventTerms + `, unplaced as (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at
 		from issues i
 		where i.closed_at is null
-			and i.status in (` + store.QuoteLiterals(api.PriorityInFlightStatusesForTest) + `)
-			and ` + api.PriorityProjectFilterForTest + `
+			and i.status in (` + store.QuoteLiterals(apiMoveIssues.PriorityInFlightStatusesForTest) + `)
+			and ` + apiMoveIssues.PriorityProjectFilterForTest + `
 			and not exists (select 1 from members m where m.key = i.key)
 	), ` + priorityReadParts
 
-var priorityNewestEventTerms = api.PriorityNewestEventTermForTest + ` as materialized (
+var priorityNewestEventTerms = apiMoveIssues.PriorityNewestEventTermForTest + ` as materialized (
 		select member_issue.key,
 		       case when member_issue.last_event_at_seq = member_issue.last_seq then member_issue.last_event_at
 		            else (select last_seq_event.created_at
@@ -111,21 +111,21 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 		select p.key, p.title, p.project_key, p.status, p.assignee, p.claimed_by, p.claimed_at, p.updated_at
 		from member_issue p
 		where p.key in (select key from backlog_origins)
-	), ` + api.PriorityBacklogListTermForTest + ` as (
+	), ` + apiMoveIssues.PriorityBacklogListTermForTest + ` as (
 		select p.*, moved.created_at as moved_at, moved.actor as moved_by
 		from in_backlog p
 		` + core.BacklogMoveLateralForTest("p", "") + `
 		order by moved.created_at desc nulls last, p.key collate "C" asc
-		limit ` + strconv.Itoa(api.PriorityFaultRowsForTest) + `
+		limit ` + strconv.Itoa(apiMoveIssues.PriorityFaultRowsForTest) + `
 	), subjects as (
 		select key from backlog_listed
-	), ` + core.IssueAdvancesTermsForTest + api.PriorityReadSelectForTest(
+	), ` + core.IssueAdvancesTermsForTest + apiMoveIssues.PriorityReadSelectForTest(
 	`(
 			select m.priority, i.status,
 			       count(*) filter (where i.closed_at is null) as open,
 			       count(*) filter (where i.closed_at is null and i.claimed_by is not null) as claimed,
 			       coalesce(sum(open_asks.total) filter (where i.closed_at is null), 0)::bigint as asks,
-			       count(*) filter (where i.closed_at >= now() - interval '`+api.PriorityClosedWindowForTest+`') as closed
+			       count(*) filter (where i.closed_at >= now() - interval '`+apiMoveIssues.PriorityClosedWindowForTest+`') as closed
 			from members m
 			join member_issue i on i.key = m.key
 			left join (
@@ -144,20 +144,20 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 	`(
 			           select * from unplaced
 			           order by updated_at desc, key collate "C" asc
-			           limit `+strconv.Itoa(api.PriorityFaultRowsForTest)+`
+			           limit `+strconv.Itoa(apiMoveIssues.PriorityFaultRowsForTest)+`
 			         ) i`,
 	`i`,
 	`backlog_listed i`)
 
 var prioritySummaryWalkQuery = `with recursive ` + priorityMemberTerms + `, ` +
-	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+api.PriorityProjectFilterForTest) + `
+	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+apiMoveIssues.PriorityProjectFilterForTest) + `
 	select count(*) filter (where member_key.key is null),
 	       (select count(distinct key) from backlog_origins)
 	from issues i
 	left join (select distinct key from members) member_key on member_key.key = i.key
 	where i.closed_at is null
-		and i.status in (` + store.QuoteLiterals(api.PriorityInFlightStatusesForTest) + `)
-		and ` + api.PriorityProjectFilterForTest
+		and i.status in (` + store.QuoteLiterals(apiMoveIssues.PriorityInFlightStatusesForTest) + `)
+		and ` + apiMoveIssues.PriorityProjectFilterForTest
 
 func TestPrioritiesRead(t *testing.T) {
 	t.Parallel()
@@ -186,13 +186,19 @@ func TestPrioritiesRead(t *testing.T) {
 	apitest.SeedPriorityIssue(t, handler, "OPS", "Runner work", "testing", "", []string{"ship-the-daemon"})
 	webRoot := apitest.SeedPriorityIssue(t, handler, "WEB", "Dashboard work", "needs_review", "", []string{"ship-the-daemon"})
 	apitest.SeedPriorityIssue(t, handler, "WEB", "Dashboard groundwork", "done", webRoot, nil)
+	webChild := apitest.SeedPriorityIssue(t, handler, "WEB", "Dashboard packaging", "todo", webRoot, nil)
 	if claimed := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+coreRoot+"/claim",
 		map[string]any{}, "alice"); claimed.Code != http.StatusOK {
 		t.Fatalf("claim %s: status=%d body=%s", coreRoot, claimed.Code, claimed.Body.String())
 	}
-	if asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+coreChild+"/asks",
-		map[string]any{"question": "Which packaging?"}, "alice"); asked.Code != http.StatusCreated {
-		t.Fatalf("ask on %s: status=%d body=%s", coreChild, asked.Code, asked.Body.String())
+	// Two issues of one status with two questions each: a sum over distinct counts answers two.
+	for _, key := range []string{coreChild, webChild} {
+		for _, question := range []string{"Which packaging?", "Which release?"} {
+			if asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/asks",
+				map[string]any{"question": question}, "alice"); asked.Code != http.StatusCreated {
+				t.Fatalf("ask on %s: status=%d body=%s", key, asked.Code, asked.Body.String())
+			}
+		}
 	}
 
 	queueRoot := apitest.SeedPriorityIssue(t, handler, "CORE", "Queue work", "todo", "", []string{"cut-the-queue"})
@@ -245,9 +251,9 @@ func TestPrioritiesRead(t *testing.T) {
 	}
 
 	ship := priorityRow(t, body, "ship-the-daemon")
-	assertStatusCounts(t, ship, map[string]int{"in_progress": 1, "todo": 1, "testing": 1, "needs_review": 1})
-	if ship.Work.Claimed != 1 || ship.Work.OpenAsks != 1 || ship.Work.ClosedLast7Days != 1 {
-		t.Fatalf("ship-the-daemon's work = claimed %d, open asks %d, closed in seven days %d, want 1, 1 and 1",
+	assertStatusCounts(t, ship, map[string]int{"in_progress": 1, "todo": 2, "testing": 1, "needs_review": 1})
+	if ship.Work.Claimed != 1 || ship.Work.OpenAsks != 4 || ship.Work.ClosedLast7Days != 1 {
+		t.Fatalf("ship-the-daemon's work = claimed %d, open asks %d, closed in seven days %d, want 1, 4 and 1",
 			ship.Work.Claimed, ship.Work.OpenAsks, ship.Work.ClosedLast7Days)
 	}
 	if ship.Work.NewestEventAt == nil {
@@ -289,9 +295,9 @@ func TestPrioritiesRead(t *testing.T) {
 		t.Fatalf("the work in flight under no priority by project = %v, want CORE 2, OPS 1, WEB 1 and %s %d",
 			got, bulkFaultProject, bulkFaultRows)
 	}
-	if len(body.WorkUnderNoPriority.Issues) != api.PriorityFaultRowsForTest {
+	if len(body.WorkUnderNoPriority.Issues) != apiMoveIssues.PriorityFaultRowsForTest {
 		t.Fatalf("the work in flight under no priority draws %d rows, want %d",
-			len(body.WorkUnderNoPriority.Issues), api.PriorityFaultRowsForTest)
+			len(body.WorkUnderNoPriority.Issues), apiMoveIssues.PriorityFaultRowsForTest)
 	}
 	drawn := map[string]model.PriorityIssue{}
 	for _, issue := range body.WorkUnderNoPriority.Issues {
@@ -324,9 +330,9 @@ func TestPrioritiesRead(t *testing.T) {
 	if body.PriorityWorkParked.Count != wantBacklog {
 		t.Fatalf("the priority work in backlog or icebox = %d, want %d", body.PriorityWorkParked.Count, wantBacklog)
 	}
-	if len(body.PriorityWorkParked.Issues) != api.PriorityFaultRowsForTest {
+	if len(body.PriorityWorkParked.Issues) != apiMoveIssues.PriorityFaultRowsForTest {
 		t.Fatalf("the priority work in backlog or icebox draws %d rows, want %d",
-			len(body.PriorityWorkParked.Issues), api.PriorityFaultRowsForTest)
+			len(body.PriorityWorkParked.Issues), apiMoveIssues.PriorityFaultRowsForTest)
 	}
 	own := apitest.BacklogRow(t, body, backlogOwn)
 	if got := apitest.AdvanceEntries(own.Advances); own.Status != "backlog" ||
@@ -376,21 +382,21 @@ func TestPrioritiesRead(t *testing.T) {
 	}
 
 	bulk := apitest.ReadPriorities(t, handler, "project="+bulkFaultProject)
-	if bulk.WorkUnderNoPriority.Count != bulkFaultRows || len(bulk.WorkUnderNoPriority.Issues) != api.PriorityFaultRowsForTest {
+	if bulk.WorkUnderNoPriority.Count != bulkFaultRows || len(bulk.WorkUnderNoPriority.Issues) != apiMoveIssues.PriorityFaultRowsForTest {
 		t.Fatalf("the bulk project's work under no priority = %d issues drawn %d, want %d drawn %d",
-			bulk.WorkUnderNoPriority.Count, len(bulk.WorkUnderNoPriority.Issues), bulkFaultRows, api.PriorityFaultRowsForTest)
+			bulk.WorkUnderNoPriority.Count, len(bulk.WorkUnderNoPriority.Issues), bulkFaultRows, apiMoveIssues.PriorityFaultRowsForTest)
 	}
-	if got := apitest.FaultKeys(bulk.WorkUnderNoPriority.Issues); !slices.Equal(got, bulkUnplaced[:api.PriorityFaultRowsForTest]) {
+	if got := apitest.FaultKeys(bulk.WorkUnderNoPriority.Issues); !slices.Equal(got, bulkUnplaced[:apiMoveIssues.PriorityFaultRowsForTest]) {
 		t.Fatalf("the bulk project's work under no priority is drawn %v, want the newest %d by the time each issue changed: %v",
-			got, api.PriorityFaultRowsForTest, bulkUnplaced[:api.PriorityFaultRowsForTest])
+			got, apiMoveIssues.PriorityFaultRowsForTest, bulkUnplaced[:apiMoveIssues.PriorityFaultRowsForTest])
 	}
-	if bulk.PriorityWorkParked.Count != bulkFaultRows || len(bulk.PriorityWorkParked.Issues) != api.PriorityFaultRowsForTest {
+	if bulk.PriorityWorkParked.Count != bulkFaultRows || len(bulk.PriorityWorkParked.Issues) != apiMoveIssues.PriorityFaultRowsForTest {
 		t.Fatalf("the bulk project's work in backlog or icebox = %d issues drawn %d, want %d drawn %d",
-			bulk.PriorityWorkParked.Count, len(bulk.PriorityWorkParked.Issues), bulkFaultRows, api.PriorityFaultRowsForTest)
+			bulk.PriorityWorkParked.Count, len(bulk.PriorityWorkParked.Issues), bulkFaultRows, apiMoveIssues.PriorityFaultRowsForTest)
 	}
-	if got := apitest.FaultKeys(bulk.PriorityWorkParked.Issues); !slices.Equal(got, bulkBacklog[:api.PriorityFaultRowsForTest]) {
+	if got := apitest.FaultKeys(bulk.PriorityWorkParked.Issues); !slices.Equal(got, bulkBacklog[:apiMoveIssues.PriorityFaultRowsForTest]) {
 		t.Fatalf("the bulk project's work in backlog or icebox is drawn %v, want the newest %d by the time each was moved: %v",
-			got, api.PriorityFaultRowsForTest, bulkBacklog[:api.PriorityFaultRowsForTest])
+			got, apiMoveIssues.PriorityFaultRowsForTest, bulkBacklog[:apiMoveIssues.PriorityFaultRowsForTest])
 	}
 
 	narrowed := apitest.ReadPriorities(t, handler, "project=CORE")
@@ -438,6 +444,7 @@ func TestPrioritiesRead(t *testing.T) {
 		{"project=" + bulkFaultProject, []string{bulkFaultProject}, false},
 		{"project=CORE", []string{"CORE"}, false},
 		{"summary=true", []string{}, true},
+		{"project=CORE&summary=true", []string{"CORE"}, true},
 	} {
 		walked := walkedPrioritiesBytes(t, database, read.projects, read.summary)
 		if got := readPrioritiesBytes(t, handler, read.query); !bytes.Equal(got, walked) {
@@ -448,9 +455,9 @@ func TestPrioritiesRead(t *testing.T) {
 
 	empty, _ := testserver.NewTestHandlerWithStore(t)
 	emptyBody := apitest.ReadPriorities(t, empty, "")
-	if len(emptyBody.Priorities) != 0 || emptyBody.Empty != api.PriorityNoneWrittenForTest {
+	if len(emptyBody.Priorities) != 0 || emptyBody.Empty != apiMoveIssues.PriorityNoneWrittenForTest {
 		t.Fatalf("the body of a deployment with no priority = %d priorities, empty %q, want none and %q",
-			len(emptyBody.Priorities), emptyBody.Empty, api.PriorityNoneWrittenForTest)
+			len(emptyBody.Priorities), emptyBody.Empty, apiMoveIssues.PriorityNoneWrittenForTest)
 	}
 	if emptyBody.WorkUnderNoPriority.Count != 0 || emptyBody.PriorityWorkParked.Count != 0 {
 		t.Fatalf("the body of a deployment with no priority counts %d and %d faults, want none of either",
@@ -514,16 +521,16 @@ func walkedPrioritiesBytes(t *testing.T, database *store.Store, projects []strin
 			t.Fatalf("count the faults by the walk: %v", err)
 		}
 	} else {
-		var answer api.PriorityReadAnswerForTest
-		if err := database.Pool.SendBatch(ctx, api.PriorityReadBatchForTest(priorityReadWalkQuery, ids, projects, &answer)).Close(); err != nil {
+		var answer apiMoveIssues.PriorityReadAnswerForTest
+		if err := database.Pool.SendBatch(ctx, apiMoveIssues.PriorityReadBatchForTest(priorityReadWalkQuery, ids, projects, &answer)).Close(); err != nil {
 			t.Fatalf("read the priorities by the walk: %v", err)
 		}
 		for _, node := range nodes {
 			body.Priorities = append(body.Priorities, displaymodel.PriorityRow{
-				Priority: api.PriorityFromForTest(node), Work: model.PriorityWork{ByStatus: api.ZeroPriorityStatusCountsForTest()},
+				Priority: apiMoveIssues.PriorityFromForTest(node), Work: model.PriorityWork{ByStatus: apiMoveIssues.ZeroPriorityStatusCountsForTest()},
 			})
 		}
-		api.PriorityReadAnswerFillForTest(answer, &body, at)
+		apiMoveIssues.PriorityReadAnswerFillForTest(answer, &body, at)
 	}
 	response := httptest.NewRecorder()
 	core.WriteJSON(response, http.StatusOK, body)
@@ -635,7 +642,7 @@ func ageSeededIssue(t *testing.T, database *store.Store, key string, at time.Tim
 func seedBulkFaults(t *testing.T, database *store.Store, priority string) (unplaced, parked []string) {
 	t.Helper()
 	base := testserver.DatabaseNow(t, database.Pool).UTC().Add(-time.Hour)
-	inFlight := api.PriorityInFlightStatusesForTest
+	inFlight := apiMoveIssues.PriorityInFlightStatusesForTest
 	issues := make([][]any, 0, 2*bulkFaultRows)
 	events := make([][]any, 0, bulkFaultRows)
 	tuples := make([][]any, 0, bulkFaultRows)

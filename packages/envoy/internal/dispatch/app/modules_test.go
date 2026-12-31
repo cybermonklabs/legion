@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package app_test
 
 import (

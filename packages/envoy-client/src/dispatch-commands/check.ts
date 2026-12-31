@@ -14,7 +14,7 @@ import type { z } from "zod";
 import { commandName } from "../dispatch-command";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import { defaultExec, resolveCwdRepo } from "../dispatch-cwd";
-import { type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
+import { type Owner, type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
 import { localPictures, parseAgentArtifactRef } from "../dispatch-picture-tools";
 import { formatZodIssues } from "../tool-input-errors";
 import { realZodSchemaApi } from "../zod-schema-api";
@@ -31,12 +31,14 @@ import {
   type ToolArguments,
   type WhoamiOriginsFn,
 } from "./context";
+import { conversationNodeProblems } from "./conversation-nodes";
 import { dispatchRefFromUrl } from "./links";
 import {
   answerAskIdProblem,
   askIdOf,
   askIdProblem,
   commentIdProblem,
+  commentRefOf,
   innerRefProblem,
   itemRefProblem,
   messageArgumentId,
@@ -47,6 +49,7 @@ import {
   normalizeUUID,
   refOwnerName,
   replyBlockProblem,
+  replyToProblem,
 } from "./refs";
 
 const nativeIssueKeyPattern = /^[A-Z][A-Z0-9]{1,9}-[0-9]+$/;
@@ -198,7 +201,7 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
         problems.push("reply_to and reply_to_ask cannot both be set");
       }
       for (const problem of [
-        replyTo === undefined ? undefined : replyBlockProblem("reply_to", "comment", replyTo),
+        replyTo === undefined ? undefined : replyToProblem(replyTo),
         replyToAsk === undefined ? undefined : replyBlockProblem("reply_to_ask", "ask", replyToAsk),
       ]) {
         if (problem !== undefined) problems.push(problem);
@@ -281,6 +284,12 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
       }
       break;
     }
+    case "dispatch_requirement":
+      problems.push(...conversationNodeProblems(args, "requirement"));
+      break;
+    case "dispatch_check":
+      problems.push(...conversationNodeProblems(args, "check"));
+      break;
   }
   return problems;
 }
@@ -311,6 +320,27 @@ function readWithoutEvents(args: ToolArguments): string | undefined {
   }
   return undefined;
 }
+export function replyOwnerProblem(
+  args: ToolArguments,
+  owner: Owner,
+  sameDocument = true
+): string | undefined {
+  const replyTo = optionalString(args, "reply_to");
+  const named = replyTo === undefined ? undefined : commentRefOf(replyTo);
+  if (named === undefined) return undefined;
+  const agrees =
+    owner.kind === "project"
+      ? named.owner.kind === "project" && named.owner.project === owner.project && sameDocument
+      : named.owner.kind === "issue" &&
+        (named.owner.issue === owner.issue || !nativeIssueKeyPattern.test(owner.issue));
+  if (agrees) return undefined;
+  const selectors = ["issue", "project", "artifact", "ref"].flatMap((field) => {
+    const value = optionalString(args, field);
+    return value === undefined ? [] : [`${field} ${value}`];
+  });
+  return `${selectors.join(", ")} and reply_to ${replyTo} name two owners; --reply-to ${replyTo} alone writes on ${refOwnerName(named)}`;
+}
+
 export function ownerConflictProblems(
   tool: string,
   args: ToolArguments,
@@ -335,6 +365,25 @@ export function ownerConflictProblems(
             (ref.kind === "block" && ref.item === undefined)
           ? ref.id
           : undefined;
+  for (const field of ["under", "responds_to"] as const) {
+    const place = optionalString(args, field);
+    const placeOwner = place === undefined ? undefined : parseDispatchRef(place)?.owner;
+    if (placeOwner?.kind !== "issue") continue;
+    const named =
+      issue !== undefined
+        ? nativeIssueKeyPattern.test(issue) && issue !== placeOwner.issue
+          ? `issue ${issue}`
+          : undefined
+        : ref?.owner.kind === "issue" && ref.owner.issue !== placeOwner.issue
+          ? `ref ${refText}`
+          : undefined;
+    if (named !== undefined) {
+      const flag = `--${field.replace("_", "-")}`;
+      problems.push(
+        `${named} and ${field} ${place} name two issues; ${flag} ${place} alone writes on ${placeOwner.issue}`
+      );
+    }
+  }
   if (ref !== null && refText !== undefined) {
     const refOwner = refOwnerName(ref);
     if (
@@ -397,7 +446,8 @@ export function ownerConflictProblems(
       );
     }
   }
-  const projectOwned = project !== undefined || ref?.owner.kind === "project";
+  const owned = ref ?? commentRefOf(optionalString(args, "reply_to") ?? "");
+  const projectOwned = project !== undefined || owned?.owner.kind === "project";
   if (tool === "dispatch_comment" && !projectOwned && optionalString(args, "quote") === undefined) {
     const document = artifact ?? (ref?.kind === "block" ? undefined : refDocument);
     if (document !== undefined) {
@@ -603,6 +653,19 @@ export async function resolveOwnerArguments(
   ) {
     return { args, ref, owner: null };
   }
+  const replyRef =
+    tool === "dispatch_comment" && typeof replyTo === "string" ? commentRefOf(replyTo) : undefined;
+  if (replyRef?.owner.kind === "issue") {
+    return { args: { ...args, issue: replyRef.owner.issue }, ref, owner: replyRef.owner };
+  }
+  if (replyRef?.owner.kind === "project") {
+    const { project } = replyRef.owner;
+    return {
+      args: { ...args, project, artifact: args.artifact ?? replyRef.artifact },
+      ref,
+      owner: replyRef.owner,
+    };
+  }
   if (tool === "dispatch_followers" && typeof args["comment"] === "string") {
     return { args, ref, owner: null };
   }
@@ -613,14 +676,29 @@ export async function resolveOwnerArguments(
   if (tool === "dispatch_spec_form" && typeof args["root"] === "string") {
     return { args, ref, owner: null };
   }
+  const placeField =
+    tool !== "dispatch_ask" && tool !== "dispatch_comment"
+      ? undefined
+      : typeof args["under"] === "string"
+        ? "under"
+        : typeof args["responds_to"] === "string"
+          ? "responds_to"
+          : undefined;
+  const place = placeField === undefined ? undefined : (args[placeField] as string);
+  const placeOwner = place === undefined ? undefined : parseDispatchRef(place)?.owner;
+  if (placeOwner?.kind === "issue") {
+    return { args: { ...args, issue: placeOwner.issue }, ref, owner: placeOwner };
+  }
   const legionIssue = (context.env ?? process.env).LEGION_ISSUE;
   if (!legionIssue) {
     problems.push(
-      tool === "dispatch_comment" &&
-        typeof replyTo === "string" &&
-        normalizeUUID(replyTo) === undefined
-        ? `${ownerRequiredProblem}, or give reply_to a whole comment id, which needs neither`
-        : ownerRequiredProblem
+      place !== undefined
+        ? `${placeField} ${JSON.stringify(place)} names no issue, so ${ownerRequiredProblem}`
+        : tool === "dispatch_comment" &&
+            typeof replyTo === "string" &&
+            normalizeUUID(replyTo) === undefined
+          ? `${ownerRequiredProblem}, or give reply_to a whole comment id or a comment reference, which needs neither`
+          : ownerRequiredProblem
     );
     return { args, ref, owner: null, ownerMissing: true };
   }
@@ -673,6 +751,11 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
     issueFreeTools[tool] === true
       ? []
       : ownerConflictProblems(tool, args, owner.ref, optionalString(owner.args, "ref"));
+  const replyOwner =
+    tool === "dispatch_comment" && owner.owner !== null
+      ? replyOwnerProblem(args, owner.owner)
+      : undefined;
+  if (replyOwner !== undefined) conflicts.push(replyOwner);
   problems.push(...conflicts);
   const ownerAlreadySaid =
     issueFreeTools[tool] !== true && (owner.owner === null || conflicts.length > 0);

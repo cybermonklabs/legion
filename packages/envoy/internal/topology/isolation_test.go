@@ -183,6 +183,8 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_envoy_merge_state"},
 		{Stream: "KV_envoy_webhook_redelivery"},
 		{Stream: "KV_envoy_presence"},
+		{Stream: "KV_envoy_session_records"},
+		{Stream: "KV_envoy_waiting_items"},
 		{Stream: "ENVOY_CI_COPIES"},
 		{Stream: "ENVOY_CI_COPIES", Consumer: "dispatch-ci"},
 		{Stream: "ENVOY_CI_RECEIPTS"},

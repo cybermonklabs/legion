@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -30,6 +31,8 @@ const (
 	BrokerTestAddress = "203.0.113.9:40001"
 )
 
+func longestValidFor() *int64 { return new(int64(oauthwire.MaxValidFor / time.Second)) }
+
 func LiveNamedToken(jkt string) ciphertoken.Introspection {
 	return LiveNamedTokenAt(jkt, time.Now())
 }
@@ -43,7 +46,7 @@ func LiveNamedTokenAt(jkt string, now time.Time) ciphertoken.Introspection {
 		Projects:     []string{BrokerTestProject},
 		Scope:        "dispatch.write",
 		ExpiresAt:    now.Add(time.Hour).Unix(),
-		ValidFor:     new(int64(8)),
+		ValidFor:     longestValidFor(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -71,7 +74,7 @@ func ServiceOnlyToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopePerson,
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
-		ValidFor:     new(int64(8)),
+		ValidFor:     longestValidFor(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -85,7 +88,7 @@ func LiveJobNamedToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNamed,
 		Projects:     []string{BrokerTestProject},
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
-		ValidFor:     new(int64(8)),
+		ValidFor:     longestValidFor(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -113,7 +116,7 @@ func ReadOnlyToken(jkt string) ciphertoken.Introspection {
 		ProjectScope: ciphertoken.ProjectScopeNone,
 		Scope:        ciphertoken.ScopeRead,
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
-		ValidFor:     new(int64(8)),
+		ValidFor:     longestValidFor(),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -130,7 +133,7 @@ func MachineLoginToken(jkt string) ciphertoken.Introspection {
 		Active:     true,
 		Scope:      "machine",
 		ExpiresAt:  time.Now().Add(time.Hour).Unix(),
-		ValidFor:   new(int64(8)),
+		ValidFor:   longestValidFor(),
 		ClientID:   "agent-secrets-helper",
 		Thumbprint: jkt,
 	}
