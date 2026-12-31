@@ -1,0 +1,17 @@
+# nats-member-always-in-the-hash: an authority without the word is hashed with an empty one, so each context id of a client that never asked for the word changes.
+# package: ./listenerwire/native/
+# must fail: TestTheWordEntersTheHashOnlyWhereItIsGiven/no_member
+--- a/packages/envoy/listenerwire/native/context.go
++++ b/packages/envoy/listenerwire/native/context.go
+@@ -120,9 +120,7 @@
+ 	text = strconv.AppendUint(text, a.bindingGeneration, 10)
+ 	text = append(text, ',')
+ 	text = appendJSONString(text, a.onBehalfOf)
+-	if a.member != "" {
+-		text = append(text, ',')
+-		text = appendJSONString(text, a.member)
+-	}
++	text = append(text, ',')
++	text = appendJSONString(text, a.member)
+ 	return append(text, ']'), nil
+ }

@@ -228,9 +228,9 @@ func TestAProcessThatDidNotRunTheLastPassReadsCold(t *testing.T) {
 			run.at = run.at.Add(time.Minute)
 			run.observe(t, issue, legion.ClaimFieldPrefix+"implementer", "working", run.at.Add(-30*time.Second))
 			recorder := &storetest.StatementRecorder{}
-			run.deps.Pool = storetest.Traced(t, run.database.Pool, recorder, nil)
+			run.usePool(storetest.Traced(t, run.database.Pool, recorder, nil))
 			run.pass(t)
-			run.deps.Pool = run.database.Pool
+			run.usePool(run.database.Pool)
 			cold := slices.ContainsFunc(recorder.Statements(), func(statement string) bool {
 				compact := compactSQL(statement)
 				return strings.Contains(compact, "fromlegion_observations") && keyedByIssue.MatchString(compact)

@@ -629,4 +629,3 @@
 ["TestWorkspaceInitTurnsOnWatchmanAsTheLastThingItDoes"]	300
 ["TestWorkspaceInitVirtualChecksOutWhenTheSidecarIsUnavailable"]	300
 ["TestWorkspaceInitVirtualReadsTheGitCache"]	300
-["TestWorkspaceInitWritesCloneMaintenanceConfiguration"]	300
