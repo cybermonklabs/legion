@@ -71,7 +71,6 @@ type OhMyPi struct {
 	missed    time.Time // when the last turn ended, if its rows could not be read then
 	compacted bool
 	own       *ownEnd // how the turn ended that Oh My Pi started itself, until Ending reads it
-	titles    map[acp.ToolCallId]string
 	jobs      []agentrun.Job
 }
 
@@ -103,7 +102,7 @@ func Prepare(settings Settings) (*OhMyPi, error) {
 	case settings.Sessions == "" && file == "":
 		return nil, fmt.Errorf("%s=%s, and %s names no file", ompsessions.StorageVariable, ompsessions.SQLStorage, ompsessions.DSNFileVariable)
 	}
-	return &OhMyPi{settings: settings, agentDir: agentDir, databaseURL: settings.Sessions, databaseFile: file, read: map[string]bool{}, paid: map[string]bool{}, titles: map[acp.ToolCallId]string{}}, nil
+	return &OhMyPi{settings: settings, agentDir: agentDir, databaseURL: settings.Sessions, databaseFile: file, read: map[string]bool{}, paid: map[string]bool{}}, nil
 }
 
 // Skills names Oh My Pi's own directory of skills.
@@ -195,58 +194,39 @@ func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 // command of its own, it asks the model with it at once, and sends no client the answer.
 func (o *OhMyPi) Keeps() bool { return true }
 
-// Update follows the background jobs. A call that started one says that it runs, and says later how it ended.
-// Oh My Pi itself starts the turn with the result. What comes before the conversation is open is its replay.
-func (o *OhMyPi) Update(update acpclient.Update) agentrun.Signal {
-	var line struct {
-		Update struct {
-			Call   acp.ToolCallId `json:"toolCallId"`
-			Title  string         `json:"title"`
-			Output struct {
-				Details struct {
-					Job struct {
-						ID    string `json:"jobId"`
-						State string `json:"state"`
-					} `json:"async"`
-				} `json:"details"`
-			} `json:"rawOutput"`
-		} `json:"update"`
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.id == "" || !strings.HasPrefix(update.Kind, "tool_call") || json.Unmarshal(update.Raw, &line) != nil {
-		return agentrun.Signal{}
-	}
-	call, job := line.Update.Call, line.Update.Output.Details.Job
-	if line.Update.Title != "" {
-		o.titles[call] = line.Update.Title
-	}
-	if job.ID == "" {
-		return agentrun.Signal{}
-	}
-	id := "job:" + job.ID
-	known := slices.ContainsFunc(o.jobs, func(job agentrun.Job) bool { return job.ID == id })
-	switch {
-	case job.State != "running":
-		o.jobs = slices.DeleteFunc(o.jobs, func(job agentrun.Job) bool { return job.ID == id })
-	case !known:
-		o.jobs = append(o.jobs, agentrun.Job{ID: id, Name: fmt.Sprintf("%s (%s)", job.ID, o.titles[call])})
-	}
-	return agentrun.Signal{}
-}
+// Update says nothing: the lines of Oh My Pi say which turns it starts itself and which jobs run.
+func (o *OhMyPi) Update(acpclient.Update) agentrun.Signal { return agentrun.Signal{} }
 
-// Background gives the jobs that run. After a restart Oh My Pi does not tell the agent of them.
+// Background gives the jobs of Oh My Pi's newest list. After a restart Oh My Pi does not tell the agent of them.
 func (o *OhMyPi) Background() []agentrun.Job {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return slices.Clone(o.jobs)
 }
 
-// Extension reads where a turn begins and ends that Oh My Pi starts itself.
+// Extension reads where a turn begins and ends that Oh My Pi starts itself, and the list of all background jobs
+// that run, which Oh My Pi sends after each change. The ID of a job starts again with each process of Oh My Pi.
 func (o *OhMyPi) Extension(method string, params json.RawMessage) agentrun.Signal {
 	switch method {
 	case "_omp/turn/start":
 		return agentrun.Signal{Running: true}
+	case "_omp/jobs":
+		var list struct {
+			Jobs []struct {
+				ID      string `json:"id"`
+				Label   string `json:"label"`
+				Started int64  `json:"startedAt"`
+			} `json:"jobs"`
+		}
+		if json.Unmarshal(params, &list) != nil {
+			return agentrun.Signal{}
+		}
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.jobs = nil
+		for _, job := range list.Jobs {
+			o.jobs = append(o.jobs, agentrun.Job{ID: fmt.Sprintf("job:%s:%d", job.ID, job.Started), Name: fmt.Sprintf("%s (%s)", job.ID, job.Label)})
+		}
 	case "_omp/turn/end":
 		var end ownEnd
 		_ = json.Unmarshal(params, &end)

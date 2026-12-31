@@ -29,6 +29,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/claudecode"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/codex"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 // TestOwnTurnsOnCodex shows that the end of a background job of Codex reaches the agent once, and starts at
@@ -201,6 +204,78 @@ func (r *liveRun) stopsBeforeTheFirstWord(t *testing.T, file string, before *int
 	}
 	send(r.rig, launcherwire.StopRequest{ID: uuid.NewString(), Conversation: r.opened, Turn: turn}, launcherwire.DecodeStopAnswer).within(time.Minute)
 	return v.saw("agent_message_chunk")+v.saw("agent_thought_chunk") == 0
+}
+
+// TestOwnTurnsOnOhMyPi shows the same of Oh My Pi, which also starts the turn with the end of a background job
+// itself. After its death it says nothing of the jobs that ran, so the launcher does.
+func TestOwnTurnsOnOhMyPi(t *testing.T) {
+	program, gateway, token := liveSettings(t, "LEGION_TEST_OMP_ACP")
+	command := liveJob{"a command", "Call your tool bash once, with exactly the command `%s` and with async true. "}
+	subagent := liveJob{"a subagent", "Call your tool task once, for one subagent, with exactly the task \"Call your tool bash, without async, " +
+		"with exactly the command `%s`, wait until it ends, and answer with its output only.\" "}
+	r, dsn := liveOhMyPi(t, program, gateway, token, "anthropic/claude-haiku-5-5")
+	omp := liveProgram{
+		waits:  "Call your tool bash, without async, with exactly the command `%s` and with the timeout 400. ",
+		writes: "one shell command",
+		results: func(t *testing.T, r *rig, _, output string) int {
+			count := 0
+			for _, row := range ohMyPiRows(t, dsn, r.opened) {
+				if strings.Contains(row, output) && !strings.Contains(row, `"role":"assistant"`) {
+					t.Logf("the model got the result in %.600s", row)
+					count++
+				}
+			}
+			return count
+		},
+		asked: func(t *testing.T, r *rig) []string {
+			return slices.DeleteFunc(ohMyPiRows(t, dsn, r.opened), func(row string) bool { return !strings.Contains(row, `"role":"user"`) })
+		},
+	}
+	for _, job := range []liveJob{command, subagent} {
+		for _, ends := range []string{whileIdle, inLastAnswer, inLaterTurn, afterStop, afterLateStop} {
+			t.Run(job.name+" that ends "+ends, func(t *testing.T) { liveCase{job, ends}.run(t, omp, r.rig, r.seen) })
+		}
+	}
+	t.Run("the launcher dies while jobs run", func(t *testing.T) { r.diesWithTheLauncher(t, omp, command, subagent) })
+}
+
+func liveOhMyPi(t *testing.T, program, gateway, token, model string) (r *liveRun, dsn string) {
+	t.Helper()
+	dsn, file := testdb.DSNFile(t, "ownturns")
+	const models = `{"providers":{"live":{"baseUrl":%q,"api":"anthropic-messages","apiKey":"LEGION_TEST_MODEL_KEY","models":[{"id":%q,"name":"live","reasoning":false,` +
+		`"input":["text"],"contextWindow":200000,"maxTokens":16000,"cost":{"input":1,"output":5,"cacheRead":0.1,"cacheWrite":1.25}}]}}}`
+	rig := liveRig(t, map[string]string{
+		"home/.omp/agent/models.yml": fmt.Sprintf(models, gateway, model),
+		"home/.omp/agent/config.yml": fmt.Sprintf(`{"modelRoles":{"default":"live/%s","smol":"live/%[1]s","task":"live/%[1]s"}}`, model),
+	}, "LEGION_TEST_MODEL_KEY="+token, ompsessions.StorageVariable+"="+ompsessions.SQLStorage, ompsessions.DSNFileVariable+"="+file)
+	settings := ohmypi.Settings{
+		Program:     strings.Fields(program),
+		Environment: rig.settings.Environment,
+		Directory:   rig.settings.Directory,
+		Socket:      rig.settings.Socket,
+		RoleText:    filepath.Join(rig.dir, "role.md"),
+		Model:       "live/" + model,
+	}
+	return rig.live(t, func() (agentrun.Program, error) { return ohmypi.Prepare(settings) }), dsn
+}
+
+// ohMyPiRows are the rows of a conversation, as Oh My Pi keeps it.
+func ohMyPiRows(t *testing.T, dsn, id string) []string {
+	t.Helper()
+	conn, err := ompsessions.ConnectURL(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	path, found, _, err := ompsessions.FindByID(t.Context(), conn, id)
+	if err != nil || !found {
+		t.Fatalf("Oh My Pi's conversation %s: %t, %v", id, found, err)
+	}
+	content, _, err := ompsessions.Read(t.Context(), conn, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(string(content), "\n")
 }
 
 func (r *liveRun) diesWithTheLauncher(t *testing.T, program liveProgram, command, subagent liveJob, named ...string) {
