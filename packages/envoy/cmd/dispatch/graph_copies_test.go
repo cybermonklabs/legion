@@ -58,6 +58,11 @@ func TestGraphCopiesDeletesOnlyWhenAsked(t *testing.T) {
 	if left := copies(); left != 6 {
 		t.Fatalf("after the report, %d copies are left, want all 6", left)
 	}
+	require("a deletion that the key fill could meet", databaseURL, []string{"--delete"}, 1, "graph-copies: 0 project rows and 0 visibility rows deleted, batches: 0\n", "graph-copies: the key fill of graph_tuples holds the run back: ")
+	if left := copies(); left != 6 {
+		t.Fatalf("after the deletion that the key fill held back, %d copies are left, want all 6", left)
+	}
+	execV1(t, database, "pause the key fill", `update key_fill_control set paused = true`)
 	require("the deletion", databaseURL, []string{"--delete"}, 0, "graph-copies: "+goes+"deleted, batches: 1\ngraph-copies: "+kept, "")
 	if left := copies(); left != 2 {
 		t.Fatalf("after the deletion, %d copies are left, want the 2 of no document", left)

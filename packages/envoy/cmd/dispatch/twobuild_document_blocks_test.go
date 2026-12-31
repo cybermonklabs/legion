@@ -105,6 +105,8 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	answers := read()
 
 	requireBlockValuesLine(t, runTwoBuildStoreCensus(t, builds), "rows_without_a_node=0", "nodes_without_a_row=0")
+	upkeepWaitFor(t, builds.database, "the key fill of graph_tuples to end",
+		`select exists (select from key_fills where table_name = 'graph_tuples' and done_at is not null)`)
 	if deleted := runCurrentCommand(t, builds, []int{0}, "graph-copies", "--delete"); states[previous] != 0 && strings.Contains(deleted, "graph-copies: 0 project rows and 0 visibility rows deleted") {
 		t.Errorf("the blocks that the %s wrote state values of their own, and the command deleted none:\n%s", builds.previousName(), deleted)
 	}

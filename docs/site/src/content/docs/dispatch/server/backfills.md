@@ -161,7 +161,11 @@ Run it in this order, from the image that the servers run:
    It writes nothing.
    Read its counts.
 
-3. Run `envoy-dispatch graph-copies --delete`.
+3. Read the state of the key fill of `graph_tuples` in `key_fills`.
+   It must have ended (`done_at` is set), or it must not have begun (`started_at` is empty) while `key_fill_control.paused` is true.
+   The command reads this again in each batch, and stops in any other state.
+
+4. Run `envoy-dispatch graph-copies --delete`.
    It deletes in batches of about 2,000 rows, each in a transaction of its own that also counts it in `graph_copies_run`, and rests after each batch for as long as the batch took.
 
 It waits first for each write that was open when it began, so a transaction that stays open holds it.
@@ -169,7 +173,7 @@ A stopped run goes on from its last batch when you start it again.
 After the last batch it compares the store with what the first start had counted and with what it had read of up to 200 documents, and starting it again compares once more.
 It leaves out each of these documents that a write has changed meanwhile, and says how many.
 
-It exits 0 when it is done, 1 when it found a difference or when a key fill of `graph_tuples` could run beside it, and 2 when it could not run.
+It exits 0 when it is done, 1 when it found a difference or when the key fill stops it, and 2 when it could not run.
 A batch that would delete another set of rows than it had judged is rolled back.
 Only the backup brings deleted rows back; no read needs them.
 

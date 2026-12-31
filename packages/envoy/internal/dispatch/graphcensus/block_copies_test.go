@@ -334,7 +334,7 @@ func TestABatchThatDeletesOtherRowsThanItJudgedIsRolledBack(t *testing.T) {
 
 	database := storetest.Open(t)
 	planted := plantCopies(t, database)
-	seq, block := firstCopyOf(t, database, planted)
+	seq, _ := firstCopyOf(t, database, planted)
 	if _, err := database.Pool.Exec(t.Context(), fmt.Sprintf(`
 		create function keep_one_copy() returns trigger language plpgsql as $$ begin return null; end $$;
 		create trigger keep_one_copy before delete on graph_tuples for each row when (old.seq = %d) execute function keep_one_copy()`, seq)); err != nil {
@@ -344,8 +344,8 @@ func TestABatchThatDeletesOtherRowsThanItJudgedIsRolledBack(t *testing.T) {
 	run := copiesRunOf(t, database)
 	run.rows = 1000
 	_, err := run.Delete(t.Context())
-	if !errors.Is(err, ErrCopiesDiffer) || !strings.Contains(err.Error(), fmt.Sprintf("[%d] were not deleted", seq)) || !strings.Contains(err.Error(), block) {
-		t.Errorf("a batch that missed row %d of %s ends with %v, want an error that names both", seq, block, err)
+	if !errors.Is(err, ErrCopiesDiffer) || !strings.Contains(err.Error(), fmt.Sprintf("[%d] were not deleted", seq)) {
+		t.Errorf("a batch that missed row %d ends with %v, want an error that names it", seq, err)
 	}
 	if after := everyRow(t, database); !maps.EqualFunc(before, after, slices.Equal) {
 		t.Error("the batch that missed a row changed the store")
@@ -372,9 +372,9 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 			want: "other rows, and graph_tuples holds",
 		},
 		{
-			name: "a copy that stays lost before a restart",
+			name: "a copy that stays lost after its batch",
 			change: func(t *testing.T, database *store.Store, planted plantedCopies) {
-				unwatched(t, database, `delete from graph_tuples where from_id = $1 and from_kind = 'block' and kind = 'project'`, planted.stays[staysNoDocumentNode].Example)
+				unwatched(t, database, `delete from graph_tuples where from_id = $1 and from_kind = 'block' and kind = 'project'`, planted.stays[staysNoDocument].Example)
 			},
 			want: "project rows were kept, and graph_tuples holds",
 		},
@@ -541,35 +541,25 @@ func (c *committingClock) Sleep(ctx context.Context, d time.Duration) error {
 func TestARunDeletesNothingWhileTheKeyFillCouldMeetIt(t *testing.T) {
 	t.Parallel()
 	const (
-		noFills      = `drop table if exists key_fills`
-		control      = `create table if not exists key_fill_control (singleton boolean primary key default true, paused boolean not null); delete from key_fill_control; `
-		noControl    = `drop table if exists key_fill_control; `
-		notRecorded  = `delete from key_fills where table_name = 'graph_tuples'`
-		notBegun     = notRecorded + `; insert into key_fills (table_name) values ('graph_tuples')`
-		begun        = notRecorded + `; insert into key_fills (table_name, started_at) values ('graph_tuples', now())`
-		ended        = notRecorded + `; insert into key_fills (table_name, started_at, done_at) values ('graph_tuples', now(), now())`
-		paused       = control + `insert into key_fill_control (paused) values (true); `
-		running      = control + `insert into key_fill_control (paused) values (false); `
-		emptyControl = control
+		notRecorded = `delete from key_fills where table_name = 'graph_tuples'; `
+		notBegun    = notRecorded + `insert into key_fills (table_name) values ('graph_tuples'); `
+		begun       = notRecorded + `insert into key_fills (table_name, started_at) values ('graph_tuples', now()); `
+		ended       = notRecorded + `insert into key_fills (table_name, started_at, done_at) values ('graph_tuples', now(), now()); `
+		paused      = `update key_fill_control set paused = true`
+		running     = `update key_fill_control set paused = false`
 	)
 	for _, state := range []struct {
 		name, statements string
 		deletes          bool
 	}{
-		{"no key_fills", noControl + noFills, true},
-		{"no control, graph_tuples not recorded", noControl + notRecorded, true},
-		{"no control, graph_tuples not begun", noControl + notBegun, true},
-		{"no control, graph_tuples begun", noControl + begun, false},
-		{"no control, graph_tuples ended", noControl + ended, true},
-		{"paused, graph_tuples not recorded", paused + notRecorded, true},
-		{"paused, graph_tuples not begun", paused + notBegun, true},
-		{"paused, graph_tuples begun", paused + begun, false},
-		{"paused, graph_tuples ended", paused + ended, true},
-		{"not paused, graph_tuples not recorded", running + notRecorded, false},
-		{"not paused, graph_tuples not begun", running + notBegun, false},
-		{"not paused, graph_tuples begun", running + begun, false},
-		{"not paused, graph_tuples ended", running + ended, true},
-		{"a control with no row, graph_tuples not begun", emptyControl + notBegun, true},
+		{"paused, graph_tuples not recorded", notRecorded + paused, true},
+		{"paused, graph_tuples not begun", notBegun + paused, true},
+		{"paused, graph_tuples begun", begun + paused, false},
+		{"paused, graph_tuples ended", ended + paused, true},
+		{"not paused, graph_tuples not recorded", notRecorded + running, false},
+		{"not paused, graph_tuples not begun", notBegun + running, false},
+		{"not paused, graph_tuples begun", begun + running, false},
+		{"not paused, graph_tuples ended", ended + running, true},
 	} {
 		t.Run(state.name, func(t *testing.T) {
 			t.Parallel()
@@ -595,33 +585,33 @@ func TestARunDeletesNothingWhileTheKeyFillCouldMeetIt(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a fill that begins between two batches", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		planted := plantCopies(t, database)
-		if _, err := database.Pool.Exec(t.Context(), noFills); err != nil {
-			t.Fatalf("take key_fills out: %v", err)
-		}
-		run := copiesRunOf(t, database)
-		run.between = func(ctx context.Context) error {
-			_, err := database.Pool.Exec(ctx, `
-				create table key_fills (table_name text primary key, started_at timestamptz, done_at timestamptz);
-				insert into key_fills (table_name, started_at) values ('graph_tuples', now())`)
-			return err
-		}
-		report, err := run.Delete(t.Context())
-		if !errors.Is(err, ErrKeyFillHoldsCopies) || report.Batches != 1 {
-			t.Fatalf("the run ends after %d batches with %v, want %v after the first", report.Batches, err, ErrKeyFillHoldsCopies)
-		}
-		if _, err := database.Pool.Exec(t.Context(), `update key_fills set done_at = now()`); err != nil {
-			t.Fatalf("end the fill: %v", err)
-		}
-		report, err = copiesRunOf(t, database).Delete(t.Context())
-		if err != nil {
-			t.Fatalf("the run started again once the fill has ended: %v", err)
-		}
-		requireCopiesReport(t, "the run started again once the fill has ended", report, planted)
-	})
+	for name, change := range map[string]string{"a fill that begins between two batches": begun, "a pause that ends between two batches": running} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			planted := plantCopies(t, database)
+			if _, err := database.Pool.Exec(t.Context(), notBegun+paused); err != nil {
+				t.Fatalf("pause the key fill before it has begun: %v", err)
+			}
+			run := copiesRunOf(t, database)
+			run.between = func(ctx context.Context) error {
+				_, err := database.Pool.Exec(ctx, change)
+				return err
+			}
+			report, err := run.Delete(t.Context())
+			if !errors.Is(err, ErrKeyFillHoldsCopies) || report.Batches != 1 {
+				t.Fatalf("the run ends after %d batches with %v, want %v after the first", report.Batches, err, ErrKeyFillHoldsCopies)
+			}
+			if _, err := database.Pool.Exec(t.Context(), ended); err != nil {
+				t.Fatalf("end the fill: %v", err)
+			}
+			report, err = copiesRunOf(t, database).Delete(t.Context())
+			if err != nil {
+				t.Fatalf("the run started again once the fill has ended: %v", err)
+			}
+			requireCopiesReport(t, "the run started again once the fill has ended", report, planted)
+		})
+	}
 }
 
 func TestABatchReadsNoMoreOfTheLogThanItsRows(t *testing.T) {

@@ -30,8 +30,13 @@ import (
 
 const statedDocumentBlocks = `
 	insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-	select b.kind, b.id, v.kind, 'value', v.value, b.made_at, b.made_by, 0
+	select b.kind, b.id, v.kind, 'value', v.value, made.at, made.who, made.source_event
 	from graph_nodes b
+	join lateral (
+		select at, who, source_event from graph_tuples
+		where from_kind = b.kind and from_id = b.id and kind = 'state' and to_kind = 'value'
+		order by at, source_event, seq limit 1
+	) made on true
 	join graph_nodes d on d.kind = 'artifact' and d.id = split_part(b.id, '#', 1)
 	cross join lateral (values ('visibility', b.visibility), ('project', b.project_key)) v(kind, value)
 	where b.kind = 'block' and v.value <> ''
@@ -211,12 +216,20 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 		t.Fatalf("connect the run that deletes a block's own values: %v", err)
 	}
 	defer conn.Close(context.Background())
+	if _, err := database.Pool.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil {
+		t.Fatalf("pause the key fill: %v", err)
+	}
 	report, err := graphcensus.NewCopiesRun(conn, clock.Real(), nil).Delete(t.Context())
 	if err != nil {
 		t.Fatalf("delete each block's own values: %v", err)
 	}
-	if deleted := report.Goes[graphstore.AttributeProject] + report.Goes[graphstore.AttributeVisibility]; deleted != stated.RowsAffected() || len(report.Stays) != 0 {
-		t.Errorf("the run deleted %d rows and kept %v, want each of the %d rows deleted", deleted, report.Stays, stated.RowsAffected())
+	if deleted := report.Goes[graphstore.AttributeProject] + report.Goes[graphstore.AttributeVisibility]; deleted != stated.RowsAffected() {
+		t.Errorf("the run deleted %d rows and kept %v, want each of the %d stated rows deleted", deleted, report.Stays, stated.RowsAffected())
+	}
+	for reason, kept := range report.Stays {
+		if reason != "no_document" {
+			t.Errorf("the run kept %v of %s for %q, want it to keep only the values of a block that is in no document", kept.Rows, kept.Example, reason)
+		}
 	}
 	requireTheSameAnswers(t, "after the run that deletes a block's own values", with, written.answers(t, "after the run that deletes a block's own values", written.rig))
 	requireTheCensusAgrees(t, "the database whose copies are deleted", database)

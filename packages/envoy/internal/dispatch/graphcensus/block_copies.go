@@ -341,33 +341,19 @@ func highestSeq(ctx context.Context, q store.Queryer) (int64, error) {
 }
 
 func copiesMayGo(ctx context.Context, q store.Queryer) error {
-	var fills, control bool
-	if err := q.QueryRow(ctx, `select to_regclass('public.key_fills') is not null, to_regclass('public.key_fill_control') is not null`).Scan(&fills, &control); err != nil {
-		return fmt.Errorf("read whether this database fills keys: %w", err)
-	}
-	if !fills {
-		return nil
-	}
-	var begun, ended bool
+	var begun, ended, paused bool
 	if err := q.QueryRow(ctx, `
-		select coalesce(bool_or(started_at is not null), false), coalesce(bool_or(done_at is not null), false)
-		from public.key_fills where table_name = 'graph_tuples'`).Scan(&begun, &ended); err != nil {
+		select coalesce(bool_or(f.started_at is not null), false), coalesce(bool_or(f.done_at is not null), false), c.paused
+		from key_fill_control c left join key_fills f on f.table_name = 'graph_tuples'
+		group by c.paused`).Scan(&begun, &ended, &paused); err != nil {
 		return fmt.Errorf("read how far the key fill of graph_tuples is: %w", err)
 	}
-	if ended {
+	switch {
+	case ended:
 		return nil
-	}
-	if begun {
+	case begun:
 		return fmt.Errorf("%w: it has begun and not ended; start this command again once key_fills.done_at is set", ErrKeyFillHoldsCopies)
-	}
-	if !control {
-		return nil
-	}
-	var paused bool
-	if err := q.QueryRow(ctx, `select not exists (select from public.key_fill_control where not paused)`).Scan(&paused); err != nil {
-		return fmt.Errorf("read whether the key fills are paused: %w", err)
-	}
-	if !paused {
+	case !paused:
 		return fmt.Errorf("%w: it has not begun, and the key fills are not paused, so it could begin at any time; pause them, or start this command again once it has ended",
 			ErrKeyFillHoldsCopies)
 	}
