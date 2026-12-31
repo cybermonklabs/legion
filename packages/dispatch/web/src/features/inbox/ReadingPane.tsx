@@ -577,12 +577,14 @@ function ApprovalBody({
               {pickFailed ? (
                 <QueryError
                   message={documentUnread ? `Could not open ${pickedName}.` : DOCUMENT_READ_FAILED}
-                  onRetry={() => {
-                    if (documentUnread || latestVersion === undefined) {
-                      void pickedQuery.refetch();
-                    }
-                    if (versionUnread) void pickedVersionQuery.refetch();
-                  }}
+                  onRetry={() =>
+                    Promise.all([
+                      documentUnread || latestVersion === undefined
+                        ? pickedQuery.refetch()
+                        : undefined,
+                      versionUnread ? pickedVersionQuery.refetch() : undefined,
+                    ])
+                  }
                   retrying={pickedQuery.isFetching || pickedVersionQuery.isFetching}
                 />
               ) : null}

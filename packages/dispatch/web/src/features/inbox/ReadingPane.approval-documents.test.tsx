@@ -7,10 +7,11 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { keptBeforeReload } from "../../__tests__/reloaded-write";
+import { pressWithoutConnection } from "../../__tests__/held-press";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -28,6 +29,7 @@ import type {
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
@@ -313,43 +315,39 @@ function HandOnWrites({ children }: { children: ReactNode }): ReactNode {
   return <AskHandOnWritesContext value={writes}>{children}</AskHandOnWritesContext>;
 }
 
-function Pane({ ask }: { readonly ask: InboxRow }): ReactNode {
-  return <ReadingPane onAnswered={() => {}} row={{ ask, kind: "ask" }} viewer="alice" />;
-}
-
-function PaneOfTheList({ ask }: { readonly ask: InboxRow }): ReactNode {
-  const { data } = useQuery({ ...inboxQuery(), initialData: [ask] });
-  return <Pane ask={data.find(({ id }) => id === ask.id) ?? ask} />;
-}
-
 function renderApproval(
   ask: InboxRow,
   fake = fakeDocumentRuntime({ text: "The live document" }),
-  Shown = Pane
+  inMain = false
 ) {
   const runtime = { ...fake.runtime, createEditor: paintChanges(fake.runtime.createEditor) };
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const pane = (row: InboxRow) => (
+    <QueryClientProvider client={client}>
+      <DocumentRuntime.Provider value={runtime}>
+        <MarginProvider>
+          <AnswerWrites>
+            <HandOnWrites>
+              <SnoozeWrites>
+                <AskAssignWritesProvider>
+                  <ReadingPane
+                    onAnswered={() => {}}
+                    row={{ ask: row, kind: "ask" }}
+                    viewer="alice"
+                  />
+                </AskAssignWritesProvider>
+              </SnoozeWrites>
+            </HandOnWrites>
+          </AnswerWrites>
+        </MarginProvider>
+      </DocumentRuntime.Provider>
+    </QueryClientProvider>
+  );
   const tree = (row: InboxRow) => (
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <DocumentRuntime.Provider value={runtime}>
-          <MarginProvider>
-            <AnswerWrites>
-              <HandOnWrites>
-                <SnoozeWrites>
-                  <AskAssignWritesProvider>
-                    <Shown ask={row} />
-                  </AskAssignWritesProvider>
-                </SnoozeWrites>
-              </HandOnWrites>
-            </AnswerWrites>
-          </MarginProvider>
-        </DocumentRuntime.Provider>
-      </QueryClientProvider>
-    </MemoryRouter>
+    <MemoryRouter>{inMain ? <main>{pane(row)}</main> : pane(row)}</MemoryRouter>
   );
   const view = render(tree(ask));
   return { client, rerender: (row: InboxRow) => view.rerender(tree(row)), view };
@@ -1148,6 +1146,37 @@ test("a pick of a version that holds a file, not text, says it could not open an
     expect(await screen.findByLabelText("Document version 3")).toBeInTheDocument();
   } finally {
     view.unmount();
+  }
+});
+
+test("a pick of a version that holds a file, not text, retried without a connection, hands the focus on once the text lands", async () => {
+  const user = userEvent.setup();
+  let file = true;
+  getArtifactVersion.mockImplementation(async (id: string, number: number) =>
+    number === 3 && file
+      ? { blob: new Blob(["%PDF"]), mime: "application/pdf", version: 3 }
+      : seededText(id, number)
+  );
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const { view } = renderApproval(unmarkedSpecApproval(), undefined, true);
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Version 4" }), "3");
+    expect(await screen.findByText(DOCUMENT_READ_FAILED)).toBeInTheDocument();
+
+    file = false;
+    const retry = within(readFailure()).getByRole("button", { name: "Retry" });
+    await pressWithoutConnection(user, retry, "Retry");
+    expect(await screen.findByLabelText("Document version 3")).toBeInTheDocument();
+    expect(screen.queryByText(DOCUMENT_READ_FAILED)).toBeNull();
+    await afterFrameAndTasks();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(view.container.querySelector("main")?.contains(document.activeElement)).toBe(true);
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
   }
 });
 
