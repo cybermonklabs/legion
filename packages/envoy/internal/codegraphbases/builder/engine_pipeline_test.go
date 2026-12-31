@@ -7,15 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 // pipelineEngine stands in for the companion engine in tests that run the builder's production
@@ -23,7 +27,9 @@ import (
 // build and compression. Its work directory is the Job's scratch directory. There it records the
 // verb and environment of each command in engine-invocations, and it seals the manifest that the
 // test leaves in engine-manifest.json. When the test leaves engine-stderr there, the build writes
-// those bytes to stderr and exits 1.
+// those bytes to stderr and exits 1. When the test gives the pod's stderr the file pod-stderr
+// there, the build copies it to pod-stderr-at-start as it starts; when the test leaves
+// engine-exit there, the build then exits with the status that file holds.
 const pipelineEngine = `#!/bin/sh
 set -eu
 work=$(dirname "$(dirname "$1")")
@@ -34,6 +40,8 @@ if [ "$2" = engine-id ]; then
   exit
 fi
 [ "$2" = build ] && [ "$#" = 8 ]
+if [ -f "$work/pod-stderr" ]; then cp "$work/pod-stderr" "$work/pod-stderr-at-start"; fi
+if [ -f "$work/engine-exit" ]; then exit "$(cat "$work/engine-exit")"; fi
 if [ -f "$work/engine-stderr" ]; then
   cat "$work/engine-stderr" >&2
   exit 1
@@ -108,57 +116,130 @@ func (p *pipelineFixture) invocations(t *testing.T) []fixtureInvocation {
 	return fixtureInvocations(t, filepath.Join(p.scratch, "engine-invocations"))
 }
 
-// Plan v19 step 5 and ruling 191 item 7: the production build path records the Node heap limit
-// that the engine ran with beside the peak, in the measurements object and on the pod's stderr.
-func TestBuildRecordsTheNodeHeapLimitTheEngineRanWith(t *testing.T) {
-	p := newPipelineFixture(t)
-	var pod bytes.Buffer
-	report := &measurementReport{Compression: []compressionRow{}}
-	prepared, err := p.backend(&pod, report).build(t.Context(), p.job, p.generation)
-	if err != nil {
-		t.Fatalf("build: %v\npod stderr:\n%s", err, &pod)
-	}
-	defer prepared.generation.Close()
+// Ruling 191 item 7 and the s4 lead's decision on INFRA-6812: before the engine starts, the pod's
+// stderr has one line with the memory bound and the measurements object has its values, so a
+// build that runs out of memory (exit 134) still leaves both. The bound B is three quarters of
+// the Job's memory limit, whose source the line names. Four isolates share it: the main thread,
+// one parse worker, the store writer and the liveness watchdog. Each gets X, floor(B / 4) in
+// whole MiB, and the engine runs with exactly that: NODE_OPTIONS=--max-old-space-size=<X in MiB>
+// and CODEGRAPH_PARSE_WORKERS=1.
+func TestBuildShowsTheMemoryBoundBeforeTheEngineStarts(t *testing.T) {
+	const isolates, parseWorkers = 4, 1 // the main thread, one parse worker, the store writer and the liveness watchdog
+	boundLine := regexp.MustCompile(`(?m)^codegraph memory bound: ([0-9]+) bytes for ([0-9]+) isolates ` +
+		`\(main \+ ([0-9]+) parse \+ 1 store writer \+ 1 watchdog\), ([0-9]+) bytes each \((.+)\)$`)
+	for _, exit := range []int{0, 134} {
+		t.Run(fmt.Sprintf("engine exit %d", exit), func(t *testing.T) {
+			p := newPipelineFixture(t)
+			if exit != 0 {
+				if err := os.WriteFile(filepath.Join(p.scratch, "engine-exit"), []byte(strconv.Itoa(exit)), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			podPath := filepath.Join(p.scratch, "pod-stderr")
+			pod, err := os.Create(podPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pod.Close()
+			report := &measurementReport{Compression: []compressionRow{}}
+			prepared, err := p.backend(pod, report).build(t.Context(), p.job, p.generation)
+			var exitErr *exec.ExitError
+			switch {
+			case exit == 0 && err != nil:
+				t.Fatalf("build: %v", err)
+			case exit == 0:
+				defer prepared.generation.Close()
+			case !errors.As(err, &exitErr) || exitErr.ExitCode() != exit:
+				t.Fatalf("build error = %v, want the engine's exit status %d", err, exit)
+			}
 
-	var options []string
-	for _, invocation := range p.invocations(t) {
-		if invocation.verb == "build" {
-			options = invocation.values("NODE_OPTIONS")
-		}
-	}
-	if len(options) != 1 || !strings.HasPrefix(options[0], "--max-old-space-size=") {
-		t.Fatalf("codegraph base build ran with NODE_OPTIONS %q, want one --max-old-space-size", options)
-	}
-	mib, err := strconv.ParseInt(strings.TrimPrefix(options[0], "--max-old-space-size="), 10, 64)
-	if err != nil || mib <= 0 {
-		t.Fatalf("codegraph base build ran with NODE_OPTIONS %q, want a positive MiB count", options)
-	}
-	heapBytes := strconv.FormatInt(mib<<20, 10)
+			atStart, err := os.ReadFile(filepath.Join(p.scratch, "pod-stderr-at-start"))
+			if err != nil {
+				t.Fatalf("the engine did not start: %v", err)
+			}
+			lines := boundLine.FindAllStringSubmatch(string(atStart), -1)
+			if len(lines) != 1 {
+				t.Fatalf("pod stderr when the engine started has %d memory bound lines, want 1:\n%s", len(lines), atStart)
+			}
+			line := lines[0]
+			var values [4]int64
+			for i := range values {
+				if values[i], err = strconv.ParseInt(line[i+1], 10, 64); err != nil {
+					t.Fatalf("memory bound line %q: %v", line[0], err)
+				}
+			}
+			budget, n, parse, each, source := values[0], values[1], values[2], values[3], line[5]
+			if n != isolates || parse != parseWorkers {
+				t.Fatalf("memory bound line %q names %d isolates and %d parse workers, want %d and %d", line[0], n, parse, isolates, parseWorkers)
+			}
+			limit := memoryLimitFromSource(t, source)
+			wantBudget := new(big.Int).Div(new(big.Int).Mul(big.NewInt(limit), big.NewInt(3)), big.NewInt(4))
+			if big.NewInt(budget).Cmp(wantBudget) != 0 || each != heapShareMiB(limit, isolates)<<20 || n*each > budget {
+				t.Fatalf("memory bound line %q for a memory limit of %d bytes; want a budget of %s bytes and %d bytes for each isolate, at most the budget in all",
+					line[0], limit, wantBudget, heapShareMiB(limit, isolates)<<20)
+			}
+			whole, err := os.ReadFile(podPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(boundLine.FindAllString(string(whole), -1)); got != 1 || strings.Contains(string(whole), "codegraph heap limit:") {
+				t.Fatalf("pod stderr has %d memory bound lines, want 1 and no other heap line:\n%s", got, whole)
+			}
 
-	line := regexp.MustCompile(`(?m)^codegraph peak RSS: [0-9]+ bytes\ncodegraph heap limit: ([0-9]+) bytes \((.+)\)$`).FindStringSubmatch(pod.String())
-	if line == nil || line[1] != heapBytes {
-		t.Fatalf("pod stderr has no heap limit line of %s bytes after the peak RSS line:\n%s", heapBytes, &pod)
+			var invocation *fixtureInvocation
+			for _, recorded := range p.invocations(t) {
+				if recorded.verb == "build" {
+					invocation = &recorded
+				}
+			}
+			wantOption := "--max-old-space-size=" + strconv.FormatInt(each>>20, 10)
+			if invocation == nil || !slices.Equal(invocation.values("NODE_OPTIONS"), []string{wantOption}) ||
+				!slices.Equal(invocation.values("CODEGRAPH_PARSE_WORKERS"), []string{line[3]}) {
+				t.Fatalf("codegraph base build ran with %+v; want NODE_OPTIONS=%s and CODEGRAPH_PARSE_WORKERS=%s from the bound line", invocation, wantOption, line[3])
+			}
+
+			if err := p.job.saveMeasurements(t.Context(), p.generation, p.store, report, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			name, err := codegraphbases.MeasurementsObjectName(fixtureRepo, fixtureRepoID, fixtureEngineHash, p.job.result.Job, p.generation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, bucket := range []string{publicationWest, publicationCentral} {
+				object, ok := p.fake.object(bucket, name)
+				var stored struct {
+					Each     json.RawMessage `json:"nodeHeapLimitBytes"`
+					Budget   json.RawMessage `json:"nodeHeapBudgetBytes"`
+					Isolates json.RawMessage `json:"nodeIsolates"`
+					Parse    json.RawMessage `json:"parseWorkers"`
+					Source   *string         `json:"nodeHeapLimitSource"`
+				}
+				if !ok || json.Unmarshal(object.body, &stored) != nil || string(stored.Each) != line[4] || string(stored.Budget) != line[1] ||
+					string(stored.Isolates) != line[2] || string(stored.Parse) != line[3] || stored.Source == nil || *stored.Source != source {
+					t.Fatalf("%s measurements %s = %s; want the values of the bound line %q", bucket, name, object.body, line[0])
+				}
+			}
+		})
 	}
-	if err := p.job.saveMeasurements(t.Context(), p.generation, p.store, report, io.Discard); err != nil {
-		t.Fatal(err)
+}
+
+// memoryLimitFromSource is the memory limit that a memory bound line names as its source: the
+// byte count in that cgroup file, or the memory limit that jobspec renders for "job-memory".
+func memoryLimitFromSource(t *testing.T, source string) int64 {
+	t.Helper()
+	if source == "job-memory" {
+		rendered := resource.MustParse(jobspec.JobMemory)
+		return rendered.Value()
 	}
-	name, err := codegraphbases.MeasurementsObjectName(fixtureRepo, fixtureRepoID, fixtureEngineHash, p.job.result.Job, p.generation)
+	body, err := os.ReadFile(source)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("memory bound source %s: %v", source, err)
 	}
-	for _, bucket := range []string{publicationWest, publicationCentral} {
-		object, ok := p.fake.object(bucket, name)
-		var stored struct {
-			Peak   json.RawMessage `json:"processPeakRSSBytes"`
-			Bytes  json.RawMessage `json:"nodeHeapLimitBytes"`
-			Source *string         `json:"nodeHeapLimitSource"`
-		}
-		if !ok || json.Unmarshal(object.body, &stored) != nil || stored.Peak == nil ||
-			string(stored.Bytes) != heapBytes || stored.Source == nil || *stored.Source != line[2] {
-			t.Fatalf("%s measurements %s = %s; want the peak beside nodeHeapLimitBytes %s and nodeHeapLimitSource %q",
-				bucket, name, object.body, heapBytes, line[2])
-		}
+	limit, err := strconv.ParseInt(strings.TrimSpace(string(body)), 10, 64)
+	if err != nil {
+		t.Fatalf("memory bound source %s holds %q, not a byte count", source, body)
 	}
+	return limit
 }
 
 // Ruling 145: engine stderr can hold repository paths and source text. When the engine fails, the
