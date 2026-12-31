@@ -64,7 +64,7 @@ test("each column is at least as wide as its heading needs, the one that gives t
   });
   expect(widthsFor(700, { ...needs, title: 400 })).toEqual({
     compact: false,
-    sizing: { count: 90, key: 120, owner: 112, title: 400 },
+    sizing: { count: 90, key: 121, owner: 112, title: 400 },
   });
   expect(widthsFor(390, needs)).toEqual({
     compact: true,
@@ -72,6 +72,13 @@ test("each column is at least as wide as its heading needs, the one that gives t
   });
   expect(widthsFor(280, { ...needs, title: 200 })).toEqual({
     compact: true,
-    sizing: { count: 90, key: 120, owner: 112, title: 200 },
+    sizing: { count: 90, key: 120, owner: 112, title: 201 },
   });
+});
+
+test("the last pinned column has room for its divider, a column that is no longer pinned has none", () => {
+  const needs = { count: 90, key: 120, owner: 112, title: 300 };
+  expect(widthsFor(1000, needs).sizing).toMatchObject({ key: 120, title: 678 });
+  expect(widthsFor(690, needs).sizing).toMatchObject({ key: 121, title: 367 });
+  expect(widthsFor(390, { ...needs, title: 280 }).sizing).toMatchObject({ key: 120, title: 281 });
 });
