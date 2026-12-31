@@ -54,11 +54,10 @@ func TestAnOwnerAnswerIsDroppedOnceItsTokensDigestIsAnHourOld(t *testing.T) {
 // /repositories/{id}, names what the shared refusal rule reads in GitHub's answer, as a carried
 // call's line does: non_rate_refusal for a refusal of no rate (unauthorized for a 401, permission
 // for a 403 of a missing permission, whatever its headers say of the rate) and no class, class for
-// a rate limit's refusal and no non_rate_refusal, neither for a 404, no inspection_gap for a body
-// read whole, and observed_timestamp_seconds, the moment GitHub's answer arrived on the proxy's
-// clock, not the moment the line is written. acme's lookup of beta's pull request is answered by
-// the row at 09:59:59Z and held there (Options.upstreamAnswered) while the clock passes 10:00:00Z,
-// and beta's lookup is answered, so the enqueue goes on. The named revert:
+// a rate limit's refusal and no non_rate_refusal, neither for a 404, and no inspection_gap for a
+// body read whole. acme's lookup of beta's pull request is answered by the row at 09:59:59Z and
+// held there (Options.upstreamAnswered) while the clock passes 10:00:00Z, and beta's lookup is
+// answered, so the enqueue goes on. The named revert:
 // proxy-owner-lookup-copies-the-class-alone.
 func TestAnOwnerLookupsLineNamesTheRulesWholeReadingAndItsArrival(t *testing.T) {
 	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
@@ -79,7 +78,6 @@ func TestAnOwnerLookupsLineNamesTheRulesWholeReadingAndItsArrival(t *testing.T) 
 		t.Run(row.name, func(t *testing.T) {
 			fake := fakeClock()
 			fake.Advance(time.Hour - time.Second)
-			arrived := fake.Now()
 			var holding atomic.Bool
 			holding.Store(true)
 			held, release := make(chan struct{}), make(chan struct{})
@@ -131,10 +129,6 @@ func TestAnOwnerLookupsLineNamesTheRulesWholeReadingAndItsArrival(t *testing.T) 
 			}
 			if got, named := line["inspection_gap"]; named {
 				t.Errorf("the owner lookup's line names inspection_gap %#v; want none, its body read whole (line %v)", got, line)
-			}
-			if got := line["observed_timestamp_seconds"]; got != arrived.Unix() {
-				t.Errorf("the owner lookup's line names observed_timestamp_seconds %#v; want %d, the moment GitHub's answer arrived (%s), not the moment the line was written (%s) (line %v)",
-					got, arrived.Unix(), arrived.Format(time.RFC3339), fake.Now().Format(time.RFC3339), line)
 			}
 		})
 	}

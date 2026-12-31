@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -784,62 +783,6 @@ func TestAppOperationsWriteTheRefusalOfAnAnswerTheyCannotCarry(t *testing.T) {
 	}
 	if !slices.Equal(classes, []string{"secondary", "primary"}) || gaps != 2 {
 		t.Errorf("the broker wrote refusals of classes %v and %d gap lines; want secondary (Retry-After) and primary (none remaining), and two gaps:\n%s", classes, gaps, logs.String())
-	}
-}
-
-// TestAppOperationsWriteTheRefusalAtTheMomentItsAnswerArrived: GitHub's 429 to an App operation
-// arrives a second before an hour ends, and its body ends after it. The github_quota_refusal line
-// names the moment the answer's headers arrived on the relaying minter's clock, not the moment the
-// broker read the body to its end, so the refusal counts in the hour GitHub gave it in. The named
-// revert: the relay stamps its refusal once it has read the body.
-func TestAppOperationsWriteTheRefusalAtTheMomentItsAnswerArrived(t *testing.T) {
-	t.Parallel()
-	arrived := time.Date(2026, 11, 14, 12, 59, 59, 0, time.UTC)
-	var now atomic.Int64
-	now.Store(arrived.UnixNano())
-	// headers is set once GitHub's headers are on their way, and asked is closed at the relay's
-	// first read of its clock after that: the read that stamps the refusal.
-	var headers atomic.Bool
-	asked := make(chan struct{})
-	var once sync.Once
-	clock := func() time.Time {
-		at := time.Unix(0, now.Load()).UTC()
-		if headers.Load() {
-			once.Do(func() { close(asked) })
-		}
-		return at
-	}
-	logs := &lockedBuffer{}
-	rig := newAppOpsRig(t, appOpsSetup{log: slog.New(slog.NewJSONHandler(logs, nil)), now: clock})
-	rig.github.answerOnce("GET /app/installations/7", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("X-Ratelimit-Resource", "core")
-		w.Header().Set("Retry-After", "30")
-		w.WriteHeader(http.StatusTooManyRequests)
-		headers.Store(true)
-		_ = http.NewResponseController(w).Flush()
-		select {
-		case <-asked:
-		case <-time.After(2 * time.Second):
-		}
-		now.Store(arrived.Add(2 * time.Second).UnixNano())
-		_, _ = io.WriteString(w, `{"message":"You have exceeded a secondary rate limit."}`)
-	})
-	_, _ = rig.client(t, dispatchAccount).GetInstallation(testContext(), 7)
-	var observed []int64
-	for line := range strings.Lines(logs.String()) {
-		var written struct {
-			Msg string
-			At  int64 `json:"observed_timestamp_seconds"`
-		}
-		if err := json.Unmarshal([]byte(line), &written); err != nil {
-			t.Fatalf("the broker wrote %q: %v", line, err)
-		}
-		if written.Msg == githubrate.QuotaRefusalMsg {
-			observed = append(observed, written.At)
-		}
-	}
-	if !slices.Equal(observed, []int64{arrived.Unix()}) {
-		t.Errorf("the broker wrote refusals observed at %v; want one at %d, when GitHub's headers arrived:\n%s", observed, arrived.Unix(), logs.String())
 	}
 }
 

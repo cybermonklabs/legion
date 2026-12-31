@@ -4266,8 +4266,8 @@ rate message, the top-level one or in its `errors`, or an error typed `RATE_LIMI
 call to any other host names no `class`. An
 owner lookup's line
 (`owner_lookup`) names the caller of the call it was sent for, the route `/repositories/{id}`,
-the rate headers GitHub answered the lookup with, `observed_timestamp_seconds`, the moment that
-answer arrived, and what the rule reads in it, as a carried call's line names them: `class` and
+the rate headers GitHub answered the lookup with, and what the rule reads in it, as a carried
+call's line names them: `class` and
 `inspection_gap`, or `non_rate_refusal` for a `401` or a `403` of a non-rate message. Like every
 text field of the line, `route` is cut to its first 256 bytes.
 
@@ -4279,11 +4279,7 @@ stopped carrying it also writes
 `airlock proxy: a carried call its grant no longer carries`, which says why it was ended; that line
 is no second call line. A call whose answer reached its end names no `aborted`.
 
-Each forwarded call also records `upstream_status`, the status that the service answered, and
-`observed_timestamp_seconds`, the Unix time in seconds when that answer's status and headers
-reached the proxy, as the broker's `github_quota_refusal` line names its answers. The proxy writes
-the line when the answer's body ends or the call is cut, which can be in a later hour, so count
-answers and refusals by hour from `observed_timestamp_seconds`, not from the line's `time`.
+Each forwarded call also records `upstream_status`, the status that the service answered.
 A call that the proxy handled for a GitHub installation token also records `installation`, the id
 of the GitHub App installation whose token the proxy swapped in, where its release names that
 installation.

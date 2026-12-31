@@ -256,16 +256,9 @@ func (e *Executor) Do(ctx context.Context, caller string, call Call) (Answer, er
 		return Answer{}, err
 	}
 	defer response.Body.Close()
-	// A refusal counts in the hour its headers arrived in, as Dispatch's counter counts it, not
-	// the hour its body ended in: the moment is read before the body.
-	now := e.GitHub.Now
-	if now == nil {
-		now = time.Now
-	}
-	arrived := now()
 	body, err := io.ReadAll(io.LimitReader(response.Body, wire.AppOperationAnswerLimit+1))
 	githubrate.LogRefusal(e.Log, githubrate.AppKey(binding.AppID), binding.AppID, call.Request.Path, response.StatusCode, response.Header,
-		body, err == nil && len(body) <= wire.AppOperationAnswerLimit, arrived)
+		body, err == nil && len(body) <= wire.AppOperationAnswerLimit, time.Now())
 	switch {
 	case err != nil:
 		return Answer{}, secrets.AppFailure(ctx, ErrIncomplete, call.Request, err)

@@ -201,7 +201,7 @@ func (s *Server) askRepositoryOwner(ctx context.Context, repositoryID int64, tok
 	if err != nil {
 		return 0, "", githubRate{}, errors.New(upstreamReason(err))
 	}
-	rate := readGitHubAnswer(answer, false, s.clock.Now())
+	rate := readGitHubAnswer(answer, false)
 	defer answer.Body.Close()
 	if s.githubCalls != nil {
 		s.githubCalls.count(call, request, answer.StatusCode)

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // callLineRules binds the rig's one name to the bound host in Authorization with no allow rule,
@@ -549,78 +548,6 @@ func TestTheCallLineNamesTheClassOfARateLimitRefusal(t *testing.T) {
 			}
 			if got, named := line.fields["inspection_gap"]; named != row.gap || row.gap && got != true {
 				t.Errorf("the call line's inspection_gap = %#v (named %t); want named %t (line %v)", got, named, row.gap, line.fields)
-			}
-		})
-	}
-}
-
-// TestTheCallLineNamesTheMomentGitHubsAnswerArrived: a call's one line names the moment its
-// service's answer arrived on the proxy's clock, its status and headers read
-// (observed_timestamp_seconds, in Unix seconds, as the broker's github_quota_refusal line names
-// it), and not the moment the line is written, so a reader that counts GitHub's refusals by hour
-// counts each in the hour GitHub gave it. GitHub's 429 arrives with the proxy's clock at
-// 09:59:59Z, and the row holds the call there (Options.upstreamAnswered) while the clock passes
-// 10:00:00Z: in one row the call is then carried, its body copied to the command and its call line
-// written at 10:00:01Z; in the other its grant stops carrying it, at the watch's next read 13
-// seconds on, and the cut's refusal line, the call's one line, is written at 10:00:12Z. Both name
-// 09:59:59Z. The named revert: proxy-call-line-arrival-at-log-time.
-func TestTheCallLineNamesTheMomentGitHubsAnswerArrived(t *testing.T) {
-	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
-	for _, row := range []struct {
-		name string
-		cut  bool
-	}{
-		{"a 429 whose body reaches the command after the hour", false},
-		{"a 429 whose grant stops carrying it after the hour", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			fake := fakeClock()
-			fake.Advance(time.Hour - time.Second)
-			arrived := fake.Now()
-			held, release := make(chan struct{}), make(chan struct{})
-			r := newRuledRig(t, callLineRules(), Options{GitHubAPIHost: boundHost, Clock: fake, upstreamAnswered: func(*http.Request) {
-				close(held)
-				<-release
-			}})
-			r.answerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
-				w.Header().Set("Retry-After", "60")
-				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = io.WriteString(w, secondary)
-				return true
-			})
-			done := r.callInBackground(r.client(workerPlaceholder), http.MethodGet, "https://"+boundHost+"/repos/acme/a", "", "Authorization", "Bearer "+workerPlaceholder)
-			testwait.Receive(t, "GitHub's answer to reach the proxy", held)
-			want := http.StatusTooManyRequests
-			if row.cut {
-				r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
-				r.watchTick(t)
-				r.logs.linesAtLeast(t, cutMessage, 1)
-				want = http.StatusProxyAuthRequired
-			} else {
-				fake.Advance(2 * time.Second)
-			}
-			written := fake.Now()
-			if written.Truncate(time.Hour).Equal(arrived.Truncate(time.Hour)) {
-				t.Fatalf("the proxy's clock reads %s, in the hour the answer arrived (%s); the row moves it past the hour before the line is written", written, arrived)
-			}
-			close(release)
-			got := testwait.Receive(t, "the command to be answered", done)
-			if got.err != nil || got.answer.StatusCode != want {
-				t.Fatalf("the call was answered %v (error %v); want %d", got.answer, got.err, want)
-			}
-			var line map[string]any
-			if row.cut {
-				refusals := r.logs.refusals()
-				if len(refusals) != 1 {
-					t.Fatalf("the proxy wrote %d refusal lines; want the call's one: %v", len(refusals), refusals)
-				}
-				line = refusals[0].fields
-			} else {
-				line = r.logs.callsAtLeast(t, 1)[0].fields
-			}
-			if got := line["observed_timestamp_seconds"]; got != arrived.Unix() {
-				t.Errorf("the call's line names observed_timestamp_seconds %#v; want %d, the moment GitHub's answer arrived (%s), not the moment the line was written (%s) (line %v)",
-					got, arrived.Unix(), arrived.Format(time.RFC3339), written.Format(time.RFC3339), line)
 			}
 		})
 	}

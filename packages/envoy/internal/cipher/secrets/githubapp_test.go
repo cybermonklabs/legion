@@ -12,7 +12,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -20,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -714,78 +712,6 @@ func TestAGitHubRefusalOfNoRateIsNoRateLimitOfTheMint(t *testing.T) {
 			}
 		}
 	})
-}
-
-// TestTheBrokersRefusalLineNamesTheMomentGitHubsAnswerArrived: GitHub's refusal of a call the
-// broker makes arrives a second before an hour ends, and its body ends after it. The call's
-// github_quota_refusal line names the moment the answer's headers arrived, as Dispatch's counter
-// does, not the moment the broker read the body to its end, so the refusal counts in the hour
-// GitHub gave it in: for a call of a mint, here Metadata's installations listing, and for a scope
-// token's check. The named revert: secrets-refusal-at-the-end-of-its-body.
-func TestTheBrokersRefusalLineNamesTheMomentGitHubsAnswerArrived(t *testing.T) {
-	key, err := testAppKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	value := githubAppValue(t, "1", key)
-	arrived := time.Date(2026, 11, 14, 12, 59, 59, 0, time.UTC)
-	for _, tc := range []struct {
-		name string
-		call func(context.Context, secrets.GitHubApp)
-	}{
-		{"Metadata's installations listing", func(ctx context.Context, app secrets.GitHubApp) {
-			_, _ = app.Metadata(ctx, secrets.MintRequest{Type: "github-app", Value: value, GitHub: readScope("acme")})
-		}},
-		{"a scope token's check", func(ctx context.Context, app secrets.GitHubApp) {
-			_, _ = app.TokenLive(ctx, "token-7", 7, "")
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var now atomic.Int64
-			now.Store(arrived.UnixNano())
-			// headers is set once GitHub's headers are on their way, and asked is closed at the
-			// broker's first read of its clock after that: the read that stamps the refusal.
-			var headers atomic.Bool
-			asked := make(chan struct{})
-			var once sync.Once
-			clock := func() time.Time {
-				at := time.Unix(0, now.Load()).UTC()
-				if headers.Load() {
-					once.Do(func() { close(asked) })
-				}
-				return at
-			}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("X-Ratelimit-Resource", "core")
-				w.WriteHeader(http.StatusForbidden)
-				headers.Store(true)
-				_ = http.NewResponseController(w).Flush()
-				select {
-				case <-asked:
-				case <-time.After(2 * time.Second):
-				}
-				now.Store(arrived.Add(2 * time.Second).UnixNano())
-				_, _ = io.WriteString(w, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
-			}))
-			t.Cleanup(server.Close)
-			var logs logtest.Buffer
-			retry, _, _ := testRetry(atTheTop)
-			tc.call(t.Context(), secrets.GitHubApp{Base: server.URL, HTTP: server.Client(), Retry: retry, Now: clock, Log: slog.New(slog.NewJSONHandler(&logs, nil))})
-			refusals := 0
-			for _, line := range logtest.JSONLines(t, logs.String()) {
-				if line["msg"] != githubrate.QuotaRefusalMsg {
-					continue
-				}
-				refusals++
-				if line["observed_timestamp_seconds"] != float64(arrived.Unix()) || line["class"] != "secondary" {
-					t.Errorf("the broker wrote the refusal line %v; want a secondary refusal observed at %d, when its headers arrived", line, arrived.Unix())
-				}
-			}
-			if refusals != 1 {
-				t.Fatalf("the broker wrote %d refusal lines; want one:\n%s", refusals, logs.String())
-			}
-		})
-	}
 }
 
 func TestGitHubAppMintLeavesOutAnAccountItsScopeDoesNotName(t *testing.T) {

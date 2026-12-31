@@ -6,7 +6,6 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"math"
 	"math/bits"
 	"net/http"
 	"strconv"
@@ -103,21 +102,7 @@ type QuotaObserver struct {
 	refusals map[quotaRefusalKey]quotaRefusalTally
 	sources  map[QuotaSource]struct{}
 	gaps     map[QuotaSource]int64
-	// seen is the set of hours each source was seen in that it wrote QuotaSeenMsg for, and
-	// seenNewest the latest of those hours: an answer is stamped at its headers' arrival and
-	// observed once its body is read, so an hour's answers can arrive after the next hour's.
-	seen       map[quotaSeenKey]struct{}
-	seenNewest int64
-}
-
-// quotaSeenHours is how many hours back from the latest one seen the observer keeps each source's
-// hours, far beyond the longest a call waits for its answer. An answer stamped earlier writes no
-// QuotaSeenMsg, since the observer no longer knows whether it wrote one for that hour.
-const quotaSeenHours = 24
-
-type quotaSeenKey struct {
-	QuotaSource
-	hour int64
+	seen     map[QuotaSource]int64
 }
 
 type quotaWindows struct {
@@ -153,28 +138,16 @@ func NewQuotaObserver(log *slog.Logger, now func() time.Time) *QuotaObserver {
 	}
 	return &QuotaObserver{now: now, log: log, windows: make(map[QuotaSource]*quotaWindows),
 		refusals: make(map[quotaRefusalKey]quotaRefusalTally), sources: make(map[QuotaSource]struct{}),
-		gaps: make(map[QuotaSource]int64), seen: make(map[quotaSeenKey]struct{}), seenNewest: math.MinInt64}
+		gaps: make(map[QuotaSource]int64), seen: make(map[QuotaSource]int64)}
 }
 
-// know notes that source was seen at at, and writes QuotaSeenMsg for the first answer of each
-// source in each hour, whatever order the hours' answers arrive in.
 func (q *QuotaObserver) know(source QuotaSource, at time.Time) {
-	hour := at.Unix() / 3600
-	key := quotaSeenKey{source, hour}
+	hour := at.Unix()/3600 + 1
 	q.mu.Lock()
 	q.sources[source] = struct{}{}
-	_, known := q.seen[key]
-	first := !known && hour+quotaSeenHours > q.seenNewest
+	first := q.seen[source] != hour
 	if first {
-		q.seen[key] = struct{}{}
-		if hour > q.seenNewest {
-			q.seenNewest = hour
-			for old := range q.seen {
-				if old.hour+quotaSeenHours <= hour {
-					delete(q.seen, old)
-				}
-			}
-		}
+		q.seen[source] = hour
 	}
 	q.mu.Unlock()
 	if !first {

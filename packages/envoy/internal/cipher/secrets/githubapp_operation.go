@@ -60,8 +60,6 @@ func (m GitHubApp) AppOperation(ctx context.Context, app AppSource, request AppR
 	if err != nil || response.StatusCode != http.StatusUnauthorized || token.again == nil {
 		return response, err
 	}
-	// The moment GitHub's 401 arrived, read before anything else is done with it.
-	arrived := m.now()
 	if request.Once {
 		m.KMS.forget(appID, token.token)
 		return response, nil
@@ -74,7 +72,7 @@ func (m GitHubApp) AppOperation(ctx context.Context, app AppSource, request AppR
 	// GitHub's 401 is a refusal of no rate that the operation's answer will not carry, since the
 	// second sending's answer replaces it, so it is written here, once: a 401 the operation
 	// carries (sent once, or not renewed) is written by the caller that relays it (appops).
-	githubrate.LogRefusal(m.logger(), githubrate.AppKey(appID), appID, request.Path, response.StatusCode, response.Header, nil, true, arrived)
+	githubrate.LogRefusal(m.logger(), githubrate.AppKey(appID), appID, request.Path, response.StatusCode, response.Header, nil, true, m.now())
 	response.Body.Close()
 	return m.sendAsApp(ctx, client, request, renewed)
 }

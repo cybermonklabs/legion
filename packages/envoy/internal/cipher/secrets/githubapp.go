@@ -11,11 +11,9 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/http/httptrace"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -705,20 +703,8 @@ func (m GitHubApp) base() string {
 }
 
 func (m GitHubApp) gitHubCall(mint *mintRetry, request *http.Request, what, budget string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
-	var arrived atomic.Pointer[time.Time]
-	request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{
-		GotFirstResponseByte: func() {
-			at := m.now()
-			arrived.Store(&at)
-		},
-	}))
 	return watchedMintCall(mint, m.HTTP, request, what, "GitHub", want, limit, resendLost, answered, func(response *http.Response, body []byte, whole bool) {
-		at := arrived.Swap(nil)
-		if at == nil {
-			now := m.now()
-			at = &now
-		}
-		logGitHubMintAnswer(request, response, budget, mint.app, body, whole, *at)
+		logGitHubMintAnswer(request, response, budget, mint.app, body, whole, m.now())
 	})
 }
 
@@ -740,9 +726,8 @@ func (m GitHubApp) TokenLive(ctx context.Context, token string, installationID i
 		return false, fmt.Errorf("ask GitHub whether an installation token works: %w", err)
 	}
 	defer answer.Body.Close()
-	arrived := m.now()
 	body, readErr := io.ReadAll(io.LimitReader(answer.Body, mintResponseLimit+1))
-	logGitHubMintAnswer(request, answer, installationBudget(installationID), app, body, readErr == nil && len(body) <= mintResponseLimit, arrived)
+	logGitHubMintAnswer(request, answer, installationBudget(installationID), app, body, readErr == nil && len(body) <= mintResponseLimit, m.now())
 	switch answer.StatusCode {
 	case http.StatusOK, http.StatusUnauthorized:
 		return answer.StatusCode == http.StatusOK, nil

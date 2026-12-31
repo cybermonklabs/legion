@@ -1,23 +1,23 @@
 # proxy-owner-lookup-copies-the-class-alone: an owner lookup reads GitHub's answer by its headers
 # alone and copies only the class the rule gives (AnswerReading.Class), as it did before the lookup
 # read its answer through readGitHubAnswer, so its line names no non_rate_refusal for a 401 or a
-# permission's 403 and no observed_timestamp_seconds, and a census of refusals by credential and
-# hour misses each refusal of an owner lookup.
+# permission's 403, and a census of refusals by credential and hour misses each refusal of an owner
+# lookup.
 # must fail: TestAnOwnerLookupsLineNamesTheRulesWholeReadingAndItsArrival
 # Applied with patch -p1 from a copy.
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -87,6 +87,8 @@
+@@ -90,6 +90,8 @@
+ 	remaining, used int64
  	counted         bool
  	reading         *githubrate.AnswerReading
- 	arrived         time.Time
 +	class           string // MUTANT: the class an owner lookup copies alone.
 +	gap             bool
  }
  
  // readGitHubAnswer is the one place the proxy reads one of GitHub's answers, a carried call's
-@@ -130,6 +132,9 @@
+@@ -121,6 +123,9 @@
  		fields = append(fields, "ratelimit_remaining", rate.remaining, "ratelimit_used", rate.used)
  	}
  	class, gap := rate.reading.Class()
@@ -40,8 +40,8 @@
 @@ -202,6 +203,7 @@
  		return 0, "", githubRate{}, errors.New(upstreamReason(err))
  	}
- 	rate := readGitHubAnswer(answer, false, s.clock.Now())
-+	rate.reading, rate.arrived = nil, time.Time{} // MUTANT: the rate from the headers alone, with no arrival.
+ 	rate := readGitHubAnswer(answer, false)
++	rate.reading = nil // MUTANT: the rate from the headers alone.
  	defer answer.Body.Close()
  	if s.githubCalls != nil {
  		s.githubCalls.count(call, request, answer.StatusCode)

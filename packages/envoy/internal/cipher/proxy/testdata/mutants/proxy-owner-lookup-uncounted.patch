@@ -4,7 +4,7 @@
 +++ b/packages/envoy/internal/cipher/proxy/github_owner.go
 @@ -203,7 +203,7 @@
  	}
- 	rate := readGitHubAnswer(answer, false, s.clock.Now())
+ 	rate := readGitHubAnswer(answer, false)
  	defer answer.Body.Close()
 -	if s.githubCalls != nil {
 +	if false && s.githubCalls != nil {
