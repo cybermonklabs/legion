@@ -617,8 +617,7 @@ const (
 
 var fieldExceptions = map[exception]map[string][]string{
 	undeclared: {
-		"INFRA-1253 reads it, and no Dispatch answers it yet":           {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
-		"a tester's decision brings it, and no Dispatch answers it yet": {"WorkflowAttemptRead checks_not_passed tested_commit"},
+		"INFRA-1253 reads it, and no Dispatch answers it yet": {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
 		"the Go type also reads the answer that has it, and the daemon sends none": {
 			"PlanTaskInput dependency_inputs guidance qualified_needs role_prompt text",
 			"TaskImportLaunch ended_at report_write_route role_type scope_ended_at",
@@ -660,7 +659,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"TaskRelease closed_at retired_without_end scope_end_census",
 			"TaskSlot attempt closed_at completed_without_commit delivery_ready dependency_inputs release_id release_required take_repository team_run",
 			"WorkflowAskRead waiting_on",
-			"WorkflowAttemptRead check_serial custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run",
+			"WorkflowAttemptRead check_serial checks_not_passed custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run tested_commit",
 			"WorkflowIssueAskRead waiting_on",
 			"WorkflowIssueWaitRead deadline",
 			"WorkflowNotice attempt original_session sequence session source_event_id thread_version",

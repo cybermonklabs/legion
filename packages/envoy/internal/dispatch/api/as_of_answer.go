@@ -16,13 +16,11 @@ func serveAtCut(w http.ResponseWriter, r *http.Request, route string, absent []a
 }
 
 func misnamedAbsent(route, problem string) {
-	reportMisnamedAbsent(misnamedAbsentPanics, route, problem)
+	beforeMisnamedAbsentReport(route, problem)
+	reportMisnamedAbsent(route, problem)
 }
 
-func reportMisnamedAbsent(panics bool, route, problem string) {
-	if panics {
-		panic("dispatch: the past-time answer of " + route + " is wrong: " + problem)
-	}
+func reportMisnamedAbsent(route, problem string) {
 	slog.Error("dispatch: a past-time answer names what it may not leave out; it is refused 500 with none of its body",
 		"route", route, "problem", problem)
 }
