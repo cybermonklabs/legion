@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -26,13 +28,22 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 	}
 	compared := make(chan error, 1)
 	state.privateProjectsCompared = compared
-	state.runner.startJob(jobPrivateProjects, func() {
-		(&privateprojects.Writer{
-			Bucket: bucket, DB: state.database.Pool, Events: state.broker, Admins: state.boot.Admins,
-			Wake: state.wakes.privateProjects, Compared: compared,
-		}).Run(state.ctx)
-	})
+	state.privateProjects = &privateprojects.Writer{
+		Bucket: bucket, DB: state.database.Pool, Events: state.broker, Admins: state.boot.Admins,
+		Wake: state.wakes.privateProjects, Compared: compared,
+	}
+	state.runner.startJob(jobPrivateProjects, func() { state.privateProjects.Run(state.ctx) })
 	return func() { closeNATSOnExit(clock.Real(), "private-projects", bucket.Close) }
+}
+
+func (state *startupState) awaitPrivateListed(ctx context.Context, project string) error {
+	switch {
+	case state.natsClient == nil:
+		return nil
+	case state.privateProjects == nil:
+		return errors.New("Dispatch connects as a static NATS user, whose grant does not write the private-projects bucket")
+	}
+	return state.privateProjects.AwaitListed(ctx, project)
 }
 
 func (state *startupState) connectPrivateProjects() (*envoybus.PrivateProjects, error) {
