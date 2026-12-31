@@ -19,23 +19,28 @@ stdout '"go_harness":true'
 env ENVOY_AGENT_SOCKET_KIND=
 fake-idle socket
 
-# Under an agent harness, with no socket, the owner session and reply address are the session.
+# Under an agent harness, with no socket, the owner session and reply address are the session. The
+# harness is a real ancestor in both builds: the fake omp below sits nearer than any live harness.
 env ENVOY_AGENT_SOCKET=
+env ENVOY_TEST_ANCESTRY=
 exec $WORK/bin/omp -c '"$@"; exit $?' omp $CLI_BINARY config view --json --fields /session
 stdout '"agent":true,"owner_session":"4b0c9b7e-2f8a-4c1e-9d3a-7f6e5d4c3b2a","reply_address":"4b0c9b7e-2f8a-4c1e-9d3a-7f6e5d4c3b2a","socket":null,"go_harness":false,"harness":"omp","harness_pid":[0-9]+,"trade_name":"session"'
 exec $WORK/bin/omp -c '"$@"; exit $?' omp $CLI_BINARY config view
 stdout '^session +agent session 4b0c9b7e-2f8a-4c1e-9d3a-7f6e5d4c3b2a under omp \(pid [0-9]+\), reply address 4b0c9b7e-2f8a-4c1e-9d3a-7f6e5d4c3b2a$'
 stdout '^trade +the session 4b0c9b7e-2f8a-4c1e-9d3a-7f6e5d4c3b2a$'
 
-# The variable alone, with no harness, is not a session: cipherclient names the trade.
+# The variable alone, with no harness, is not a session: cipherclient names the trade. A testhooks
+# build takes the fake ancestry of a process with no harness; a release build reads its real
+# ancestry, which a live harness may hold, so it asserts no value that depends on it.
+env ENVOY_TEST_ANCESTRY=timer
 exec $CLI_BINARY config view --json --fields /session
-stdout '"agent":false,"owner_session":null'
-stdout '"trade_name":"cipherclient"'
+[testhooks] stdout '"agent":false,"owner_session":null'
+[testhooks] stdout '"trade_name":"cipherclient"'
 
 # AGENT_SECRETS_SESSION is not read.
 env AGENT_SECRETS_SESSION=11111111-2222-3333-4444-555555555555
 exec $CLI_BINARY config view --json
 ! stdout 11111111-2222-3333-4444-555555555555
-stdout '"trade_name":"cipherclient"'
+[testhooks] stdout '"trade_name":"cipherclient"'
 
 fake-idle listener

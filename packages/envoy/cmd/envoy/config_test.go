@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -22,6 +24,12 @@ func TestConfigScripts(t *testing.T) {
 			clitest.Scripts(t, cmdtest.Build(t, "envoy", tags...), testscript.Params{
 				Dir:  filepath.Join("testdata", "config"),
 				Cmds: map[string]func(*testscript.TestScript, bool, []string){"exits": exitsCommand},
+				Condition: func(cond string) (bool, error) {
+					if cond != "testhooks" {
+						return false, fmt.Errorf("unknown condition %q", cond)
+					}
+					return slices.Contains(tags, "testhooks"), nil
+				},
 			})
 		})
 	}

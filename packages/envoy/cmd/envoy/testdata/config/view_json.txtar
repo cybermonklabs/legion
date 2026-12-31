@@ -1,5 +1,8 @@
 # config view reports each setting and where it comes from, runs no envoy.json command, reads no
-# token file and makes no request.
+# token file and makes no request. The session part depends on the ancestry: a testhooks build
+# takes the fake ancestry of a process with no harness, and a release build, which reads its real
+# ancestry, asserts no session value.
+env ENVOY_TEST_ANCESTRY=timer
 fake-start listener LISTENER
 fake-start other OTHER
 exec sed -i s,@LISTENER@,$LISTENER, handed.json
@@ -10,7 +13,8 @@ cmpenv stdout want-fields.json
 ! stderr .
 
 exec $CLI_BINARY config view --json
-stdout '^\{"path":"\S*/handed\.json","enabled":true,"url":"'$LISTENER'","bearer":\{"source":"envoy\.token","kind":"command"\},"seed":"literal","session":\{"agent":false,"owner_session":null,"reply_address":null,"socket":null,"go_harness":false,'
+stdout '^\{"path":"\S*/handed\.json","enabled":true,"url":"'$LISTENER'","bearer":\{"source":"envoy\.token","kind":"command"\},"seed":"literal","session":\{"agent":'
+[testhooks] stdout '"session":\{"agent":false,"owner_session":null,"reply_address":null,"socket":null,"go_harness":false,"harness":null,"harness_pid":null,'
 stdout '"trade_name":"cipherclient","reason":"[^"]+"\},"reason":\{"path":"ENVOY_CONFIG_FILE","file_exists":true,"enabled_by":"envoy\.enabled","off":null,"url":"envoy\.url"\}\}$'
 ! exists $WORK/ran
 ! stdout 'secret-'
@@ -21,7 +25,7 @@ stdout '^enabled +yes \(envoy\.enabled\)$'
 stdout '^url +'$LISTENER' \(envoy\.url\)$'
 stdout '^bearer +command \(envoy\.token; not run\)$'
 stdout '^seed +literal$'
-stdout '^session +not an agent session$'
+[testhooks] stdout '^session +not an agent session$'
 stdout '^trade +cipherclient names the broker trade''s session from its own environment$'
 ! exists $WORK/ran
 ! stdout 'secret-'

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/envoyops"
 	"github.com/spf13/cobra"
@@ -71,7 +70,7 @@ func configOutput(cmd *cobra.Command) (clikit.Output, error) {
 
 func configOps(cmd *cobra.Command) envoyops.Config {
 	path, _ := cmd.Flags().GetString("config")
-	return envoyops.Config{Lookup: settings.Lookup, Ancestry: agentsession.ProcessAncestry, SettingsPath: path}
+	return envoyops.Config{Lookup: settings.Lookup, Ancestry: processAncestry(), SettingsPath: path}
 }
 
 func configProblem(err error) error {
