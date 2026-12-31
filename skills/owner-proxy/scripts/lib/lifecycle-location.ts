@@ -9,10 +9,12 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
+import { acquireExclusiveFlock } from "./file-flock.ts";
 import { asObject, field } from "./json.ts";
 import { assertFailureReportDestination } from "./report-destination.ts";
 import { appendRunReport } from "./run-report-file.ts";
@@ -101,10 +103,22 @@ export async function withLedgerLocationLock<T>(
   const path = locationPath(configPath);
   if (!existsSync(dirname(path))) return action();
   checkWakeDeadline();
+  if (exclusive) {
+    const lock = await open(`${path}.lock`, "a", 0o600);
+    try {
+      if (!(await acquireExclusiveFlock(lock.fd, 0)))
+        throw new Error("The ledger has an active writer or switch. Retry after it finishes");
+      return await action();
+    } finally {
+      await lock.close();
+    }
+  }
   const child = Bun.spawn(
     [
       "flock",
-      ...(exclusive ? ["--exclusive", "--nonblock"] : ["--shared", "--wait", "5"]),
+      "--shared",
+      "--wait",
+      "5",
       "--conflict-exit-code",
       "75",
       "--no-fork",

@@ -372,6 +372,31 @@ test.each([
   ).toMatchObject({ act_text: expected });
 });
 
+test.each([
+  {
+    name: "the current final line",
+    body: "Proceed.\n\nWritten by the owner's proxy, an agent that acts for the owner.",
+    isProxy: true,
+  },
+  {
+    name: "the historical attribution and act footer",
+    body: "Proceed.\n\nThe owner's proxy wrote this.\n\nOwner proxy act 01KD9J2GFY9H0C8E9RX35QBGR8 (judge SMOKE-297).",
+    isProxy: true,
+  },
+  {
+    name: "a historical footer with an invalid identifier",
+    body: "Proceed.\n\nThe owner's proxy wrote this.\n\nOwner proxy act 81KD9J2GFY9H0C8E9RX35QBGR8 (judge SMOKE-297).",
+    isProxy: false,
+  },
+  {
+    name: "a quotation of the current line inside a sentence",
+    body: "The disclosure says: Written by the owner's proxy, an agent that acts for the owner.",
+    isProxy: false,
+  },
+])("the attribution reader classifies $name", ({ body, isProxy }) => {
+  expect(judgement.hasProxyAttribution(body)).toBe(isProxy);
+});
+
 test("act parsers preserve valid daily review evidence and omit malformed review", () => {
   const review = {
     reason: "lesson",

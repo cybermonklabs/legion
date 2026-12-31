@@ -9,6 +9,7 @@ import {
   loadJudgeJob,
   type RunningJudge,
 } from "./judge-process.ts";
+import { sameRequestArrival } from "./judge-request.ts";
 import type { JudgeReplayGuidance } from "./judge-spec-guidance.ts";
 import {
   JUDGE_TIMEOUT_MS,
@@ -72,6 +73,15 @@ export async function startJudge(
   const records = await ledger.readDays();
   const history = records.filter((entry) => matchesWork(entry, work));
   const latest = history.at(-1);
+  if (
+    !standalone &&
+    (work.kind === "approvals" || work.kind === "questions") &&
+    ((latest?.revision_arrived !== undefined &&
+      !sameRequestArrival(latest.revision_arrived, work.revision_arrived)) ||
+      (latest?.request_seq !== undefined && latest.request_seq !== work.request_seq))
+  ) {
+    throw new LedgerConflictError(`The work item is no longer current: ${work.item}`);
+  }
   const mode = effectiveMode(config, records, work.kind, work.project);
   if (mode === "off" || stopIsCurrent(records))
     throw new Error("This item is outside the running proxy's scope");

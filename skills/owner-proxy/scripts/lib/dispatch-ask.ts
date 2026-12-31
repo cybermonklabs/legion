@@ -57,14 +57,19 @@ export async function readAsk(
   get = dispatchGet,
   documentCut?: string,
   askCut?: string
-): Promise<{ ask: Record<string, unknown>; document?: Record<string, unknown> }> {
+): Promise<{
+  ask: Record<string, unknown>;
+  document?: Record<string, unknown>;
+  envelope: unknown;
+}> {
   const path = `/api/v1/asks/${target.id}`;
-  const ask = matchingAsk(await get(path, askCut), target.id, path);
+  const envelope = await get(path, askCut);
+  const ask = matchingAsk(envelope, target.id, path);
   if (ask.issue_key === undefined)
     throw new UnreadableDispatchFact(`Dispatch returned no readable ask at ${path}`);
   if (ask.issue_key !== (target.issue ?? null))
     throw new UnreadableDispatchFact(`${differentAsk} at ${path}`);
-  if (target.issue) return { ask };
+  if (target.issue) return { ask, envelope };
   const artifact = stringField(ask, "artifact_id");
   if (!/^[0-9a-f-]{36}$/.test(artifact))
     throw new UnreadableDispatchFact(`Dispatch returned no readable artifact binding at ${path}`);
@@ -80,5 +85,5 @@ export async function readAsk(
   ) {
     throw new UnreadableDispatchFact(`${differentAsk} at ${artifactPath}`);
   }
-  return { ask, document };
+  return { ask, document, envelope };
 }

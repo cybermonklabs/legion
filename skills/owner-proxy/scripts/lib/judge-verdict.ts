@@ -5,7 +5,18 @@ import { JUDGE_ACTIONS, type JudgeActionKind, type JudgeArgumentChoices } from "
 import type { Evidence, JudgeVerdict } from "./judge-stages.ts";
 
 export const ATTRIBUTION = "Written by the owner's proxy, an agent that acts for the owner.";
-const LEGACY_ATTRIBUTION = "The owner's proxy wrote this.";
+export const LEGACY_ATTRIBUTION = "The owner's proxy wrote this.";
+export const LEGACY_ACT_FOOTER =
+  /^Owner proxy act [0-7][0-9A-HJKMNP-TV-Z]{25} \(judge [^\r\n]+\)\.$/;
+
+export function hasProxyAttribution(body: string): boolean {
+  const lines = body.replace(/\r\n/g, "\n").split("\n");
+  const last = lines.at(-1) ?? "";
+  return (
+    last === ATTRIBUTION ||
+    (lines.at(-3) === LEGACY_ATTRIBUTION && lines.at(-2) === "" && LEGACY_ACT_FOOTER.test(last))
+  );
+}
 
 export function withAttribution(value: string): string {
   const body = value.replaceAll(ATTRIBUTION, "").replaceAll(LEGACY_ATTRIBUTION, "").trim();

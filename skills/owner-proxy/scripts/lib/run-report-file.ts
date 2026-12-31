@@ -3,8 +3,9 @@ import { constants } from "node:fs";
 import { type FileHandle, lstat, mkdir, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { acquireExclusiveFlock } from "./file-flock.ts";
 import { asObject } from "./json.ts";
-import { checkWakeDeadline, wakeDeadlineSignal } from "./wake-deadline.ts";
+import { checkWakeDeadline } from "./wake-deadline.ts";
 
 export function runReportPath(): string {
   const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
@@ -39,16 +40,8 @@ export async function withRunReport<T>(
       throw new Error(`Unsafe owner proxy report file: ${path}`);
     }
     if ((stat.mode & 0o777) !== 0o600) await file.chmod(0o600);
-    checkWakeDeadline();
-    const lock = Bun.spawn(["flock", "--exclusive", "--wait", String(lockWaitSeconds), "0"], {
-      stdin: file.fd,
-      stdout: "ignore",
-      stderr: "ignore",
-      signal: wakeDeadlineSignal(),
-    });
-    const result = await lock.exited;
-    checkWakeDeadline();
-    if (result !== 0) throw new Error(`Cannot lock owner proxy report file: ${path}`);
+    if (!(await acquireExclusiveFlock(file.fd, lockWaitSeconds * 1_000)))
+      throw new Error(`Cannot lock owner proxy report file: ${path}`);
     return await use(file);
   } finally {
     await file.close();
