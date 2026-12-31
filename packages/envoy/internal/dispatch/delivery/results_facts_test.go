@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -216,5 +217,52 @@ func TestTheAttemptOfAFactReadNamesHowItsLastReadEnded(t *testing.T) {
 		if got := meters.attemptOf("merge_state\x00acme/web\x00#1", step.ended); got != step.want {
 			t.Fatalf("read %d is %s, want %s", index+1, got, step.want)
 		}
+	}
+}
+
+// A read of a repository's default branch that a results limit kept from GitHub is held already
+// stale: the next reader that takes the held answer without asking a failed read again
+// (readCommitOnBranch at the default branch, as the close and the merge gate read it) asks GitHub
+// and reads the branch, and is not answered the refused read for BranchCommitStaleAfter.
+func TestADefaultBranchReadALimitKeptIsAskedAgainByTheNextReader(t *testing.T) {
+	t.Parallel()
+	var repositories atomic.Int64
+	client := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/web/installation":
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read","pull_requests":"read"}}`)
+		case "/app/installations/7":
+			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read","pull_requests":"read"}}`)
+		case "/app/installations/7/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprintf(w, `{"token":"ghs_branch_7","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		case "/repos/acme/web":
+			repositories.Add(1)
+			_, _ = fmt.Fprint(w, `{"id":1,"full_name":"acme/web","default_branch":"main"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
+		}
+	}})
+	share := &factShare{refusing: &AllowanceSpentError{Name: ResultsFactShare, FreeAt: time.Now().Add(time.Minute)}}
+	stop, endStop := context.WithCancelCause(context.Background())
+	t.Cleanup(func() { endStop(nil) })
+	read := &ResultsRead{Issue: "INFRA-1", AskerKind: "session", Asker: "s-1", Log: slog.New(slog.NewJSONHandler(io.Discard, nil))}
+	limited := WithResultsRead(t.Context(), read, &ResultsPermit{Comparisons: share, Facts: share, Stop: stop})
+	var branches Branches
+	now := time.Now()
+	if branch, got := branches.DefaultBranchOf(limited, client, nil, "acme/web", now); branch != "" || got != RepositoryReadFailed {
+		t.Fatalf("the results read the spent share refused read the default branch %q (%s), want none (%s)", branch, got, RepositoryReadFailed)
+	}
+	if got := repositories.Load(); got != 0 {
+		t.Fatalf("the refused results read sent %d reads of the repository, want none", got)
+	}
+	if share.asked.Load() == 0 {
+		t.Fatal("the results read asked its share for no permit, so the share could not have refused it")
+	}
+	branch, got := branches.branchOf(t.Context(), client, nil, nil, "acme/web", now, false)
+	if branch != "main" || got != RepositoryReadable || repositories.Load() != 1 {
+		t.Fatalf("the next reader read the default branch %q (%s) after %d reads of the repository, want main (%s) after one",
+			branch, got, repositories.Load(), RepositoryReadable)
 	}
 }
