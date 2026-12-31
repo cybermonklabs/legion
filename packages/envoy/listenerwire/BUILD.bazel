@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "delegation_only_token_generated.go",
         "delivery_ready_generated.go",
+        "dispatch_endpoints.go",
+        "dispatch_endpoints_generated.go",
         "envelope_generated.go",
         "expects_reply.go",
         "github_repository_cache.go",
@@ -29,6 +31,7 @@ go_test(
     size = "small",
     srcs = [
         "delivery_ready_test.go",
+        "dispatch_endpoints_vectors_test.go",
         "envelope_blank_fields_test.go",
         "envelope_send_test.go",
         "envelope_sources_test.go",
@@ -43,11 +46,15 @@ go_test(
     ],
     data = glob(["testdata/headerblocks/*.json"]) + [
         "//packages/contracts:fixtures/envelope-blank-fields.json",
+        "//packages/contracts:fixtures/envoy-native/dispatch-endpoints.json",
         "//packages/contracts:fixtures/legion-wake-report/delivery-ready.json",
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",
     ],  # keep
     embed = [":listenerwire"],
-    deps = ["@com_github_nats_io_nats_go//:nats_go"],
+    deps = [
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
 )
 
 # keep
@@ -56,6 +63,7 @@ filegroup(
     srcs = [
         "delegation_only_token_generated.go",
         "delivery_ready_generated.go",
+        "dispatch_endpoints_generated.go",
         "envelope_generated.go",
         "legion_project_token_generated.go",
     ],

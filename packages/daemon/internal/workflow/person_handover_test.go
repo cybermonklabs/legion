@@ -345,6 +345,71 @@ func TestAPendingPersonsHandoverSuppressesASecondAndAHandOverRowDoesNot(t *testi
 	})
 }
 
+func TestAnApprovalReadBeforeTheDaemonsHandoverLandedQueuesNoSecondHandover(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		landed bool
+	}{
+		{name: "the first handover landed at 10", landed: true},
+		{name: "Dispatch refused the first handover"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			readAt := func(seq int64) *dispatch.Issue {
+				view := parkedRootView("backlog")
+				view.LastSeq = seq
+				return view
+			}
+			queued := []record.StatusWrite{personHandoverWrite("backlog")}
+
+			apply("approval", approvalOf(askPerson, readAt(9)))
+			if got := statusWrites(t, pool, "LEGION-208"); !reflect.DeepEqual(got, queued) {
+				t.Fatalf("status writes = %#v, want %#v", got, queued)
+			}
+			ctx := context.Background()
+			var row int64
+			if err := pool.QueryRow(ctx, "select id from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'").Scan(&row); err != nil {
+				t.Fatalf("read the handover row: %v", err)
+			}
+			asker := record.OwnWriteAsker{Issue: "LEGION-208", ReadingSeq: 9, Status: "todo", Operation: fmt.Sprintf("legion:outbox:%d", row)}
+			if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+				_, _, err := record.NewStore().RecordOwnWriteAsker(ctx, tx, asker)
+				return err
+			}); err != nil {
+				t.Fatalf("record the outbox's write at 9: %v", err)
+			}
+			if tc.landed {
+				if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					return record.NewStore().LandOwnWriteAsker(ctx, tx, asker, 10)
+				}); err != nil {
+					t.Fatalf("land the outbox's write at 10: %v", err)
+				}
+			}
+			if _, err := pool.Exec(ctx, "delete from outbox where id = $1", row); err != nil {
+				t.Fatalf("finish the handover row: %v", err)
+			}
+
+			apply("approval-redelivered", approvalOf(askPerson, readAt(9)))
+
+			want := queued
+			if tc.landed {
+				want = nil
+			}
+			if got := statusWrites(t, pool, "LEGION-208"); !reflect.DeepEqual(got, want) {
+				t.Fatalf("after the first handover's row finished, the approval read at 9 left status writes %#v, want %#v", got, want)
+			}
+			if tc.landed {
+				apply("approval-read-at-12", approvalOf(askPerson, readAt(12)))
+				if got := statusWrites(t, pool, "LEGION-208"); !reflect.DeepEqual(got, queued) {
+					t.Fatalf("the approval read at 12, past the landed write, left status writes %#v, want %#v", got, queued)
+				}
+			}
+		})
+	}
+}
+
 func rootLogEvent(seq int64, typ, payload string) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"LEGION-208","seq":%d,"type":%q,"actor":{"kind":%q,"id":%q},"payload":%s}`,
 		seq, seq, typ, askPerson.Kind, askPerson.ID, payload))
