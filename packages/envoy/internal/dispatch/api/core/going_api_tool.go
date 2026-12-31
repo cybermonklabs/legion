@@ -22,7 +22,7 @@ func (a *AgentListener) dispatchToolCall(
 	operation, _, err := a.S.GoingAPI.Resolve(call)
 	switch {
 	case err != nil:
-		return none, GoingAgentRefusal(apicode.AgentCallRefused, "%s", err.Error())
+		return none, GoingAgentRefusal(apicode.AgentBadRequest, "%s", err.Error())
 	case operation.Writes():
 		return none, GoingAgentRefusal(apicode.AgentWriteNotApproved,
 			"a change waits for the person: propose %s as a row of a plan", operation.Name)
