@@ -287,15 +287,14 @@ func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *tes
 // TestAStoppedRootsOwnTodoThatTheWorkflowsListingReadsFirstIsTheIssueWorkers: the listing the
 // workflow reconciles outside the task admission (reconcileListing, which repository recovery and the
 // retry of a listing's left-out writes run) reads a stopped root past its person's todo, whose
-// notification has not arrived. Only the newest own status move decides a stopped root. Where it is
-// that todo, only the issue worker's custody write clears the stop on the native route, so the listing
-// must hand that todo to the issue worker as its own event (listingHoldsStoppedTodo) and apply none of
-// it itself: an apply through the workflow's own handlers keeps the stop and marks the event taken,
-// and the issue worker then skips its notification as a duplicate. The root resumes once, and the late
-// notifications change nothing. Where the person moved the root on after that todo, a close or an
-// in_progress, that later move decides: the listing records it, the todo's late notification clears
-// no stop, and the root never resumes. The control takes the notifications with no listing before
-// them.
+// notification has not arrived. Only the issue worker's custody write clears the stop on the native
+// route, so the listing must hand that todo to the issue worker as its own event
+// (listingHoldsStoppedTodo) and apply none of it itself: an apply through the workflow's own handlers
+// keeps the stop and marks the event taken, and the issue worker then skips its notification as a
+// duplicate. The custody write folds the root's own events (INFRA-3570 R36, workflow.RootStopAt): an
+// in_progress move or a retitle after the todo does not cancel the resume, so the root resumes once;
+// a close after the todo ends it, so the root never resumes and the close applies at its own event.
+// The control takes the notifications with no listing before them.
 func TestAStoppedRootsOwnTodoThatTheWorkflowsListingReadsFirstIsTheIssueWorkers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -306,8 +305,8 @@ func TestAStoppedRootsOwnTodoThatTheWorkflowsListingReadsFirstIsTheIssueWorkers(
 	}{
 		{name: "control: the notifications with no listing before them"},
 		{name: "the workflow's listing reads the root at todo past the retitle first", listed: true},
-		{name: "only the newest own status move decides: a close after the todo", listed: true, later: record.DoneStatus},
-		{name: "only the newest own status move decides: an in_progress after the todo", listed: true, later: "in_progress"},
+		{name: "R36: a close after the todo ends the root, which never resumes", listed: true, later: record.DoneStatus},
+		{name: "R36: an in_progress after the todo does not cancel the resume", listed: true, later: "in_progress"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -324,19 +323,15 @@ func TestAStoppedRootsOwnTodoThatTheWorkflowsListingReadsFirstIsTheIssueWorkers(
 			} else {
 				later = rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" })
 			}
-			want := func(got *record.Issue) bool {
-				switch tc.later {
-				case "":
-					return got.StoppedBy == "" && got.Generation == stopped.Generation+1
-				case record.DoneStatus:
-					return got.Generation == stopped.Generation && got.DispatchStatus == tc.later && got.LastDispatchSeq == later.Seq
+			want := func(got *record.Issue, delivered bool) bool {
+				if tc.later == record.DoneStatus {
+					return got.Generation == stopped.Generation && (!delivered || got.DispatchStatus == tc.later && got.LastDispatchSeq == later.Seq)
 				}
-				return got.StoppedBy == backlogStopRoot && got.Generation == stopped.Generation && got.DispatchStatus == tc.later && got.LastDispatchSeq == later.Seq
+				return got.StoppedBy == "" && got.Generation == stopped.Generation+1
 			}
 			wanted := fmt.Sprintf("want it resumed once by its own todo, which the issue worker applies, at generation %d with no stop", stopped.Generation+1)
-			if tc.later != "" {
-				wanted = fmt.Sprintf("want the person's later %s at %d recorded, no resume at generation %d, and the stop kept unless the issue closed",
-					tc.later, later.Seq, stopped.Generation)
+			if tc.later == record.DoneStatus {
+				wanted = fmt.Sprintf("want no resume at generation %d, and the person's close at %d recorded once its notification arrives", stopped.Generation, later.Seq)
 			}
 			if tc.listed {
 				rig.client.mu.Lock()
@@ -346,7 +341,7 @@ func TestAStoppedRootsOwnTodoThatTheWorkflowsListingReadsFirstIsTheIssueWorkers(
 					t.Fatalf("the workflow's listing of %s: %v", backlogStopRoot, err)
 				}
 				rig.settle(t)
-				if got := readIssue(t, rig.w.pool, backlogStopRoot); !want(got) {
+				if got := readIssue(t, rig.w.pool, backlogStopRoot); !want(got, false) {
 					t.Fatalf("%s after the workflow's listing past its person's todo at %d and a later event at %d stands at %s/%s, Dispatch %s, sequence %d, "+
 						"generation %d, stopped by %q; %s", backlogStopRoot, todo.Seq, later.Seq, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq,
 						got.Generation, got.StoppedBy, wanted)
@@ -354,7 +349,7 @@ func TestAStoppedRootsOwnTodoThatTheWorkflowsListingReadsFirstIsTheIssueWorkers(
 			}
 			rig.receive(t, todo)
 			rig.receive(t, later)
-			if got := readIssue(t, rig.w.pool, backlogStopRoot); !want(got) {
+			if got := readIssue(t, rig.w.pool, backlogStopRoot); !want(got, true) {
 				t.Fatalf("%s after the notifications of its person's todo and the later event stands at %s/%s, Dispatch %s, sequence %d, generation %d, "+
 					"stopped by %q; %s", backlogStopRoot, got.Phase, got.Status, got.DispatchStatus, got.LastDispatchSeq, got.Generation, got.StoppedBy, wanted)
 			}
@@ -368,9 +363,10 @@ func TestAStoppedRootsOwnTodoThatTheWorkflowsListingReadsFirstIsTheIssueWorkers(
 // notification arrived, recorded it at that edit's sequence. A later listing level with that record,
 // the task admission's or the workflow's own, must still hand that todo to the issue worker
 // (listingHoldsStoppedTodo reads from the event that holds the root, unappliedTodoFrom): the root
-// resumes once, and nothing else would ever clear its stop. Only the newest own status move decides a
-// stopped root, so where the person moved it to backlog and back to todo again, the listing hands over
-// only that newest todo, and the root resumes at it. The control delivers the newest todo's
+// resumes once, and nothing else would ever clear its stop. Where the person moved it to backlog and
+// back to todo again, the listing hands over both todos, and the custody write's fold of the root's
+// own events (INFRA-3570 R36: stop, resume on a later todo, stop again) clears the stop on the todo
+// after the second backlog alone, so the root resumes at it. The control delivers that todo's
 // notification.
 func TestAStoppedRootsTodoRecordedAtItsOwnSequenceBeforeItAppliedIsHandedOverByALevelListing(t *testing.T) {
 	t.Parallel()
@@ -398,7 +394,7 @@ func TestAStoppedRootsTodoRecordedAtItsOwnSequenceBeforeItAppliedIsHandedOverByA
 		}{
 			{name: "recorded at the todo's own sequence"},
 			{name: "recorded at a later retitle's sequence", retitled: true},
-			{name: "only the newest own status move decides: recorded past a backlog and a second todo", retitled: true, stopped: true},
+			{name: "R36: stop again, then resume on the todo after the second backlog", retitled: true, stopped: true},
 		} {
 			t.Run(tc.name+", "+variant.name, func(t *testing.T) {
 				t.Parallel()
@@ -434,13 +430,12 @@ func TestAStoppedRootsTodoRecordedAtItsOwnSequenceBeforeItAppliedIsHandedOverByA
 	}
 }
 
-// TestOnlyTheNewestOwnStatusMoveDecidesAStoppedRootThatAListingShowsUnderANewParent: the person moved
-// the stopped root back to todo and then gave it a parent, and neither notification arrives, so a
-// listing is the first to see the parent. A reparent is no status move, so the todo is still the
-// root's newest own status move: each listing, the task admission's and the workflow's own, must hand
-// it to the issue worker, and the root resumes once at that todo. The control delivers the todo's
-// notification.
-func TestOnlyTheNewestOwnStatusMoveDecidesAStoppedRootThatAListingShowsUnderANewParent(t *testing.T) {
+// TestAStoppedRootResumesOnItsPersonsTodoThatAListingShowsUnderANewParent: the person moved the
+// stopped root back to todo and then gave it a parent, and neither notification arrives, so a listing
+// is the first to see the parent. A reparent is no stop (INFRA-3570 R36), so the todo still resumes
+// the root: each listing, the task admission's and the workflow's own, must hand it to the issue
+// worker, and the root resumes once at that todo. The control delivers the todo's notification.
+func TestAStoppedRootResumesOnItsPersonsTodoThatAListingShowsUnderANewParent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string

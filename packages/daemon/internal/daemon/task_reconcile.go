@@ -360,6 +360,7 @@ func (q *taskIssueQueue) wakeQueuedRootsAfterParentChange(ctx context.Context, a
 const (
 	todoBeforeHoldLine = "task custody: a todo no later than the event that holds the issue in its own log leaves the hold"
 	todoNotMoveLine    = "task custody: an event that is not the issue's own authorized move back to todo leaves the hold"
+	todoStoppedAgain   = "task custody: a stop of the root after its todo holds it again (R36), so the todo leaves the hold"
 )
 
 // provenHold is the event that holds an issue, by the sequence of that event in the issue's own log.
@@ -427,6 +428,47 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 		hold.seq = max(current.LastDispatchSeq, ownPark)
 	}
 	return hold, nil
+}
+
+// rootStopEvents reads key's own events from its Dispatch event log in the form workflow.RootStopAt
+// folds them (INFRA-3570 R36), where key is a root its own stop holds: a move to a parked status, the
+// removal of the Legion label or a close stops it, and an authorized move back to todo
+// (workflow.StoppedTodoEvent) resumes it. It reads nothing for another issue.
+func (q *taskIssueQueue) rootStopEvents(ctx context.Context, key string) ([]workflow.RootStopEvent, error) {
+	recorded, err := q.readTaskIssue(ctx, "read the root before reading the moves that stop and resume it", key)
+	if err != nil || recorded == nil || recorded.StoppedBy != key || !claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		return nil, err
+	}
+	log, err := q.work.dispatch.EventsAfter(ctx, key, 0)
+	if err != nil {
+		return nil, fmt.Errorf("read the event log of %s for the moves that stop and resume it: %w", key, err)
+	}
+	var events []workflow.RootStopEvent
+	for i, raw := range log {
+		var head struct {
+			ID   int64  `json:"id"`
+			Seq  int64  `json:"seq"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &head); err != nil {
+			return nil, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("read event %d of %d of %s: %w", i+1, len(log), key, err)}
+		}
+		switch head.Type {
+		case "issue.closed":
+			events = append(events, workflow.RootStopEvent{Seq: head.Seq, Stops: true})
+		case "issue.updated":
+			stored := func(context.Context, string, int64) (json.RawMessage, bool, error) { return raw, true, nil }
+			change, moved, err := intake.ReadTaskIssueLifecycle(ctx, stored,
+				intake.IssueHint{Issue: key, Kind: head.Type, Event: head.ID, Revision: head.Seq, Lifecycle: true})
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, workflow.RootStopEvent{Seq: head.Seq,
+				Stops:   change.Parked || change.RemovedLabel || moved.StatusChanged && moved.Status == record.DoneStatus,
+				Resumes: workflow.StoppedTodoEvent(*recorded, moved)})
+		}
+	}
+	return events, nil
 }
 
 func (q *taskIssueQueue) applyStopReached(ctx context.Context, hint intake.IssueHint, readEvent taskIssueEventRead) error {
@@ -1060,7 +1102,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		life := *event.Lifecycle
 		switch {
 		case life.Change.Resumed || life.Change.OwnTodo:
-			if !took {
+			if !took && !(held && local.StoppedBy == local.Key && claim.IsTreeRoot(local.Key, local.Tree) && local.TodoClearsHold(life.Hint.Revision)) {
 				continue
 			}
 			q.work.log.Info("issue worker: a move to todo the worker missed resumes at its own event the stop this read took", "issue", snapshot.Issue,
@@ -1188,6 +1230,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	var stoppedSources map[string][]string
 	var resumedSources []string
 	var existing provenHold
+	var rootStops []workflow.RootStopEvent
 	if stop && change.Parked {
 		closed, err := store.ReadOnly(ctx, q.work.pool, "read whether a parked issue was closed here", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			issue, err := q.work.records.Issue(ctx, tx, hint.Issue)
@@ -1217,6 +1260,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			return false, err
 		}
 		if existing, err = q.existingHoldOf(ctx, hint.Issue); err != nil {
+			return false, err
+		}
+		if rootStops, err = q.rootStopEvents(ctx, hint.Issue); err != nil {
 			return false, err
 		}
 	}
@@ -1296,10 +1342,18 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 				}
 				current.StopSeq = existing.seq
 			}
-			if superseded := current.SupersedesTodo(issue.Seq); superseded || !current.TodoClearsHold(issue.Seq) {
+			if !current.TodoClearsHold(issue.Seq) {
 				held, at := current.StoppedBy, current.StopSeq
 				pg.OnCommit(ctx, func() {
-					q.work.log.Info(todoBeforeHoldLine, "issue", hint.Issue, "todo", issue.Seq, "stopped_by", held, "stop_seq", at, "superseded", superseded)
+					q.work.log.Info(todoBeforeHoldLine, "issue", hint.Issue, "todo", issue.Seq, "stopped_by", held, "stop_seq", at)
+				})
+				return nil
+			}
+			if current.StoppedBy == current.Key && claim.IsTreeRoot(current.Key, current.Tree) &&
+				!workflow.TodoResumesRoot(rootStops, current.StopSeq, issue.Seq) {
+				at, later := current.StopSeq, workflow.RootStopAt(rootStops, current.StopSeq).Hold
+				pg.OnCommit(ctx, func() {
+					q.work.log.Info(todoStoppedAgain, "issue", hint.Issue, "todo", issue.Seq, "stop_seq", at, "later_stop_seq", later)
 				})
 				return nil
 			}

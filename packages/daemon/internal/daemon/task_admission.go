@@ -412,10 +412,11 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 }
 
 // listingHoldsStoppedTodo reads the stopped issue's own events up to upTo that the issue worker has not
-// taken: its stop notices, and the authorized todo that clears its hold. Only the newest own status
-// move decides a stopped issue, so it offers that todo only when no later status move up to upTo
-// supersedes it. It reads from the event that holds the issue when the record shows todo
-// (unappliedTodoFrom), so a listing level with the record still hands that todo over.
+// taken: its stop notices, and each authorized todo after the event that holds it. It judges none of
+// them: the issue worker's custody write decides which todo clears the stop, for a root by the fold of
+// its own events (workflow.RootStopAt, INFRA-3570 R36). It reads from the event that holds the issue
+// when the record shows todo (unappliedTodoFrom), so a listing level with the record still hands that
+// todo over.
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
 	if recorded.StoppedBy == "" {
 		return nil, nil
@@ -447,11 +448,8 @@ func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded 
 		switch issue := entry.issue; {
 		case notice:
 			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: entry.id, Revision: entry.seq})
-		case issue != nil && issue.StatusChanged:
-			events = slices.DeleteFunc(events, func(event intake.IssueHint) bool { return event.Lifecycle })
-			if (recorded.StopSeq == 0 || recorded.TodoClearsHold(entry.seq)) && workflow.StoppedTodoEvent(recorded, *issue) {
-				events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: issue.Type, Event: entry.id, Revision: entry.seq, Lifecycle: true})
-			}
+		case issue != nil && (recorded.StopSeq == 0 || recorded.TodoClearsHold(entry.seq)) && workflow.StoppedTodoEvent(recorded, *issue):
+			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: issue.Type, Event: entry.id, Revision: entry.seq, Lifecycle: true})
 		}
 	}
 	return w.untakenEvents(ctx, events)
