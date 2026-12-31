@@ -158,8 +158,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		cluster      string
 	}{
 		{name: "first_import", delivery: true},
-		// The boot found the release restart unfinished: its wake goes through the supervisor, which posts it again
-		// while the import is pending, and the real import then ends the captured launch.
 		{name: "boot_wake_of_an_unfinished_release_restart", delivery: true, bootWake: true},
 		{name: "continuation", continuation: true, delivery: true},
 		{name: "live_first_import_after_same_session_advances", live: "advanced"},
@@ -170,7 +168,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "live_continuation_after_another_session_takes_the_claim", continuation: true, live: "replaced"},
 		{name: "live_first_import_after_the_claim_fell_behind_the_captured_generation", live: "behind"},
 		{name: "live_continuation_after_the_claim_fell_behind_the_captured_generation", continuation: true, live: "behind"},
-		// A run's claim may be any role's: the import ends the captured launch of whichever claim moved on.
 		{name: "worker_live_first_import_after_same_session_advances", worker: true, live: "advanced"},
 		{name: "worker_live_first_import_after_another_session_takes_the_claim", worker: true, live: "replaced"},
 		{name: "worker_live_continuation_after_same_session_advances", worker: true, continuation: true, live: "advanced"},
@@ -198,10 +195,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "left_sandbox", unproved: "left"},
 		{name: "left_sandbox_without_release_mark", unproved: "left_unmarked"},
 		{name: "earlier_generation", unproved: "earlier"},
-		// The release listed the claim it stopped and deleted the Sandbox, but the claim no longer holds the release's
-		// mark, so the release's evidence no longer speaks for its process.
 		{name: "deleted_sandbox_after_the_claim_lost_its_release_mark", unproved: "unmarked"},
-		// The issue left the workflow, so the claim is over: the import ends no process of an over claim.
 		{name: "deleted_sandbox_of_an_over_claim", delivery: true, over: "claim"},
 		{name: "deleted_sandbox_of_a_claim_the_store_marks_over", delivery: true, over: "stored"},
 	} {
@@ -235,7 +229,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			}
 			owner.TreeEpoch = lifetime.Epoch
 			if tc.admission == "" {
-				// A project release frees no admission slot, so the issue keeps the slot it ran with.
 				if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, owner.Issue); err != nil {
 					t.Fatal(err)
 				}
@@ -255,7 +248,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				if tc.live == "behind" {
 					current.Generation = owner.Generation - 1
 				}
-				// The live process works in the task's repository, so the roster can give it the task.
 				working := ghrepo.MustParse(repository)
 				current.WorkingRepository = &working
 				if tc.live == "replaced" {
@@ -263,14 +255,11 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				}
 			}
 			if tc.refused {
-				// A release restart that custody refused before it started a process advanced the generation and
-				// requeued the released claim on its kept session (supervise's requeueReleaseRestart).
 				current.Generation++
 			}
 			const probe = 7 * time.Second
 			clock := &heldClock{}
 			if tc.bootWake {
-				// The boot requeued the unfinished release restart and still owes its relaunch (ReleaseUnfinishedLaunch).
 				current.BootRelaunchOwed = true
 				r.sup.deps.Clock, r.sup.deps.Timeouts.Probe = clock, probe
 			}
@@ -284,7 +273,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				if _, err := st.PutClaimAndDelivery(ctx, current, delivery); err != nil {
 					t.Fatal(err)
 				}
-				// The legacy capture is to_jsonb of the pending_task_deliveries row, so the delivery's key is delivery_id.
 				deliveries = fmt.Sprintf(`, "deliveries":[{"delivery_id":%q,"claim_token":%q,"role":"implementer",
 					"generation":1,"entry":7,"plan_task":"build"}]`, deliveryID, owner.Token)
 			}
@@ -295,7 +283,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			if tc.bootWake && !machine.Claim().BootRelaunchOwed {
 				t.Fatalf("the premise: the boot owes the relaunch of %s: %+v", owner.Token, machine.Claim())
 			}
-			// supervisorDrained waits until the supervisor decided each event posted to the claim before it.
 			supervisorDrained := func() {
 				done := make(chan struct{})
 				r.sup.drained(owner.Token, done)
@@ -469,9 +456,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				log: quietLogger(), outbox: &outbox{supervisor: r.sup}}
 			w.overSupervisor.Store(r.sup)
 			starts := func() int { return len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")) }
-			// The Dispatch state the roster pass reads, with the plan Dispatch returns beside it. The release's forecast
-			// of the next boot reads the same state, and says the boot starts the architect only where the roster's
-			// pass over it does.
 			task := dispatch.WorkflowTask{ID: "build", Role: "implementer", Agent: "owner", Repository: repository}
 			slot := dispatch.WorkflowTaskSlot{ID: task.ID, Key: "build", TeamRun: team, Attempt: custodyTestAttempt, LaunchReady: true,
 				ReadinessRevision: 6}
@@ -492,7 +476,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				return forecast.starts(owner.Token)
 			}
 			if tc.over != "" {
-				// A queued claim of an issue that left the workflow is over (claims_over_in).
 				if _, err := st.Pool().Exec(ctx, `update issues set status = 'done' where key = $1`, owner.Issue); err != nil {
 					t.Fatal(err)
 				}
@@ -658,7 +641,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				t.Fatalf("the completed release did not record the exact old launch ended: %+v, found %t, %v", old, found, err)
 			}
 			if tc.release != "" {
-				// The release took back the delivery's confirmation and kept it, so only the import's binding retires it.
 				stored, found, err := st.ReadClaim(ctx, owner.Token)
 				if err != nil || !found || stored.Pending == nil || stored.Pending.ID != deliveryID || stored.Pending.TaskLaunch == nil ||
 					*stored.Pending.TaskLaunch != old.TaskLaunch || stored.Pending.TaskLaunchProof != old.TaskLaunchProof {
@@ -676,7 +658,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					t.Fatalf("the release must forecast the roster's start of the imported architect: %t, %q", boots, unknown)
 				}
 			case "waits":
-				// Admission decides when the issue gets a slot, so only it can tell whether the boot starts the architect.
 				if boots || !strings.Contains(unknown, "admission") {
 					t.Fatalf("the release must report the start of an architect whose issue waits for admission as not known: %t, %q", boots, unknown)
 				}
@@ -685,7 +666,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					t.Fatalf("the release forecasts a start of the architect of an issue admission does not hold: %t, %q", boots, unknown)
 				}
 			}
-			// The task roster's pass over the issue, as the boot runs it.
 			if err := w.applyTaskSnapshot(ctx, snapshot, nil, nil); err != nil {
 				t.Fatalf("resume the imported native task: %v", err)
 			}
@@ -793,8 +773,6 @@ func recordDeletedImportSandbox(t *testing.T, st *store.Store, rig *issueRig, li
 	}
 }
 
-// recordLaterSandboxDeletion records an operator's second release after the first one left the issue's
-// Sandbox: the queued architect is in no later stop set, so the later result lists only the deleted Sandbox.
 func recordLaterSandboxDeletion(t *testing.T, st *store.Store, project, issue string, started, finished, ended time.Time) {
 	t.Helper()
 	ctx := t.Context()
@@ -850,7 +828,6 @@ func (c *releasedImportRosterClient) ConfirmTaskLaunch(ctx context.Context, issu
 	return report.Confirmation{Placement: c.placement, ReportWriteRoute: report.DurableWriteRoute}, nil
 }
 
-// releasedImportForecastClient answers the release's forecast with the Dispatch state the roster pass reads.
 type releasedImportForecastClient struct {
 	*releasedImportRosterClient
 	snapshot dispatch.WorkflowSnapshot

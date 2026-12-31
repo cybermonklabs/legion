@@ -199,8 +199,6 @@ func (w *workflowRuntime) completeTaskImportArchitect(ctx context.Context, issue
 	})
 }
 
-// errReleasedImportWaits is the wait of a task import for the end of a released architect's captured process, which
-// only a release's evidence can prove.
 var errReleasedImportWaits = errors.New("the task import waits for the end of a released claim's process")
 
 func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, generation uint64) (store.ReleaseEnd, error) {
