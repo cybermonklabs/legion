@@ -260,7 +260,7 @@ func (s *Service) LoginState() LoginState {
 // does not end.
 func (s *Service) LoginReady() error {
 	now := s.clock.Now
-	if s.loginReadyNow != nil {
+	if false && s.loginReadyNow != nil {
 		now = s.loginReadyNow
 	}
 	return s.login.ready(now(), s.hub.refusedKey())
