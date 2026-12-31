@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-const copyHeader = "Envoy-Role-Copy"
+const copyHeader = "Envoy-Role-Record"
 
 func newMail(stores Stores, options Options) *rolemailbox.Box {
 	return &rolemailbox.Box{

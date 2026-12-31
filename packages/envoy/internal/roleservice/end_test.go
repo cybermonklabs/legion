@@ -300,7 +300,7 @@ func TestACopyThatCannotBeDecodedFailsNoPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	for id, bad := range map[string]rolemailbox.Copy{
-		"1": {Meta: map[string]string{"Envoy-Role-Copy": `{"v":2}`}, Body: good.Body}, "2": {Body: good.Body}, "3": {Meta: good.Meta, Body: []byte("no JSON")},
+		"1": {Meta: map[string]string{"Envoy-Role-Record": `{"v":2}`}, Body: good.Body}, "2": {Body: good.Body}, "3": {Meta: good.Meta, Body: []byte("no JSON")},
 	} {
 		if err := s.world.Mail.Put(t.Context(), box+strings.Repeat(id, 64), bad.Meta, bad.Body); err != nil {
 			t.Fatal(err)
