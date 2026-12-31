@@ -16,11 +16,11 @@ type finishingCall struct {
 
 var finishingCalls = []finishingCall{
 	{"Select", func(ctx context.Context, n *Names, _ *harness) (*Deletion, error) {
-		sel, err := n.Select(ctx, "ses-1", nil)
+		sel, err := n.Select(ctx, "ses-1")
 		return sel.Deleted, err
 	}},
 	{"Select with a create", func(ctx context.Context, n *Names, h *harness) (*Deletion, error) {
-		sel, err := n.Select(ctx, "ses-1", h.server.create("ses-1"))
+		sel, err := n.SelectCreating(ctx, "ses-1", h.server.create("ses-1"))
 		return sel.Deleted, err
 	}},
 	{"SelectExisting", func(ctx context.Context, n *Names, h *harness) (*Deletion, error) {

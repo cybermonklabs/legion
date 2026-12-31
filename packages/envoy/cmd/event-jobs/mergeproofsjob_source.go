@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/codesurvival"
 )
 
@@ -48,8 +49,7 @@ func readMergeProofSources(path string) ([]mergeProofSource, error) {
 	for i, source := range sources {
 		_, name, _ := strings.Cut(source.Repository, "/")
 		if !mergeProofRepositoryName.MatchString(source.Repository) || name == "." || name == ".." || source.RepositoryID == 0 ||
-			!strings.HasPrefix(source.DefaultRef, "refs/heads/") || !proofObjectID(source.WalkFromExclusive) ||
-			strings.ToLower(source.WalkFromExclusive) != source.WalkFromExclusive {
+			!strings.HasPrefix(source.DefaultRef, "refs/heads/") || !commitid.Valid(source.WalkFromExclusive) {
 			return nil, fmt.Errorf("invalid staged source binding at position %d", i+1)
 		}
 		key := strings.ToLower(source.Repository)
@@ -93,18 +93,14 @@ func (j *mergeProofsJob) readProofRange(ctx context.Context, source mergeProofSo
 	if err != nil {
 		return mergeProofRange{}, fmt.Errorf("read the last successful git-facts run: %w", err)
 	}
-	if !proofObjectID(last.Tip) {
+	if !commitid.Valid(last.Tip) {
 		return mergeProofRange{}, errors.New("git-facts has no valid successful tip for the staged repository")
 	}
 	dir := filepath.Join(j.workDir, "merge-proofs-clones", strconv.FormatUint(source.RepositoryID, 10)+".git")
-	if _, err := os.Stat(filepath.Join(dir, "HEAD")); errors.Is(err, os.ErrNotExist) {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return mergeProofRange{}, err
-		}
-		if _, err := j.git.gitOutput(ctx, dir, "init", "--quiet", "--bare"); err != nil {
-			return mergeProofRange{}, err
-		}
-	} else if err != nil {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return mergeProofRange{}, err
+	}
+	if err := j.git.keepClone(ctx, source.Repository, dir, commitid.FormatName(source.WalkFromExclusive)); err != nil {
 		return mergeProofRange{}, err
 	}
 	const localRef = "refs/merge-proofs/default"
