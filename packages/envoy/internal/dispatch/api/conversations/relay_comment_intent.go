@@ -15,7 +15,6 @@ import (
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -117,7 +116,6 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	state := relayAttemptState{
 		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, anyPrivate: anyPrivate,
-		foundNobody: attempt.ResolveError != nil && attempt.SessionID == nil,
 	}
 	switch {
 	case commentDeleted:
@@ -127,7 +125,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	case documentGone:
 		state.refuseReason = undeliverableDocumentGone
 	case deliveredLater:
-		state.refuseReason = mentionSupersededText(state.nothingLeft(c.Intent))
+		state.refuseReason = mentionSupersededText(state.firstTried == nil)
 		c.superseded = true
 	}
 	return state, nil
@@ -160,9 +158,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	if c.throughRoleService {
 		kept, resolveError = target.naming(core.Deref(c.read.SessionID)), nil
 	}
-	intent := c.Intent
-	intent.FirstTriedAt, intent.FoundNobody = state.firstTried, state.foundNobody
-	recorded, renewed, held, err := (&Server{Server: c.S}).RecordCommentIntentResolution(ctx, intent, comment, kept, state.claim, resolveError)
+	recorded, renewed, held, err := (&Server{Server: c.S}).RecordCommentIntentResolution(ctx, c.Intent, comment, kept, state.claim, resolveError)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
@@ -327,9 +323,6 @@ func (c *CommentRelay) endUnreadable(ctx context.Context, tx pgx.Tx, failure str
 	return state, lastError, err
 }
 
-// RecordCommentIntentResolution records on the attempt what the listener said of target. Beside a read that found
-// nobody, an earlier try that Dispatch stopped during its send would read as one that sent nothing
-// (rolesend.EarlierCause), so its cause is written with that read.
 func (s *Server) RecordCommentIntentResolution(
 	ctx context.Context,
 	intent model.DeliveryIntent,
@@ -364,12 +357,6 @@ func (s *Server) RecordCommentIntentResolution(
 	}
 	if err != nil {
 		return model.CommentDelivery{}, claim, false, err
-	}
-	if cause := rolesend.EarlierCause(intent); resolveError != nil && cause != "" && core.Deref(intent.LastError) == "" && routeRole(intent.Target) != "" {
-		if _, err := tx.Exec(ctx, `update delivery_intents set last_error = $2 where id = $1 and state = 'pending' and nullif(last_error, '') is null`,
-			intent.ID, cause); err != nil {
-			return model.CommentDelivery{}, claim, false, err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.CommentDelivery{}, claim, false, err

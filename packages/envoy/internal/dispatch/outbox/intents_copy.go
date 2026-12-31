@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -42,7 +43,8 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 //     hold, where it names nobody or goes through the role service - returns errIntentCopyWaits, so
 //     the copy waits for the mention's outcome rather than going under the event's own key;
 //   - if an attempt of a role's mention of this event (ofEventSQL) had a try whose answer was lost
-//     (mayHaveArrived), returns that mention's key, whichever session the attempt names now;
+//     (mayHaveArrived), returns that mention's key, whichever session the attempt names now, and of
+//     several the key of the one that sessionID most likely has (settledMention.beats);
 //   - if, of the attempts it read that are of this event, the newest for one of those
 //     mentions failed - one naming sessionID, one of a session:<sessionID> target, or one of a role
 //     that names no session - returns the key under which sessionID got that mention
@@ -66,12 +68,12 @@ func decidePostIntentCopy(
 	}
 	seenOfEvent := map[string]bool{}
 	taken, pending := false, false
-	var lost, failed mentionAttempt
+	var lost, failed settledMention
 	for _, read := range attempts {
 		comes, err := keptMentionComesTo(ctx, deps, read, sessionID)
 		taken, pending = taken || comes, pending || err != nil
-		if read.mayHaveArrived && read.ofEvent && (lost.target == "" || read.target < lost.target) {
-			lost = read.mentionAttempt
+		if read.mayHaveArrived && read.ofEvent {
+			lost = lost.orBetter(read.settledFor(sessionID, mentionLost))
 		}
 		if read.state == model.DeliveryStatePending && copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
 			pending = true
@@ -84,8 +86,8 @@ func decidePostIntentCopy(
 		}
 		if read.ofEvent && !seenOfEvent[read.target] {
 			seenOfEvent[read.target] = true
-			if read.state == model.DeliveryStateFailed && (failed.target == "" || read.target < failed.target) {
-				failed = read.mentionAttempt
+			if read.state == model.DeliveryStateFailed {
+				failed = failed.orBetter(read.settledFor(sessionID, mentionFailed))
 			}
 		}
 	}
@@ -219,6 +221,9 @@ func keptMentionComesTo(ctx context.Context, deps Deps, read intentCopyAttempt, 
 	}
 	resolved, err := copyHolder(ctx, deps, role)
 	if err != nil {
+		if resolved.Holder != "" && resolved.Holder != sessionID {
+			return false, nil
+		}
 		return false, err
 	}
 	lacksMode := resolved.Entry.UpdatedAt != 0 && !slices.Contains(resolved.Entry.Capabilities, read.sentAs)
@@ -274,7 +279,8 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // role lookup keeps failing would hold every session's copy - and the owner's later events to
 // those sessions - for as long as the intent retries (model.DeliveryIntent.RetryDeadline).
 //
-// A role whose holder cannot be read may be held by sessionID, so the copy waits.
+// A role whose holder cannot be read may be held by sessionID, so the copy waits. For the role service it is
+// enough that the claim names another holder, though that one's session cannot be read.
 //
 // Through the listener an attempt that names another session goes to that one, and the holder's copy does not
 // wait for it. The role service takes every pending attempt to whoever holds the role by then. So the present
@@ -297,7 +303,7 @@ func copyWaitsForIntentAttempt(
 		return false
 	}
 	resolved, err := copyHolder(ctx, deps, role)
-	return err != nil || resolved.Holder == sessionID
+	return resolved.Holder == sessionID || err != nil && (resolved.Holder == "" || deps.RoleSender == nil)
 }
 
 // decideIntentCopy evaluates D4's rule for one send of a copy of an event whose comment has
@@ -369,9 +375,9 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 //     (ofEventSQL). holder gets the key of a role's mention of the event whose answer was lost too,
 //     whoever that mention named in the end (mayHaveArrived), but for one that is kept and comes to
 //     holder (keptMentionComesTo). A delivered mention beats one whose
-//     answer was lost, that one a failed one, and of two of one kind the lowest target
-//     wins (settledMention.beats). The session that claims the role next drops the copy when its
-//     host already holds that mention.
+//     answer was lost, that one a failed one, of two whose answer was lost the one that names the
+//     session, and else the lowest target wins (settledMention.beats). The session that claims the
+//     role next drops the copy when its host already holds that mention.
 //
 // A mention that is kept for another role does not hold the copy back. holder may never be back, so the copy
 // goes for role's next holder. And kept mail has an order within one role alone, so the copy does not go under
@@ -384,22 +390,15 @@ func decideRoleIntentCopy(
 	if err != nil {
 		return false, nil, err
 	}
-	settledKeys = map[string]string{}
 	chosen := map[string]settledMention{}
 	choose := func(session string, read intentCopyAttempt, outcome mentionOutcome) {
-		settled := settledMention{target: read.target, outcome: outcome}
-		if current, ok := chosen[session]; !ok || settled.beats(current) {
-			chosen[session], settledKeys[session] = settled, read.heldKey(deps, commentID, session)
-		}
+		chosen[session] = chosen[session].orBetter(read.settledFor(session, outcome))
 	}
 	pending := false
 	for _, read := range attempts {
 		taken := model.DeliveryTaken(read.state)
 		if taken && (read.target == "role:"+role || holder != "" && read.sessionID != nil && *read.sessionID == holder) {
 			return true, nil, nil
-		}
-		if read.sessionID == nil && holder != "" && read.target == "role:"+role && read.state == model.DeliveryStateFailed {
-			read.sessionID = &holder
 		}
 		pending = pending || read.state == model.DeliveryStatePending && read.goesBeforeTheCopy() && !read.abandoned
 		if holder != "" && read.mayHaveArrived && read.ofEvent {
@@ -408,6 +407,9 @@ func decideRoleIntentCopy(
 			if !comes {
 				choose(holder, read, mentionLost)
 			}
+		}
+		if read.sessionID == nil && holder != "" && read.target == "role:"+role && read.state == model.DeliveryStateFailed {
+			read.sessionID = &holder
 		}
 		switch {
 		case read.sessionID == nil:
@@ -419,6 +421,10 @@ func decideRoleIntentCopy(
 	}
 	if pending {
 		return false, nil, errIntentCopyWaits
+	}
+	settledKeys = map[string]string{}
+	for session, settled := range chosen {
+		settledKeys[session] = settled.heldKey(deps, commentID, session)
 	}
 	return false, settledKeys, nil
 }
@@ -433,19 +439,43 @@ const (
 	mentionFailed
 )
 
+// settledMention is an attempt whose mention one session has, or may have. distance is for a mention whose answer
+// was lost, and says how far its attempt is from naming that session: 0 where it does, 1 where it names nobody,
+// since Dispatch stopped before it could, and 2 where it names another one.
 type settledMention struct {
-	target  string
-	outcome mentionOutcome
+	mentionAttempt
+	outcome  mentionOutcome
+	distance int
+}
+
+func (a intentCopyAttempt) settledFor(session string, outcome mentionOutcome) settledMention {
+	settled := settledMention{mentionAttempt: a.mentionAttempt, outcome: outcome}
+	switch {
+	case outcome != mentionLost:
+	case a.sessionID == nil:
+		settled.distance = 1
+	case *a.sessionID != session:
+		settled.distance = 2
+	}
+	return settled
+}
+
+// orBetter is m, or next where m is none yet or next beats it.
+func (m settledMention) orBetter(next settledMention) settledMention {
+	if m.target == "" || next.beats(m) {
+		return next
+	}
+	return m
 }
 
 // beats reports whether this mention names the session's settled key in place of current. A
 // mention that delivered wins: its key is the one that session's host claimed when the send landed.
 // One whose answer was lost may have landed, while the key of a mention that never landed is one no
-// host has claimed. Of two mentions of one kind the lowest target wins, so one reading of a comment names
-// one key per session.
+// host has claimed. After two lost answers the session has the mention, if at all, under the key of the attempt
+// that names it, or that a stop kept from naming anybody. Of two mentions that are alike in this the lowest
+// target wins, so one reading of a comment names one key per session.
 func (m settledMention) beats(current settledMention) bool {
-	if m.outcome != current.outcome {
-		return m.outcome < current.outcome
-	}
-	return m.target < current.target
+	return cmp.Or(
+		cmp.Compare(m.outcome, current.outcome), cmp.Compare(m.distance, current.distance), strings.Compare(m.target, current.target),
+	) < 0
 }

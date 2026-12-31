@@ -333,6 +333,65 @@ func TestALostSendIsStillKnownAfterAReadThatFailedAndASecondStop(t *testing.T) {
 	}
 }
 
+// At listener a try can end before any send. Dispatch stops right before it records such a try: the row tells
+// why it sent nothing, and nobody is told that a session may have the post.
+func TestAStopAfterATryThatSentNothingKeepsItsCause(t *testing.T) {
+	t.Parallel()
+	const session = "session:s-unknown"
+	for _, row := range []struct {
+		name, target string
+		read         http.HandlerFunc
+		cause        string
+		settles      bool
+	}{
+		{"the holder lacks the mode", "role:" + servedRole, holds(roleHolder, "aside"), "does not advertise steer", true},
+		{"the read of the holder fails", "role:" + servedRole, readFails, "the role store does not answer", false},
+		{"nobody holds the role", "role:" + servedRole, nobodyHolds, "no holder for role", false},
+		{"a post for a session, which can still be queued", session, nobodyHolds, "", false},
+	} {
+		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+			t.Run(row.name+", "+kind, func(t *testing.T) {
+				t.Parallel()
+				rig := newRoleSendRig(t)
+				listener := rig.atListener(t, rig.reads.url)
+				post := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, row.target).Post
+				rig.reads.set(row.read)
+
+				running, stop := context.WithCancel(t.Context())
+				defer stop()
+				fence := model.Fence{FenceHooks: model.FenceHooks{OnAnswered: stop}}
+				if _, err := api.ServerBackgroundForTest(listener).RelayIntent(running, testserver.IntentOfPost(t, rig.database, post.ID), nil, fence); err == nil {
+					t.Fatal("the relay that stopped before its record answered, want its stop")
+				}
+				stopped := testserver.IntentOfPost(t, rig.database, post.ID)
+				if got := core.DerefForTest(stopped.LastError); stopped.FirstTriedAt == nil || !strings.Contains(got, row.cause) || (got == "") != (row.cause == "") {
+					t.Fatalf("after the stop the intent was tried at %v with the cause %q, want a try with %q", stopped.FirstTriedAt, got, row.cause)
+				}
+				if row.target == session {
+					return
+				}
+
+				requireRelayed(t, listener, post.ID)
+				if intent := testserver.IntentOfPost(t, rig.database, post.ID); (intent.State != model.IntentPending) != row.settles {
+					t.Fatalf("after the next try the intent is %+v, want it settled: %t", intent, row.settles)
+				}
+				if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != 0 {
+					t.Errorf("the undelivered comments are %q, want none for a try that ends or goes on by the listener's refusal", comments)
+				}
+				if row.settles {
+					return
+				}
+				rig.exec(t, `update delivery_intents set created_at = created_at - interval '73 hours', first_tried_at = first_tried_at - interval '73 hours' where post_id = $1`, post.ID)
+				rig.exec(t, `update `+kind+`_deliveries set created_at = created_at - interval '73 hours' where `+kind+`_id = $1`, post.ID)
+				requireRelayed(t, listener, post.ID)
+				if comments := apitest.UndeliveredComments(t, rig.database); len(comments) != 1 || strings.Contains(comments[0], "does not know") {
+					t.Errorf("once its time has run out the undelivered comments are %q, want one that says that it did not arrive", comments)
+				}
+			})
+		}
+	}
+}
+
 // At listener an attempt names the session before its send goes to it, so that session may have the post, and
 // an answer of the role's next holder does not take its right to reply.
 func TestAtListenerAPendingAttemptKeepsItsName(t *testing.T) {

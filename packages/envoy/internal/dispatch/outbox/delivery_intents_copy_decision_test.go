@@ -259,6 +259,9 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 		{name: "through the role service, the lost answer comes before the holder's failed mention", sender: through, holder: holder,
 			mentions: []mention{{"role:a-failed", holder, "failed"}, {other, session, "sent"}}, arrange: lostAnswer, want: unsent,
 			keys: map[string]string{session: rolesKey[session], holder: rolesKey[session]}},
+		{name: "through the role service, of two lost answers the holder has the mention of the attempt that names it", sender: through, holder: holder,
+			mentions: []mention{{other, holder, "failed"}, {other, session, "sent"}}, arrange: twoLostAnswers, want: unsent,
+			keys: map[string]string{session: rolesKey[session] + ":2", holder: rolesKey[session]}},
 		{name: "through the role service, the lost answer is of a mention of another event", sender: through, holder: holder,
 			mentions: []mention{{other, session, "sent"}}, want: unsent, keys: rolesKey,
 			arrange: lostAnswerOfAnother},
@@ -342,7 +345,6 @@ const (
 	lostAndTriedAgain = `update delivery_intents set first_tried_at = now(), last_error = '` + rolesend.UnconfirmedCause + `' where post_id = $1`
 	tryIsUndone       = `update delivery_intents set first_tried_at = null where post_id = $1`
 	tryTookNothing    = `update delivery_intents set first_tried_at = now(), last_error = 'Envoy did not take it' where post_id = $1`
-	tryFoundNobody    = `with tried as (update delivery_intents set first_tried_at = now() where post_id = $1) update comment_deliveries set resolve_error = 'no holder' where comment_id = $1`
 	keptForItsRole    = `with kept as (update delivery_intents set first_tried_at = now(), state = 'queued' where post_id = $1) update comment_deliveries set state = 'queued' where comment_id = $1`
 	retriedAsBtw      = `update comment_deliveries set delivery = 'btw' where comment_id = $1`
 	mentionedAsBtw    = `update comment_mentions set delivery = 'btw' where comment_id = $1`
@@ -379,21 +381,26 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		{name: "beside a mention of the reader that failed", mentions: []mention{{"role:a-failed", reader, "failed"}, {other, next, "sent"}}, arrange: lostAnswer, key: keyOf(other)},
 		{name: "beside a mention that the reader got", mentions: []mention{{other, next, "sent"}, {"role:z-read", reader, "sent"}}, arrange: lostAnswer, skip: true},
 		{name: "of another event's mention", mentions: []mention{{other, next, "sent"}}, arrange: lostAnswerOfAnother},
+		{name: "of two lost answers, the one of the attempt that names the reader", mentions: []mention{{other, reader, "failed"}, {other, next, "sent"}}, arrange: twoLostAnswers, key: keyOf(other)},
+		{name: "of two lost answers, the one of the attempt that a stop left without a name", mentions: []mention{{other, "", "failed"}, {other, next, "sent"}}, arrange: twoLostAnswers, key: keyOf(other)},
+		{name: "of two lost answers for another session, the newest", mentions: []mention{{other, next, "failed"}, {other, next, "sent"}}, arrange: twoLostAnswers, key: keyOf(other) + ":2"},
 		{name: "of two mentions", mentions: []mention{{"role:a", next, "sent"}, {"role:B", next, "sent"}}, arrange: twoLostAnswers, key: keyOf("role:B")},
 		{name: "a process stopped during the send", mentions: onItsWay, arrange: tryBegins, key: keyOf(other)},
 		{name: "a process stopped during the send, and the next try reached another session", mentions: onItsWay, arrange: tryBegins, meanwhile: lostThenToNext, key: keyOf(other)},
 		{name: "within the batch's read a try loses its answer, and the next one begins", mentions: onItsWay, meanwhile: lostAndTriedAgain, key: keyOf(other)},
-		{name: "a process stopped after a try that found nobody to send to", mentions: onItsWay, arrange: tryFoundNobody},
 		{name: "the role service keeps the mention for the reader's role", mentions: onItsWay, meanwhile: keptForItsRole, holds: true, skip: true},
 		{name: "none: the role service keeps the mention for the reader's role, and the reader lacks its mode", mentions: onItsWay, meanwhile: keptForItsRole, holds: true, takes: []string{"btw"}},
 		{name: "none: a Retry in a mode that the reader lacks is kept for the reader's role", mentions: onItsWay, arrange: retriedAsBtw, meanwhile: keptForItsRole, holds: true, takes: []string{"steer"}},
 		{name: "a Retry in a mode that the reader takes is kept for the reader's role", mentions: onItsWay, arrange: mentionedAsBtw, meanwhile: keptForItsRole, holds: true, takes: []string{"steer"}, skip: true},
-		{name: "not decided: the role service keeps the mention for the reader's role, and the reader's record does not answer", mentions: onItsWay, meanwhile: keptForItsRole, holds: true, unread: true},
+		{name: "not decided: the role service keeps the mention for the reader's role, and the reader's record does not answer", mentions: onItsWay, meanwhile: keptForItsRole, holds: true, unread: true, waits: true},
 		{name: "none: the role service keeps the mention for another session's role", mentions: onItsWay, meanwhile: keptForItsRole},
 		{name: "not decided: the answer of a try for another session was lost, and the next one goes to the reader, which holds the role now", mentions: []mention{{other, next, "pending"}}, arrange: lostAnswer, holds: true, waits: true},
 		{name: "not decided: a try for another session took nothing, and the next one goes to the reader, which holds the role now", mentions: []mention{{other, next, "pending"}}, arrange: tryTookNothing, holds: true, waits: true},
 		{name: "the answer of a try for another session was lost, and the next one goes to that session", mentions: []mention{{other, next, "pending"}}, arrange: lostAnswer, key: keyOf(other)},
 		{name: "none: at listener a try goes to another session, which its attempt names, though the reader holds the role now", mentions: []mention{{other, next, "pending"}}, arrange: lostAnswer, holds: true, atListener: true},
+		{name: "none: the mention is on its way to another session, which holds the role, and that session's record does not answer", mentions: onItsWay, unread: true},
+		{name: "none: the role service keeps the mention for another session, whose record does not answer", mentions: onItsWay, meanwhile: keptForItsRole, unread: true},
+		{name: "not decided: at listener the record of the role's holder does not answer", mentions: onItsWay, unread: true, atListener: true, waits: true},
 		{name: "none: the first try is on its way", mentions: onItsWay, meanwhile: tryBegins},
 		{name: "none: a try is on its way after one that took nothing", mentions: onItsWay, arrange: tryTookNothing, meanwhile: tryBegins},
 		{name: "none: within the batch's read the intent pass makes a first try and undoes it", mentions: onItsWay, arrange: tryBegins, meanwhile: tryIsUndone},
@@ -446,7 +453,7 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 				want = errIntentCopyWaits
 			}
 			if row.unread {
-				sessions.err, want = errors.New("the session's record does not answer"), errIntentCopyWaits
+				sessions.err = errors.New("the session's record does not answer")
 			}
 			deps := Deps{Store: database, RoleSender: &toldRoles{}, RoleClaims: holders, Sessions: sessions}
 			if row.atListener {

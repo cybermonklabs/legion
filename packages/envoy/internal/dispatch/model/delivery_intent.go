@@ -66,7 +66,8 @@ type DeliveryIntent struct {
 	// a first try and no send. The listener take-over window is counted from it, which an intent
 	// held behind an earlier event of its owner reaches long after its creation.
 	FirstTriedAt *time.Time
-	// LastError is the text of the relay's last failed try, nil while none failed.
+	// LastError is the text of the relay's last failed try, nil while none failed. In a role's intent that was
+	// tried, nil means that a send began and nothing was recorded after it (rolesend.EarlierCause).
 	LastError *string
 	// CreatedAt is when the write committed the intent, and SettledAt when the relay settled it.
 	CreatedAt time.Time
@@ -75,8 +76,7 @@ type DeliveryIntent struct {
 	// when it selects an intent. The relay decides expiry from the first-try time its claim returns,
 	// since an unsent try may have cleared the time the selection read. The relay also sets it when
 	// it cannot decode the intent's post, attempt or event IntentMaxRetryAge after its commit.
-	PastBound   bool
-	FoundNobody bool
+	PastBound bool
 }
 
 // GivesUp reports PastBound; the relay confirms the bound against its claim before ending the intent.

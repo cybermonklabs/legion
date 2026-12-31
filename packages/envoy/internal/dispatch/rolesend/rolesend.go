@@ -287,13 +287,14 @@ func TellExpiry(kept string, forwardUnconfirmed bool) Account {
 	return Tell(kept, Words(expired))
 }
 
-// EarlierCause is what is known of intent's tries before this one. A try that Dispatch stopped before
-// its record leaves its time and no cause, and may have arrived.
+// EarlierCause is what is known of intent's tries before this one. A tried intent with no last error means that
+// a send began and that nothing was recorded after it, and nothing else, so its post may have arrived. Every
+// other way to that row writes the cause with the try's time.
 func EarlierCause(intent model.DeliveryIntent) string {
 	if intent.LastError != nil && *intent.LastError != "" {
 		return *intent.LastError
 	}
-	if intent.FirstTriedAt != nil && !intent.FoundNobody {
+	if intent.FirstTriedAt != nil {
 		return UnconfirmedCause
 	}
 	return ""

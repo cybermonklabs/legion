@@ -262,12 +262,7 @@ func loadEventIntents(ctx context.Context, db store.Queryer, relaying *relayingI
 	rows, err := db.Query(ctx, `
 		select `+intentSelectColumns+`,
 		       (`+newerPendingIntentSQL+` or `+overtakenIntentOf("d")+`) as left_to_later, `+intentPastBoundOf("d")+` as past_bound,
-		       `+model.LaterReleaseIntentSQL("d")+` as later_release,
-		       d.post_kind = 'comment' and exists (
-		           select 1 from comment_deliveries a
-		           where a.comment_id = d.post_id and a.target = d.target and a.attempt = d.attempt
-		             and a.resolve_error is not null and a.session_id is null
-		       ) as found_nobody
+		       `+model.LaterReleaseIntentSQL("d")+` as later_release
 		from delivery_intents d
 		where d.event_id = any($1::bigint[])
 		order by d.event_id, d.created_at, d.id
@@ -278,12 +273,10 @@ func loadEventIntents(ctx context.Context, db store.Queryer, relaying *relayingI
 	defer rows.Close()
 	for rows.Next() {
 		var leftToLater, pastBound, laterRelease bool
-		var foundNobody bool
-		intent, err := scanIntent(rows, &leftToLater, &pastBound, &laterRelease, &foundNobody)
+		intent, err := scanIntent(rows, &leftToLater, &pastBound, &laterRelease)
 		if err != nil {
 			return fmt.Errorf("scan a delivery intent for the batch: %w", err)
 		}
-		intent.FoundNobody = foundNobody
 		intent.PastBound = pastBound
 		if intent.EventID == nil {
 			continue

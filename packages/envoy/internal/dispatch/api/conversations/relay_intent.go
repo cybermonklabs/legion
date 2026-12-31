@@ -109,7 +109,6 @@ func (s *Server) tryIntent(
 	if !state.done {
 		intent.FirstTriedAt = state.firstTried
 	}
-	intent.FoundNobody = state.foundNobody
 	switch {
 	case state.laterRelease:
 		return model.IntentOutcome{LeftToLaterRelease: true}, nil
@@ -181,7 +180,7 @@ func (s *Server) tryIntent(
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
 	}
 	sendBy := beforeClock.Add(limit.Sub(now))
-	try, err := s.stampTry(ctx, intent, state.firstTried, outcome.failure == "", prepared.throughRoleService)
+	try, err := s.stampTry(ctx, intent, state.firstTried, outcome, prepared.throughRoleService)
 	if err != nil || try == nil {
 		if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
 			return model.IntentOutcome{}, undoErr
@@ -281,7 +280,7 @@ func (s *Server) endUnsentTry(
 ) (model.IntentOutcome, error) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), unsentTryCleanup)
 	defer cancel()
-	if try.isFirst || try.tookCause != nil {
+	if try.isFirst || try.newCause {
 		if err := s.undoStamp(cleanup, intent.ID, try, fence); err != nil {
 			return model.IntentOutcome{}, err
 		}
@@ -342,17 +341,12 @@ type relayAttemptState struct {
 	firstTried    *time.Time
 	connectedOnly bool
 	anyPrivate    bool
-	foundNobody   bool
 }
 
 // mayHaveArrived is whether a session may have intent's post by a try before this one.
 func (s relayAttemptState) mayHaveArrived(intent model.DeliveryIntent) bool {
-	intent.FirstTriedAt, intent.FoundNobody = s.firstTried, s.foundNobody
+	intent.FirstTriedAt = s.firstTried
 	return rolesend.LastingCause(rolesend.EarlierCause(intent)) != ""
-}
-
-func (s relayAttemptState) nothingLeft(intent model.DeliveryIntent) bool {
-	return s.firstTried == nil || s.foundNobody && rolesend.LastingCause(core.Deref(intent.LastError)) == ""
 }
 
 func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedAt, now time.Time) time.Time {
@@ -605,35 +599,46 @@ const settleIntentSQL = `
 type stampedTry struct {
 	firstTried time.Time
 	isFirst    bool
-	tookCause  *string
+	// newCause is whether the stamp changed the intent's last error, which was before.
+	newCause bool
+	before   *string
 }
 
 var stampTrySQL = `
 		update delivery_intents set first_tried_at = coalesce(first_tried_at, now()),
-		    last_error = case when $3 then null else last_error end
+		    last_error = case when $3 then $4 else last_error end
 		where id = $1 and state = 'pending' and first_tried_at is not distinct from $2::timestamptz
 		  and not ` + model.LaterReleaseIntentSQL("delivery_intents") + `
 		returning first_tried_at`
 
-// stampTry marks a try of intent right before it. Where the try sends to a role, it takes away the cause of
-// an earlier try that did not arrive: if Dispatch stops before it records this try, that cause would
-// speak for a message that the role's holder may have (rolesend.EarlierCause). A try of the role service
-// also takes a cause of the listener away that says so, since a stop then leaves the role service's own
-// (rolesend.UnconfirmedCause). That one stays while the try is on its way: another copy of the comment can
+// stampTry marks a try of intent right before it. For a role's post it keeps the rule of rolesend.EarlierCause,
+// by which a tried intent with no cause has a send that may have arrived.
+//
+// Where the try sends nothing, since outcome is a failure already, its cause goes in with its time, as the
+// record of the try would write it.
+//
+// Where the try sends, it takes away the cause of an earlier try that did not arrive: if Dispatch stops before
+// it records this try, that cause would speak for a message that the role's holder may have. A try of the role
+// service also takes a cause of the listener away that says so, since a stop then leaves the role service's
+// own (rolesend.UnconfirmedCause). That one stays while the try is on its way: another copy of the comment can
 // read it meanwhile.
 func (s *Server) stampTry(
-	ctx context.Context, intent model.DeliveryIntent, firstTried *time.Time, sends, throughRoleService bool,
+	ctx context.Context, intent model.DeliveryIntent, firstTried *time.Time, outcome SendOutcome, throughRoleService bool,
 ) (*stampedTry, error) {
-	try := stampedTry{isFirst: firstTried == nil}
-	cause := core.Deref(intent.LastError)
-	stays := rolesend.LastingCause(cause) != ""
-	if throughRoleService {
-		stays = cause == rolesend.UnconfirmedCause
+	try := stampedTry{isFirst: firstTried == nil, before: intent.LastError}
+	var cause *string
+	switch earlier := core.Deref(intent.LastError); {
+	case routeRole(intent.Target) == "":
+	case outcome.failure != "":
+		tried := intent
+		tried.FirstTriedAt = firstTried
+		try.newCause, cause = true, new(intentFailure(tried, outcome))
+	case throughRoleService:
+		try.newCause = earlier != "" && earlier != rolesend.UnconfirmedCause
+	default:
+		try.newCause = earlier != "" && rolesend.LastingCause(earlier) == ""
 	}
-	if sends && cause != "" && routeRole(intent.Target) != "" && !stays {
-		try.tookCause = intent.LastError
-	}
-	err := s.Deps.Store.Pool.QueryRow(ctx, stampTrySQL, intent.ID, firstTried, try.tookCause != nil).Scan(&try.firstTried)
+	err := s.Deps.Store.Pool.QueryRow(ctx, stampTrySQL, intent.ID, firstTried, try.newCause, cause).Scan(&try.firstTried)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -649,9 +654,9 @@ func (s *Server) undoStamp(ctx context.Context, intentID string, try stampedTry,
 	if _, err := tx.Exec(ctx, `
 		update delivery_intents
 		set first_tried_at = case when $3 then null else first_tried_at end,
-		    last_error = coalesce(last_error, $4)
+		    last_error = case when $4 then $5 else last_error end
 		where id = $1 and state = 'pending' and first_tried_at = $2
-	`, intentID, try.firstTried, try.isFirst, try.tookCause); err != nil {
+	`, intentID, try.firstTried, try.isFirst, try.newCause, try.before); err != nil {
 		return err
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
@@ -762,7 +767,7 @@ func (s *Server) settlePastBoundIntent(
 		if state.deadline(intent, created, now).Before(intent.WindowBound(created)) {
 			bound = model.IntentMaxRetryAge
 		}
-		triedBefore := !state.nothingLeft(intent)
+		triedBefore := state.firstTried != nil
 		hours := int(bound / time.Hour)
 		failure = fmt.Sprintf(intentPastBoundFormat, hours)
 		known = rolesend.Account{Arrival: rolesend.NotDelivered, Why: fmt.Sprintf(neverSentWhyFormat, hours), Own: true}
