@@ -50,7 +50,7 @@ func (w *window) stackFact(i int) bool {
 }
 
 func (w *window) settledDraft(i int) bool {
-	return w.draft(i) && !slices.Contains(w.prs[i].Unread, UnreadState)
+	return w.draft(i) && !slices.Contains(w.prs[i].Unread, UnreadState) && w.prs[i].ReadOwedSince == nil
 }
 
 func (w *window) unstable(i int) bool {
