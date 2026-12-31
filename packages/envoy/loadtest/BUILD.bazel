@@ -18,6 +18,43 @@ DISPATCH_DB = [
 # keep
 LISTSEED_DB = ["TestTheListSeedWritesTheSizesItIsAsked"]
 
+# keep
+LOADTEST_ENV = {
+    "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    "ENVOY_TEST_BINARIES": json.encode([
+        {
+            "command": "envoy-listener",
+            "binaries": [
+                {
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener)",
+                },
+                {
+                    "flags": [
+                        "-ldflags",
+                        "-X main.identityGiveUpBuild=none",
+                    ],
+                    "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
+                },
+            ],
+        },
+        {
+            "command": "envoy-dispatch",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+            }],
+        },
+        {
+            "command": "dispatch-seed",
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+            }],
+        },
+    ]),
+}
+
 # gazelle:exclude accept_test.go
 # gazelle:exclude recovery_test.go
 # keep
@@ -191,6 +228,7 @@ go_library(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/processor",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
@@ -461,43 +499,11 @@ go_test(
         "//packages/envoy/cmd/listener",  # keep
         "//packages/envoy/cmd/listener:listener_test_identity_armed",  # keep
     ],
+    deadline = 60,
     embed = [":loadtest_lib"],
-    env = {
-        "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
-        "ENVOY_TEST_BINARIES": json.encode([
-            {
-                "command": "envoy-listener",
-                "binaries": [
-                    {
-                        "flags": [],
-                        "path": "$(rlocationpath //packages/envoy/cmd/listener)",
-                    },
-                    {
-                        "flags": [
-                            "-ldflags",
-                            "-X main.identityGiveUpBuild=none",
-                        ],
-                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_identity_armed)",
-                    },
-                ],
-            },
-            {
-                "command": "envoy-dispatch",
-                "binaries": [{
-                    "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
-                }],
-            },
-            {
-                "command": "dispatch-seed",
-                "binaries": [{
-                    "flags": [],
-                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
-                }],
-            },
-        ]),
-    },  # keep
+    env = LOADTEST_ENV,  # keep
     services = ["postgres_dispatch"],
+    shared_inner = True,
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",
@@ -573,7 +579,7 @@ go_test_part(
         "-test.run",
         anchored(LISTSEED_DB),
     ],
-    env = {},
+    shared = True,
 )
 
 # keep
@@ -585,8 +591,9 @@ go_test_part(
         "-test.run",
         anchored(["TestTheDurableProbeReadsTheRowsCommitFromPostgres"]),
     ],
-    env = {"LOADTEST_PG_TESTS": "required"},
+    env = LOADTEST_ENV | {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
+    shared = True,
 )
 
 # keep
@@ -598,6 +605,7 @@ go_test_part(
         "-test.run",
         anchored([V2_FORMS_JUDGE[0]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -609,6 +617,7 @@ go_test_part(
         "-test.run",
         anchored([V2_FORMS_JUDGE[1]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -620,6 +629,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_COST),
     ],
+    shared = True,
 )
 
 # keep
@@ -631,6 +641,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_PAGES),
     ],
+    shared = True,
 )
 
 # keep
@@ -642,6 +653,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_WRONG_LISTS),
     ],
+    shared = True,
 )
 
 # keep
@@ -653,6 +665,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_REST),
     ],
+    shared = True,
 )
 
 # keep
@@ -664,6 +677,7 @@ go_test_part(
         "-test.run",
         anchored(SEED_PROFILE),
     ],
+    shared = True,
 )
 
 # keep
@@ -675,6 +689,7 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[0]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -686,6 +701,7 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[1]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -697,6 +713,7 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[2]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -760,6 +777,7 @@ go_test_part(
         anchored(DISPATCH_DB),
     ],
     services = ["postgres_dispatch"],
+    shared = True,
 )
 
 # gazelle:exclude ref_seed_cases_test.go

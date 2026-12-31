@@ -66,10 +66,6 @@ func (r *roomServer) used() {
 	}
 }
 
-func (r *roomServer) CloseRoom(room string, force bool) error {
-	return r.closeRoom(context.Background(), room, force)
-}
-
 func (r *roomServer) closeRoom(ctx context.Context, room string, force bool) error {
 	return r.closeWhenFree(ctx, room, func() error {
 		return r.closeHeld(room, func() error { return r.Server.CloseRoomContext(ctx, room, force) })

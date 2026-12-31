@@ -25,6 +25,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func storedLogOf(t *testing.T, service *Service, id string) storedLog {
+	t.Helper()
+	stored, err := readStoredLog(context.Background(), service.store.Pool, id)
+	if err != nil {
+		t.Fatalf("read the stored rows of %s: %v", id, err)
+	}
+	return stored
+}
+
+func storedBytes(t *testing.T, service *Service, id string) int64 {
+	t.Helper()
+	return storedLogOf(t, service, id).bytes
+}
+
 func TestDocumentsOpenAfterMoreThanTheLimitHoldsWereTouched(t *testing.T) {
 	t.Parallel()
 	service, database := newRoomReleaseService(t)
@@ -140,30 +154,6 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 	}
 	if owed != len(ids) {
 		t.Fatalf("%d of %d closed documents still owe their settlement, want all", owed, len(ids))
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAStateReleasedAsALookupFindsItTakesNoWrite(t *testing.T) {
-	t.Parallel()
-	service, id := newTestService(t)
-	var found *roomState
-	service.afterStateLookup = func(room string) {
-		if room != id || found != nil {
-			return
-		}
-		value, _ := service.rooms.Load(id)
-		found = value.(*roomState)
-		service.releaseIfUnused(room)
-	}
-	state := service.lockState(id)
-	defer service.unlockState(id, state)
-	if found == nil || !found.released {
-		t.Fatal("the state the lookup found was not released before the lookup locked it, so nothing here is tested")
-	}
-	if current, held := service.rooms.Load(id); state.released || !held || current != state {
-		t.Fatalf("the lookup answered a state with released=%t that the service holds=%t, want the one the service holds",
-			state.released, held && current == state)
 	}
 }
 

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -32,20 +34,6 @@ import (
 )
 
 var limitAgent = model.Actor{Kind: "session", ID: "agent"}
-
-func storedLogOf(t *testing.T, service *Service, id string) storedLog {
-	t.Helper()
-	stored, err := readStoredLog(context.Background(), service.store.Pool, id)
-	if err != nil {
-		t.Fatalf("read the stored rows of %s: %v", id, err)
-	}
-	return stored
-}
-
-func storedBytes(t *testing.T, service *Service, id string) int64 {
-	t.Helper()
-	return storedLogOf(t, service, id).bytes
-}
 
 func denseDocuments(t *testing.T, service *Service, n, fit int) []string {
 	t.Helper()

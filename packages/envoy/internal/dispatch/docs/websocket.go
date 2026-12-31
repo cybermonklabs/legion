@@ -322,9 +322,7 @@ func (s *Service) bootstrapLoadedState(room string, doc *crdt.Doc, state []byte)
 	if len(state) == 0 {
 		return nil
 	}
-	if s.bootstrapping != nil {
-		s.bootstrapping(room, state)
-	}
+	s.serviceSeams.runBootstrapping(room, state)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("decode room %q: %w: %v", room, errLoadPanic, recovered)
@@ -462,9 +460,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err != nil {
 		return err
 	}
-	if s.afterLoadDeletesRead != nil {
-		s.afterLoadDeletesRead(room)
-	}
+	s.serviceSeams.runAfterLoadDeletesRead(room)
 	var size int
 	var rendered admissionRendering
 	if value, ok := s.roomLoads.Load(room); ok {
@@ -475,9 +471,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		if attempt.tree == nil || !attempt.rendering.madeUnder(schema) {
 			attempt.tree, attempt.err = treeOf(doc)
 			if attempt.err == nil {
-				if s.admissionRendered != nil {
-					s.admissionRendered(room)
-				}
+				s.serviceSeams.runAdmissionRendered(room)
 				attempt.rendering, attempt.err = layoutRenderingOf(schema, attempt.tree)
 			}
 		}
@@ -492,9 +486,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err != nil {
 		return err
 	}
-	if s.afterLoadRendered != nil {
-		s.afterLoadRendered(room)
-	}
+	s.serviceSeams.runAfterLoadRendered(room)
 	rendered, schema, renderErr := loaded.admissionRendering, loaded.schema, loaded.err
 	switch {
 	case errors.Is(renderErr, ErrDocOutsideSchema):
@@ -511,9 +503,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		return fmt.Errorf("%w: the document's count of deletes moved from %d to %d while its room loaded",
 			ErrServiceUnavailable, deletes, current)
 	}
-	if s.afterLoadDeletesVerified != nil {
-		s.afterLoadDeletesVerified(room)
-	}
+	s.serviceSeams.runAfterLoadDeletesVerified(room)
 	issue, gone, err := s.roomReread.readAtLoad(ctx, rooms, room, issue)
 	if err != nil {
 		return err
@@ -557,9 +547,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 			s.recordSuppressedCommit(repair.slot, update)
 		} else {
 			s.delayObserver()
-			if s.beforeObserveUpdate != nil {
-				s.beforeObserveUpdate(room)
-			}
+			s.serviceSeams.runBeforeObserveUpdate(room)
 		}
 		s.observeRoomUpdates(room, rendering)
 	})
@@ -596,9 +584,7 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	instance.beginFrame(info.Origin, admission, info.Update)
 	stood := false
 	defer func() { instance.endFrame(info.Doc, info.Origin, stood) }()
-	if s.beforePeerApply != nil {
-		s.beforePeerApply(info.Room)
-	}
+	s.serviceSeams.runBeforePeerApply(info.Room)
 	err := apply()
 	stood = err == nil || errors.Is(err, crdt.ErrApplyCheckDrain)
 	applied = stood
@@ -621,9 +607,7 @@ func refuseClosedSocket(ctx context.Context) error {
 
 func (s *Service) observeRoomUpdates(room string, rendering *roomRendering) {
 	outcome := rendering.observe()
-	if outcome.changed && s.afterCreditUpdate != nil {
-		s.afterCreditUpdate(room)
-	}
+	s.serviceSeams.runAfterCreditUpdate(room, outcome.changed)
 	s.armDrainedSettle(room, outcome)
 }
 

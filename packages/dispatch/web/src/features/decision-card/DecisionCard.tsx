@@ -33,8 +33,13 @@ import {
 import { MentionField } from "../conversation/MentionField";
 import { useAgentText } from "../refs/AgentName";
 import type { TextExtent } from "../refs/code-ranges";
-import { usePlainHeadline } from "../refs/plain-text";
-import { blockTextScope } from "../refs/task-comments";
+import { useMarkdownHeadline } from "../refs/markdown-engine";
+import {
+  type RenderedPlainHeadline,
+  renderPlainHeadline,
+  usePlainHeadline,
+} from "../refs/plain-text";
+import { blockTextScope, EMPTY_CUT } from "../refs/task-comments";
 import { SendInterruptedError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { type KeptSurfaceWrite, keptNote } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
@@ -46,8 +51,10 @@ import {
   DECISION_STATE_WORDS,
 } from "./decision-card-words";
 import {
+  type ChangeCancel,
   type ChangeSend,
   fieldAfterChangeError,
+  useChangeCancel,
   useChangeField,
   writeKeptWords,
 } from "./useChangeSend";
@@ -140,9 +147,11 @@ export interface CardChangeAct {
   readonly kept?: CardKeptChange;
   readonly pending: boolean;
   readonly quote: string;
+  readonly quoteTree?: DisplayTree;
 }
 
 export interface CardHeading {
+  readonly content?: RenderedPlainHeadline;
   readonly node: ReactNode;
   readonly words: string;
 }
@@ -193,7 +202,7 @@ function StatementLink({
         to={to}
         {...(line === "" ? marks?.pageChrome : marks?.authorText)}
       >
-        {line === "" ? DECISION_LINK_WORDS.statement : line}
+        {line === "" ? DECISION_LINK_WORDS.statement : renderPlainHeadline(line, text)}
       </Link>
       {link.changed_since_tie ? (
         <span className={`ml-2 text-xs ${tones.meta}`} {...marks?.pageChrome}>
@@ -266,8 +275,7 @@ export function DecisionCard({
               heading.node
             ) : (
               <Link className={tones.link} to={paths.decision} {...marks?.authorText}>
-                {}
-                {heading.words}
+                {heading.content ?? heading.words}
               </Link>
             )}
           </h3>
@@ -396,12 +404,13 @@ function DecisionActs({
     field.write("");
     setChanging(false);
   };
+  const { acts, cancel, formLeft } = useChangeCancel<HTMLDivElement>(close);
   const refused = (body: string) => {
     field.write(fieldAfterChangeError(field.now(), body));
     setChanging(true);
   };
   return (
-    <div className="space-y-2">
+    <div className="space-y-2" ref={acts}>
       <div className="flex gap-2">
         {keep === undefined ? null : (
           <button
@@ -508,9 +517,10 @@ function DecisionActs({
           marks={marks}
           name={name}
           onBody={field.write}
-          onDone={close}
+          onDone={cancel}
           onSend={() => change.change(field.words, close, { refused })}
           palette={palette}
+          ref={formLeft}
         />
       ) : null}
     </div>
@@ -527,6 +537,7 @@ function ChangeForm({
   onDone,
   onSend,
   palette,
+  ref,
 }: {
   body: string;
   change: CardChangeAct;
@@ -537,9 +548,12 @@ function ChangeForm({
   onDone: () => void;
   onSend: () => void;
   palette: CardPalette;
+  ref: ChangeCancel<HTMLDivElement>["formLeft"];
 }): ReactNode {
   const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];
+  const { quote, quoteTree } = change;
+  const quoted = useMarkdownHeadline(quoteTree, Number.POSITIVE_INFINITY, EMPTY_CUT);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (body.trim() === "" || change.pending) return;
@@ -550,11 +564,11 @@ function ChangeForm({
       aria-label={`${DECISION_ACT_WORDS.change} ${name}`}
       className="space-y-2"
       onSubmit={submit}
+      ref={ref}
       {...marks?.authorText}
     >
       <blockquote className={`border-l-2 pl-2 text-sm ${tones.quote}`} data-testid="decision-quote">
-        {}
-        {change.quote}
+        {quoted?.timestamps === undefined ? quote : renderPlainHeadline(quoted.text, quoted)}
       </blockquote>
       <MentionField
         body={body}
