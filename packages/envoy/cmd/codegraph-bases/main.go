@@ -21,19 +21,25 @@ import (
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return
-		}
-		_, _ = fmt.Fprintln(os.Stderr, err)
-		switch {
-		case errors.Is(err, codegraphbases.ErrDiskLow):
-			os.Exit(4)
-		case errors.Is(err, codegraphbases.ErrBaseMissing):
-			os.Exit(3)
-		default:
-			os.Exit(1)
-		}
+	if code := reportFailure(run(ctx, os.Args[1:], os.Stdout, os.Stderr), os.Stderr); code != 0 {
+		os.Exit(code)
+	}
+}
+
+// reportFailure prints a failed command's error to the pod's stderr and returns the exit code. An
+// engine failure's error holds the size and SHA-256 of the engine's stderr, never its text.
+func reportFailure(err error, stderr io.Writer) int {
+	if err == nil || errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	_, _ = fmt.Fprintln(stderr, err)
+	switch {
+	case errors.Is(err, codegraphbases.ErrDiskLow):
+		return 4
+	case errors.Is(err, codegraphbases.ErrBaseMissing):
+		return 3
+	default:
+		return 1
 	}
 }
 
