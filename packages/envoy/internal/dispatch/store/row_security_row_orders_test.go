@@ -42,11 +42,9 @@ var statementOrders = map[string][]string{
 	"user_agent_reply_read":       {"reply_id"},
 	"user_agent_thread_dismissed": {"message_id"},
 	"user_threads":                {"thread_id"},
+	"workflow_task_carried_heads": {"issue_key, repository, pull_request, base_ref, head_sha, receipt_id, base_sha"},
 }
 
-// TestARestampTakesRowsInTheOrderOfTheServersStatements: a table whose rows a statement of the server locks in an order,
-// and that takes its keys from another table, is restamped in the same order, or the registry says why the two need
-// no order.
 func TestARestampTakesRowsInTheOrderOfTheServersStatements(t *testing.T) {
 	t.Parallel()
 	passes := func(parent, child string) bool {
@@ -80,8 +78,6 @@ type restampedRows struct {
 	move   string
 }
 
-// TestAKeyMoveTakesRowsInTheirKeyOrder: for each table with OrdersRestamp, an item with two rows there changes its project
-// while another transaction locks the two in their key order. Both finish. Without OrdersRestamp they deadlock.
 func TestAKeyMoveTakesRowsInTheirKeyOrder(t *testing.T) {
 	t.Parallel()
 	const (
@@ -95,7 +91,7 @@ func TestAKeyMoveTakesRowsInTheirKeyOrder(t *testing.T) {
 		{"embeddings", "id", `insert into embeddings (kind, id, text_snapshot, content_hash) values ('document_block', $1, 'a window', 'hash')`, moveDocument},
 	}
 	for name, class := range RowSecurityClasses {
-		if class.OrdersRestamp && commitRowOrders[name] == [2]string{} && !slices.ContainsFunc(restamped, func(rows restampedRows) bool { return rows.table == name }) {
+		if class.OrdersRestamp && commitRowOrders[name] == [2]string{} && name != "workflow_task_carried_heads" && !slices.ContainsFunc(restamped, func(rows restampedRows) bool { return rows.table == name }) {
 			t.Errorf("%s has OrdersRestamp, and no test moves an item or stores a head with rows there", name)
 		}
 	}
@@ -107,6 +103,11 @@ func TestAKeyMoveTakesRowsInTheirKeyOrder(t *testing.T) {
 			})
 		}
 	}
+	for _, ordered := range []bool{true, false} {
+		t.Run(fmt.Sprintf("workflow_task_carried_heads ordered=%t", ordered), func(t *testing.T) {
+			proveTaskWorkflowRestampOrder(t, ordered)
+		})
+	}
 }
 
 var commitRowOrders = map[string][2]string{
@@ -117,9 +118,6 @@ var commitRowOrders = map[string][2]string{
 	"ci_workflow_runs":   {"run_id = 1", "run_id = 2"},
 }
 
-// TestAHeadTakesTheRowsOfItsCommitInTheirKeyOrder: the head of a pull request is stored for a commit that has two rows in
-// each CI table, while another transaction locks the two rows of one table in their key order. Both finish. Without the
-// lock that the head's propagation takes first they deadlock.
 func TestAHeadTakesTheRowsOfItsCommitInTheirKeyOrder(t *testing.T) {
 	t.Parallel()
 	for table, rows := range commitRowOrders {

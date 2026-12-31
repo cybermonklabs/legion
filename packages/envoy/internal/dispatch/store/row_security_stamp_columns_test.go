@@ -184,10 +184,14 @@ func seedTargetSources(t *testing.T, database *Store) {
 		{"merge_bot_run_causes", map[string]any{"repo": repo, "named": []int{1}, "group_sha": "missing"}},
 		{"merge_bot_staging_cancels", map[string]any{"repo": repo, "run": 1}},
 		{"merge_bot_staging_pushes", map[string]any{"repo": repo, "run": 1}},
+		{"workflow_task_pull_requests", map[string]any{"repo": repo, "number": 1, "issue_key": "KEYCASE-1"}},
+		{"workflow_task_carried_heads", map[string]any{"repository": repo, "pull_request": 1, "issue_key": "KEYCASE-1"}},
+		{"repository_default_branches", map[string]any{"repo": repo}},
+		{"workflow_task_readiness_repositories", map[string]any{"repo": repo}},
 	} {
 		plant(t, database, row.table, row.values)
-		// plant runs no trigger, and an update stamps a row without keys only as the fill of its table.
-		contentExec(t, database, keyFillTableSetting(row.table)+"; update public."+row.table+" set repo = repo")
+		repository := strings.TrimPrefix(RowSecurityClasses[row.table].repository(), "t.")
+		contentExec(t, database, keyFillTableSetting(row.table)+"; update public."+row.table+" set "+repository+" = "+repository)
 	}
 	changeRow(t, database, `select public.fill_pull_request_item_claims(stored.repo, stored.number) from (
 		select repo, number from public.pull_request_heads union select repo, number from public.delivery_pull_requests) stored`)
@@ -602,10 +606,6 @@ var stampPartTests = [stampParts]func(*testing.T){
 	TestEveryWriteThatChangesARowsKeysStampsItInPartSix,
 }
 
-// TestEveryWriteThatChangesARowsKeysStampsItInPartOne and the parts after it write one column at a time and compare the
-// row's keys with the expected ones. The checks, the foreign keys and the guards of the comment lists are off, because
-// they judge a whole row and would refuse most of these writes. An UPDATE OF trigger reads the statement and not what
-// another trigger set, so a table with such a trigger has every column written.
 func TestEveryWriteThatChangesARowsKeysStampsItInPartOne(t *testing.T) {
 	t.Parallel()
 	requireEveryWriteStamps(t, stampPart(0))
@@ -710,8 +710,6 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 	}
 }
 
-// TestAStampListWithoutOneColumnLeavesOtherKeys: the expected keys of a copied source read the stored copy, so a copy
-// that the stamp missed shows as a column that moves nothing.
 func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -752,7 +750,6 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 	}
 }
 
-// The expected keys read the stored writer, so they cannot show that a write failed to record who made it.
 func TestEveryReplacementOfContentRecordsItsCredential(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

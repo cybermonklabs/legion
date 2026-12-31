@@ -52,6 +52,10 @@ func seedItemLockHistory(t *testing.T) *store.Store {
 		select 'acme/gadgets', 1000000 + n * 10 + k, 'pr_checks', 'group-' || n,
 			now(), now(), 'https://github.com/acme/gadgets/actions/runs/g' || n
 		from generate_series(1, 5030) n, generate_series(1, 2) k`)
+	exec(`set local session_replication_role = replica;
+		insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha)
+		select 'GDGT-' || n, gen_random_uuid(), 'acme/gadgets', n, 'main', repeat('b', 40), ` + head + ` from generate_series(1, 20000) n`)
+	tables = append(tables, "workflow_task_carried_heads")
 	for _, table := range tables {
 		exec(`alter table ` + table + ` enable trigger user`)
 		exec(`analyze ` + table)
@@ -66,16 +70,20 @@ func TestTheLocksOfABatchProbeItsRowsByIndex(t *testing.T) {
 	for i := range numbers {
 		repos[i], numbers[i] = gadgetsRepo, 2001+i
 	}
-	for _, lock := range []struct{ name, sql string }{
-		{"heads", headsAheadOfDeliveries}, {"items", itemsAheadOfDeliveries}, {"commits", commitsAheadOfDeliveries},
-		{"groups", groupsAheadOfDeliveries}, {"stagings", stagingsAheadOfDeliveries}, {"runs", runsAheadOfDeliveries},
+	for _, lock := range []struct {
+		name, sql string
+		pulls     int
+	}{
+		{"heads", headsAheadOfDeliveries, 100}, {"items", itemsAheadOfDeliveries, 100}, {"commits", commitsAheadOfDeliveries, 100},
+		{"groups", groupsAheadOfDeliveries, 100}, {"stagings", stagingsAheadOfDeliveries, 100}, {"runs", runsAheadOfDeliveries, 100},
+		{"carried heads", carriedHeadsAheadOfDeliveries, attributionMovesTogether},
 	} {
 		for _, mode := range explaintest.PlanCacheModes {
 			t.Run(lock.name+"/"+mode, func(t *testing.T) {
 				plan := json.RawMessage(explaintest.ExplainBuffered(t, t.Context(), database.Pool,
-					explaintest.Statement{SQL: lock.sql, Args: []any{repos, numbers}}, mode, "json"))
+					explaintest.Statement{SQL: lock.sql, Args: []any{repos[:lock.pulls], numbers[:lock.pulls]}}, mode, "json"))
 				for _, table := range []string{"pull_request_heads", "pull_request_items", "pull_request_item_heads",
-					"merge_window_merge_groups", "merge_bot_stagings", "delivery_runs", "branch_commits"} {
+					"merge_window_merge_groups", "merge_bot_stagings", "delivery_runs", "branch_commits", "workflow_task_carried_heads"} {
 					if scans := explaintest.ScansWithoutIndexCondOf(t, plan, table); len(scans) != 0 {
 						t.Errorf("%s scans %s whole under %s: %v\n%s", lock.name, table, mode, scans, explaintest.Outline(t, plan))
 					}
