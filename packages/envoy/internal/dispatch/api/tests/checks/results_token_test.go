@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // (withinProjectScope) finds the project the token names. The results write answers the mounted
@@ -41,10 +42,10 @@ func resultsLimitedToken() testserver.LimitedToken {
 // If this test fails because it is brittle, delete it.
 func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
-	testserver.WalkEveryChainWith(t, resultsLimitedToken())
+	testserver.WalkEveryChainWith(t, resultsLimitedToken(), apptest.RegisterModules, apptest.Table(true))
 }
 
 func TestTheMountedServerServesAResultsTokenOnTheResultsListAlone(t *testing.T) {
 	t.Parallel()
-	testserver.WalkTheMountedServerWith(t, resultsLimitedToken())
+	testserver.WalkTheMountedServerWith(t, resultsLimitedToken(), apptest.RegisterModules, apptest.Table(true))
 }
