@@ -3,6 +3,8 @@ set -euo pipefail
 verdict='' why='' scratch='' container=''
 finish() {
   local status=$?
+  # A failure below must not replace the status: under set -e a failed rm or printf would exit with its own status.
+  set +e
   if ((status != 0)) && [[ -z $verdict ]]; then
     why=${why:-"it stopped with exit status $status at: $BASH_COMMAND"}
     printf 'Daemon rollback check gave no verdict: %s\n' "$why"
