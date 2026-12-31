@@ -1,4 +1,11 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+# keep
+workspace_sources(
+    name = "go_tree",
+    kind = "go",
+)
 
 go_library(
     name = "mergewindow",
@@ -92,6 +99,7 @@ go_test(
         "main_test.go",
         "mint_backoff_replicas_test.go",
         "named_test.go",
+        "own_ci_cutover_test.go",
         "pass_retry_test.go",
         "publication_adoption_test.go",
         "publication_lost_failure_test.go",

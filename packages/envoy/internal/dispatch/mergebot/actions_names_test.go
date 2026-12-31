@@ -15,18 +15,29 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// TestNoHardcodedActionsNames reads the production Go files of package mergebot and of package
+// mergewindow, whose own CI cutover the merge bot asks about, with their nested packages.
 func TestNoHardcodedActionsNames(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join("..", "..", "..", "..", "..")
 	names, repo := legionActionsNames(t, filepath.Join(root, ".github", "workflows"))
+	for _, dir := range []string{".", filepath.Join("..", "mergewindow")} {
+		noHardcodedActionsNames(t, dir, names, repo)
+	}
+}
+
+// noHardcodedActionsNames reads the Go files below dir. A nested package whose name ends in test,
+// such as mergewindowtest, is test support and is not read.
+func noHardcodedActionsNames(t *testing.T, dir string, names map[string]struct{}, repo string) {
+	t.Helper()
 	workflowPath := regexp.MustCompile(`\.github/workflows/[\w.-]+\.ya?ml\b`)
 	files := token.NewFileSet()
 	var sources, nested int
-	err := filepath.WalkDir(".", func(path string, entry fs.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() && entry.Name() == "testdata" {
+		if entry.IsDir() && (entry.Name() == "testdata" || path != dir && strings.HasSuffix(entry.Name(), "test")) {
 			return filepath.SkipDir
 		}
 		if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
@@ -37,7 +48,7 @@ func TestNoHardcodedActionsNames(t *testing.T) {
 			return err
 		}
 		sources++
-		if filepath.Dir(path) != "." {
+		if filepath.Dir(path) != dir {
 			nested++
 		}
 		var contracts, delivery string
@@ -55,6 +66,14 @@ func TestNoHardcodedActionsNames(t *testing.T) {
 				}
 			}
 		}
+		// Legion's own CI cutover (mergewindow.OwnCIAfterCutover) names its repository as its
+		// subject, not as an Actions selector.
+		var cutover ast.Node
+		for _, decl := range source.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && dir != "." && fn.Recv == nil && fn.Name.Name == "OwnCIAfterCutover" {
+				cutover = fn
+			}
+		}
 		ast.Inspect(source, func(node ast.Node) bool {
 			if selector, ok := node.(*ast.SelectorExpr); ok && contracts != "" {
 				if pkg, ok := selector.X.(*ast.Ident); ok && pkg.Name == contracts {
@@ -69,7 +88,7 @@ func TestNoHardcodedActionsNames(t *testing.T) {
 				t.Errorf("%s: hardcoded Actions workflow argument %q", files.Position(workflow.Pos()), value)
 			}
 			value, ok := actionsString(node)
-			if !ok {
+			if !ok || cutover != nil && value == repo && node.Pos() >= cutover.Pos() && node.End() <= cutover.End() {
 				return true
 			}
 			if _, found := names[value]; found || workflowPath.MatchString(value) || strings.Contains(value, repo) {
@@ -83,9 +102,9 @@ func TestNoHardcodedActionsNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	if sources == 0 || nested == 0 {
-		t.Fatalf("read %d production Go files, %d in nested packages", sources, nested)
+		t.Fatalf("read %d production Go files below %s, %d in nested packages", sources, dir, nested)
 	}
-	t.Logf("read %d production Go files, %d in nested packages", sources, nested)
+	t.Logf("read %d production Go files below %s, %d in nested packages", sources, dir, nested)
 }
 
 func actionsWorkflowArgument(node ast.Node, delivery string) ast.Expr {

@@ -706,43 +706,84 @@ func TestDelayedEventReadKeepsTheEarlierRequiredCheckStart(t *testing.T) {
 	}
 }
 
+// TestFirstRequiredCheckStartOfOwnCIAfterCutover runs with the default own CI job, ci, and with
+// another one (ENVOY_MERGE_BOT_OWN_CI_JOB=verify): the cutover times the configured job.
 func TestFirstRequiredCheckStartOfOwnCIAfterCutover(t *testing.T) {
+	t.Parallel()
+	for _, job := range []string{"ci", "verify"} {
+		t.Run(job, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			ctx = withWindowOwnCI(ctx, job)
+			const repo, head = "cybermonklabs/legion", "head"
+			cutover := windowCheckRules{repo: repo, required: []string{"title"}, apps: map[string][]int64{"title": {17}}}
+			before := windowCheckRules{repo: repo, required: []string{"title", job}, apps: map[string][]int64{"title": {17}, job: {15368}}}
+			now := time.Unix(1700000000, 0).UTC()
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rollbackOnItsOwnContext(ctx, tx)
+			write := func(number int, rules windowCheckRules, name string, app int64, running bool, at time.Time) {
+				t.Helper()
+				run := mergewindow.CheckRun{Name: name, App: app, Running: running}
+				if !running {
+					run.Conclusion = "success"
+				}
+				read := mergewindow.CheckReads{}.Add([]mergewindow.CheckRun{run}, nil, at)
+				if _, err := recordWindowFirstCheckRead(withWindowCheckRules(ctx, rules), tx, repo, number, head, read); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expect := func(number int, want time.Time) {
+				t.Helper()
+				var started *time.Time
+				if err := tx.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
+					where repo = $1 and number = $2 and head_sha = $3`, repo, number, head).Scan(&started); err != nil {
+					t.Fatal(err)
+				}
+				if want.IsZero() && started != nil || !want.IsZero() && (started == nil || !started.Equal(want)) {
+					t.Fatalf("#%d first required check start = %v, want %v (zero means unset)", number, started, want)
+				}
+			}
+			write(1, cutover, job, 18, true, now)
+			expect(1, time.Time{})
+			write(1, cutover, "another Workflow", 15368, true, now.Add(time.Minute))
+			expect(1, now.Add(time.Minute))
+			write(1, cutover, job, 15368, true, now.Add(2*time.Minute))
+			expect(1, now.Add(time.Minute))
+			write(2, before, job, 15368, true, now)
+			write(2, cutover, job, 15368, true, now.Add(time.Minute))
+			expect(2, now)
+			// A completed run starts the wait only under the configured job's name.
+			write(3, cutover, "ci-main-record", 15368, false, now)
+			expect(3, time.Time{})
+			write(3, cutover, job, 15368, false, now.Add(time.Minute))
+			expect(3, now.Add(time.Minute))
+		})
+	}
+}
+
+func TestNoOwnCIJobConfiguredTimesNoCutover(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	const repo, head = "cybermonklabs/legion", "head"
 	cutover := windowCheckRules{repo: repo, required: []string{"title"}, apps: map[string][]int64{"title": {17}}}
-	before := windowCheckRules{repo: repo, required: []string{"title", "ci"}, apps: map[string][]int64{"title": {17}, "ci": {15368}}}
-	now := time.Unix(1700000000, 0).UTC()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	write := func(number int, rules windowCheckRules, name string, app int64, at time.Time) {
-		t.Helper()
-		read := mergewindow.CheckReads{}.Add([]mergewindow.CheckRun{{Name: name, App: app, Running: true}}, nil, at)
-		if _, err := recordWindowFirstCheckRead(withWindowCheckRules(ctx, rules), tx, repo, number, head, read); err != nil {
-			t.Fatal(err)
-		}
+	read := mergewindow.CheckReads{}.Add([]mergewindow.CheckRun{{Name: "ci", App: 15368, Running: true}}, nil, time.Unix(1700000000, 0).UTC())
+	if _, err := recordWindowFirstCheckRead(withWindowCheckRules(withWindowOwnCI(ctx, ""), cutover), tx, repo, 1, head, read); err != nil {
+		t.Fatal(err)
 	}
-	expect := func(number int, want time.Time) {
-		t.Helper()
-		var started *time.Time
-		if err := tx.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
-			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head).Scan(&started); err != nil {
-			t.Fatal(err)
-		}
-		if want.IsZero() && started != nil || !want.IsZero() && (started == nil || !started.Equal(want)) {
-			t.Fatalf("#%d first required check start = %v, want %v (zero means unset)", number, started, want)
-		}
+	var started *time.Time
+	if err := tx.QueryRow(ctx, `select required_check_started_at from pull_request_window_check_first_reads
+		where repo = $1 and number = 1 and head_sha = $2`, repo, head).Scan(&started); err != nil {
+		t.Fatal(err)
 	}
-	write(1, cutover, "ci", 18, now)
-	expect(1, time.Time{})
-	write(1, cutover, "another Workflow", 15368, now.Add(time.Minute))
-	expect(1, now.Add(time.Minute))
-	write(1, cutover, "ci", 15368, now.Add(2*time.Minute))
-	expect(1, now.Add(time.Minute))
-	write(2, before, "ci", 15368, now)
-	write(2, cutover, "ci", 15368, now.Add(time.Minute))
-	expect(2, now)
+	if started != nil {
+		t.Fatalf("first required check start = %v with no own CI job configured, want unset: only the rules' checks count", started)
+	}
 }

@@ -209,6 +209,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":go_tree",
         "//:workflows",
+        "//packages/envoy/internal/dispatch/mergewindow:go_tree",
     ],  # keep
     embed = [":mergebot"],
     services = ["postgres_dispatch"],  # keep
