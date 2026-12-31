@@ -20,7 +20,7 @@ let requests: {
 }[];
 let project: {
   key: string;
-  default_repo?: string;
+  default_repository?: string;
   gated_steps: string[];
   proven_sessions: boolean;
 };
@@ -28,7 +28,7 @@ let assignee: string;
 let sources: Record<string, Record<string, string>>;
 let delivery: Record<string, unknown> | null;
 let newIssue: { label: string; session: string };
-let multipleProjects: boolean;
+let otherProjects: number;
 
 beforeEach(() => {
   home = makeDirectory();
@@ -37,7 +37,7 @@ beforeEach(() => {
   assignee = "old@example.com";
   sources = { "architecture-sources": {}, "spec-sources": {} };
   delivery = null;
-  multipleProjects = false;
+  otherProjects = 0;
   newIssue = { label: "", session: "" };
   server = Bun.serve({
     hostname: "127.0.0.1",
@@ -62,24 +62,31 @@ beforeEach(() => {
           { code: "ACTOR_KIND", error: "acting session required" },
           { status: 400 }
         );
-      if (path === "/api/v1/projects" && request.method === "GET") {
-        const other = {
-          key: "OTHER",
-          default_repo: "other/wrong",
+      const page = (rows: readonly unknown[]) => {
+        const limit = Math.min(Number(url.searchParams.get("limit") ?? 50), 200);
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        return Response.json({
+          items: rows.slice(offset, offset + limit),
+          total: rows.length,
+          limit,
+          offset,
+        });
+      };
+      if (path === "/api/v2/projects" && request.method === "GET") {
+        const assigned = url.searchParams.get("include") === "default_assignee";
+        const others = Array.from({ length: otherProjects }, (_, at) => ({
+          key: `OTHER${at}`,
+          default_repository: "other/wrong",
           gated_steps: ["criteria"],
           proven_sessions: false,
-        };
-        return Response.json(multipleProjects ? [other, project] : [project]);
+          ...(assigned ? { default_assignee: "wrong@example.com" } : {}),
+        }));
+        return page([
+          ...others,
+          { ...project, ...(assigned ? { default_assignee: assignee } : {}) },
+        ]);
       }
-      if (path === "/api/v1/settings/project-default-assignees" && request.method === "GET") {
-        const other = { project: "OTHER", assignee: "wrong@example.com" };
-        return Response.json(
-          multipleProjects
-            ? [other, { project: "CORE", assignee }]
-            : [{ project: "CORE", assignee }]
-        );
-      }
-      if (path === "/api/v1/settings/delivery") {
+      if (path === "/api/v2/settings/delivery") {
         if (request.method === "PUT") {
           const { last_event_at, last_reconcile_at, last_error } = delivery ?? {};
           delivery = {
@@ -92,7 +99,7 @@ beforeEach(() => {
         }
         return Response.json(delivery);
       }
-      if (path === "/api/v1/settings/new-issue") {
+      if (path === "/api/v2/settings/new-issue") {
         if (request.method === "PUT") {
           newIssue = { label: String(body?.label), session: String(body?.session) };
         }
@@ -102,36 +109,39 @@ beforeEach(() => {
         }
         return Response.json(newIssue);
       }
-      const prefix = "/api/v1/projects/CORE/";
-      if (!path.startsWith(prefix))
-        return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
-      const rest = path.slice(prefix.length);
-      if (rest === "default-repository" && request.method === "PUT") {
-        if (body?.repo === null) delete project.default_repo;
-        else project.default_repo = body?.repo as string;
-      } else if (rest === "gated-steps" && request.method === "PUT") {
-        project.gated_steps = body?.steps as string[];
-      } else if (rest === "proven-sessions") {
-        project.proven_sessions = request.method === "PUT";
-      } else if (rest === "default-assignee" && request.method === "PUT") {
-        assignee = body?.assignee as string;
-      } else {
-        const [kind, owner, repo] = rest.split("/");
-        if (!kind || !Object.hasOwn(sources, kind))
-          return Response.json({ code: "NOT_FOUND", error: rest }, { status: 404 });
-        const table = sources[kind] as Record<string, string>;
-        if (request.method === "GET")
-          return Response.json(
-            Object.entries(table).map(([name, branch]) => ({ repo: name, branch }))
-          );
-        const name = `${owner}/${repo}`;
-        if (request.method === "PUT") table[name] = body?.branch as string;
-        else if (request.method === "DELETE") {
-          delete table[name];
-          return new Response(null, { status: 204 });
-        } else return Response.json({ code: "NOT_FOUND", error: rest }, { status: 404 });
+      if (path === "/api/v2/projects/CORE" && request.method === "PATCH") {
+        const { default_repository, default_assignee, proven_sessions } = body ?? {};
+        if (default_repository === null) delete project.default_repository;
+        else if (default_repository !== undefined)
+          project.default_repository = default_repository as string;
+        if (default_assignee !== undefined) assignee = default_assignee as string;
+        if (proven_sessions !== undefined) project.proven_sessions = proven_sessions as boolean;
+        return Response.json({
+          ...project,
+          ...(default_assignee === undefined ? {} : { default_assignee: assignee }),
+        });
       }
-      return Response.json(project);
+      const source = /^\/api\/(v[12])\/projects\/CORE\/([a-z-]+)(?:\/([^/]+)\/([^/]+))?$/.exec(
+        path
+      );
+      const [, version, kind, owner, repo] = source ?? [];
+      const table = kind === undefined ? undefined : sources[kind];
+      if (table === undefined || version !== (kind === "spec-sources" ? "v1" : "v2"))
+        return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
+      if (request.method === "GET") {
+        const rows = Object.entries(table).map(([name, branch]) => ({ repo: name, branch }));
+        return version === "v1" ? Response.json(rows) : page(rows);
+      }
+      const name = `${owner}/${repo}`;
+      if (request.method === "PUT") {
+        table[name] = body?.branch as string;
+        return Response.json({ repo: name, branch: body?.branch });
+      }
+      if (request.method === "DELETE") {
+        delete table[name];
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
     },
   });
 });
@@ -170,8 +180,8 @@ async function expectValue(setting: string, value: unknown) {
 
 describe("config setting shapes through the CLI", () => {
   test("selects the requested project rather than the first row", async () => {
-    multipleProjects = true;
-    project.default_repo = "acme/correct";
+    otherProjects = 1;
+    project.default_repository = "acme/correct";
     project.gated_steps = ["spec"];
     project.proven_sessions = true;
     assignee = "correct@example.com";
@@ -207,7 +217,9 @@ describe("config setting shapes through the CLI", () => {
       scope: "project",
       value: "correct@example.com",
     });
-    expect(requests.filter((request) => request.path === "/api/v1/projects")).toHaveLength(1);
+    expect(
+      requests.filter(({ path }) => path === "/api/v2/projects").map(({ query }) => query)
+    ).toEqual(["?limit=200&offset=0", "?include=default_assignee&limit=200&offset=0"]);
 
     const missing = await run("get", "default-repository", "--project", "ABSENT");
     expect(missing.code).toBe(1);
@@ -234,6 +246,24 @@ describe("config setting shapes through the CLI", () => {
     expect(missingList.stdout).not.toContain("wrong@example.com");
   });
 
+  test("reads every page of the projects and of a project's architecture sources", async () => {
+    otherProjects = 200;
+    project.default_repository = "acme/last";
+    assignee = "last@example.com";
+    await expectValue("default-repository", "acme/last");
+    await expectValue("default-assignee", "last@example.com");
+    const names = Array.from({ length: 201 }, (_, at) => `acme/r${at}`);
+    sources["architecture-sources"] = Object.fromEntries(names.map((name) => [name, "main"]));
+    await expectValue(
+      "architecture-sources",
+      names.map((repo) => ({ repo, branch: "main" }))
+    );
+    const list = await run("list", "--project", "CORE");
+    const rows = JSON.parse(list.stdout) as ListRow[];
+    expect(rows.find((row) => row.setting === "default-repository")?.value).toBe("acme/last");
+    expect(rows.find((row) => row.setting === "architecture-sources")?.value).toHaveLength(201);
+  });
+
   test("sets new-issue defaults and restores the environment on unset", async () => {
     const value = { label: "intake", session: "session-1" };
     const set = await run("set", "new-issue", JSON.stringify(value));
@@ -248,7 +278,7 @@ describe("config setting shapes through the CLI", () => {
     expect(JSON.parse(cleared.stdout)).toEqual({ label: "environment", session: "env-session" });
     expect(
       requests
-        .filter(({ path, method }) => path === "/api/v1/settings/new-issue" && method !== "GET")
+        .filter(({ path, method }) => path === "/api/v2/settings/new-issue" && method !== "GET")
         .map(({ method }) => method)
     ).toEqual(["PUT", "DELETE"]);
   });
@@ -281,26 +311,23 @@ describe("config setting shapes through the CLI", () => {
     expect(
       requests
         .filter((request) => request.method !== "GET")
-        .map(({ method, path, body }) => ({
-          method,
-          path,
-          value: body?.repo ?? body?.steps ?? null,
-        }))
-    ).toEqual([
-      { method: "PUT", path: "/api/v1/projects/CORE/default-repository", value: "acme/widgets" },
-      { method: "PUT", path: "/api/v1/projects/CORE/default-repository", value: null },
-      { method: "PUT", path: "/api/v1/projects/CORE/proven-sessions", value: null },
-      { method: "DELETE", path: "/api/v1/projects/CORE/proven-sessions", value: null },
-    ]);
-    expect(
-      requests.find(
-        (request) => request.method === "DELETE" && request.path.endsWith("/proven-sessions")
-      )?.query
-    ).toBe("?session=settings-session");
+        .map(({ method, path, query, body }) => {
+          const { actor: _actor, ...fields } = body ?? {};
+          return { method, path, query, fields };
+        })
+    ).toEqual(
+      [
+        { fields: { default_repository: "acme/widgets" }, query: "" },
+        { fields: { default_repository: null }, query: "" },
+        { fields: { proven_sessions: true }, query: "" },
+        { fields: { proven_sessions: false }, query: "?session=settings-session" },
+      ].map((write) => ({ method: "PATCH", path: "/api/v2/projects/CORE", ...write }))
+    );
   });
 
   test.each(["architecture-sources", "spec-sources"])("round-trips %s", async (setting) => {
     const source = `${setting}/acme/widgets`;
+    const base = `/api/${setting === "spec-sources" ? "v1" : "v2"}/projects/CORE/${setting}`;
     expect((await run("set", source, "main", "--project", "CORE")).code).toBe(0);
     await expectValue(setting, [{ repo: "acme/widgets", branch: "main" }]);
     expect((await run("unset", source, "--project", "CORE")).code).toBe(0);
@@ -310,8 +337,8 @@ describe("config setting shapes through the CLI", () => {
         .filter((request) => request.method !== "GET")
         .map(({ method, path, body }) => ({ method, path, branch: body?.branch ?? null }))
     ).toEqual([
-      { method: "PUT", path: `/api/v1/projects/CORE/${setting}/acme/widgets`, branch: "main" },
-      { method: "DELETE", path: `/api/v1/projects/CORE/${setting}/acme/widgets`, branch: null },
+      { method: "PUT", path: `${base}/acme/widgets`, branch: "main" },
+      { method: "DELETE", path: `${base}/acme/widgets`, branch: null },
     ]);
     if (setting === "spec-sources") {
       expect(requests.find((request) => request.method === "DELETE")?.query).toBe(
@@ -323,30 +350,30 @@ describe("config setting shapes through the CLI", () => {
   test.each([
     [
       ["default-assignee", "new@example.com"],
-      "PUT",
-      "/api/v1/projects/CORE/default-assignee",
+      "PATCH",
+      "/api/v2/projects/CORE",
       "?session=settings-session",
-      { assignee: "new@example.com" },
+      { default_assignee: "new@example.com" },
     ],
     [
       ["default-repository", "acme/widgets"],
-      "PUT",
-      "/api/v1/projects/CORE/default-repository",
+      "PATCH",
+      "/api/v2/projects/CORE",
       "",
-      { repo: "acme/widgets" },
+      { default_repository: "acme/widgets" },
     ],
-    [["proven-sessions", "true"], "PUT", "/api/v1/projects/CORE/proven-sessions", "", {}],
+    [["proven-sessions", "true"], "PATCH", "/api/v2/projects/CORE", "", { proven_sessions: true }],
     [
       ["proven-sessions", "false"],
-      "DELETE",
-      "/api/v1/projects/CORE/proven-sessions",
+      "PATCH",
+      "/api/v2/projects/CORE",
       "?session=settings-session",
-      {},
+      { proven_sessions: false },
     ],
     [
       ["architecture-sources/acme/infra", "main"],
       "PUT",
-      "/api/v1/projects/CORE/architecture-sources/acme/infra",
+      "/api/v2/projects/CORE/architecture-sources/acme/infra",
       "",
       { branch: "main" },
     ],
@@ -377,7 +404,7 @@ describe("config setting shapes through the CLI", () => {
     await expectValue("default-assignee", "new@example.com");
     expect((await run("unset", "default-assignee", "--project", "CORE")).code).toBe(2);
     expect(requests.filter((request) => request.method !== "GET")).toHaveLength(1);
-    expect(requests.find((request) => request.method === "PUT")?.query).toBe(
+    expect(requests.find((request) => request.method === "PATCH")?.query).toBe(
       "?session=settings-session"
     );
   });
