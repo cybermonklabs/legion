@@ -4546,15 +4546,19 @@ interface InTheMove {
 /** The server takes the plugin's part inside Claude Code for gone after ten seconds without a request. */
 const HELD_AT_MOST_MS = 8_000;
 
+const LINK_MOVES = ["alone", "beside", "held"] as const;
+type LinkMove = (typeof LINK_MOVES)[number];
+
 /**
- * The person types `/clear`, and messages come before, during and after it. With one terminal the plugin's server keeps its socket. While a second
- * terminal has the older session open, its server needs that socket, so the first one moves to the new session's. `isHeld` holds that move at the
- * moment when both sockets are open, and a turn ends meanwhile. Each message shows once.
+ * The person types `/clear`, and messages come before, during and after it. `alone`: with one terminal the plugin's server keeps its socket.
+ * `beside`: a second terminal has the older session open, and its server needs that socket, so the first one moves to the new session's while
+ * messages come. `held`: the same, with the move held at the moment when both sockets are open, and a turn ends meanwhile. Each message shows once.
  */
-async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHeld: boolean): Promise<void> {
+async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, how: LinkMove): Promise<void> {
+  const isHeld = how === "held";
   const { model, relay } = scenarios;
   if (isHeld && !holdsAt(scenarios.rig.plugin, "mod-moves")) throw new Refusal("This build has no hold where the link moves");
-  const own = join(dir, isHeld ? "with-the-move-held" : "with-nothing-held");
+  const own = join(dir, how);
   const host = scenarios.host(own, true);
   host.pluginData = PLUGIN_DIR_DATA;
   reportsItsSessions(host, own);
@@ -4562,7 +4566,7 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
   const opening = `before-it-${randomUUID()}`;
   await answered(scenarios, host, opening);
   const first = serverStandings(host).flatMap(({ listens }) => listens);
-  const beside = isHeld ? scenarios.host(join(own, "beside"), true, host.id, undefined, host.root) : null;
+  const beside = how !== "alone" ? scenarios.host(join(own, "beside"), true, host.id, undefined, host.root) : null;
   if (beside !== null) {
     beside.isBeside = true;
     beside.pluginData = host.pluginData;
@@ -4595,7 +4599,11 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
   const watching = (async (): Promise<void> => {
     for (; !isOver; await Bun.sleep(100)) {
       const listens = serverStandings(host).flatMap((each) => each.listens).sort();
-      if (JSON.stringify(listens) !== JSON.stringify(sockets.at(-1)?.listens)) sockets.push({ afterMs: Date.now() - clearedAt, listens });
+      if (JSON.stringify(listens) === JSON.stringify(sockets.at(-1)?.listens)) continue;
+      // One look can miss a socket, so a change counts only when a second look sees the same.
+      await Bun.sleep(20);
+      const again = serverStandings(host).flatMap((each) => each.listens).sort();
+      if (JSON.stringify(listens) === JSON.stringify(again)) sockets.push({ afterMs: Date.now() - clearedAt, listens });
     }
   })();
   void watching.catch(() => undefined);
@@ -4619,7 +4627,11 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
       }
     await orRefuse("The listener does not list the session after the /clear", async () => (await registered(scenarios, session)) !== null);
     if (isHeld) {
-      await orRefuse("The plugin did not ask at a new socket", async () => (await events("mod-moves")).length > 0);
+      if (!(await soon(async () => (await events("mod-moves")).length > 0, HEARS_MS))) {
+        const said = JSON.stringify({ first, sockets, beside: serverStandings(beside!) });
+        assert(sockets.some(({ listens }) => listens.some((each) => !first.includes(each))), `The server does not leave the socket that the second terminal's server asks for: ${said}`);
+        throw new Refusal(`The plugin did not ask at a new socket: ${said}`);
+      }
       const heldAt = (await events("mod-moves"))[0]!.at as number;
       const listens = serverStandings(host).flatMap((each) => each.listens);
       await sends("agent", session, "in-the-move-of-an-agent");
@@ -4645,7 +4657,7 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
         await Bun.sleep(500);
       }
     // A build that never moves goes on here, and fails at the end.
-    if (isHeld) await soon(hasMoved, COMES_WITHIN_MS);
+    if (beside !== null) await soon(hasMoved, COMES_WITHIN_MS);
     await sends("agent", session, "after-the-move-of-an-agent");
     await sends("person", session, "after-the-move-of-a-person");
     await Bun.sleep(FAILS_WITHIN_MS);
@@ -4668,6 +4680,7 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
     isOver = true;
     await watching;
     await goOn(scenarios, host, "the-session-goes-on");
+    if (beside !== null) await soon(() => serverStandings(beside).some(({ listens }) => listens.includes(first[0]!)), 15_000);
     const besideAtTheEnd = beside === null ? null : serverStandings(beside);
     await host.kill();
     await beside?.kill();
@@ -4689,6 +4702,7 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
     const conversationsWith = (words: string): number =>
       new Set(model.requests.slice(asked).filter((request) => reads(request, words)).map((request) => holds(request, opening))).size;
     const seen = {
+      how,
       isHeld,
       sessions: { before: host.id, next: session },
       first,
@@ -4712,11 +4726,11 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
     record(join(dir, "while-the-link-moves.jsonl"), { at: Date.now(), ...seen });
     const said = JSON.stringify(seen);
     if (first.length !== 1) throw new Refusal(`The row cannot read the server's one socket: ${said}`);
-    if (isHeld) {
+    if (beside !== null) {
       assert(movedAfterMs !== null, `The server does not leave the socket that the second terminal's server asks for: ${said}`);
-      if (move!.listens.length !== 2 || move!.heldMs > HELD_AT_MOST_MS + 1_000) throw new Refusal(`The move was not held with both sockets open: ${said}`);
+      if (isHeld && (move!.listens.length !== 2 || move!.heldMs > HELD_AT_MOST_MS + 1_000)) throw new Refusal(`The move was not held with both sockets open: ${said}`);
       const during = ofTheNext.filter(({ at }) => at - clearedAt < movedAfterMs).length;
-      if (during < 2 || ofTheNext.length - during < 2) throw new Refusal(`Too few messages came before or after the move: ${said}`);
+      if (during < (isHeld ? 2 : 1) || ofTheNext.length - during < 2) throw new Refusal(`Too few messages came before or after the move: ${said}`);
       assert(besideAtTheEnd!.some(({ listens }) => listens.includes(first[0]!)), `The second terminal's server does not get the socket: ${said}`);
     } else assert(sockets.every(({ listens }) => JSON.stringify(listens) === JSON.stringify(first)), `The server changes its socket although no other terminal needs it: ${said}`);
     for (const each of seen.messages.filter(({ refusal }) => refusal === undefined)) {
@@ -4740,9 +4754,10 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
 export async function claudeWhileTheLinkMoves(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
   onlyInATerminal(isTerminal);
   const only = process.env.HOST_RECORDS_LINK_MOVE;
-  if (only !== undefined && only !== "held" && only !== "nothing-held") throw new Refusal(`HOST_RECORDS_LINK_MOVE names no case of this row: ${only}`);
+  const moves = LINK_MOVES.filter((each) => only === undefined || only === each);
+  if (moves.length === 0) throw new Refusal(`HOST_RECORDS_LINK_MOVE names no case of this row: ${only}`);
   await sideBySide(
-    [false, true].filter((isHeld) => only === undefined || (only === "held") === isHeld).map((isHeld) => () => messagesWhileTheLinkMoves(scenarios, dir, isHeld)),
+    moves.map((how) => () => messagesWhileTheLinkMoves(scenarios, dir, how)),
     1
   );
 }
@@ -4927,6 +4942,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
     if (!isStill()) throw new Refusal("A process that the row stopped ran again before a plugin had won");
     stage("one-plugin-has-won");
     goOnAgain();
+    const wentOnAt = Date.now();
     if (winner === "the-first-plugin") {
       await Bun.sleep(Math.max(0, killedAt + FIRST_SEARCH_MS - Date.now()));
       await startsTheServer();
@@ -5043,12 +5059,17 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
     }
 
     const asked = model.requests.length;
-    // The server takes a plugin for gone after ten seconds, so the `/clear` comes before that.
     const hasEnded = winner === "the-second-plugin-whose-terminal-ends-before-a-clear";
-    if (hasEnded) await beside.kill();
+    if (hasEnded) {
+      // The first plugin posts to the server about 5, 15 and 25 seconds after its terminal goes on. The server takes the second one for gone at the
+      // earliest five seconds after its end, so here it still refuses that third post.
+      await Bun.sleep(Math.max(0, wentOnAt + 21_500 - Date.now()));
+      await beside.kill();
+    }
     const clearedAt = Date.now();
     await host.prompt("/clear");
     const session = await sessionNamedAtTheClear(own);
+    const namedAfterMs = Date.now() - wentOnAt;
     const next = scenarios.host(join(own, "after-clear"), true, session, undefined, host.root);
     next.pluginData = host.pluginData;
     await orRefuse("The listener does not list the session after the /clear", async () => (await registered(scenarios, session)) !== null);
@@ -5096,7 +5117,7 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
         isDone: isSettled(each),
       };
     }
-    const seen = { winner, hasWon, firstPlugin, holders, stoppedForMs, sessions: { older: host.id, next: session }, socket, clearedAfterMs: clearedAt - at, stages, refusals: [...new Set(refusals)], tries: refusals.length + 1, personTakenAfterMs, missing, messages };
+    const seen = { winner, hasWon, firstPlugin, holders, stoppedForMs, sessions: { older: host.id, next: session }, socket, clearedAfterMs: clearedAt - at, namedAfterMs, standsAtTheOldSocket: listens(host), stages, refusals: [...new Set(refusals)], tries: refusals.length + 1, personTakenAfterMs, missing, messages };
     record(join(dir, "two-terminals-after-a-lost-server.jsonl"), { at: Date.now(), ...seen });
     const said = JSON.stringify(seen);
     for (const [name, { rows, requests, most, isDone }] of Object.entries(messages) as [string, Json][]) {
@@ -5108,6 +5129,10 @@ async function twoTerminalsAfterALostServer(scenarios: Scenarios, dir: string, w
       assert(isDone, `${name} shows and is never settled: ${said}`);
     }
     // A repair may keep a plugin from another terminal's server. The messages then come right, and this order is not tested.
+    if (hasEnded) {
+      assert(!seen.standsAtTheOldSocket, `The server stays at the socket of a session that no terminal has: ${said}`);
+      if (namedAfterMs > 24_500) throw new Refusal(`The /clear came too late for the first plugin's third post: ${said}`);
+    }
     if (!hasWon) throw new Refusal(`The plugin that the row lets win did not have the server until the /clear: ${said}`);
   } finally {
     goOnAgain();
@@ -5244,9 +5269,12 @@ export async function claudeSlowStartHook(scenarios: Scenarios, dir: string, isT
   await changesWithASlowStartHook(scenarios, dir);
 }
 
-const SLEEPS_MS = 15_000;
+const SLEEPS_MS = 12_000;
 
-/** The computer sleeps for fifteen seconds just after a `/clear`, so the plugin and its server stop and go on together. A message that came meanwhile, and one after the wake, show once in the new session. */
+/**
+ * The computer sleeps for twelve seconds just after a `/clear`, when the plugin's own hook has not named the new session to its server yet. After the
+ * wake the server goes on first, then the terminal, then the hook. A message that came meanwhile, and those after the wake, show once in the new session.
+ */
 async function asleepAfterAClear(scenarios: Scenarios, dir: string): Promise<void> {
   const { model, relay } = scenarios;
   const own = join(dir, "the-session");
@@ -5257,15 +5285,29 @@ async function asleepAfterAClear(scenarios: Scenarios, dir: string): Promise<voi
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   const before = serverStandings(host);
   const asked = model.requests.length;
+  const servers = serversOf(host).map(({ pid }) => pid);
+  const terminal = terminalOf(host);
+  const hooksOf = (): number[] =>
+    owned((environment) => environment.includes(`HOST_RECORDS_RUN=${host.run}`))
+      .filter(({ argv }) => argv.includes("open-asks") && argv.some((each) => each.endsWith("session-hook.js")))
+      .map(({ pid }) => pid);
+  let hooks: number[] = [];
+  const stopsTheHook = (async (): Promise<void> => {
+    for (const end = Date.now() + HEARS_MS; Date.now() < end && hooks.length === 0; await Bun.sleep(5)) hooks = hooksOf();
+    for (const pid of hooks) signal(pid, "SIGSTOP");
+  })();
   await host.prompt("/clear");
+  await stopsTheHook;
   const session = await sessionNamedAtTheClear(own);
   const next = scenarios.host(join(own, "after-clear"), true, session, undefined, host.root);
   next.pluginData = host.pluginData;
-  const all = [...terminalOf(host), ...serversOf(host).map(({ pid }) => pid)];
+  const all = [...hooks, ...terminal, ...servers];
   const refusals: string[] = [];
   const readBy = (words: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, words));
   const words = { asleepOfAnAgent: tag("asleep-of-an-agent"), awakeOfAnAgent: tag("awake-of-an-agent"), awakeOfAPerson: tag("awake-of-a-person") };
+  await Bun.sleep(1_000);
   const stoppedAt = Date.now();
+  const atTheStop = serverStandings(host);
   let wasStill = false;
   try {
     for (const pid of all) signal(pid, "SIGSTOP");
@@ -5274,8 +5316,10 @@ async function asleepAfterAClear(scenarios: Scenarios, dir: string): Promise<voi
     await Bun.sleep(SLEEPS_MS - 1_000);
     wasStill = all.every((pid) => inspect(pid)?.state === "T");
   } finally {
-    // The server wakes first, so it can look at its clock before the plugin asks.
-    for (const pid of all.toReversed()) signal(pid, "SIGCONT");
+    for (const part of [servers, terminal, hooks]) {
+      for (const pid of part) signal(pid, "SIGCONT");
+      await Bun.sleep(300);
+    }
   }
   const wokeAt = Date.now();
   await Bun.sleep(SETTLE_MS);
@@ -5287,12 +5331,18 @@ async function asleepAfterAClear(scenarios: Scenarios, dir: string): Promise<voi
   await soon(() => Object.values(words).every((each) => readBy(each).length > 0), Math.max(0, wokeAt + SHOWS_WITHIN_MS - Date.now()));
   await Bun.sleep(QUIET_MS);
   await host.capture("final");
-  const transcript = await next.stored("transcript").catch(() => "");
+  let missing: string | null = null;
+  const transcript = await next.stored("transcript").catch((error: unknown) => {
+    missing = String(error).slice(0, 200);
+    return "";
+  });
   const seen = {
     sessions: { before: host.id, next: session },
     wasStill,
     asleepForMs: wokeAt - stoppedAt,
-    sockets: { before, after: serverStandings(host) },
+    hooks,
+    missing,
+    sockets: { before, atTheStop, after: serverStandings(host) },
     refusals: [...new Set(refusals)],
     messages: Object.fromEntries(
       Object.entries(words).map(([name, each]) => [
@@ -5301,17 +5351,19 @@ async function asleepAfterAClear(scenarios: Scenarios, dir: string): Promise<voi
           readAfterMs: readBy(each)[0] === undefined ? null : readBy(each)[0]!.at - wokeAt,
           rows: transcript === "" ? 0 : matching(transcript, session, each).length,
           most: whatTheAgentHad(scenarios, each, asked),
+          isDone: relay.deliveries.filter(({ data }) => String(data).includes(each)).some((copy) => relay.answers(copy).some(({ data }) => data === "done")),
         },
       ])
     ),
   };
   record(join(dir, "asleep-after-a-clear.jsonl"), { at: Date.now(), ...seen });
   const said = JSON.stringify(seen);
-  if (!wasStill) throw new Refusal(`A process of the terminal ran while the computer slept: ${said}`);
-  for (const [name, { readAfterMs, rows, most }] of Object.entries(seen.messages)) {
+  for (const [name, { readAfterMs, rows, most, isDone }] of Object.entries(seen.messages)) {
     assert(readAfterMs !== null && rows > 0, `${name} never shows after the wake: ${said}`);
     assert((most as Json).itself <= 1 && (most as Json).quotes <= 1, `The agent has ${name} twice: ${said}`);
+    assert(isDone, `${name} shows and is never settled: ${said}`);
   }
+  if (!wasStill || hooks.length === 0) throw new Refusal(`The hook was not stopped, or a process ran while the computer slept: ${said}`);
 }
 
 export async function claudeAsleepAfterAClear(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
