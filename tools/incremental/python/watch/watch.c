@@ -1414,28 +1414,41 @@ struct library {
 static struct library libraries[4096];
 static int library_count;
 static unsigned long long library_adds, library_subs;
-static _Atomic int is_due;  // one is loaded, and no pass has found it yet
-static _Atomic int loading;  // the thread that loads a library or changes tables, or 0: see dlopen_first
-static int loading_depth;
+static _Atomic int is_due;  // one was loaded by its name alone: from then on each dlsym looks whether another has come
+static _Atomic int at_tables;  // the thread whose pass over the libraries runs, or 0
+static _Atomic int loads;  // so many threads load one by its path: see dlopen_first
 
-// One thread holds this, as often as it likes. pthread_mutex_trylock would do, but before glibc 2.34 it is in libpthread,
-// and each program that a stage starts would have to load that.
-static int take_loading(int waits) {
-    int me = (int)K0(SYS_gettid), held = 0;
-    while (atomic_load(&loading) != me && !atomic_compare_exchange_strong(&loading, &held, me)) {
-        if (!waits) return 0;
-        K4(SYS_futex, &loading, 128, held, NULL);  // FUTEX_WAIT_PRIVATE, while it has this value
-        held = 0;
+// pthread_mutex_lock would do, but before glibc 2.34 it is in libpthread, and each program that a stage starts would have to
+// load that. Who holds it asks the loader for nothing that it does under its own lock, so that what a library does as it is
+// loaded can wait for it too. 0 in a signal handler of the thread that holds it.
+static int take_tables(void) {
+    int me = (int)K0(SYS_gettid);
+    for (int held = 0; !atomic_compare_exchange_strong(&at_tables, &held, me); held = 0) {
+        if (held == me) return 0;
+        K4(SYS_futex, &at_tables, 128, held, NULL);  // FUTEX_WAIT_PRIVATE, while it has this value
     }
-    loading_depth++;
     return 1;
 }
 
-// A child forked meanwhile holds nothing: in_a_fork.
-static void give_loading(void) {
-    if (atomic_load(&loading) != (int)K0(SYS_gettid) || --loading_depth) return;
-    atomic_store(&loading, 0);
-    K3(SYS_futex, &loading, 129, 1);  // FUTEX_WAKE_PRIVATE
+static void give_tables(void) {
+    atomic_store(&at_tables, 0);
+    K3(SYS_futex, &at_tables, 129, 1);  // FUTEX_WAKE_PRIVATE
+}
+
+static void load_ends(void) {
+    int before = atomic_load(&loads);
+    while (before > 0 && !atomic_compare_exchange_weak(&loads, &before, before - 1)) {}
+    if (before == 1) K3(SYS_futex, &loads, 129, INT_MAX);
+}
+
+// Until nobody loads a library by its path, or it would be one that nobody could hear. The load can wait for what this
+// thread holds, and its thread can be ended meanwhile: then it is called just that.
+static void wait_for_loads(void) {
+    struct timespec until;
+    if (atomic_load(&loads) <= 0 || clock_gettime(CLOCK_MONOTONIC, &until)) return;
+    until.tv_sec += 10;
+    for (int left; (left = atomic_load(&loads)) > 0;)  // FUTEX_WAIT_BITSET_PRIVATE, which takes the time when it ends
+        if (K6(SYS_futex, &loads, 137, left, &until, NULL, -1) == -ETIMEDOUT) atomic_store(&loads, 0);
 }
 
 // For another thread the loader still fills the tables of this library.
@@ -1558,9 +1571,10 @@ static int look_at_library(struct dl_phdr_info *info, size_t size, void *state) 
         (!is_file && !is_program))
         return 0;
     if (in_stage && !is_whole && (one->deaf = put_in_tables(info, one)) == UNFILLED) {
+        one->deaf = 0;
         one->headers = NULL;  // so it is new to the next pass too
         pass->is_unfilled = 1;
-        return 0;
+        if (pass->when != LAST) return 0;
     }
     if (!is_file) return 0;
     if (!is_known) {
@@ -1576,26 +1590,22 @@ static int look_at_library(struct dl_phdr_info *info, size_t size, void *state) 
 
 extern int __register_atfork(void (*)(void), void (*)(void), void (*)(void), void *);  // pthread_atfork, without its start files
 static void in_a_fork(void) {
-    atomic_store(&loading, 0), loading_depth = 0;
+    atomic_store(&at_tables, 0), atomic_store(&loads, 0);
     is_unknown_fork = 1;
 }
 
 static void look_at_libraries(enum when when) {
     if (!listening()) return;
     int before = errno;
-    // A dlsym can come from what a library does as it is loaded, with the loader's own lock: it waits for nobody who may
-    // wait for that one. The pass stays due then.
-    if (in_stage && !take_loading(when != IF_NEW)) return;
-    int was_due = atomic_exchange(&is_due, 0);
-    unsigned long long adds = library_adds;
+    int locks = in_stage;
+    if (locks && !take_tables()) return;
     asks_kept = 1;
     struct pass pass = {when, 0, 0, 0};
     dl_iterate_phdr(look_at_library, &pass);
     if (pass.at > 1) library_count = pass.at;
-    if (pass.is_unfilled || (was_due && library_adds == adds)) atomic_store(&is_due, 1);
-    if (pass.is_unfilled) library_adds = 0;
+    if (pass.is_unfilled) library_adds = 0, atomic_store(&is_due, 1);
     if (when == BEGIN) places_changed = 0;
-    if (in_stage) give_loading();
+    if (locks) give_tables();
     errno = before;
 }
 
@@ -2170,10 +2180,10 @@ __attribute__((used)) struct loaded dlopen_first(const char *file, int mode) {
     errno = before;
     if (!in_stage || !file) return (struct loaded){(void *)real_, NULL};
     if (!strchr(file, '/') || strchr(file, '$')) return atomic_store(&is_due, 1), (struct loaded){(void *)real_, NULL};
-    take_loading(1);
+    atomic_fetch_add(&loads, 1);
     void *answer = real_(file, mode);
     if (answer) look_at_libraries(LOADED);
-    give_loading();
+    load_ends();
     return (struct loaded){NULL, answer};
 }
 
@@ -3140,6 +3150,7 @@ static void write_kept(struct place *p) {
 static void end(void) {
     struct place *p = atomic_load(&here);
     if (!p) return;
+    if (in_stage) wait_for_loads();
     look_at_libraries(LAST);
     write_kept(p);
     atomic_store(&here, NULL);
@@ -3156,8 +3167,11 @@ OUT void watch_note(char kind, const char *text);
 // another one. From here on they get none of it, and are told so.
 static void leave_others(void) {
     static const char why[] = "it begins to watch programs of its own, and from then on nobody else hears it";
-    void (*theirs)(char, const char *) = (__typeof__(theirs))dlsym(RTLD_DEFAULT, "watch_note");
-    int is_other = theirs && theirs != watch_note;
+    static void (*theirs)(char, const char *);
+    // Once, since it waits for a library that another thread loads.
+    if (!theirs) theirs = (__typeof__(theirs))dlsym(RTLD_DEFAULT, "watch_note");
+    if (!theirs) theirs = watch_note;
+    int is_other = theirs != watch_note;
     if (!is_other && atomic_load(&here) != &handed.place) return;
     char text[PATH_MAX + sizeof why + 2];
     long size = K4(SYS_readlinkat, AT_FDCWD, "/proc/self/exe", text, PATH_MAX);
@@ -3427,7 +3441,8 @@ static int writable(const struct dl_phdr_info *info, uintptr_t offset, uintptr_t
 }
 
 // Another thread can have the loader fill these tables now. What it has not come to is as in the file, where a slot holds
-// nothing or an offset, and to that it adds the library's place later.
+// nothing or an offset, and to that it adds the library's place later. Few hold that once they are filled: a function that
+// no library gives, or one of a program at a fixed place, for a library larger than what is below that.
 static int is_filled(const struct dl_phdr_info *info, uintptr_t slot) {
     uintptr_t held = *(uintptr_t *)slot, end = 0;
     for (int i = 0; i < info->dlpi_phnum; i++) {
@@ -3437,11 +3452,33 @@ static int is_filled(const struct dl_phdr_info *info, uintptr_t slot) {
     return !info->dlpi_addr || held >= end;
 }
 
-// Whether the kernel could write there, which the loader ends for a part of the tables once all are filled: whoever does
-// that before it, or after it opened such a part, takes it from the loader.
-static int put_if_open(uintptr_t slot, void *ours) {
+// The kernel writes there, unless the loader has closed the page (-EFAULT), which it does once all tables of a library are
+// filled: whoever does that before it, or after it opened such a page, takes it from the loader.
+static long put_if_open(uintptr_t slot, void *ours) {
     struct iovec local = {&ours, sizeof ours}, there = {(void *)slot, sizeof ours};
-    return K6(SYS_process_vm_writev, K0(SYS_getpid), &local, 1, &there, 1, 0) == sizeof ours;
+    return K6(SYS_process_vm_writev, K0(SYS_getpid), &local, 1, &there, 1, 0);
+}
+
+// The same without a write, from the kernel's list of what is mapped, asked once for a library.
+static int is_closed(uintptr_t from, uintptr_t end, int *known) {
+    if (*known >= 0) return *known;
+    *known = 0;
+    int fd = from < end ? (int)K4(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC, 0) : -1;
+    if (fd < 0) return 0;
+    char text[4096];
+    uintptr_t edge[2] = {0, 0};
+    int part = 0;  // of a line: "from-end rw-p ..."
+    for (long n; part < 9 && (n = K3(SYS_read, fd, text, sizeof text)) > 0;)
+        for (long i = 0; i < n && part < 9; i++) {
+            char c = text[i];
+            if (c == '\n') part = 0, edge[0] = edge[1] = 0;
+            else if (part < 2 && (c == '-' || c == ' ')) part++;
+            else if (part < 2) edge[part] = edge[part] * 16 + (uintptr_t)(c <= '9' ? c - '0' : c - 'a' + 10);
+            else if (part == 3 && from >= edge[0] && from < edge[1]) *known = c != 'w', part = 9;
+            else if (part < 4) part++;
+        }
+    K1(SYS_close, fd);
+    return *known;
 }
 
 // Whether a part of it could not be changed, or UNFILLED.
@@ -3469,8 +3506,8 @@ static int put_in_tables(const struct dl_phdr_info *info, struct library *librar
         }
     if (!strtab || !symtab) return 0;
     long page = 4096;
-    uintptr_t opened = 0;
-    int is_deaf = 0, is_unfilled = 0;
+    uintptr_t opened = 0, closes = relro & -page, closes_end = relro_end & -page;
+    int is_deaf = 0, is_unfilled = 0, closed = -1;
     const struct {
         uintptr_t table;
         size_t size, skip;
@@ -3493,12 +3530,17 @@ static int put_in_tables(const struct dl_phdr_info *info, struct library *librar
             }
             library->slot = slot, library->ours = ours;
             if (*(void **)slot == ours) continue;
-            if (!is_filled(info, slot)) {
+            if (!is_filled(info, slot) && !is_closed(closes, closes_end, &closed)) {
                 is_unfilled = 1;
                 continue;
             }
-            if (slot >= relro && slot < relro_end && (slot & -page) != opened) {
-                if (put_if_open(slot, ours)) continue;
+            if (slot >= closes && slot < closes_end && (slot & -page) != opened) {
+                long put = closed > 0 ? -EFAULT : put_if_open(slot, ours);
+                if (put == sizeof ours) continue;
+                if (put != -EFAULT && !is_closed(closes, closes_end, &closed)) {  // the kernel lets nobody ask this way
+                    is_unfilled = 1;
+                    continue;
+                }
                 if (opened) K3(SYS_mprotect, opened, page, PROT_READ);
                 long got = K3(SYS_mprotect, slot & -page, page, PROT_READ | PROT_WRITE);
                 if (got < 0) {

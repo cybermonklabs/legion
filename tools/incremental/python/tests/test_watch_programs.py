@@ -1336,7 +1336,7 @@ def test_a_program_that_nobody_hears_is_said_for_each_stage_beside_it(
     """
     alone = compiled(root.parent, text, "-static", "-nostdlib", "-ffreestanding")
     starts = f"import tool; tool.start('exec 3<&0; {alone} <&3 &'); assert tool.ask('a') == 'a'"
-    ends = "import time, tool; tool.ask('b'); tool.end(); time.sleep(0.3)"  # the kernel lets go of it soon
+    ends = "import tool; tool.ask('b'); tool.end()"
     first, second, third = tool(library, starts, ends, "1")
     said = _stage._GOES_ON.format(alone)
     assert [said in one["unheard"] for one in (first, second, third)] == [False, True, False]

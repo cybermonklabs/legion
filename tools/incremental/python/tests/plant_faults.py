@@ -573,23 +573,18 @@ FAULTS = {
         "look_after_a_change",
     ),
     "the library asks for a name that an old libc.so.6 has not": (
-        "static int take_loading(int waits) {\n",
+        "static int take_tables(void) {\n",
         "extern int pthread_mutex_trylock(void *);\nstatic long other[16];\n"
-        "static int take_loading(int waits) {\n    if (waits) pthread_mutex_trylock(other);\n",
+        "static int take_tables(void) {\n    pthread_mutex_trylock(other);\n",
         "has_what_the_library_asks_for",
     ),
-    "a library that asks in its start waits for who loads another": (
-        "        if (!waits) return 0;\n",
-        "",
+    "who loads a library holds what its start or another load waits for": (
+        "    void *answer = real_(file, mode);\n",
+        "    take_tables();\n    void *answer = real_(file, mode);\n    give_tables();\n",
         "waits_for_nobody",
     ),
-    "who loads a library cannot load one more in its start": (
-        "while (atomic_load(&loading) != me && !atomic",
-        "while (!atomic",
-        "waits_for_nobody",
-    ),
-    "nobody is told that the next one can load": (
-        "    K3(SYS_futex, &loading, 129, 1);  // FUTEX_WAKE_PRIVATE\n",
+    "nobody is told that the next one can look at the libraries": (
+        "    K3(SYS_futex, &at_tables, 129, 1);  // FUTEX_WAKE_PRIVATE\n",
         "",
         "load_libraries_at_once",
     ),
@@ -599,34 +594,79 @@ FAULTS = {
         "half_loaded",
     ),
     "a part of a library that the loader has open is closed": (
-        "                if (put_if_open(slot, ours)) continue;\n",
-        "",
-        "half_loaded",
+        "long put = closed > 0 ? -EFAULT : put_if_open(slot, ours);",
+        "long put = -EFAULT;",
+        "while_a_thread_loads",
+    ),
+    "that is so where the kernel writes for nobody": (
+        "if (put != -EFAULT && !is_closed(closes, closes_end, &closed)) {",
+        "if (0) {",
+        "while_a_thread_loads",
+    ),
+    "a library where the kernel writes for nobody is left alone": (
+        "if (put != -EFAULT && !is_closed(closes, closes_end, &closed)) {",
+        "if (put != -EFAULT) {",
+        "while_a_thread_loads",
+    ),
+    "a library with a function at a small address is still filled for ever": (
+        "if (!is_filled(info, slot) && !is_closed(closes, closes_end, &closed)) {",
+        "if (!is_filled(info, slot)) {",
+        "small_address",
     ),
     "a library that the loader still filled is not looked at again": (
         "        one->headers = NULL;  // so it is new to the next pass too\n",
         "",
         "half_loaded",
     ),
+    "a library that the loader fills as the stage ends is not named": (
+        "        if (pass->when != LAST) return 0;\n",
+        "        return 0;\n",
+        "half_loaded",
+    ),
     "nobody waits for the rest of a library that the loader still filled": (
-        "if (pass.is_unfilled || (was_due && library_adds == adds))",
-        "if (was_due && library_adds == adds)",
+        "    if (pass.is_unfilled) library_adds = 0, atomic_store(&is_due, 1);\n",
+        "    if (pass.is_unfilled) library_adds = 0;\n",
         "half_loaded",
     ),
     "a library that the loader still filled is not looked for": (
-        "    if (pass.is_unfilled) library_adds = 0;\n",
-        "",
+        "    if (pass.is_unfilled) library_adds = 0, atomic_store(&is_due, 1);\n",
+        "    if (pass.is_unfilled) atomic_store(&is_due, 1);\n",
         "half_loaded",
     ),
     "a library that is loaded by its name is looked for once": (
-        "if (pass.is_unfilled || (was_due && library_adds == adds))",
-        "if (pass.is_unfilled)",
-        "no_stranger",
+        "    asks_kept = 1;\n    struct pass pass",
+        "    asks_kept = 1;\n    atomic_store(&is_due, 0);\n    struct pass pass",
+        "first_look_for_it",
+    ),
+    "who loads one by its path ends the look for one by its name": (
+        "    if (answer) look_at_libraries(LOADED);\n",
+        "    if (answer) look_at_libraries(LOADED), atomic_store(&is_due, 0);\n",
+        "loaded_by_its_path",
     ),
     "the end of a stage waits for no thread that loads a library": (
-        "        if (!waits) return 0;\n        K4(SYS_futex, &loading, 128, held, NULL);",
-        "        if (!waits) return 0;\n        return 1;",
+        "    if (in_stage) wait_for_loads();\n",
+        "",
         "end_of_a_stage_waits",
+    ),
+    "the end of a stage waits for a load that does not end": (
+        "== -ETIMEDOUT) atomic_store(&loads, 0);",
+        "== -ETIMEDOUT) {}",
+        "library_that_does_not_end",
+    ),
+    "each later end waits for it once more": (
+        "== -ETIMEDOUT) atomic_store(&loads, 0);",
+        "== -ETIMEDOUT) return;",
+        "library_that_does_not_end",
+    ),
+    "the end of a stage hears late that a load has ended": (
+        "    if (before == 1) K3(SYS_futex, &loads, 129, INT_MAX);\n",
+        "",
+        "end_of_a_stage_waits",
+    ),
+    "each stage waits for the loader as it begins": (
+        "    static void (*theirs)(char, const char *);\n",
+        "    void (*theirs)(char, const char *) = NULL;\n",
+        "half_loaded",
     ),
     "what C code loads by a path is not looked at": (
         "if (answer) look_at_libraries(LOADED);",
