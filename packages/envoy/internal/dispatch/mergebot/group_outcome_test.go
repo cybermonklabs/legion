@@ -136,6 +136,12 @@ func TestMergeBotGroupOutcomeDecidesEveryRunEnd(t *testing.T) {
 			}
 		}
 	})
+	t.Run("stalled_run_ends_the_group", func(t *testing.T) {
+		o := DecideGroupOutcome(group, GroupResult{Push: push, Stalled: "no verdict in time", NotReady: []StagingLeft{{Number: 1}}})
+		if o.Verdict != StagingStalled || o.Stalled != "no verdict in time" || len(o.Left) != 0 || len(o.RunAgain) != 0 {
+			t.Fatalf("outcome %+v; want the stall to end the group as stalled, with its reason", o)
+		}
+	})
 }
 
 func TestMergeBotAMemberNotReadyAtTheRunsEndLeavesAndTheOthersTakeTheOutcome(t *testing.T) {

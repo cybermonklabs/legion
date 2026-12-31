@@ -497,7 +497,8 @@ The live bot does not start or continue keyed retries. A staging with a stored r
 `retry_unproven`, without a pass or blame. A landing that had already accepted a retry does not
 start another merge. The staging report keeps the original records for historical inspection.
 
-Before judging a concluded non-incomplete run, [notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
+Before the GitHub tester judges a concluded non-incomplete run, and before the build service
+tester judges any ended run, [notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
 or the window's recorded input has moved past that evaluation, the verdict waits; the stall
 bounds still apply. Outside-cancel recovery runs before this read and can restart the same
@@ -514,11 +515,16 @@ member's own base. If only conflict-worker answers are missing, or only another 
 facts are missing within the window's read bound, the bot keeps the same staging and completed
 run for the next judgment. It starts no replacement and merges no member on the pending judgment.
 The peer-read bound does not apply to conflict-worker answers.
-A known hold, base conflict, or other readiness failure ends the entire staging `not_ready`
-regardless of unit count, without splitting it or assigning failure blame.
-Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
-fact that held it. The departure does not exclude the member from another group once it is ready.
-A member the window holds, or that its tree made a draft again, leaves the same way.
+A known hold, base conflict, or other readiness failure of one member does not end the run for
+the others. Each member read not ready leaves with a `not_ready` departure naming the staging's
+run and the fact that held it, and so does every member stacked above it. The departure does not
+exclude the member from another group once it is ready. A member the window holds, or that its
+tree made a draft again, leaves the same way. The other members take the run's outcome: after a
+pass, or a failure that no member can have caused, they merge and the landing skips the departed
+members; a member that a failed test proves as its only possible cause leaves as `own_failure`;
+any other red run splits the others in two. The staging ends `not_ready`, without a split or
+failure blame, when the others are one unit and the red run proves no cause, when the run gave no
+result, or when no member is left.
 
 For any departure, including an unknown or stalled ending, the bot uses the evaluated issue
 claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.
@@ -621,9 +627,11 @@ staging API schema does not expose that deadline.
 See [StagingHold and StagingUnitHold](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/unknown_stagings.go),
 [StagingCooldown and StagingUnitCooldown](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_cooldowns.go),
 and [EndUnknownStaging and EndStalledStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/unknown_stagings.go).
-If the latest group records a built member as held or draft, or still-current readiness fails
-at the end, the staging ends `not_ready` and writes no failure exclusion. The staging loop has no
-staging-run cancellation writer; it ignores that run's eventual result.
+If the latest group records a built member as held or draft, or a member is from a fork, before
+the staging's push is sent, the staging ends `not_ready` and sends no push. After the push is sent,
+readiness is read at the run's end, as above, and a member not ready then writes no failure
+exclusion. The staging loop has no staging-run cancellation writer; it ignores that run's eventual
+result.
 [`StaleStackError`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go)
 names an upper member that lacks its lower head. That member leaves as `stale_stack` and its
 unchanged head stays excluded.

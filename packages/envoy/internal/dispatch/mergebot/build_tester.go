@@ -591,20 +591,33 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	if err := t.recordBuildResult(ctx, s, push.N, read, dbNow, false); err != nil {
 		return false, err
 	}
+	if read.State != BuildPassed && read.State != BuildFailed && read.State != BuildNoResult {
+		return read.Moved, nil
+	}
+	notReady, _, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run)
+	if pending {
+		return false, errPeerReadPending
+	}
+	if !judged {
+		return false, nil
+	}
+	result := GroupResult{Push: push, Attempt: push.N, At: dbNow, NotReady: notReady, Passed: read.State == BuildPassed}
+	if read.State != BuildPassed {
+		result.RunAgain, result.RunAgainNamed = []string{BuildServiceWork}, []int{}
+	}
 	switch read.State {
-	case BuildPassed:
-		return b.applyGroupOutcome(ctx, s, push, DecideGroupOutcome(s, GroupResult{Push: push, Attempt: push.N, At: dbNow, Passed: true}))
 	case BuildFailed:
-		cause, err := t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, dbNow, cache)
-		if err != nil {
+		if result.Cause, err = t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, dbNow, cache); err != nil {
 			return false, err
 		}
-		return b.endBuildFailure(ctx, s, push, cause, dbNow)
+		if result.PriorUnknown, err = b.priorUnknown(ctx, s); err != nil {
+			return false, err
+		}
 	case BuildNoResult:
 		t.log().Warn("dispatch: merge bot: build-service run has no result", "repo", s.Repo, "staging", s.ID, "push", push.N, "reason", read.Reason)
-		return b.applyGroupOutcome(ctx, s, push, DecideGroupOutcome(s, GroupResult{Push: push, Attempt: push.N, At: dbNow, NoResult: true, RunAgain: []string{BuildServiceWork}, RunAgainNamed: []int{}}))
+		result.NoResult = true
 	}
-	return read.Moved, nil
+	return b.endRun(ctx, s, result)
 }
 
 func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s Staging, push StagingPush, read BuildRead, dbNow time.Time, cache *causeCache) (Cause, error) {
@@ -629,13 +642,4 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 	cause := read.Failures.StagingCause(changes, base)
 	cause.Complete = cause.Complete && read.MissingTestOutput == ""
 	return t.Journal.RecordBuildCause(ctx, BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push.N, Cause: &cause, At: dbNow})
-}
-
-func (b *Bot) endBuildFailure(ctx context.Context, s Staging, push StagingPush, cause Cause, dbNow time.Time) (bool, error) {
-	prior, err := b.priorUnknown(ctx, s)
-	if err != nil {
-		return false, err
-	}
-	o := DecideGroupOutcome(s, GroupResult{Push: push, Attempt: push.N, At: dbNow, Cause: cause, RunAgain: []string{BuildServiceWork}, RunAgainNamed: []int{}, PriorUnknown: prior})
-	return b.applyGroupOutcome(ctx, s, push, o)
 }
