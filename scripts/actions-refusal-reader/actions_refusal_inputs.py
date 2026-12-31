@@ -15,7 +15,11 @@ HOUR = dt.timedelta(hours=1)
 INGESTION_ALLOWANCE = dt.timedelta(minutes=15)
 READ_ERRORS = (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError)
 ACTIONS_REQUEST_CAP = 60
-ACTIONS_LOG_MAX_BYTES = 16 * 1024**2
+# A signed log has no size cap. It goes to a file and is read one line at a time, so one line, not the whole log,
+# bounds the memory a read takes; the rate-limit lines it keeps still grow with their number. A single line longer
+# than this leaves the log UNKNOWN.
+ACTIONS_LOG_LINE_LIMIT = 16 * 1024**2
+ACTIONS_LOG_SECONDS = 900
 ACTIONS_SOURCE = ('Envoy ENVOY_NOTIFICATIONS pull-request check settlements and ENVOY_CI_EVENTS '
                   'workflow-job completions, through their public ClickHouse projections')
 ACTIONS_SOURCES = {
@@ -166,7 +170,8 @@ def actions_credential(owner):
     return installation, token
 
 
-def read_signed_actions_log(location):
+def download_signed_actions_log(location, path):
+    """Download the signed job log to path. Raise unless the download answered 200."""
     url = urlsplit(location)
     if (url.scheme != 'https' or url.username is not None or url.password is not None
             or not url.hostname or not url.hostname.endswith(('.actions.githubusercontent.com',
@@ -174,20 +179,32 @@ def read_signed_actions_log(location):
             or url.port not in (None, 443)):
         raise RuntimeError('GitHub log API returned an unexpected download host')
     # The signed log URL goes through stdin and the App credential stays at api.github.com.
-    curl = ['curl', '-q', '--silent', '--show-error', '--proto', '=https', '--max-time', '15']
-    log = subprocess.run(curl + ['--max-filesize', str(ACTIONS_LOG_MAX_BYTES), '--write-out', '\n%{http_code}',
-                                 '--config', '-'],
-                         input=f'url = {json.dumps(location)}\n'.encode(), capture_output=True, timeout=20)
+    curl = ['curl', '-q', '--silent', '--show-error', '--proto', '=https', '--max-time', str(ACTIONS_LOG_SECONDS),
+            '--speed-limit', '16384', '--speed-time', '60', '--output', str(path), '--write-out', '%{http_code}',
+            '--config', '-']
+    log = subprocess.run(curl, input=f'url = {json.dumps(location)}\n'.encode(), capture_output=True,
+                         timeout=ACTIONS_LOG_SECONDS + 30)
     if log.returncode:
         raise RuntimeError(f'signed job log unreadable (curl exit {log.returncode})')
-    body, _, status = log.stdout.rpartition(b'\n')
-    if not re.fullmatch(rb'\d{3}', status):
+    if not re.fullmatch(rb'\d{3}', log.stdout):
         raise RuntimeError('signed job log returned no HTTP status')
-    if status != b'200':
-        raise RuntimeError(f'signed job log HTTP {status.decode()}')
-    if not body.strip():
+    if log.stdout != b'200':
+        raise RuntimeError(f'signed job log HTTP {log.stdout.decode()}')
+
+
+def signed_log_lines(path, keepends=False):
+    """Yield the downloaded log's lines as the whole log would split. At the end, raise if the log is empty."""
+    content = False
+    with open(path, 'rb') as log:
+        # Two more bytes than the bound hold a whole line's CRLF, so CRLF and LF lines have the same bound.
+        while chunk := log.readline(ACTIONS_LOG_LINE_LIMIT + 2):
+            if len(chunk.removesuffix(b'\n').removesuffix(b'\r')) > ACTIONS_LOG_LINE_LIMIT:
+                raise RuntimeError('signed job log has a line over 16 MiB')
+            content = content or bool(chunk.strip())
+            # A chunk ends only at a newline byte or the log's end, so it decodes and splits as the whole log would.
+            yield from chunk.decode('utf-8', errors='replace').splitlines(keepends)
+    if not content:
         raise RuntimeError('signed job log is empty')
-    return body.decode('utf-8', errors='replace')
 
 
 def structured_http_refusal(line):
