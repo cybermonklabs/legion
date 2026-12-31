@@ -729,15 +729,16 @@ func (f *fold) forget(rows int) {
 		size += records[oldest].size()
 	}
 	if oldest > 0 {
-		f.keptFrom = records[oldest].place
+		from := records[oldest].place
 		for _, r := range f.replies {
 			if f.goesOn(r) {
-				f.keptFrom = min(f.keptFrom, r.first)
+				from = min(from, r.first)
 			}
 		}
 		if f.open != nil {
-			f.keptFrom = min(f.keptFrom, f.open.first)
+			from = min(from, f.open.first)
 		}
+		f.keptFrom = max(f.keptFrom, from)
 	}
 	shown := func(number int64) bool { return number >= f.keptFrom && (f.before == 0 || number < f.before) }
 	f.rows = slices.DeleteFunc(f.rows, func(r *row) bool { return !shown(r.first) })
