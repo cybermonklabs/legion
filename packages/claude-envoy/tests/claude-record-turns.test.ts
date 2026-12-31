@@ -337,6 +337,11 @@ test("a message that the mod gives back is not answered, and is no possible repe
   await expect(work.effect).rejects.toThrow("Claude Code refused the message's row")
   expect(replies).toBe(0)
   const opened = await f.runtime.read()
+  const outcomes = Array.from(
+    opened.personAttributions.values(),
+    ({ queueOutcome }) => queueOutcome,
+  )
+  expect(outcomes).toEqual(["refused"])
   const restarted = createClaudeRecordRuntime({
     binding,
     records: f.records,
@@ -1200,6 +1205,43 @@ test.each([
     await question.ended
   },
 )
+
+test.each([
+  { ends: "a /clear", clears: true },
+  { ends: "a stop", clears: false },
+])("a side question not noted yet at $ends is refused once, and asks nobody", async (row) => {
+  const f = await fixture("which file?", { mode: "btw" })
+  const noting = heldStep()
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...f.records,
+      async append(address, batch) {
+        if (batch.some(({ kind }) => kind === "hand-over")) await noting.wait()
+        return await f.records.append(address, batch)
+      },
+    },
+    now: () => 100,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+  })
+  runtimes.add(runtime)
+  let asked = 0
+  const session = relayedSession(f, runtime, {
+    fork: async () => {
+      asked++
+      return "the answer"
+    },
+  })
+  const question = session.send(f.raw)
+  await noting.reached
+  if (row.clears) session.clear()
+  expect(await question.answer()).toBe("done")
+  noting.release()
+  await question.ended
+  const refused = { result: { error: MOVED_BTW_REFUSAL }, from: sessionId }
+  expect({ asked, told: session.told }).toEqual({ asked: 0, told: [refused] })
+})
 
 test("a /clear refuses no side question whose answer is on its way", async () => {
   const f = await fixture("unused")

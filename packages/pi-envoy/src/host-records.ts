@@ -58,7 +58,17 @@ export type CardIdentity = HandledIdentity & {
   readonly endedSubagentMessages?: readonly HandledIdentity[];
 };
 
-type SessionManager = SessionContext["sessionManager"];
+type JournalManager = Pick<
+  SessionContext["sessionManager"],
+  | "ensureOnDisk"
+  | "flushSyncThenConfirm"
+  | "getEntries"
+  | "getHeader"
+  | "getLeafId"
+  | "getSessionId"
+  | "isHistoryLoaded"
+  | "loadHistory"
+>;
 
 export interface StoredRow {
   readonly entry: object;
@@ -143,37 +153,46 @@ const field = (holder: unknown, key: string): unknown =>
   typeof holder === "object" && holder !== null ? Reflect.get(holder, key) : undefined;
 
 interface CardKeys {
-  readonly event?: string | undefined;
+  readonly events: readonly (string | undefined)[];
   readonly dedupe?: string | undefined;
   readonly publication?: string | undefined;
   readonly person?: string | undefined;
 }
 
-const keysOf = ({ event, dedupe, publication, person }: CardKeys): readonly string[] => [
-  ...(event === undefined ? [] : [`event:${event}`]),
+const keysOf = ({ events, dedupe, publication, person }: CardKeys): readonly string[] => [
+  ...events.flatMap((event) => (event === undefined ? [] : [`event:${event}`])),
   ...(dedupe === undefined ? [] : [`dedupe:${dedupe}`]),
   ...(publication === undefined ? [] : [`publication:${publication}`]),
   ...(person === undefined ? [] : [`person:${person}`]),
 ];
+
+const identityKeys = (identity: HandledIdentity): readonly string[] =>
+  keysOf({
+    events: [identity.eventId, ...(identity.moreEventIds ?? [])],
+    dedupe: identity.dedupeKey,
+    publication: identity.publicationDigest,
+    person: identity.person?.id,
+  });
+
+function moreEventIds(kept: unknown): readonly string[] {
+  const ids = field(kept, "moreEventIds");
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+}
 
 function storedCardKeys(card: object): readonly string[] {
   const { details, cardEvent } = storedFacts(card);
   const kept: unknown = details?.envoyIdentity;
   return [
     ...keysOf({
-      event: stringField(kept, "eventId") ?? stringField(details, "event_id") ?? cardEvent,
+      events: [
+        stringField(kept, "eventId") ?? stringField(details, "event_id") ?? cardEvent,
+        ...moreEventIds(kept),
+      ],
       dedupe: stringField(kept, "dedupeKey") ?? stringField(details, "dedupe_key"),
       publication: stringField(kept, "publicationDigest"),
       person: stringField(field(kept, "person"), "id"),
     }),
-    ...endedSubagentMessages(kept).flatMap(({ eventId, dedupeKey, publicationDigest, person }) =>
-      keysOf({
-        event: eventId,
-        dedupe: dedupeKey,
-        publication: publicationDigest,
-        person: person?.id,
-      })
-    ),
+    ...endedSubagentMessages(kept).flatMap(identityKeys),
   ];
 }
 
@@ -264,7 +283,7 @@ interface WrittenBatch {
   row: RowReference | undefined;
 }
 
-export function createEntryRecords(host: RecordHost, manager: SessionManager): EntryRecords {
+export function createEntryRecords(host: RecordHost, manager: JournalManager): EntryRecords {
   const sessionId = manager.getSessionId();
   const binding: Binding = { sessionId, journalId: sessionId };
   const header = manager.getHeader?.();
@@ -464,13 +483,7 @@ export function createEntryRecords(host: RecordHost, manager: SessionManager): E
     );
 
   const cardRows = (into: Fold, identity: HandledIdentity): readonly ShownRow[] => {
-    const keys = keysOf({
-      event: identity.eventId,
-      dedupe: identity.dedupeKey,
-      publication: identity.publicationDigest,
-      person: identity.person?.id,
-    });
-    const cards = new Set(keys.flatMap((key) => into.cardsByKey.get(key) ?? []));
+    const cards = new Set(identityKeys(identity).flatMap((key) => into.cardsByKey.get(key) ?? []));
     return [...cards].flatMap((stored): ShownRow[] =>
       cardIdentities(binding.sessionId, stored.entry).map((shown) => ({ shown, stored }))
     );

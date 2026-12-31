@@ -17,6 +17,7 @@ import type { SessionMailOptions, SessionNews, SessionWord } from "./session-mai
 import {
   addedBackWords,
   FOLLOWS_GONE,
+  keptBackWords,
   leavesOutWords,
   leftOutWords,
   movedWords,
@@ -92,12 +93,14 @@ function followed(topics: Iterable<string>, changes: Iterable<TopicChange>): Rea
 }
 
 function followStep(
+  sessionId: string,
   saved: LedgerState | undefined,
   next: ReadonlySet<string>
 ): FollowPayload | undefined {
   const unfollowed = new Set(saved?.unfollowed);
   for (const topic of saved?.topics ?? [])
-    if (!next.has(topic)) unfollowed.add(normalizeSubscriptionTopic(topic));
+    if (!next.has(topic) && !isOwnSubject(sessionId, topic))
+      unfollowed.add(normalizeSubscriptionTopic(topic));
   for (const topic of next) unfollowed.delete(normalizeSubscriptionTopic(topic));
   const state: LedgerState = { ...saved, topics: [...next], unfollowed: [...unfollowed] };
   return saved === undefined ? { operation: "replace", ...state } : followChange(saved, state);
@@ -324,7 +327,8 @@ export function stepOfNews(
     ...(news.projectRecord === undefined ? {} : { projectRecord: news.projectRecord }),
     ...(notices.length === 0 ? {} : { notices }),
   };
-  const follows = next === undefined ? undefined : followStep(saved, next);
+  const follows =
+    next === undefined ? undefined : followStep(view.binding.sessionId, saved, next);
   return follows === undefined && Object.keys(payload).length === 0
     ? undefined
     : step(payload, follows);
@@ -355,10 +359,66 @@ export function stepOfWishes(
   return {
     step: step(
       { changes },
-      saved === undefined ? undefined : followStep(saved, followed(saved.topics, changes))
+      saved === undefined
+        ? undefined
+        : followStep(view.binding.sessionId, saved, followed(saved.topics, changes))
     ),
     changes,
   };
+}
+
+const normalized = (topics: Iterable<string>): ReadonlySet<string> =>
+  new Set([...topics].map(normalizeSubscriptionTopic));
+
+export function answeredByListener(
+  { native }: RecordView,
+  topics: Iterable<string>
+): NativeSessionPayload | undefined {
+  const settled = normalized(topics);
+  const answered = [...native.changes.values()].flatMap(({ id, topic }) =>
+    settled.has(normalizeSubscriptionTopic(topic)) ? [id] : []
+  );
+  return answered.length === 0 ? undefined : { answered };
+}
+
+export function unlistedWishes(
+  view: RecordView
+): Readonly<Record<TopicChange["kind"], readonly string[]>> {
+  const wishes: Record<TopicChange["kind"], string[]> = { follow: [], unfollow: [] };
+  if (savedFollows(view).state !== undefined) return wishes;
+  for (const { topic, kind } of newestChanges(view).values()) wishes[kind].push(topic);
+  return wishes;
+}
+
+export function wishesOnRelay(
+  topics: readonly string[],
+  isKeptBack: (topic: string) => boolean,
+  warnings: readonly string[] = []
+): { readonly keptBack: readonly string[]; readonly lines: readonly string[] } {
+  const keptBack = topics.filter(isKeptBack);
+  const about = warnings.filter((warning) =>
+    topics.some((topic) => warning.startsWith(`${topic} `) || warning.startsWith(`${topic}: `))
+  );
+  return { keptBack, lines: [...keptBack.map(keptBackWords), ...about] };
+}
+
+export function changedOnRelay(
+  view: RecordView,
+  newId: () => string
+): NativeSessionPayload | undefined {
+  const saved = savedFollows(view).state;
+  if (saved === undefined) return undefined;
+  const isFollowed = normalized(saved.topics);
+  const wanted = [...newestChanges(view).values()].flatMap(({ topic, kind }) => {
+    const now = isFollowed.has(normalizeSubscriptionTopic(topic)) ? "follow" : "unfollow";
+    return kind === now ? [] : [{ topic, kind: now } as const];
+  });
+  if (wanted.length === 0) return undefined;
+  const overtaken = new Set(wanted.map(({ topic }) => topic));
+  const answered = [...view.native.changes.values()].flatMap(({ id, topic }) =>
+    overtaken.has(topic) ? [id] : []
+  );
+  return { changes: stepOfWishes(view, wanted, newId).changes, answered };
 }
 
 export function wholeListStep(

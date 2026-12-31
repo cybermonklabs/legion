@@ -197,6 +197,8 @@ _NATIVE_ROLES = glob(
 )
 
 _TRANSPORT_PATH = [
+    "src/host/session-outage.test.ts",
+    "src/host/session-transport.test.ts",
     "src/host/transport-path-lifetime.test.ts",
     "src/host/transport-path-orders.test.ts",
     "src/host/transport-path.test.ts",
@@ -679,7 +681,6 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "src/__tests__/**",
-            "src/native/**",
         ],
     ) + [
         "bunfig.toml",
@@ -711,10 +712,7 @@ filegroup(
 filegroup(
     name = "test_support",
     srcs = glob(
-        [
-            "src/native/**",
-            "test/**",
-        ],
+        ["test/**"],
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",

@@ -13,6 +13,13 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   In a Legion pane, `legion claude-bridge` takes the deliveries instead.
   On the socket of its present session the mod takes any server, and on the socket of each older session only a server that names the present one.
 
+- The session's way to Envoy (`src/native-channel.ts` over `src/claude-session-way.ts`), which is there only for a start that names the native path.
+  It opens `@legion/envoy-client`'s session transport over the records of the open session, and the broker decides with each token whether the relay or the library carries the session's mail.
+  What the mail host asks of the agent's program is in `src/session-mail-harness.ts` for both hosts, with `src/claude-mail-harness.ts` for Claude Code and `src/codex/codex-mail-harness.ts` for Codex.
+  `src/native-dial.ts` opens the connection of either path for both, and the shared native registry stands in the place of the listener's client for the topics and roles.
+  The released program names no path, so it has none of this: it asks for no path and takes its mail from the relay.
+  Neither has a session in a Legion pane or behind a bridge, one without host records, or one that signs in to NATS without the broker.
+
 - The build makes each role's Claude Code plugin from the sources an Oh My Pi role uses: pi-shared's role skill table, pi-legion's `agents/` and the pinned community skill releases.
   `LEGION_HOOKS` and `writeLegionHooks` in `scripts/build.ts` write the Legion hooks to `legion/roles/<role>/legion/hooks/hooks.json`.
   The shared `hooks/hooks.json` is for hooks that can run on a plain install, where there is no `legion` server.
@@ -36,7 +43,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Where the launcher saves the session, the records are required, and no answer of the bridge turns them off.
   With records the mod remembers them only in memory, since the records find each message again: a card by its mark, a person's message by its saved UUID (`writeOnce` in `hooks/mod-writer.ts`).
   In such a session the server names the record of a card or a notice to the mod (`recordName` in `hooks/mod-protocol.ts`), and a card without that name is one of a session without records.
-  A person's message has its attribution token instead, and a status line has neither.
+  A person's message has its attribution token instead.
+  A status line has neither on the relay; on the native path it has the name of its record.
 
 - A role that the agent or Legion asks for is noted before the request (`askedRoleFile`), beside the record of the role that the session has (`roleStateFile`), and the note goes once what the answer changes is saved.
   Until then the role counts as wanted, so no heartbeat gives it back between the listener's grant and the record.
@@ -92,12 +100,15 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Local confirmation syncs the row; a pod asks its launcher to save it and reads the exact bytes back from the session database.
   The completion record is confirmed separately before the relay receives `done`.
   A step that ends at once without a piece sent no request, so the rows it began with go on waiting (`stepBegins` in `hooks/mod-writer.ts`).
-  Where a turn ends by itself and a message still waits, one prompt quotes it and starts a turn (`pointAtUnread`).
+
+- Where a turn of Claude Code ends by itself and a message still waits, one prompt quotes it and starts a turn (`pointAtUnread`).
   A row that Claude Code answers while a turn ends waits for that prompt with the others (`ending`).
   No second prompt quotes it where that turn fails too: its row stands in the conversation, so whatever request comes next reads it.
   A prompt that starts no turn is sent again, but at most four prompts in all quote one message (`WAKES_MAX`), and one that comes after its messages were read goes in without their words (`isNeeded`).
   A message whose row Claude Code still refuses then goes back to Envoy, which sends it again (`rows-given-back`), so an idle session keeps no message that nothing shows.
+  On the native path a status line goes back too.
   A card that Envoy no longer keeps does not go back: the mod writes it for the next prompt (`isOpen`).
+  A quoted message whose row is gone is not called withdrawn: the quote can stand (`mayStand`).
   A message that came during a turn, before the model's answer, counts only at a step after that answer (`awaitsAnswer` in `hooks/mod-writer.ts`), since an Escape before it can take the row out.
   At the turn's end it counts only where its row stands above the turn's last answer (`placeOf`).
   A step can count a row that its request did not have, so the end of an answered turn checks each counted row the same way, and the prompt of that end quotes each that still waits (`checkCounted`).
@@ -106,6 +117,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A turn that ends without an answer leaves such a message open: the next request carries its row where that stands, and the mod writes it again where it is gone.
   After an Escape the mod asks for a row twice more, as the next prompt enters and as its first step begins (`standingLeft`), since the row can stand until that prompt continues above it.
   A lookup that fails decides nothing: the mod asks again at the next of these points, and at the end of a turn whose request had the row, so no prompt quotes what the model has read (`askOnceMore`).
+  A line with a record starts no turn, so it ends as it stands in an idle session or at a turn's end, but after an Escape only with a request that finds it (`pointAtUnread`).
   Without records, a row that stands after an Escape ends there only where it stands above the turn's answer; each other one ends with the next request.
   Where a Stop comes before a message has counted that was there when a step began, a request may have carried it: the mod lets go of a person's message (`rows-let-go`), and its person hears that the outcome is not known.
   Once a Stop has ended a message with a record, no later write of it has its words, however late Claude Code drops its prompt or refuses its row (`attributeRow` in `src/mod-session.ts` asks `mayWrite`).
@@ -484,6 +496,49 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Where Dispatch cannot say, the question waits.
   The card starts a turn in an idle session.
   A session without records passes such a question over (`passOverLateBtw`).
+
+- One session has one way to Envoy at a time, and only one path of it is open.
+  While no path stands, the session claims and gives back no role, its follows wait in its records and in memory, and the `envoy_*` tools that need the registry say that there is no path yet.
+  The relay can still carry out a side question or a command when the path moves: `stillHandling` in `src/claude-record-delivery.ts` names it until it ends, and a native copy waits for that end.
+  Before the relay asks a side question it saves a `hand-over`, so where the process ends first, the native path shows the question as a card and does not ask it again.
+  While the records do not take that note, the question waits, as a command waits for its own.
+  A `/clear` or a stop during that wait refuses the question; a path move does not, since the native copy waits for its end.
+  A relay that closes because the path moves gives each open message back and tells no person, since the same session gets the message on the other path.
+  On the native path the session's topics are the list that its records hold, and the listener hears of no topic, role or session.
+  Until Envoy has given that list, they are the follows that wait for its answer, and a start on the relay registers those.
+  The live view goes over the library: `src/native-stream.ts` gives the control subscription a connection whose orders and frames are the library's, and there a stop can come without a way to answer it.
+
+- After a `/clear` on the native path the old session's way stays until the new session has opened, and the new one claims the held role with the old one's ID.
+  So no other session gets the role in between.
+  `reassertRole` waits while that claim is open, since its own claim does not name the old ID: after a resume it can reach Envoy first, and while Envoy is silent it fails the heartbeat.
+  A session that another `/clear` leaves before it opened ends nothing: the next one claims the role from the session that still holds it (`passOn` in envoy-client's `src/host/session-transport.ts`).
+  At any other change of session but a Codex `/new` the old way only closes, since the same session can come back for its role.
+
+- A Codex `/new` on the native path ends the old session as a `/clear` does, where the process serves one thread at a time and no pod names the session.
+  The plugin takes a change of session for a `/new` only where the start hook said `startup` or `clear`, a person's turn is the first one of the new thread (`personBeganAt`), and the old thread ran no turn at that moment.
+  The start hook alone does not tell, since an agent's `create_thread` also starts a thread as `startup`, while the agent that called it still runs.
+  Where that agent's turn is already over, the new thread's id in that last turn tells the same (`lastTurnNames`), and nothing ends.
+  Nothing ends either where the time of one of these two turns cannot be read.
+  A new thread whose first turn comes from Codex's queue ends nothing, also when a person types there later: the plugin hears of a thread only at its first turn, so only somebody who queues for that thread by hand can begin it so, and by the time a person types the old session can run elsewhere.
+  A `/resume`, a side thread, a fork and a compaction end nothing.
+  In the shared app server nothing ends a session, so a thread that was on the native path is not deregistered at the listener after its end (`noteSharedCodexNative`).
+
+- A Codex session has the native path only where the program gives it to `runCodexEnvoyServer`, with a broker sign-in and without the thread file of a Legion worker.
+  Its cards and messages go through the inbox and `codex queue` as on the relay, and each counts as shown once its row is in the rollout.
+  The plugin can take back what waits in the inbox, and says "not known" for what `codex queue` has got.
+  So the token request names only the relay unless the program sets `takesBackQueued`.
+  Before a release sets it, a test against the pinned Codex has to show that a Stop takes a message out of Codex's own queue and names it to its person.
+  A line of Envoy's own that starts no turn waits in the inbox for the next tool use, so an agent that uses no tool reads it in a later turn.
+  The mail host reads another session's record through `src/codex/codex-left-records.ts`, which takes no lock, takes nothing over and writes nothing: a record that cannot be read there is "not known".
+
+- Whether a message is a repeat, handled or stopped is the mail host's word on the native path: the plugin shows, types and runs what it is given.
+  A card that the relay kept as a debt (`owed`) still shows first at a start on either path.
+  The records decide what a person hears of a Stop (`untoldStops` in pi-shared's `src/stop-told.ts`).
+  The answer to a Stop names what Claude Code gave back within 1.5 s (`WITHDRAWAL_SAVE_MS`), and a withdrawal that is known later is told to its person.
+  The mod takes back one message by its event and never says `withdrawn` on a guess: a message that it cannot place ends as `stop-not-known`, and its person is told at once, or at a later heartbeat or start while Dispatch does not answer.
+  The mod gives some messages up before it writes the Stop's note, so where Claude Code refuses that note, each of those still ends, as `withdrawn` or as `stop-not-known` (`giveUp` in `src/placed.ts`), and the others stay for the next request.
+  A person's message that comes while the Stop runs ends the same way where the mod gives it up, and its person is told at once.
+  Where the host itself asked for the message back, as at a move of the path, the mod's word goes to the host alone, and no person hears of a Stop.
 
 - Subscribe to the session's relay subject before registering its ID.
   While nothing is subscribed to it, a registration sends nothing and fails, since the listener would accept it and the session would be told that it receives again.
