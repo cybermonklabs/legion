@@ -186,7 +186,7 @@ func TestAMessageWaitsForTheTurnOfAProgramWithoutSteering(t *testing.T) {
 				if string(answer) != ended {
 					r.t.Fatalf("the message got the answer %q", answer)
 				}
-				pass(7 * 24 * time.Hour)
+				pass(2 * time.Hour)
 				wantPrompts(r.t, r, "Do it.", "new try", "new try", "new try", "Use main.")
 			},
 		},
@@ -498,6 +498,43 @@ func TestAStopSaysNothingOfAMessageWhenTheConversationCannotBeRead(t *testing.T)
 		v.saw(append(seen, "m-81 is dropped")...)
 		wantPrompts(t, r, "Do it.")
 	})
+}
+
+func TestARepeatInTheNextTurnAfterAStopThatWasNotCertainGoesInOnce(t *testing.T) {
+	for name, had := range map[string]bool{"the conversation has the first copy": true, "the conversation does not have it": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Steering, r.agent.Unshown = true, true
+				var broken atomic.Bool
+				r.wrap = func(program agentrun.Program) agentrun.Program { return unreadable{program, &broken} }
+				r.launch()
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if text := <-turn.Steers(); had || turn.Text() == "Go on." {
+						turn.ShowSteered(text)
+					}
+					return turn.Hold()
+				}
+				v := r.viewAs(ana, "write")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				broken.Store(true)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.stop(turn)
+				pass(time.Minute)
+				v.wantStates("m-81")
+				broken.Store(false)
+				r.turn("m-2", "Go on.").next()
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(time.Minute)
+				wantPrompts(t, r, "Do it.", "Go on.")
+				wantShown(t, r, "Use main.", 1)
+				v.wantStates("m-81", "saved")
+			})
+		})
+	}
 }
 
 func TestNoTurnStartsByItselfAfterAFullContextOrARefusal(t *testing.T) {
