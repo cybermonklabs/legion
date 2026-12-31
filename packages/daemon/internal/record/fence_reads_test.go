@@ -244,6 +244,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := st.ReserveRunningTaskLaunch(ctx, launch.TaskLaunch, rowID, worker, 1)
 			return err
 		},
+		"store Store.GatewayClassesOf": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.GatewayClassesOf(ctx, testpg.Project, []string{"TEST-1"})
+			return err
+		},
 		"store Store.ReserveOutsideTaskTake": func(ctx context.Context, _ pgx.Tx) error {
 			_, err := st.ReserveOutsideTaskTake(ctx, "A-1", rowID, "B-1", taskID, 1, "test approval")
 			return err
