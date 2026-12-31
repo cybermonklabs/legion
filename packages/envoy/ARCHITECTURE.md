@@ -2581,8 +2581,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The line `listener role send's forward was stored past its fence` names each such forward.
   A copy with no sender produces no sender notice.
 
+- `internal/copyform` gives a message of the log the form in which every reader gets it: its id and digest, publisher, project and text, or the word that the text was too large.
+  Whoever shows a stored message takes the form from there, so a session that gets one message by mail and by a page of stored messages sees one id.
+  It takes only a message that `copyrules.ReadStoredFrame` admitted, and makes a copy of no other.
+  It imports no NATS and nothing of fan-out, and judges no reader: its caller says which text the reader may see.
+
 - A lane naming one role compares by its full canonical claim key, so genuine aliases share one claim without joining roles of different projects.
-  Outside tests, only the listener and `bus` import `internal/copyrules`.
+  Outside tests, only the listener, `bus` and `internal/copyform` import `internal/copyrules`.
   Every listener path that delivers a stored frame, wakes a session for it, records its loss or takes a role from it reads it through `copyrules.ReadStoredFrame` first.
   The session reaper (`internal/session/reaper.go`) counts a gone session's stored messages without that door, because its count says what the stream held.
   That door produces a checked `StoredFrame`; an empty value is refused.
