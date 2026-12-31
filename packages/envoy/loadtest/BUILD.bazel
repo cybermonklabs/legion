@@ -1669,6 +1669,7 @@ go_test(
 # gazelle:exclude bootwork_named_test.go
 # gazelle:exclude copy_boot_rows_test.go
 # gazelle:exclude copy_multiple_test.go
+# gazelle:exclude copy_row_text_test.go
 # gazelle:exclude copy_seed_test.go
 # gazelle:exclude restore_output_test.go
 # gazelle:exclude restore_seed_test.go
@@ -1681,6 +1682,7 @@ go_test(
         "bootwork_named_test.go",
         "copy_boot_rows_test.go",
         "copy_multiple_test.go",
+        "copy_row_text_test.go",
         "copy_seed_test.go",
         "copy_settle_test.go",
         "copy_source_test.go",

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"regexp"
 	"strings"
@@ -41,6 +43,13 @@ func withoutRowText(err error) error {
 		text = strings.ReplaceAll(text, server.Error(), safe)
 	}
 	return rowTextError{text: text, err: err}
+}
+
+// rowTextHash stands in a message for value, a row's text: the start of its SHA-256, by which
+// whoever may read the database finds the row.
+func rowTextHash(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return "sha256:" + hex.EncodeToString(sum[:4])
 }
 
 func serverErrors(err error) []*pgconn.PgError {

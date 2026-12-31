@@ -1780,9 +1780,9 @@ func (mp *copyMultiplier) roomShard(ctx context.Context, r, shard int) error {
 		}
 		persist := docs.NewPgVersioned(mp.db)
 		for _, x := range seeds {
-			seed, err := docs.CopySeedUpdate(x.markdown)
+			seed, err := copyDocumentSeed(x.id, x.markdown)
 			if err != nil {
-				return fmt.Errorf("CopySeedUpdate for %s: %w", x.id, err)
+				return err
 			}
 			if err := reseedOneDocumentRoomTx(ctx, tx, persist, x.id, seed); err != nil {
 				return fmt.Errorf("seed room of %s: %w", x.id, err)

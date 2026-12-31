@@ -308,6 +308,14 @@ func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyR
 	return reseed, nil
 }
 
+func copyDocumentSeed(document, markdown string) ([]byte, error) {
+	seed, err := docs.CopySeedUpdate(markdown)
+	if err != nil {
+		return nil, fmt.Errorf("CopySeedUpdate for %s: %w", document, errDocumentUnread)
+	}
+	return seed, nil
+}
+
 func reseedDocuments(ctx context.Context, database *store.Store, ids []string) error {
 	persist := docs.NewPgVersioned(database)
 	for _, id := range ids {
@@ -315,9 +323,9 @@ func reseedDocuments(ctx context.Context, database *store.Store, ids []string) e
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read the newest version of document %s: %w", id, err)
 		}
-		seedUpdate, err := docs.CopySeedUpdate(newest.Text)
+		seedUpdate, err := copyDocumentSeed(id, newest.Text)
 		if err != nil {
-			return fmt.Errorf("CopySeedUpdate for %s: %w", id, err)
+			return err
 		}
 		if err := reseedOneDocumentRoom(ctx, database.Pool, persist, id, seedUpdate); err != nil {
 			return fmt.Errorf("reseed document %s: %w", id, err)

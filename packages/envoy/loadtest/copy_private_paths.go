@@ -131,7 +131,7 @@ func sameCopyOwners(before, after []string, names func(string) string) bool {
 }
 
 func copyPathRefusal(table, owner string) error {
-	return fmt.Errorf("%s: a file path of %s has no name in the copy that keeps the file's owners", table, owner)
+	return fmt.Errorf("%s: a file path of %s has no name in the copy that keeps the file's owners", table, rowTextHash(owner))
 }
 
 func copyPathFolders(path string) []string {
