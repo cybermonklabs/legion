@@ -261,6 +261,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		// Only rights of functions change, so a writer of events waits for neither.
 		"20261230085000_delivery_trigger_functions_closed": {},
 		"20261230085001_delivery_trigger_owners":           {},
+		"20261230170000_comments_direct_posts": {
+			"comments": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
