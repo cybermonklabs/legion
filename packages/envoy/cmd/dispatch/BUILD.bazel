@@ -624,21 +624,39 @@ _DISPATCH_TEST_PARTS = [
             "TestMergeBotResultsApplyEachCheckToItsBranchRuntime",
             "TestMergeBotResultsReadsRuntime",
         ],
-        rule = dict(
+        rule = _MERGE_BOT_RUNTIME | dict(
             name = "dispatch_merge_bot_results_runtime_test",
-            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_results_runtime_test.tsv",
-        ) | _MERGE_BOT_RUNTIME,
+            size = "small",
+            timeout = "short",
+            deadline = 60,
+        ),
     ),
     dict(
         cases = ["TestMergeBotOneJobLandRead"],
-        rule = dict(name = "dispatch_merge_bot_one_job_runtime_test") | _MERGE_BOT_RUNTIME,
+        rule = _MERGE_BOT_RUNTIME | dict(
+            name = "dispatch_merge_bot_one_job_runtime_test",
+            size = "small",
+            timeout = "short",
+            deadline = 60,
+        ),
     ),
     dict(
-        cases = [
-            "TestMergeBotOneJobBuildLandRead",
-            "TestMergeGroupCIAndDispatchResultsAreIndependent",
-        ],
-        rule = dict(name = "dispatch_merge_bot_one_job_build_runtime_test") | _MERGE_BOT_RUNTIME,
+        cases = ["TestMergeBotOneJobBuildLandRead"],
+        rule = _MERGE_BOT_RUNTIME | dict(
+            name = "dispatch_merge_bot_one_job_build_runtime_test",
+            size = "small",
+            timeout = "short",
+            deadline = 60,
+        ),
+    ),
+    dict(
+        cases = ["TestMergeGroupCIAndDispatchResultsAreIndependent"],
+        rule = _MERGE_BOT_RUNTIME | dict(
+            name = "dispatch_merge_group_ci_runtime_test",
+            size = "small",
+            timeout = "short",
+            deadline = 60,
+        ),
     ),
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
@@ -213,6 +214,7 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 				deferred["DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST"] = "1"
 				again, _ := startOpenAPILive(t, deferred, true)
 				again.awaitLinesQueuedSoFarAt(t, host)
+				requireNoDiagnosticDrops(t, again)
 				if renders, _ := openAPIRenders(again.Output.String()); renders != 0 {
 					t.Errorf("with DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST=1 the process rendered its document %d times before a request for it, want 0", renders)
 				}
@@ -224,6 +226,7 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 						t.Errorf("second hooked process, Accept-Encoding %q: ETag = %q, want %q", row.encoding, tag, row.tag)
 					}
 					again.awaitLinesQueuedSoFarAt(t, host)
+					requireNoDiagnosticDrops(t, again)
 					if renders, beforeListening := openAPIRenders(again.Output.String()); renders != 1 || beforeListening != 0 {
 						t.Errorf("with DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST=1, after the request with Accept-Encoding %q, the process had rendered its document %d times, %d before it listened; want once, after", row.encoding, renders, beforeListening)
 					}
@@ -250,6 +253,22 @@ func openAPIRenders(output string) (renders, beforeListening int) {
 		}
 	}
 	return renders, beforeListening
+}
+
+// requireNoDiagnosticDrops fails t when p's diagnostic queue dropped a write. The queue drops a
+// write it has no room for and still takes the next one, so a render line can be lost before the
+// marker that awaitLinesQueuedSoFarAt waits for: a count read past the marker is whole only while
+// this counter is 0.
+func requireNoDiagnosticDrops(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	series := diagnosticLinesMetric + `{outcome="` + accesslog.LineDropped + `"}`
+	scraped := scrapeMetrics(t, p)
+	if !strings.Contains(scraped, "\n"+series+" ") {
+		t.Fatalf("GET /metrics has no %s sample:\n%s", series, metricLines(scraped, diagnosticLinesMetric))
+	}
+	if dropped := metricSample(t, scraped, series); dropped != 0 {
+		t.Fatalf("the diagnostic queue dropped %v writes, so the log may lack a render line", dropped)
+	}
 }
 
 func proveOpenAPILinkAnswers(t *testing.T, client *http.Client, process *dispatchProcess, database *store.Store, caller *ciphertokentest.Caller, host string) {
