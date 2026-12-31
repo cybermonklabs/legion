@@ -201,6 +201,7 @@ type callerWorld struct {
 	listener                       *httptest.Server
 	signIns                        map[string]*callerWorld
 	registry                       *metrics.Registry
+	sessions                       map[string]string
 	upgradeDone                    chan struct{}
 }
 
@@ -308,6 +309,8 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	apitest.SeedSession(t, raw, apitest.PlannerSessionID, apitest.DriveProject)
 	apitest.SeedExec(t, raw, "tie the agent of the history read to alice",
 		`insert into session_owners (session_id, login) values ($1, 'alice')`, apitest.PlannerSessionID)
+	world.tieSessions(t, apitest.DriveSession)
+	world.keepSessions(t)
 	return world
 }
 
@@ -387,6 +390,8 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 		broker: brokerTokens, key: testserver.NewBrokerCaller(t), session: apitest.TourSession, tour: tour, registry: registry,
 	}
 	world.equip(t, service, iap)
+	world.tieSessions(t, apitest.TourSession, apitest.TourRecipient)
+	world.keepSessions(t)
 	return world
 }
 
@@ -592,6 +597,52 @@ func (w *callerWorld) placeSession(t *testing.T, session, project string) {
 		insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, project)
 	if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
 		t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
+	}
+}
+
+// tieSessions makes the sessions alice's, as the first request of each does, on a server whose
+// projects are public: she reads and answers there what a session of hers wrote.
+func (w *callerWorld) tieSessions(t *testing.T, sessions ...string) {
+	t.Helper()
+	if !w.server.public {
+		return
+	}
+	for _, session := range sessions {
+		if err := access.TieSession(t.Context(), w.database.Pool, session, "alice"); err != nil {
+			t.Fatalf("tie %s to alice: %v", session, err)
+		}
+	}
+}
+
+// callerSessionTables hold whose each session is and which projects it proved or reached, which
+// decide who sees what it wrote. Every request of a session adds to them.
+var callerSessionTables = []string{"session_owners", "session_projects", "session_reached_projects", "session_projects_filled"}
+
+// keepSessions reads the rows that restoreSessions puts back before each mount.
+func (w *callerWorld) keepSessions(t *testing.T) {
+	t.Helper()
+	w.sessions = map[string]string{}
+	for _, table := range callerSessionTables {
+		w.sessions[table] = w.strings(t, `select coalesce(jsonb_agg(to_jsonb(held)), '[]')::text from `+table+` held`)[0]
+	}
+}
+
+// restoreSessions takes back what the requests before it told the world of its sessions, so that a
+// mount is answered alike whichever mounts share its world.
+func (w *callerWorld) restoreSessions(t *testing.T) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), w.database.Pool, func(tx pgx.Tx) error {
+		for _, table := range callerSessionTables {
+			if _, err := tx.Exec(t.Context(), `delete from `+table); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(t.Context(), `insert into `+table+` select * from jsonb_populate_recordset(null::`+table+`, $1::jsonb)`, w.sessions[table]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("put back whose the world's sessions are: %v", err)
 	}
 }
 

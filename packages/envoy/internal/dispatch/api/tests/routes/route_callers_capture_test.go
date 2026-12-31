@@ -424,8 +424,10 @@ type callerBuilt struct {
 	sentKey string
 }
 
-func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, build func(t *testing.T) callerBuilt) {
+func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, requested callerRequest) {
 	t.Helper()
+	w.restoreSessions(t)
+	build := requested(t, w, mount)
 	var built callerBuilt
 	untouched := false
 	for _, kind := range capturedCallers {
@@ -591,7 +593,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 						for at := lane; at < len(sent); at += lanes {
 							mount := sent[at]
 							t.Run(mount.Name(), func(t *testing.T) {
-								run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
+								run.Answers(t, world, mount, requests[mount.Name()])
 							})
 						}
 					})
