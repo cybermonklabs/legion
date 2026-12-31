@@ -319,12 +319,18 @@ const WAITS_FOR = {
   host: "its host",
   "refused-gap": "its host to save a gap, which it answered with never",
   answer: "an answer of the service",
+  page: "a page of its mail",
+  "no-page": "a page of its mail",
+  claim: "a claim that is held",
   pause: "the end of a pause that the service named",
 } as const;
 const LEVEL_OF = {
   host: "info",
   "refused-gap": "error",
   answer: "error",
+  page: "error",
+  "no-page": "warn",
+  claim: "warn",
   pause: "warn",
 } as const;
 
