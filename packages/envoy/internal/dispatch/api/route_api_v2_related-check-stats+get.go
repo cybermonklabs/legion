@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"write_suggestions over the same window and filters, and zero for a source kind no such row carries; the two " +
 			"records are written at different moments and only the check's own row is retried, so near a window's " +
 			"edge the count can name a write more or fewer than the window's checks show, and a write whose offer rows " +
-			"could not be recorded is not counted.",
+			"could not be recorded is not counted. Every count takes in only the projects the caller sees.",
 		Handler:  (&server{Server: s}).getRelatedCheckStatsV2,
 		Resource: "related-check-stats", Kind: core.KindReportForAPI,
 		TimeFields: []string{"created_at"}, CrossProject: true,

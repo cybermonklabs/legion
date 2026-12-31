@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestAPrivateProjectsNearCopyChecksReadAsAMissingProjects(t *testing.T) {
@@ -85,7 +84,7 @@ func TestRelatedCheckCountsLeaveOutAPrivateProject(t *testing.T) {
 		t.Helper()
 		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login)
 		apitest.RequireTaken(t, path, response, http.StatusOK)
-		return apitest.DecodeBody[model.RelatedChecksReport](t, response).Total
+		return apitest.DecodeBody[struct{ Total int }](t, response).Total
 	}
 	for _, path := range []string{"/api/v1/related-checks?" + window, "/api/v2/related-check-stats?" + window} {
 		if got := total(apitest.UnlistedPerson, path); got != 5 {
@@ -106,6 +105,15 @@ func TestRelatedCheckCountsLeaveOutAPrivateProject(t *testing.T) {
 	} {
 		if got := []int{total(apitest.UnlistedPerson, read.path), total(apitest.BrokerTestPerson, read.path)}; !slices.Equal(got, []int{read.outsider, read.own}) {
 			t.Errorf("%s counts %v checks for an outsider and the owner, want %v", read.path, got, []int{read.outsider, read.own})
+		}
+	}
+	for _, path := range []string{"/api/v1/related-checks?project=", "/api/v2/related-check-stats?project="} {
+		read := func(project string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path+project, nil, apitest.UnlistedPerson)
+		}
+		if differences := apitest.AnswerDifferences(read(apitest.PrivateTestProject), read(apitest.MissingProject),
+			strings.NewReplacer(apitest.MissingProject, apitest.PrivateTestProject)); len(differences) > 0 {
+			t.Errorf("%s%s: %s", path, apitest.PrivateTestProject, strings.Join(differences, "; "))
 		}
 	}
 }
