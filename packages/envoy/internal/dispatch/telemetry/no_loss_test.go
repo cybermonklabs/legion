@@ -97,6 +97,9 @@ func twoReplicaStore(t *testing.T, fixture storeFixture, ownDDLWait bool) *telem
 	begin := time.Now()
 	store := telemetrytest.Start(t, options)
 	started := time.Now()
+	if ownDDLWait {
+		store.QueryOn(t, store.Servers()[1], telemetrytest.Admin, "DETACH DATABASE events")
+	}
 	applied := store.MigrateSchema(t)
 	migrated := time.Now()
 	switch {
