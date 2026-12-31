@@ -205,6 +205,7 @@ export interface MessageWriter {
   readonly rowRefused: (claim: RowClaim) => void
   readonly appends: (content: readonly ModContentBlock[]) => boolean
   readonly claimForeignRow: (content: readonly ModContentBlock[]) => boolean
+  readonly abortsTurn: () => void
   readonly turn: () => string | undefined
   readonly idle: () => boolean
   readonly unread: () => string[]
@@ -231,6 +232,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let promptEpoch = 0
   let sessionsEnded = 0
   let interrupted = false
+  let abortsItself = false
   let responded = false
   let isAnswered = false
   let readStep: (() => void) | undefined
@@ -1116,7 +1118,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const armed = withdrawal?.turnId === turnId ? withdrawal : undefined
     if (armed !== undefined) withdrawal = undefined
     const engine = options.engine()
-    interrupted = reason === "aborted"
+    interrupted = reason === "aborted" && !abortsItself
     readStep = undefined
     leavePrompts(turnId, reason)
     const leaveTurn = (): Promise<void> => {
@@ -1153,6 +1155,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     turnStarted: (turnId: string): void => {
       turn = turnId
       interrupted = false
+      abortsItself = false
       responded = false
       isAnswered = false
       prompting = false
@@ -1212,6 +1215,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     promptEnters: writeHeldRows,
     sessionEnded: (): void => {
       sessionsEnded += 1
+      interrupted = false
       readStep = undefined
       watched.clear()
       turnPrompts.clear()
@@ -1239,6 +1243,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     },
     appends: (content) => [...appendedRows].some(({ text }) => text === contentText(content)),
     claimForeignRow: (content) => claimAwaited(content, true) !== undefined,
+    abortsTurn: () => {
+      abortsItself = true
+    },
     turn: () => turn,
     idle: () =>
       turn === undefined &&

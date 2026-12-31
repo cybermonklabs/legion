@@ -949,6 +949,7 @@ function createLink(): SessionLink {
     endsForeignTurn() {
       const ends = startsForeignTurn
       startsForeignTurn = false
+      if (ends) writer.abortsTurn()
       return ends
     },
     effortNow: (): ModEffort | null => effort,
