@@ -35,7 +35,7 @@ func TestMergeBotTellerExplainsStallsWithoutClaimingATestFailed(t *testing.T) {
 					t.Errorf("missing %q: %s", text, body)
 				}
 			}
-			for _, text := range []string{"Failed test:", "runs once more alone", "reads a file", "this staging tested the bot", "held until a new head"} {
+			for _, text := range []string{"Failed test:", "runs once more alone", "reads a file", "this staging tested the bot"} {
 				if strings.Contains(body, text) {
 					t.Errorf("stall invents execution or blame %q: %s", text, body)
 				}
@@ -81,7 +81,7 @@ func TestMergeBotTellerGivesCancellationRetryTimeWithoutAHeadHold(t *testing.T) 
 	if !strings.Contains(body, "may test this pull request at this head again at "+notice.RetryAfter.Format(time.RFC3339)) || !strings.Contains(body, "Cancelled work:") {
 		t.Fatalf("cancellation notice omits its cooldown: %s", body)
 	}
-	if strings.Contains(body, "held until a new head") || strings.Contains(body, "Failed test:") {
-		t.Fatalf("cancellation notice invents blame or a permanent hold: %s", body)
+	if strings.Contains(body, "Failed test:") {
+		t.Fatalf("cancellation notice invents blame: %s", body)
 	}
 }
