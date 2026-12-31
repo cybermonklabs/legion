@@ -127,6 +127,11 @@ type rigCase struct {
 
 func requireManagementWrites(t *testing.T, project testserver.ManagementProject, writers func(*testing.T, *testserver.LegionStatusRig) []apitest.ManagementWriter, writes []managementWrite, also ...rigCase) {
 	t.Helper()
+	requireManagementWritesWithTree(t, project, writers, writes, (*testserver.LegionStatusRig).ManagedTree, also...)
+}
+
+func requireManagementWritesWithTree(t *testing.T, project testserver.ManagementProject, writers func(*testing.T, *testserver.LegionStatusRig) []apitest.ManagementWriter, writes []managementWrite, makeTree func(*testserver.LegionStatusRig, *testing.T, apitest.TreeShape) apitest.ManagedTree, also ...rigCase) {
+	t.Helper()
 	t.Run(project.Name, func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.ProvenSessionsRigOn(t, project.Serving)
@@ -137,7 +142,7 @@ func requireManagementWrites(t *testing.T, project testserver.ManagementProject,
 		for _, write := range writes {
 			for _, writer := range each {
 				t.Run(write.name+"/"+writer.Name, func(t *testing.T) {
-					tree := rig.ManagedTree(t, write.shape)
+					tree := makeTree(rig, t, write.shape)
 					before := childStatusSnapshotOf(t, rig, tree.Keys()...)
 					response := write.send(t, rig, writer.As, tree)
 					if !writer.Allowed {
