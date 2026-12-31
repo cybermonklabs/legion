@@ -244,8 +244,6 @@ type Queued struct {
 // Snapshot copies what b holds, under b's lock, for a reader that compares two processes. It changes
 // nothing.
 func (b *Bus) Snapshot() Snapshot {
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	held := Snapshot{Bytes: b.bytes, Sending: b.sending != nil, Flushed: b.flushed}
 	for _, message := range b.queue {
 		held.Queue = append(held.Queue, Queued{Kind: message.kind, Subject: message.subject, Body: slices.Clone(message.body), Alone: slices.Clone(message.alone)})
