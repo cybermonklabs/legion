@@ -125,6 +125,22 @@ func approveVersion(t *testing.T, p *dispatchProcess, login, artifactID string, 
 	}
 }
 
+func execPastDeadlocks(t *testing.T, database *store.Store, statement string, args ...any) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	for {
+		_, err := database.Pool.Exec(ctx, statement, args...)
+		if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
+			t.Logf("sending again a statement that lost a deadlock to a server's own work: %v", err)
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		return
+	}
+}
+
 func seedFileUnderRoleName(t *testing.T, database *store.Store, issueKey, name, contentType string, content []byte) string {
 	t.Helper()
 	ctx := context.Background()
@@ -136,12 +152,10 @@ func seedFileUnderRoleName(t *testing.T, database *store.Store, issueKey, name, 
 		t.Fatalf("store %s on %s as a file: %v", name, issueKey, err)
 	}
 	sum := sha256.Sum256(content)
-	if _, err := database.Pool.Exec(ctx, `
+	execPastDeadlocks(t, database, `
 		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
 		values ($1::uuid, 1, $2, $3, $4, $5, jsonb_build_array(jsonb_build_object('kind', 'user', 'id', $6::text)))`,
-		id, content, contentType, len(content), hex.EncodeToString(sum[:]), dispatchTestLogin); err != nil {
-		t.Fatalf("store version 1 of the file %s: %v", name, err)
-	}
+		id, content, contentType, len(content), hex.EncodeToString(sum[:]), dispatchTestLogin)
 	return id
 }
 
