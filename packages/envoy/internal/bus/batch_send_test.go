@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -25,6 +26,7 @@ type unansweredFirst struct {
 	writing chan struct{}
 	answer  chan struct{}
 	written atomic.Bool
+	batch   uint64
 
 	mu     sync.Mutex
 	closed bool
@@ -39,7 +41,7 @@ func holdFirstAnswer(t *testing.T, w *window) *unansweredFirst {
 	}
 	t.Cleanup(func() { close(p.answer) })
 	w.newFastPublisher = func(js jetstream.JetStream, _ ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
-		p.js = js
+		p.js, p.batch = js, goroutinetest.ID()
 		return p, nil
 	}
 	return p
@@ -188,9 +190,9 @@ func TestStopWaitsForABatchsFirstWrite(t *testing.T) {
 				w.Stop()
 				stopped <- publisher.written.Load()
 			}()
-			testwait.UntilBeforeAnswer(t, "the batch to wait for its first write", "Stop", stopped, func() (int, bool) {
-				waiting := len(goroutinetest.Running("bus.(*batchSend).giveUp("))
-				return waiting, waiting > 0
+			testwait.UntilBeforeAnswer(t, "the batch to wait for its first write", "Stop", stopped, func() (string, bool) {
+				trace, _ := goroutinetest.Trace(publisher.batch)
+				return trace, strings.Contains(trace, "bus.(*batchSend).giveUp(")
 			})
 			release()
 			if written := testwait.Receive(t, "Stop to return", stopped); !written {

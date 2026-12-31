@@ -52,6 +52,18 @@ func (j *writeReporter) Conn() *nats.Conn {
 	return j.JetStream.Conn()
 }
 
+func (j *writeReporter) awaitFirstWrite(publisher fastPublisher, answered <-chan firstAnswer) (got firstAnswer, done bool) {
+	select {
+	case got = <-answered:
+		return got, true
+	case <-j.asked:
+	}
+	if publisher.IsClosed() {
+		return <-answered, true
+	}
+	return firstAnswer{}, false
+}
+
 func (w *window) orbitAckTimeout() time.Duration {
 	if w.client.customAcknowledgementClock() {
 		return time.Hour

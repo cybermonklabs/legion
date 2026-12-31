@@ -231,13 +231,7 @@ func (b *batchSend) firstAnswer(msg *nats.Msg) (*jetstreamext.FastPubAck, error)
 }
 
 func (b *batchSend) giveUp(answered <-chan firstAnswer, ended error) (*jetstreamext.FastPubAck, error) {
-	select {
-	case got := <-answered:
-		return got.ack, got.err
-	case <-b.js.asked:
-	}
-	if b.publisher.IsClosed() {
-		got := <-answered
+	if got, done := b.js.awaitFirstWrite(b.publisher, answered); done {
 		return got.ack, got.err
 	}
 	b.givenUp = true

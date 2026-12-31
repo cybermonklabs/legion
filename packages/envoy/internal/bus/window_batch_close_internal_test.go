@@ -311,11 +311,15 @@ type interruptedMessage struct {
 	at        int
 	atClose   bool
 	interrupt func()
+	stop      func()
 	added     int
 }
 
 func (p *interruptedMessage) AddMsg(msg *nats.Msg, opts ...jetstreamext.BatchMsgOpt) (*jetstreamext.FastPubAck, error) {
 	p.added++
+	if p.stop != nil && p.added == p.at {
+		p.stop()
+	}
 	if !p.atClose && p.added == p.at {
 		p.interrupt()
 	}
@@ -348,13 +352,15 @@ func TestABatchMeetsNoServerBefore214WhenItsConnectionReturns(t *testing.T) {
 		at        int
 		atClose   bool
 		webSocket bool
+		stopped   bool
 		want      error
 	}{
-		{"before its first message", 1, false, false, ErrUnavailable},
-		{"before its second message", 2, false, false, ErrUnavailable},
-		{"before its second message, on servers reached by WebSocket", 2, false, true, ErrUnavailable},
-		{"before its commit", 3, false, false, ErrUnavailable},
-		{"before its close", 3, true, false, ErrNotAcknowledged},
+		{name: "before its first message", at: 1, want: ErrUnavailable},
+		{name: "before its second message", at: 2, want: ErrUnavailable},
+		{name: "before its second message, on servers reached by WebSocket", at: 2, webSocket: true, want: ErrUnavailable},
+		{name: "before its commit", at: 3, want: ErrUnavailable},
+		{name: "before its close", at: 3, atClose: true, want: ErrNotAcknowledged},
+		{name: "before its close, after its window stopped and it ended", at: 2, atClose: true, stopped: true, want: ErrWindowStopped},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -398,7 +404,11 @@ func TestABatchMeetsNoServerBefore214WhenItsConnectionReturns(t *testing.T) {
 				t.Fatal(err)
 			}
 			conn, life := w.conn, w.lifeEnded()
+			ended := make(chan struct{})
 			publisher := &interruptedMessage{at: row.at, atClose: row.atClose, interrupt: func() {
+				if row.stopped {
+					<-ended
+				}
 				proxy.Cut()
 				<-life
 				failed.Store(0)
@@ -407,12 +417,20 @@ func TestABatchMeetsNoServerBefore214WhenItsConnectionReturns(t *testing.T) {
 					return attempts, attempts >= 2 || conn.IsConnected()
 				})
 			}}
+			if row.stopped {
+				publisher.stop = func() {
+					w.answers.mu.Lock()
+					defer w.answers.mu.Unlock()
+					w.answers.stopped = true
+				}
+			}
 			w.newFastPublisher = func(js jetstream.JetStream, opts ...jetstreamext.FastPublisherOpt) (fastPublisher, error) {
 				fast, err := jetstreamext.NewFastPublisher(js, opts...)
 				publisher.FastPublisher = fast
 				return publisher, err
 			}
 			outcome := testwait.Receive(t, "the batch whose connection was lost", w.PublishBatchAsync(t.Context(), AsPublished(items)).Outcome)
+			close(ended)
 			if !errors.Is(outcome.Err, row.want) {
 				t.Fatalf("the batch cut %s = %+v, want %v", row.name, outcome, row.want)
 			}
