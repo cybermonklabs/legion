@@ -90,9 +90,9 @@ var searchFilteredPassIndexes = []SearchIndex{
 var searchIndexes = slices.Concat(searchIndexesOfThePresent, searchFilteredPassIndexes)
 
 // FilteredPassIndexesCurrentSQL is a boolean SQL expression of the catalog alone: whether each of
-// the filtered count pass's four indexes is valid, ready and live (searchIndexReadable). The pass
-// reads it in its own statement, so it proves no count while one is missing or building, and no
-// search is marked indexes_building for one.
+// the four indexes that the filtered count pass and the lists of a filter's items read is valid,
+// ready and live (searchIndexReadable). Each reads it in its own statement, so it proves no count and
+// no list while one is missing or building, and no search is marked indexes_building for one.
 const FilteredPassIndexesCurrentSQL = `((select count(*) from pg_index i join pg_class c on c.oid = i.indexrelid
 	where ` + searchIndexReadable + `
 	  and (i.indrelid = to_regclass('search_items') and c.relname in ('` + searchIndexProjectKindAuthor + `', '` + searchIndexProjectKindWrittenAt + `', '` + searchIndexProjectKindIssueKey + `')
@@ -674,8 +674,8 @@ func (set SearchIndexSet) Has(name string) bool {
 // are not on search_items valid, ready and live, which is when a search of the present can read
 // them: none where every one is built (the zero set), and every one where search_items is not
 // there. A search of the present reads the same set (SearchRead) and reads around its indexes. It
-// leaves out the filtered count pass's indexes, which no search of the present reads, so a missing
-// one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
+// leaves out the indexes of the filtered count pass and of a filter's lists, which test them for
+// themselves, so a missing one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
 	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {
