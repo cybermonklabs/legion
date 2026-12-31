@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -132,12 +133,12 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 			f.ReportFor(t, pAttempt, pBinding, pWorker, p.published("p is ready"))
 			qAttempt, qBinding, qWorker := q.launch(t, f, "q", "session-q")
 			tester, testBinding, testWorker := p.launch(t, f, "p-test", "session-p-test")
-			proof := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+			proof := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
 			f.PublishAt(t, p.head, nil, proof)
 			failure := f.ReportFor(t, tester, testBinding, testWorker, report.Facts{Summary: "Tested p", Verdict: "pass", Commit: p.head, Body: "{}"})
 			f.RequireStoredDecision(t, failure.ID, "waiting")
 			p.merged(t, f)
-			(*api.CheckStateAtReasonForTest(&proof)) = "fail"
+			(*apiMoveDelivery.CheckStateAtReasonForTest(&proof)) = "fail"
 			f.PublishAt(t, p.head, nil, proof)
 
 			defect := report.TaskDefect{Attempt: pAttempt, Receipt: failure.ID}
@@ -210,12 +211,12 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 			f.ReportFor(t, fix, fixBinding, fixer, x.published("x fixes the failed check"))
 			xReview, xReviewBinding, xReviewer := x.launch(t, f, "x-review", "session-x-review")
 			fixTester, fixTestBinding, fixTestWorker := x.launch(t, f, "x-test", "session-x-test")
-			pending := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+			pending := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
 			publishTesterHeads(t, f, taskTesterHead(x.head, x.pull, pending))
 			pass := f.ReportFor(t, fixTester, fixTestBinding, fixTestWorker, report.Facts{Summary: "Tested x", Verdict: "pass", Commit: x.head, Body: "{}"})
 			f.RequireStoredDecision(t, pass.ID, "waiting")
 			x.merged(t, f)
-			(*api.CheckStateAtStateForTest(&pending)), (*api.CheckStateAtReasonForTest(&pending)) = "yes", ""
+			(*apiMoveDelivery.CheckStateAtStateForTest(&pending)), (*apiMoveDelivery.CheckStateAtReasonForTest(&pending)) = "yes", ""
 			publishTesterHeads(t, f, taskTesterHead(x.head, x.pull, pending))
 			f.RequireStoredDecision(t, pass.ID, "pass")
 			passed := f.Workflow(t)
@@ -309,7 +310,7 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	f.ReportFor(t, aAttempt, aBinding, aWorker, a.published("a is ready"))
 	review, reviewBinding, reviewer := a.launch(t, f, "a-review", "session-a-review")
 	tester, testBinding, testWorker := a.launch(t, f, "a-test", "session-a-test")
-	check := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
+	check := *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
 	f.PublishAt(t, a.head, nil, check)
 	testReport := f.ReportFor(t, tester, testBinding, testWorker, report.Facts{Summary: "Tested a", Verdict: "pass", Commit: a.head, Body: "{}"})
 	f.RequireStoredDecision(t, testReport.ID, "waiting")
@@ -351,7 +352,7 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	reviewFailure := f.ReportFor(t, review, reviewBinding, reviewer, report.Facts{Summary: "A's merged work has a defect", Verdict: "fail",
 		Commit: a.head, Body: "{}", FailedTasks: []string{"a"}})
 	record("the failed report after the merge", reviewFailure.ID)
-	(*api.CheckStateAtReasonForTest(&check)) = "fail"
+	(*apiMoveDelivery.CheckStateAtReasonForTest(&check)) = "fail"
 	f.PublishAt(t, a.head, nil, check)
 	record("the failed check after the merge", testReport.ID)
 	productionFailure := f.ReportFor(t, production, productionBinding, productionWorker, report.Facts{Summary: "A's production check fails",
@@ -736,7 +737,7 @@ func selectRemedyCustodyPlan(t *testing.T, f testserver.TaskSettlementFixture, d
 
 func readRemedyCustodyWorkflow(t *testing.T, f testserver.TaskSettlementFixture, caller testserver.TourCaller, plan string, defect report.TaskDefect) workflowstore.TaskWorkflow {
 	t.Helper()
-	view := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original issue's workflow",
+	view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original issue's workflow",
 		f.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK))
 	if view.TaskWorkflow == nil || view.TaskWorkflow.Issue != f.Issue.Key || view.Plan == nil || view.Plan.ID != plan ||
 		!slices.ContainsFunc(view.Plan.Tasks, func(task report.PlanTask) bool { return task.ID == "x" && task.FixesDefect == defect.Receipt }) ||
