@@ -234,7 +234,7 @@ func rollUpDeletesNothing(t *testing.T, r *rig, client *nats.Conn) {
 		r.put(t, bucket, key, bytes.Repeat([]byte{1}, 32))
 	}
 	aimed := 0
-	for _, header := range []string{nats.MsgRollup + ": " + nats.MsgRollupAll, nats.MsgRollup + ": " + nats.MsgRollupSubject, nats.MsgTTLHdr + ": 1s"} {
+	for _, header := range []string{nats.MsgRollup + ": " + nats.MsgRollupAll, nats.MsgRollup + ": " + nats.MsgRollupSubject, nats.MsgTTLHdr + ": 1h"} {
 		for _, hidden := range []string{"", hiddenBytes} {
 			r.plant(t, "planted.record", answer{header: header, after: hidden}, 0, storetest.Record("copied"))
 			for _, stream := range []string{leasesStream, linksStream, groupsStream, outcomesStream} {
