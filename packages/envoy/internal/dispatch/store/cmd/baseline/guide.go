@@ -37,7 +37,7 @@ Run this command again.`
    The cut then goes on, and it does not need the rest of this list.`
 )
 
-var machinePaths = []string{workflowPath, measuredDir + "/BUILD.bazel", measuredDir + "/calibrate_test.go", "bazel/postgres/BUILD.bazel", "bazel/postgres/defs.bzl", "bazel/postgres/extensions.bzl", "bazel/postgres/pg_server.sh"}
+var machinePaths = []string{workflowPath, "bazel/postgres/BUILD.bazel", "bazel/postgres/defs.bzl", "bazel/postgres/extensions.bzl", "bazel/postgres/pg_server.sh"}
 
 func needsOrigin(byHand string) string {
 	return `origin did not answer the fetch of main, and each run starts from the tip of main. Run the fetch by hand, and correct what it reports:

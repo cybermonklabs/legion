@@ -194,8 +194,9 @@ It fails too while that calibration measured another baseline than the newest of
 `store_calibration_test` refuses such a set too, because the required check `ci` runs only the small tests of the packages that a change touches, and a new baseline touches this package and not that of `coldmigration_test`.
 `calibration_test` makes the same check for a change of `calibration.json` alone, which touches the package of the calibration and not this one.
 `ci` does not run `coldmigration_test` for a new migration, because a count above the bound would then stop every author of one.
-A calibration times the migration in three CI jobs, with the race detector on as in the store's tests (`calibration_run_test`); the job with the lowest 20 s figure counts.
-The jobs run where `ci` runs those tests: on the build service while the repository holds its secret, else on the GitHub runner.
+A calibration times the migration in three CI jobs, each on a runner of its own, with the race detector on as in the store's tests (`cmd/coldmigration/calibration.workflow.yaml`); the job with the lowest 20 s figure counts.
+The jobs run on `ubuntu-24.04`, where `ci` runs those tests; when `ci` moves to other machines, the workflow changes with it.
+No test target runs a calibration, because it replays every migration file, and its time grows with each one.
 The n s figure is the lower of B × n / T and B + (n − T) / c: the set as built takes B blocks in T s, and c is the time that one more block takes, from a replay of the whole set without its baselines, or of its newest 300 files where those cost more.
 Both T and c count for a machine as slow as those of `ci`, because other work on a machine makes each block slower: one set took 7.72 s to 10.35 s on three machines with the same processor and the same count of CPUs.
 The reference is a replay on the busiest machine that a calibration met, at a load average of 112: 1,241,008 blocks in 26.65 s, on which the set as built took 10.35 s for 1,037,501 blocks (`reference` in `cmd/coldmigration/calibration/calibration.go`).
@@ -210,7 +211,7 @@ The ratio of one run is its time, less 0.4 s for the copy and the test, over the
 For each class of machine, take the ratio that 95 of 100 runs do not pass; the higher of these, and at least 1, is `ciOverReference`.
 The highest ratio is no measure of `ci`, because it only grows with each run that is read.
 Each record names the class of its machine, the processor and the load average before the measurement, for a reader: no program compares them.
-A new baseline needs a new calibration, and so does a change of the machines, of the calibration's test or of the tests' PostgreSQL that makes `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
+A new baseline needs a new calibration, and so does a change of the machines or of the tests' PostgreSQL that makes `coldmigration_test` run longer for the same migrations on the same machine, by more than two runs differ anyway.
 A change that only adds migrations needs none.
 A cut is due when the count in the log of `coldmigration_test` reaches the 12 s figure, which the log gives too: above the bound, `coldmigration_test` fails in `main`'s own run (`.github/workflows/main-cache.yaml`) for each change that reaches the store, and a cut can have to wait for a deploy.
 A baseline takes many blocks of its own, so a cut gains little until many files stand after the newest baseline.

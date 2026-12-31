@@ -20,13 +20,13 @@ import (
 const tailFiles = 300
 
 func calibrate(ctx context.Context, serverURL, file, commit, job, runner string, stdout, stderr io.Writer) int {
-	before := loadAverage()
+	before := lastMinuteOf(readProc("loadavg"))
 	record, tail, err := measure(ctx, serverURL)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "calibration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	record.Commit, record.Job, record.Runner, record.Processor, record.Load, record.Race = commit, job, runner, processor(), before, raceDetector
+	record.Commit, record.Job, record.Runner, record.Processor, record.Load, record.Race = commit, job, runner, processorOf(readProc("cpuinfo")), before, raceDetector
 	for _, line := range []string{
 		fmt.Sprintf("the newest baseline of %s is %s", commit, record.Baseline),
 		fmt.Sprintf("the runner class is %s; the race detector is on: %t", record.Runner, record.Race),
@@ -117,12 +117,8 @@ func onScratch(ctx context.Context, serverURL string, use func(testdb.Scratch) e
 	return use(scratch)
 }
 
-func processor() string {
-	text, err := os.ReadFile("/proc/cpuinfo")
-	if err != nil {
-		return "unknown"
-	}
-	for line := range strings.Lines(string(text)) {
+func processorOf(cpuinfo string) string {
+	for line := range strings.Lines(cpuinfo) {
 		if name, model, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(name) == "model name" {
 			return strings.TrimSpace(model)
 		}
@@ -130,13 +126,20 @@ func processor() string {
 	return "unknown"
 }
 
-func loadAverage() string {
-	text, err := os.ReadFile("/proc/loadavg")
-	if err != nil {
+func lastMinuteOf(loadavg string) string {
+	lastMinute, _, ok := strings.Cut(loadavg, " ")
+	if !ok {
 		return "unknown"
 	}
-	lastMinute, _, _ := strings.Cut(string(text), " ")
 	return lastMinute
+}
+
+func readProc(name string) string {
+	text, err := os.ReadFile("/proc/" + name)
+	if err != nil {
+		return ""
+	}
+	return string(text)
 }
 
 func seconds(d time.Duration) string {

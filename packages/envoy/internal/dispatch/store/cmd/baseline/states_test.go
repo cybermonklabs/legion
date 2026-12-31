@@ -158,7 +158,7 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 				c.mainGets(nil)
 			},
 			first: mergeMain,
-			says:  []string{workflowPath, "cmd/coldmigration/BUILD.bazel", "cmd/coldmigration/calibrate_test.go", "bazel/postgres/BUILD.bazel", "bazel/postgres/defs.bzl", "bazel/postgres/extensions.bzl", "bazel/postgres/pg_server.sh", "your decision on each file that step 2 names"},
+			says:  []string{workflowPath, "bazel/postgres/BUILD.bazel", "bazel/postgres/defs.bzl", "bazel/postgres/extensions.bzl", "bazel/postgres/pg_server.sh", "your decision on each file that step 2 names"},
 			runs:  []string{"git merge"}, then: addEntry,
 		},
 		{
