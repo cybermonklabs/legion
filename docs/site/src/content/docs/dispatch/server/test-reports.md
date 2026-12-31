@@ -34,6 +34,7 @@ The setting is a JSON object keyed by the repository's `owner/name`:
 - `id` is the repository's GitHub ID.
 - `publisher` is the reusable workflow whose job sends the report.
 - `producers` are the workflows that call the publisher. Only a producer with `merge_group: true` reports a merge group run.
+- A producer's `timeout` is how long one run attempt of it may take before its missing report is owed, as a duration such as `3h`. Dispatch checks that it is a positive duration. It does not yet act on a missing report, and it does not yet read `suite_jobs`.
 
 A pull request cannot change these settings: they are part of Dispatch's deployment.
 
@@ -61,6 +62,7 @@ Dispatch refuses a member it does not know, at any depth, with `400 RESULT_INPUT
 A pull request's run tests GitHub's merge commit M.
 Its report names M's two parents in `parents`: the base commit, then the pull request's head H.
 Dispatch binds the report to H only when it recorded the token's check run on H (else `403 CHECK_RUN_NOT_THE_RUNS`, or `503 CHECK_RUN_UNREADABLE` while the check run is not recorded) and recorded H as a head of the pull request (else `503 REPORT_NOT_BOUND`).
+Dispatch stores the pull request's number, read from the merge ref, with the report. No other kind of report has one.
 
 ## The declaration list
 
@@ -73,14 +75,15 @@ The `inventory` holds every declaration in the tested tree, including targets th
 `outcomes` gives the outcome (`pass`, `fail` or `not_run`) of declared tests. A declared test without an outcome did not run.
 Send empty lists when there are no declarations.
 A body whose JSON does not fit the schema's types, such as a `files` value that is not a list of objects, is `400 INVALID_JSON`.
-A missing list, a count that does not match its list, or an outcome of an undeclared test is `400 REPORT_DECLARATIONS_INCOMPLETE`: an unreadable list is not an empty one.
+A missing list, a count that does not match its list, an outcome of an undeclared test, or a `test_id`, `issue` or `block` longer than 1,024 bytes is `400 REPORT_DECLARATIONS_INCOMPLETE`: an unreadable list is not an empty one. The answer does not repeat a name that is too long.
 
 ## The receipt
 
 The answer is `201` with the report's `report_id`.
 Dispatch keeps a valid binding even if it refuses another binding in the same report.
-The `refused` list names each declaration Dispatch did not bind. It does not say whether the check is missing, outside the repository's scope, in an issue you cannot see, or proved by a named CI job.
-The `stale` list names each declaration whose revision is not the check's current one. Dispatch keeps it as a declaration.
+The `refused` list names each declaration Dispatch did not bind. It does not say why: the check is missing, outside the repository's scope, proved by a named CI job, or in another project, or the declaration names a revision above the check's, which no text of the check has had.
+A report binds only checks of the project in its path, which is the project of its results token. A check of another project is refused even if that project is not private.
+The `stale` list names each declaration whose revision is older than the check's current one. Dispatch keeps it as a declaration.
 An identical retransmission returns the original receipt and stores nothing more, even after Dispatch has pruned the pull request head that the report was bound to.
 If two reports of the same attempt differ, Dispatch keeps both.
 Dispatch stores nothing for a refused report.

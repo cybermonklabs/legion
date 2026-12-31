@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "cireportwire",
+    srcs = [
+        "inventory.go",
+        "wire.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/cireportwire",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/commitid"],
+)
+
+go_test(
+    name = "cireportwire_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["inventory_test.go"],
+    embed = [":cireportwire"],
+)
