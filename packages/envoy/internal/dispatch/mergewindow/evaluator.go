@@ -771,10 +771,13 @@ func BaseHeads(s Snapshot) map[string]string {
 func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w *window, cost *passCost) (Answers, bool) {
 	answers := Answers{}
 	s := w.s
+	profile := len(s.PullRequests) == 700
+	begin := time.Now()
 	if s.Unread != "" {
 		return answers, true
 	}
 	groups := w.subjectSets()
+	plannedSubjects := time.Now()
 	if len(groups) == 0 {
 		return answers, true
 	}
@@ -799,6 +802,9 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 	})
 	cost.questions = len(needed)
 	cost.askBy = by
+	planned := time.Now()
+	var requestWall time.Duration
+	requests := 0
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, requestsAtOnce)
@@ -828,10 +834,16 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		sent = append(sent, batch...)
 		wg.Go(func() {
 			defer func() { <-slots }()
+			requestStart := time.Now()
 			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch, Deadline: by})
 			cut := errors.Is(err, context.DeadlineExceeded) && passDeadline()
+			requestElapsed := time.Since(requestStart)
 			mu.Lock()
 			defer mu.Unlock()
+			if profile {
+				requests++
+				requestWall += requestElapsed
+			}
 			if err != nil {
 				requestCut = requestCut || cut
 				e.log().Warn("dispatch: merge window: ask the conflict worker", "repository", repo, "questions", len(batch), "error", err)
@@ -855,6 +867,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		})
 	}
 	wg.Wait()
+	workerFinished := time.Now()
 	memo.answers = Answers{}
 	cost.failed = total
 	for key, a := range answers {
@@ -865,6 +878,11 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		}
 	}
 	e.served(repo, s.BaseSHA, groups, answers, sent, sendStop || requestCut)
+	if profile {
+		e.log().Info("verdict ask profile", "repository", repo, "questions", len(needed), "sent", len(sent), "answered", cost.answered, "requests", requests,
+			"subjects", plannedSubjects.Sub(begin), "memo_and_sequence", planned.Sub(plannedSubjects),
+			"rounds", workerFinished.Sub(planned), "summed_request_wall", requestWall, "retain_and_serve", time.Since(workerFinished))
+	}
 	return answers, cost.failed == 0
 }
 

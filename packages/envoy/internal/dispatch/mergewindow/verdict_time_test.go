@@ -41,6 +41,11 @@ const (
 )
 
 type pacedWorker struct {
+	profile  bool
+	profiles [2]struct {
+		requests, questions           int
+		decode, compute, wait, encode time.Duration
+	}
 	mu        sync.Mutex
 	numbers   map[string]int
 	pushed    string
@@ -57,6 +62,15 @@ type pacedWorker struct {
 func newPacedWorker(t *testing.T, open int, cold bool) (*pacedWorker, *conflicts.Client) {
 	t.Helper()
 	w := &pacedWorker{numbers: map[string]int{}}
+	w.profile = cold && open == verdictTimePRCount
+	if w.profile {
+		t.Cleanup(func() {
+			for i, r := range w.profiles {
+				t.Logf("cold worker profile: after_push=%t requests=%d questions=%d decode=%v compute=%v wait=%v encode=%v", i != 0,
+					r.requests, r.questions, r.decode, r.compute, r.wait, r.encode)
+			}
+		})
+	}
 	if cold {
 		w.coldPairs = make(map[[2]int]struct{}, open*(open-1)/2)
 	}
@@ -139,11 +153,13 @@ func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(rw).Encode(out)
 		return
 	}
+	begin := time.Now()
 	var req conflicts.Request
 	if r.URL.Path != "/v1/conflicts" || json.NewDecoder(r.Body).Decode(&req) != nil {
 		rw.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	decoded := time.Now()
 	w.mu.Lock()
 	pace, pushed := w.pace, w.pushed
 	out := conflicts.Response{Answers: make([]conflicts.Answer, len(req.Questions))}
@@ -155,6 +171,7 @@ func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.mu.Unlock()
+	compared := time.Now()
 	if pace > 0 {
 		select {
 		case <-w.hold(len(req.Questions)):
@@ -174,7 +191,24 @@ func (w *pacedWorker) serve(rw http.ResponseWriter, r *http.Request) {
 		}
 		w.mu.Unlock()
 	}
+	ready := time.Now()
 	_ = json.NewEncoder(rw).Encode(out)
+	if w.profile {
+		ended := time.Now()
+		part := 0
+		if pushed != "" {
+			part = 1
+		}
+		w.mu.Lock()
+		p := &w.profiles[part]
+		p.requests++
+		p.questions += len(req.Questions)
+		p.decode += decoded.Sub(begin)
+		p.compute += compared.Sub(decoded)
+		p.wait += ready.Sub(compared)
+		p.encode += ended.Sub(ready)
+		w.mu.Unlock()
+	}
 }
 
 const (
