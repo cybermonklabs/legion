@@ -224,6 +224,8 @@ var RegisterWithForTest = registerWith
 
 const RoomReadIntervalForTest = roomReadInterval
 
+const DefaultSocketCheckBoundForTest = defaultSocketCheckBound
+
 var RouteContextForTest = routeContext
 
 func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v.applies }
@@ -486,7 +488,7 @@ var ServerReadPrioritiesForTest = func(apiMoveServer *server, arg0 apiMoveContex
 	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadPriorities(arg0, arg1, arg2)
 }
 
-func ServerReadWorkersForTest(v *server) **duty.Work { return &v.ReadWorkers }
+func ServerReadWorkersForTest(v *server) *duty.Work { return &v.ReadWorkers }
 
 func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receiving }
 
