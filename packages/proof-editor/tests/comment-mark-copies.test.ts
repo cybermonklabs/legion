@@ -566,69 +566,71 @@ describe("marked words put back", () => {
   const GAMMA = { from: 12, to: 17 };
 
   test.each(
-    [
-      {
-        act: (_view, press) => press("Mod-z"),
-        cut: BETA_GAMMA,
-        marked: "beta gamma",
-        name: "the words cut, the cut undone, and pasted directly behind them: the pasted words carry no mark",
-        paste: 17,
-        text: "Alpha beta gammabeta gamma.",
-      },
-      {
-        act: (_view, press) => press("Mod-z"),
-        cut: GAMMA,
-        marked: "beta gamma",
-        name: "a part cut, the cut undone, and pasted directly behind the words: the pasted part carries no mark",
-        paste: 17,
-        text: "Alpha beta gammagamma.",
-      },
-      {
-        act: (view, press) => {
-          press("Mod-z");
-          view.dispatch(view.state.tr.delete(BETA_GAMMA.from, BETA_GAMMA.from + 1));
+    (
+      [
+        {
+          act: (_view, press) => press("Mod-z"),
+          cut: BETA_GAMMA,
+          marked: "beta gamma",
+          name: "the words cut, the cut undone, and pasted directly behind them: the pasted words carry no mark",
+          paste: 17,
+          text: "Alpha beta gammabeta gamma.",
         },
-        cut: BETA_GAMMA,
-        marked: "eta gamma",
-        name: "the words cut, the cut undone, one marked letter deleted, and pasted directly behind them: the pasted words carry no mark",
-        paste: 16,
-        text: "Alpha eta gammabeta gamma.",
-      },
-      {
-        act: (view, press) => {
-          press("Mod-z");
-          view.dispatch(view.state.tr.delete(BETA_GAMMA.from, BETA_GAMMA.from + 1));
+        {
+          act: (_view, press) => press("Mod-z"),
+          cut: GAMMA,
+          marked: "beta gamma",
+          name: "a part cut, the cut undone, and pasted directly behind the words: the pasted part carries no mark",
+          paste: 17,
+          text: "Alpha beta gammagamma.",
         },
-        cut: GAMMA,
-        marked: "eta gamma",
-        name: "a part cut, the cut undone, one marked letter deleted, and pasted directly behind the words: the pasted part carries no mark",
-        paste: 16,
-        text: "Alpha eta gammagamma.",
-      },
-      {
-        act: (_view, press) => {
-          press("Mod-z");
-          press("Mod-Shift-z");
+        {
+          act: (view, press) => {
+            press("Mod-z");
+            view.dispatch(view.state.tr.delete(BETA_GAMMA.from, BETA_GAMMA.from + 1));
+          },
+          cut: BETA_GAMMA,
+          marked: "eta gamma",
+          name: "the words cut, the cut undone, one marked letter deleted, and pasted directly behind them: the pasted words carry no mark",
+          paste: 16,
+          text: "Alpha eta gammabeta gamma.",
         },
-        cut: GAMMA,
-        marked: "beta gamma",
-        name: "a part cut, the cut undone and redone, and pasted back in place: the pasted part carries the mark",
-        paste: 12,
-        text: "Alpha beta gamma.",
-      },
-      {
-        act: (view, press) => {
-          placeCaret(view, endOfText(view.state.doc, "Other text."));
-          typeText(view, "!");
-          press("Mod-z");
+        {
+          act: (view, press) => {
+            press("Mod-z");
+            view.dispatch(view.state.tr.delete(BETA_GAMMA.from, BETA_GAMMA.from + 1));
+          },
+          cut: GAMMA,
+          marked: "eta gamma",
+          name: "a part cut, the cut undone, one marked letter deleted, and pasted directly behind the words: the pasted part carries no mark",
+          paste: 16,
+          text: "Alpha eta gammagamma.",
         },
-        cut: GAMMA,
-        marked: "beta gamma",
-        name: "a part cut, another edit undone, and pasted back in place: the pasted part carries the mark",
-        paste: 12,
-        text: "Alpha beta gamma.",
-      },
-    ].flatMap((row: AfterACut) => RECORDS.map((kind) => ({ ...row, kind, record: NAMED[kind] })))
+        {
+          act: (_view, press) => {
+            press("Mod-z");
+            press("Mod-Shift-z");
+          },
+          cut: GAMMA,
+          marked: "beta gamma",
+          name: "a part cut, the cut undone and redone, and pasted back in place: the pasted part carries the mark",
+          paste: 12,
+          text: "Alpha beta gamma.",
+        },
+        {
+          act: (view, press) => {
+            placeCaret(view, endOfText(view.state.doc, "Other text."));
+            typeText(view, "!");
+            press("Mod-z");
+          },
+          cut: GAMMA,
+          marked: "beta gamma",
+          name: "a part cut, another edit undone, and pasted back in place: the pasted part carries the mark",
+          paste: 12,
+          text: "Alpha beta gamma.",
+        },
+      ] satisfies AfterACut[]
+    ).flatMap((row) => RECORDS.map((kind) => ({ ...row, kind, record: NAMED[kind] })))
   )("$record: $name", async ({ act, cut, kind, marked, paste, text }) => {
     await withEditor(DOCUMENT, ({ press, view }) => {
       const id = KINDS[kind](view, BETA_GAMMA);
