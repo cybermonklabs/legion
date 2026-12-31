@@ -105,20 +105,21 @@ type Reader interface {
 // run that names another pull request decides nothing for it). Only a testing or review task attests
 // (spec R25 (2)), so only its report counts as an attestation; any other checking task's report that
 // passes counts as a check. An acceptance task's report counts where its attempt was made for its
-// task's role and type, neither it nor its launch names another pull request, and the report names
-// pr or, where it names none, its attempt took an attempt of the task whose attempt binds pr as an
-// input, directly or through the attempts it took: the inputs saved when it was made, not the plan
-// read now, matched by task, so a later attempt of that task, such as a CI fix, keeps it. Each
-// other acceptance report the gate counted is missing, whether or not another counts. A work task
-// that no testing or review task attests is missing, and an acceptance task's report must accept
-// the head: with none, the item says no acceptance names pr; with one, while the gate's acceptance
-// fails, it says an acceptance task the gate needs has no standing pass. Under a plan of steps each
-// task the pull request carries must hold a passing attestation of each of its attesters, and the
-// daemon's acceptance must name the head. There an attestation record that names no pull request
-// counts only where its task's daemon run names pr and its attesting run's step record names no
-// other pull request. On any other pull request the assignee's acceptance must name the head. Each
-// applicable before-merge check must hold a standing pass at the head. A record at another commit
-// counts nothing. Each counted record names its source (spec R31).
+// task's role and type, neither it nor its launch names another pull request, and it or its launch
+// names pr or, where neither names one, its attempt took an attempt of the task whose attempt binds
+// pr as an input, directly or through the attempts it took: the inputs saved when it was made, not
+// the plan read now, matched by task, so a later attempt of that task, such as a CI fix, keeps it.
+// Each other acceptance report the gate counted is missing, whether or not another counts. A work
+// task that no testing or review task attests is missing, and an acceptance task's report must
+// accept the head: with none, an item says no acceptance names pr, and, where the gate decided the
+// work and its acceptance fails, another says an acceptance task the gate needs has no standing
+// pass. Under a plan of steps each task the pull request carries must hold a passing attestation of
+// each of its attesters, and the daemon's acceptance must name the head. There an attestation record
+// that names no pull request counts only where its task's daemon run names pr and its attesting
+// run's step record names no other pull request. On any other pull request the assignee's
+// acceptance must name the head. Each applicable before-merge check must hold a standing pass at
+// the head. A record at another commit counts nothing. Each counted record names its source (spec
+// R31).
 //
 // Each read of r is its own statement, so one decision can join records of two moments: a pass
 // read before it was retracted and an acceptance read after it arrived. A caller that only answers

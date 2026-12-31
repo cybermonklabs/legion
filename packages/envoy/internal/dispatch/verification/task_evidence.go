@@ -84,10 +84,10 @@ func (d *decider) taskEvidence() error {
 	for _, detail := range refusedAcceptances {
 		d.miss(KindAcceptance, "%s", detail)
 	}
-	switch {
-	case len(acceptances) == 0:
+	if len(acceptances) == 0 {
 		d.miss(KindAcceptance, "no acceptance names #%d: no standing report of an acceptance task accepts it at %s", d.pr.Number, d.head10())
-	case !decided.Accepted:
+	}
+	if !decided.Accepted && decided.Producer != nil {
 		d.miss(KindAcceptance, "an acceptance task the merge gate needs has no standing pass for #%d at %s", d.pr.Number, d.head10())
 	}
 	for _, record := range acceptances {
