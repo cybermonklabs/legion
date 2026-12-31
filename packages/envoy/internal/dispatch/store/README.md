@@ -700,8 +700,9 @@ That count reads rows of this project alone, since the planner's statistics of `
 It counts up to 3,001 items for each word, the title's words first and then the longest first, and last the items of the project, up to 30,001 (`relatedItemsCountMax`).
 So a larger project weighs as one of 30,001 items: from there on a word is common once it is in more than 3,000 items, which is also the most that a check matches.
 When that limit ends the count, each word that it reached keeps its count, and the project weighs as one of 30,001 items.
-The near-copy check then takes the words that the count did not reach as common ones, after the counted ones, and scores the project's issues for at most half a second (`duplicateUncountedScoreBound`), since such words can match most of them.
-When that ends too, it looks only for an open issue with the same title and text.
+Such weights are too rough for a refusal, since the words of a template can weigh as much as the name that tells two of its issues apart.
+So the near-copy check then refuses only a copy of an open issue with the same title and text, and it looks for that one first.
+Where there is none, it scores the project's issues for at most half a second (`duplicateCutScoreBound`), with the words that the count did not reach as common ones after the counted ones, and the closest issue is only named.
 The related-item check leaves such words out, and takes three of them where it has no other word.
 A `relists` above 0 says that a statement once found a count below zero, which a write made without the triggers causes; nothing resets it, so only its growth is news.
 `envoy-dispatch recount-search-words <KEY>` lists one project for a recount by hand.
