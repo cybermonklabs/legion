@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -200,7 +200,7 @@ func TestARecordReadsAtMostTheBoundOfLinkedPullRequests(t *testing.T) {
 	const commit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d"
 	linked := &apitest.LinkedGitHub{Held: map[string][]string{}, Pulls: map[string]string{}}
 	var repos, urls []string
-	for index := 1; index <= api.LinkedPullRequestReadsForTest+1; index++ {
+	for index := 1; index <= issues.LinkedPullRequestReadsForTest+1; index++ {
 		repo := fmt.Sprintf("acme/linked-%02d", index)
 		repos = append(repos, repo)
 		urls = append(urls, "https://github.com/"+repo+"/pull/1")
@@ -239,8 +239,8 @@ func TestARecordReadsAtMostTheBoundOfLinkedPullRequests(t *testing.T) {
 			t.Errorf("the record read the state of %s's linked pull request %d times, want none past the bound", repo, reads)
 		}
 	}
-	if read != api.LinkedPullRequestReadsForTest {
-		t.Errorf("the record read the state of %d linked pull requests, want %d", read, api.LinkedPullRequestReadsForTest)
+	if read != issues.LinkedPullRequestReadsForTest {
+		t.Errorf("the record read the state of %d linked pull requests, want %d", read, issues.LinkedPullRequestReadsForTest)
 	}
 }
 
@@ -249,7 +249,7 @@ func TestARefusalNamesAtMostTheBoundOfLinkedPullRequestsDispatchCannotRead(t *te
 	t.Parallel()
 	const (
 		commit = "9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e"
-		links  = api.LinkedPullRequestReadsForTest + 2
+		links  = issues.LinkedPullRequestReadsForTest + 2
 	)
 	linked := &apitest.LinkedGitHub{
 		Held:        map[string][]string{"acme/widgets": {apitest.HeadCommit}},
@@ -259,7 +259,7 @@ func TestARefusalNamesAtMostTheBoundOfLinkedPullRequestsDispatchCannotRead(t *te
 	var urls, named []string
 	for number := 101; number < 101+links; number++ {
 		urls = append(urls, fmt.Sprintf("https://github.com/acme/elsewhere/pull/%d", number))
-		if number < 101+api.LinkedPullRequestReadsForTest {
+		if number < 101+issues.LinkedPullRequestReadsForTest {
 			named = append(named, fmt.Sprintf("acme/elsewhere#%d (%s)", number, model.ReasonRepositoryUnreadable))
 		}
 	}
