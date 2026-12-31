@@ -5,8 +5,8 @@ body: |-
   a lease connection past it, and then extend the row of a hold that had already reported itself
   lost. The holder had stopped, and every process, the holder too, stood by that live row, so
   nobody delivered from the durable for up to one more TTL (15 s for a delivery intake). A renewal
-  waits that long for a connection only when the lease pool has fewer connections than callers, as
-  under a test's connection budget; at default sizes the pool has one connection per caller.
+  can wait that long while the pool opens a connection again after the database was away, or when
+  the lease pool has fewer connections than callers.
 time: 2026-12-31T14:53:32Z
 custom:
   Issue: INFRA-9347
