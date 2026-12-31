@@ -1655,7 +1655,9 @@ Cancellation and errors close it without sending an unlock.
 The dial and cleanup each have a five-second bound.
 A running VACUUM has no statement deadline.
 
-Each qualifying heap gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration` and `verbose` with the raw heap VERBOSE summary.
+Each qualifying heap gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
+`lock_timeout` is the value the pass's own session reported for its `lock_timeout` when it set it for the VACUUM (`set_config`'s own result), in the server's own rendering: `30s` in a deployment.
+It is empty only where the pass failed before or at the statement that sets that timeout.
 A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
 `reported_new_relfrozenxid` is present only when PostgreSQL reports a new value.
 A successful unchanged freeze under an old snapshot can omit that report.
@@ -1671,8 +1673,9 @@ Below-threshold heaps get no run line.
 
 `DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
 `DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
+`DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT` sets the VACUUM's `lock_timeout` in whole milliseconds, at most `30s`, in place of the 30 seconds above.
 Only `dispatchd-test`, the build with `-tags testhooks`, takes them; the production build refuses each by name.
-Neither belongs in a deployment.
+None belongs in a deployment.
 The scenario and seed proof driver independently requires a loopback PostgreSQL address.
 The actual-server proofs and their controls are documented in the [scenario proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-scenarios.md) and the [seed proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-seed.md).
 

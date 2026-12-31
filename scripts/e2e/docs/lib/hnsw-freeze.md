@@ -149,7 +149,7 @@ Each overlay has absolute source and replacement paths in its `Replace` map.
 
 - `no-freeze` drops `FREEZE` from the VACUUM; case a must reject a catalog `relfrozenxid` that stays short of the removable cutoff, whether or not a checkpoint runs before the pass.
 
-- `no-lock-timeout` sets that statement's lock timeout to zero; case d must reject a wait beyond 30 seconds.
+- `no-lock-timeout` makes the freeze's lock timeout value zero, so its VACUUM waits for the lock without limit; case d must reject it, because no `lock_not_taken` line arrives inside the window the case allows for its server's wait.
 
 - `cached-catalog` keeps the first catalog query, scan and error handling together inside a first-read branch, then reuses that inventory, ages included; case b must reject it on `stale_inventory`, a second run of the first heap before the database is aged again.
 

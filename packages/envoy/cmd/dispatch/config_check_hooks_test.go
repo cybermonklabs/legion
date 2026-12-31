@@ -73,6 +73,7 @@ var testSettingConfigCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_OIDC_GIVE_UP":                       {"invalid-secret", nil},
 	"DISPATCH_TEST_POOL_IDLE":                          {"invalid-secret", nil},
 	"DISPATCH_TEST_HNSW_FREEZE_INTERVAL":               {"1h1ns", nil},
+	"DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT":           {"30001ms", nil},
 	"DISPATCH_TEST_HNSW_FREEZE_THRESHOLD":              {"invalid-secret", nil},
 	"DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE":           {"invalid-secret", nil},
 	"DISPATCH_TEST_RUM_INTAKE_ORIGIN":                  {"http://invalid-secret.example", nil},
