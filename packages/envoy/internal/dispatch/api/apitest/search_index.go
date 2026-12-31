@@ -128,6 +128,9 @@ func NewSearchPlanTree(t testing.TB, plan json.RawMessage) SearchPlanTree {
 func (tree SearchPlanTree) RelationOf(t *testing.T, at int, catalog *PlanIndexCatalog) string {
 	t.Helper()
 	node := tree.Nodes[at]
+	if node.FunctionName == SearchTextsNearest {
+		return "embeddings"
+	}
 	if node.Relation == "" && node.Index != "" {
 		table, _ := catalog.Of(t, node.Index)
 		return table
@@ -174,7 +177,9 @@ func (tree SearchPlanTree) kindsArms() ([]int, bool) {
 	return nil, false
 }
 
-var embeddingsKind = regexp.MustCompile(`kind = '([a-z_]+)'`)
+const SearchTextsNearest = "search_texts_nearest"
+
+var embeddingsKind = regexp.MustCompile(`(?:kind = |^(?:public\.)?` + SearchTextsNearest + `\(.*?)'([a-z_]+)'`)
 
 func (tree SearchPlanTree) MeaningArms(t *testing.T, catalog *PlanIndexCatalog) (map[string][]int, bool) {
 	t.Helper()
@@ -191,7 +196,7 @@ func (tree SearchPlanTree) MeaningArms(t *testing.T, catalog *PlanIndexCatalog) 
 				continue
 			}
 			node := tree.Nodes[at]
-			tested := node.IndexCond + " " + node.RecheckCond + " " + node.Filter
+			tested := node.FunctionCall + node.IndexCond + " " + node.RecheckCond + " " + node.Filter
 			if node.Index != "" {
 				tested += " " + catalog.Predicate(t, node.Index)
 			}

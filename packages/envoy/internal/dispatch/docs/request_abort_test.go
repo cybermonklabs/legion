@@ -388,10 +388,7 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 	}{
 		{"an edit's checks", false, edit},
 		{"an edit's load before its lock", false, func(ctx context.Context, service *Service, artifactID string) error {
-			_, release, err := service.LoadBeforeLock(ctx, artifactID, false)
-			if err == nil {
-				release()
-			}
+			_, err := loadEdit(ctx, service, artifactID)
 			return err
 		}},
 		{"the fork of an edit loaded before its lock", true, edit},
@@ -442,13 +439,12 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 			seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
 			closeDocumentRoom(t, service, artifactID)
 			var preloaded any
-			release := func() {}
 			if row.preloaded {
-				loaded, held, err := service.LoadBeforeLock(testwait.Context(t), artifactID, false)
+				loaded, err := loadEdit(testwait.Context(t), service, artifactID)
 				if err != nil {
 					t.Fatalf("load the document before the edit's lock: %v", err)
 				}
-				preloaded, release = loaded.Value(preloadedEditKey{}), held
+				preloaded = loaded.Value(preloadedEditKey{})
 			}
 
 			holder, err := service.store.Pool.Begin(ctx)
@@ -467,7 +463,6 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 			}
 			request.End()
 			answered := request.Answer(t, "the load its client closed")
-			release()
 			if answered == nil {
 				t.Fatal("the load its client closed answered no error")
 			}
@@ -500,11 +495,9 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 			if lines := logs.Lines("dispatch: a document room's load failed"); !strings.Contains(lines, "error=canceled") || strings.Contains(lines, "error=postgres") {
 				t.Errorf("the load its client closed did not log canceled:\n%s", lines)
 			}
-			_, next, err := service.LoadBeforeLock(testwait.Context(t), artifactID, false)
-			if err != nil {
-				t.Fatalf("the next edit's turn after the closed load: %v", err)
+			if _, err := loadEdit(testwait.Context(t), service, artifactID); err != nil {
+				t.Fatalf("the next edit's load after the closed load: %v", err)
 			}
-			next()
 			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Charlie"}}, alice, nil); err != nil {
 				t.Fatalf("the write after the closed load: %v", err)
 			}

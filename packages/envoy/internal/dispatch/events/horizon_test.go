@@ -545,11 +545,12 @@ func TestHorizonIsNotHeldByATransactionThatWritesNoEvent(t *testing.T) {
 	defer cancel()
 	storetest.HoldTransactionIDInThePostgresDatabase(ctx, t)
 	holdTransactionIDWithoutAnEvent(ctx, t, database)
+	holdDocumentCheckpoint(ctx, t, database)
 
 	id := commitHorizonEvent(ctx, t, database)
 	horizon := NewHorizon(database.Pool)
 	if safe, err := horizon.Safe(ctx); err != nil || safe < id || horizon.Gap() != GapNone {
-		t.Fatalf("Safe while a transaction is open in another database and one that wrote no event is open here = %d, %v, gap %d; want at least %d and no gap",
+		t.Fatalf("Safe while a transaction is open in another database and two that wrote no event, one of them a document's checkpoint, are open here = %d, %v, gap %d; want at least %d and no gap",
 			safe, err, horizon.Gap(), id)
 	}
 	bounded, cancelBounded := context.WithTimeout(ctx, horizonStallAfter)
@@ -1719,7 +1720,7 @@ func takeOne(ctx context.Context, t *testing.T, horizon *Horizon) horizonObserva
 	if err != nil {
 		t.Fatalf("acquire a connection for one observation: %v", err)
 	}
-	observation, _, err := horizon.take(ctx, conn)
+	observation, _, err := horizon.take(ctx, ctx, conn)
 	if err != nil {
 		t.Fatalf("take one observation: %v", err)
 	}
@@ -1734,6 +1735,23 @@ func holdTransactionIDWithoutAnEvent(ctx context.Context, t *testing.T, database
 	}
 	if _, err := holder.Exec(ctx, `insert into no_event values (1)`); err != nil {
 		t.Fatalf("write a table other than events: %v", err)
+	}
+}
+
+func holdDocumentCheckpoint(ctx context.Context, t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('HELD', 'Held', 'alice')`); err != nil {
+		t.Fatalf("create the document's project: %v", err)
+	}
+	var document string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('HELD', 'held', 'Held', 'doc', '{"kind":"user","id":"alice"}') returning id`).Scan(&document); err != nil {
+		t.Fatalf("create the document: %v", err)
+	}
+	holder, _ := openEventWriter(ctx, t, database)
+	if _, err := holder.Exec(ctx, `insert into doc_checkpoints (artifact_id, ceiling, state) values ($1, 1, '\x00')`, document); err != nil {
+		t.Fatalf("write the document's checkpoint: %v", err)
 	}
 }
 

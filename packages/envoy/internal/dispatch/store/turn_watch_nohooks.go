@@ -9,6 +9,10 @@ import (
 
 func watchOpened(*pgconn.PgConn) (forget func()) { return nil }
 
+func watchOpening(pgx.Tx, bool) {}
+
+func watchRows(pgx.Tx, string) {}
+
 func watchInTurn(*Pool) {}
 
 func watchLocks(any, []Owner) {}

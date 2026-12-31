@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -17,8 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
@@ -200,29 +204,86 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 	}
 }
 
-func TestTheAdmissionOfAConditionalEditMarksNoKey(t *testing.T) {
+func TestAWriteInItsTurnMarksItsKeyOnceItIsStored(t *testing.T) {
 	t.Parallel()
-	const document = "7f3b1c5e-0a2d-4c69-9e47-5d8b6a1f2c30"
+	source := storetest.Open(t)
+	sent := new(storetest.SentStatements)
+	database := storetest.SentStore(t, source, sent)
+	issue := store.IssueOwner("MRK-1")
+	refused := errors.New("the opening refuses the write")
+	var openings atomic.Int32
 	var rig *testserver.KeyedRig
-	rig = testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
-		_, release, err := api.ServerDepsForTest(rig.Server).Docs.LoadBeforeLock(r.Context(), document, true)
-		if err != nil {
-			t.Errorf("admit a conditional edit: %v", err)
-			return
+	rig = testserver.NewKeyedRigWith(t, testserver.TestServerOptions{Store: database}, apitest.KeyedRigPattern,
+		func(run int32, w http.ResponseWriter, r *http.Request) {
+			tx, err := rig.Server.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+				openings.Add(1)
+				if _, err := tx.Exec(ctx, `insert into turn_items (run) values ($1)`, run); err != nil {
+					return err
+				}
+				if run == 1 {
+					return refused
+				}
+				return store.LockOwner(ctx, tx, issue)
+			})
+			if err == nil {
+				err = tx.Commit(r.Context())
+			}
+			if err != nil {
+				if !errors.Is(err, refused) {
+					t.Errorf("run %d: %v", run, err)
+				}
+				core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "REFUSED", Error: err.Error()})
+				return
+			}
+			testserver.AnswerRun(run, w, r)
+		})
+	apitest.SeedExec(t, database, "the written table", `create table turn_items (run integer primary key)`)
+	marks := func() (count int) {
+		for _, statement := range sent.Statements() {
+			if strings.Contains(statement.SQL, "update request_keys set committed_at") {
+				count++
+			}
 		}
-		defer release()
-		if queued := apitest.CountRows(t, rig.Database, `select coalesce(sum(queued), 0) from doc_conditional_edit_queue where artifact_id = $1`, document); queued != 1 {
-			t.Errorf("the document's queue holds %d edits, want this request's", queued)
-		}
-		testserver.AnswerRun(run, w, r)
-	})
-	apitest.SeedExec(t, rig.Database, "a project", `insert into projects (key, name, default_assignee) values ('EDQ', 'Queued edits', 'alice')`)
-	apitest.SeedExec(t, rig.Database, "a document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
-		values ($1, 'EDQ', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')`, document)
-	if answer := rig.Send(t, "edit", nil, "alice", "admitted"); answer.Code != http.StatusCreated {
-		t.Fatalf("the keyed request: status=%d body=%s", answer.Code, answer.Body.String())
+		return count
 	}
-	if apitest.CommittedAt(t, rig.Database, "admitted") {
-		t.Error("the admission to the queue marked the key of an edit that nobody made")
+
+	if first := rig.Send(t, "turn", nil, "alice", "turn"); first.Code != http.StatusInternalServerError {
+		t.Fatalf("the write whose opening fails: status=%d body=%s", first.Code, first.Body.String())
+	}
+	if sentMarks, rows := marks(), rig.Rows(t); sentMarks != 0 || rows != 0 {
+		t.Fatalf("the write whose opening failed sent %d marks and left %d keys, want none of either", sentMarks, rows)
+	}
+
+	holder, err := storetest.SecondProcess(t, source).Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := store.LockOwner(t.Context(), holder, issue); err != nil {
+		t.Fatal(err)
+	}
+	openings.Store(0)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.Send(t, "turn", nil, "alice", "turn") }()
+	testwait.Eventually(t, "the write to stand in line behind the other process", func() bool {
+		inLine, _ := database.Pool.WritersWaitingForTest()
+		return inLine == 1
+	})
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	again := testwait.Receive(t, "the write that waited", answered)
+	if again.Code != http.StatusCreated || apitest.Replayed(again) || rig.Runs.Load() != 2 {
+		t.Fatalf("the repeat: status=%d body=%s runs=%d, want the request run again", again.Code, again.Body.String(), rig.Runs.Load())
+	}
+	if ran := openings.Load(); ran < 2 {
+		t.Errorf("the opening of the write that waited ran %d times, want it to run again after the wait", ran)
+	}
+	if sentMarks := marks(); sentMarks != 1 || !apitest.CommittedAt(t, database, "turn") {
+		t.Errorf("the write that waited sent %d marks, want its key marked once", sentMarks)
+	}
+	var stored []int32
+	if err := database.Pool.QueryRow(t.Context(), `select array(select run from turn_items)`).Scan(&stored); err != nil || !slices.Equal(stored, []int32{2}) {
+		t.Errorf("turn_items holds the runs %v (%v), want [2]", stored, err)
 	}
 }

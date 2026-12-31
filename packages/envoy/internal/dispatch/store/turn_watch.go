@@ -20,7 +20,7 @@ type turnWatch struct {
 }
 
 // TurnSighting is a transaction that waited for an owner's lock without the owner's turn, or for an
-// advisory lock while its opening ran, or, where InTurn, one that BeginInTurn opened
+// advisory lock or a row's lock while its opening ran, or, where InTurn, one that BeginInTurn opened
 // (WatchOwnerLocksForTest). Opener is the function that opened the transaction, as package path, a
 // dot and the function's name.
 type TurnSighting struct {
@@ -31,15 +31,17 @@ type TurnSighting struct {
 }
 
 type turnOpening struct {
-	opener string
-	test   bool
+	opener  string
+	test    bool
+	opening bool
 }
 
 var watchedTurns atomic.Pointer[turnWatch]
 
 // WatchOwnerLocksForTest reports each transaction of this process that waits for an owner's lock
-// without the owner's turn (Pool.BeginInTurn), each that waits for an advisory lock while its
-// opening runs, and each that BeginInTurn opens. The last call's report is the one in force.
+// without the owner's turn (Pool.BeginInTurn), each that waits for an advisory lock or a row's lock
+// while its opening runs, and each that BeginInTurn opens. The last call's report is the one in
+// force.
 func WatchOwnerLocksForTest(report func(TurnSighting)) {
 	watchedTurns.Store(&turnWatch{report: report})
 }
@@ -49,6 +51,31 @@ func watchOpened(conn *pgconn.PgConn) (forget func()) {
 		return watch.opened(conn)
 	}
 	return nil
+}
+
+func watchOpening(tx pgx.Tx, runs bool) {
+	if watch := watchedTurns.Load(); watch != nil {
+		if opened, _ := watch.openedOn(tx); opened != nil {
+			opened.opening = runs
+		}
+	}
+}
+
+func watchRows(tx pgx.Tx, sql string) {
+	if watch := watchedTurns.Load(); watch != nil {
+		watch.rows(tx, sql)
+	}
+}
+
+var rowLockClause = regexp.MustCompile(`(?i)\bfor\s+(no\s+key\s+)?(update|share|key\s+share)\b(\s+of\s+[\w.]+(\s*,\s*[\w.]+)*)?(\s+(nowait|skip\s+locked)\b)?`)
+
+func waitsForRows(sql string) bool {
+	for _, clause := range rowLockClause.FindAllStringSubmatch(sql, -1) {
+		if clause[len(clause)-1] == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func watchInTurn(p *Pool) {
@@ -106,6 +133,12 @@ func (w *turnWatch) waits(q any, sql string) {
 	}
 }
 
+func (w *turnWatch) rows(tx pgx.Tx, sql string) {
+	if opened, _ := w.openedOn(tx); opened != nil && opened.opening && waitsForRows(sql) {
+		w.fault(tx, "waits in its opening for a row's lock: "+strings.Join(strings.Fields(sql), " "))
+	}
+}
+
 func (w *turnWatch) inTurn(database string) {
 	if opener, test := turnOpener(); !test {
 		w.report(TurnSighting{Database: database, Opener: opener, InTurn: true})
@@ -117,15 +150,21 @@ func (w *turnWatch) fault(q any, what string) {
 	if !ok {
 		return
 	}
+	if opened, conn := w.openedOn(tx); opened != nil && !opened.test {
+		w.report(TurnSighting{Database: conn.Config().Database, Opener: opened.opener, What: what})
+	}
+}
+
+func (w *turnWatch) openedOn(tx pgx.Tx) (*turnOpening, *pgx.Conn) {
 	conn := pgxConnOf(tx)
 	if conn == nil {
-		return
+		return nil, nil
 	}
-	known, ok := w.openers.Load(conn.PgConn())
-	if !ok || known.(*turnOpening).test {
-		return
+	opened, ok := w.openers.Load(conn.PgConn())
+	if !ok {
+		return nil, nil
 	}
-	w.report(TurnSighting{Database: conn.Config().Database, Opener: known.(*turnOpening).opener, What: what})
+	return opened.(*turnOpening), conn
 }
 
 func (q *turnQueue) holds(t *turn, lock turnLock) bool {
@@ -135,7 +174,7 @@ func (q *turnQueue) holds(t *turn, lock turnLock) bool {
 }
 
 var (
-	turnFrames  = regexp.MustCompile(`^(internal/dispatch/(store|events)\.|internal/dispatch/asof\.decorator\.|internal/dispatch/duty\.BeginFenced$|poolguard\.|internal/dispatch/api/core\.\(\*Server\)\.(Begin|BeginInTurn|beginWith)$)`)
+	turnFrames  = regexp.MustCompile(`^(internal/dispatch/(store|events)\.|internal/dispatch/asof\.decorator\.|internal/dispatch/duty\.BeginFenced$|poolguard\.|internal/dispatch/api/core\.\(\*Server\)\.(Begin|BeginInTurn|BeginInTurnLoading|beginWith)$)`)
 	turnClosure = regexp.MustCompile(`(\.func\d+|\.gowrap\d+|\.\d+|-range\d+|-fm)+$`)
 )
 

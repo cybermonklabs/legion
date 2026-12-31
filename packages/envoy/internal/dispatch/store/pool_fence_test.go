@@ -21,9 +21,8 @@ func (r *stepRefusal) Error() string { return r.step + " refused the commit" }
 // check's (WithBeforeWriteCommit), then the keyed layer's commit mark (WithBeforeCommit), in that
 // order whichever was set first. What clears a request's write check for other work clears that step
 // with it. AsideFromRequest takes all of them off but the fence's step, so a write a request makes
-// beside its own (api's insertRelatedChecks) is still fenced. A transaction that keeps the request's
-// own books alone (docs.Service.admitConditionalEdit) takes the fence's step and no other, since its
-// record holds no write, and one that began read-only takes none. A
+// beside its own (api's insertRelatedChecks) is still fenced. A transaction whose record holds no
+// write takes the fence's step and no other, and one that began read-only takes none. A
 // step's refusal rolls the transaction back before any COMMIT is sent: nothing it wrote is stored,
 // no step after it runs, the caller's hold mark is cleared, and Commit answers a *BeforeCommitError
 // through which errors.Is and errors.As find the step's own error. A transaction that has already

@@ -488,6 +488,7 @@ func (s *transactionState) record(sql string, class Class) {
 	if writesRows(class) {
 		s.active.wrote = true
 	}
+	watchRows(s.root.inner, sql)
 	s.oracle.add(sql, class)
 }
 
