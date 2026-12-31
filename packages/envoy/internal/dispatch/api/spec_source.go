@@ -100,6 +100,7 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(r.Context(), event)
+	source.CreatedBy = core.VisibleActor(r.Context(), source.Project, source.CreatedBy)
 	core.WriteJSON(w, http.StatusOK, source)
 }
 
@@ -115,7 +116,11 @@ func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SpecSource, error) { return scanSpecSource(row) })
+	sources, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SpecSource, error) {
+		source, err := scanSpecSource(row)
+		source.CreatedBy = core.VisibleActor(r.Context(), source.Project, source.CreatedBy)
+		return source, err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -43,11 +43,11 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"MessageClause over a message on a missing issue":         MessageClause("missing_issue_row", "$1"),
 		"DocumentClause over a document of no project or session": DocumentClause("document_row", "$1"),
 		"ResultClause over a result on missing issues":            ResultClause("result_row", "$1"),
-		"StoreNodeClause over a hidden project":                   StoreNodeClause("'OTHER'", "null::text[]", "$1"),
-		"StoreNodeClause over another's parties":                  StoreNodeClause("null::text", "array['person:dave@example.com', 'session:session-of-nobody']", "$1"),
-		"StoreNodeClause over no project and null parties":        StoreNodeClause("null::text", "null::text[]", "$1"),
-		"StoreNodeClause over no project and empty parties":       StoreNodeClause("null::text", "'{}'::text[]", "$1"),
-		"QuestionClause over a question of no project or author":  QuestionClause("question_row", "$1"),
+		"StoreNodeClause over a hidden project":                   StoreNodeClause("node_of_a_hidden_project", "$1"),
+		"StoreNodeClause over another's parties":                  StoreNodeClause("node_of_anothers_parties", "$1"),
+		"StoreNodeClause over no project and null parties":        StoreNodeClause("unplaced_node", "$1"),
+		"StoreNodeClause over no project and empty parties":       StoreNodeClause("node_of_empty_parties", "$1"),
+		"StoreNodeClause over a question of no project or author": StoreNodeClause("question_row", "$1"),
 	}
 	const rows = ` from (select null::text as issue_key, '00000000-0000-4000-8000-000000000001'::uuid as id) message_row,
 		(select 'NOPE-1'::text as issue_key, '00000000-0000-4000-8000-000000000002'::uuid as id) missing_issue_row,
@@ -56,7 +56,11 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		(select null::text as issue_key, '00000000-0000-4000-8000-000000000000'::uuid as artifact_id) unknown_document_row,
 		(select null::text as project_key, null::text as session_id) document_row,
 		(select 'NOPE-1'::text as issue_key, 'NOPE-2'::text as check_issue_key) result_row,
-		(select null::text as project_key, null::text[] as parties, null::jsonb as made_by) question_row`
+		(select 'lens' as kind, 'OTHER' as project_key, null::text[] as parties, null::jsonb as made_by) node_of_a_hidden_project,
+		(select 'lens' as kind, null::text as project_key, array['person:dave@example.com', 'session:session-of-nobody'] as parties, null::jsonb as made_by) node_of_anothers_parties,
+		(select 'lens' as kind, null::text as project_key, null::text[] as parties, null::jsonb as made_by) unplaced_node,
+		(select 'lens' as kind, null::text as project_key, '{}'::text[] as parties, null::jsonb as made_by) node_of_empty_parties,
+		(select 'interaction' as kind, null::text as project_key, null::text[] as parties, null::jsonb as made_by) question_row`
 	for viewerName, viewer := range viewers {
 		for clauseName, clause := range clauses {
 			for _, form := range []string{clause, "not " + clause} {

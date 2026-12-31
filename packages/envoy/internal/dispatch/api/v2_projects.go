@@ -398,7 +398,7 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		sources = append(sources, synced)
+		sources = append(sources, shownSource(r.Context(), synced))
 	}
 	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
 }

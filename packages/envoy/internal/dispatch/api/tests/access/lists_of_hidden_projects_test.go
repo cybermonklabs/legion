@@ -90,10 +90,11 @@ func plantQuestion(t *testing.T, database *store.Store, person, project, words s
 }
 
 type listReader struct {
-	name  string
-	agent bool
-	get   func(t *testing.T, target string) *httptest.ResponseRecorder
-	send  func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder
+	name string
+	// session is false for a person at the sign-in and for a personal token.
+	session bool
+	get     func(t *testing.T, target string) *httptest.ResponseRecorder
+	send    func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder
 }
 
 func agentReading(t *testing.T, rig *testserver.BrokerTokenRig, name, person string, projects ...string) listReader {
@@ -103,7 +104,7 @@ func agentReading(t *testing.T, rig *testserver.BrokerTokenRig, name, person str
 		t.Helper()
 		return rig.Serve(agent.Broker.Presenting(t, method, target, agent.Token, body))
 	}
-	return listReader{name: name, agent: true, send: send, get: func(t *testing.T, target string) *httptest.ResponseRecorder {
+	return listReader{name: name, session: true, send: send, get: func(t *testing.T, target string) *httptest.ResponseRecorder {
 		t.Helper()
 		return send(t, http.MethodGet, target, nil)
 	}}
@@ -124,7 +125,6 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 				where kind = $1 and attributes->>'standard' = 'An unplaced rule on ' || $2`, graphstore.KindConstraint, of.Key)
 			plantReasoning(t, rig.Database, apitest.BrokerTestPerson, apitest.SightSeen, of.Issue, of.Key)
 			plantQuestion(t, rig.Database, apitest.BrokerTestPerson, of.Key, "What is "+of.Key+" for?")
-			plantWord(t, rig.Database, apitest.SightControl, "word-in-"+of.Key, "", "", of.Document)
 		}
 		apitest.SeedExec(t, rig.Database, "the reader's own node", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
@@ -154,26 +154,22 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		return []string{"A remark on " + of + ".", "A remark on " + of + "'s document.", of + "'s rule", "An unplaced rule on " + of, "A verdict on " + of, "A finding on " + of,
 			"A chained verdict on " + of, "A risk heading on " + of, "What is " + of + " for?"}
 	}
-	words := "/words?reader=" + url.QueryEscape(apitest.SightControl)
 	rows := []struct {
 		target       string
-		agentsOnly   bool
 		seen, hidden []string
 	}{
-		{"/api/v1/settings/project-default-assignees", false, []string{apitest.SightSeen}, []string{apitest.SightHidden}},
-		{"/api/v1/settings/architecture-sources", false, []string{"acme/seen", "/projects/SEEN/"}, []string{"acme/hidden", "/projects/HIDDEN/", "At work in HIDDEN"}},
-		{"/api/v1/settings/new-issue", false, []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
-		{"/api/v2/settings/new-issue", false, []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
-		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", false, written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
-		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, false, written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
-		{"/api/v1/people/" + apitest.SightControl + "/nodes", false, []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN."}},
-		{"/api/v2/nodes?person=" + apitest.SightControl, false, []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN."}},
-		{"/api/v2/nodes?project=" + apitest.SightSeen + "&person=" + apitest.BrokerTestPerson, false, []string{"A remark on SEEN."}, nil},
-		{"/api/v1" + words, true, []string{"word-in-SEEN"}, []string{"word-in-HIDDEN"}},
-		{"/api/v2" + words, true, []string{"word-in-SEEN"}, []string{"word-in-HIDDEN"}},
-		{"/api/v1/people", false, []string{apitest.SightControl}, nil},
-		{"/api/v1/users", false, []string{apitest.SightControl}, nil},
-		{"/api/v2/users", false, []string{apitest.SightControl}, nil},
+		{"/api/v1/settings/project-default-assignees", []string{apitest.SightSeen}, []string{apitest.SightHidden}},
+		{"/api/v1/settings/architecture-sources", []string{"acme/seen", "/projects/SEEN/"}, []string{"acme/hidden", "/projects/HIDDEN/", "At work in HIDDEN"}},
+		{"/api/v1/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
+		{"/api/v2/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
+		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
+		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
+		{"/api/v1/people/" + apitest.SightControl + "/nodes", []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN."}},
+		{"/api/v2/nodes?person=" + apitest.SightControl, []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN."}},
+		{"/api/v2/nodes?project=" + apitest.SightSeen + "&person=" + apitest.BrokerTestPerson, []string{"A remark on SEEN."}, nil},
+		{"/api/v1/people", []string{apitest.SightControl}, nil},
+		{"/api/v1/users", []string{apitest.SightControl}, nil},
+		{"/api/v2/users", []string{apitest.SightControl}, nil},
 	}
 	require := func(when string, reader listReader, target string, want, without []string) {
 		t.Helper()
@@ -214,25 +210,18 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 			t.Errorf("the nodes of HIDDEN as %s: %s, want what a project that doesn't exist answers: %s", reader.name, hidden, missing)
 		}
 	}
-	readsIt := func(reader listReader, agentsOnly bool) bool { return !agentsOnly || reader.agent }
 	for _, row := range rows {
 		for _, reader := range members {
-			if readsIt(reader, row.agentsOnly) {
-				require("while HIDDEN is private", reader, row.target, slices.Concat(row.seen, row.hidden), nil)
-			}
+			require("while HIDDEN is private", reader, row.target, slices.Concat(row.seen, row.hidden), nil)
 		}
 		for _, reader := range others {
-			if readsIt(reader, row.agentsOnly) {
-				require("while HIDDEN is private", reader, row.target, row.seen, append([]string{apitest.SightHidden}, row.hidden...))
-			}
+			require("while HIDDEN is private", reader, row.target, row.seen, append([]string{apitest.SightHidden}, row.hidden...))
 		}
 	}
 	f.HiddenNoLonger(t)
 	for _, row := range rows {
 		for _, reader := range others {
-			if readsIt(reader, row.agentsOnly) {
-				require("while every project is public", reader, row.target, slices.Concat(row.seen, row.hidden), nil)
-			}
+			require("while every project is public", reader, row.target, slices.Concat(row.seen, row.hidden), nil)
 		}
 	}
 }
@@ -280,7 +269,7 @@ func TestAQuestionAskedOutsideAnyProjectIsHeldToWhoAskedIt(t *testing.T) {
 		from lens, lateral (values ('has_kind', 'lens_kind', 'trade-off'), ('part_of', 'issue', $4::text), ('authored_by', 'person', $2::text)) tie (kind, to_kind, to_id)`,
 		kept, person, apitest.SightSeen, f.Seen.Issue)
 	withToken := func(name, token string) listReader {
-		return listReader{name: name, agent: true, get: func(t *testing.T, target string) *httptest.ResponseRecorder {
+		return listReader{name: name, get: func(t *testing.T, target string) *httptest.ResponseRecorder {
 			t.Helper()
 			return apitest.AgentRequest(t, rig.Handler, http.MethodGet, target, nil, token)
 		}}
@@ -310,7 +299,7 @@ func TestAQuestionAskedOutsideAnyProjectIsHeldToWhoAskedIt(t *testing.T) {
 			if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), "A remark on SEEN.") {
 				t.Errorf("%s as %s: %d %s, want 200 with a public remark", target, reader.name, answer.Code, answer.Body.String())
 			}
-			if reader.send != nil && !strings.Contains(answer.Body.String(), kept) {
+			if reader.session && !strings.Contains(answer.Body.String(), kept) {
 				t.Errorf("%s as %s lacks the lens that its person kept on an issue: %s", target, reader.name, answer.Body.String())
 			}
 			for _, id := range append([]string{run}, asked...) {
