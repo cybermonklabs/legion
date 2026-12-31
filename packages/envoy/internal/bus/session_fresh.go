@@ -295,6 +295,15 @@ type loweredStart struct {
 }
 
 func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStopped bool, lowered *loweredStart, judged *judgedEnd) func(context.Context) (consumernames.Start, error) {
+	if selectedControl == "fresh-names-ignore-owed" {
+		return s.freshFirstControlFreshNamesIgnoreOwed(sessionID, startSeq, wasStopped, lowered, judged)
+	}
+	if selectedControl == "past-the-end-is-lowered" {
+		return s.freshFirstControlPastTheEndIsLowered(sessionID, startSeq, wasStopped, lowered, judged)
+	}
+	if selectedControl == "resume-record-is-lowered" {
+		return s.freshFirstControlResumeRecordIsLowered(sessionID, startSeq, wasStopped, lowered, judged)
+	}
 	return func(ctx context.Context) (consumernames.Start, error) {
 		state, err := s.streamState(ctx)
 		if err != nil {
@@ -605,4 +614,126 @@ func NewestOfEach(sets map[string][]*jetstream.ConsumerInfo) map[string]*jetstre
 		listed[sessionID] = slices.MaxFunc(set, func(a, b *jetstream.ConsumerInfo) int { return a.Created.Compare(b.Created) })
 	}
 	return listed
+}
+
+func (s *SessionConsumers) freshFirstControlFreshNamesIgnoreOwed(sessionID string, startSeq uint64, wasStopped bool, lowered *loweredStart, judged *judgedEnd) func(context.Context) (consumernames.Start, error) {
+	return func(ctx context.Context) (consumernames.Start, error) {
+		state, err := s.streamState(ctx)
+		if err != nil {
+			return consumernames.Start{}, err
+		}
+		floor, recorded, err := s.resumeFloor(ctx, sessionID, state.id)
+		if err != nil {
+			return consumernames.Start{}, err
+		}
+		first := startSeq
+		switch {
+		case startSeq > 0:
+			if recorded && floor+1 < startSeq {
+				*lowered = loweredStart{lowered: true, asked: startSeq, floor: floor, start: floor + 1}
+				return consumernames.Start{Seq: floor + 1}, nil
+			}
+			if recorded {
+				return consumernames.Start{Seq: startSeq}, nil
+			}
+		case recorded:
+			return consumernames.Start{Seq: floor + 1}, nil
+		case wasStopped:
+			return consumernames.Start{Seq: state.firstStart()}, nil
+		default:
+			if first, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
+				return consumernames.Start{}, err
+			}
+		}
+		bound, past, err := s.pastStreamEnd(ctx, sessionID, state, first)
+		if err != nil {
+			return consumernames.Start{}, err
+		}
+		if past {
+			*judged = judgedEnd{seq: first, read: bound}
+			return consumernames.Start{Seq: first}, nil
+		}
+		return consumernames.Start{Seq: first}, err
+	}
+}
+
+func (s *SessionConsumers) freshFirstControlPastTheEndIsLowered(sessionID string, startSeq uint64, wasStopped bool, lowered *loweredStart, judged *judgedEnd) func(context.Context) (consumernames.Start, error) {
+	return func(ctx context.Context) (consumernames.Start, error) {
+		state, err := s.streamState(ctx)
+		if err != nil {
+			return consumernames.Start{}, err
+		}
+		floor, recorded, err := s.resumeFloor(ctx, sessionID, state.id)
+		if err != nil {
+			return consumernames.Start{}, err
+		}
+		first := startSeq
+		switch {
+		case startSeq > 0:
+			if recorded && floor+1 < startSeq {
+				*lowered = loweredStart{lowered: true, asked: startSeq, floor: floor, start: floor + 1}
+				return consumernames.Start{Seq: floor + 1}, nil
+			}
+			if recorded {
+				return consumernames.Start{Seq: startSeq}, nil
+			}
+		case recorded:
+			return consumernames.Start{Seq: floor + 1}, nil
+		case wasStopped:
+			return consumernames.Start{Seq: state.firstStart()}, nil
+		default:
+			if first, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
+				return consumernames.Start{}, err
+			}
+		}
+		bound, past, err := s.pastStreamEnd(ctx, sessionID, state, first)
+		if err != nil {
+			return consumernames.Start{}, err
+		}
+		if past && first == 0 {
+			*judged = judgedEnd{seq: first, read: bound}
+			return consumernames.Start{Seq: first}, nil
+		}
+		first, err = s.startAtOwed(ctx, sessionID, bound, first)
+		return consumernames.Start{Seq: first}, err
+	}
+}
+
+func (s *SessionConsumers) freshFirstControlResumeRecordIsLowered(sessionID string, startSeq uint64, wasStopped bool, lowered *loweredStart, judged *judgedEnd) func(context.Context) (consumernames.Start, error) {
+	return func(ctx context.Context) (consumernames.Start, error) {
+		state, err := s.streamState(ctx)
+		if err != nil {
+			return consumernames.Start{}, err
+		}
+		floor, recorded, err := s.resumeFloor(ctx, sessionID, state.id)
+		if err != nil {
+			return consumernames.Start{}, err
+		}
+		first := startSeq
+		switch {
+		case startSeq > 0:
+			if recorded && floor+1 < startSeq {
+				*lowered = loweredStart{lowered: true, asked: startSeq, floor: floor, start: floor + 1}
+				return consumernames.Start{Seq: floor + 1}, nil
+			}
+		case recorded:
+			first = floor + 1
+		case wasStopped:
+			return consumernames.Start{Seq: state.firstStart()}, nil
+		default:
+			if first, err = s.firstOwnMessage(ctx, sessionID, state.lastSeq+1); err != nil {
+				return consumernames.Start{}, err
+			}
+		}
+		bound, past, err := s.pastStreamEnd(ctx, sessionID, state, first)
+		if err != nil {
+			return consumernames.Start{}, err
+		}
+		if past {
+			*judged = judgedEnd{seq: first, read: bound}
+			return consumernames.Start{Seq: first}, nil
+		}
+		first, err = s.startAtOwed(ctx, sessionID, bound, first)
+		return consumernames.Start{Seq: first}, err
+	}
 }

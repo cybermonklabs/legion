@@ -148,6 +148,9 @@ func resultOnly(publishedResult func(duplicate, resent bool)) func(string, bool,
 
 func (o githubOptions) tellCIFollowers(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, stored *ciCopy,
 	event, delivery string, publishedResult func(duplicate, resent bool)) bool {
+	if selectedControl == "reference-names-no-place" {
+		return o.tellCIFollowersControlReferenceNamesNoPlace(ctx, w, failures, stored, event, delivery, publishedResult)
+	}
 	if stored == nil || o.ciSessionFollowers == nil {
 		return true
 	}
@@ -213,4 +216,35 @@ func WithCICopySizeHistogram(histogram *metrics.Histogram) GitHubOption {
 			}
 		}
 	}
+}
+
+func (o githubOptions) tellCIFollowersControlReferenceNamesNoPlace(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, stored *ciCopy,
+	event, delivery string, publishedResult func(duplicate, resent bool)) bool {
+	if stored == nil || o.ciSessionFollowers == nil {
+		return true
+	}
+	followed, err := o.ciSessionFollowers(ctx, stored.delivery.Topic)
+	if err != nil {
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, stored.delivery.Topic})
+		return false
+	}
+	if !followed {
+		return true
+	}
+	// Once the copy's body is gone, a session that follows both is sent the receipt alone. So no reference may stand in the
+	// stream without its receipt. A delivery that GitHub sends again gets the place of its first receipt from the server.
+	place, err := stored.store.PublishStoredEachWithin(ctx, stored.receipt, bus.Stream, stored.receiptID, resultOnly(publishedResult))
+	if err != nil {
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, stored.receipt.Topic})
+		return false
+	}
+	reference, err := contracts.GitHubCICopyReference(stored.delivery, stored.receipt, 0*place)
+	if err == nil {
+		_, err = stored.store.PublishStoredEachWithin(ctx, reference, bus.Stream, stored.copyID, resultOnly(publishedResult))
+	}
+	if err != nil {
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, stored.delivery.Topic})
+		return false
+	}
+	return true
 }

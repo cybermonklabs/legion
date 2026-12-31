@@ -211,6 +211,7 @@ go_library(
         "registration_memory.go",
         "registration_path.go",
         "registration_refusals.go",
+        "control_switch.go",
         "relay_answered.go",
         "relay_ci_copy.go",
         "relay_log.go",
@@ -2382,4 +2383,1266 @@ control_run_inventory_test(
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/cmd/listener/faults/"],
     runs = [":control_" + fault for fault, _, _ in _FANOUT_CONTROLS] + [":control_no_durable_comparison_hold"],
+)
+
+go_test_part(
+    name = "control_unkept",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:unkept",
+        "-test.run",
+        anchored([
+            "TestAYoungWithheldMessageAnotherListenerShowedIsTold",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_unsaved",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:unsaved",
+        "-test.run",
+        anchored([
+            "TestAYoungWithheldMessageAnotherListenerShowedIsTold",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_fence",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:fence",
+        "-test.run",
+        anchored([
+            "TestAnAnswerWrittenOnceAnotherListenerHasShownTheMessage",
+            "TestAWithheldMessageWhoseAcknowledgementWasLostIsToldAfterAnotherListenerShowedIt",
+            "TestALateWordOnAnEarlierDelivery",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_position",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:position",
+        "-test.run",
+        anchored([
+            "TestAWithheldMessageWhoseAcknowledgementWasLostIsToldAfterAnotherListenerShowedIt",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_taken",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:taken",
+        "-test.run",
+        anchored([
+            "TestAWithholdingDoesNotAcknowledgeALaterDeliveryOfTheSamePull",
+            "TestALateWordOnAnEarlierDelivery",
+            "TestALateWithholdingIsNoAnswerForAJudgementUnderWay",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_judged",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:judged",
+        "-test.run",
+        anchored([
+            "TestAWithholdingOnTheRecordOutlastsAnEarlierJudgement",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_shown",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:shown",
+        "-test.run",
+        anchored([
+            "TestAnAnswerWrittenOnceAnotherListenerHasShownTheMessage",
+            "TestAWithholdingDoesNotAcknowledgeALaterDeliveryOfTheSamePull",
+            "TestALateWordOnAnEarlierDelivery",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_recorded",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:recorded",
+        "-test.run",
+        anchored([
+            "TestAnAnswerToAMessageShownAgainIsRecordedBeforeItsAcknowledgement",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_done",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:done",
+        "-test.run",
+        anchored([
+            "TestAnAnswerWrittenOnceAnotherListenerHasShownTheMessage",
+            "TestALateWordOnAnEarlierDelivery",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_pruned",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:pruned",
+        "-test.run",
+        anchored([
+            "TestTheAnswersOfASessionThatRunsHereNoMoreAreLetGo",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_remade",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:remade",
+        "-test.run",
+        anchored([
+            "TestAnAnswerWrittenOnceAnotherListenerHasShownTheMessage",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_inherited",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:inherited",
+        "-test.run",
+        anchored([
+            "TestAYoungWithheldMessageAnotherListenerShowedIsTold",
+            "TestAWithheldMessageBehindAnOlderOneThatAnotherListenerShowedIsTold",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_everything",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:everything",
+        "-test.run",
+        anchored([
+            "TestOnlyMailHandedOutBeforeCostsAWrite",
+            "TestYoungMailCostsNoMark",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_ungrouped",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:ungrouped",
+        "-test.run",
+        anchored([
+            "TestOnlyMailHandedOutBeforeCostsAWrite",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_late",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:late",
+        "-test.run",
+        anchored([
+            "TestOnlyMailHandedOutBeforeCostsAWrite",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_early",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:early",
+        "-test.run",
+        anchored([
+            "TestMailHandedOutBeforeWaitsForItsMark",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_settling",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:settling",
+        "-test.run",
+        anchored([
+            "TestARelayThatStartsAgainDuringTheWriteOfAnAnswerShowsTheMessageNoMore",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_undropped",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:undropped",
+        "-test.run",
+        anchored([
+            "TestAReceiptIsTriedAgainWhereItsFirstAnswerIsRecorded",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_locked",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:locked",
+        "-test.run",
+        anchored([
+            "TestARegistrationWaitsForNoWriteOfAProbesAnswer",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_first",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:first",
+        "-test.run",
+        anchored([
+            "TestAReceiptGoesOutBeforeTheWriteOfTheAnswerEnds",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_forgotten",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:forgotten",
+        "-test.run",
+        anchored([
+            "TestARegistrationWaitsForNoWriteOfAProbesAnswer",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_aside",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:aside",
+        "-test.run",
+        anchored([
+            "TestAnswersThatComeTogetherAreEachWritten",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_sending",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:sending",
+        "-test.run",
+        anchored([
+            "TestAnAnswerToAFrameThatWasSentAgainAfterAPause",
+            "TestTheSocketNamesTheSendingThatItWithholds",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_host_first",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:host-first",
+        "-test.run",
+        anchored([
+            "TestTheHostsWordOutranksASocketsWithheldAnswer",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_host_late",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:host-late",
+        "-test.run",
+        anchored([
+            "TestTheHostsWordOutranksASocketsWithheldAnswer",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_still_held",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:still-held",
+        "-test.run",
+        anchored([
+            "TestAMessageTheHostHasAfterAnUnsavedWithholdingComesAgain",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_copy_withheld",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:copy-withheld",
+        "-test.run",
+        anchored([
+            "TestAMarkIsEndedByWhatTheBucketsLeaderHolds",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_copy_answered",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:copy-answered",
+        "-test.run",
+        anchored([
+            "TestAMarkIsEndedByWhatTheBucketsLeaderHolds",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_outcomes_ignored",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:outcomes-ignored",
+        "-test.run",
+        anchored([
+            "TestTheHostsWordOutranksASocketsWithheldAnswer",
+            "TestAnAnswerToAFrameThatWasSentAgainAfterAPause",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_outcomes_host",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:outcomes-host",
+        "-test.run",
+        anchored([
+            "TestTheHostsWordOutranksASocketsWithheldAnswer",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_outcomes_since",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:outcomes-since",
+        "-test.run",
+        anchored([
+            "TestAWithholdingDoesNotAcknowledgeALaterDeliveryOfTheSamePull",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_outcomes_reopened",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:outcomes-reopened",
+        "-test.run",
+        anchored([
+            "TestAMessageTheHostHasAfterAnUnsavedWithholdingComesAgain",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_outcomes_twice",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:outcomes-twice",
+        "-test.run",
+        anchored([
+            "TestAMessageTheHostHasAfterAnUnsavedWithholdingComesAgain",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_order_judged",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:order-judged",
+        "-test.run",
+        anchored([
+            "TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_order_held",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:order-held",
+        "-test.run",
+        anchored([
+            "TestTheFirstAnswerAfterANewNoticeWaitsBesideAnEarlierOneThatNeedsNoWrite",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_gap_beside_confirmed",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:gap-beside-confirmed",
+        "-test.run",
+        anchored([
+            "TestWhatTheFrontTakesAfterItsNoticeIsToldOnceTogether",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_front_told_forever",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:front-told-forever",
+        "-test.run",
+        anchored([
+            "TestWhatTheFrontTakesAfterItsNoticeIsToldOnceTogether",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_stop_keeps_told",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:stop-keeps-told",
+        "-test.run",
+        anchored([
+            "TestWhatTheFrontTakesAfterItsNoticeIsToldOnceTogether",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_refused_read_counts_unread",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:refused-read-counts-unread",
+        "-test.run",
+        anchored([
+            "TestARefusedReadOfAPositionLeavesTheWalkToAnotherListener",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_raise_does_not_wait",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:raise-does-not-wait",
+        "-test.run",
+        anchored([
+            "TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_young_gone_is_silent",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:young-gone-is-silent",
+        "-test.run",
+        anchored([
+            "TestAYoungMessageThatSomebodyRemovesIsToldOnce",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_young_gone_asks_nobody",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:young-gone-asks-nobody",
+        "-test.run",
+        anchored([
+            "TestAYoungMessageThatSomebodyRemovesIsToldOnce",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_loss_opens_its_place",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:loss-opens-its-place",
+        "-test.run",
+        anchored([
+            "TestALossIsToldAgainOnlyWithAnotherOne",
+            "TestALossFromWhileTheSessionWasAwayIsToldOnceAtItsReturn",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_later_mail_is_not_named",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:later-mail-is-not-named",
+        "-test.run",
+        anchored([
+            "TestALossIsToldAgainOnlyWithAnotherOne",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_older_walk_counts_as_noting",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:older-walk-counts-as-noting",
+        "-test.run",
+        anchored([
+            "TestAWalkNotesOnlyWhatItCanVouchFor",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_place_keeps_an_older_time",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:place-keeps-an-older-time",
+        "-test.run",
+        anchored([
+            "TestAQuietSessionWhoseConsumerIsOlderThanItsMailHearsOfNoLoss",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_registration_names_no_consumer",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:registration-names-no-consumer",
+        "-test.run",
+        anchored([
+            "TestOneNoticeEndsWhatARecordOwesOfMailBeforeItsConsumer",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_judgement_names_what_waited",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:judgement-names-what-waited",
+        "-test.run",
+        anchored([
+            "TestAnAnswerThatTheListenerHasNoRoomToRememberIsNotOwedAgain",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_neither_check",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:neither-check",
+        "-test.run",
+        anchored([
+            "TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_no_walk_check",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:no-walk-check",
+        "-test.run",
+        anchored([
+            "TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_start_floor_is_zero",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:start-floor-is-zero",
+        "-test.run",
+        anchored([
+            "TestASessionThatReadItsMailBeforeItsConsumerWasMadeHearsOfNoLoss",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_new_start_ignores_owed",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:new-start-ignores-owed",
+        "-test.run",
+        anchored([
+            "TestASessionWhoseConsumerIsGoneIsSentWhatItIsOwed",
+            "TestASessionWhoseConsumerIsGoneIsSentWhatTheBucketsLeaderSaysItIsOwed",
+            "TestNoConsumerIsMadeWhileItIsUnknownWhatItsSessionIsOwed",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_names_behind_do_not_count",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:names-behind-do-not-count",
+        "-test.run",
+        anchored([
+            "TestASessionWhoseConsumerIsGoneIsSentWhatItIsOwed",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_owed_of_another_stream_counts",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:owed-of-another-stream-counts",
+        "-test.run",
+        anchored([
+            "TestMailOwedOfAnotherStreamMovesNoStart",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_own_copy_says_what_is_owed",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:own-copy-says-what-is-owed",
+        "-test.run",
+        anchored([
+            "TestASessionWhoseConsumerIsGoneIsSentWhatTheBucketsLeaderSaysItIsOwed",
+            "TestNoConsumerIsMadeWhileItIsUnknownWhatItsSessionIsOwed",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_failed_read_is_nothing_owed",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:failed-read-is-nothing-owed",
+        "-test.run",
+        anchored([
+            "TestNoConsumerIsMadeWhileItIsUnknownWhatItsSessionIsOwed",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_damaged_record_refuses",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:damaged-record-refuses",
+        "-test.run",
+        anchored([
+            "TestADamagedRecordKeepsNoSessionFromItsConsumer",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_resume_record_is_lowered",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:resume-record-is-lowered",
+        "-test.run",
+        anchored([
+            "TestOneNoticeEndsWhatARecordOwesOfMailBeforeItsConsumer",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_line_without_stream_numbers",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:line-without-stream-numbers",
+        "-test.run",
+        anchored([
+            "TestTheListenerSaysHowItKnowsOfALossThatItTells",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_next_time_may_take_long",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:next-time-may-take-long",
+        "-test.run",
+        anchored([
+            "TestTheWriteOfARecordWaitsOneSecondForTheTimeOfTheNextMessage",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_missing_bucket_is_no_record",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:missing-bucket-is-no-record",
+        "-test.run",
+        anchored([
+            "TestAMissingRecordBucketLetsNoAnswerGo",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_front_may_pass_the_next",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:front-may-pass-the-next",
+        "-test.run",
+        anchored([
+            "TestAPlaceStaysWhereTheMessageAfterItLeavesBetweenTheReads",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_another_stream_gives_the_time",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:another-stream-gives-the-time",
+        "-test.run",
+        anchored([
+            "TestAPlaceStaysWhereTheMessageAfterItLeavesBetweenTheReads",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_record_write_tries_without_end",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:record-write-tries-without-end",
+        "-test.run",
+        anchored([
+            "TestAWalkComesToTheNextSessionPastARecordThatOthersKeepWriting",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_bare_name_says_nothing",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:bare-name-says-nothing",
+        "-test.run",
+        anchored([
+            "TestARefusedPublishToABareRoleNameNamesWhereTheRoleIsHeld",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_closed_store_holds_mail",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:closed-store-holds-mail",
+        "-test.run",
+        anchored([
+            "TestAMessageThatExpiresWhileTheRecordsAreNotOpenIsLostOnceTheyAre",
+            "TestAnAnswerTakesAMessageWithALateMarkOffForGood",
+            "TestMailShownWhileTheRecordsAreNotOpenIsOwedOnceTheyAre",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_late_marks_stay_unwritten",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:late-marks-stay-unwritten",
+        "-test.run",
+        anchored([
+            "TestMailShownWhileTheRecordsAreNotOpenIsOwedOnceTheyAre",
+            "TestAnAnswerTakesAMessageWithALateMarkOffForGood",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_late_mark_is_not_due_again",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:late-mark-is-not-due-again",
+        "-test.run",
+        anchored([
+            "TestMailShownWhileTheRecordsAreNotOpenIsOwedOnceTheyAre",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_written_late_mark_stays_late",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:written-late-mark-stays-late",
+        "-test.run",
+        anchored([
+            "TestMailShownWhileTheRecordsAreNotOpenIsOwedOnceTheyAre",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_unwritten_mark_counts_as_written",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:unwritten-mark-counts-as-written",
+        "-test.run",
+        anchored([
+            "TestMailShownWhileTheRecordsAreNotOpenIsOwedOnceTheyAre",
+            "TestAnAnswerTakesAMessageWithALateMarkOffForGood",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_place_is_ignored",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:place-is-ignored",
+        "-test.run",
+        anchored([
+            "TestAFollowThatBeginsBetweenAReceiptAndItsReferenceIsOwedTheReference",
+            "TestTheReceiptStandsForACICopyWhereTheSessionTakesBoth",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_no_place_is_the_start",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:no-place-is-the-start",
+        "-test.run",
+        anchored([
+            "TestTheReceiptStandsForACICopyWhereTheSessionTakesBoth",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "control_unproven_copy_counts_as_gone",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:unproven-copy-counts-as-gone",
+        "-test.run",
+        anchored([
+            "TestSessionRelayKeepsAnUnreadableCICopyForRetry",
+            "TestTheRelaySettlesACICopyOnAnotherEpochOnlyWhereTheNewerStreamCannotHoldIt",
+        ]),
+    ],
+    deadline = 240,
+    services = [],
+    shared = True,
 )

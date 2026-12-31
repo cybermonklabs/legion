@@ -251,6 +251,9 @@ func (c *expiryCycle) take(read expiryRead) error {
 }
 
 func (m *sessionRelays) walkExpiry(ctx context.Context, now time.Time) error {
+	if selectedControl == "pruned" {
+		return m.walkExpiryControlPruned(ctx, now)
+	}
 	c := m.newExpiryCycle(now)
 	m.cfg.client.ResumeStoredReads()
 	known := m.cfg.known
@@ -692,6 +695,9 @@ func (m *sessionRelays) expiryKnownFromAgeSeconds() float64 {
 }
 
 func placeExpiryWalk(held session.ExpiryWalk, found bool, stream bus.ExpiryStreamState, now time.Time) session.ExpiryWalk {
+	if selectedControl == "older-walk-counts-as-noting" {
+		return placeExpiryWalkControlOlderWalkCountsAsNoting(held, found, stream, now)
+	}
 	front := max(stream.First, 1)
 	if !found || held.StreamID != stream.StreamID {
 		return session.ExpiryWalk{
@@ -718,4 +724,51 @@ func placeExpiryWalk(held session.ExpiryWalk, found bool, stream bus.ExpiryStrea
 		walk.KnownFromMovedAt = now.UnixMilli()
 	}
 	return walk
+}
+
+func placeExpiryWalkControlOlderWalkCountsAsNoting(held session.ExpiryWalk, found bool, stream bus.ExpiryStreamState, now time.Time) session.ExpiryWalk {
+	front := max(stream.First, 1)
+	if !found || held.StreamID != stream.StreamID {
+		return session.ExpiryWalk{
+			StreamID: stream.StreamID, KnownFrom: front, KnownFromMovedAt: now.UnixMilli(), Through: front - 1, EarlyDrop: stream.EarlyDrop,
+			NotedFrom: front,
+		}
+	}
+	walk := held
+	if walk.Through > stream.Last {
+		walk.KnownFrom, walk.Through = max(walk.KnownFrom, walk.Through+1), front-1
+	}
+	if front > walk.Through+1 {
+		walk.KnownFrom, walk.Through = max(walk.KnownFrom, front), front-1
+	}
+	if walk.EarlyDrop && !stream.EarlyDrop {
+		walk.KnownFrom = max(walk.KnownFrom, stream.Last+1)
+	}
+	walk.EarlyDrop = stream.EarlyDrop
+	walk.NotedFrom = max(walk.NotedFrom, walk.KnownFrom)
+	if walk.KnownFrom != held.KnownFrom {
+		walk.KnownFromMovedAt = now.UnixMilli()
+	}
+	return walk
+}
+
+func (m *sessionRelays) walkExpiryControlPruned(ctx context.Context, now time.Time) error {
+	c := m.newExpiryCycle(now)
+	m.cfg.client.ResumeStoredReads()
+	known := m.cfg.known
+	// A walk without the right to read the sessions' consumers counts mail that a session has read as unread.
+	if known == nil || m.delivery.configuredNoGrant() {
+		return nil
+	}
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryWalkBudget)
+	defer cancel()
+	m.oweLate(ctx)
+	place, walkErr := m.moveExpiryPlace(ctx, c)
+	if place.StreamID == "" {
+		place, _ = known.CachedExpiryWalk()
+	}
+	if place.StreamID == "" {
+		return walkErr
+	}
+	return errors.Join(walkErr, m.reconcileRunning(ctx, place.StreamID, c.stream, c.term))
 }

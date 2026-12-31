@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "contracts",
@@ -25,6 +25,7 @@ go_library(
         "generated.go",
         "github_authority_event.go",
         "github_body.go",
+        "control_switch.go",
         "github_ci.go",
         "github_rate.go",
         "job_attempt.go",
@@ -136,4 +137,21 @@ filegroup(
         "generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+go_test_part(
+    name = "control_place_is_left_out",
+    of = "contracts_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:place-is-left-out",
+        "-test.run",
+        anchored([
+            "TestACICopyWithoutItsStoredBodyIsTheSameMessage",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
 )

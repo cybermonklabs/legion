@@ -100,6 +100,18 @@ type shownMail struct {
 // is one that it showed without its mark. An earlier consumer can also have handed out mail from before this one was
 // made, which is for oweShown to judge.
 func (m *sessionRelays) takeExpiry(run *relayRun, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, refusal string, again bool) shownMail {
+	if selectedControl == "everything" {
+		return m.takeExpiryControlEverything(run, streamID, msg, checked, refusal, again)
+	}
+	if selectedControl == "inherited" {
+		return m.takeExpiryControlInherited(run, streamID, msg, checked, refusal, again)
+	}
+	if selectedControl == "late-mark-is-not-due-again" {
+		return m.takeExpiryControlLateMarkIsNotDueAgain(run, streamID, msg, checked, refusal, again)
+	}
+	if selectedControl == "remade" {
+		return m.takeExpiryControlRemade(run, streamID, msg, checked, refusal, again)
+	}
 	if unchecked := checked.Refusal(); unchecked != "" {
 		refusal = unchecked
 	}
@@ -157,6 +169,10 @@ func (m *sessionRelays) expiryMarked(run *relayRun, streamID string, mail []show
 }
 
 func (m *sessionRelays) lateMarkWrittenLocked(sessionID string, key session.ExpiryKey) {
+	if selectedControl == "written-late-mark-stays-late" {
+		m.lateMarkWrittenLockedControlWrittenLateMarkStaysLate(sessionID, key)
+		return
+	}
 	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
 		if record.expiry.progress.Mark(key.Sequence) == session.ExpiryMarkLate {
 			record.expiry.progress.SetMark(key.Sequence, session.ExpiryMarkWritten)
@@ -188,6 +204,9 @@ func (m *sessionRelays) expiryWithheld(sessionID string, key session.ExpiryKey, 
 }
 
 func (m *sessionRelays) unshownLocked(record *relayRecord, key session.ExpiryKey, delivery session.ExpiryDelivery) (last bool) {
+	if selectedControl == "taken" {
+		return m.unshownLockedControlTaken(record, key, delivery)
+	}
 	if record.expiry.progress.TakenAfter(key.Sequence, delivery) {
 		return false
 	}
@@ -211,6 +230,9 @@ func (e *relayExpiry) letGo(key session.ExpiryKey) {
 // is missing says nothing. Lookup answers for it that there is no record, and an answer that a record still owes would
 // then be let go.
 func (m *sessionRelays) heldRecord(sessionID string) (record session.KnownSession, says bool) {
+	if selectedControl == "missing-bucket-is-no-record" {
+		return m.heldRecordControlMissingBucketIsNoRecord(sessionID)
+	}
 	if m.cfg.known == nil {
 		return session.KnownSession{}, true
 	}
@@ -522,6 +544,18 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) relayRea
 // session has answered all that the walk has passed. The walk of a listener whose clock runs ahead records an earlier
 // message for that one too, and once the session answers the earlier one, the open set alone stands for the other.
 func (m *sessionRelays) writtenExpiry(ctx context.Context, sessionID string, read relayRead) session.ExpiryRead {
+	if selectedControl == "judged" {
+		return m.writtenExpiryControlJudged(ctx, sessionID, read)
+	}
+	if selectedControl == "judgement-names-what-waited" {
+		return m.writtenExpiryControlJudgementNamesWhatWaited(ctx, sessionID, read)
+	}
+	if selectedControl == "neither-check" {
+		return m.writtenExpiryControlNeitherCheck(ctx, sessionID, read)
+	}
+	if selectedControl == "no-walk-check" {
+		return m.writtenExpiryControlNoWalkCheck(ctx, sessionID, read)
+	}
 	written := read.WrittenAt(m.clk().Now())
 	written.StoredFrom = func(sequence uint64) int64 { return m.expiryStoredFrom(ctx, read.StreamID, sequence) }
 	written.Answered = m.settledExpiry(sessionID, read.StreamID, read.First)
@@ -537,6 +571,15 @@ func (m *sessionRelays) writtenExpiry(ctx context.Context, sessionID string, rea
 // sequence can have left with the stream's front since the judgement read it, and the time of a later one would then
 // carry a place past a loss that nobody was told of.
 func (m *sessionRelays) expiryStoredFrom(ctx context.Context, streamID string, sequence uint64) int64 {
+	if selectedControl == "another-stream-gives-the-time" {
+		return m.expiryStoredFromControlAnotherStreamGivesTheTime(ctx, streamID, sequence)
+	}
+	if selectedControl == "front-may-pass-the-next" {
+		return m.expiryStoredFromControlFrontMayPassTheNext(ctx, streamID, sequence)
+	}
+	if selectedControl == "next-time-may-take-long" {
+		return m.expiryStoredFromControlNextTimeMayTakeLong(ctx, streamID, sequence)
+	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryStoredFromWait)
 	defer cancel()
 	next, err := m.cfg.client.NextStoredMessage(ctx, ">", sequence)
@@ -607,4 +650,300 @@ func (m *sessionRelays) lastOldAnswerLocked(sessionID string, key session.Expiry
 		return answered.Key() == key && answered.StoredAt <= old.UnixMilli() && len(record.expiry.progress.Unanswered(old, 0)) == 0
 	}
 	return false
+}
+
+func (m *sessionRelays) expiryStoredFromControlAnotherStreamGivesTheTime(ctx context.Context, streamID string, sequence uint64) int64 {
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryStoredFromWait)
+	defer cancel()
+	next, err := m.cfg.client.NextStoredMessage(ctx, ">", sequence)
+	if err != nil {
+		return 0
+	}
+	if next.Sequence != sequence {
+		if stream, err := m.cfg.client.ExpiryStream(ctx); err != nil || stream.First > sequence {
+			return 0
+		}
+	}
+	return next.Time.UnixMilli()
+}
+
+func (m *sessionRelays) takeExpiryControlEverything(run *relayRun, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, refusal string, again bool) shownMail {
+	if unchecked := checked.Refusal(); unchecked != "" {
+		refusal = unchecked
+	}
+	if m.cfg.known == nil {
+		return shownMail{}
+	}
+	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Time: msg.StoredAt, Data: msg.Data,
+		Keep: bus.KeepOf(msg.Subject, msg.Header), TTL: msg.Header.Get(nats.MsgTTLHdr)}
+	message := session.ExpiryCandidate{StreamID: streamID, Sequence: msg.StreamSeq, StoredAt: msg.StoredAt.UnixMilli()}
+	untold := refusal != ""
+	if !untold {
+		stored.Data = checked.Data()
+		message = m.expiryCandidate(run.sessionID, streamID, stored, checked)
+		untold = expiryNeverTold(stored, checked, time.Duration(m.expiry.maxAge.Load())) ||
+			m.receiptStands(run, streamID, m.expiryReceipt(checked, stored.Sequence))
+	}
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	record := run.relay
+	if record == nil || record.ended || record.expiry.streamID != streamID {
+		return shownMail{}
+	}
+	progress := record.expiry.progress
+	_, withheld := record.expiry.unshown[msg.StreamSeq]
+	marks := !progress.Waits(msg.StreamSeq) && (true || again || withheld)
+	delete(record.expiry.unshown, msg.StreamSeq)
+	record.expiry.taken = true
+	progress.Take(message, msg.ConsumerSeq)
+	if untold {
+		progress.Answer(msg.StreamSeq)
+		return shownMail{}
+	}
+	if marks || progress.Mark(msg.StreamSeq) == session.ExpiryMarkLate {
+		progress.SetMark(msg.StreamSeq, session.ExpiryMarkDue)
+	}
+	delivery, mark := progress.Delivery(msg.ConsumerSeq), progress.Mark(msg.StreamSeq)
+	due := mark == session.ExpiryMarkDue
+	if due || mark == session.ExpiryMarkNone && !msg.StoredAt.After(delivery.Created) {
+		message.Shown = &delivery
+	}
+	return shownMail{ExpiryCandidate: message, due: due}
+}
+
+func (m *sessionRelays) expiryStoredFromControlFrontMayPassTheNext(ctx context.Context, streamID string, sequence uint64) int64 {
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryStoredFromWait)
+	defer cancel()
+	next, err := m.cfg.client.NextStoredMessage(ctx, ">", sequence)
+	if err != nil {
+		return 0
+	}
+	if next.Sequence != sequence {
+		if stream, err := m.cfg.client.ExpiryStream(ctx); err != nil || stream.StreamID != streamID {
+			return 0
+		}
+	}
+	return next.Time.UnixMilli()
+}
+
+func (m *sessionRelays) takeExpiryControlInherited(run *relayRun, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, refusal string, again bool) shownMail {
+	if unchecked := checked.Refusal(); unchecked != "" {
+		refusal = unchecked
+	}
+	if m.cfg.known == nil {
+		return shownMail{}
+	}
+	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Time: msg.StoredAt, Data: msg.Data,
+		Keep: bus.KeepOf(msg.Subject, msg.Header), TTL: msg.Header.Get(nats.MsgTTLHdr)}
+	message := session.ExpiryCandidate{StreamID: streamID, Sequence: msg.StreamSeq, StoredAt: msg.StoredAt.UnixMilli()}
+	untold := refusal != ""
+	if !untold {
+		stored.Data = checked.Data()
+		message = m.expiryCandidate(run.sessionID, streamID, stored, checked)
+		untold = expiryNeverTold(stored, checked, time.Duration(m.expiry.maxAge.Load())) ||
+			m.receiptStands(run, streamID, m.expiryReceipt(checked, stored.Sequence))
+	}
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	record := run.relay
+	if record == nil || record.ended || record.expiry.streamID != streamID {
+		return shownMail{}
+	}
+	progress := record.expiry.progress
+	_, withheld := record.expiry.unshown[msg.StreamSeq]
+	marks := !progress.Waits(msg.StreamSeq) && withheld
+	delete(record.expiry.unshown, msg.StreamSeq)
+	record.expiry.taken = true
+	progress.Take(message, msg.ConsumerSeq)
+	if untold {
+		progress.Answer(msg.StreamSeq)
+		return shownMail{}
+	}
+	if marks || progress.Mark(msg.StreamSeq) == session.ExpiryMarkLate {
+		progress.SetMark(msg.StreamSeq, session.ExpiryMarkDue)
+	}
+	delivery, mark := progress.Delivery(msg.ConsumerSeq), progress.Mark(msg.StreamSeq)
+	due := mark == session.ExpiryMarkDue
+	if due || mark == session.ExpiryMarkNone && !msg.StoredAt.After(delivery.Created) {
+		message.Shown = &delivery
+	}
+	return shownMail{ExpiryCandidate: message, due: due}
+}
+
+func (m *sessionRelays) writtenExpiryControlJudged(ctx context.Context, sessionID string, read relayRead) session.ExpiryRead {
+	written := read.WrittenAt(m.clk().Now())
+	written.StoredFrom = func(sequence uint64) int64 { return m.expiryStoredFrom(ctx, read.StreamID, sequence) }
+	written.Answered = m.settledExpiry(sessionID, read.StreamID, read.First)
+	written.Unanswered = slices.DeleteFunc(slices.Clone(read.Unanswered), written.Answered)
+	walk, placed := m.expiryWalkOf(read.StreamID)
+	if placed && read.Proof.Through < walk.Through && time.UnixMilli(walk.PassedAt).After(expiryOld(read.Now, read.MaxAge)) {
+		written.Proof.CaughtUp = false
+	}
+	return written
+}
+
+func (m *sessionRelays) writtenExpiryControlJudgementNamesWhatWaited(ctx context.Context, sessionID string, read relayRead) session.ExpiryRead {
+	written := read.WrittenAt(m.clk().Now())
+	written.StoredFrom = func(sequence uint64) int64 { return m.expiryStoredFrom(ctx, read.StreamID, sequence) }
+	written.Answered = m.settledExpiry(sessionID, read.StreamID, read.First)
+	written.Unanswered = slices.DeleteFunc(slices.Clone(read.Unanswered), written.Answered)
+	walk, placed := m.expiryWalkOf(read.StreamID)
+	if placed && read.Proof.Through < walk.Through && time.UnixMilli(walk.PassedAt).After(expiryOld(read.Now, read.MaxAge)) {
+		written.Proof.CaughtUp = false
+	}
+	return written
+}
+
+func (m *sessionRelays) takeExpiryControlLateMarkIsNotDueAgain(run *relayRun, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, refusal string, again bool) shownMail {
+	if unchecked := checked.Refusal(); unchecked != "" {
+		refusal = unchecked
+	}
+	if m.cfg.known == nil {
+		return shownMail{}
+	}
+	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Time: msg.StoredAt, Data: msg.Data,
+		Keep: bus.KeepOf(msg.Subject, msg.Header), TTL: msg.Header.Get(nats.MsgTTLHdr)}
+	message := session.ExpiryCandidate{StreamID: streamID, Sequence: msg.StreamSeq, StoredAt: msg.StoredAt.UnixMilli()}
+	untold := refusal != ""
+	if !untold {
+		stored.Data = checked.Data()
+		message = m.expiryCandidate(run.sessionID, streamID, stored, checked)
+		untold = expiryNeverTold(stored, checked, time.Duration(m.expiry.maxAge.Load())) ||
+			m.receiptStands(run, streamID, m.expiryReceipt(checked, stored.Sequence))
+	}
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	record := run.relay
+	if record == nil || record.ended || record.expiry.streamID != streamID {
+		return shownMail{}
+	}
+	progress := record.expiry.progress
+	_, withheld := record.expiry.unshown[msg.StreamSeq]
+	marks := !progress.Waits(msg.StreamSeq) && (again || withheld)
+	delete(record.expiry.unshown, msg.StreamSeq)
+	record.expiry.taken = true
+	progress.Take(message, msg.ConsumerSeq)
+	if untold {
+		progress.Answer(msg.StreamSeq)
+		return shownMail{}
+	}
+	if marks {
+		progress.SetMark(msg.StreamSeq, session.ExpiryMarkDue)
+	}
+	delivery, mark := progress.Delivery(msg.ConsumerSeq), progress.Mark(msg.StreamSeq)
+	due := mark == session.ExpiryMarkDue
+	if due || mark == session.ExpiryMarkNone && !msg.StoredAt.After(delivery.Created) {
+		message.Shown = &delivery
+	}
+	return shownMail{ExpiryCandidate: message, due: due}
+}
+
+func (m *sessionRelays) heldRecordControlMissingBucketIsNoRecord(sessionID string) (record session.KnownSession, says bool) {
+	if m.cfg.known == nil {
+		return session.KnownSession{}, true
+	}
+	record, _, err := m.cfg.known.Lookup(sessionID)
+	return record, err == nil
+}
+
+func (m *sessionRelays) writtenExpiryControlNeitherCheck(ctx context.Context, sessionID string, read relayRead) session.ExpiryRead {
+	written := read.WrittenAt(m.clk().Now())
+	written.StoredFrom = func(sequence uint64) int64 { return m.expiryStoredFrom(ctx, read.StreamID, sequence) }
+	written.Answered = m.settledExpiry(sessionID, read.StreamID, read.First)
+	written.Unanswered = slices.DeleteFunc(m.stillUnanswered(sessionID, read), written.Answered)
+	walk, placed := m.expiryWalkOf(read.StreamID)
+	if false && placed && read.Proof.Through < walk.Through && time.UnixMilli(walk.PassedAt).After(expiryOld(read.Now, read.MaxAge)) {
+		written.Proof.CaughtUp = false
+	}
+	return written
+}
+
+func (m *sessionRelays) expiryStoredFromControlNextTimeMayTakeLong(ctx context.Context, streamID string, sequence uint64) int64 {
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, 10*time.Second)
+	defer cancel()
+	next, err := m.cfg.client.NextStoredMessage(ctx, ">", sequence)
+	if err != nil {
+		return 0
+	}
+	if next.Sequence != sequence {
+		if stream, err := m.cfg.client.ExpiryStream(ctx); err != nil || stream.StreamID != streamID || stream.First > sequence {
+			return 0
+		}
+	}
+	return next.Time.UnixMilli()
+}
+
+func (m *sessionRelays) writtenExpiryControlNoWalkCheck(ctx context.Context, sessionID string, read relayRead) session.ExpiryRead {
+	written := read.WrittenAt(m.clk().Now())
+	written.StoredFrom = func(sequence uint64) int64 { return m.expiryStoredFrom(ctx, read.StreamID, sequence) }
+	written.Answered = m.settledExpiry(sessionID, read.StreamID, read.First)
+	written.Unanswered = slices.DeleteFunc(m.stillUnanswered(sessionID, read), written.Answered)
+	walk, placed := m.expiryWalkOf(read.StreamID)
+	if false && placed && read.Proof.Through < walk.Through && time.UnixMilli(walk.PassedAt).After(expiryOld(read.Now, read.MaxAge)) {
+		written.Proof.CaughtUp = false
+	}
+	return written
+}
+
+func (m *sessionRelays) takeExpiryControlRemade(run *relayRun, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, refusal string, again bool) shownMail {
+	if unchecked := checked.Refusal(); unchecked != "" {
+		refusal = unchecked
+	}
+	if m.cfg.known == nil {
+		return shownMail{}
+	}
+	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Time: msg.StoredAt, Data: msg.Data,
+		Keep: bus.KeepOf(msg.Subject, msg.Header), TTL: msg.Header.Get(nats.MsgTTLHdr)}
+	message := session.ExpiryCandidate{StreamID: streamID, Sequence: msg.StreamSeq, StoredAt: msg.StoredAt.UnixMilli()}
+	untold := refusal != ""
+	if !untold {
+		stored.Data = checked.Data()
+		message = m.expiryCandidate(run.sessionID, streamID, stored, checked)
+		untold = expiryNeverTold(stored, checked, time.Duration(m.expiry.maxAge.Load())) ||
+			m.receiptStands(run, streamID, m.expiryReceipt(checked, stored.Sequence))
+	}
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	record := run.relay
+	if record == nil || record.ended || record.expiry.streamID != streamID {
+		return shownMail{}
+	}
+	progress := record.expiry.progress
+	_, withheld := record.expiry.unshown[msg.StreamSeq]
+	marks := !progress.Waits(msg.StreamSeq) && (again || withheld)
+	delete(record.expiry.unshown, msg.StreamSeq)
+	record.expiry.taken = true
+	progress.Take(message, msg.ConsumerSeq)
+	if untold {
+		progress.Answer(msg.StreamSeq)
+		return shownMail{}
+	}
+	if marks || progress.Mark(msg.StreamSeq) == session.ExpiryMarkLate {
+		progress.SetMark(msg.StreamSeq, session.ExpiryMarkDue)
+	}
+	delivery, mark := progress.Delivery(msg.ConsumerSeq), progress.Mark(msg.StreamSeq)
+	due := mark == session.ExpiryMarkDue
+	if due {
+		message.Shown = &delivery
+	}
+	return shownMail{ExpiryCandidate: message, due: due}
+}
+
+func (m *sessionRelays) unshownLockedControlTaken(record *relayRecord, key session.ExpiryKey, delivery session.ExpiryDelivery) (last bool) {
+	if record.expiry.unshown == nil {
+		record.expiry.unshown = map[uint64]session.ExpiryDelivery{}
+	}
+	if m.doneRangesBound == 0 || len(record.expiry.unshown) < m.doneRangesBound {
+		record.expiry.unshown[key.Sequence] = delivery
+	}
+	record.expiry.letGo(key)
+	return true
+}
+
+func (m *sessionRelays) lateMarkWrittenLockedControlWrittenLateMarkStaysLate(sessionID string, key session.ExpiryKey) {
+	for record := range m.expiryRecordsLocked(sessionID, key.StreamID) {
+		if record.ended {
+			record.expiry.progress.SetMark(key.Sequence, session.ExpiryMarkWritten)
+		}
+	}
 }

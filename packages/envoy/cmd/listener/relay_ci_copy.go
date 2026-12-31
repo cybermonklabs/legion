@@ -74,6 +74,9 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 
 // storedCICopy is the copy that reference, stored at referredAt, stands for, and whether the copy stream still holds it.
 func (m *sessionRelays) storedCICopy(ctx context.Context, subject string, reference contracts.GitHubCIReceipt, referredAt time.Time) (copied contracts.Envelope, stored bool, err error) {
+	if selectedControl == "unproven-copy-counts-as-gone" {
+		return m.storedCICopyControlUnprovenCopyCountsAsGone(ctx, subject, reference, referredAt)
+	}
 	raw, _, err := bus.BoundedOnConnection(ctx, m.cfg.client, func() (*nats.RawStreamMsg, error) {
 		return m.cfg.client.JS().GetMsg(cievidence.CopiesStream, reference.RawSequence, nats.Context(ctx))
 	})
@@ -125,4 +128,30 @@ func (m *sessionRelays) receiptComes(ctx context.Context, run *relayRun, streamI
 	return slices.ContainsFunc(append(info.Config.FilterSubjects, info.Config.FilterSubject), func(filter string) bool {
 		return bus.SubjectContains(filter, receipt.Subject)
 	}), nil
+}
+
+func (m *sessionRelays) storedCICopyControlUnprovenCopyCountsAsGone(ctx context.Context, subject string, reference contracts.GitHubCIReceipt, referredAt time.Time) (copied contracts.Envelope, stored bool, err error) {
+	raw, _, err := bus.BoundedOnConnection(ctx, m.cfg.client, func() (*nats.RawStreamMsg, error) {
+		return m.cfg.client.JS().GetMsg(cievidence.CopiesStream, reference.RawSequence, nats.Context(ctx))
+	})
+	eventline.APIError("sessionRelays.resolveCICopy", "STREAM.MSG.GET", err)
+	switch {
+	case errors.Is(err, nats.ErrMsgNotFound):
+		proof := m.cfg.client.ReadSequencePresence(ctx, cievidence.CopiesStream, bus.SequenceBinding{Epoch: reference.RawEpoch},
+			[]bus.SequenceTarget{{Sequence: reference.RawSequence}})[0]
+		if false && proof.Presence != bus.SequenceAbsent && !errors.Is(proof.Err, bus.ErrNewerStreamLacksSequence) {
+			return contracts.Envelope{}, false, fmt.Errorf("CI copy sequence %d remains unresolved after exact GET not-found: %w",
+				reference.RawSequence, errors.Join(err, proof.Err))
+		}
+		return contracts.Envelope{}, false, nil
+	case errors.Is(err, nats.ErrStreamNotFound):
+		return contracts.Envelope{}, false, bus.MissingStore(cievidence.CopiesStream, m.cfg.client.StreamsOperatorMade(), false, err)
+	case err != nil:
+		return contracts.Envelope{}, false, err
+	}
+	// A sequence can be reused after the copy stream is recreated.
+	stored = raw.Subject == subject && raw.Sequence == reference.RawSequence && !raw.Time.After(referredAt) &&
+		json.Unmarshal(raw.Data, &copied) == nil && copied.Source == "github" && copied.Topic == subject &&
+		copied.SourceEventID == reference.DeliveryGUID && copied.DedupeKey == contracts.GithubCICopyDedupeKey(reference.DeliveryGUID)
+	return copied, stored, nil
 }

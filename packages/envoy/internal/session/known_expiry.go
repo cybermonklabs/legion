@@ -366,6 +366,9 @@ func (s *KnownSessions) priorOf(ctx context.Context, kv bus.KeyValue, sessionID 
 // the store is not open or the bucket is gone, and wraps kvchunk.ErrDamaged where the record cannot be read whole. Any
 // other error leaves it unknown what the record holds.
 func (s *KnownSessions) ReadExpiry(ctx context.Context, sessionID string) (*KnownExpiry, error) {
+	if selectedControl == "chunks-read-as-one" {
+		return s.ReadExpiryControlChunksReadAsOne(ctx, sessionID)
+	}
 	watcher := s.watch()
 	if watcher == nil {
 		return nil, ErrKnownSessionsUnavailable
@@ -545,4 +548,26 @@ func decodeExpiryWalk(entry kvwatch.Entry) (ExpiryWalk, bool, error) {
 
 func (s *KnownSessions) Observe(ctx context.Context, bound time.Duration) (kvwatch.Observation, error) {
 	return s.watch().Observe(ctx, bound)
+}
+
+func (s *KnownSessions) ReadExpiryControlChunksReadAsOne(ctx context.Context, sessionID string) (*KnownExpiry, error) {
+	watcher := s.watch()
+	if watcher == nil {
+		return nil, ErrKnownSessionsUnavailable
+	}
+	kv, _ := watcher.Handle()
+	stored, err := kv.ReadFromLeader(ctx, sessionID)
+	if err != nil {
+		if knownBucketGone(ctx, kv) {
+			return nil, ErrKnownSessionsUnavailable
+		}
+		return nil, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+	}
+	var record KnownSession
+	if stored.Kind == bus.LeaderPut {
+		if err := json.Unmarshal(stored.Value, &record); err != nil {
+			return nil, fmt.Errorf("%w: %w", kvchunk.ErrDamaged, err)
+		}
+	}
+	return record.Expiry, nil
 }

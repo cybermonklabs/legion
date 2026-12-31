@@ -19,6 +19,7 @@ go_library(
         "known_cache.go",
         "known_chunks.go",
         "known_expiry.go",
+        "control_switch.go",
         "known_expiry_rule.go",
         "known_jetstream.go",
         "known_open.go",
@@ -201,4 +202,386 @@ go_test(
     race = "off",  # keep
     tags = ["cpu:2"],
     deps = ["//packages/envoy/internal/bus"],
+)
+
+go_test_part(
+    name = "control_fence",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:fence",
+        "-test.run",
+        anchored([
+            "TestWhatTakesAMessageThatWasShownAgainOffTheRecord",
+            "TestAMessageThatWasShownAgainKeepsItsLastDelivery",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_position",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:position",
+        "-test.run",
+        anchored([
+            "TestWhatTakesAMessageThatWasShownAgainOffTheRecord",
+            "TestAMessageThatWasShownAgainKeepsItsLastDelivery",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_saved",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:saved",
+        "-test.run",
+        anchored([
+            "TestWhatTakesAMessageThatWasShownAgainOffTheRecord",
+            "TestAMessageThatWasShownAgainKeepsItsLastDelivery",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_answers",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:answers",
+        "-test.run",
+        anchored([
+            "TestWhatTakesAMessageThatWasShownAgainOffTheRecord",
+            "TestAMessageThatWasShownAgainKeepsItsLastDelivery",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_covers",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:covers",
+        "-test.run",
+        anchored([
+            "TestAMarkedMessageNeitherCoversNorReplacesItsSet",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_replaces",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:replaces",
+        "-test.run",
+        anchored([
+            "TestAMarkedMessageNeitherCoversNorReplacesItsSet",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_opens",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:opens",
+        "-test.run",
+        anchored([
+            "TestAMarkedMessageOpensNoSetByItself",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_uncapped",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:uncapped",
+        "-test.run",
+        anchored([
+            "TestAKeptConsumersMissingDeliveriesKeepNoMarkForEveryLaterMessage",
+            "TestARelayKeepsNoMoreRunsOfDeliveriesThanMessagesCanWait",
+            "TestDeliveriesOutOfOrderAreNoHole",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_passed",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:passed",
+        "-test.run",
+        anchored([
+            "TestAKeptConsumersMissingDeliveriesKeepNoMarkForEveryLaterMessage",
+            "TestARelayKeepsNoMoreRunsOfDeliveriesThanMessagesCanWait",
+            "TestDeliveriesOutOfOrderAreNoHole",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_gap_beside_confirmed",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:gap-beside-confirmed",
+        "-test.run",
+        anchored([
+            "TestAGapOfTheFrontWaitsWhereTheSessionHasConfirmedItsLastNotice",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_hidden_sets_told_under",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:hidden-sets-told-under",
+        "-test.run",
+        anchored([
+            "TestANoticeThatLeavesOutHiddenMailLeavesItToBeTold",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_loss_opens_its_place",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:loss-opens-its-place",
+        "-test.run",
+        anchored([
+            "TestALossIsToldOnceUnlessMoreOfItsSetIsLost",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_later_mail_is_not_named",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:later-mail-is-not-named",
+        "-test.run",
+        anchored([
+            "TestALossIsToldOnceUnlessMoreOfItsSetIsLost",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_names_without_end",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:names-without-end",
+        "-test.run",
+        anchored([
+            "TestALossPastWhatARecordNamesIsStillTold",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_names_are_always_trusted",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:names-are-always-trusted",
+        "-test.run",
+        anchored([
+            "TestALossIsToldOnceUnlessMoreOfItsSetIsLost",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_place_keeps_an_older_time",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:place-keeps-an-older-time",
+        "-test.run",
+        anchored([
+            "TestAPlaceIsJudgedByTheTimeOfTheMessageAfterIt",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_place_moves_by_any_time",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:place-moves-by-any-time",
+        "-test.run",
+        anchored([
+            "TestAPlaceIsJudgedByTheTimeOfTheMessageAfterIt",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_place_moves_past_the_front",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:place-moves-past-the-front",
+        "-test.run",
+        anchored([
+            "TestAPlaceIsJudgedByTheTimeOfTheMessageAfterIt",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_names_behind_do_not_count",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:names-behind-do-not-count",
+        "-test.run",
+        anchored([
+            "TestTheOldestOwedMessageIsTheFirstOneOfTheStreamThatIsStillStored",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_owed_of_another_stream_counts",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:owed-of-another-stream-counts",
+        "-test.run",
+        anchored([
+            "TestTheOldestOwedMessageIsTheFirstOneOfTheStreamThatIsStillStored",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_chunks_read_as_one",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:chunks-read-as-one",
+        "-test.run",
+        anchored([
+            "TestTheExpiryPartOfARecordInChunksIsRead",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_due_mark_is_late",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:due-mark-is-late",
+        "-test.run",
+        anchored([
+            "TestALateMarkIsOfTheLastDelivery",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
 )

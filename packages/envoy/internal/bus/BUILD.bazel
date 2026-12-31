@@ -90,6 +90,7 @@ go_library(
         "rooms.go",
         "rooms_subscription.go",
         "sequence_presence.go",
+        "control_switch.go",
         "session_consumers.go",
         "session_expiry_position.go",
         "session_fresh.go",
@@ -571,4 +572,106 @@ filegroup(
 exports_files(
     ["nats.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+go_test_part(
+    name = "control_unkept",
+    of = "bus_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:unkept",
+        "-test.run",
+        anchored([
+            "TestAConsumerMadeAgainKnowsWhatTheOneBeforeItHandedOut",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_unsaved",
+    of = "bus_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:unsaved",
+        "-test.run",
+        anchored([
+            "TestAConsumerMadeAgainKnowsWhatTheOneBeforeItHandedOut",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_new_start_ignores_owed",
+    of = "bus_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:new-start-ignores-owed",
+        "-test.run",
+        anchored([
+            "TestANewConsumerStartsNoLaterThanTheOldestMessageItsSessionIsOwed",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_resume_record_is_lowered",
+    of = "bus_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:resume-record-is-lowered",
+        "-test.run",
+        anchored([
+            "TestANewConsumerStartsNoLaterThanTheOldestMessageItsSessionIsOwed",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_past_the_end_is_lowered",
+    of = "bus_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:past-the-end-is-lowered",
+        "-test.run",
+        anchored([
+            "TestANewConsumerStartsNoLaterThanTheOldestMessageItsSessionIsOwed",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
+)
+
+go_test_part(
+    name = "control_fresh_names_ignore_owed",
+    of = "bus_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:fresh-names-ignore-owed",
+        "-test.run",
+        anchored([
+            "TestANewConsumerStartsNoLaterThanTheOldestMessageItsSessionIsOwed",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
 )

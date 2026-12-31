@@ -6,6 +6,7 @@ CLUSTER = ["TestAGitHubDeliveryTheFullStreamRefusedIsStoredOnARedeliveryOnceTheS
 go_library(
     name = "webhook",
     srcs = [
+        "control_switch.go",
         "ci_copy.go",
         "ci_lane.go",
         "config.go",
@@ -125,4 +126,21 @@ go_test_part(
 exports_files(
     ["github.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+go_test_part(
+    name = "control_reference_names_no_place",
+    of = "webhook_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.skip=control:reference-names-no-place",
+        "-test.run",
+        anchored([
+            "TestCICopyReferenceNamesTheFirstReceiptAfterARefusedTry",
+        ]),
+    ],
+    deadline = 240,
+    services = None,
+    shared = True,
 )

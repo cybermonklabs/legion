@@ -210,6 +210,9 @@ func GithubCICopySubject(owner, repo, event, token string) string {
 // GitHubCICopyReference is what the notification stream holds for copy: the content of receipt, which the stream holds
 // at receiptSequence, and that place. A reference with a receiptSequence of 0 names no place.
 func GitHubCICopyReference(copy, receipt Envelope, receiptSequence uint64) (Envelope, error) {
+	if selectedControl == "place-is-left-out" {
+		return GitHubCICopyReferenceControlPlaceIsLeftOut(copy, receipt, receiptSequence)
+	}
 	var named GitHubCIReceipt
 	if err := json.Unmarshal([]byte(receipt.Payload), &named); err != nil {
 		return Envelope{}, fmt.Errorf("read the receipt of a GitHub CI copy: %w", err)
@@ -595,4 +598,22 @@ func githubCIStatus(body map[string]any, event string) string {
 		status += "/" + conclusion
 	}
 	return status
+}
+
+func GitHubCICopyReferenceControlPlaceIsLeftOut(copy, receipt Envelope, receiptSequence uint64) (Envelope, error) {
+	var named GitHubCIReceipt
+	if err := json.Unmarshal([]byte(receipt.Payload), &named); err != nil {
+		return Envelope{}, fmt.Errorf("read the receipt of a GitHub CI copy: %w", err)
+	}
+	named.ReceiptSequence = 0 * receiptSequence
+	payload, err := json.Marshal(named)
+	if err != nil {
+		return Envelope{}, err
+	}
+	receipt.Topic = copy.Topic
+	receipt.EventID = copy.EventID
+	receipt.DedupeKey = copy.DedupeKey
+	receipt.PayloadSummary = "CI copy reference"
+	receipt.Payload = string(payload)
+	return receipt, nil
 }
