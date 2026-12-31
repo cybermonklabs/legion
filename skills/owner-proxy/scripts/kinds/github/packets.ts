@@ -1,6 +1,7 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { requestBinding } from "../../lib/request-binding.ts";
 import type { WorkItem } from "../registry.ts";
 
 export interface ArgumentEntry {
@@ -17,13 +18,10 @@ export async function writeGitHubPackets(
   decisionIssue?: string
 ): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-github-"));
+  const binding = requestBinding(work);
   const item = {
-    kind: work.kind,
-    item: work.item,
+    ...binding,
     id: work.item,
-    project: work.project,
-    revision: work.revision,
-    arrived: work.arrived,
     observed_at: work.observed_at,
     observation_source: work.observation_source,
     issue: decisionIssue,
@@ -36,7 +34,7 @@ export async function writeGitHubPackets(
       mode: 0o600,
       flag: "wx",
     }),
-    writeFile(join(directory, "argument.json"), JSON.stringify({ argument, entries }), {
+    writeFile(join(directory, "argument.json"), JSON.stringify({ binding, argument, entries }), {
       mode: 0o600,
       flag: "wx",
     }),

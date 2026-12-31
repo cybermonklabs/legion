@@ -12,6 +12,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,7 +37,7 @@ func isLifecycleWrite(ctx context.Context) bool {
 	return lifecycle
 }
 
-func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
+func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return errUnjoined
@@ -70,9 +72,9 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, asks
 	return nil
 }
 
-func asksByID(asks []model.Ask) map[string]model.Ask {
-	given := make(map[string]model.Ask, len(asks))
-	for _, ask := range asks {
+func asksByID(listed []asks.Ask) map[string]asks.Ask {
+	given := make(map[string]asks.Ask, len(listed))
+	for _, ask := range listed {
 		given[ask.ID] = ask
 	}
 	return given
@@ -83,12 +85,12 @@ func (s *Service) writeDocumentAskStates(
 	tx pgx.Tx,
 	artifactID string,
 	owner artifactOwner,
-	asks map[string]model.Ask,
+	moved map[string]asks.Ask,
 	actor model.Actor,
 	stripUnindexed bool,
 ) error {
-	given := func(row model.Ask) (model.Ask, bool) {
-		ask, wanted := asks[row.ID]
+	given := func(row asks.Ask) (asks.Ask, bool) {
+		ask, wanted := moved[row.ID]
 		return ask, wanted
 	}
 	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
@@ -100,7 +102,8 @@ func (s *Service) writeDocumentAskStates(
 		if err != nil || !writes.changedTree() {
 			return err
 		}
-		return writes.writeLive(doc, nil)
+		_, err = rewriteLive(doc, writes.repairLive)
+		return err
 	})
 	switch {
 	case err == nil, errors.Is(err, websocket.ErrNoChanges):
@@ -112,30 +115,33 @@ func (s *Service) writeDocumentAskStates(
 		}
 		s.log().Warn("dispatch: leave the ask blocks of a document whose history cannot load as they are", logged...)
 		return nil
+	case errors.Is(err, ErrDocumentTooLarge):
+		s.log().Warn("dispatch: leave the ask blocks of a document at its size limit as they are", "artifact", artifactID, "error", LoggedError(err))
+		return nil
 	default:
 		return err
 	}
 }
 
-const reopenOwedAskDocuments = `
+var reopenOwedAskDocuments = `
 	select a.id::text from artifacts a
 	where a.issue_key = $1 and a.kind = 'doc'
 		and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
 		and (exists (select from doc_ask_block_authors b where b.artifact_id = a.id)
 			or a.id = any($6::uuid[])
 			or exists (
-				select from asks k
+				select from ` + askrows.Unchecked(askrows.ID, askrows.BlockArtifactID, askrows.BlockID, askrows.RowOpen) + ` k
 				where k.block_artifact_id = a.id and k.block_id is not null
-					and (k.state = 'open' or k.id = any($5::uuid[])))
+					and (k.row_open or k.id = any($5::uuid[])))
 			or exists (
-				select from asks k
-				where k.block_artifact_id = a.id and k.block_id is not null and k.state = 'resolved'
-					and k.resolution->>'kind' = 'retracted'
-					and ((k.resolution->'actor'->>'kind' = $2 and k.resolution->'actor'->>'id' = $3)
-						or starts_with(k.resolution->>'reason', $4))))
+				select from ` + askrows.Unchecked(askrows.BlockArtifactID, askrows.BlockID, askrows.RowState, askrows.RowResolution) + ` k
+				where k.block_artifact_id = a.id and k.block_id is not null and k.row_state = 'resolved'
+					and k.row_resolution->>'kind' = 'retracted'
+					and ((k.row_resolution->'actor'->>'kind' = $2 and k.row_resolution->'actor'->>'id' = $3)
+						or starts_with(k.row_resolution->>'reason', $4))))
 	order by a.id`
 
-func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey string) error {
+func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return errUnjoined
@@ -148,8 +154,8 @@ func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey strin
 			}
 		}
 	}
-	rows, err := tx.Query(ctx, reopenOwedAskDocuments, issueKey, SettlementActor.Kind, SettlementActor.ID, SettlementRetractionReason,
-		unsentAsks(ctx, tx).Restored(), authored)
+	rows, err := tx.Query(ctx, reopenOwedAskDocuments, issueKey, SettlementActor.Kind, SettlementActor.ID, asks.SettlementRetractionReason,
+		reopened, authored)
 	if err != nil {
 		return fmt.Errorf("list the issue's documents whose ask blocks wait for its reopen: %w", err)
 	}
@@ -324,7 +330,7 @@ const dropSettledClosedEditSources = `
 		and not exists (select from doc_settlements_pending p where p.artifact_id = kept.artifact_id)`
 
 func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIssueVersion) error {
-	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, latest.mover, nil, true, s.origins); err != nil {
+	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, false, latest.mover, nil, true); err != nil {
 		return err
 	}
 	if err := refuseSecondCarry(ctx, tx, latest.artifactID); err != nil {
@@ -334,11 +340,10 @@ func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIss
 	if err != nil || newest == nil || newest.State != "approved" || newest.Version >= latest.version.Number {
 		return err
 	}
-	tree, err := latest.stored.Tree()
-	if err != nil {
+	if err := latest.stored.Admit(); err != nil {
 		return skipUnreadableVersion(s.logger, latest.artifactID, latest.version.Number, err)
 	}
-	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{tree: tree, markdown: latest.stored.Text}, *newest, decisionStepCases{}, eventSink(ctx))
+	return s.carryStandingApproval(ctx, tx, latest.artifactID, latest.version.Number, renderedTree{markdown: latest.stored.Text}, *newest, decisionStepCases{}, eventSink(ctx))
 }
 
 func readIssueAskStateWrites(
@@ -347,7 +352,7 @@ func readIssueAskStateWrites(
 	artifactID string,
 	owner artifactOwner,
 	tree *pmdoc.Node,
-	wanted func(row model.Ask) (model.Ask, bool),
+	wanted func(row asks.Ask) (asks.Ask, bool),
 	stripUnindexed bool,
 ) (settlementReconciliation, error) {
 	var writes settlementReconciliation
@@ -366,7 +371,7 @@ func readIssueAskStateWrites(
 		return settlementReconciliation{}, err
 	}
 	// kept for one release: stored-ask-state
-	shown := func(ask, row model.Ask) model.Ask {
+	shown := func(ask, row asks.Ask) asks.Ask {
 		if ask.State != row.State {
 			return ask
 		}
@@ -392,7 +397,7 @@ func readIssueAskStateWrites(
 	return writes, nil
 }
 
-func closedIssueAskState(row model.Ask) (model.Ask, bool) {
+func closedIssueAskState(row asks.Ask) (asks.Ask, bool) {
 	return row, row.State == "resolved" || row.State == "answered"
 }
 
@@ -495,6 +500,9 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.
 	s.unlockState(room, state)
 	s.retireSettlementRoom(room)
 	s.settles.Done()
+	if outcome.next == settleEnded && errors.Is(outcome.err, ErrDocumentTooLarge) {
+		return nil
+	}
 	if outcome.err != nil {
 		return outcome.err
 	}

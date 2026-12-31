@@ -1,13 +1,14 @@
-import { readdir, readFile } from "node:fs/promises"
+import { open, readdir, readFile } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import type { AgentStreamHistoryPage } from "@legion/contracts"
-import { messageFor } from "@legion/envoy-client/errors"
+import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistorySource } from "@legion/pi-shared/agent-stream"
 import { AgentStreamChildren } from "@legion/pi-shared/agent-stream-children"
 import type { ClaudeAgentStream } from "./agent-stream-claude"
 import { type Fields, fields, WORK_ROWS_MAX } from "./agent-work"
 import { rememberBoundedEntry } from "./bounded-set"
 import type { ChildFollower } from "./child-followers"
+import { claudeToolDescriber } from "./claude-tool-kinds"
 import {
   type ClaudeTranscript,
   type ClaudeTranscriptRead,
@@ -32,7 +33,12 @@ export interface ClaudeChildPagesOptions {
   readonly warn: (text: string) => void
 }
 
-export function claudeChildTranscript(transcript: string, agentId: string): string {
+const CHILD_AGENT_ID = "[\\w-]{1,128}"
+const CHILD_AGENT = new RegExp(`^${CHILD_AGENT_ID}$`)
+const CHILD_META = new RegExp(`^agent-(${CHILD_AGENT_ID})\\.meta\\.json$`)
+
+export function claudeChildTranscript(transcript: string, agentId: string): string | undefined {
+  if (!CHILD_AGENT.test(agentId)) return undefined
   return join(
     dirname(transcript),
     basename(transcript, ".jsonl"),
@@ -40,8 +46,6 @@ export function claudeChildTranscript(transcript: string, agentId: string): stri
     `agent-${agentId}.jsonl`,
   )
 }
-
-const CHILD_META = /^agent-([\w-]{1,128})\.meta\.json$/
 
 export async function readClaudeChildCalls(
   transcript: string,
@@ -70,6 +74,36 @@ export async function readClaudeChildCalls(
     if (typeof toolUseId === "string" && toolUseId !== "") calls.push([agentId, toolUseId])
   }
   return calls
+}
+
+export async function readClaudeChildRows(
+  transcript: string,
+  agentId: string,
+  row: (row: Fields) => void,
+): Promise<void> {
+  const path = claudeChildTranscript(transcript, agentId)
+  const file =
+    path === undefined
+      ? undefined
+      : await open(path).catch((error: unknown) => {
+          if (hasErrnoCode(error, "ENOENT")) return undefined
+          throw error
+        })
+  if (file === undefined) return
+  try {
+    for await (const line of file.readLines()) {
+      let raw: unknown
+      try {
+        raw = JSON.parse(line)
+      } catch {
+        continue
+      }
+      const read = fields(raw)
+      if (read !== undefined) row(read)
+    }
+  } finally {
+    await file.close()
+  }
 }
 
 export function followClaudeChild(options: ClaudeChildOptions): ChildFollower {
@@ -129,7 +163,7 @@ function childSource(transcript: ClaudeTranscript): AgentStreamHistorySource<unk
 
 export class ClaudeChildPages {
   readonly #options: ClaudeChildPagesOptions
-  readonly #children = new AgentStreamChildren()
+  readonly #children = new AgentStreamChildren({ describeTools: () => claudeToolDescriber() })
   readonly #sources = new Map<string, AgentStreamHistorySource<unknown>>()
   #record: { readonly transcript: string; readonly sessionId: string } | undefined
   #generation = 0
@@ -146,6 +180,7 @@ export class ClaudeChildPages {
     const record = this.#record
     if (record === undefined) return undefined
     const path = claudeChildTranscript(record.transcript, agentId)
+    if (path === undefined) return undefined
     let source = this.#sources.get(path)
     if (source === undefined) {
       source = childSource(

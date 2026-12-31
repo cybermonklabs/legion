@@ -18,27 +18,30 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// (refuseThreadPageAtCut).
 func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who model.Actor, owner Owner, artifactFilter, name string) {
-	var page *ThreadPage
+	var page *threadpage.Page
 	if owner.IssueKey != nil {
 		if RefuseThreadPageAtCut(w, r) {
 			return
 		}
 		var err error
-		page, err = ParseThreadPage(r.URL.Query(), "in")
+		page, err = threadpage.Parse(r.URL.Query(), "in")
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
-	trees := WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	var key ListAnswerKey
 	var basis CommentListBasis
@@ -73,11 +76,11 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 		var comments []model.Comment
 		comments, err = s.LoadOwnerComments(r.Context(), s.Deps.Store.Pool, EveryReader, who, owner, artifactFilter)
 		if err == nil {
-			_, err = s.CommentsAtTheCut(r.Context(), comments, ElementsOf(""), trees)
+			_, err = s.CommentsAtTheCut(r.Context(), comments, asof.ElementsOf(""), trees)
 		}
 		if err == nil {
 			reader := s.ReadDisplayTrees(r.Context(), trees)
-			reads = ShapedComments(comments, reader)
+			reads = texttrees.ShapedComments(comments, reader)
 			reader.Resolve()
 		}
 	} else {
@@ -153,7 +156,7 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner Owner) (Comment
 	return basis, nil
 }
 
-func (s *Server) commentListETag(who model.Actor, owner Owner, artifactFilter string, basis CommentListBasis, trees bool, page *ThreadPage) string {
+func (s *Server) commentListETag(who model.Actor, owner Owner, artifactFilter string, basis CommentListBasis, trees bool, page *threadpage.Page) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
 		Deref(owner.IssueKey), basis.CreatedAt.UnixMicro(), Deref(owner.ArtifactID), artifactFilter, basis.Watermark, basis.RaisedBy, basis.Epoch,
@@ -164,11 +167,11 @@ func (s *Server) commentListETag(who model.Actor, owner Owner, artifactFilter st
 	}
 	if page != nil {
 		before := ""
-		if page.before != nil {
-			before = page.before.cursor()
+		if page.Before != nil {
+			before = page.Before.Cursor()
 		}
 		_, _ = fmt.Fprintf(hash, "order=activity\nlimit=%d\nbefore=%q\nauthor=%q\nperson=%q\n",
-			page.limit, before, page.author, page.Person)
+			page.Limit, before, page.Author, page.Person)
 	}
 	return s.ListETag(hash, trees)
 }
@@ -237,9 +240,9 @@ func commentHasOwner(comment model.Comment, owner Owner) bool {
 }
 
 type CommentRead struct {
-	Comment         ShapedComment   `json:"comment"`
-	Replies         []ShapedComment `json:"replies"`
-	ReplacedSession string          `json:"replaced_session,omitempty"`
+	Comment         displaymodel.ShapedComment   `json:"comment"`
+	Replies         []displaymodel.ShapedComment `json:"replies"`
+	ReplacedSession string                       `json:"replaced_session,omitempty"`
 }
 
 const ReplyChainQuery = `
@@ -348,8 +351,8 @@ func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	if comment.DeletedAt, comment.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
 		return model.Comment{}, err
 	}
-	comment.ResolvedAt = TimestampPtr(resolvedAt)
-	comment.EditedAt = TimestampPtr(editedAt)
+	comment.ResolvedAt = apiform.TimestampPtr(resolvedAt)
+	comment.EditedAt = apiform.TimestampPtr(editedAt)
 	if len(suggestion) > 0 {
 		var value model.Suggestion
 		if err := json.Unmarshal(suggestion, &value); err != nil {

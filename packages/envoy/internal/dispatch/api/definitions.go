@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -137,7 +139,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	writer, question := "", ""
 	if len(held) > 0 && s.SideQuestionSession(ctx, where.subject.Writer) {
 		if question, err = reviewer.DefineQuestion(s.AskAddress(ctx, *where.askID), where.subject.Text.Kind, oneLineWords(held)); err != nil {
-			slog.Warn("dispatch: write a definition's side question", "ask", *where.askID, "error", err)
+			slog.Warn("dispatch: write a definition's side question", append([]any{"ask", *where.askID}, apirefusal.LogFields(err)...)...)
 			question = ""
 		} else {
 			writer = where.subject.Writer
@@ -304,7 +306,7 @@ func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 	}
 	err = s.sendSystemFrame(send, sideQuestionFrame(id, claim.writer, claim.question))
 	if err != nil {
-		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", claim.writer, "error", err)
+		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer}, apirefusal.LogFields(err)...)...)
 	}
 	if err := s.settleSideQuestion(claim, err == nil); err != nil {
 		return fmt.Errorf("settle definition %s's side question: %w", id, err)
@@ -330,10 +332,8 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{
-		Event: model.Event{
-			Type: "message.created", Actor: core.ReviewerActor,
-			Payload: core.MessageReplyThread{}.Payload(message, model.ReferenceChanges{}),
-		},
+		Event: core.MessageEvent(message, model.MessageCreated, core.ReviewerActor,
+			core.MessageReplyThread{}.Payload(message, model.ReferenceChanges{})),
 		Delivery: map[string]any{"attempt": 1, "mode": frame.mode},
 	})
 	if err != nil {
@@ -518,7 +518,8 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		return defineSubject{}, core.Errorf(apicode.DefinitionInput, "version must be a whole number from 1 to %d", core.MaxIntegerColumn)
 	}
 	if askID != "" {
-		if _, err := uuid.Parse(askID); err != nil {
+		askID, valid := asks.IDOf(askID)
+		if !valid {
 			return defineSubject{}, core.Errorf(apicode.DefinitionInput, "ask_id is not an ask's id")
 		}
 		viewer, err := s.RequestViewer(ctx)
@@ -534,7 +535,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 				return defineSubject{}, core.Errorf(apicode.NotFound, "no ask has the id %s", askID)
 			}
 		}
-		project, err := core.ReadAskProject(ctx, s.Deps.Store.Pool, askID)
+		facts, err := asks.FactsUnchecked(ctx, s.Deps.Store.Pool, askID)
 		var subject reviewer.Subject
 		if err == nil {
 			subject, err = reviewer.AskSubject(ctx, s.Deps.Store, askID)
@@ -548,8 +549,8 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		if err := core.RefuseDeletedAskDocument(ctx, s.Deps.Store.Pool, subject.DocumentID); err != nil {
 			return defineSubject{}, err
 		}
-		subject.Reader = person
-		rewrites, err := readAskRewrites(ctx, s.Deps.Store.Pool, []string{askID})
+		subject.Reader, subject.Viewer = person, viewer
+		rewrites, err := s.AskReads().RewordingsUnchecked(ctx, []string{askID})
 		if err != nil {
 			return defineSubject{}, err
 		}
@@ -564,7 +565,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 			}
 		}
 		return defineSubject{
-			subject: subject, answers: "ask:" + askID, project: project, askID: &askID, original: original, block: block, version: input.Version,
+			subject: subject, answers: "ask:" + askID, project: core.Deref(facts.Project), askID: &askID, original: original, block: block, version: input.Version,
 		}, nil
 	}
 	if _, err := uuid.Parse(document); err != nil {
@@ -594,7 +595,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 	if err == nil && project != "" {
 		var viewer model.Viewer
 		viewer, err = s.RequestViewer(ctx)
-		if err == nil && !core.ViewerReads(viewer, project) {
+		if err == nil && !viewer.Reads(project) {
 			err = pgx.ErrNoRows
 		}
 	}

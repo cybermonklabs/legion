@@ -2356,6 +2356,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   addLensFinding: "finding",
   writeRisk: "risk",
   writeConstraint: "constraint",
+  applyConversationNodes: "requirement",
   writePointer: "pointer",
   writeNodeState: "state",
   settleNode: "settle",
@@ -2406,7 +2407,12 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: command === null ? [] : [command ?? ""],
+      commands:
+        call === "applyConversationNodes"
+          ? ["requirement", "check"]
+          : command === null
+            ? []
+            : [command ?? ""],
       methodNamed: true,
     });
   }

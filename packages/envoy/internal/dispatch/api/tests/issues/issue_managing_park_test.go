@@ -359,7 +359,7 @@ func TestManagingParentResumeRetriesCommitOneMove(t *testing.T) {
 					writeID := uuid.NewString()
 					seq := apitest.IssueLastSeq(t, rig.Database, child)
 					body["write_id"], body["expected_sequence"] = writeID, seq
-					key = markedStatusWriteKey(writeID, seq, 0)
+					key = apitest.MarkedStatusWriteKey(writeID, seq, 0)
 				}
 				send := func() int {
 					request := caller.Presenting(t, route.method, path, "r35-architect", body)

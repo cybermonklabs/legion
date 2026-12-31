@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"maps"
 	"slices"
@@ -9,7 +11,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -29,7 +33,7 @@ import (
 // short id on that owner alone. closing is the answer of a close that the call's own route cannot
 // judge, since the command sends more than the call gives.
 type commandCall struct {
-	arguments map[string]any
+	arguments goingtools.Arguments
 	ignored   []string
 	standIns  []core.StandIn
 	linked    refs.Scope
@@ -53,7 +57,7 @@ var actsOnADocument = map[string]string{
 // comment alone. The command reads that comment and replies on the issue or the document that holds
 // it, so such a reply has a call on the route of each, and the comment, once its caller is known to
 // read it, rules one out (errCallNotMade).
-func commandCallsOf(command string, given map[string]any) []commandCall {
+func commandCallsOf(command string, given goingtools.Arguments) []commandCall {
 	comment, bare := bareReply(command, given)
 	if !bare {
 		return []commandCall{commandCallOf(command, given)}
@@ -62,7 +66,7 @@ func commandCallsOf(command string, given map[string]any) []commandCall {
 	calls := make([]commandCall, len(holders))
 	for index, holder := range holders {
 		calls[index] = commandCallOf(command, given)
-		calls[index].arguments[holder] = calls[index].named(core.NamedTarget{Comment: comment, Holder: holder})
+		calls[index].send(holder, calls[index].named(core.NamedTarget{Comment: comment, Holder: holder}))
 	}
 	return calls
 }
@@ -70,7 +74,7 @@ func commandCallsOf(command string, given map[string]any) []commandCall {
 // bareReply is the comment that a call answers where the call names no place for the answer, the
 // one form in which the command takes a comment without its owner (isBareCommentReply in
 // packages/contracts).
-func bareReply(command string, given map[string]any) (string, bool) {
+func bareReply(command string, given goingtools.Arguments) (string, bool) {
 	if command != "dispatch_comment" {
 		return "", false
 	}
@@ -79,31 +83,30 @@ func bareReply(command string, given map[string]any) (string, bool) {
 			return "", false
 		}
 	}
-	comment, _ := given["reply_to"].(string)
-	return core.CommandUUID(comment)
+	return core.CommandUUID(given.Text("reply_to"))
 }
 
-func commandCallOf(command string, given map[string]any) commandCall {
+func commandCallOf(command string, given goingtools.Arguments) commandCall {
 	call := commandCall{arguments: maps.Clone(given)}
 	call.addLines(command)
 	call.takeOwner(command)
 	call.nameTargets(command)
 	for _, kind := range []string{"ask", "comment", "message"} {
 		if link, held := dispatchLink(call.text(kind)); held && link.Kind == kind {
-			call.arguments[kind] = link.ID
+			call.send(kind, link.ID)
 			call.linked = refs.Scope{IssueKey: link.IssueKey}
 			if link.Document != "" {
 				call.linked.Document = link.Project + "/" + link.Document
 			}
 		} else if id, respelled := canonicalUUIDSpelling(call.text(kind)); respelled {
-			call.arguments[kind] = id
+			call.send(kind, id)
 		}
 	}
 	switch command {
 	case "dispatch_issue_update":
 		for _, name := range []string{"parent", "repo", "due_date"} {
-			if call.arguments[name] == "" {
-				call.arguments[name] = nil
+			if string(call.arguments[name]) == `""` {
+				call.arguments[name] = json.RawMessage("null")
 			}
 		}
 		call.sendLinks()
@@ -112,25 +115,25 @@ func commandCallOf(command string, given map[string]any) commandCall {
 			delete(call.arguments, "reason")
 		}
 	case "dispatch_comment":
-		if targets, named := call.arguments["mentions"].([]any); named {
+		if targets, named := goingtools.ArgumentList[json.RawMessage](call.arguments["mentions"]); named {
 			call.arguments["mentions"] = eachAs("target", targets)
 		}
 		call.splitReply("reply_to", "comment", "reply_to_block")
 		call.splitReply("reply_to_ask", "ask", "reply_to_block")
 		ask := call.text("reply_to_ask")
 		if id, whole := core.CommandUUID(ask); whole {
-			call.arguments["reply_to_ask"] = id
+			call.send("reply_to_ask", id)
 		} else if mentions.IsIDPrefix(ask) {
-			call.arguments["reply_to_ask"] = call.unresolved("reply_to_ask",
-				"the command looks for a short id among the open asks of the issue or document: give the ask's whole id")
+			call.send("reply_to_ask", call.unresolved("reply_to_ask",
+				"the command looks for a short id among the open asks of the issue or document: give the ask's whole id"))
 		}
 	case "dispatch_message":
 		call.splitReply("in_reply_to", "message", "in_reply_to_block")
 		if link, held := dispatchLink(call.text("in_reply_to")); held && link.Kind == "message" {
-			call.arguments["in_reply_to"] = link.ID
+			call.send("in_reply_to", link.ID)
 		}
 		if id, whole := core.CommandUUID(call.text("in_reply_to")); whole {
-			call.arguments["in_reply_to"] = id
+			call.send("in_reply_to", id)
 		}
 	case "dispatch_result":
 		if _, named := call.arguments["role"]; named {
@@ -147,29 +150,28 @@ func commandCallOf(command string, given map[string]any) commandCall {
 
 func (call *commandCall) nameTargets(command string) {
 	if ref := call.text("issue"); strings.Contains(ref, "#") {
-		call.arguments["issue"] = call.named(core.NamedTarget{IssueRef: ref})
+		call.send("issue", call.named(core.NamedTarget{IssueRef: ref}))
 	}
 	name := call.text("artifact")
 	role, acts := actsOnADocument[command]
 	if name != "" || call.text("issue") != "" && role != "" {
-		call.arguments["artifact"] = call.document("artifact", name, role, acts)
+		call.send("artifact", call.document("artifact", name, role, acts))
 		if call.text("issue") == "" {
 			delete(call.arguments, "project")
 		} else if acts {
 			delete(call.arguments, "issue")
 		}
 	}
-	given, anchored := call.arguments["anchor"].(map[string]any)
+	anchor, anchored := goingtools.ArgumentObject(call.arguments["anchor"])
 	if !anchored {
 		return
 	}
-	anchor := maps.Clone(given)
-	call.arguments["anchor"] = anchor
 	if document, named := call.arguments["artifact"]; named {
 		anchor["artifact"] = document
-	} else if name, _ := anchor["artifact"].(string); name != "" {
-		anchor["artifact"] = call.document("anchor", name, "", false)
+	} else if name := anchor.Text("artifact"); name != "" {
+		anchor["artifact"] = goingtools.ArgumentString(call.document("anchor", name, "", false))
 	}
+	call.arguments["anchor"] = anchor.JSON()
 }
 
 func (call *commandCall) document(argument, name, role string, acts bool) string {
@@ -203,7 +205,7 @@ func (call *commandCall) takeOwner(command string) {
 		return
 	}
 	if command == "dispatch_artifact" || command == "dispatch_message" && strings.HasPrefix(call.text("in_reply_to"), "dispatch://") {
-		call.arguments["issue"] = call.standIn(core.StandIn{Pending: ownerNotNamedStep()})
+		call.send("issue", call.standIn(core.StandIn{Pending: ownerNotNamedStep()}))
 		return
 	}
 	if ref == "" {
@@ -219,8 +221,8 @@ func (call *commandCall) takeOwner(command string) {
 	for _, read := range []string{"ref", "issue", "project"} {
 		delete(call.arguments, read)
 	}
-	call.arguments[named] = call.unresolved("ref",
-		"the command reads the issue, the project and the document of the call from ref: name them themselves")
+	call.send(named, call.unresolved("ref",
+		"the command reads the issue, the project and the document of the call from ref: name them themselves"))
 }
 
 func ownerNotNamedStep() core.CapabilityStepAnswer {
@@ -235,14 +237,14 @@ var addedTo = map[string]string{"dispatch_comment": "body", "dispatch_message": 
 // and a rule on a blank text does not meet. A picture's line names the upload the command makes.
 func (call *commandCall) addLines(command string) {
 	member := addedTo[command]
-	given, sent := call.arguments[member].(string)
-	if !sent {
+	if goingtools.ArgumentKind(call.arguments[member]) != jsontext.KindString {
 		return
 	}
-	if images, _ := call.arguments["images"].([]any); len(images) > 0 {
-		call.arguments[member] = call.unresolved("images", "the command adds a line to the text for each picture, once it has uploaded it")
+	given := call.text(member)
+	if images, _ := goingtools.ArgumentList[json.RawMessage](call.arguments["images"]); len(images) > 0 {
+		call.send(member, call.unresolved("images", "the command adds a line to the text for each picture, once it has uploaded it"))
 	} else if ref := call.text("ref"); command == "dispatch_ask" && !strings.Contains(given, ref) {
-		call.arguments[member] = given + "\n\nRef: " + ref
+		call.send(member, given+"\n\nRef: "+ref)
 	}
 }
 
@@ -250,19 +252,19 @@ func (call *commandCall) addLines(command string) {
 // links the issue holds, which it reads first, and a close is judged on the pull requests of the
 // whole set, so these links alone decide no close.
 func (call *commandCall) sendLinks() {
-	links, named := call.arguments["external_links"].([]any)
-	if !named || len(links) == 0 {
+	links, _ := goingtools.ArgumentList[json.RawMessage](call.arguments["external_links"])
+	if len(links) == 0 {
 		return
 	}
-	seen := make(map[any]bool, len(links))
-	sent := make([]any, 0, len(links))
+	seen := make(map[string]bool, len(links))
+	sent := make([]json.RawMessage, 0, len(links))
 	for _, link := range links {
-		if !seen[link] {
-			seen[link], sent = true, append(sent, link)
+		if !seen[string(link)] {
+			seen[string(link)], sent = true, append(sent, link)
 		}
 	}
 	call.arguments["external_links"] = eachAs("url", sent)
-	if call.arguments["status"] == "done" {
+	if call.text("status") == "done" {
 		call.closing = new(inputNotResolvedStep("external_links",
 			"the command sends these links beside the ones the issue holds, and a close is judged on all of them: ask about the links and the close apart"))
 	}
@@ -273,12 +275,16 @@ func (call *commandCall) splitReply(argument, kind, block string) {
 	if !held || link.Kind != "block" || link.Item != kind || link.Pin != 0 {
 		return
 	}
-	call.arguments[argument], call.arguments[block] = link.ID, link.Block
+	call.send(argument, link.ID)
+	call.send(block, link.Block)
 }
 
 func (call *commandCall) text(argument string) string {
-	value, _ := call.arguments[argument].(string)
-	return value
+	return call.arguments.Text(argument)
+}
+
+func (call *commandCall) send(argument, value string) {
+	call.arguments[argument] = goingtools.ArgumentString(value)
 }
 
 func (call *commandCall) standIn(held core.StandIn) string {
@@ -295,12 +301,12 @@ func (call *commandCall) unresolved(argument, why string) string {
 	return call.standIn(core.StandIn{Pending: inputNotResolvedStep(argument, why)})
 }
 
-func eachAs(member string, values []any) []any {
-	sent := make([]any, len(values))
+func eachAs(member string, values []json.RawMessage) json.RawMessage {
+	sent := make([]json.RawMessage, len(values))
 	for index, value := range values {
-		sent[index] = map[string]any{member: value}
+		sent[index] = goingtools.Arguments{member: value}.JSON()
 	}
-	return sent
+	return goingtools.ArgumentArray(sent...)
 }
 
 // dispatchLink is what value names where all of it is one dispatch:// link. A reference in prose
@@ -439,7 +445,8 @@ func (s *server) documentNamed(ctx context.Context, q core.Queryer, target core.
 	case name == "":
 		err = q.QueryRow(ctx, planDocumentIDQuery, *owner.IssueKey).Scan(&id)
 	case core.IsDocumentID(name):
-		err = q.QueryRow(ctx, `select id::text from artifacts where `+core.ArtifactOwnerKey+` = $1 and id = $2::uuid`, owner.RefPrefix(), name).Scan(&id)
+		where, of := owner.Owned()
+		err = q.QueryRow(ctx, `select id::text from artifacts where `+where+` and id = $2::uuid`, of, name).Scan(&id)
 	default:
 		id, err = core.ResolveDocumentReferenceMatch(ctx, s.Server, q, owner, name,
 			func(slug string) (string, error) {
@@ -457,7 +464,7 @@ func (s *server) documentNamed(ctx context.Context, q core.Queryer, target core.
 // noneFor is nil for an answer that no row, or no one row, has the name. The lookups' own refusals
 // list the owner's documents, so no word of theirs goes into an answer.
 func noneFor(err error) error {
-	var refusal *core.ApiError
+	var refusal *apicode.Refused
 	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &refusal) {
 		return nil
 	}

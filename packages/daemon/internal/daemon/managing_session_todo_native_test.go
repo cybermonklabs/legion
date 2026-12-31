@@ -37,6 +37,10 @@ type nativeChildRig struct {
 func newNativeChildRig(t *testing.T) *nativeChildRig {
 	t.Helper()
 	rig := newChildArchitectRig(t)
+	// The native worker reads its own board (nativeStopBoard), so the outbox keeps the fake's own
+	// Dispatch here: on the child-architect board too, the child would have two histories.
+	rig.dispatch.issueRow, rig.dispatch.statusWritten = nil, nil
+	rig.runner.dispatch = rig.dispatch
 	board := &nativeStopBoard{events: map[int64]json.RawMessage{}, children: map[string][]dispatch.IssueSummary{}}
 	return &nativeChildRig{childArchitectRig: rig, board: board, queue: nativeStopQueue(t, rig.pool, rig.records, board, rig.handlers...)}
 }
@@ -59,7 +63,7 @@ func (r *nativeChildRig) deliver(seq int64, event json.RawMessage, status string
 	r.dispatch.issue = childAt(status, revision)
 	snapshot := dispatch.WorkflowSnapshot{Issue: doorChild, Project: "LEGION", Open: status != record.DoneStatus, Status: status,
 		Revision: revision, Parent: &dispatch.WorkflowTaskReference{Issue: doorRoot, TaskKey: "default/child"}}
-	if _, err := r.queue.applyLifecycle(r.t.Context(), snapshot, nativeLifecycleHint(doorChild, seq)); err != nil {
+	if _, err := r.queue.applyLifecycle(r.t.Context(), snapshot, nativeLifecycleHint(doorChild, seq), r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("the native worker's apply of %s at %d: %v", doorChild, seq, err)
 	}
 	r.drain()
@@ -104,6 +108,52 @@ func TestANativeManagingSessionsTodoReentersTheChildItParkedOnce(t *testing.T) {
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Done || got.Status != "backlog" || got.Generation != again.Generation {
 		t.Fatalf("the todo at 4 read again after the park at 5 moved the child to %s/%s at generation %d, want it parked at generation %d",
 			got.Phase, got.Status, got.Generation, again.Generation)
+	}
+}
+
+// TestANativeManagingSessionsTodoReleasesAChildNoTaskBinds: a parent whose plan names no role binds
+// none of its children to a task, so Dispatch's workflow read of such a child names no parent task.
+// The managing session's todo of that child reaches the workflow all the same, through the native
+// issue worker: the child enters its parent's tree, as a child a task binds does. Only the todo's
+// own event names that parent, so a person's later move of the child to another parent, or off any
+// parent, supersedes the todo, and the child does not enter the old parent's tree; a later title
+// edit is the control that a later revision alone supersedes nothing.
+func TestANativeManagingSessionsTodoReleasesAChildNoTaskBinds(t *testing.T) {
+	t.Parallel()
+	later := func(parent any, changed string) json.RawMessage {
+		return nativeStatusMove(doorChild, 3, nativePerson, "todo", map[string]any{"parent": parent, "rank": "V", "labels": []string{},
+			"changed": []string{changed}})
+	}
+	for _, tc := range []struct {
+		name   string
+		later  json.RawMessage
+		enters bool
+	}{
+		{name: "read at its own revision", enters: true},
+		{name: "control: a person's later title edit", later: later(doorRoot, "title"), enters: true},
+		{name: "a person's later move of the child under another parent", later: later("LEGION-900", "parent")},
+		{name: "a person's later move of the child off any parent", later: later(nil, "parent")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newNativeChildRig(t)
+			rig.board.events[1002] = nativeChildMove(2, doorRootArchitect, "todo", "")
+			revision := int64(2)
+			if tc.later != nil {
+				rig.board.events[1003], revision = tc.later, 3
+			}
+			rig.dispatch.issue = childAt("todo", revision)
+			unbound := dispatch.WorkflowSnapshot{Issue: doorChild, Project: "LEGION", Open: true, Status: "todo", Revision: revision}
+			if _, err := rig.queue.applyLifecycle(t.Context(), unbound, nativeLifecycleHint(doorChild, 2), rig.queue.work.dispatch.IssueEvent); err != nil {
+				t.Fatalf("the native worker's apply of %s at 2: %v", doorChild, err)
+			}
+			rig.drain()
+			got := readIssue(t, rig.pool, doorChild)
+			if entered := got != nil && record.InWorkflow(*got) && got.Tree == doorRoot; entered != tc.enters {
+				t.Fatalf("the managing session's todo of a child no task binds, %s, left it %+v; want it in %s's tree: %t",
+					tc.name, got, doorRoot, tc.enters)
+			}
+		})
 	}
 }
 

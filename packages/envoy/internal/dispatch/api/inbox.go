@@ -2,24 +2,24 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 type inboxAskKey struct {
@@ -51,20 +51,8 @@ type inboxApprovalDocumentKey struct {
 	Slug       string `json:"slug,omitempty"`
 }
 
-var inboxApprovalKeysSQL = `case when a.approval is not null then jsonb_build_object(
-	'artifact_id', a.approval->'artifact_id',
-	'version', a.approval->'version',
-	'documents', ` + approvalDocumentSlugsSQL("a.approval", inboxsql.AskOwnerProject, `jsonb_build_object(
-		'artifact_id', requested.document->'artifact_id', 'version', requested.document->'version')`) + `
-) end`
-
 func approvalDocumentSlugsSQL(approval, project, document string) string {
-	return `(select coalesce(jsonb_agg(` + document + ` || jsonb_strip_nulls(jsonb_build_object('slug', d.slug))
-			order by requested.position), '[]'::jsonb)
-		from jsonb_array_elements(coalesce(` + approval + `->'documents', jsonb_build_array(` + approval + `)))
-			with ordinality as requested(document, position)
-		left join artifacts d on d.id = ` + store.CastableUUID(`requested.document->>'artifact_id'`) + `
-			and d.project_key = ` + project + `)`
+	return asks.ApprovalDocumentSlugsSQL(approval, project, document)
 }
 
 type askProjectScope struct {
@@ -101,9 +89,10 @@ func inboxAskKind(kind string) (string, error) {
 
 type inboxFilters struct {
 	askProjectScope
-	assigneeMode, assigneeLogin string
-	kind, waitingOn             string
-	keys, confirmEmpty          bool
+	assignee           *string
+	unassigned         bool
+	kind, waitingOn    string
+	keys, confirmEmpty bool
 }
 
 func (filters inboxFilters) narrowed() bool {
@@ -140,75 +129,16 @@ func (s *server) inboxFilters(r *http.Request, query url.Values, caller model.Ac
 	if err != nil {
 		return filters, err
 	}
-	filters.assigneeMode, filters.assigneeLogin, err = s.InboxAssigneeFilter(r.Context(), query.Get("assignee"), caller)
+	filters.assignee, filters.unassigned, err = s.InboxAssigneeFilter(r.Context(), query.Get("assignee"), caller)
 	return filters, err
 }
 
-func inboxRowsQuery(atCut bool) string {
-	return inboxListStatement(atCut, false, false)
-}
-
-func inboxListStatement(atCut, keys, narrowed bool) string {
-	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
-	scopeParam := 5
-	if !atCut {
-		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
-		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $5`
-		scopeParam = 6
+func (filters inboxFilters) waiting() asks.WaitingFilter {
+	return asks.WaitingFilter{
+		Projects: filters.Project, ExcludeProjects: filters.ExcludeProject,
+		Assignee: filters.assignee, Unassigned: filters.unassigned,
+		Kind: filters.kind, Turn: filters.waitingOn, ExcludeQuestionPrefix: filters.ExcludeQuestionPrefix,
 	}
-	if keys {
-		scopeParam = 4
-	}
-	listed := inboxsql.InboxListedAsks("$1", core.InboxViewer)
-	waitingFilter := ""
-	if narrowed {
-		included := "$" + strconv.Itoa(scopeParam+1)
-		excluded := "$" + strconv.Itoa(scopeParam+2)
-		kind := "$" + strconv.Itoa(scopeParam+3)
-		waiting := "$" + strconv.Itoa(scopeParam+4)
-		prefix := "$" + strconv.Itoa(scopeParam+5)
-		listed += ` and ` + askProjectScopePredicate(inboxsql.AskOwnerProject, included, excluded) + `
-			and (` + kind + ` = '' or a.kind = ` + kind + `)
-			and (` + prefix + ` = '' or a.kind <> 'question' or not starts_with(a.question, ` + prefix + `))`
-		waitingFilter = `and (` + waiting + ` = '' or ` + inboxsql.WaitingOnExpression + ` = ` + waiting + `)`
-	}
-	orderTurn := "waiting_on"
-	columns := inboxsql.AskReadColumns + `,
-		i.key, i.title, i.status::text, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
-		ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `, ` + core.AskReaderScopeColumn(scopeParam)
-	from := inboxsql.AskReadFrom + "\n" + refs.IssuePriorityJoin + snoozeJoin
-	if keys {
-		orderTurn = inboxsql.WaitingOnExpression
-		revision := "0"
-		from = inboxsql.AskReadFrom + "\n" + refs.IssuePriorityJoin
-		if atCut {
-			waitingFilter += ` and ($2 = '' or ` + inboxsql.AskedOfPersonExpression + ` is not null)`
-		} else {
-			revision = "coalesce(parts.revision, 0)"
-			from += ` left join ask_block_state parts on parts.ask_id = a.id`
-		}
-		columns = `a.id::text, a.issue_key, a.artifact_id::text,
-			case when a.kind = 'question' then coalesce(ar.slug, ba.slug, aa.slug, '') else '' end,
-			coalesce(` + inboxsql.AskOwnerProject + `, ''), a.kind, a.created_at, a.edited_at, ` + revision + `, ` + inboxApprovalKeysSQL
-	}
-	return `
-		with recursive ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$4") + ` as arg), subjects as (
-			select distinct i.key
-			from asks a
-			join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
-			where ` + listed + `
-		), ` + refs.IssuePriorityTerms + `
-		select ` + columns + `
-		` + from + `
-		where ` + listed + `
-		  and ($2 = ''
-		       or ($2 = 'unassigned' and ` + inboxsql.AskedOfPersonExpression + ` is null)
-		       or ($2 = 'login' and ` + inboxsql.AskedOfPersonExpression + ` = $3))
-		` + waitingFilter + `
-		order by ` + refs.IssuePriorityResolved + ` asc nulls last, ` + orderTurn + ` desc,
-		         coalesce(lr.created_at, a.created_at) desc, a.id desc
-	`
 }
 
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
@@ -228,25 +158,24 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if filters.keys {
-		asks, err := s.readInboxKeys(ctx, caller, credential, filters)
+		keys, err := s.readInboxKeys(ctx, credential, filters.waiting())
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		writeInboxResult(w, asks, filters.confirmEmpty)
+		writeInboxResult(w, keys, filters.confirmEmpty)
 		return
 	}
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	reader := s.ReadDisplayTrees(ctx, trees)
-	reads, err := s.readInboxAsks(ctx, caller, credential, filters, trees, reader)
+	asks, err := s.readInboxAsks(ctx, caller, credential, filters, trees, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	asks := core.ShapeInboxAsks(reads, func(*core.AskReach) {}, reader)
 	reader.Resolve()
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		at := core.ElementsOf("")
+		at := asof.ElementsOf("")
 		for index := range asks {
 			core.LeaveOutInboxEntryAtTheCut(ctx, asks[index].ApprovalGate, at(index))
 		}
@@ -270,117 +199,81 @@ func writeInboxResult[T any](w http.ResponseWriter, asks []T, confirmEmpty bool)
 	core.WriteJSON(w, http.StatusOK, asks)
 }
 
-func inboxArguments(atCut, keys bool, caller model.Actor, credential []byte, filters inboxFilters) []any {
-	var project string
-	if len(filters.Project) == 1 {
-		project = filters.Project[0]
-	}
-	args := []any{project, filters.assigneeMode, filters.assigneeLogin, string(credential), caller.ID}
-	if atCut || keys {
-		args = args[:4]
-	}
-	if !keys {
-		args = append(args, refs.VisibilityArg(caller))
-	}
-	if filters.narrowed() {
-		args = append(args, filters.Project, filters.ExcludeProject, filters.kind, filters.waitingOn, filters.ExcludeQuestionPrefix)
-	}
-	return args
-}
-
-func (s *server) readInboxKeys(ctx context.Context, caller model.Actor, credential []byte, filters inboxFilters) ([]inboxAskKey, error) {
-	_, atCut := asof.CutFrom(ctx)
-	rows, err := s.Deps.Store.Pool.Query(ctx, inboxListStatement(atCut, true, filters.narrowed()), inboxArguments(atCut, true, caller, credential, filters)...)
+func (s *server) readInboxKeys(ctx context.Context, credential []byte, waiting asks.WaitingFilter) ([]inboxAskKey, error) {
+	keys, err := s.AskReads().ReadWaitingKeys(ctx, credential, waiting)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (inboxAskKey, error) {
-		var ask inboxAskKey
-		var editedAt *time.Time
-		if err := row.Scan(&ask.ID, &ask.IssueKey, &ask.ArtifactID, &ask.ArtifactSlug, &ask.Project, &ask.Kind,
-			&ask.CreatedAt, &editedAt, &ask.Revision, &ask.Approval); err != nil {
-			return inboxAskKey{}, err
+	result := make([]inboxAskKey, len(keys))
+	for index, key := range keys {
+		ask := inboxAskKey{
+			ID: key.ID, IssueKey: key.IssueKey, ArtifactID: key.ArtifactID, ArtifactSlug: key.ArtifactSlug,
+			Project: key.Project, Kind: key.Kind, CreatedAt: key.CreatedAt.UTC(), Revision: key.Revision,
 		}
-		ask.CreatedAt = ask.CreatedAt.UTC()
-		if editedAt != nil {
-			ask.EditedAt = new(core.TimestampValue(*editedAt))
+		if key.EditedAt != nil {
+			ask.EditedAt = new(apiform.Timestamp(*key.EditedAt))
 		}
-		return ask, nil
-	})
+		if key.Approval != nil {
+			if err := json.Unmarshal(key.Approval, &ask.Approval); err != nil {
+				return nil, err
+			}
+		}
+		result[index] = ask
+	}
+	return result, nil
 }
 
-func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, filters inboxFilters, trees bool, reader *core.DisplayTreeReader) ([]core.InboxAskRead, error) {
-	_, atCut := asof.CutFrom(ctx)
-	args := inboxArguments(atCut, false, caller, credential, filters)
-	statement := inboxRowsQuery(atCut)
-	if filters.narrowed() {
-		statement = inboxListStatement(atCut, false, true)
-	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var b pgx.Batch
-	asks := []core.InboxAsk{}
-	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
-		for rows.Next() {
-			var scope *string
-			ask, err := core.ScanInboxAsk(rows, &scope)
-			if err != nil {
-				return err
-			}
-			if atCut && filters.assigneeMode != "" && ask.WaitingOnPerson == "" {
-				continue
-			}
-			ask.Scope = model.ScopeNamed(scope)
-			asks = append(asks, ask)
-		}
-		return rows.Err()
-	})
-	if err := s.SendStage(ctx, tx, &b).Close(); err != nil {
-		return nil, err
-	}
-	askPointers := make([]*model.Ask, len(asks))
-	var issueKeys []string
-	for index := range asks {
-		askPointers[index] = &asks[index].Ask
-		if issue := asks[index].Issue; issue != nil && !filters.narrowed() {
-			issueKeys = append(issueKeys, issue.Key)
-		}
-	}
-	var threads core.ListedAskThreadRows
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, filters inboxFilters, trees bool, reader *texttrees.Reader) ([]core.InboxAsk, error) {
+	at := asof.ElementsOf("")
 	var gates map[string][]displaymodel.ApprovalGateLine
-	if len(asks) != 0 {
-		ids := core.DistinctAskIDs(askPointers)
-		var details pgx.Batch
-		apply := core.QueueAskListDetails(ctx, &details, caller, ids, &threads, trees)
+	uses, waiting := s.AskUses(), asks.WaitingFiltered(credential, filters.waiting())
+	shown, err := uses.Snapshot(ctx, func(tx pgx.Tx, withoutRoutes bool) (asking.Shown, error) {
+		gates = nil
+		show := asking.Showing{
+			Threads: true, AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" }, Trees: trees, WithoutRoutes: withoutRoutes,
+		}
 		if !filters.narrowed() {
-			gates = core.QueueApprovalGates(ctx, &details, issueKeys)
+			show.Beside = func(b *pgx.Batch, answer *asks.Answer) {
+				var issueKeys []string
+				for _, ask := range answer.Asks {
+					if ask.Issue != nil {
+						issueKeys = append(issueKeys, ask.Issue.Key)
+					}
+				}
+				gates = core.QueueApprovalGates(ctx, b, issueKeys)
+			}
 		}
-		if err := s.SendStage(ctx, tx, &details).Close(); err != nil {
-			return nil, err
-		}
-		if err := apply(askPointers); err != nil {
-			return nil, err
-		}
-		if err := s.CompleteListedAskThreads(ctx, tx, caller, ids, &threads, trees); err != nil {
-			return nil, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil && !threads.Routes.Failed() {
+		return uses.Show(ctx, tx, asks.Reader{Who: caller, Snoozes: caller.ID}, waiting, show)
+	})
+	if err != nil {
 		return nil, err
 	}
-	threads.Routes.Resolve(ctx, s.Server)
 	for _, gate := range gates {
 		core.RegisterApprovalGateTrees(reader, gate)
 	}
-	reads := make([]core.InboxAskRead, len(asks))
-	for index := range asks {
-		if issue := asks[index].Issue; issue != nil {
-			asks[index].ApprovalGate = gates[issue.Key]
+	reads := make([]core.InboxAskRead, len(shown.Asks))
+	for index, read := range shown.Asks {
+		ask := inboxAskOf(read)
+		if ask.Issue != nil {
+			ask.ApprovalGate = gates[ask.Issue.Key]
 		}
-		reads[index] = core.InboxAskRead{Ask: asks[index], Thread: threads.Parts(asks[index].ID)}
+		reads[index] = core.InboxAskRead{Ask: ask, Thread: shown.Threads.Of(ask.ID)}
 	}
-	return reads, nil
+	return core.ShapeInboxAsks(reads, func(reach *displaymodel.AskReach) { shown.Threads.GiveReach(ctx, reach) }, reader), nil
+}
+
+func inboxAskOf(read asks.Shown) core.InboxAsk {
+	var ask core.InboxAsk
+	ask.Ask, ask.LastReply = read.Wire(), read.LastReply
+	if read.SnoozedUntil != nil {
+		ask.SnoozedUntil = new(apiform.Timestamp(*read.SnoozedUntil))
+	}
+	if issue := read.Issue; issue != nil {
+		ask.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Status: issue.Status, Assignee: issue.Assignee}
+		ask.Priority, ask.ResolvedPriority, ask.PriorityFrom = issue.Priority, issue.ResolvedPriority, issue.PriorityFrom
+	}
+	if read.Document != nil {
+		ask.Document = new(displaymodel.InboxDocument(*read.Document))
+	}
+	return ask
 }

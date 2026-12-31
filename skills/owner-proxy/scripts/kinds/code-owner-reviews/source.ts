@@ -61,8 +61,7 @@ export function createReviewSource({
       const repositoryLists = checkpointRepositoryLists(search.repositoryLists, true);
       const continueQueries =
         search.unread.size > 0 || search.cursors.size > 0 || repositoryLists.pending;
-      const resumable =
-        pending.size > 0 || search.cursors.size > 0 || search.deadline || repositoryLists.pending;
+      const resumable = pending.size > 0 || continueQueries || search.deadline;
       const paused = resumable || failures.length > 0;
       const populationCount = previouslyFound + items.length;
       if (!resumable && failures.length && !items.length)
@@ -98,7 +97,7 @@ export function createReviewSource({
                     repository_lists: repositoryLists.continuation,
                   }),
                 arrival_history: Object.fromEntries(history),
-                completed: continueQueries ? [...search.completed] : [],
+                completed: search.deadline && continueQueries ? [...search.completed] : [],
                 ...(continueQueries &&
                   search.overflowed.size > 0 && {
                     overflowed: [...search.overflowed],

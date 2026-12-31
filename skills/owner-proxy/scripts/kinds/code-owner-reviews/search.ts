@@ -58,12 +58,19 @@ async function searchQueries(
           const overflow = repository === undefined && count > 1_000;
           if (
             !Array.isArray(rows) ||
-            (!overflow &&
-              (field(body, "incomplete_results") !== false ||
-                count > 1_000 ||
-                (cursor && cursor.count !== count)))
+            (!overflow && (field(body, "incomplete_results") !== false || count > 1_000))
           )
             throw new Error("GitHub review search returned incomplete or changing results");
+          if (!overflow && cursor && cursor.count !== count) {
+            const error = new Error(
+              `GitHub review search result count changed from ${cursor.count} to ${count}`
+            );
+            progress.cursors.delete(query);
+            observeGitHubReadFailure(scope.observeGitHubRead, path, query, error);
+            recordReviewReadFailure(progress, query, error);
+            progress.unread.add(query);
+            return undefined;
+          }
           const consumed = (cursor?.consumed ?? 0) + rows.length;
           if (!overflow && next && (next !== String(page + 1) || !rows.length || consumed >= count))
             throw new Error("GitHub review search returned an invalid next page");

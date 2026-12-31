@@ -22,14 +22,30 @@ const opt = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undef
 const comments = ${JSON.stringify(comments)};
 const artifacts = ${JSON.stringify(artifacts)};
 const reply = (row) => console.log(JSON.stringify(row));
+const scenario = process.env.FIXTURE_CASE;
+const knownCommit = scenario.startsWith("known-commit-");
+const directCommit = scenario.startsWith("typed-commit-");
+const original = (body) => body.body.startsWith("Owner proxy reported missed_event ");
 const rows = existsSync(journal) ? readFileSync(journal, "utf8").trimEnd().split("\\n").map(JSON.parse) : [];
 if (command === "api" && (opt("--method") ?? "GET") === "GET") {
   const path = opt("--path");
   appendFileSync(journal, JSON.stringify({ method: "GET", path }) + "\\n");
-  const visible = process.env.FIXTURE_PHASE === "later" && process.env.FIXTURE_CASE !== "expired-missing";
+  const phase = process.env.FIXTURE_PHASE;
+  const visible = ["later", "confirmed"].includes(phase) && scenario !== "expired-missing";
   const stored = rows.find((row) => row.method === "POST" && row.path === artifacts);
   if (path === comments) {
-    reply(visible ? rows.filter((row) => row.method === "POST" && row.path === comments && !row.replay).map(({ id, body }) => ({ id, ...body })) : []);
+    const wrongAuthor = (!visible && scenario === "known-commit-wrong-author") ||
+      (directCommit && phase !== "confirmed");
+    reply(visible || wrongAuthor ? rows
+      .filter((row) => row.method === "POST" && row.path === comments && !row.replay)
+      .map(({ id, body }) => ({
+        id, body: body.body, issue_key: "FIXTURE-9", artifact_id: null,
+        author: {
+          ...body.actor,
+          id: wrongAuthor && original(body) ? ${JSON.stringify(second)} : body.actor.id,
+          proven: true,
+        },
+      })) : []);
   } else if (path.startsWith(artifacts + "/owner-proxy-record-")) {
     if (visible && stored) reply({ id: stored.id, kind: "doc", name: stored.body.name });
     else { console.error("ARTIFACT_NOT_FOUND: fixture does not expose the document yet"); process.exitCode = 1; }
@@ -54,7 +70,18 @@ if (command === "api" && (opt("--method") ?? "GET") === "GET") {
   const id = replay?.id ?? "receipt-" + (previous.length + 1);
   appendFileSync(journal, JSON.stringify({ method: "POST", path, body, key, id, replay: !!replay }) + "\\n");
   if (replay && JSON.stringify(replay.body) !== JSON.stringify(body)) throw Error("The key was reused with a different request body");
-  if (previous.length === 0 && process.env.FIXTURE_CASE !== "budget") {
+  if (directCommit && path === comments && original(body) &&
+      (scenario === "typed-commit-created" || replay)) {
+    reply({
+      status: replay ? "replayed" : "created",
+      receipt: {
+        id, body: body.body, issue_key: "FIXTURE-9", artifact_id: null,
+        author: { kind: "session", id: ${JSON.stringify(second)}, proven: true },
+      },
+    });
+  } else if (knownCommit && path === comments && original(body)) {
+    reply({ status: "committed_no_receipt" });
+  } else if (previous.length === 0 && scenario !== "budget") {
     console.error("The create committed before the response was lost");
     process.exitCode = 1;
   } else if (process.env.FIXTURE_CASE === "committed") {
@@ -76,6 +103,7 @@ import { openLedger } from ${JSON.stringify(`${lib}ledger.ts`)};
 import { newEntry } from ${JSON.stringify(`${lib}entry.ts`)};
 import { sendFailure } from ${JSON.stringify(`${lib}failure-delivery.ts`)};
 import { deliverFailure, reportUsingLedger } from ${JSON.stringify(`${lib}failure-report.ts`)};
+import { runReportPath } from ${JSON.stringify(`${lib}run-report-file.ts`)};
 import { pendingReports, retryWakeReports, sendWakeReport } from ${JSON.stringify(`${lib}wake-reports.ts`)};
 import { WakeState } from ${JSON.stringify(`${lib}wake-state.ts`)};
 const scenario = process.env.FIXTURE_CASE;
@@ -148,7 +176,24 @@ if (scenario === "artifact") {
     config.owner.email = "replacement@example.com";
   }
   const after = saved && await reportUsingLedger(config, saved.failure, undefined, ledger, saved.previous, saved.retryOf);
-  console.log(JSON.stringify({ before, after, saved }));
+  if (scenario.startsWith("typed-commit-")) {
+    const original = [...pendingReports(await ledger.readDays())].find(({ failure }) => failure.type === "missed_event");
+    process.env.FIXTURE_PHASE = "confirmed";
+    const recovered = original && await reportUsingLedger(
+      config, original.failure, undefined, ledger, original.previous, original.retryOf
+    );
+    const entries = async (path) => {
+      const file = Bun.file(path);
+      return await file.exists() ? (await file.text()).trim().split("\\n").filter(Boolean).map(JSON.parse) : [];
+    };
+    console.log(JSON.stringify({
+      before, after, recovered,
+      createJournal: await entries(runReportPath() + ".dispatch-creates.jsonl"),
+      reportJournal: await entries(runReportPath()),
+    }));
+  } else {
+    console.log(JSON.stringify({ before, after, saved }));
+  }
 }
 `;
 
@@ -200,6 +245,9 @@ function run(scenario: string) {
     return { ...JSON.parse(result.stdout.toString()), requests: requests() } as {
       before: unknown;
       after?: unknown;
+      recovered?: unknown;
+      createJournal?: { type: string; key: string }[];
+      reportJournal?: { type: string; state?: string; failure_key?: string }[];
       unrelated?: unknown;
       expired?: unknown;
       saved?: unknown;
@@ -310,6 +358,66 @@ test.each(["committed", "in-flight"])(
         ? { ownerDelivered: true, ownerReceipt: "receipt-1", pending: [] }
         : { ownerDelivered: false, pending: ["owner"] }
     );
+  }
+);
+
+test.each(["known-commit-missing", "known-commit-wrong-author"])(
+  "a known commit retries only read-back and confirms the original author (%s)",
+  (scenario) => {
+    const { after, before, requests } = run(scenario);
+    expect(before).toMatchObject({ ownerDelivered: false, pending: ["owner"] });
+    const original = requests.filter(
+      ({ method, body }) =>
+        method === "POST" && body?.body?.startsWith("Owner proxy reported missed_event ")
+    );
+    expect(original).toHaveLength(1);
+    expect(original[0]?.key).toBeTruthy();
+    expect(original[0]?.body?.actor).toEqual({ kind: "session", id: first });
+    expect(
+      requests.filter(({ method, path }) => method === "GET" && path === comments)
+    ).toHaveLength(2);
+    expect(after).toMatchObject({ ownerDelivered: true, ownerReceipt: "receipt-1", pending: [] });
+  }
+);
+
+test.each(["created", "replayed"] as const)(
+  "a typed %s with the wrong author records the commit before read-back",
+  (status) => {
+    const { before, after, recovered, requests, createJournal, reportJournal } = run(
+      `typed-commit-${status}`
+    );
+    const posts = requests.filter(({ method }) => method === "POST");
+    const original = posts.filter(({ body }) =>
+      body?.body?.startsWith("Owner proxy reported missed_event ")
+    );
+    expect(original).toHaveLength(status === "created" ? 1 : 2);
+    expect(original[0]?.key).toBeTruthy();
+    if (status === "replayed") expectSingleCreateAcrossRetry(original);
+    expect(status === "created" ? before : after).toMatchObject({
+      ownerDelivered: false,
+      receiptUnknown: true,
+      pending: ["owner"],
+    });
+    expect(after).toMatchObject({ ownerDelivered: false, pending: ["owner"] });
+    expect(recovered).toMatchObject({ ownerDelivered: true, ownerReceipt: "receipt-1", pending: [] });
+    expect(
+      createJournal?.filter(
+        (row) => row.type === "dispatch_create_committed" && row.key === original[0]?.key
+      )
+    ).toHaveLength(1);
+    expect(reportJournal?.filter(({ state }) => state === "committed_unattributed")).toMatchObject([
+      {
+        type: "report",
+        failure_type: "dispatch_committed_unattributed",
+        failure_key: original[0]?.key,
+        failure_item: item,
+      },
+    ]);
+    const notices = posts.filter(({ body }) =>
+      body?.body?.startsWith(`Dispatch committed the create for ${item}`)
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.key).not.toBe(original[0]?.key);
   }
 );
 

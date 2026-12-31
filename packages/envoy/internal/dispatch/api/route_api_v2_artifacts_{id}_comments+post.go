@@ -1,9 +1,9 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -17,14 +17,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 " +
 			"INVALID_COMMENT for an empty body on a comment that carries no suggestion, 400 CAP_EXCEEDED " +
 			"past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, " +
-			"404 ARTIFACT_NOT_FOUND. " + core.ReplyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
+			"404 ARTIFACT_NOT_FOUND. " + core.CommentQuoteDescription(),
 		Handler:  (&server{Server: s}).createArtifactCommentV2,
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
-		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: core.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
-		IDs:      v2DocumentIDs(),
-		Replay:   core.ReplayRecovered(s, s.ReplayComment),
-		Refusals: core.CommentWriteRefusals(projectDocumentRefusals()...),
+		IDs:         v2DocumentIDs(),
+		Replay:      core.ReplayRecovered(s, s.ReplayComment),
+		Refusals:    core.CommentWriteRefusals(projectDocumentRefusals(core.AnchorDocumentMissingRefusal)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

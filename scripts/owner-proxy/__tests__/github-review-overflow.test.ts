@@ -8,6 +8,7 @@ import type {
 } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import type { ProxyFailure } from "../../../skills/owner-proxy/scripts/lib/failure-report.ts";
+import { field } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { withWakeDeadline } from "../../../skills/owner-proxy/scripts/lib/wake-deadline.ts";
 import {
   runWake,
@@ -312,6 +313,100 @@ test("an organization search with exactly 1000 matches keeps its next page witho
     direct,
   ]);
 });
+
+for (const reconcile of [false, true]) {
+  const lane = reconcile ? "full reconciliation" : "periodic discovery";
+  const direct = search("org:example");
+  const later = `${direct}&page=2`;
+  const firstPull = pullRoutes(firstRepo, 23, false, false);
+
+  test(`${lane} restarts a review search whose result count changed at the saved page`, () =>
+    withWake(kind, async (wake) => {
+      const initial = routedRead({
+        [direct]: searchPage(2, [match(firstRepo, 23)], later),
+        [later]: new Response(null, { status: 503 }),
+        ...firstPull,
+      });
+      const first = await wake(reviews(initial.read), firstWake, reconcile);
+      expect(first.sources[kind]).toMatchObject({
+        ok: true,
+        count: 0,
+        partial: {
+          continuation: {
+            cursors: {
+              "is:pr is:open org:example review-requested:reviewer": { count: 2, page: 2 },
+            },
+          },
+        },
+      });
+
+      const changedPage = searchPage(3, [match(secondRepo, 24), match(firstRepo, 25)]);
+      const changed = routedRead({ [later]: changedPage });
+      const second = await wake(reviews(changed.read), secondWake, reconcile);
+      expect(changed.calls).toEqual([later]);
+      expect(field(second.sources[kind]?.partial?.continuation, "cursors")).toEqual({});
+      expect(second.sources[kind]).toMatchObject({
+        ok: true,
+        count: 0,
+        partial: { failures: [expect.stringMatching(/count changed/)] },
+      });
+      expect(second.work).toEqual([]);
+
+      const fresh = routedRead({
+        [direct]: searchPage(3, [match(firstRepo, 23)], later),
+        [later]: changedPage,
+        ...pullRoutes(secondRepo, 24),
+        ...pullRoutes(firstRepo, 25),
+      });
+      const third = await wake(reviews(fresh.read), "2026-01-04T10:20:00.000Z", reconcile);
+      expect(fresh.calls.filter((path) => path.startsWith("/search/"))).toEqual([direct, later]);
+      expect(third.sources[kind]).toMatchObject({ ok: true, count: 2 });
+      expect(third.sources[kind]).not.toHaveProperty("partial");
+      expect(third.work.map(({ item }) => item).sort()).toEqual([secondItem, teamItem]);
+    }));
+
+  test(`${lane} refreshes a completed sibling while the saved review search page fails again`, () =>
+    withWake(kind, async (wake) => {
+      const teamSearch = search("org:example", "team-review-requested:example/reviewers");
+      const active = {
+        ...scope,
+        config: { ...config, github: { ...github, teams: ["example/reviewers"] } },
+      };
+      const initial = routedRead({
+        [direct]: searchPage(2, [match(firstRepo, 23)], later),
+        [later]: new Response(null, { status: 503 }),
+        [teamSearch]: searchPage(0, []),
+        ...firstPull,
+      });
+      const first = await wake(reviews(initial.read, active), firstWake, reconcile);
+      expect(initial.calls.filter((path) => path.startsWith("/search/"))).toEqual([
+        direct,
+        teamSearch,
+        later,
+      ]);
+      expect(first.sources[kind]).toMatchObject({
+        ok: true,
+        count: 0,
+        partial: {
+          continuation: {
+            cursors: {
+              "is:pr is:open org:example review-requested:reviewer": { count: 2, page: 2 },
+            },
+          },
+        },
+      });
+
+      const next = routedRead({
+        [later]: new Response(null, { status: 503 }),
+        [teamSearch]: searchPage(1, [match(firstRepo, 25)]),
+        ...pullRoutes(firstRepo, 25, true),
+      });
+      const second = await wake(reviews(next.read, active), secondWake, reconcile);
+      expect(next.calls.filter((path) => path.startsWith("/search/"))).toEqual([later, teamSearch]);
+      expect(second.sources[kind]).toMatchObject({ ok: true, count: 1, partial: expect.any(Object) });
+      expect(second.work.map(({ item }) => item)).toEqual([teamItem]);
+    }));
+}
 
 async function withInFlightCutoff(
   preceding: string,
