@@ -793,6 +793,9 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 	stop = core.AuthTimeOf(ctx).Span()
 	launch, err := readReportSubmissionLaunch(ctx, pool, target, int64(input.Launch))
 	stop()
+	if errors.Is(err, errReportMissing) {
+		err = missingReport(ctx, writer, project)
+	}
 	if err != nil {
 		return err
 	}
@@ -803,6 +806,13 @@ func (s *server) checkRunReportKeyCaller(r *http.Request, writer core.IssueWrite
 		return errReportWriteRoute
 	}
 	return nil
+}
+
+func missingReport(ctx context.Context, writer core.IssueWriter, project string) error {
+	if core.ProjectSeen(ctx)(project) || writer.ProvesProjectDaemon(project) {
+		return errReportMissing
+	}
+	return core.ErrReportSession
 }
 
 func readReportProject(ctx context.Context, q store.Queryer, issue string) (string, error) {
@@ -1335,7 +1345,7 @@ func (s *server) readRunReport(w http.ResponseWriter, r *http.Request, point cor
 		receipt, err = workflowstore.ReadRunReport(ctx, pool, target.Issue, target.Run, target.Receipt)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = errReportMissing
+		err = missingReport(ctx, writer, project)
 	}
 	if err == nil {
 		if replay {
