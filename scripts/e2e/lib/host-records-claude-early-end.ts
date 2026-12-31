@@ -3090,16 +3090,17 @@ const linesOf = ({ model }: Scenarios, words: string, since: number): Json[] =>
 /**
  * A person's message waits in Claude Code's queue while the agent's tool runs. The plugin's server dies meanwhile, the tool ends, and
  * the person starts the server again. The new server does not know the name that the message's line asks it to save, so the plugin refuses that line.
- * The agent reads the message once. If a Stop ends the turn while its next request is open, the person hears that the message did
+ * The same happens where the store refuses that one save. The agent reads the message once. If a Stop ends the turn while its next request is open, the person hears that the message did
  * not run only where no request had it.
  */
 async function unsavedOnItsLine(
   scenarios: Scenarios,
   dir: string,
+  how: "a-new-server" | "a-failed-save",
   then: "goes-on" | "goes-on-with-its-request-open" | "a-stop" | "a-stop-at-once"
 ): Promise<void> {
   const { model, relay } = scenarios;
-  const host = scenarios.host(join(dir, `a-new-server-${then}`), true);
+  const host = scenarios.host(join(dir, `${how}-${then}`), true);
   addSecondPlugin(host, model.url, "first");
   await host.start();
   await answered(scenarios, host, `before-it-${randomUUID()}`);
@@ -3109,6 +3110,7 @@ async function unsavedOnItsLine(
   const typed = tag("typed-first");
   const words = tag("of-a-person");
   model.holdShell(call);
+  const { steer, letGo, events } = heldBuild(host, jsonl(await host.file("events")).length);
   try {
     await host.prompt(`${typed} HOST-RECORDS-SHELL:${call}`);
     await orRefuse("The agent ran no tool", () => model.ran(call) > 0);
@@ -3116,29 +3118,45 @@ async function unsavedOnItsLine(
     const toldBefore = model.toldByThePlugin.length;
     const copies = (): number => relay.deliveries.filter(({ data }) => data.includes(words)).length;
     const { isRead, rows } = shows(scenarios, host, words, asked);
+    if (how === "a-failed-save") steer("mod-before-next", "hold");
     const sent = await send(scenarios, host, "person", words);
     await Bun.sleep(SETTLE_MS);
     await host.capture("in-the-queue");
     if (isRead() || (await rows()).length > 0 || linesOf(scenarios, words, 0).length > 0)
       throw new Refusal("The message did not wait in the queue");
-    const old = serversOf(host).map(({ pid }) => pid);
-    if (old.length === 0) throw new Refusal("The session has no server to kill");
-    for (const pid of old) signal(pid, "SIGKILL");
-    await orRefuse("The killed server stays", () => !serversOf(host).some(({ pid }) => old.includes(pid)));
+    if (how === "a-new-server") {
+      const old = serversOf(host).map(({ pid }) => pid);
+      if (old.length === 0) throw new Refusal("The session has no server to kill");
+      for (const pid of old) signal(pid, "SIGKILL");
+      await orRefuse("The killed server stays", () => !serversOf(host).some(({ pid }) => old.includes(pid)));
+    }
     const isStopped = then === "a-stop" || then === "a-stop-at-once";
     const running = !isStopped ? undefined : await relay.heldTurn(host).catch((error: unknown) => {
       throw new Refusal(`No turn that Dispatch can stop before the server came back: ${error}`);
     });
     if (then !== "goes-on") model.holdAfterWork(typed);
-    // The line comes in while no server runs, so its save waits for the next server, which does not know the line's name yet.
     const letGoAt = Date.now();
     model.release(call);
-    await Bun.sleep(SETTLE_MS);
-    const cameBeforeTheServer = linesOf(scenarios, words, letGoAt).length;
-    await host.press("-l", "/mcp reconnect all");
-    await Bun.sleep(1_000);
-    await host.press("Enter");
-    await orRefuse("Claude Code started no new server during the turn", () => serversOf(host).length > 0);
+    let cameBeforeTheServer: number | null = null;
+    if (how === "a-new-server") {
+      // The line comes in while no server runs, so its save waits for the next server, which does not know the line's name yet.
+      await Bun.sleep(SETTLE_MS);
+      cameBeforeTheServer = linesOf(scenarios, words, letGoAt).length;
+      await host.press("-l", "/mcp reconnect all");
+      await Bun.sleep(1_000);
+      await host.press("Enter");
+      await orRefuse("Claude Code started no new server during the turn", () => serversOf(host).length > 0);
+    } else {
+      await orRefuse("The plugin did not ask for the record of the prompt's line", async () =>
+        (await events("mod-before-next")).some(({ dispatchMessageId }) => dispatchMessageId === sent.messageId)
+      );
+      const savesBefore = (await events("append")).length;
+      steer("append", "unavailable");
+      await orRefuse("The plugin did not save the record of the prompt's line", async () =>
+        (await events("append")).length > savesBefore
+      );
+      letGo();
+    }
     const backAfterMs = Date.now() - letGoAt;
     const isReplaced = (): boolean =>
       [...model.requests.slice(asked).map(({ input }) => input.messages), ...model.toldByThePlugin.slice(toldBefore)].some((each) =>
@@ -3161,7 +3179,7 @@ async function unsavedOnItsLine(
     }
     let copiesWhileItWasOpen: number | null = null;
     if (then === "goes-on-with-its-request-open") {
-      await soon(() => copies() > 1, COMES_AGAIN_MS);
+      if (how === "a-new-server") await soon(() => copies() > 1, COMES_AGAIN_MS);
       await Bun.sleep(QUIET_MS * 2);
       copiesWhileItWasOpen = copies();
       await host.capture("the-request-is-still-open");
@@ -3184,6 +3202,7 @@ async function unsavedOnItsLine(
     await Bun.sleep(QUIET_MS);
     const last = model.requests.filter(({ input }) => (input.tools ?? []).length > 0).at(-1)!;
     const seen = {
+      how,
       then,
       copies: copies(),
       copiesWhileItWasOpen,
@@ -3235,13 +3254,14 @@ async function unsavedOnItsLine(
       throw new Refusal(`The Stop ended no turn: ${JSON.stringify(seen)}`);
     if (then === "a-stop" && !wasReadBeforeTheStop && !seen.isReplaced)
       throw new Refusal(`The agent did not have the message before the Stop: ${JSON.stringify(seen)}`);
-    if (copiesWhileItWasOpen !== null && copiesWhileItWasOpen < 2)
+    if (how === "a-new-server" && copiesWhileItWasOpen !== null && copiesWhileItWasOpen < 2)
       throw new Refusal(`The message did not come again while the request was open: ${JSON.stringify(seen)}`);
     if (cameBeforeTheServer === 0)
       throw new Refusal(`The line came in only after the new server: ${JSON.stringify(seen)}`);
     if (!wasRefused && !seen.isReplaced)
       throw new Refusal(`The plugin refused and replaced no line of the message: ${JSON.stringify(seen)}`);
   } finally {
+    letGo();
     for (const each of [call, typed, words]) model.release(each);
     unwatch();
   }
@@ -3588,10 +3608,13 @@ export async function claudeUnsavedLine(
   onlyInATerminal(isTerminal);
   await sideBySide(
     [
-      () => unsavedOnItsLine(scenarios, dir, "goes-on"),
-      () => unsavedOnItsLine(scenarios, dir, "goes-on-with-its-request-open"),
-      () => unsavedOnItsLine(scenarios, dir, "a-stop"),
-      () => unsavedOnItsLine(scenarios, dir, "a-stop-at-once"),
+      () => unsavedOnItsLine(scenarios, dir, "a-new-server", "goes-on"),
+      () => unsavedOnItsLine(scenarios, dir, "a-new-server", "goes-on-with-its-request-open"),
+      () => unsavedOnItsLine(scenarios, dir, "a-new-server", "a-stop"),
+      () => unsavedOnItsLine(scenarios, dir, "a-failed-save", "goes-on"),
+      () => unsavedOnItsLine(scenarios, dir, "a-failed-save", "goes-on-with-its-request-open"),
+      () => unsavedOnItsLine(scenarios, dir, "a-failed-save", "a-stop"),
+      () => unsavedOnItsLine(scenarios, dir, "a-failed-save", "a-stop-at-once"),
       () => stoppedOnTheWayIn(scenarios, dir),
     ],
     1
