@@ -1,7 +1,6 @@
 kind: Changed
 body: |-
-  The architect has one reader of another model family review its plan once, before the work starts,
-  and sends no later change to its plan for another review.
+  The architect has one reader of another model family review its plan once, before the work starts.
   The controller's prompt no longer tells it to place merge holds, recover agents, open a shell in an
   issue's pod or restart an issue's CI. The merger's prompt no longer has it wait for a daemon message.
   A base merge does not make an approval lapse. The architect no longer needs a fresh review because a
