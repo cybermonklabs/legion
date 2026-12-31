@@ -744,6 +744,7 @@ html[data-issue-page-drawn]
 }
 
 .dispatch-doc[data-margin-marks-held] .mark-comment {
+  animation: none;
   background-color: transparent;
   border-bottom-color: transparent;
 }

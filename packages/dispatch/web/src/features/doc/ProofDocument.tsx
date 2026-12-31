@@ -97,6 +97,7 @@ import {
   CARDS_WAITING_ATTRIBUTE,
   CardsWaiting,
   HostedAskCard,
+  keepCaretAboveCards,
   MARKS_HELD_ATTRIBUTE,
   markHeldUntilCards,
 } from "./cards-wait";
@@ -524,7 +525,6 @@ export function ProofDocument({
   );
   const blocksReadOnly = isClosed || schemaReadOnly;
   const askCardCode = useAskCardCode();
-  const cardsWait = askCardWaits(askCardCode) && version === undefined && !blocksReadOnly;
   const marksHeld = page && askCardWaits(askCardCode);
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   const servedAsk = useMemo(() => {
@@ -591,6 +591,11 @@ export function ProofDocument({
     write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
   });
   const liveMarkdown = liveTextQuery.data?.markdown ?? "";
+  const cardsWait =
+    askCardWaits(askCardCode) &&
+    version === undefined &&
+    !blocksReadOnly &&
+    (askBlockHosts.length > 0 || liveMarkdown.includes(":::ask"));
   const versionMarkdown =
     versionQuery.data !== undefined && "markdown" in versionQuery.data
       ? versionQuery.data.markdown
@@ -1294,6 +1299,14 @@ export function ProofDocument({
   useEffect(() => {
     editorRef.current?.setActiveMarks(activeMarkId === undefined ? [] : [activeMarkId]);
   }, [activeMarkId]);
+
+  useEffect(
+    () =>
+      cardsWait && editorHandle !== undefined
+        ? keepCaretAboveCards(editorHandle.view.dom)
+        : undefined,
+    [cardsWait, editorHandle]
+  );
 
   useEffect(() => {
     if (editorHandle === undefined || !page) return;

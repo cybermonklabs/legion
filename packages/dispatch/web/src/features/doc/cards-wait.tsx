@@ -40,6 +40,33 @@ function hiddenUntilCards(editorRoot: Element, target: Element | null): boolean 
   return false;
 }
 
+function lastShownBlock(editorRoot: Element): Element | null {
+  for (const block of editorRoot.children) {
+    if (block.matches(ASK_BLOCK) || block.querySelector(ASK_BLOCK) !== null) {
+      return block.previousElementSibling;
+    }
+  }
+  return null;
+}
+
+export function keepCaretAboveCards(editorRoot: HTMLElement): () => void {
+  const kept = () => {
+    const selection = document.getSelection();
+    const node = selection?.focusNode ?? null;
+    if (selection === null || node === null || !editorRoot.contains(node)) return;
+    if (!hiddenUntilCards(editorRoot, node instanceof Element ? node : node.parentElement)) return;
+    const last = lastShownBlock(editorRoot);
+    if (last === null) return;
+    const end = document.createRange();
+    end.selectNodeContents(last);
+    end.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(end);
+  };
+  document.addEventListener("selectionchange", kept);
+  return () => document.removeEventListener("selectionchange", kept);
+}
+
 export function blockHeldUntilCards(editorRoot: Element, blockId: string): boolean {
   return hiddenUntilCards(
     editorRoot,
