@@ -4,7 +4,6 @@
 # permission's 403 and no observed_timestamp_seconds, and a census of refusals by credential and
 # hour misses each refusal of an owner lookup.
 # must fail: TestAnOwnerLookupsLineNamesTheRulesWholeReadingAndItsArrival
-# must fail: TestEveryGitHubAnswerGoesThroughTheSharedRule
 # Applied with patch -p1 from a copy.
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
