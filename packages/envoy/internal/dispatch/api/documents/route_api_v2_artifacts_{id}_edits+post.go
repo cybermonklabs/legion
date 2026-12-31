@@ -23,7 +23,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several " +
 			"places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a " +
 			"member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, " +
-			"or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block " +
+			"cut a bold or italic span on a space, or remove an image, a footnote reference or inline HTML that neither it " +
+			"nor the new text holds, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block " +
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
 			editDecodeCapDescription + " Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing.",
 		Handler:  (&Server{Server: s}).editArtifactV2,
