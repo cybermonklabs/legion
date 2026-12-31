@@ -157,7 +157,7 @@ func (b built) bodyBound() int {
 	return listenerBodyBound
 }
 
-var reasons = []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge, rolenotice.RecipientRefused, "retired"}
+var reasons = []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge, rolenotice.ForgedSource, rolenotice.RecipientRefused, "retired"}
 
 func holders(reason rolenotice.Reason) []bool {
 	if reason == rolenotice.Expired {
@@ -466,7 +466,7 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 func TestEveryListenerDropTellsAForwardThatMayHaveReachedAHolder(t *testing.T) {
 	t.Parallel()
 	in := inputs{sender: "ses_sender", role: "INFRA/tester", eventID: "01a26a0e", summary: "the first line", key: "a key"}
-	for _, reason := range []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge} {
+	for _, reason := range []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.TooLarge, rolenotice.ForgedSource} {
 		for _, holder := range holders(reason) {
 			told, _ := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: reason, Holder: holder, Forwarded: true}), sequence, "")
 			untold, _ := rolenotice.ListenerDeadLetter(in.notice(rolenotice.Drop{Reason: reason, Holder: holder}), sequence, "")

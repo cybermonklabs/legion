@@ -21,13 +21,13 @@ When `data` is omitted, a part takes the data of its base Go test.
 Explicit `data` replaces the base's data for a non-shared part or tagged test.
 A shared part runs the base's executable and can add to its runfiles, not replace them.
 Tool activation is per target; each part runs only the tools it names.
-`go_test_by_hand(name, of, tests)` in `bazel/go/by_hand.bzl` declares Go tests that a person runs with `bazel run`, for tests that read a database or a server that the shell's environment names, which no input of a test target declares.
+`go_test_by_hand(name, of, tests)` in `bazel/go/by_hand.bzl` declares Go tests that a person runs with `bazel run`, for tests that read what no input of a test target declares: a database or a server that the shell's environment names, or a machine of a kind that no test runner is, such as a container with a memory limit or a real sudo rule.
 It declares no test target: `<name>_binary` is a `go_test_binary` built from the sources, dependencies, data, `x_defs`, `gc_goopts` and `gotags` of `of`, or of `<of>_inner` where `of` is an `sh_test`, `service_test` or `timed_service_test` whose inner is tagged `ci-inner`, and `name` is an `sh_binary` that runs it with `-test.paniconexit0 -test.v -test.run` and `anchored(tests)`.
 Neither target carries a `manual`, `ci-excluded` or `ci-inner` tag: `bazel test` runs no target that is not a test, and `bazel run` gives the binary the shell's environment.
 The `sh_binary` runs `bazel/go/by-hand.sh`, which sets `TEST_SRCDIR`, `TEST_WORKSPACE` and `GO_TEST_RUN_FROM_BAZEL`, so the binary runs from its package's directory as it does under `bazel test`.
 The base test target `of` leaves those tests out with its `-test.skip`, as `refs_test` does with `anchored(MEASUREMENTS)`.
 `bazel/go/go_name_lists.py` reads `name` as the public owner of the tests it selects, so the base target's `-test.skip` of them names no test without an owner, and the daemon Go Job prints `NOT RUN BY CI` with `name` for each of them that a step runs.
-`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/envoy/internal/dispatch` alone; a package elsewhere first widens it.
+`bazel/go/BUILD.bazel` makes `by-hand.sh` visible to the packages under `packages/daemon` and `packages/envoy/internal/dispatch` alone; a package elsewhere first widens it.
 A browser or shell suite can call `with_tools_test` itself.
 `tool_harness_test(name, src, tools)` runs a shell harness as `harness_test` does, under the tools wrapper.
 `bazel/sh/harness.sh` copies the main runfiles tree into the test's temporary directory unless the target sets `LEGION_HARNESS_READONLY_RUNFILES=yes`.
@@ -227,7 +227,7 @@ The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DI
 Tool declaration alone does not install or start a service.
 With `--config=ci`, tests start with a fixed system `PATH` by default.
 `bazel/sh/test-path.sh` shadows the names it lists when they resolve on the system path.
-`bazel/sh/test-path.sh`, which runs every test, also exports `LEGION_ACTION_DEADLINE_MS`, about 1 s before Bazel's TERM: a Go test binary that rules_go builds cuts `-test.timeout` to the time left until it each time the flag is set, and a deadline's budget ends there, rounded down to the second and at least 1 s long, where it comes first ([What a test's deadline does when it passes](bazel-test-deadlines.md)).
+`bazel/sh/test-path.sh`, which runs every test, also exports `LEGION_ACTION_DEADLINE_MS`, about 1 s before Bazel's TERM: a Go test binary that rules_go builds cuts `-test.timeout` to the time left until it each time the flag is set, and the end of a test's budget (`LEGION_DEADLINE_END`) lies 4 s before it, rounded down to the second, where that comes before the end of a deadline's budget; an end that has passed stays passed ([What a test's deadline does when it passes](bazel-test-deadlines.md)).
 Declare what a cacheable test reads as a Bazel input, and use test-owned services for servers it needs.
 Connection addresses configure connections; they do not establish that a server belongs to the test.
 

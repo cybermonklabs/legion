@@ -1,9 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { test as base, type Route } from "@playwright/test";
+import { type BrowserContext, test as base, type Page } from "@playwright/test";
 
 import { keepTodaysConversation } from "../conversation-option";
 import { answerTheBuildPoll, answerTheLiveSocket } from "./fixtures/browser";
+import { holdsInTheReplay } from "./held-writes";
 import {
   type KnownMisses,
   knownMisses,
@@ -11,38 +12,21 @@ import {
   type SentRequest,
   unknownMisses,
 } from "./known-misses";
-import {
-  captureReads,
-  normalise,
-  READS_ROUTE,
-  REPLAYED_ROUTES,
-  type ReplayedAnswer,
-  readAloneFromItsBatch,
-  readsBatchedAnotherWay,
-  recordable,
-  recordedWrite,
-  retargeted,
-  written,
-} from "./recording";
+import { captureReads, normalise, retargeted, written } from "./recording";
 import { recordingPath } from "./recordings";
+import { type Replay, replayByFetch, replayByRoute } from "./replay";
 import { stubRecording } from "./selection";
 
 export { answerTheBuildPoll };
 
-function fulfil(route: Route, { body, headers, status }: ReplayedAnswer): Promise<void> {
-  return route.fulfill({
-    body,
-    headers: Object.fromEntries(headers.map(({ name, value }) => [name, value])),
-    status,
-  });
-}
-
 export function stubbed<Scene>(seed: () => Promise<Scene>) {
   const scened = new Set<string>();
+  const answerers = new WeakMap<BrowserContext, (page: Page) => Promise<void>>();
   return base.extend<{
     abortsUnanswered: KnownMisses;
     scene: Scene;
     deadRecordingGuard: undefined;
+    stubPage: () => Promise<Page>;
   }>({
     abortsUnanswered: [knownMisses(), { option: true }],
     deadRecordingGuard: [
@@ -65,7 +49,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       },
       { auto: true },
     ],
-    scene: async ({ page, context, baseURL, abortsUnanswered }, use, test) => {
+    scene: async ({ page, context, baseURL, abortsUnanswered, browserName }, use, test) => {
       scened.add(test.testId);
       if (!stubRecording()) {
         const har = recordingPath(test, ".har");
@@ -81,58 +65,47 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           return;
         }
         const origin = new URL(baseURL ?? "").origin;
-        const replayed = retargeted(readFileSync(har, "utf8"), origin);
-        const retargetedHar = test.outputPath("recording.har");
-        writeFileSync(retargetedHar, JSON.stringify(replayed));
         await keepTodaysConversation(context, "alice");
-        await answerTheLiveSocket(page);
         const unanswered: SentRequest[] = [];
-        const refuse = (route: Route) => {
-          const request = route.request();
-          unanswered.push({
-            body: request.postDataBuffer(),
-            method: request.method(),
-            url: request.url(),
-          });
-          return route.abort();
+        const replay: Replay = {
+          har: retargeted(readFileSync(har, "utf8"), origin),
+          origin,
+          refuse: (sent) => unanswered.push(sent),
         };
-        await page.route(REPLAYED_ROUTES, (route) => {
-          const request = route.request();
-          if (!recordable(request.method(), request.url())) return route.continue();
-          const alone = readAloneFromItsBatch(replayed, request.method(), request.url());
-          if (alone !== undefined) return fulfil(route, alone);
-          return refuse(route);
-        });
-        await page.routeFromHAR(retargetedHar, {
-          notFound: "fallback",
-          update: false,
-          url: REPLAYED_ROUTES,
-        });
-        await answerTheBuildPoll(page, origin);
-        await page.route(
-          (url) => url.pathname === READS_ROUTE,
-          (route) => {
-            const answer = readsBatchedAnotherWay(
-              replayed,
-              route.request().method(),
-              route.request().url()
-            );
-            return answer === undefined ? route.fallback() : fulfil(route, answer);
-          }
-        );
-        await page.route(REPLAYED_ROUTES, (route) => {
-          const request = route.request();
-          const method = request.method();
-          if (!recordable(method, request.url())) return route.continue();
-          if (method === "GET" || method === "POST") return route.fallback();
-          const answer = recordedWrite(replayed, method, request.url(), request.postDataBuffer());
-          if (answer === undefined) return refuse(route);
-          return route.fulfill({
-            body: answer.body,
-            headers: Object.fromEntries(answer.headers.map(({ name, value }) => [name, value])),
-            status: answer.status,
+        const moves = new Set<() => Promise<void>>();
+        let routed = browserName !== "chromium";
+        if (!routed) {
+          const contextRoute = context.route.bind(context);
+          context.route = (async (...args: Parameters<BrowserContext["route"]>) => {
+            routed = true;
+            for (const move of moves) await move();
+            return contextRoute(...args);
+          }) as BrowserContext["route"];
+        }
+        const replayOn = async (target: Page) => {
+          await answerTheLiveSocket(target);
+          let held = false;
+          const holding = () => held;
+          holdsInTheReplay(target, () => {
+            held = true;
           });
-        });
+          const route = target.route.bind(target);
+          if (routed) return replayByRoute(target, replay, route, holding);
+          const stop = await replayByFetch(target, replay, holding);
+          let moved: Promise<void> | undefined;
+          const move = () => {
+            moved ??= replayByRoute(target, replay, route, holding).then(() => stop());
+            return moved;
+          };
+          moves.add(move);
+          target.once("close", () => moves.delete(move));
+          target.route = (async (...args: Parameters<Page["route"]>) => {
+            await move();
+            return route(...args);
+          }) as Page["route"];
+        };
+        await replayOn(page);
+        answerers.set(context, replayOn);
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
         const row = test.titlePath.slice(1).join(" › ");
         const missed = unknownMisses(unanswered, abortsUnanswered, test.project.name, row);
@@ -160,6 +133,10 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       writeFileSync(scene, `${JSON.stringify(value, null, 2)}\n`);
       await answerTheLiveSocket(page);
       const recorded = await captureReads(page);
+      answerers.set(context, async (target) => {
+        await answerTheLiveSocket(target);
+        await captureReads(target, recorded);
+      });
       await use(value);
       await context.close();
       if (test.status === "skipped") {
@@ -171,6 +148,20 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         recordingPath(test, ".har"),
         written(normalise(recorded, new URL(baseURL ?? "").origin))
       );
+    },
+    stubPage: async ({ context, scene }, use) => {
+      void scene;
+      const opened: Page[] = [];
+      await use(async () => {
+        const answer = answerers.get(context);
+        if (answer === undefined)
+          throw new Error("`stubPage` needs the row's `scene` to answer it");
+        const another = await context.newPage();
+        opened.push(another);
+        await answer(another);
+        return another;
+      });
+      for (const another of opened) await another.close();
     },
   });
 }
