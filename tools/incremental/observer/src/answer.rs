@@ -1039,16 +1039,18 @@ pub(crate) mod tests {
             wrong += usize::from(read_link(path) != Ok(b"two".to_vec()));
             std::fs::remove_file(&link).unwrap();
         }
-        // An old one is kept: with this stamp nobody reads it again.
+        println!("a new link had the stamp of the one before {alike} times of 2000");
+        assert_eq!(wrong, 0, "of {alike} with the same stamp");
+        // An old one is kept: with this stamp nobody reads it again. Only where a call can be held, though: else this can be gVisor, or a
+        // machine that refuses that, and each look reads the link.
+        let kept = if crate::notify::works() { Ok(b"old".to_vec()) } else { Err(ENOENT) };
         std::os::unix::fs::symlink("old", &link).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(100));
         let there = stat(path, false).unwrap();
         assert_eq!((read_link(path), target(path, &there)), (Ok(b"old".to_vec()), Ok(b"old".to_vec())));
         std::fs::remove_file(&link).unwrap();
-        assert_eq!((target(path, &there), read_link(path)), (Ok(b"old".to_vec()), Err(ENOENT)));
+        assert_eq!((target(path, &there), read_link(path)), (kept, Err(ENOENT)));
         std::fs::remove_dir(&at).unwrap();
-        println!("a new link had the stamp of the one before {alike} times of 2000");
-        assert_eq!(wrong, 0, "of {alike} with the same stamp");
     }
 
     /// As the kernel cuts the name `abcdefghijklmn\u{e9}`, where the program that uses the recorder has it.
