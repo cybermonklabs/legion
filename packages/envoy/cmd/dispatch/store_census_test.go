@@ -122,6 +122,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 		report := runStoreCensus(t, readOnly)
 		requireEveryKindCarriesAPopulation(t, report)
 		requireTheLongRoleIsCountedPastTheBound(t, report)
+		requireTheOlderAndThisBuildsRoles(t, report)
 	})
 }
 
@@ -563,9 +564,7 @@ func addressALongRole(t *testing.T, server *dispatchProcess) {
 	t.Helper()
 	issue, _ := createCensusIssue(t, server, "CENSUS", "The issue routed to a role past the bound",
 		"# Long role\n\nAn issue routed to a role whose name is past the store's address bound.\n")
-	server.call(t, http.MethodPatch, "/api/v1/issues/"+issue,
-		`{"route":"role:`+censusLongRole+`"}`, http.StatusOK)
-	server.mention(t, issue, "A comment on the long-role issue, so the role is a destination.")
+	addressTheRole(t, server, issue, censusLongRole)
 }
 
 func deleteABlockThroughThisBuild(t *testing.T, ctx context.Context, server *dispatchProcess, databaseURL string) {
@@ -1060,18 +1059,44 @@ func requireTheLongRoleIsCountedPastTheBound(t *testing.T, report []kindCensus) 
 	}
 }
 
+func requireTheOlderAndThisBuildsRoles(t *testing.T, report []kindCensus) {
+	t.Helper()
+	for _, want := range []struct{ kind, older, current string }{
+		{"role", censusRole, censusWriterRole},
+		{"page", graphstore.RolePageID(censusRole), graphstore.RolePageID(censusWriterRole)},
+	} {
+		var rows, nodes int64
+		for _, kind := range report {
+			if kind.kind == want.kind {
+				rows, nodes = rows+kind.rows, nodes+kind.nodes
+			}
+		}
+		if rows != 2 || nodes != 2 {
+			t.Errorf("the final census compared %d %s row(s) and %d node(s), want 2 of each: %s from the older build and %s from this build",
+				rows, want.kind, nodes, want.older, want.current)
+		}
+	}
+}
+
 func requireTheSizingBeforeTheMigration(t *testing.T, databaseURL string) {
 	t.Helper()
 	ctx := context.Background()
-	var held, history bool
+	var history bool
 	conn := censusConnect(t, ctx, databaseURL)
-	if err := conn.QueryRow(ctx, `
-		select to_regclass('graph_nodes') is not null, to_regclass('document_block_history') is not null
-	`).Scan(&held, &history); err != nil {
-		t.Fatalf("read whether the older build holds graph_nodes and document_block_history: %v", err)
+	if err := conn.QueryRow(ctx, `select to_regclass('document_block_history') is not null`).Scan(&history); err != nil {
+		t.Fatalf("read whether the older build holds document_block_history: %v", err)
+	}
+	storePresent := false
+	if history {
+		requireTheOlderBuildsRoleNodes(t, ctx, conn)
+		versions, err := store.CheckVersions(ctx, databaseURL)
+		if err != nil {
+			t.Fatalf("read the older build's applied migrations: %v", err)
+		}
+		storePresent = len(versions.Pending) == 0
 	}
 	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "census", "--store", "--sizing")
-	t.Logf("census --store --sizing before this build's migrations (graph_nodes held=%t, document_block_history held=%t):\n%s", held, history, out)
+	t.Logf("census --store --sizing before the handoff (document_block_history held=%t, every migration of this build applied before the census=%t):\n%s", history, storePresent, out)
 	if !history {
 		if want := "census: the database holds no view document_block_history"; code != 2 || !strings.HasPrefix(out, want) {
 			t.Fatalf("census --store --sizing exited %d over a database with no document_block_history and printed %q, want 2 and %q", code, out, want)
@@ -1083,28 +1108,8 @@ func requireTheSizingBeforeTheMigration(t *testing.T, databaseURL string) {
 	}
 	lines := []string{
 		"census: sizing tuples-a-write kind=block_parent_moved ",
+		"census: sizing table name=graph_nodes altered=",
 	}
-	graphNodes := "census: sizing table name=graph_nodes held=false\n"
-	storePresent := false
-	if held {
-		graphNodes = "census: sizing table name=graph_nodes altered="
-		var nodes int
-		if err := conn.QueryRow(ctx, `
-			select count(*) from graph_nodes where state = $1 and
-				((kind = $2 and id = $3) or (kind = $4 and id = $5))
-		`, graphstore.StateLive, graphstore.KindRole, censusRole, graphstore.KindPage, graphstore.RolePageID(censusRole)).Scan(&nodes); err != nil {
-			t.Fatalf("read the older build's role and page nodes: %v", err)
-		}
-		if nodes != 2 {
-			t.Errorf("the older build wrote %d live nodes for role %s and its page, want 2", nodes, censusRole)
-		}
-		versions, err := store.CheckVersions(ctx, databaseURL)
-		if err != nil {
-			t.Fatalf("read the older build's applied migrations: %v", err)
-		}
-		storePresent = len(versions.Pending) == 0
-	}
-	lines = append(lines, graphNodes)
 	printed := out + "\n"
 	if storePresent {
 		lines = append(lines, "census: sizing ok\ncensus: store ok\n")
@@ -1115,8 +1120,22 @@ func requireTheSizingBeforeTheMigration(t *testing.T, databaseURL string) {
 	}
 	for _, line := range lines {
 		if !strings.Contains(printed, line) {
-			t.Errorf("census --store --sizing before this build's migrations printed no line %q", line)
+			t.Errorf("census --store --sizing before the handoff printed no line %q", line)
 		}
+	}
+}
+
+func requireTheOlderBuildsRoleNodes(t *testing.T, ctx context.Context, conn *pgx.Conn) {
+	t.Helper()
+	var nodes int
+	if err := conn.QueryRow(ctx, `
+		select count(*) from graph_nodes where state = $1 and
+			((kind = $2 and id = $3) or (kind = $4 and id = $5))
+	`, graphstore.StateLive, graphstore.KindRole, censusRole, graphstore.KindPage, graphstore.RolePageID(censusRole)).Scan(&nodes); err != nil {
+		t.Fatalf("read the older build's role and page nodes: %v", err)
+	}
+	if nodes != 2 {
+		t.Errorf("the older build wrote %d live nodes for role %s and its page, want 2", nodes, censusRole)
 	}
 }
 
