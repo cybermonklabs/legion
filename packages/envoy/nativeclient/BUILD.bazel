@@ -165,6 +165,7 @@ go_test(
         "orders_test.go",
         "rights_test.go",
         "role_mail_runs_test.go",
+        "searches_test.go",
         "service_test.go",
         "settling_test.go",
         "status_test.go",
