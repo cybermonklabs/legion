@@ -1,4 +1,4 @@
-import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream-constants";
 import type {
   AgentInterruptNoAnswerCause,
   AskThreadPage,
@@ -1694,10 +1694,6 @@ export class DispatchApiClient {
         return { answer: (await response.json()) as MeInbox, asOf };
       }
     );
-  }
-
-  getAsksWaitingCount() {
-    return this.read("/api/v2/me/asks/waiting-count", {});
   }
 
   getProjectAsksWaitingCount(key: string) {

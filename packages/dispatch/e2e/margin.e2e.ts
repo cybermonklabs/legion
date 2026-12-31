@@ -35,6 +35,7 @@ import {
   setSheet,
 } from "./editor";
 import { nextFrames } from "./frames";
+import { openView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { commentWithBody } from "./margin-helpers";
 import { setCommentAuthorService } from "./seed";
@@ -673,7 +674,7 @@ test("margin ask composer sends option choices that the inbox records as a selec
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await selectEditorText(page, "brown");
     await barAction(page, "Ask");
 
@@ -797,7 +798,7 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
   try {
     const alicePage = await alice.newPage();
     await alicePage.goto(`/issues/${issue.key}`);
-    await alicePage.getByRole("tab", { name: "Spec" }).click();
+    await openView(alicePage, "Spec");
     const aliceCard = marginCard(alicePage, ask.id);
     await expect(aliceCard).toContainText("brown");
     await aliceCard.getByLabel("Your answer").fill("Because it is precise.");
@@ -806,7 +807,7 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
 
     const bobPage = await bob.newPage();
     await bobPage.goto(`/issues/${issue.key}`);
-    await bobPage.getByRole("tab", { name: "Spec" }).click();
+    await openView(bobPage, "Spec");
     const bobCard = marginCard(bobPage, ask.id);
     await expect(bobCard).toBeVisible();
     await expect(bobCard).toContainText("brown");

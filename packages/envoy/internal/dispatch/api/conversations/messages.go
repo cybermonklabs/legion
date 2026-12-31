@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 
@@ -185,17 +186,6 @@ func (s *Server) requireReadReplyParent(ctx context.Context, id string) error {
 	return err
 }
 
-func attemptAsCommitted(deliveries []model.MessageDelivery) []model.MessageDelivery {
-	if len(deliveries) == 0 {
-		return deliveries
-	}
-	first := deliveries[0]
-	return []model.MessageDelivery{{
-		MessageID: first.MessageID, Attempt: first.Attempt, Delivery: first.Delivery, State: model.DeliveryStatePending,
-		CreatedAt: first.CreatedAt, RequestedBy: first.RequestedBy,
-	}}
-}
-
 func noteAgentSend(ctx context.Context, message *model.Message) {
 	if len(message.Deliveries) != 0 {
 		attempt := &message.Deliveries[0]
@@ -230,7 +220,7 @@ func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 	}
 	if !seen {
 		core.WithholdWriteRecipients(r.Context())
-		message.Deliveries = attemptAsCommitted(message.Deliveries)
+		message.Deliveries = core.AttemptsAsCommitted(message.Deliveries)
 	}
 	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
 	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
@@ -289,6 +279,10 @@ func (s *Server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 			s.WriteMissingMessage(w, r, core.ErrLaterPost)
 		}
 		return
+	}
+	if err == nil && status == http.StatusOK && reply.IssueKey == nil {
+		// A repeated report of a delivery gives out the answer that another agent can have written.
+		err = core.RefuseUnreadDirectMessage(r.Context(), s.Deps.Store.Pool, reply.ID, core.ErrMessageMissing)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -374,10 +368,12 @@ func (s *Server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 	if !core.RequireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return messageRead{}, false
 	}
-	return s.readableThreadAs(w, r, r.PathValue("id"), core.RequestSession(r))
+	return s.readableThreadAs(w, r, r.PathValue("id"), core.RequestSession(r), core.Errorf(apicode.NotFound, "message not found"))
 }
 
-func (s *Server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
+// readableThreadAs answers the thread of message id. Its opening message is another one where id is a reply, and a caller who
+// may not read that one gets missing: the thread stands on it.
+func (s *Server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string, missing error) (messageRead, bool) {
 	ctx := r.Context()
 	var rootID string
 	if err := s.Deps.Store.Pool.QueryRow(ctx, core.MessageThreadCTE+`
@@ -394,6 +390,12 @@ func (s *Server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	caller, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return messageRead{}, false
+	}
+	if root.IssueKey == nil && root.ID != id {
+		if err := core.RefuseUnreadDirectMessage(ctx, s.Deps.Store.Pool, root.ID, missing); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return messageRead{}, false
+		}
 	}
 	needsParticipant := !caller.Credential.Holds(model.ScopePerson) && root.IssueKey == nil
 	if needsParticipant {
@@ -576,9 +578,14 @@ func (s *Server) issueRootMessages(ctx context.Context, key string) ([]model.Mes
 	return roots, rows.Err()
 }
 
-func agentConversationRoots(readable string) string {
+func agentConversationRoots(readable, viewer string) string {
+	written, read := "", ""
+	if viewer != "" {
+		written, read = ", reply.issue_key, reply.author", `
+			where reply.issue_key is not null or `+inboxsql.ReplyRead("reply", "$3::text", viewer)
+	}
 	return `
-		with recursive` + core.UnreadDirectRepliesCTE + `,
+		with recursive` + core.UnreadDirectRepliesCTE(viewer) + `,
 		-- Two indexed branches rather than one scan with an OR across two tables: the roots
 		-- targeted at this session (messages_session_roots) and the roots one of its deliveries
 		-- names (message_deliveries_session). An OR spanning messages and message_deliveries can
@@ -602,14 +609,14 @@ func agentConversationRoots(readable string) string {
 		-- a million units over jit_above_cost: on production's own data the read spent 780 ms
 		-- compiling and 3 ms running (LEGION-301).
 		descendants as (
-			select candidates.id as root_id, reply.id, reply.created_at
+			select candidates.id as root_id, reply.id, reply.created_at` + written + `
 			from messages reply join candidates on reply.in_reply_to = candidates.id
 			union all
-			select descendants.root_id, reply.id, reply.created_at
+			select descendants.root_id, reply.id, reply.created_at` + written + `
 			from messages reply join descendants on reply.in_reply_to = descendants.id
 		),
 		activity as (
-			select root_id, max(created_at) as latest from descendants group by root_id
+			select root_id, max(created_at) as latest from descendants reply` + read + ` group by root_id
 		),
 		roots as (
 			select c.id::text as id, c.issue_key, c.author, c.body, c.target,
@@ -625,8 +632,8 @@ func agentConversationRoots(readable string) string {
 }
 
 var (
-	agentConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(true, "m", "$3::text", "$4"))
-	seenConversationRootsCTE  = agentConversationRoots(core.AgentConversationRootClause(false, "m", "$3::text", "$4"))
+	agentConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(true, "m", "$3::text", "$4"), "")
+	seenConversationRootsCTE  = agentConversationRoots(core.AgentConversationRootClause(false, "m", "$3::text", "$4"), "$4")
 
 	everyAgentConversation = agentConversationStatementsOf(agentConversationRootsCTE)
 	seenAgentConversations = agentConversationStatementsOf(seenConversationRootsCTE)
@@ -684,7 +691,7 @@ func conversationViewer(ctx context.Context, q store.Queryer) (model.Viewer, err
 }
 
 func (s *Server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
