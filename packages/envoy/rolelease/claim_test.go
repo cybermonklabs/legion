@@ -39,19 +39,24 @@ func replacing(session string) func(*native.RoleClaimRequest) {
 func TestClaimDecisions(t *testing.T) {
 	columns := []string{"another, soft", "another, hard", "another, hard, epoch as seen", "another, hard, epoch changed", "itself", "its next process"}
 	lines := map[string][]string{
-		"no lease":                      {"new", "new", "new", "new", "new", "new"},
-		"a lease that only notes a gap": {"new", "new", "new", "new", "new", "new"},
-		"released":                      {"new", "new", "new", "new", "new", "new"},
-		"live":                          {"held", "new", "new", "held", "same", "held"},
-		"seen 300 s ago":                {"held", "new", "new", "held", "same", "held"},
-		"seen 301 s ago":                {"new", "new", "new", "held", "same", "new"},
-		"seen 2 h ago":                  {"new", "new", "new", "held", "same", "new"},
-		"no presence":                   {"new", "new", "new", "held", "same", "new"},
-		"no presence, store 300 s old":  {"wait", "new", "new", "held", "same", "wait"},
-		"no presence, store 301 s old":  {"new", "new", "new", "held", "same", "new"},
-		"presence unread":               {"wait", "new", "new", "held", "same", "wait"},
-		"handed back 299 s ago, live":   {"held", "new", "new", "held", "new", "held"},
-		"handed back 300 s ago, live":   {"new", "new", "new", "new", "new", "new"},
+		"no lease":                           {"new", "new", "new", "new", "new", "new"},
+		"a lease that only notes a gap":      {"new", "new", "new", "new", "new", "new"},
+		"released":                           {"new", "new", "new", "new", "new", "new"},
+		"live":                               {"held", "new", "new", "held", "same", "held"},
+		"seen 300 s ago":                     {"held", "new", "new", "held", "same", "held"},
+		"seen 301 s ago":                     {"new", "new", "new", "held", "same", "new"},
+		"seen 2 h ago":                       {"new", "new", "new", "held", "same", "new"},
+		"no presence":                        {"new", "new", "new", "held", "same", "new"},
+		"no presence, store 300 s old":       {"wait", "new", "new", "held", "same", "wait"},
+		"no presence, store 301 s old":       {"new", "new", "new", "held", "same", "new"},
+		"presence unread":                    {"wait", "new", "new", "held", "same", "wait"},
+		"handed back 299 s ago, live":        {"held", "new", "new", "held", "new", "held"},
+		"handed back 300 s ago, live":        {"new", "new", "new", "new", "new", "new"},
+		"claimed 119 s ago, no presence":     {"wait", "new", "new", "held", "same", "new"},
+		"claimed 120 s ago, no presence":     {"new", "new", "new", "held", "same", "new"},
+		"claimed 119 s ago, seen 10 min ago": {"wait", "new", "new", "held", "same", "new"},
+		"claimed 120 s ago, seen 10 min ago": {"new", "new", "new", "held", "same", "new"},
+		"claimed 119 s ago, seen 300 s ago":  {"held", "new", "new", "held", "same", "held"},
 	}
 	table(t, columns, lines, func(t *testing.T, f rolelease.Facts, column, want string) {
 		var d rolelease.ClaimDecision
@@ -248,7 +253,7 @@ func TestEpochRisesOnlyWithTheHolder(t *testing.T) {
 	if d := claim(at(*first, 1), session("s1", "ACME"), "p1", soft); d.Next != nil {
 		t.Errorf("a repeat writes %+v", d.Next)
 	}
-	if noted, tidy := rolelease.TidyLease(at(*first, 1), false); tidy != rolelease.Write {
+	if noted, tidy := rolelease.TidyLease(at(*first, 2), false); tidy != rolelease.Write {
 		t.Errorf("a holder that has gone is not noted: %v", tidy)
 	} else {
 		stays["the note of the clean-up"] = noted
