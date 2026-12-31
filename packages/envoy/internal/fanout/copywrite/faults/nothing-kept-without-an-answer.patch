@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -331,6 +331,9 @@
+@@ -332,6 +332,9 @@
  	var failed error
  	for {
  		if covered, ok := pos.read.covering(req); ok {
