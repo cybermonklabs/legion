@@ -345,9 +345,9 @@ func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
 // TreeLeave is the evidence of one Dispatch issue event, Issue, that a tree member's Dispatch parent
 // and ancestors are outside its tree. The native issue worker reads it from an issue.updated event it
 // applies no status from: an edit that leaves the parent as it was, or a parent move made together
-// with a status move. Admission alone applies it, as it applies the same evidence in a DispatchIssue,
-// and applies nothing else of the event. It applies nothing to an issue whose record already took the
-// event's sequence.
+// with a status move. The mirror writes the parent it carries to the Dispatch copy, where Dispatch
+// sent one. Admission applies the evidence as it applies the same evidence in a DispatchIssue, and
+// to an issue whose record has not taken the event's sequence. Nothing else of the event is applied.
 type TreeLeave struct {
 	Issue DispatchIssue
 }

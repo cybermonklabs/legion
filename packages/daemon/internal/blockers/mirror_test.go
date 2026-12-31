@@ -65,6 +65,10 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		{fact: intake.DispatchClaim{Key: "LEGION-903", Seq: 3, ClaimedBy: "user:alice"}, claims: []string{"LEGION-903"}},
 		{fact: intake.DispatchCheckState{Key: "LEGION-904", Mark: record.EventMark{Seq: 8}, Repo: "acme/widgets",
 			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1"}, Check: "k1", State: "yes"}},
+		{name: "TreeLeave with a parent Dispatch sent", fact: intake.TreeLeave{Issue: intake.DispatchIssue{Key: "LEGION-905", Seq: 4, Status: "in_progress",
+			Parent: "LEGION-800", ParentKnown: true, Blockers: []string{"LEGION-900"}}}, rows: []string{"LEGION-905"}},
+		{name: "TreeLeave with a null parent on an event that did not move it", fact: intake.TreeLeave{Issue: intake.DispatchIssue{Key: "LEGION-906", Seq: 4,
+			Status: "in_progress"}}},
 	}
 	for _, fact := range []intake.Fact{
 		intake.Handover{}, intake.DispatchArtifact{}, intake.GateAboveDispatch{},
@@ -85,7 +89,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.CheckBound{}, intake.RetroReport{}, intake.ListenerWake{},
 		intake.PendingBasisRead{}, intake.BasisChangesRead{},
 		intake.ReparentRead{}, intake.WaitDeclared{}, intake.WaitNews{}, intake.WaitDue{},
-		intake.GoalCheckDue{}, intake.TreeLeave{Issue: intake.DispatchIssue{Key: "LEGION-905", Seq: 4, Status: "in_progress", Blockers: []string{"LEGION-900"}}},
+		intake.GoalCheckDue{},
 	} {
 		rows = append(rows, row{fact: fact})
 	}
@@ -136,6 +140,8 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 	read.AppliedSeq = 0
 	released := read
 	released.Labels, released.LabelsSeq, released.Rank, released.RankSeq = a.Labels, a.LabelsSeq, a.Rank, a.RankSeq
+	leaving := a
+	leaving.Parent, leaving.ParentSeq, leaving.Seq = parent, 20, 20
 	apply := func(fact intake.Fact) func(pgx.Tx) error {
 		return func(tx pgx.Tx) error {
 			result, err := mirror.Apply(context.Background(), tx, fact)
@@ -161,6 +167,8 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 		}, want: read},
 		{name: "the release's read", key: "LEGION-914", read: apply(intake.ChildAdoption{Tree: parent, Children: []intake.AdoptedChild{
 			{Issue: "LEGION-914", Parent: parent, Status: "todo", BlockedBy: blockedBy, Seq: 20}}}), want: released},
+		{name: "a tree leave", key: "LEGION-915", read: apply(intake.TreeLeave{Issue: intake.DispatchIssue{Key: "LEGION-915", Seq: 20, Status: "todo",
+			Parent: parent, ParentKnown: true, Blockers: blockedBy, Labels: labels, Rank: "UUU"}}), want: leaving},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inTx(t, pool, func(tx pgx.Tx) {
