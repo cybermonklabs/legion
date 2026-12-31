@@ -221,7 +221,7 @@ async function pressPriorityKey(page: Page): Promise<void> {
 async function closeFromMenu(page: Page): Promise<void> {
   await page.getByRole("button", { exact: true, name: "Issue actions" }).focus();
   await page.keyboard.press("Enter");
-  await page.getByRole("button", { exact: true, name: "Close issue" }).focus();
+  await page.getByRole("menuitem", { exact: true, name: "Close issue" }).focus();
   await page.keyboard.press("Enter");
 }
 

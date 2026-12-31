@@ -905,7 +905,7 @@ export function focusedOutOfSight(): boolean {
   return watched !== null && !watched.seen;
 }
 
-const HELD = '[aria-disabled="true"], :disabled';
+export const HELD = '[aria-disabled="true"], :disabled';
 
 const NATIVE_INTERACTIVE = [
   "a[href]",

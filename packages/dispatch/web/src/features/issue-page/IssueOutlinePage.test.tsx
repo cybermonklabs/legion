@@ -643,7 +643,7 @@ async function saveFromHeader(name: keyof typeof HEADER_SAVES, user: UserEvent) 
   act(() => control.focus());
   if (inMenu) {
     await user.keyboard("{Enter}");
-    const item = await screen.findByRole("button", { name });
+    const item = await screen.findByRole("menuitem", { name });
     act(() => item.focus());
   }
   await user.keyboard(by === "2" ? "2" : "{Enter}");
