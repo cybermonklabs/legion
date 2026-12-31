@@ -677,16 +677,26 @@ func TestReaderCountsAndLogsOneWarningForTheSameDelivery(t *testing.T) {
 }
 
 func TestReaderDistinguishesSparseSuccessFromLaneOutage(t *testing.T) {
-	const (
-		peerCadence = 15 * time.Minute
-		recovery    = 13 * time.Hour
-	)
-	for _, outage := range []bool{false, true} {
-		name := "healthy peers every fifteen minutes"
-		if outage {
-			name = "same-lane outage and one recovery success"
-		}
-		t.Run(name, func(t *testing.T) {
+	const recovery = 13 * time.Hour
+	for _, tc := range []struct {
+		name      string
+		cadence   time.Duration
+		limit     time.Duration
+		expiresAt time.Duration
+		outage    bool
+	}{
+		{"peer every ten minutes with default limit", 10 * time.Minute, 0, 12 * time.Hour, false},
+		{"peer every fifteen minutes with default limit", 15 * time.Minute, 0, 12 * time.Hour, false},
+		{"peer every thirty minutes with default limit", 30 * time.Minute, 0, 12 * time.Hour, false},
+		{"peer every ten minutes with ninety-minute limit", 10 * time.Minute, 90 * time.Minute, 90 * time.Minute, false},
+		{"peer every thirty minutes with ninety-minute limit", 30 * time.Minute, 90 * time.Minute, 90 * time.Minute, false},
+		{"same-lane outage and one recovery success", 15 * time.Minute, 0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			until := tc.expiresAt + 2*tc.cadence
+			if tc.outage {
+				until = recovery + tc.cadence
+			}
 			fake := clocktest.New(time.Now())
 			start := fake.Now()
 			q := &testQueue{ready: make(chan queue.Taken, 1)}
@@ -695,13 +705,13 @@ func TestReaderDistinguishesSparseSuccessFromLaneOutage(t *testing.T) {
 			failed := make(chan delivery.Message, 2)
 			recoveredRetry := make(chan struct{})
 			runReader(t, Config{
-				Clock: fake, Other: Lane{Queue: q, InHand: 1},
+				Clock: fake, Other: Lane{Queue: q, InHand: 1}, FailureLimit: tc.limit,
 				Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 				OnHourFailed: func(delivery.Lane) { warnings <- fake.Now().Sub(start) },
 				Failed:       &testQueue{put: func(_ context.Context, m delivery.Message) error { failed <- m; return nil }},
 				Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 					if req.Header.Get("X-GitHub-Delivery") != "retry" {
-						if !outage || fake.Now().Equal(start) || fake.Now().Equal(start.Add(recovery)) {
+						if !tc.outage || fake.Now().Equal(start) || fake.Now().Equal(start.Add(recovery)) {
 							w.WriteHeader(http.StatusNoContent)
 							return
 						}
@@ -722,28 +732,28 @@ func TestReaderDistinguishesSparseSuccessFromLaneOutage(t *testing.T) {
 			}
 			var retryAt, peerAt time.Duration
 			var triedAfterRecovery bool
-			for min(retryAt, peerAt) <= recovery+peerCadence {
+			for min(retryAt, peerAt) <= until {
 				if peerAt <= retryAt {
 					got := attempt(peerAt, testMessage("peer-"+peerAt.String(), "push", start.Add(peerAt)))
 					want := settlement{operation: "confirm"}
-					if outage && peerAt != 0 && peerAt != recovery {
+					if tc.outage && peerAt != 0 && peerAt != recovery {
 						want = settlement{operation: "give back", pause: 10 * time.Second}
 					}
 					if got != want {
 						t.Fatalf("peer attempt at %s: got %+v, want %+v", peerAt, got, want)
 					}
-					peerAt += peerCadence
+					peerAt += tc.cadence
 					continue
 				}
 				got := attempt(retryAt, retry)
 				if got.operation == "confirm" {
-					if outage {
+					if tc.outage {
 						if !triedAfterRecovery || len(warnings) != 0 || len(failed) != 0 {
 							t.Fatalf("outage counted toward expiry at %s: recovery retry=%v warnings=%d failed writes=%d", retryAt, triedAfterRecovery, len(warnings), len(failed))
 						}
 					} else {
-						if retryAt < 12*time.Hour || retryAt > 12*time.Hour+2*peerCadence || len(failed) != 1 {
-							t.Fatalf("set aside at %s with %d failed writes, want one write near 12h", retryAt, len(failed))
+						if retryAt < tc.expiresAt || retryAt > until || len(failed) != 1 {
+							t.Fatalf("set aside at %s with %d failed writes, want one write near %s", retryAt, len(failed), tc.expiresAt)
 						}
 						written := <-failed
 						if written.Attributes[delivery.AttrID] != "retry" || written.Attributes[delivery.AttrFailure] != "retry_time_exceeded" {
@@ -752,7 +762,7 @@ func TestReaderDistinguishesSparseSuccessFromLaneOutage(t *testing.T) {
 						if len(warnings) != 1 {
 							t.Fatalf("warnings = %d, want one", len(warnings))
 						}
-						if warned := <-warnings; warned < time.Hour || warned > time.Hour+2*peerCadence {
+						if warned := <-warnings; warned < time.Hour || warned > time.Hour+tc.cadence+10*time.Minute {
 							t.Fatalf("warned at %s, want near one hour", warned)
 						}
 					}
@@ -761,14 +771,147 @@ func TestReaderDistinguishesSparseSuccessFromLaneOutage(t *testing.T) {
 				if got.operation != "give back" || got.pause <= 0 {
 					t.Fatalf("retry at %s: unexpected settlement %+v", retryAt, got)
 				}
-				if outage && !triedAfterRecovery && retryAt >= recovery {
+				if tc.outage && !triedAfterRecovery && retryAt >= recovery {
 					triedAfterRecovery = true
 					close(recoveredRetry)
 				}
 				retryAt += got.pause
 			}
-			t.Fatalf("delivery still retrying after %s: warnings=%d failed writes=%d", recovery+peerCadence, len(warnings), len(failed))
+			t.Fatalf("delivery still retrying after %s: warnings=%d failed writes=%d", until, len(warnings), len(failed))
 		})
+	}
+}
+
+func TestReaderGivesBackActiveRepeatsWithoutThrottling(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		mark  bool
+		limit int
+	}{
+		{"an active repeat", true, 4},
+		{"an ordinary busy response", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := clocktest.New(time.Now())
+			reader := New(Config{
+				Clock:  fake,
+				Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if mark, ok := w.(interface{ MarkWebhookRepeatActive() }); tc.mark && ok {
+						mark.MarkWebhookRepeatActive()
+					}
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}),
+			})
+			retries := newRetryState(4, 0)
+			for i := range 3 {
+				item := &testTaken{
+					message: testMessage("held-"+strconv.Itoa(i), "push", fake.Now()),
+					settled: make(chan settlement, 1),
+				}
+				reader.handle(t.Context(), delivery.LaneOther, retries, item, fake.Now(), nil, true)
+				checkSettlement(t, item, settlement{operation: "give back", pause: 10 * time.Second})
+			}
+			if got := retries.limit(); got != tc.limit {
+				t.Fatalf("lane delivery limit = %d, want %d", got, tc.limit)
+			}
+		})
+	}
+}
+
+func TestReaderConfirmsCompletedRepeatsWithoutCountingProgress(t *testing.T) {
+	fake := clocktest.New(time.Now())
+	start := fake.Now()
+	reader := New(Config{
+		Clock:  fake,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Failed: &testQueue{put: func(context.Context, delivery.Message) error {
+			t.Error("a completed repeat caused another delivery to be set aside")
+			return nil
+		}},
+		OnHourFailed: func(delivery.Lane) {
+			t.Error("a completed repeat counted toward the one-hour warning")
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			switch req.Header.Get("X-GitHub-Delivery") {
+			case "failing":
+				w.WriteHeader(http.StatusServiceUnavailable)
+			case "completed":
+				if mark, ok := w.(interface{ MarkWebhookRepeatHandled() }); ok {
+					mark.MarkWebhookRepeatHandled()
+				}
+				w.WriteHeader(http.StatusOK)
+			default:
+				w.WriteHeader(http.StatusNoContent)
+			}
+		}),
+	})
+	retries := newRetryState(4, 0)
+	deliver := func(message delivery.Message) settlement {
+		item := &testTaken{message: message, settled: make(chan settlement, 1)}
+		reader.handle(t.Context(), delivery.LaneOther, retries, item, fake.Now(), nil, true)
+		return testwait.Receive(t, "the delivery settlement", item.settled)
+	}
+	deliver(testMessage("peer", "push", start))
+	failure := testMessage("failing", "push", start.Add(-4*24*time.Hour))
+	for step := range 6 {
+		fake.Set(start.Add(time.Duration(step) * 15 * time.Minute))
+		if got := deliver(testMessage("completed", "push", start)); got.operation != "confirm" {
+			t.Fatalf("completed repeat was not confirmed: %+v", got)
+		}
+		if got := deliver(failure); got.operation != "give back" {
+			t.Fatalf("failing delivery was not returned: %+v", got)
+		}
+	}
+}
+
+func TestReaderResendStartsFreshOnAListenerWithOldRetryState(t *testing.T) {
+	fake := clocktest.New(time.Now())
+	start := fake.Now()
+	failed := make(chan delivery.Message, 2)
+	reader := New(Config{
+		Clock:  fake,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Failed: &testQueue{put: func(_ context.Context, message delivery.Message) error {
+			failed <- message
+			return nil
+		}},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Header.Get("X-GitHub-Delivery") == "stalled" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	})
+	first, second := newRetryState(4, 90*time.Minute), newRetryState(4, 90*time.Minute)
+	original := testMessage("stalled", "push", start)
+	deliver := func(state *retryState, message delivery.Message, want settlement) {
+		t.Helper()
+		item := &testTaken{message: message, settled: make(chan settlement, 1)}
+		reader.handle(t.Context(), delivery.LaneOther, state, item, fake.Now(), nil, true)
+		checkSettlement(t, item, want)
+	}
+	for _, state := range []*retryState{first, second} {
+		deliver(state, original, settlement{operation: "give back", pause: 10 * time.Second})
+		deliver(state, testMessage("peer", "push", start), settlement{operation: "confirm"})
+	}
+	for range 6 {
+		fake.Advance(15 * time.Minute)
+		for _, state := range []*retryState{first, second} {
+			deliver(state, testMessage("peer", "push", fake.Now()), settlement{operation: "confirm"})
+		}
+	}
+	deliver(first, original, settlement{operation: "confirm"})
+	written := testwait.Receive(t, "the first listener to set aside the original", failed)
+	if written.Attributes[delivery.AttrFailure] != delivery.FailureRetryExpired {
+		t.Fatalf("failed queue reason = %q, want retry_time_exceeded", written.Attributes[delivery.AttrFailure])
+	}
+	resent := testMessage("stalled", "push", start)
+	resent.Attributes["retry_generation"] = "trial-resend-generation"
+	deliver(second, resent, settlement{operation: "give back", pause: 10 * time.Second})
+	if len(failed) != 0 {
+		t.Fatal("the second listener set aside a resend on its first retry")
 	}
 }
 

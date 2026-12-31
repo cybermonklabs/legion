@@ -279,6 +279,8 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 			"X-GitHub-Hook-ID", hook,
 			"X-GitHub-Hook-Installation-Target-Type", d.Header.Get("X-GitHub-Hook-Installation-Target-Type"),
 			"X-GitHub-Hook-Installation-Target-ID", d.Header.Get("X-GitHub-Hook-Installation-Target-ID"))
+	} else {
+		r.config.Logger.Info("intake stored", "sender_id", sender, "outcome", "stored")
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))

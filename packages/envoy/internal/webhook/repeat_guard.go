@@ -118,7 +118,11 @@ func (g *RepeatGuard) begin(ctx context.Context, line *webhookLine, scope, deliv
 	}
 	claim, err := g.acquire(ctx, repeatKey(scope, delivery), ids)
 	if err != nil {
-		if !errors.Is(err, errRepeatActive) {
+		if errors.Is(err, errRepeatActive) {
+			if writer, ok := webhookResponseWriter[interface{ MarkWebhookRepeatActive() }](line); ok {
+				writer.MarkWebhookRepeatActive()
+			}
+		} else {
 			log.Printf("%s webhook repeat claim failed: %v", line.route, err)
 		}
 		answerFailure(line, err, http.StatusServiceUnavailable, "service unavailable")
@@ -128,6 +132,20 @@ func (g *RepeatGuard) begin(ctx context.Context, line *webhookLine, scope, deliv
 		line.duplicate = true
 	}
 	return claim, true
+}
+
+func webhookResponseWriter[T any](w http.ResponseWriter) (T, bool) {
+	for {
+		marker, ok := w.(T)
+		if ok {
+			return marker, true
+		}
+		wrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return marker, false
+		}
+		w = wrapper.Unwrap()
+	}
 }
 
 func (c *repeatClaim) markHandled(ctx context.Context) error {
@@ -178,4 +196,18 @@ func repeatSettlementContext(ctx context.Context) (context.Context, context.Canc
 func webhookOK(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
+}
+
+func webhookRepeatOK(w http.ResponseWriter) {
+	if writer, ok := webhookResponseWriter[interface{ MarkWebhookRepeatHandled() }](w); ok {
+		writer.MarkWebhookRepeatHandled()
+	}
+	webhookOK(w)
+}
+
+func webhookNoProgressOK(w http.ResponseWriter) {
+	if writer, ok := webhookResponseWriter[interface{ MarkWebhookNoProgress() }](w); ok {
+		writer.MarkWebhookNoProgress()
+	}
+	webhookOK(w)
 }

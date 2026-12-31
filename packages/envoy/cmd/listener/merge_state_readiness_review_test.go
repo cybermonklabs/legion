@@ -71,7 +71,7 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 			subs := &mergeStateSubscribers{}
 			subs.set(registry)
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
-			gate := newMergeStateReadiness()
+			gate := newMergeStateReadiness(false)
 			open := func() {
 				gate.open(t.Context(), listener, func(context.Context) error { return nil }, slog.Default())
 			}
@@ -225,7 +225,7 @@ func TestAStandbyRefreshesTheDeliveriesItTookBeforeItsStoreOpened(t *testing.T) 
 			subs := &mergeStateSubscribers{}
 			subs.set(registry)
 			listener := &mergestate.Listener{Bucket: bucket, Subscribers: subs, Publisher: client, Now: func() time.Time { return now }}
-			gate := newMergeStateReadiness()
+			gate := newMergeStateReadiness(false)
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 			body := map[string]any{
 				"ref": "refs/heads/main",

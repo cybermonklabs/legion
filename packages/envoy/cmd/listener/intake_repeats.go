@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-func openIntakeRepeatGuard(ctx context.Context, client *bus.Client, replicas int) (*webhook.RepeatGuard, error) {
+func openIntakeRepeatGuard(ctx context.Context, client *bus.Client, replicas int, logger *slog.Logger) *webhook.RepeatGuard {
 	bucket := topology.WebhookHandledBucket
 	var mu sync.Mutex
 	var current *nats.Conn
@@ -58,14 +59,14 @@ func openIntakeRepeatGuard(ctx context.Context, client *bus.Client, replicas int
 		if info.Config.Discard != nats.DiscardNew || info.Config.DiscardNewPerSubject {
 			return bus.KeyValue{}, fmt.Errorf("%s must discard new writes at capacity and allow updates to an existing key", bucket)
 		}
+		client.KeepBucket(bucket)
 		current, bound = conn, kv
 		return bound, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if _, err := open(ctx); err != nil {
-		return nil, fmt.Errorf("open webhook repeat records: %w", err)
+		logger.Warn("webhook repeat records unavailable; intake deliveries will retry", "bucket", bucket, "error", err)
 	}
-	client.KeepBucket(bucket)
-	return webhook.NewRepeatGuard(open), nil
+	return webhook.NewRepeatGuard(open)
 }

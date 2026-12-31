@@ -3,6 +3,7 @@ package delivery
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -52,6 +54,8 @@ const (
 	AttrReceived = "received"
 	AttrFailure  = "failure"
 )
+
+const attrRetryGeneration = "retry_generation"
 
 const (
 	FailureUnreadable    = "unreadable_delivery"
@@ -108,6 +112,23 @@ type Stored struct {
 type Message struct {
 	Data       []byte
 	Attributes map[string]string
+}
+
+// ForResend prepares a work message with a fresh retry generation.
+// It copies the attributes and retains the body, original delivery ID and receipt time.
+func (m Message) ForResend() Message {
+	attrs := make(map[string]string, len(m.Attributes)+1)
+	maps.Copy(attrs, m.Attributes)
+	delete(attrs, AttrFailure)
+	attrs[attrRetryGeneration] = rand.Text()
+	m.Attributes = attrs
+	return m
+}
+
+// RetryGeneration identifies one retry history across redeliveries of a work message.
+// It is empty when the message has no resend generation.
+func (m Message) RetryGeneration() string {
+	return m.Attributes[attrRetryGeneration]
 }
 
 // ErrUnreadable identifies messages whose stored request could not be recovered.

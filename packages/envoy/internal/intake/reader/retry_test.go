@@ -34,6 +34,111 @@ func TestFailureClockExcludesAnOutageAndOtherLanePasses(t *testing.T) {
 	}
 }
 
+func TestFailureClockDoesNotChargeAnIsolatedRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		priorGap     time.Duration
+		outage       time.Duration
+		recoveryPair bool
+	}{
+		{"one recovery after thirteen hours", 0, 13 * time.Hour, false},
+		{"long outage after sparse peers", 4 * time.Hour, 13 * time.Hour, false},
+		{"shorter outage after sparse peers", 4 * time.Hour, 3 * time.Hour, false},
+		{"paired recovery after thirteen hours", 0, 13 * time.Hour, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newRetryState(4, 0)
+			origin := time.Unix(100_000, 0)
+			now := origin
+			state.answered("healthy-before-outage", http.StatusNoContent, now, now)
+			start := origin.Add(tc.priorGap)
+			if tc.priorGap > 0 {
+				for now.Before(start) {
+					got := state.answered("stalled", http.StatusServiceUnavailable, now, origin.Add(-4*24*time.Hour))
+					now = now.Add(got.pause)
+				}
+				state.answered("last-healthy-peer", http.StatusNoContent, start, start)
+				state.forget("stalled")
+			}
+			received := start.Add(-4 * 24 * time.Hour)
+			recovery := start.Add(tc.outage)
+			for now := start.Add(time.Minute); now.Before(recovery); {
+				got := state.answered("stalled", http.StatusServiceUnavailable, now, received)
+				if got.warn || got.expired || got.pause <= 0 {
+					t.Fatalf("while the lane was down: %+v, want another try without a warning", got)
+				}
+				now = now.Add(got.pause)
+			}
+			state.answered("first-passing-peer", http.StatusNoContent, recovery, recovery)
+			if tc.recoveryPair {
+				peer := recovery.Add(time.Second)
+				state.answered("second-passing-peer", http.StatusNoContent, peer, peer)
+			}
+			if got := state.answered("stalled", http.StatusServiceUnavailable, recovery.Add(time.Minute), received); got.warn || got.expired || got.pause <= 0 {
+				t.Fatalf("first retry after an isolated recovery: %+v, want another try without a warning", got)
+			}
+		})
+	}
+}
+
+func TestFailureClockCountsRecurringFourHourPeers(t *testing.T) {
+	for _, peerCount := range []int{1, 2} {
+		t.Run(map[int]string{1: "single", 2: "pair"}[peerCount], func(t *testing.T) {
+			state := newRetryState(4, 0)
+			start := time.Unix(100_000, 0)
+			var warned, expired bool
+			for retryAt, peerAt := time.Minute, time.Duration(0); retryAt <= 60*time.Hour; {
+				if peerAt <= retryAt {
+					for peer := range peerCount {
+						now := start.Add(peerAt + time.Duration(peer)*time.Second)
+						state.answered(string(rune('a'+peer)), http.StatusNoContent, now, now)
+					}
+					peerAt += 4 * time.Hour
+					continue
+				}
+				got := state.answered("stalled", http.StatusServiceUnavailable, start.Add(retryAt), start)
+				warned = warned || got.warn
+				if got.expired {
+					expired = true
+					break
+				}
+				retryAt += got.pause
+			}
+			if !warned || !expired {
+				t.Fatalf("recurring successful peers: warned=%t, expired=%t, want both within 60 hours", warned, expired)
+			}
+		})
+	}
+}
+
+func TestRetryClockCountsGrowingSparsePeerGaps(t *testing.T) {
+	state := newRetryState(4, 0)
+	start := time.Unix(100_000, 0)
+	retryAt, peerAt, gap := time.Minute, time.Duration(0), 2*time.Hour
+	var warned bool
+	var peers int
+	for min(retryAt, peerAt) < 14*24*time.Hour {
+		if peerAt <= retryAt {
+			peer := start.Add(peerAt)
+			state.answered("peer-"+peerAt.String(), http.StatusNoContent, peer, peer)
+			peers++
+			peerAt += gap
+			gap += 15 * time.Minute
+			continue
+		}
+		got := state.answered("stalled", http.StatusServiceUnavailable, start.Add(retryAt), start)
+		warned = warned || got.warn
+		if got.expired {
+			if !warned {
+				t.Fatal("delivery set aside without warning")
+			}
+			return
+		}
+		retryAt += got.pause
+	}
+	t.Fatalf("still retrying before SQS retention expired: warned=%t, passing peers=%d", warned, peers)
+}
+
 func TestFailedDeliveryThresholdsAndSingleWarning(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

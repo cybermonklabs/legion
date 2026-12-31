@@ -1102,15 +1102,12 @@ func main() {
 		if github := webhookCfg.GitHub; github != nil && github.MergeStateForm {
 			mergeState.Forms = client
 		}
-		mergeStateReady = newMergeStateReadiness()
+		mergeStateReady = newMergeStateReadiness(intakeCfg.enabled())
 		mergeStateObserver = mergeStateReady
 	}
 	var webhookRepeats *webhook.RepeatGuard
 	if intakeCfg.enabled() {
-		webhookRepeats, err = openIntakeRepeatGuard(starting, client, cfg.NATSReplicas)
-		if err != nil {
-			fatalListener(err)
-		}
+		webhookRepeats = openIntakeRepeatGuard(starting, client, cfg.NATSReplicas, logger.Slog())
 	}
 	copiesEnabled := webhookCfg.GitHub != nil && webhookCfg.GitHub.CICopies
 	if !copiesEnabled {

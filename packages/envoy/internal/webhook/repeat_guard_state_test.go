@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type repeatObserver func(context.Context, string, map[string]any) error
@@ -65,14 +66,172 @@ func TestWebhookRepeatConcurrentAttemptCannotConfirmActiveWork(t *testing.T) {
 		done <- answer.Code
 	}()
 	testwait.Receive(t, "the first attempt to reach its last write", entered)
+	active := &repeatSignalWriter{ResponseRecorder: httptest.NewRecorder()}
+	second.ServeHTTP(wrappedRepeatWriter{ResponseWriter: active}, request())
+	wantFailureAnswer(t, "in-progress repeat", active.ResponseRecorder, listenerwire.CodeMaybeStored)
+	if !active.repeatActive || active.repeatHandled {
+		t.Fatalf("wrapped response writer got active=%t handled=%t, want active alone", active.repeatActive, active.repeatHandled)
+	}
 	expectWebhookStatus(t, second, request(), http.StatusServiceUnavailable)
 	close(release)
 	if got := testwait.Receive(t, "the first attempt to answer", done); got != http.StatusOK {
 		t.Fatalf("first attempt answered %d, want 200", got)
 	}
-	expectWebhookStatus(t, second, request(), http.StatusOK)
+	expectRepeatHandledAnswer(t, second, request(), true)
 	if got := observed.Load(); got != 1 {
 		t.Fatalf("final write called %d times, want one", got)
+	}
+}
+
+type repeatSignalWriter struct {
+	*httptest.ResponseRecorder
+	repeatActive, repeatHandled, noProgress bool
+}
+
+func (w *repeatSignalWriter) MarkWebhookRepeatActive()  { w.repeatActive = true }
+func (w *repeatSignalWriter) MarkWebhookRepeatHandled() { w.repeatHandled = true }
+func (w *repeatSignalWriter) MarkWebhookNoProgress()    { w.noProgress = true }
+
+type wrappedRepeatWriter struct{ http.ResponseWriter }
+
+func (w wrappedRepeatWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func expectRepeatHandledAnswer(t *testing.T, handler http.Handler, req *http.Request, handled bool) {
+	t.Helper()
+	answer := &repeatSignalWriter{ResponseRecorder: httptest.NewRecorder()}
+	handler.ServeHTTP(wrappedRepeatWriter{ResponseWriter: answer}, req)
+	if answer.Code != http.StatusOK || answer.Body.String() != "ok" ||
+		answer.repeatActive || answer.repeatHandled != handled || answer.noProgress {
+		t.Fatalf("answer %d %q, active=%t handled=%t no progress=%t, want 200 \"ok\", active=false handled=%t no progress=false",
+			answer.Code, answer.Body.String(), answer.repeatActive, answer.repeatHandled, answer.noProgress, handled)
+	}
+}
+
+func expectWebhookNoProgressAnswer(t *testing.T, handler http.Handler, req *http.Request, status int, body string) {
+	t.Helper()
+	answer := &repeatSignalWriter{ResponseRecorder: httptest.NewRecorder()}
+	handler.ServeHTTP(wrappedRepeatWriter{ResponseWriter: answer}, req)
+	wantNoProgress := status == http.StatusOK
+	if answer.Code != status || answer.Body.String() != body ||
+		answer.repeatActive || answer.repeatHandled || answer.noProgress != wantNoProgress {
+		t.Fatalf("answer %d %q, active=%t handled=%t no progress=%t, want %d %q, active=false handled=false no progress=%t",
+			answer.Code, answer.Body.String(), answer.repeatActive, answer.repeatHandled, answer.noProgress, status, body, wantNoProgress)
+	}
+}
+
+func TestWebhookRepeatHandledSignalsOnlyCompletedDelivery(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	rig := newCILaneRigOn(t, url, nil)
+	guard := NewRepeatGuard(newRepeatTestBucket(t, rig.client))
+	bodies := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
+	handler := GitHubHandler("s", "@legion", "", rig.client, &mockRecorder{}, bodies, WithGitHubRepeatGuard(guard))
+	withoutGuard := GitHubHandler("s", "@legion", "", rig.client, &mockRecorder{}, bodies)
+	body, delivery := githubFixtureBody(t, "push.json"), uuid.NewString()
+
+	expectRepeatHandledAnswer(t, handler, repeatGitHubRequest("push", delivery, "s", body), false)
+	expectRepeatHandledAnswer(t, withoutGuard, repeatGitHubRequest("push", delivery, "s", body), false)
+	expectRepeatHandledAnswer(t, handler, repeatGitHubRequest("push", delivery, "s", body), true)
+}
+
+func TestWebhookRepeatSignalExcludesOtherFailures(t *testing.T) {
+	t.Parallel()
+	guard := NewRepeatGuard(func(context.Context) (bus.KeyValue, error) {
+		return bus.KeyValue{}, errors.New("repeat bucket unavailable")
+	})
+	for _, tc := range []struct {
+		name  string
+		guard *RepeatGuard
+		err   error
+		code  string
+	}{
+		{name: "claim store unavailable", guard: guard, code: listenerwire.CodeBusUnanswered},
+		{name: "publish acknowledgement lost", err: bus.ErrUnacknowledged, code: listenerwire.CodeMaybeStored},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := githubFixtureBody(t, "push.json")
+			req := repeatGitHubRequest("push", uuid.NewString(), "s", body)
+			req.Header.Set("X-Webhook-Repeat-Active", "true")
+			answer := &repeatSignalWriter{ResponseRecorder: httptest.NewRecorder()}
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{err: tc.err}, &mockRecorder{},
+				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithGitHubRepeatGuard(tc.guard))
+			handler.ServeHTTP(answer, req)
+			wantFailureAnswer(t, tc.name, answer.ResponseRecorder, tc.code)
+			if answer.repeatActive || answer.repeatHandled || answer.noProgress {
+				t.Fatal("an unrelated failure signalled a repeat or a no-op")
+			}
+		})
+	}
+}
+
+func TestWebhookRepeatDoesNotClaimPing(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	rig := newCILaneRigOn(t, url, nil)
+	publisher := &repeatCIEffects{Client: rig.client}
+	open := newRepeatTestBucket(t, rig.client)
+	opens := 0
+	guard := NewRepeatGuard(func(ctx context.Context) (bus.KeyValue, error) {
+		opens++
+		return open(ctx)
+	})
+	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{},
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithGitHubRepeatGuard(guard))
+	body, delivery := githubFixtureBody(t, "push.json"), uuid.NewString()
+
+	expectWebhookNoProgressAnswer(t, handler, repeatGitHubRequest("ping", delivery, "wrong", body),
+		http.StatusUnauthorized, "invalid signature\n")
+	expectWebhookNoProgressAnswer(t, handler, repeatGitHubRequest("ping", delivery, "s", []byte("null")),
+		http.StatusBadRequest, "invalid json\n")
+	expectWebhookNoProgressAnswer(t, handler, repeatGitHubRequest("ping", delivery, "s", body), http.StatusOK, "ok")
+	if opens != 0 || publisher.ordinary != 0 {
+		t.Fatalf("ping opened the bucket %d times and attempted %d publications, want neither", opens, publisher.ordinary)
+	}
+	for i := range 2 {
+		expectRepeatHandledAnswer(t, handler, repeatGitHubRequest("push", delivery, "s", body), i == 1)
+	}
+	if publisher.ordinary != 1 {
+		t.Fatalf("two push requests with the same delivery ID as the ping attempted %d publications, want one", publisher.ordinary)
+	}
+	expectWebhookNoProgressAnswer(t, handler, repeatGitHubRequest("ping", delivery, "s", body), http.StatusOK, "ok")
+}
+
+func TestSlackWebhookNoProgressSignalsForValidatedNoOps(t *testing.T) {
+	t.Parallel()
+	now := clocktest.New(time.Now())
+	publisher := &mockPublisher{}
+	opens := 0
+	guard := NewRepeatGuard(func(context.Context) (bus.KeyValue, error) {
+		opens++
+		return bus.KeyValue{}, errors.New("repeat bucket unavailable")
+	})
+	handler := SlackHandler("s", publisher, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+		WithSlackRepeatGuard(guard), WithSlackClock(now))
+	const rateLimit = `{"type":"app_rate_limited","team_id":"T01234567"}`
+	for _, tc := range []struct {
+		name, body, secret string
+		status             int
+		answer             string
+	}{
+		{"rate limited", rateLimit, "s", http.StatusOK, "ok"},
+		{"callback without an ID", `{"type":"event_callback"}`, "s", http.StatusOK, "ok"},
+		{"callback without a valid envelope", `{"type":"event_callback","event_id":" "}`, "s", http.StatusOK, "ok"},
+		{"unhandled webhook type", `{"type":"unhandled"}`, "s", http.StatusOK, "ok"},
+		{"bad signature", rateLimit, "wrong", http.StatusUnauthorized, "invalid signature\n"},
+		{"invalid JSON", `{`, "s", http.StatusBadRequest, "invalid json\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(tc.body)
+			req := httptest.NewRequest(http.MethodPost, "/webhook/slack", bytes.NewReader(body))
+			stamp := strconv.FormatInt(now.Now().Unix(), 10)
+			req.Header.Set("X-Slack-Request-Timestamp", stamp)
+			req.Header.Set("X-Slack-Signature", slackSign(tc.secret, stamp, body))
+			expectWebhookNoProgressAnswer(t, handler, req, tc.status, tc.answer)
+		})
+	}
+	if opens != 0 || len(publisher.published) != 0 {
+		t.Fatalf("no-op Slack deliveries opened the bucket %d times and attempted %d publications, want neither",
+			opens, len(publisher.published))
 	}
 }
 
@@ -182,19 +341,27 @@ func TestWebhookRepeatValidatesBeforeClaimAndSeparatesProvidersAndAppStatus(t *t
 	if opens != 0 {
 		t.Fatalf("invalid GitHub requests opened the bucket %d times", opens)
 	}
-	expectWebhookStatus(t, github, repeatGitHubRequest("status", delivery, "s", body), http.StatusOK)
-	for range 2 {
+	expectWebhookNoProgressAnswer(t, github, repeatGitHubRequest("status", delivery, "s", body), http.StatusOK, "ok")
+	ruleset := []byte(`{"action":"edited","repository":{"full_name":"acme/widgets"},"repository_ruleset":{"id":71,"target":"branch"}}`)
+	req := repeatGitHubRequest("repository_ruleset", delivery, "s", ruleset)
+	req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+	req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "2")
+	expectWebhookNoProgressAnswer(t, github, req, http.StatusOK, "ok")
+	if opens != 0 {
+		t.Fatalf("untargeted GitHub requests opened the bucket %d times", opens)
+	}
+	for i := range 2 {
 		req := repeatGitHubRequest("status", delivery, "s", body)
 		req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
 		req.Header.Set("X-GitHub-Hook-Installation-Target-ID", ciCopyStatusApp)
-		expectWebhookStatus(t, github, req, http.StatusOK)
+		expectRepeatHandledAnswer(t, github, req, i == 1)
 	}
 	if count := len(recorder.statusCalls); count != 1 {
 		t.Fatalf("CI status recorded %d times, want one from the targeted App", count)
 	}
 	body = []byte(`{"type":"event_callback","event_id":"` + delivery + `","team_id":"T01234567","event":{"type":"message","channel":"C01234567","user":"U01234567","text":"hello world"}}`)
 	before := opens
-	for _, secret := range []string{"wrong", "s", "s"} {
+	for i, secret := range []string{"wrong", "s", "s"} {
 		req := httptest.NewRequest(http.MethodPost, "/webhook/slack", bytes.NewReader(body))
 		ts := strconv.FormatInt(slackClock.Now().Unix(), 10)
 		req.Header.Set("X-Slack-Request-Timestamp", ts)
@@ -205,7 +372,7 @@ func TestWebhookRepeatValidatesBeforeClaimAndSeparatesProvidersAndAppStatus(t *t
 				t.Fatalf("invalid Slack signature opened the bucket")
 			}
 		} else {
-			expectWebhookStatus(t, slack, req, http.StatusOK)
+			expectRepeatHandledAnswer(t, slack, req, i == 2)
 			slackClock.Advance(time.Hour)
 		}
 	}
@@ -228,11 +395,11 @@ func TestWebhookRepeatKeepsReadinessFromTheTargetedCheckRun(t *testing.T) {
 	if publisher.ordinary != 0 || publisher.copies != 1 || len(recorder.calls) != 1 {
 		t.Fatalf("first hook: CI copies=%d records=%d notifications=%d, want 1, 1, 0", publisher.copies, len(recorder.calls), publisher.ordinary)
 	}
-	for range 2 {
+	for i := range 2 {
 		req := repeatGitHubRequest("check_run", delivery, "s", body)
 		req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
 		req.Header.Set("X-GitHub-Hook-Installation-Target-ID", ciCopyStatusApp)
-		expectWebhookStatus(t, handler, req, http.StatusOK)
+		expectRepeatHandledAnswer(t, handler, req, i == 1)
 	}
 	want := contracts.GithubSubject("scrubbed-login-2", "Hello-World", contracts.GithubReadinessKind)
 	if subjects := rig.notificationSubjects(t); len(subjects) != 1 || subjects[0] != want {
@@ -240,5 +407,35 @@ func TestWebhookRepeatKeepsReadinessFromTheTargetedCheckRun(t *testing.T) {
 	}
 	if publisher.ordinary != 1 || publisher.copies != 1 || len(recorder.calls) != 1 {
 		t.Fatalf("across hooks: CI copies=%d records=%d notifications=%d, want 1, 1, 1", publisher.copies, len(recorder.calls), publisher.ordinary)
+	}
+}
+
+func TestWebhookRepeatKeepsLegacyCheckRunReadinessClaim(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	rig := newCILaneRigOn(t, url, nil)
+	epoch := addCopyStream(t, rig.js, 12*time.Hour)
+	open := newRepeatTestBucket(t, rig.client)
+	kv, err := open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, delivery := githubFixtureBody(t, "recorded/check_run-created.json"), uuid.NewString()
+	for _, scope := range []string{"github", "github.readiness"} {
+		if _, err := kv.UpdateWithin(t.Context(), repeatKey(scope, delivery), []byte("handled"), 0); err != nil {
+			t.Fatalf("seed legacy %s claim: %v", scope, err)
+		}
+	}
+	publisher, recorder := &repeatCIEffects{Client: rig.client}, &mockRecorder{}
+	handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+		WithGitHubRepeatGuard(NewRepeatGuard(open)), WithStatusApp(ciCopyStatusApp),
+		WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)))
+	req := repeatGitHubRequest("check_run", delivery, "s", body)
+	req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+	req.Header.Set("X-GitHub-Hook-Installation-Target-ID", ciCopyStatusApp)
+	expectRepeatHandledAnswer(t, handler, req, true)
+	if publisher.ordinary != 0 || publisher.copies != 0 || len(recorder.calls) != 0 {
+		t.Fatalf("after legacy claims: readiness publications=%d CI copies=%d CI records=%d, want all zero",
+			publisher.ordinary, publisher.copies, len(recorder.calls))
 	}
 }

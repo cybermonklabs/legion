@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	maxSQSData    = 750_000
-	maxSQSMessage = 1 << 20
-	emptySQSBody  = "-"
+	maxSQSData     = 750_000
+	maxSQSMessage  = 1 << 20
+	emptySQSBody   = "-"
+	sqsTakeTimeout = maxTakeWait + 5*time.Second
 )
 
 type sqsQueue struct {
@@ -76,7 +77,7 @@ func (q *sqsQueue) Take(ctx context.Context, most int) ([]Taken, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	poll, cancel := context.WithTimeout(ctx, maxTakeWait)
+	poll, cancel := context.WithTimeout(ctx, sqsTakeTimeout)
 	defer cancel()
 	count := int32(min(most, maxTake))
 	out, err := q.client.ReceiveMessage(poll, &sqs.ReceiveMessageInput{
@@ -87,7 +88,10 @@ func (q *sqsQueue) Take(ctx context.Context, most int) ([]Taken, error) {
 		WaitTimeSeconds:       int32(maxTakeWait / time.Second),
 	})
 	if err != nil {
-		return nil, takeError(ctx, poll, fmt.Errorf("receive SQS messages: %w", err))
+		if cause := poll.Err(); cause != nil && !errors.Is(err, cause) {
+			err = errors.Join(err, cause)
+		}
+		return nil, fmt.Errorf("receive SQS messages: %w", err)
 	}
 	if len(out.Messages) == 0 {
 		return nil, nil

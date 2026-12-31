@@ -3,17 +3,27 @@ package queuetest
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
+	"google.golang.org/api/option"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 type transportCase struct {
@@ -50,6 +60,7 @@ func TestQueueRoundTripsUnusualHeadersAndFailure(t *testing.T) {
 					"X-GitHub-Hook-Installation-Target-ID": "777",
 				},
 			}
+			m.Attributes["retry_generation"] = "resend-generation"
 			if err := writer.Put(ctx, m); err != nil {
 				t.Fatal(err)
 			}
@@ -442,6 +453,159 @@ func TestQueueTakeCancellation(t *testing.T) {
 			if calls := fixture.calls(); len(calls) != 1 || calls[0].operation != c.receive {
 				t.Fatalf("requests = %+v, want one receive", calls)
 			}
+		})
+	}
+}
+
+func TestSQSTakeLetsTheLongPollAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		answered := false
+		reader := sqsReceiveThrough(func(req *http.Request) (*http.Response, error) {
+			var wire sqsWireRequest
+			if err := json.NewDecoder(req.Body).Decode(&wire); err != nil {
+				return nil, err
+			}
+			if wire.WaitTimeSeconds != 20 {
+				t.Errorf("SQS poll waits %d seconds, want 20", wire.WaitTimeSeconds)
+			}
+			select {
+			case <-req.Context().Done():
+				return nil, req.Context().Err()
+			case <-time.After(21 * time.Second):
+				answered = true
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/x-amz-json-1.0"}},
+					Body:       io.NopCloser(strings.NewReader(`{"Messages":[]}`)),
+				}, nil
+			}
+		})
+		if got, err := reader.Take(t.Context(), 1); !answered || err != nil || len(got) != 0 {
+			t.Fatalf("SQS Take: provider answered %t, %d messages, error %v", answered, len(got), err)
+		}
+	})
+}
+
+func TestSQSTakeReturnsReadFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		deadline time.Duration
+		cancel   bool
+		refuse   bool
+		want     error
+	}{
+		{name: "receive deadline", want: context.DeadlineExceeded},
+		{name: "caller deadline", deadline: 22 * time.Second, want: context.DeadlineExceeded},
+		{name: "caller canceled", cancel: true, want: context.Canceled},
+		{name: "provider refused", refuse: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				bound := time.Minute
+				if tc.deadline != 0 {
+					bound = tc.deadline
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), bound)
+				defer cancel()
+				reader := sqsReceiveThrough(func(req *http.Request) (*http.Response, error) {
+					if tc.refuse {
+						return &http.Response{
+							StatusCode: http.StatusBadRequest,
+							Header:     http.Header{"Content-Type": {"application/x-amz-json-1.0"}},
+							Body:       io.NopCloser(strings.NewReader(`{"__type":"AccessDenied","message":"provider refused the read"}`)),
+						}, nil
+					}
+					if tc.cancel {
+						cancel()
+					}
+					<-req.Context().Done()
+					return nil, req.Context().Err()
+				})
+				got, err := reader.Take(ctx, 1)
+				if tc.refuse {
+					var apiErr interface{ ErrorCode() string }
+					if len(got) != 0 || !errors.As(err, &apiErr) || apiErr.ErrorCode() != "AccessDenied" {
+						t.Fatalf("SQS refusal: %d messages, error %v, want AccessDenied", len(got), err)
+					}
+				} else if len(got) != 0 || !errors.Is(err, tc.want) {
+					t.Fatalf("SQS read failure: %d messages, error %v, want %v", len(got), err, tc.want)
+				}
+			})
+		})
+	}
+}
+
+type sqsReceiveFunc func(*http.Request) (*http.Response, error)
+
+func (f sqsReceiveFunc) Do(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	return f(req)
+}
+
+func sqsReceiveThrough(do sqsReceiveFunc) queue.Queue {
+	return queue.NewSQS(sqsAddress+"failed", aws.Config{
+		Region:      sqsRegion,
+		Credentials: credentials.NewStaticCredentialsProvider(sqsKey, sqsSecret, ""),
+		HTTPClient:  do,
+	})
+}
+
+func TestPubSubFailedQueueRequiresAPullAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		idleOK  bool
+		noReply bool
+		cancel  bool
+		reply   codes.Code
+		want    error
+	}{
+		{name: "confirmed empty"},
+		{name: "provider deadline", reply: codes.DeadlineExceeded, want: context.DeadlineExceeded},
+		{name: "provider canceled", reply: codes.Canceled, want: context.Canceled},
+		{name: "caller canceled", cancel: true, noReply: true, want: context.Canceled},
+		{name: "unanswered failed queue", noReply: true, want: context.DeadlineExceeded},
+		{name: "idle listener", idleOK: true, noReply: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				conn, err := grpc.NewClient("passthrough:///unused", grpc.WithTransportCredentials(insecure.NewCredentials()),
+					grpc.WithUnaryInterceptor(func(ctx context.Context, method string, _, _ any, _ *grpc.ClientConn, _ grpc.UnaryInvoker, _ ...grpc.CallOption) error {
+						if method != "/google.pubsub.v1.Subscriber/Pull" {
+							t.Fatalf("unexpected Pub/Sub method %q", method)
+						}
+						if tc.cancel {
+							cancel()
+						}
+						if tc.noReply {
+							<-ctx.Done()
+							return status.FromContextError(ctx.Err()).Err()
+						}
+						return status.Error(tc.reply, "provider reply")
+					}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := conn.Close(); err != nil {
+						t.Error(err)
+					}
+				})
+				reader, err := queue.OpenPubSub(t.Context(), pubsubProject, "failed", option.WithGRPCConn(conn))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var got []queue.Taken
+				if tc.idleOK {
+					got, err = reader.Take(ctx, 1)
+				} else {
+					got, err = queue.TakeFailed(ctx, reader, 1)
+				}
+				if len(got) != 0 || !errors.Is(err, tc.want) {
+					t.Fatalf("Pub/Sub read: %d messages, error %v, want %v", len(got), err, tc.want)
+				}
+			})
 		})
 	}
 }

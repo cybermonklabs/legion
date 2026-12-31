@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/verify"
 )
 
-func (r *Reader) dispatch(ctx context.Context, lane delivery.Lane, stored delivery.Stored, id string) (status int) {
+func (r *Reader) dispatch(ctx context.Context, lane delivery.Lane, stored delivery.Stored, id string) (status int, skipAccounting bool) {
 	path := "/webhook/github"
 	if stored.Route == delivery.Slack {
 		path = "/webhook/slack"
@@ -28,7 +28,7 @@ func (r *Reader) dispatch(ctx context.Context, lane delivery.Lane, stored delive
 		req.Header.Set("X-Hub-Signature-256", verify.GithubSignature(r.config.GitHubSecret, stored.Body))
 	}
 	if ctx.Err() != nil {
-		return http.StatusServiceUnavailable
+		return http.StatusServiceUnavailable, false
 	}
 	w := &response{header: make(http.Header)}
 	r.config.Logger.Info("intake handling started", "lane", lane, "id", id)
@@ -36,19 +36,25 @@ func (r *Reader) dispatch(ctx context.Context, lane delivery.Lane, stored delive
 		panicked := recover() != nil
 		if panicked || status == 0 {
 			status = http.StatusServiceUnavailable
+			skipAccounting = false
 		}
 		r.config.Logger.Info("intake handling ended", "lane", lane, "id", id, "status", status, "panicked", panicked)
 	}()
 	r.config.Handler.ServeHTTP(w, req)
-	return w.status
+	return w.status, w.status == w.uncountedStatus
 }
 
 type response struct {
-	header http.Header
-	status int
+	header          http.Header
+	status          int
+	uncountedStatus int
 }
 
 func (w *response) Header() http.Header { return w.header }
+
+func (w *response) MarkWebhookRepeatActive()  { w.uncountedStatus = http.StatusServiceUnavailable }
+func (w *response) MarkWebhookRepeatHandled() { w.uncountedStatus = http.StatusOK }
+func (w *response) MarkWebhookNoProgress()    { w.uncountedStatus = http.StatusOK }
 
 func (w *response) WriteHeader(status int) {
 	if w.status != 0 {

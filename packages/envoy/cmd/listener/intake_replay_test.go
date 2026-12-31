@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -59,10 +60,7 @@ func withIntakeReplayQueues(t *testing.T, test func(*testing.T, *queuetest.Fixtu
 
 func openIntakeReplayRoutes(t *testing.T, gate *startingGate, client *bus.Client, publisher webhook.Publisher, lane webhook.CILane, ci *cistore.Store, merge webhook.MergeStateObserver, stamp *clocktest.Fake, secret string) {
 	t.Helper()
-	guard, err := openIntakeRepeatGuard(testwait.Context(t), client, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	guard := openIntakeRepeatGuard(testwait.Context(t), client, 1, gate.logger.Slog())
 	hooks := webhookRoutes(&webhook.WebhookConfig{
 		GitHub:     &webhook.GitHubWebhook{Secret: secret, MergeWindowAppID: intakeReplayApp},
 		Slack:      &webhook.SlackWebhook{Secret: secret},
@@ -511,6 +509,152 @@ func TestIntakeReplayRestartsAfterFirstHandlerWrite(t *testing.T) {
 	})
 }
 
+func TestIntakeReplayRetriesPushUntilMergeStateIsOpen(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	stamp := clocktest.New(time.Now())
+	fixture := queuetest.NewSQS(t, stamp.Now, nil)
+	writer, work := fixture.Queue(t, "other")
+	failed, _ := fixture.Queue(t, "failed")
+	taken := watchIntakeReplayQueue(work)
+	url := testnats.URL(t)
+	client := connectWebhookBus(t, url)
+	if err := mergestate.Open(ctx, client, 1); err != nil {
+		t.Fatal(err)
+	}
+	pull := mergestate.PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
+	record := mergestate.Record{PullRequest: pull, Base: "main", OwedSeq: 1}
+	bucket := &mergestate.Bound{Client: client}
+	if _, err := bucket.Create(mergestate.Key(pull), mustJSON(t, record)); err != nil {
+		t.Fatal(err)
+	}
+	const eventID = "push-awaits-merge-state"
+	push := intakeGitHub("push", eventID, `{"ref":"refs/heads/main","repository":{"full_name":"acme/widgets","name":"widgets","owner":{"login":"acme"}}}`, stamp.Now())
+	logger := logging.NewWithWriter("test", io.Discard)
+	first := newStartingGate("webhook", logger)
+	openIntakeReplayRoutes(t, first, client, client, nil, nil, newMergeStateReadiness(true), stamp, webhookSecret)
+	stop := startIntakeReplay(t, first, stamp, webhookSecret, nil, taken, failed)
+	putIntakeReplay(t, writer, push)
+	if got := testwait.Receive(t, "settlement before merge state opens", taken.settled); got.id != eventID || got.confirmed || got.err != nil {
+		t.Fatalf("settlement before merge state opens = %+v, want the push returned to its queue", got)
+	}
+	written := readIntakeEnvelopes(t, client.JS(), bus.Stream)
+	if len(written) != 1 {
+		t.Fatalf("first attempt stored %d notifications, want one push before the merge-state write", len(written))
+	}
+	stop()
+	client.Close()
+
+	stamp.Advance(time.Minute)
+	replacement := connectWebhookBus(t, url)
+	bucket = &mergestate.Bound{Client: replacement}
+	merge := newMergeStateReadiness(true)
+	merge.open(ctx, &mergestate.Listener{Bucket: bucket, Subscribers: &mergeStateSubscribers{}}, func(ctx context.Context) error {
+		return mergestate.Open(ctx, replacement, 1)
+	}, logger.Slog())
+	second := newStartingGate("webhook", logger)
+	openIntakeReplayRoutes(t, second, replacement, replacement, nil, nil, merge, stamp, intakeRotatedSecret)
+	startIntakeReplay(t, second, stamp, intakeRotatedSecret, nil, taken, failed)
+	taken.confirm(t, eventID)
+
+	raw, _, err := bucket.Get(mergestate.Key(pull))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var observed mergestate.Record
+	if err := json.Unmarshal(raw, &observed); err != nil {
+		t.Fatal(err)
+	}
+	if !observed.Owed || observed.OwedSeq != 2 {
+		t.Fatalf("the replacement left owed=%v seq=%d, want exactly one owed merge-state read", observed.Owed, observed.OwedSeq)
+	}
+	replayed := readIntakeEnvelopes(t, replacement.JS(), bus.Stream)
+	for id, item := range written {
+		if len(replayed) != 1 || replayed[id] != item {
+			t.Fatalf("after retry got %v, want only the original notification %v", replayed, written)
+		}
+	}
+}
+
+func TestIntakeReplayRetriesUntilRepeatBucketIsMade(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	stamp := clocktest.New(time.Now())
+	fixture := queuetest.NewSQS(t, stamp.Now, nil)
+	writer, work := fixture.Queue(t, "other")
+	failed, _ := fixture.Queue(t, "failed")
+	taken := watchIntakeReplayQueue(work)
+	url := testnats.URL(t)
+	admin := connectWebhookBus(t, url)
+	client := connectWebhookBus(t, url, bus.WithEnvironment(func(name string) (string, bool) {
+		if name == bus.StreamsOperatorMadeEnvVar {
+			return "1", true
+		}
+		return "", false
+	}))
+	logger := logging.NewWithWriter("test", io.Discard)
+	guard := openIntakeRepeatGuard(ctx, client, 1, logger.Slog())
+	hooks := webhookRoutes(&webhook.WebhookConfig{
+		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret},
+		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
+		BodyBudget: bodybudget.DefaultBodyBudget,
+	}, nil, nil, nil, webhook.WithSlackClock(stamp))
+	gate := newStartingGate("webhook", logger)
+	publisher := &intakeReplayPublisher{Client: client}
+	openWebhooks(gate, hooks, publisher, nil, nil, nil, nil, guard)
+	push := intakeGitHub("push", "push-awaits-repeat-bucket", string(recordedDelivery(t, "push")), stamp.Now().Add(-4*24*time.Hour))
+	stop := startIntakeReplay(t, gate, stamp, webhookSecret, nil, taken, failed)
+	queueNoOps := func() (string, string) {
+		now := stamp.Now()
+		ping := intakeGitHub("ping", fmt.Sprintf("ping-%d", now.Unix()), `{"zen":"Keep it logically awesome."}`, now)
+		rateLimit := delivery.Stored{
+			Route: delivery.Slack, Received: now,
+			Body: []byte(fmt.Sprintf(`{"type":"app_rate_limited","team_id":"T01234567","minute_rate_limited":%d}`, now.Unix()/60*60)),
+		}
+		putIntakeReplay(t, writer, ping)
+		putIntakeReplay(t, writer, rateLimit)
+		return ping.ID(), rateLimit.ID()
+	}
+	ping, rateLimit := queueNoOps()
+	taken.confirm(t, ping, rateLimit)
+	putIntakeReplay(t, writer, push)
+	if got := testwait.Receive(t, "settlement with the repeat bucket missing", taken.settled); got.id != push.ID() || got.confirmed || got.err != nil {
+		t.Fatalf("settlement with the repeat bucket missing = %+v, want the push returned to its queue", got)
+	}
+	for range 5 {
+		stamp.Advance(15 * time.Minute)
+		ping, rateLimit := queueNoOps()
+		wantConfirmed := map[string]bool{ping: true, rateLimit: true, push.ID(): false}
+		for len(wantConfirmed) != 0 {
+			got := testwait.Receive(t, "settlements during the repeat bucket outage", taken.settled)
+			want, known := wantConfirmed[got.id]
+			if !known || got.confirmed != want || got.err != nil {
+				t.Fatalf("outage settlement = %+v, want the no-op deliveries confirmed and the push returned", got)
+			}
+			delete(wantConfirmed, got.id)
+		}
+	}
+	if messages := streamMessages(t, client.JS(), bus.Stream); len(messages) != 0 {
+		t.Fatalf("missing repeat bucket allowed %d unguarded notifications", len(messages))
+	}
+	stop()
+
+	if _, err := bus.EnsureKeyValue(ctx, admin.Conn, admin.JS(), topology.WebhookHandledConfig(1)); err != nil {
+		t.Fatal(err)
+	}
+	stamp.Advance(10 * time.Minute)
+	startIntakeReplay(t, gate, stamp, webhookSecret, nil, taken, failed)
+	taken.confirm(t, push.ID())
+	putIntakeReplay(t, writer, push)
+	taken.confirm(t, push.ID())
+	if count := publisher.writes.Load(); count != 1 {
+		t.Fatalf("push made %d publish attempts after the bucket opened, want one", count)
+	}
+	if messages := streamMessages(t, client.JS(), bus.Stream); len(messages) != 1 {
+		t.Fatalf("replay after the bucket opened left %d notifications, want one", len(messages))
+	}
+}
+
 func intakeCIWithFields(t *testing.T, stored delivery.Stored, id, name, action string, fields map[string]any) delivery.Stored {
 	t.Helper()
 	var body map[string]any
@@ -689,14 +833,12 @@ func TestIntakeReplayKeepsPrivateRepositoryEventsFromOutsideSessions(t *testing.
 		}
 		putIntakeReplay(t, writer, push("a_b", "other-project-push"))
 		taken.confirm(t, "other-project-push")
+		rig.awaitWithheld(t, "not_in_project", 1, "the queued push sharing the allowed repository's subject")
 		wantIntakeHTTP(t, server, push("a.b", "own-project-push"), webhookSecret, stamp.Now(), http.StatusOK)
 
 		item := recipient.receive(t, 1)[0].item
 		if item.SourceEventID != "own-project-push" || !strings.Contains(item.Payload, `"repo":"acme/a.b"`) {
 			t.Errorf("session received %s (%s), want only the push of its own repository", item.SourceEventID, item.Payload)
-		}
-		if got := rig.withheld(t, "not_in_project"); got != 1 {
-			t.Errorf("edge withheld %d events, want the queued push that shares the allowed repository's subject", got)
 		}
 	})
 }

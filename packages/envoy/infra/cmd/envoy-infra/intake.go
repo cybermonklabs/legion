@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"strings"
 	"time"
@@ -104,9 +103,19 @@ func runIntake(ctx context.Context, args []string, stdout, stderr io.Writer, ope
 func resendBatch(ctx context.Context, failed queue.Queue, work map[delivery.Lane]queue.Queue, limit int, stdout, stderr io.Writer, counts backlog.Report) int {
 	batchCtx, cancel := context.WithTimeout(ctx, queue.LeaseDuration)
 	defer cancel()
-	batch, err := failed.Take(batchCtx, limit)
+	batch, err := queue.TakeFailed(batchCtx, failed, limit)
+	if err == nil {
+		err = batchCtx.Err()
+	}
 	if err != nil {
-		stderrf(stderr, "envoy-infra intake resend: could not read the failed queue\n")
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			stderrf(stderr, "envoy-infra intake resend: timed out reading the failed queue\n")
+		case errors.Is(err, context.Canceled):
+			stderrf(stderr, "envoy-infra intake resend: canceled while reading the failed queue\n")
+		default:
+			stderrf(stderr, "envoy-infra intake resend: could not read the failed queue\n")
+		}
 		for _, item := range batch {
 			postponeResend(ctx, item, stderr)
 		}
@@ -150,11 +159,9 @@ func resendDelivery(ctx context.Context, item queue.Taken, work map[delivery.Lan
 			return fmt.Errorf("delivery %q: could not print the age warning", id)
 		}
 	}
-	message.Attributes = maps.Clone(message.Attributes)
-	delete(message.Attributes, delivery.AttrFailure)
 	lane := delivery.LaneOf(stored.Route, stored.Event())
 	publish, cancelPublish := context.WithTimeout(ctx, resendCallTimeout)
-	err = queue.PutWork(publish, work[lane], message, lane, counts)
+	err = queue.PutWork(publish, work[lane], message.ForResend(), lane, counts)
 	cancelPublish()
 	if err != nil {
 		return fmt.Errorf("delivery %q: could not verify a write to the %s queue", id, lane)

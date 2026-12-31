@@ -92,6 +92,7 @@ func TestADeliveryNotStoredWithinTheBoundGets503(t *testing.T) {
 				require.GreaterOrEqual(t, time.Since(before), bound-250*time.Millisecond)
 				time.Sleep(9 * time.Second)
 				require.Equal(t, http.StatusServiceUnavailable, answer.Code, "a late acknowledgement changed the answer")
+				require.Empty(t, intaketest.LinesOf(t, served.logs, "intake stored"), "a late acknowledgement produced a stored observation")
 			})
 		})
 	}
@@ -255,6 +256,32 @@ func TestEachStoredGitHubDeliveryIsLoggedWithItsHook(t *testing.T) {
 		require.Equal(t, "stored", line["outcome"])
 	}
 	require.Len(t, served.store.Calls(), 6)
+}
+
+func TestEachStoredSlackDeliveryIsLoggedWithItsID(t *testing.T) {
+	t.Parallel()
+	served := newRouteRig(t, nil)
+	const bodyWithID = `{"type":"event_callback","event_id":"EvStoredSlack","event":{"type":"app_mention","text":"private-slack-event-text"}}`
+	const bodyWithoutID = `{"type":"app_rate_limited","team_id":"private-slack-team-id"}`
+	for _, body := range []string{bodyWithID, bodyWithoutID} {
+		request := intaketest.SlackRequest(t, "/webhook/slack", []byte(body), time.Now())
+		require.Equal(t, http.StatusOK, served.serve(request).Code)
+	}
+
+	wantIDs := []string{"EvStoredSlack", expectedBodyToken([]byte(bodyWithoutID))}
+	messages := served.store.Calls()
+	require.Len(t, messages, len(wantIDs))
+	lines := intaketest.LinesOf(t, served.logs, "intake stored")
+	require.Len(t, lines, len(wantIDs))
+	for i, id := range wantIDs {
+		require.Equal(t, id, messages[i].Attributes[delivery.AttrID])
+		require.Equal(t, id, lines[i]["sender_id"])
+		require.Equal(t, "stored", lines[i]["outcome"])
+		require.NotContains(t, lines[i], "body")
+		require.NotContains(t, lines[i], "payload")
+	}
+	require.NotContains(t, served.logs.String(), "private-slack-event-text")
+	require.NotContains(t, served.logs.String(), "private-slack-team-id")
 }
 
 func TestEveryIntakeMetricHasTheNameAndLabelsTheSpecGives(t *testing.T) {

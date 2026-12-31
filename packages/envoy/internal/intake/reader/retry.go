@@ -26,34 +26,35 @@ type retryDecision struct {
 type successInterval struct {
 	start       time.Time
 	end         time.Time
+	counted     time.Duration
 	interrupted bool
 }
 
 type failure struct {
-	first         time.Time
-	last          time.Time
-	elapsed       time.Duration
-	interval      *successInterval
-	retryInterval *successInterval
-	missedWindows int
-	pause         time.Duration
-	warned        bool
+	first       time.Time
+	last        time.Time
+	elapsed     time.Duration
+	interval    *successInterval
+	priorSparse *successInterval
+	pause       time.Duration
+	warned      bool
 }
 
 type retryState struct {
-	mu          sync.Mutex
-	capacity    int
-	failAfter   time.Duration
-	answers     []bool
-	nextAnswer  int
-	answerCount int
-	busyCount   int
-	throttled   bool
-	lastAnswer  time.Time
-	elapsed     time.Duration
-	interval    *successInterval
-	failures    map[string]*failure
-	nextPrune   time.Time
+	mu            sync.Mutex
+	capacity      int
+	failAfter     time.Duration
+	answers       []bool
+	nextAnswer    int
+	answerCount   int
+	busyCount     int
+	throttled     bool
+	lastAnswer    time.Time
+	elapsed       time.Duration
+	pendingSparse *successInterval
+	interval      *successInterval
+	failures      map[string]*failure
+	nextPrune     time.Time
 }
 
 func newRetryState(inHand int, failAfter time.Duration) *retryState {
@@ -99,9 +100,24 @@ func (s *retryState) answered(id string, status int, now, received time.Time) re
 	}
 	if success(status) {
 		delete(s.failures, id)
-		if s.interval != nil && !s.interval.interrupted {
-			s.interval.end = now
-			s.elapsed += now.Sub(s.interval.start)
+		if interval := s.interval; interval != nil && !interval.interrupted {
+			interval.end = now
+			if now.Sub(interval.start) <= warningAge {
+				s.countInterval(interval)
+				if s.pendingSparse != nil && now.Sub(s.pendingSparse.end) >= warningAge {
+					s.pendingSparse = nil
+				}
+			} else {
+				// Two sparse intervals show that this lane makes progress even
+				// with few deliveries. A lone recovery, including a short burst
+				// after it, cannot credit the gap that just ended.
+				if s.pendingSparse != nil {
+					s.countInterval(s.pendingSparse)
+				}
+				s.pendingSparse = interval
+			}
+		} else {
+			s.pendingSparse = nil
 		}
 		s.interval = &successInterval{start: now}
 		return retryDecision{}
@@ -113,27 +129,22 @@ func (s *retryState) answered(id string, status int, now, received time.Time) re
 	if f == nil {
 		s.failures[id] = &failure{
 			first: now, last: now, elapsed: s.elapsed, interval: s.interval,
-			retryInterval: s.interval, pause: firstPause,
+			priorSparse: s.pendingSparse, pause: firstPause,
 		}
 		return retryDecision{pause: firstPause}
-	}
-	if f.retryInterval != s.interval {
-		f.retryInterval, f.missedWindows = s.interval, 0
-	} else if s.interval != nil {
-		f.missedWindows++
-		if f.missedWindows == 2 {
-			s.interval.interrupted = true
-		}
 	}
 	f.last = now
 	f.pause = min(2*f.pause, maxPause)
 	elapsed := s.elapsed - f.elapsed
-	if f.interval != nil && !f.interval.end.IsZero() {
+	if f.priorSparse != nil {
+		elapsed -= f.priorSparse.counted
+	}
+	if f.interval != nil && f.interval.counted > 0 {
 		before := f.first
 		if f.interval.end.Before(before) {
 			before = f.interval.end
 		}
-		elapsed -= before.Sub(f.interval.start)
+		elapsed -= max(0, before.Sub(f.interval.end.Add(-f.interval.counted)))
 	}
 	limit := s.failAfter
 	if now.Sub(received) > oldDelivery {
@@ -142,6 +153,11 @@ func (s *retryState) answered(id string, status int, now, received time.Time) re
 	warn := elapsed >= warningAge && !f.warned
 	f.warned = f.warned || warn
 	return retryDecision{pause: f.pause, warn: warn, expired: elapsed >= limit}
+}
+
+func (s *retryState) countInterval(interval *successInterval) {
+	interval.counted = min(interval.end.Sub(interval.start), warningAge)
+	s.elapsed += interval.counted
 }
 
 func (s *retryState) observeAnswer(status int) {

@@ -247,10 +247,17 @@ func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retry
 	} else {
 		exactID := stored.ID()
 		result.id = delivery.LogID(exactID)
-		result.key = retryKey(stored, exactID)
+		result.key = retryKey(stored, exactID, message.RetryGeneration())
 		reason = r.preflight(stored, exactID, result.id)
 		if reason == "" && ctx.Err() == nil && (handlers == nil || probe || retries.limit() != 1) {
-			status := r.dispatch(ctx, lane, stored, result.id)
+			status, skipAccounting := r.dispatch(ctx, lane, stored, result.id)
+			if skipAccounting {
+				if ctx.Err() == nil && success(status) {
+					result.handled = true
+					retries.forget(result.key)
+				}
+				return result
+			}
 			if ctx.Err() == nil {
 				result.handled = success(status)
 				decision := retries.answered(result.key, status, r.config.Clock.Now(), stored.Received)
@@ -280,7 +287,7 @@ func (r *Reader) process(ctx context.Context, lane delivery.Lane, retries *retry
 	return result
 }
 
-func retryKey(stored delivery.Stored, id string) string {
+func retryKey(stored delivery.Stored, id, generation string) string {
 	digest := sha256.Sum256([]byte(id))
 	key := string(stored.Route) + ":" + string(digest[:])
 	if stored.Route == delivery.GitHub && stored.Header.Get("X-GitHub-Hook-Installation-Target-Type") == "integration" {
@@ -292,6 +299,10 @@ func retryKey(stored delivery.Stored, id string) string {
 				key += ":" + event + ":" + string(target[:])
 			}
 		}
+	}
+	if generation != "" {
+		resend := sha256.Sum256([]byte(generation))
+		key += ":resend:" + string(resend[:])
 	}
 	return key
 }

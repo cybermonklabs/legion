@@ -16,5 +16,6 @@ go_test(
     deps = [
         ":backlog",
         "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/logtest",
     ],
 )

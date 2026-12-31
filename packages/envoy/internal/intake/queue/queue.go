@@ -138,13 +138,3 @@ func backoffSeconds(after time.Duration) int32 {
 	after = min(max(after, 0), maxGiveBack)
 	return int32((after + time.Second - 1) / time.Second)
 }
-
-func takeError(parent, poll context.Context, err error) error {
-	if parent.Err() != nil {
-		return parent.Err()
-	}
-	if poll.Err() == context.DeadlineExceeded {
-		return nil
-	}
-	return err
-}

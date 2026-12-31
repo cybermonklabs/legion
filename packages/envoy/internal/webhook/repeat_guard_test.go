@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -188,24 +189,49 @@ func TestWebhookRepeatAfterSecretRotationSkipsAllCIWrites(t *testing.T) {
 
 func TestWebhookRepeatReusesPrivateCIIDsAfterPartialWriteAndSecretRotation(t *testing.T) {
 	t.Parallel()
+	checkWebhookRepeatReusesPrivateCIIDs(t, false)
+}
+
+func TestWebhookRepeatReusesLegacyCIIDsAfterSecretRotation(t *testing.T) {
+	t.Parallel()
+	checkWebhookRepeatReusesPrivateCIIDs(t, true)
+}
+
+func checkWebhookRepeatReusesPrivateCIIDs(t *testing.T, legacy bool) {
+	t.Helper()
 	_, url := testnats.Start(t)
 	rig := newCILaneRigOn(t, url, smallStream)
 	epoch := addCopyStream(t, rig.js, 12*time.Hour)
 	open := newRepeatTestBucket(t, rig.client)
 	p := &lostSessionReceiptAck{Client: rig.client, lose: true, ids: make(map[string][]string)}
-	makeHandler := func(secret string) http.Handler {
+	makeHandler := func(secret string, guard *RepeatGuard) http.Handler {
 		return GitHubHandler(secret, "@legion", "", p, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-			WithGitHubRepeatGuard(NewRepeatGuard(open)), WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)),
+			WithGitHubRepeatGuard(guard), WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)),
 			WithCISessionFollowers(alwaysFollowCI))
 	}
 	const oldSecret, newSecret = "before-rotation", "after-rotation"
 	body, delivery := pullRequestRun(t), uuid.NewString()
-	expectWebhookStatus(t, makeHandler(oldSecret), repeatGitHubRequest("workflow_run", delivery, oldSecret, body), http.StatusServiceUnavailable)
+	guard := NewRepeatGuard(open)
+	firstGuard := guard
+	if legacy {
+		firstGuard = nil
+	}
+	expectWebhookStatus(t, makeHandler(oldSecret, firstGuard), repeatGitHubRequest("workflow_run", delivery, oldSecret, body), http.StatusServiceUnavailable)
+	if legacy {
+		kv, err := open(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacyValue := "retryable " + ciWebhookStoreKey(oldSecret, "github-ci."+delivery) + " " + ciWebhookStoreKey(oldSecret, "ci-receipt."+delivery)
+		if _, err := kv.UpdateWithin(t.Context(), repeatKey("github", delivery), []byte(legacyValue), 0); err != nil {
+			t.Fatalf("seed legacy partial CI claim: %v", err)
+		}
+	}
 	first := make(map[string][]string)
-	for stream, count := range map[string]int{cievidence.CopiesStream: 1, cievidence.ReceiptsStream: 1, bus.Stream: 2} {
+	for _, stream := range []string{cievidence.CopiesStream, cievidence.ReceiptsStream, bus.Stream} {
 		messages := rig.streamMessages(t, stream)
-		if len(messages) != count {
-			t.Fatalf("the interrupted write left %d messages on %s, want %d", len(messages), stream, count)
+		if len(messages) != 1 {
+			t.Fatalf("the interrupted write left %d messages on %s, want one", len(messages), stream)
 		}
 		for _, message := range messages {
 			id := message.Header.Get(nats.MsgIdHdr)
@@ -219,10 +245,18 @@ func TestWebhookRepeatReusesPrivateCIIDsAfterPartialWriteAndSecretRotation(t *te
 			first[stream] = append(first[stream], id)
 		}
 	}
-	expectWebhookStatus(t, makeHandler(newSecret), repeatGitHubRequest("workflow_run", delivery, newSecret, body), http.StatusOK)
+	expectWebhookStatus(t, makeHandler(newSecret, NewRepeatGuard(open)), repeatGitHubRequest("workflow_run", delivery, newSecret, body), http.StatusOK)
 	for stream, want := range first {
+		messages := rig.streamMessages(t, stream)
+		if stream == bus.Stream {
+			if len(messages) != 2 || !contracts.IsGitHubCIReceiptSubject(messages[0].Subject) ||
+				contracts.IsGitHubCIReceiptSubject(messages[1].Subject) {
+				t.Fatalf("the recovered session stream must contain its original receipt followed by one reference")
+			}
+			want = append(want, bus.ForwardMsgID(ciWebhookStoreKey(oldSecret, "github-ci."+delivery), messages[1].Subject))
+		}
 		var got []string
-		for _, message := range rig.streamMessages(t, stream) {
+		for _, message := range messages {
 			got = append(got, message.Header.Get(nats.MsgIdHdr))
 		}
 		if !slices.Equal(got, want) {
@@ -233,21 +267,36 @@ func TestWebhookRepeatReusesPrivateCIIDsAfterPartialWriteAndSecretRotation(t *te
 		t.Fatalf("the partial write and retry used %d distinct publication sites, want four", len(p.ids))
 	}
 	for site, ids := range p.ids {
+		stream, subject, _ := strings.Cut(site, " ")
+		if stream == bus.Stream && !contracts.IsGitHubCIReceiptSubject(subject) {
+			want := ciWebhookStoreKey(oldSecret, "github-ci."+delivery)
+			if len(ids) != 1 || ids[0] != want {
+				t.Errorf("%s publication IDs across attempts = %q, want one try using the original copy ID", site, ids)
+			}
+			continue
+		}
 		if len(ids) != 2 || ids[0] != ids[1] {
 			t.Errorf("%s publication IDs across attempts = %q, want two tries using one ID", site, ids)
 		}
+	}
+	if len(p.copyEventIDs) != 2 || p.copyEventIDs[0] == "" || p.copyEventIDs[0] != p.copyEventIDs[1] {
+		t.Fatalf("copy event IDs across secret rotation = %q, want one stable event ID", p.copyEventIDs)
 	}
 }
 
 type lostSessionReceiptAck struct {
 	*bus.Client
-	lose bool
-	ids  map[string][]string
+	lose         bool
+	ids          map[string][]string
+	copyEventIDs []string
 }
 
 func (p *lostSessionReceiptAck) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, key string, published func(string, bool, bool, int)) (uint64, error) {
 	site := stream + " " + item.Topic
 	p.ids[site] = append(p.ids[site], key)
+	if stream == cievidence.CopiesStream {
+		p.copyEventIDs = append(p.copyEventIDs, item.EventID)
+	}
 	seq, err := p.Client.PublishStoredEachWithin(ctx, item, stream, key, published)
 	if err == nil && p.lose && stream == bus.Stream && contracts.IsGitHubCIReceiptSubject(item.Topic) {
 		p.lose = false

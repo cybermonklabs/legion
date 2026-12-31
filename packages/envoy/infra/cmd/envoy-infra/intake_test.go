@@ -18,7 +18,7 @@ import (
 func TestIntakeResendHelp(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"intake", "resend", "--help"}
-	if code := run(t.Context(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t)); code != 0 {
+	if code := run(t.Context(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 0 {
 		t.Fatalf("resend --help exited %d, want 0", code)
 	}
 	if stdout.Len() != 0 || stderr.Len() == 0 {
@@ -32,7 +32,7 @@ func TestIntakeResendRequiresQueueSettings(t *testing.T) {
 	t.Setenv("ENVOY_INTAKE_QUEUE_OTHER", "")
 	var stdout, stderr bytes.Buffer
 	args := []string{"intake", "resend"}
-	code := run(t.Context(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t))
+	code := run(t.Context(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t))
 	if code != 2 || !strings.Contains(stderr.String(), "ENVOY_INTAKE_FAILED is required") {
 		t.Fatalf("resend with missing settings returned %d and stderr %q", code, stderr.String())
 	}
@@ -60,8 +60,13 @@ func TestIntakeResendMovesDelivery(t *testing.T) {
 				}
 				want := maps.Clone(originalAttrs)
 				delete(want, "failure")
+				generation := message.Attributes["retry_generation"]
+				if generation == "" {
+					t.Error("the work delivery has no resend retry generation")
+				}
+				want["retry_generation"] = generation
 				if !bytes.Equal(message.Data, originalData) || !maps.Equal(message.Attributes, want) {
-					t.Error("forwarded delivery changed beyond removing the failure reason")
+					t.Error("the work delivery changed beyond replacing the failure reason with a retry generation")
 				}
 				return nil
 			}
@@ -80,6 +85,30 @@ func TestIntakeResendMovesDelivery(t *testing.T) {
 			}
 			fixture.checkPrivateOutput(t, "private-body-marker")
 		})
+	}
+}
+
+func TestIntakeResendReplacesRetryGeneration(t *testing.T) {
+	item := resendFixture(t, "push", time.Now())
+	var previous string
+	for range 2 {
+		fixture := newResendInvocation(t)
+		fixture.queues[0].batch = []queue.Taken{item}
+		var work delivery.Message
+		fixture.queues[2].put = func(message delivery.Message) error {
+			work = message
+			return nil
+		}
+		if code := fixture.run(); code != 0 || !item.confirmed {
+			t.Fatalf("resend exited %d, confirmed %t, stderr %q", code, item.confirmed, &fixture.stderr)
+		}
+		generation := work.Attributes["retry_generation"]
+		if generation == "" || generation == previous {
+			t.Fatalf("resend reused the prior retry generation %q", previous)
+		}
+		previous = generation
+		work.Attributes["failure"] = "retry_time_exceeded"
+		item = &resendTaken{message: work}
 	}
 }
 
@@ -169,6 +198,39 @@ func TestIntakeResendKeepsDeliveriesOnReadError(t *testing.T) {
 		t.Fatalf("failed pull returned %d, confirmed %t, gave back for %v", code, item.confirmed, item.pause)
 	}
 	fixture.checkPrivateOutput(t, "private-marker")
+}
+
+func TestIntakeResendDistinguishesEmptyQueueFromReadFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		cancel bool
+		want   string
+	}{
+		{name: "empty"},
+		{name: "timeout", err: errors.Join(errors.New("SDK: private-marker"), context.DeadlineExceeded), want: "timed out"},
+		{name: "canceled", cancel: true, want: "canceled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			fixture := newResendInvocation(t)
+			fixture.queues[0].batch = []queue.Taken{}
+			fixture.queues[0].takeErr = tc.err
+			code := resendBatch(ctx, fixture.queues[0], nil, 1, &fixture.stdout, &fixture.stderr, nil)
+			if tc.want == "" {
+				if code != 0 || fixture.stdout.String() != "Resent 0 of 0 failed deliveries.\n" || fixture.stderr.Len() != 0 {
+					t.Fatalf("empty queue: exit %d, stdout %q, stderr %q", code, &fixture.stdout, &fixture.stderr)
+				}
+			} else if code != 1 || fixture.stdout.Len() != 0 || !strings.Contains(fixture.stderr.String(), tc.want) {
+				t.Fatalf("failed queue read: exit %d, stdout %q, stderr %q", code, &fixture.stdout, &fixture.stderr)
+			}
+			fixture.checkPrivateOutput(t, "private-marker")
+		})
+	}
 }
 
 func resendFixture(t *testing.T, event string, received time.Time) *resendTaken {

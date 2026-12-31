@@ -4,6 +4,7 @@ package backlog
 import (
 	"encoding/json"
 	"io"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -46,15 +47,13 @@ func ForQueues(w io.Writer, producer Producer, ciAddr, otherAddr string) Report 
 	if !ci && !other {
 		return nil
 	}
-	enc := json.NewEncoder(w)
 	var mu sync.Mutex
+	unterminated := false
 	return func(op Operation, lane delivery.Lane, at time.Time) {
 		if !(ci && lane == delivery.LaneCI || other && lane == delivery.LaneOther) {
 			return
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		_ = enc.Encode(struct {
+		line, err := json.Marshal(struct {
 			Message   string        `json:"msg"`
 			Operation Operation     `json:"operation"`
 			Lane      delivery.Lane `json:"lane"`
@@ -63,5 +62,25 @@ func ForQueues(w io.Writer, producer Producer, ciAddr, otherAddr string) Report 
 		}{
 			Message: "intake backlog count", Operation: op, Lane: lane, Producer: producer, Time: at.UTC(),
 		})
+		if err != nil {
+			slog.Warn("intake backlog count encode failed", "operation", op, "lane", lane, "producer", producer, "error", err)
+			return
+		}
+		line = append(line, '\n')
+		mu.Lock()
+		if unterminated {
+			line = append([]byte{'\n'}, line...)
+		}
+		n, err := w.Write(line)
+		if n > 0 {
+			unterminated = n < len(line) && line[n-1] != '\n'
+		}
+		mu.Unlock()
+		if err == nil && n != len(line) {
+			err = io.ErrShortWrite
+		}
+		if err != nil {
+			slog.Warn("intake backlog count write failed", "operation", op, "lane", lane, "producer", producer, "error", err)
+		}
 	}
 }

@@ -171,7 +171,8 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		defer cancelAnswer()
 		laneStored := contracts.IsCILaneEvent(event) && options.ciLane != nil
 		guard := options.repeatGuard
-		if (event == "status" || event == "repository_ruleset") && !targetedApp {
+		noProgress := event == "ping" || (event == "status" || event == "repository_ruleset") && !targetedApp
+		if noProgress {
 			guard = nil
 		}
 		if guard != nil && laneStored {
@@ -197,7 +198,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload}
 		carried := deliveryBody{input: input, size: len(body)}
 		if line.duplicate && (!readiness || event != "check_run") {
-			webhookOK(line)
+			webhookRepeatOK(line)
 			return
 		}
 		publishedLine := func(key, fields string) func(topic string, duplicate, resent bool) {
@@ -247,8 +248,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		}
 		if line.duplicate {
 			input.EventID, input.TraceID = id.New(), id.New()
-			if _, proceed := publishReadiness(); proceed {
-				webhookOK(line)
+			if published, proceed := publishReadiness(); proceed {
+				if published {
+					webhookOK(line)
+				} else {
+					webhookRepeatOK(line)
+				}
 			}
 			return
 		}
@@ -603,6 +608,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			failures.logFailure("github body copy read", err, failedOn{delivery, event, leftCopy.Topic})
 		}) {
 			carried.copyOmitted(leftCopy, leftOut)
+		}
+		if noProgress {
+			webhookNoProgressOK(line)
+			return
 		}
 		claim.answer(answer, line)
 	}

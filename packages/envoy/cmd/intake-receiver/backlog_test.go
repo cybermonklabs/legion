@@ -191,7 +191,7 @@ func TestReceiverCorrectsAPermissionRefusalNearItsDeadline(t *testing.T) {
 		if attempts.Add(1) == 1 {
 			deadline, ok := ctx.Deadline()
 			if !ok {
-				return status.Error(codes.Internal, "test needs the provider deadline")
+				return status.Error(codes.FailedPrecondition, "test needs the provider deadline")
 			}
 			// A single refusal leaves enough time for the backoff, but too little
 			// to observe the answer to a retry with the provider's current latency.
