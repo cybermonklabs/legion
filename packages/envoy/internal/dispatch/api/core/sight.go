@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -200,30 +199,6 @@ func SeenIssues(ctx context.Context, q store.Queryer, keys []string) (map[string
 	seen := make(map[string]bool, len(keys))
 	for _, key := range keys {
 		seen[key] = true
-	}
-	return seen, nil
-}
-
-// SeenSessions reads which of the sessions ids viewer sees now, also in a read of an earlier time.
-func SeenSessions(ctx context.Context, q store.Queryer, viewer model.Viewer, ids []string) (map[string]bool, error) {
-	seen := make(map[string]bool, len(ids))
-	if access.SeesEveryRow(viewer) || len(ids) == 0 {
-		for _, id := range ids {
-			seen[id] = true
-		}
-		return seen, nil
-	}
-	defer AuthTimeOf(ctx).Span()()
-	rows, err := q.Query(asof.WithoutCut(ctx), access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, fmt.Errorf("read which sessions the caller sees: %w", err)
-	}
-	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read which sessions the caller sees: %w", err)
-	}
-	for _, id := range found {
-		seen[id] = true
 	}
 	return seen, nil
 }

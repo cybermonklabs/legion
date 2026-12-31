@@ -308,7 +308,7 @@ func (s *Server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 		return deliveryPopulation{}, err
 	}
 	if pop.missesProject {
-		if err := pop.unnameUnseen(ctx, pool, viewer, sessionIDs); err != nil {
+		if err := s.unnameUnseen(ctx, pool, &pop, viewer, sessionIDs); err != nil {
 			return deliveryPopulation{}, err
 		}
 	}
@@ -344,12 +344,12 @@ func (p *deliveryPopulation) leaveOutUnseen(ctx context.Context, q store.Queryer
 	return nil
 }
 
-func (p *deliveryPopulation) unnameUnseen(ctx context.Context, q store.Queryer, viewer model.Viewer, sessionIDs []string) error {
+func (s *Server) unnameUnseen(ctx context.Context, q Queryer, p *deliveryPopulation, viewer model.Viewer, sessionIDs []string) error {
 	for _, group := range p.groups {
 		sessionIDs = append(append(sessionIDs, group.Sessions...), group.CreatedBy.ID, group.UpdatedBy.ID)
 	}
 	var err error
-	if p.seenSessions, err = SeenSessions(ctx, q, viewer, sessionIDs); err != nil {
+	if p.seenSessions, err = s.ProjectVisibleSessions(ctx, q, sessionIDs, viewer); err != nil {
 		return err
 	}
 	unseenSession := func(session string) bool { return !p.seesSession(session) }
