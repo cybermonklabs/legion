@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
@@ -22,6 +23,24 @@ const pubsubEmulatorHost = "PUBSUB_EMULATOR_HOST="
 // NewPubSub serves Google's in-process test backend on a larger gRPC listener.
 func NewPubSub(t testing.TB, hook Hook) *Fixture {
 	t.Helper()
+	return newPubSub(t, hook)
+}
+
+// NewPubSubLosingFirstPublishReply stores the first publish and returns a lost-reply error.
+func NewPubSubLosingFirstPublishReply(t testing.TB, hook Hook) *Fixture {
+	t.Helper()
+	var lost atomic.Bool
+	return newPubSub(t, hook, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
+		reply, err := handle(ctx, req)
+		if _, publishing := req.(*pubsubpb.PublishRequest); publishing && err == nil && lost.CompareAndSwap(false, true) {
+			return nil, status.Error(codes.Unavailable, "publish stored but reply lost")
+		}
+		return reply, err
+	})
+}
+
+func newPubSub(t testing.TB, hook Hook, interceptors ...grpc.UnaryServerInterceptor) *Fixture {
+	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +52,7 @@ func NewPubSub(t testing.TB, hook Hook) *Fixture {
 		hook:   hook,
 		pubsub: fake,
 	}
-	server := grpc.NewServer(grpc.MaxRecvMsgSize(10<<20), grpc.UnaryInterceptor(f.pubsubRequest))
+	server := grpc.NewServer(grpc.MaxRecvMsgSize(10<<20), grpc.ChainUnaryInterceptor(append([]grpc.UnaryServerInterceptor{f.pubsubRequest}, interceptors...)...))
 	pubsubpb.RegisterPublisherServer(server, &fake.GServer)
 	pubsubpb.RegisterSubscriberServer(server, &fake.GServer)
 	t.Cleanup(func() {

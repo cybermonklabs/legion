@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -9,26 +10,101 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/intake/backlog"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
+	"github.com/sjawhar/envoy/internal/intake/reader"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-func TestReceiverReportsOneBacklogStartAcrossPublishAttempts(t *testing.T) {
+func TestDuplicatePublishAndAcknowledgementsKeepBacklogCountBalanced(t *testing.T) {
+	t.Parallel()
+	var publishes, acknowledgements atomic.Int32
+	fixture := queuetest.NewPubSubLosingFirstPublishReply(t, func(_ context.Context, operation, _ string) error {
+		switch operation {
+		case "Publish":
+			publishes.Add(1)
+		case "Acknowledge":
+			acknowledgements.Add(1)
+		}
+		return nil
+	})
+	process, public, observations := shortBoundsProcess(t, fixture)
+	awaitCLIHealth(t, process, observations, "/readyz", http.StatusOK)
+	request := intaketest.GitHubRequest(t, public+"/webhook/github", "status", "same-delivery", []byte(`{}`), nil)
+	require.Equal(t, http.StatusOK, intaketest.Send(t, request))
+	process.WaitForOutput(t, `"msg":"intake stored"`)
+	require.EqualValues(t, 2, publishes.Load(), "the stored publish with a lost reply must be retried once")
+	publishRecords := receiverBacklogRecords(t, process.Output.String())
+
+	_, work := fixture.Queue(t, "ci")
+	_, subscription := fixture.Addresses(t, "ci")
+	handled, settled := make(chan string, 2), make(chan struct{}, 2)
+	var readerLog bytes.Buffer
+	records := backlog.ForQueues(&readerLog, backlog.Listener, subscription, "")
+	consumer := reader.New(reader.Config{
+		CI: reader.Lane{Queue: work, InHand: 1}, GitHubSecret: intaketest.GitHubSecret,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handled <- r.Header.Get("X-GitHub-Delivery")
+			w.WriteHeader(http.StatusNoContent)
+		}),
+		Backlog: func(op backlog.Operation, lane delivery.Lane, at time.Time) {
+			records.Record(op, lane, at)
+			if op == backlog.Acknowledged {
+				settled <- struct{}{}
+			}
+		},
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		consumer.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+	})
+	for range 2 {
+		require.Equal(t, "same-delivery", testwait.Receive(t, "provider copy", handled))
+		testwait.Receive(t, "confirmed acknowledgement", settled)
+	}
+	cancel()
+	testwait.Receive(t, "reader stopped", stopped)
+	require.EqualValues(t, 2, acknowledgements.Load())
+	ackRecords := receiverBacklogRecords(t, readerLog.String())
+	require.Len(t, ackRecords, 2)
+
+	count := 0
+	for _, record := range append(publishRecords, ackRecords...) {
+		switch record["operation"] {
+		case "store_started":
+			count++
+		case "not_stored", "acknowledged":
+			count--
+		default:
+			t.Fatalf("unexpected backlog operation: %v", record)
+		}
+		require.GreaterOrEqual(t, count, 0, "the count went below the two stored copies as they were acknowledged")
+	}
+	require.Zero(t, count, "both provider copies have been acknowledged")
+}
+
+func TestReceiverCountsAndCorrectsEachPublishAttempt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name       string
 		first      codes.Code
-		recover    bool
-		correct    bool
+		storeOn    int32
 		wantStatus int
 	}{
-		{"refused then stored", codes.PermissionDenied, true, false, http.StatusOK},
-		{"all attempts refused", codes.PermissionDenied, false, true, http.StatusServiceUnavailable},
-		{"uncertain then refused", codes.Unavailable, false, false, http.StatusServiceUnavailable},
+		{"refused then stored", codes.PermissionDenied, 2, http.StatusOK},
+		{"all attempts refused", codes.PermissionDenied, 0, http.StatusServiceUnavailable},
+		{"uncertain then refused then stored", codes.Unavailable, 3, http.StatusOK},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			first, release := make(chan struct{}), make(chan struct{})
@@ -46,7 +122,7 @@ func TestReceiverReportsOneBacklogStartAcrossPublishAttempts(t *testing.T) {
 					case <-ctx.Done():
 						return ctx.Err()
 					}
-				case row.recover:
+				case n == row.storeOn:
 					return nil
 				default:
 					return status.Error(codes.PermissionDenied, "publish denied")
@@ -61,7 +137,6 @@ func TestReceiverReportsOneBacklogStartAcrossPublishAttempts(t *testing.T) {
 			require.Eventually(t, func() bool {
 				return strings.Contains(process.Output.String(), `"operation":"store_started"`)
 			}, 400*time.Millisecond, 5*time.Millisecond, "start must be visible with the first publish still waiting")
-			started := time.Now().UTC()
 			inFlight := receiverBacklogRecords(t, process.Output.String())
 			require.Len(t, inFlight, 1)
 			close(release)
@@ -69,29 +144,37 @@ func TestReceiverReportsOneBacklogStartAcrossPublishAttempts(t *testing.T) {
 			require.NoError(t, answer.err)
 			require.Equal(t, row.wantStatus, answer.status, answer.body)
 			require.GreaterOrEqual(t, attempts.Load(), int32(2))
-			if row.correct {
-				process.WaitForOutput(t, `"operation":"not_stored"`)
-			}
-			if row.recover {
+			if row.storeOn != 0 {
+				require.Equal(t, row.storeOn, attempts.Load())
+				process.WaitForOutput(t, `"msg":"intake stored"`)
 				_, take := fixture.Queue(t, "ci")
 				require.Equal(t, "private-delivery", readQueued(t, take).ID())
+			} else {
+				process.WaitForOutput(t, `"msg":"intake refused"`)
 			}
 			lines := receiverBacklogRecords(t, process.Output.String())
-			if row.correct {
-				require.Len(t, lines, 2)
-				require.Equal(t, "not_stored", lines[1]["operation"])
-				require.Equal(t, lines[0]["time"], lines[1]["time"])
-			} else {
-				require.Len(t, lines, 1)
+			next := 0
+			for attempt := int32(1); attempt <= attempts.Load(); attempt++ {
+				require.Less(t, next, len(lines), "missing start for publish attempt %d", attempt)
+				start := lines[next]
+				require.Equal(t, "store_started", start["operation"])
+				next++
+				if attempt == row.storeOn || attempt == 1 && row.first == codes.Unavailable {
+					continue
+				}
+				require.Less(t, next, len(lines), "missing correction for publish attempt %d", attempt)
+				require.Equal(t, "not_stored", lines[next]["operation"])
+				require.Equal(t, start["time"], lines[next]["time"])
+				next++
 			}
-			require.Equal(t, "store_started", lines[0]["operation"])
+			require.Len(t, lines, next, "a successful or uncertain attempt has no correction")
 			for _, line := range lines {
 				require.Equal(t, "receiver", line["producer"])
 				require.Equal(t, "ci", line["lane"])
 				require.Len(t, line, 5, "the count line has no delivery fields")
 				at, err := time.Parse(time.RFC3339Nano, line["time"])
 				require.NoError(t, err)
-				require.True(t, strings.HasSuffix(line["time"], "Z") && !at.Before(before) && !at.After(started), "store timestamp %s outside the first attempt", at)
+				require.True(t, strings.HasSuffix(line["time"], "Z") && !at.Before(before) && !at.After(time.Now()), "store timestamp %s is outside the request", at)
 			}
 		})
 	}

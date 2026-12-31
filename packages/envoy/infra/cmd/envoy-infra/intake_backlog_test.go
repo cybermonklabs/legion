@@ -7,48 +7,78 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
+	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestIntakeResendCountsOnlyItsWorkPublish(t *testing.T) {
 	for _, row := range []struct {
 		name       string
-		publishErr error
-		correct    bool
+		reply      codes.Code
+		operations []string
+		oversized  bool
 	}{
-		{name: "written before failed queue acknowledgement refused"},
-		{name: "definite rejection", publishErr: queue.ErrTooLarge, correct: true},
-		{name: "unknown outcome", publishErr: errors.New("transport lost the reply")},
+		{name: "written before failed queue acknowledgement refused", operations: []string{"store_started"}},
+		{name: "definite rejection", reply: codes.PermissionDenied, operations: []string{"store_started", "not_stored"}},
+		{name: "unknown outcome", reply: codes.Unavailable, operations: []string{"store_started"}},
+		{name: "oversized before the wire call", oversized: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			item := resendFixture(t, "push", time.Now().Add(-time.Hour))
 			item.confirmErr = errors.New("failed queue acknowledgement refused")
-			fixture := newResendInvocation(t)
-			fixture.queues[0].batch = []queue.Taken{item}
-			fixture.queues[2].put = func(delivery.Message) error {
-				lines := resendBacklogRecords(t, fixture.stdout.String())
-				if len(lines) != 1 || lines[0]["operation"] != "store_started" {
-					t.Errorf("records before work publish = %v, want one start", lines)
+			var publishes atomic.Int32
+			fixture := queuetest.NewPubSub(t, func(_ context.Context, operation, _ string) error {
+				if operation == "Publish" {
+					publishes.Add(1)
+					return status.Error(row.reply, "publish answer")
 				}
-				return row.publishErr
+				return nil
+			})
+			ci, _ := fixture.Addresses(t, "ci")
+			other, _ := fixture.Addresses(t, "other")
+			const failed = "pubsub://intake-test/failed"
+			t.Setenv("ENVOY_INTAKE_FAILED", failed)
+			t.Setenv("ENVOY_INTAKE_QUEUE_CI", ci)
+			t.Setenv("ENVOY_INTAKE_QUEUE_OTHER", other)
+			t.Setenv("PUBSUB_EMULATOR_HOST", strings.TrimPrefix(fixture.Env()[0], "PUBSUB_EMULATOR_HOST="))
+			if row.oversized {
+				item.message.Attributes["extra"] = strings.Repeat("x", 2048)
 			}
-			if code := fixture.run(); code != 1 || item.confirmed || item.pause != 10*time.Minute {
+			source := &resendTestQueue{t: t, batch: []queue.Taken{item}}
+			open := func(ctx context.Context, address string) (queue.Queue, error) {
+				if address == failed {
+					return source, nil
+				}
+				return queue.Open(ctx, address)
+			}
+			var stdout, stderr bytes.Buffer
+			code := runIntake(t.Context(), []string{"resend"}, &stdout, &stderr, open)
+			if code != 1 || item.confirmed || item.pause != 10*time.Minute {
 				t.Fatalf("resend exited %d, confirmed %t, gave back for %v", code, item.confirmed, item.pause)
 			}
-			lines := resendBacklogRecords(t, fixture.stdout.String())
-			if row.correct {
-				if len(lines) != 2 || lines[1]["operation"] != "not_stored" || lines[1]["time"] != lines[0]["time"] {
-					t.Fatalf("records = %v, want one correction at the start time", lines)
-				}
-			} else if len(lines) != 1 {
-				t.Fatalf("records = %v, want only one start", lines)
+			if row.oversized && !strings.Contains(stderr.String(), "could not verify a write to the other queue") {
+				t.Fatalf("the oversized delivery must reach the publisher's local validation: %q", stderr.String())
 			}
-			for _, line := range lines {
+			lines := resendBacklogRecords(t, stdout.String())
+			wantCalls := int32(1)
+			if row.oversized {
+				wantCalls = 0
+			}
+			if publishes.Load() != wantCalls || len(lines) != len(row.operations) {
+				t.Fatalf("wire publishes = %d, records = %v, want %d publishes and operations %v", publishes.Load(), lines, wantCalls, row.operations)
+			}
+			for i, line := range lines {
+				if line["operation"] != row.operations[i] || line["time"] != lines[0]["time"] {
+					t.Errorf("record %d = %v, want operation %s at the start time", i, line, row.operations[i])
+				}
 				if len(line) != 5 || line["lane"] != "other" || line["producer"] != "resend" {
 					t.Errorf("record has wrong producer, lane or attributes: %v", line)
 				}

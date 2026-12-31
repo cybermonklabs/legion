@@ -173,6 +173,14 @@ func stepApplyCheck(t *testing.T, h *hub) {
 }
 
 func stepDeclaredSettings(t *testing.T, h *hub) {
+	var ciEventsBytes int64
+	for _, row := range topology.Declared() {
+		if row.Name() == "ENVOY_CI_EVENTS" {
+			ciEventsBytes = row.Config().MaxBytes
+			break
+		}
+	}
+	require.Positive(t, ciEventsBytes, "the existing CI events stream declares a byte limit")
 	streams := []struct {
 		name string
 		want func(*testing.T, nats.StreamConfig)
@@ -208,7 +216,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, nats.DiscardOld, got.Discard, "discard policy")
 			require.Equal(t, 72*time.Hour, got.MaxAge, "age limit")
 			require.Equal(t, 2*time.Minute, got.Duplicates, "duplicate window")
-			require.Equal(t, int64(134_836_387_840), got.MaxBytes, "byte limit")
+			require.Equal(t, ciEventsBytes, got.MaxBytes, "byte limit declared at the head")
 		}},
 		{"KV_envoy_merge_state", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_merge_state.>"}, got.Subjects, "subjects")

@@ -7,8 +7,9 @@ body: |-
   permanent refusals, events that exhaust their retry time, events set aside by the operator, and
   CI events older than seven days to the failed queue. Operators can use `envoy-infra intake resend`
   to send those deliveries through the queues again.
-  For Pub/Sub work queues, the receiver, listener and resend command write count-only JSON
-  records to standard output. Definite publish failures correct the store's original minute.
+  For Pub/Sub work queues, the receiver and resend command log each publish attempt.
+  A definite refusal corrects that attempt's original minute. The listener logs each confirmed
+  work acknowledgment. These count records carry no delivery details.
   With cloud intake enabled, the listener tracks handled delivery IDs for 72 hours in
   `envoy_webhook_handled`, including deliveries from its direct HTTP routes.
   Use `envoy-infra topology list --json --webhook-intake` to budget 25 GiB plus Raft headroom

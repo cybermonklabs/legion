@@ -154,14 +154,9 @@ func resendDelivery(ctx context.Context, item queue.Taken, work map[delivery.Lan
 	delete(message.Attributes, delivery.AttrFailure)
 	lane := delivery.LaneOf(stored.Route, stored.Event())
 	publish, cancelPublish := context.WithTimeout(ctx, resendCallTimeout)
-	started := time.Now()
-	counts.Record(backlog.StoreStarted, lane, started)
-	err = work[lane].Put(publish, message)
+	err = queue.PutWork(publish, work[lane], message, lane, counts)
 	cancelPublish()
 	if err != nil {
-		if queue.DefinitelyNotStored(err) {
-			counts.Record(backlog.NotStored, lane, started)
-		}
 		return fmt.Errorf("delivery %q: could not verify a write to the %s queue", id, lane)
 	}
 	confirm, cancelConfirm := context.WithTimeout(ctx, resendCallTimeout)

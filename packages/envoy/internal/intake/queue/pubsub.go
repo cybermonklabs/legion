@@ -10,6 +10,7 @@ import (
 	pubsub "cloud.google.com/go/pubsub/v2/apiv1"
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 	"github.com/googleapis/gax-go/v2"
+	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
@@ -53,7 +54,19 @@ func (q *pubSubQueue) Close() error {
 	return errors.Join(q.publisher.Close(), q.subscriber.Close())
 }
 
+// PutWork publishes a work delivery and counts the attempt when it uses Pub/Sub.
+func PutWork(ctx context.Context, q Queue, m delivery.Message, lane delivery.Lane, counts backlog.Report) error {
+	if publisher, ok := q.(*pubSubQueue); ok {
+		return publisher.put(ctx, m, lane, counts)
+	}
+	return q.Put(ctx, m)
+}
+
 func (q *pubSubQueue) Put(ctx context.Context, m delivery.Message) error {
+	return q.put(ctx, m, "", nil)
+}
+
+func (q *pubSubQueue) put(ctx context.Context, m delivery.Message, lane delivery.Lane, counts backlog.Report) (err error) {
 	if len(m.Data) > maxPubSubData || len(m.Attributes) > maxPubSubAttributes {
 		return ErrTooLarge
 	}
@@ -78,6 +91,16 @@ func (q *pubSubQueue) Put(ctx context.Context, m delivery.Message) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%w: %w", errNotStored, err)
 	}
+	if counts != nil {
+		started := time.Now()
+		counts.Record(backlog.StoreStarted, lane, started)
+		defer func() {
+			if DefinitelyNotStored(err) {
+				counts.Record(backlog.NotStored, lane, started)
+			}
+		}()
+	}
+	// Keep retries in the caller so each attempt gets its own start and result.
 	resp, err := q.publisher.Publish(ctx, req, gax.WithRetry(nil))
 	if err != nil {
 		switch status.Code(err) {

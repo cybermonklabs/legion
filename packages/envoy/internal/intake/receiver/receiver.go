@@ -313,18 +313,9 @@ func slackKind(payload map[string]json.RawMessage) string {
 	return eventline.SlackKind(stringField(event, "type"))
 }
 
-func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane, msg delivery.Message) (err error) {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	started := r.config.Clock.Now()
-	r.config.Backlog.Record(backlog.StoreStarted, lane, started)
+func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane, msg delivery.Message) error {
+	var err error
 	mayBeStored := false
-	defer func() {
-		if err != nil && !mayBeStored {
-			r.config.Backlog.Record(backlog.NotStored, lane, started)
-		}
-	}()
 	backoff, replyRoom := 50*time.Millisecond, 200*time.Millisecond
 	deadline, bounded := ctx.Deadline()
 	for ctx.Err() == nil {
@@ -332,7 +323,7 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane,
 		if err != nil && !mayBeStored && bounded && deadline.Sub(attemptedAt) < replyRoom {
 			return err
 		}
-		err = out.Put(ctx, msg)
+		err = queue.PutWork(ctx, out, msg, lane, r.config.Backlog)
 		if err == nil || errors.Is(err, queue.ErrTooLarge) {
 			return err
 		}
