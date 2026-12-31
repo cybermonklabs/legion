@@ -1,6 +1,8 @@
 package issues
 
 import (
+	"context"
+
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -22,6 +24,16 @@ func scanIssueGatedSteps(rows pgx.Rows) ([]string, error) {
 		}
 	}
 	return steps, rows.Err()
+}
+
+// VisibleApprovalGate returns the approval gate of an issue read with ApprovalGate and its artifacts.
+// Each approval names the people and sessions that the document's own row names to the caller.
+func (read IssueRead) VisibleApprovalGate(ctx context.Context) []displaymodel.ApprovalGateLine {
+	artifacts := make([]model.Artifact, len(read.Artifacts))
+	for index, artifact := range read.Artifacts {
+		artifacts[index] = core.VisibleArtifactAttribution(ctx, artifact)
+	}
+	return issueApprovalGate(read.Issue, read.gatedSteps, artifacts)
 }
 
 func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Artifact) []displaymodel.ApprovalGateLine {
