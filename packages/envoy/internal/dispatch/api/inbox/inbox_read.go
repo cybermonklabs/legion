@@ -57,19 +57,12 @@ func inboxReplyMatchQuery(source, mark string) string {
 
 var inboxReadReplyThreads = inboxReplyMatchQuery(inboxsql.MyRepliesUnread, "replied_at")
 
-type inboxAgentRootsRead struct{ every, held string }
-
-func inboxAgentRootsQuery(roots, replies, match string) inboxAgentRootsRead {
-	read, order := `
-	select r.root_id::text, agent.session_id, `+replies+`, `+inboxAgentNewestReply+
-		inboxsql.MyAgentRootsWithFacts+`
-	where `+match, `
+func inboxAgentRootsQuery(roots, replies, match string) string {
+	return roots + `
+	select r.root_id::text, agent.session_id, ` + replies + `, ` + inboxAgentNewestReply +
+		inboxsql.MyAgentRootsWithFacts + `
+	where ` + match + `
 	order by r.root_id`
-	return inboxAgentRootsRead{
-		every: roots + read + order,
-		held: withSeenConversations(roots, "$5") + read + `
-	  and ` + inboxsql.ConversationSeen("r.root_id", "$5") + order,
-	}
 }
 
 const (
@@ -483,7 +476,7 @@ func (s *Server) commitInboxMarks(
 
 func readInboxReadThreads(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, login string,
-	replyThreads string, agentThreads inboxAgentRootsRead, mark any, scope inboxReadScope,
+	replyThreads, agentThreads string, mark any, scope inboxReadScope,
 ) (inboxReadThreads, error) {
 	read := newInboxReadThreads()
 	if scope.wantsReplyThreads() {
@@ -535,10 +528,9 @@ func readInboxReplyRows(
 }
 
 func readInboxAgentRows(
-	ctx context.Context, tx pgx.Tx, read *inboxReadThreads, query inboxAgentRootsRead, args []any,
+	ctx context.Context, tx pgx.Tx, read *inboxReadThreads, query string, args []any,
 ) error {
-	statement, args := core.HeldStatement(ctx, query.every, query.held, args...)
-	rows, err := tx.Query(ctx, statement, args...)
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("read the inbox's agent threads: %w", err)
 	}
