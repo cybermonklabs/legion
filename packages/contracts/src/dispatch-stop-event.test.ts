@@ -7,7 +7,7 @@ import {
   isEventType,
 } from "./dispatch-api";
 
-// The Go writer (envoy internal/dispatch/api stopNotice) writes exactly these three fields, and
+// The Go payload type (envoy internal/dispatch/model IssueStoppedEventPayload) holds exactly these three fields, and
 // internal/contracts DispatchStopCauses names the causes.
 const written = { by: "ACME-1", cause: "backlog", by_seq: 14 };
 
