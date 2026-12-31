@@ -1704,6 +1704,7 @@ issues.riskInput lens issue
 issues.riskInput prevented_by issue
 issues.riskInput prevention none
 issues.riskInput visibility none
+documents.roomLimitInput full none
 issues.runReportReturnInput reason none
 documents.safeDeleteSwitchesInput capability_check_off none
 documents.safeDeleteSwitchesInput delete_count_fence_off none
@@ -1719,6 +1720,7 @@ search.searchOpenedHitInput id issue
 search.searchOpenedHitInput kind none
 search.searchOpenedHitInput rank none
 access.sessionMoveAssignInput generation none
+access.sessionMoveAssignInput legacy_source_sandbox_uid none
 access.sessionMoveAssignInput person none
 access.sessionMoveAssignInput sandbox_uid none
 access.sessionMoveAssignInput session_id none

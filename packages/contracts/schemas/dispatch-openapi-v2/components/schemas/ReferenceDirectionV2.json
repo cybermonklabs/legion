@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "deliberate": {
+      "items": {
+        "$ref": "#/components/schemas/ReferenceSummaryRowV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "mentions": {
+      "$ref": "#/components/schemas/PageOfReferenceSummaryRowV2"
+    }
+  },
+  "required": [
+    "deliberate",
+    "mentions"
+  ],
+  "type": "object"
+}
