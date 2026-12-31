@@ -91,7 +91,7 @@ func TestYjsAttributeMatchingCallerContracts(t *testing.T) {
 		if len(runs) != 2 {
 			t.Fatalf("Read returned %d runs, want two", len(runs))
 		}
-		if !equalYTextPText(text, runs) {
+		if !equalYTextPText([]*crdt.YXmlText{text}, runs) {
 			t.Fatal("the text matcher did not keep the NaN run boundary that Read returned")
 		}
 	})

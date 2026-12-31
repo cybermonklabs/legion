@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A word that somebody deletes from a Dispatch document while the server takes a comment's or an
+  ask's mark off the same line stays deleted, also where the line was written by two people who
+  began at the same moment.
+time: 2026-12-31T19:06:00Z
+custom:
+    Issue: INFRA-7439

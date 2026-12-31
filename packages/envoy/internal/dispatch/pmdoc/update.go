@@ -199,6 +199,15 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		rightP := pchildren[pEnd-1]
 
 		if ytext, ok := leftY.(*crdt.YXmlText); ok && leftP.isText() {
+			texts := ychildren[y : y+leadingTexts(ychildren[y:yEnd])]
+			if len(texts) > 1 && sameWords(texts, leftP.text) {
+				if err := updateMarks(txn, texts, leftP.text); err != nil {
+					return err
+				}
+				y += len(texts)
+				p++
+				continue
+			}
 			if err := updateYText(txn, ytext, leftP.text); err != nil {
 				return err
 			}
@@ -277,6 +286,50 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		end = start
 	}
 	return insertPChildren(txn, frag, y, pchildren[p:pEnd], buffers)
+}
+
+func sameWords[Y any](texts []Y, want []*Node) bool {
+	var held, wanted strings.Builder
+	for _, text := range texts {
+		held.WriteString(TextInTransaction(any(text).(*crdt.YXmlText)))
+	}
+	for _, node := range want {
+		wanted.WriteString(node.Text)
+	}
+	return held.String() == wanted.String()
+}
+
+// updateMarks gives texts, which stand side by side and together hold want's words, want's marks.
+// Each word stays in its own text: moved into another, a word that a page deletes meanwhile would
+// come back, and what it types there would be lost.
+func updateMarks[Y any](txn *crdt.Transaction, texts []Y, want []*Node) error {
+	from := 0
+	for _, child := range texts {
+		ytext := any(child).(*crdt.YXmlText)
+		to := from + ytext.Len()
+		if from < to {
+			if err := updateYText(txn, ytext, nodesWithin(want, from, to)); err != nil {
+				return err
+			}
+		}
+		from = to
+	}
+	return nil
+}
+
+// nodesWithin is nodes, which are texts, between two offsets in UTF-16 units.
+func nodesWithin(nodes []*Node, from, to int) []*Node {
+	var within []*Node
+	at := 0
+	for _, node := range nodes {
+		start, _ := text.DisplayByte16(node.Text, max(from-at, 0))
+		end, _ := text.DisplayByte16(node.Text, max(to-at, 0))
+		if start < end {
+			within = append(within, &Node{Type: "text", Text: node.Text[start:end], Marks: node.Marks})
+		}
+		at += text.Units16(node.Text)
+	}
+	return within
 }
 
 // isEmptyText reports whether child is a text that holds nothing. A document's tree holds no node
@@ -443,7 +496,7 @@ func createTypeFromElementNode(txn *crdt.Transaction, node *Node, buffers *write
 func equalYChildPChild(ychild any, pchild normalizedChild, unchanged map[*Node]*crdt.YXmlElement) bool {
 	switch y := ychild.(type) {
 	case *crdt.YXmlText:
-		return pchild.isText() && equalYTextPText(y, pchild.text)
+		return pchild.isText() && equalYTextPText([]*crdt.YXmlText{y}, pchild.text)
 	case *crdt.YXmlElement:
 		return !pchild.isText() && equalYElementPNode(y, pchild.element, unchanged)
 	default:
@@ -480,10 +533,11 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node, unchanged map[*No
 		for run < len(node.Children) && node.Children[run].Type == "text" {
 			run++
 		}
-		text, ok := ychildren[child].(*crdt.YXmlText)
-		if !ok || !equalYTextPText(text, node.Children[index:run]) {
+		texts := leadingTexts(ychildren[child:])
+		if texts == 0 || !equalYTextPText(ychildren[child:child+texts], node.Children[index:run]) {
 			return false
 		}
+		child += texts - 1
 		index = run
 	}
 	for child < len(ychildren) && isEmptyText(ychildren[child]) {
@@ -552,57 +606,68 @@ func equalYBlockValue(decl BlockAttributeSchema, raw, want any) bool {
 	return sameBlockValue(raw, want)
 }
 
-func equalYTextPText(text *crdt.YXmlText, nodes []*Node) bool {
+// equalYTextPText reports whether texts, which stand side by side, hold nodes: a document's tree
+// reads them as one text.
+func equalYTextPText[Y any](texts []Y, nodes []*Node) bool {
 	current := make(crdt.Attributes)
-	var runAttrs crdt.Attributes
-	run := -1
-	matched := 0
-	runOpen, attrsDirty := false, false
-	for item := yTextStart(text); item != nil; item = item.Right {
-		if item.Deleted {
-			continue
+	run, matched := -1, 0
+	for _, child := range texts {
+		text, ok := any(child).(*crdt.YXmlText)
+		if !ok {
+			return false
 		}
-		switch content := item.Content.(type) {
-		case *crdt.ContentString:
-			if runOpen && attrsDirty && !sameYTextRunAttrs(runAttrs, current) {
-				if matched != len(nodes[run].Text) {
-					return false
-				}
-				runOpen = false
-			}
-			attrsDirty = false
-			if content.Str == "" {
+		clear(current)
+		attrsDirty := true
+		for item := yTextStart(text); item != nil; item = item.Right {
+			if item.Deleted {
 				continue
 			}
-			if !runOpen {
-				run++
-				if run >= len(nodes) || !equalYMarks(current, nodes[run].Marks) {
-					return false
+			switch content := item.Content.(type) {
+			case *crdt.ContentString:
+				for rest := content.Str; rest != ""; {
+					if run < 0 || matched == len(nodes[run].Text) {
+						run, matched, attrsDirty = run+1, 0, true
+						if run >= len(nodes) {
+							return false
+						}
+					}
+					if attrsDirty && !equalYMarks(current, nodes[run].Marks) {
+						return false
+					}
+					attrsDirty = false
+					want := nodes[run].Text[matched:]
+					length := min(len(rest), len(want))
+					if length == 0 || rest[:length] != want[:length] {
+						return false
+					}
+					rest, matched = rest[length:], matched+length
 				}
-				runAttrs = cloneYAttributes(current)
-				matched = 0
-				runOpen = true
-			}
-			want := nodes[run].Text
-			if matched+len(content.Str) > len(want) || want[matched:matched+len(content.Str)] != content.Str {
+			case *crdt.ContentFormat:
+				if content.Val == nil {
+					delete(current, content.Key)
+				} else {
+					current[content.Key] = content.Val
+				}
+				attrsDirty = true
+			default:
 				return false
 			}
-			matched += len(content.Str)
-		case *crdt.ContentFormat:
-			if content.Val == nil {
-				delete(current, content.Key)
-			} else {
-				current[content.Key] = content.Val
-			}
-			attrsDirty = true
-		default:
-			return false
 		}
 	}
 	if run < 0 {
 		return len(nodes) == 0
 	}
 	return run == len(nodes)-1 && matched == len(nodes[run].Text)
+}
+
+// leadingTexts is how many of children, from the first, are texts.
+func leadingTexts[Y any](children []Y) int {
+	for index, child := range children {
+		if _, ok := any(child).(*crdt.YXmlText); !ok {
+			return index
+		}
+	}
+	return len(children)
 }
 
 func equalYMarks(attributes crdt.Attributes, marks []Mark) bool {

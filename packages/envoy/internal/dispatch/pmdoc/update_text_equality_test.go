@@ -101,7 +101,7 @@ func TestEqualYTextPTextAnswersTheDeltaComparison(t *testing.T) {
 						texts++
 						for _, variant := range variants(nodes[index:run]) {
 							want := equalYTextPTextByDelta(text, variant)
-							if got := equalYTextPText(text, variant); got != want {
+							if got := equalYTextPText([]*crdt.YXmlText{text}, variant); got != want {
 								t.Fatalf("equalYTextPText = %t, the delta comparison says %t, for %d nodes", got, want, len(variant))
 							}
 						}
