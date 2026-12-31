@@ -2623,7 +2623,8 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 // first page with continuation=true sets for its own transaction (transactionSettingsText) to that
 // transaction, on a database whose own defaults differ from them: synchronous_commit on, and
 // plan_cache_mode force_generic_plan, so a connection that sets neither runs generic plans. For
-// each setting, the page's key statement, inside its transaction, runs under the page's value, and
+// each setting, the statement that sets the plan of the page's read by key, the first the page sends
+// after its batch, runs under the page's value inside its transaction, and
 // the pooled connection that ran the transaction reads the database's value again once the page
 // has answered (requireRestored). A setting made for the whole session would stay on that
 // connection for every later statement of the server, and fails the read: each setting's negative
@@ -2645,7 +2646,7 @@ func TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction(t *t
 	}
 	rig := newContinuationRig(t, database, newFakeListenerServer(t, &apitest.FakeRoster{}))
 	pool := api.ServerDepsForTest(rig.served).Store.Pool
-	keyStatement := apitest.BuiltV2IssueListTexts(rig.served)["plain_project_index_continued"]
+	byKeyPlan := core.KeyStatementSettingsSetForTest(&core.PageSummariesPlanForTest)
 	first := "/api/v2/projects/" + corpus.LargestProject + "/issues?limit=10&continuation=true"
 	for _, row := range []struct {
 		name, baseline, during string
@@ -2666,7 +2667,7 @@ func TestAContinuedFirstPageKeepsItsTransactionSettingsInsideItsTransaction(t *t
 				t.Helper()
 				var served atomic.Uint32
 				rig.trace.setHook(func(_ context.Context, connection *pgx.Conn, sql string, _ []any) {
-					if sql != keyStatement {
+					if sql != byKeyPlan {
 						return
 					}
 					served.Store(connection.PgConn().PID())
