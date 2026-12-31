@@ -47,11 +47,15 @@ Each concern goes through one module (paths under `web/src/`):
 
 - The words of an unsubscribe: `features/issue/unsubscribe-words.ts`, since a person's unsubscribe is a request until the agent's own program reports it, and no page says "unsubscribed" before that report.
 
+- Reader queries: `api/query-client.ts` removes the previous reader's queries before the shell draws a changed signed-in login, including a login change from another tab that sends no sign-out response.
+
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
 
 - Live views: `api/live-socket.ts`, one socket whose subscriptions resume from the revisions that the page holds.
   A delivery view that got an error shows it until data arrives, and until then it subscribes without a resume: the server answers a resume with nothing where nothing changed.
   It keeps its revisions, since the server can still send it a delta computed from them.
+  A view that was refused because its reader does not see its issue or project loses its data at once, so no page draws beside the error what is hidden now; the server has then ended the subscription, so no delta follows.
+  A view that was refused because its reader does not see its project is asked for again once `api/event-feed.ts` hears a change of project access or of an access group, or has missed events.
 
 - The address in Agents, Architecture, Artifacts, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
 

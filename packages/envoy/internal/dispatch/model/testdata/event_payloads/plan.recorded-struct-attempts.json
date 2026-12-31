@@ -1,0 +1,23 @@
+{
+  "type": "plan.recorded",
+  "payload": {
+    "id": "90000000-0000-4000-8000-000000000003",
+    "issue": "ACME-5",
+    "generation": 1,
+    "source": "default",
+    "artifact_id": null,
+    "version": null,
+    "tasks": [],
+    "attempts": [
+      {
+        "task": "default",
+        "task_key": "default/default",
+        "attempt": "b0000000-0000-4000-8000-000000000001",
+        "state": "running"
+      }
+    ],
+    "changed": [
+      "tasks"
+    ]
+  }
+}

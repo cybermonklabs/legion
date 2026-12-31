@@ -78,16 +78,18 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	t.Parallel()
 	r := newKeptWakePacingLive(t)
 	priority := liveDispatchPriority{own: new(2), resolved: new(2)}
-	first := r.pacedWake(201, "first launch", priority, false, supervise.WakeLaunch, r.unfinished)
-	second := r.pacedWake(202, "second launch", priority, false, supervise.WakeLaunch, r.unfinished)
-	r.boot()
-	due := r.checkpoint("both launches waiting")
-	stopped, later := first, second
-	if due[second.key].Before(due[first.key]) {
-		stopped, later = second, first
+	launches := []*pacingWake{
+		r.pacedWake(201, "first launch", priority, false, supervise.WakeLaunch, r.unfinished),
+		r.pacedWake(202, "second launch", priority, false, supervise.WakeLaunch, r.unfinished),
+		r.pacedWake(203, "third launch", priority, false, supervise.WakeLaunch, r.unfinished),
 	}
+	r.boot()
+	due := r.checkpoint("three launches waiting")
+	slices.SortFunc(launches, func(a, b *pacingWake) int { return due[a.key].Compare(due[b.key]) })
+	older, stopped, later := launches[0], launches[1], launches[2]
 	controller := &p0StartLive{liveProof: r.liveProof}
 	controller.registerController()
+	r.stoppedByController(controller, older)
 	r.setIssueStatus(stopped.issue, "done")
 	r.controllerAction(controller, "/legion/v1/agents/stop", stopped)
 	r.awaitClaimState(stopped.key.claim, supervise.StateQueued)
@@ -101,14 +103,36 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	r.sup = nil
 	r.mu.Unlock()
 	r.boot()
+	_, booted := (&workflowRuntime{dispatchProject: r.cfg.Project}).bootFact(2)
+	bootEvents := []string{booted, bootPassEvent(r.cfg.Project, 2)}
+	testwait.Eventually(t, "the second boot and its first task roster pass to finish", func() bool {
+		return len(textRows(t, r.st.Pool(), `select event_id from processed_events where source = 'daemon' and event_id = any($1)`, bootEvents)) == len(bootEvents)
+	})
+	controller.d = r.d
+	controller.registerController()
+	r.controllerAction(controller, "/legion/v1/agents/retry", older)
+	older.waiting, older.kept = true, true
+	if starts := textRows(t, r.st.Pool(), `select id::text from outbox
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'implementer'`, stopped.issue); len(starts) != 0 {
+		t.Fatalf("the stopped claim has start rows %v before retry, want none", starts)
+	}
+	r.checkpoint("the older place is back while the middle claim stays stopped")
+	if c := r.d.claim(stopped.key.claim); !claimHeldIn(c, supervise.StateQueued, nil) || r.rt.launchesOf(stopped.key.claim) != 0 {
+		t.Fatalf("the claim after boot is %s with %d launches, want queued with no launch before retry", c.State, r.rt.launchesOf(stopped.key.claim))
+	}
+	r.controllerAction(controller, "/legion/v1/agents/retry", stopped)
 	stopped.waiting, stopped.kept = true, true
-	due = r.checkpoint("stopped launch back at its place after daemon restart")
-	if !due[stopped.key].Before(due[later.key]) {
-		t.Fatalf("restarted launch's estimate %s is not before later launch's %s", due[stopped.key], due[later.key])
+	due = r.checkpoint("the controller's retry returns to its place after daemon restart")
+	if !due[older.key].Before(due[stopped.key]) || !due[stopped.key].Before(due[later.key]) {
+		t.Fatalf("the restarted launch's estimate %s must be between %s and %s", due[stopped.key], due[older.key], due[later.key])
 	}
 	r.turnOut()
 	r.turnOut()
+	r.turnOut()
+	r.before(older, stopped)
 	r.before(stopped, later)
+	r.judge(older.out)
+	r.judge(stopped.out)
 }
 
 func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.T) {

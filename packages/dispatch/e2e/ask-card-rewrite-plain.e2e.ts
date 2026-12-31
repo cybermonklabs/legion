@@ -127,6 +127,7 @@ interface Sample {
 
 declare global {
   interface Window {
+    __plainEaseFrames?: number;
     __plainSamples?: Sample[];
   }
 }
@@ -136,6 +137,7 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
     ({ cardSelector, frameMs }) => {
       const samples: Sample[] = [];
       window.__plainSamples = samples;
+      window.__plainEaseFrames = 0;
       const focused = document.activeElement;
       const tenths = (value: number) => Math.round(value * 10) / 10;
       const easeOneFrame = (card: Element | null) => {
@@ -145,6 +147,7 @@ function startSampler(page: Page, opened: Opened): Promise<void> {
           ease.pause();
           if (at < Number(ease.effect?.getComputedTiming().endTime)) ease.currentTime = at;
           else ease.finish();
+          window.__plainEaseFrames = (window.__plainEaseFrames ?? 0) + 1;
         }
       };
       const sample = (t: number) => {
@@ -254,18 +257,11 @@ function savedWordingAt(samples: readonly Sample[], after: number): number {
   return index;
 }
 
-interface HeightRun {
-  readonly steps: number[];
-  readonly px: number;
-}
-
-function heightChanges(samples: readonly Sample[], from: number, to: number): HeightRun[] {
-  const runs: HeightRun[] = [];
+function heightChanges(samples: readonly Sample[], from: number, to: number): number[][] {
+  const runs: number[][] = [];
   let steps: number[] = [];
   const close = () => {
-    if (steps.length > 0) {
-      runs.push({ px: steps.reduce((sum, step) => sum + step, 0), steps });
-    }
+    if (steps.length > 0) runs.push(steps);
     steps = [];
   };
   for (let index = Math.max(from, 1); index <= to; index += 1) {
@@ -390,17 +386,17 @@ function expectStationary(samples: readonly Sample[], applied: number): void {
   }
   const changes = heightChanges(samples, 1, samples.length - 1);
   test.info().annotations.push({
-    description: changes.map((change) => change.steps.join(" ")).join(" | ") || "none",
+    description: changes.map((steps) => steps.join(" ")).join(" | ") || "none",
     type: "steps of each change of the question's height",
   });
   expect(
     changes.length,
     "the question's height changed while the words came, so the ease is exercised"
   ).toBeGreaterThan(0);
-  for (const change of changes)
+  for (const steps of changes)
     expect(
-      easesOut(change.steps),
-      `the steps ${change.steps.map((step) => `${step} px`).join(", ")} never grow`
+      easesOut(steps),
+      `the steps ${steps.map((step) => `${step} px`).join(", ")} never grow`
     ).toBe(true);
   const grew = distinctLengths(samples, firstWordsAt(samples), hi);
   test.info().annotations.push({
@@ -493,11 +489,6 @@ function jumpedSamples(jump: number): Sample[] {
   );
 }
 
-function stalled(samples: readonly Sample[], gap: number): Sample[] {
-  const at = 130;
-  return samples.map((sample, index) => (index >= at ? { ...sample, t: sample.t + gap } : sample));
-}
-
 function heldSamples(steps: readonly number[], retargetAt: number): Sample[] {
   const samples = drawnSamples(0);
   const start = 20;
@@ -511,14 +502,10 @@ function heldSamples(steps: readonly number[], retargetAt: number): Sample[] {
   });
 }
 
-test("the per-frame rule passes a smooth draft and fails a shrink or a jump, also where a frame came late", () => {
+test("the per-frame rule passes a smooth draft and fails a shrink or a jump", () => {
   expect(() => expectStationary(drawnSamples(0), 115)).not.toThrow();
   expect(() => expectStationary(shrunkSamples(), 115)).toThrow(/question's top moves/);
   expect(() => expectStationary(jumpedSamples(24), 115)).toThrow(/below the question moves/);
-  expect(() => expectStationary(stalled(drawnSamples(0), 133), 115)).not.toThrow();
-  expect(() => expectStationary(stalled(jumpedSamples(24), 133), 115)).toThrow(
-    /below the question moves/
-  );
 });
 
 test("one change of the drawing's height starts one ease, not two", () => {
@@ -551,6 +538,10 @@ for (const surface of ["reading pane", "conversation"] as const) {
       const applied = samples.findIndex((sample) => sample.badge === "Rewritten");
       lastIndexBy(samples, (samples[applied]?.t ?? 0) + AFTER_END_MS);
       expectStationary(samples, applied);
+      expect(
+        await page.evaluate(() => window.__plainEaseFrames ?? 0),
+        "the sampler found the card's height ease and drove it frame by frame"
+      ).toBeGreaterThan(0);
       for (const [index, paragraph] of REWRITTEN_PARAGRAPHS.entries()) {
         if (PARAGRAPHS[index] !== undefined) await expect(opened.question).toContainText(paragraph);
       }

@@ -62,22 +62,7 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	process.WaitExit(t, "draining native receipts")
 	stepDone("terminate and drain")
 	raw := process.Output.String()
-	var opened, closed githubrate.Receipt
-	for _, line := range dispatchlog.ServerLines(raw) {
-		if line.Message != githubrate.ReceiptMsg {
-			continue
-		}
-		var receipt githubrate.Receipt
-		if json.Unmarshal([]byte(line.Raw), &receipt) != nil || receipt.Schema != githubrate.ReceiptSchema {
-			continue
-		}
-		if receipt.Kind == "open" {
-			opened = receipt
-		}
-		if receipt.Kind == "close" {
-			closed = receipt
-		}
-	}
+	opened, closed := receiptLifecycle(raw)
 	if opened.Instance == "" || opened.Instance != closed.Instance || !closed.At.After(opened.At) ||
 		opened.Revision != natsDownCommit || closed.Revision != natsDownCommit {
 		t.Fatalf("production stream has no matching lifecycle: open %+v close %+v\n%s", opened, closed, process.Output.String())
@@ -132,4 +117,20 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 
 func nativeReceiptReaderCommand() cmdtest.Command {
 	return cmdtest.Command{Name: "github-native-cost", Dir: "../github-native-cost"}
+}
+
+func receiptLifecycle(output string) (opened, closed githubrate.Receipt) {
+	for _, line := range dispatchlog.ServerLines(output) {
+		var receipt githubrate.Receipt
+		if line.Message != githubrate.ReceiptMsg || json.Unmarshal([]byte(line.Raw), &receipt) != nil || receipt.Schema != githubrate.ReceiptSchema {
+			continue
+		}
+		switch receipt.Kind {
+		case "open":
+			opened = receipt
+		case "close":
+			closed = receipt
+		}
+	}
+	return opened, closed
 }
