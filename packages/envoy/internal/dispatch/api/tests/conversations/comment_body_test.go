@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
