@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -29,6 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -884,7 +888,8 @@ const deliveredPosts = apitest.DeliveredPosts
 // its key whether or not the statement holds it to that.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
-	recorder := &testserver.EventReads{}
+	readRelations := make(map[string]bool)
+	recorder := &testserver.EventReads{ObserveRelation: func(relation string) { readRelations[relation] = true }}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
@@ -915,18 +920,184 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	lengthen := func() {
 		t.Helper()
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-				select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
-					jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
-				from generate_series(1, $2::int) g`, world.Issue, added, from)
-			exec(deliveredPosts, other, added, from, "another-agent", true)
+			exec(commentsCutResults, world.Issue, added, from)
+			writeCommentsCutGrowth(t, database, deliveredPosts, other, added, from)
 		}
-		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
-			t.Fatal(err)
-		}
+		maintainCommentsCutFixture(t, database)
 	}
 	lengthen()
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
+	matchCommentsCutGrowth(t, cut.Time(), readRelations)
+}
+
+const commentsCutResults = `insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+	select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
+		jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
+	from generate_series(1, $2::int) g`
+
+var commentsCutGrowthTriggers = []string{
+	"public.comments.comments_scope_marks",
+	"public.comments.comments_watermark",
+	"public.comments.comments_item_blocks_owed",
+	"public.messages.messages_scope_marks",
+	"public.messages.messages_item_blocks_owed",
+	"public.comment_deliveries.comment_deliveries_watermark",
+	"public.events.events_issue_sessions_inserted",
+}
+
+func writeCommentsCutGrowth(t *testing.T, database *store.Store, fixture, issue string, count int, from time.Time) {
+	t.Helper()
+	names := commentsCutGrowthTriggers
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	write := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("write the growth fixture: %v\n%s", err, statement)
+		}
+	}
+	const modesSQL = `select coalesce(jsonb_object_agg(name, tgenabled::text), '{}'::jsonb)
+		from (select n.nspname || '.' || c.relname || '.' || t.tgname as name, t.tgenabled
+		      from pg_catalog.pg_trigger t join pg_catalog.pg_class c on c.oid = t.tgrelid
+		      join pg_catalog.pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public') triggers
+		where name = any($1::text[])`
+	var before map[string]string
+	if err := tx.QueryRow(ctx, modesSQL, names).Scan(&before); err != nil || len(before) != len(names) {
+		t.Fatalf("read the growth fixture's trigger modes: %v, %v", before, err)
+	}
+	var restore []string
+	for _, name := range names {
+		parts := strings.Split(name, ".")
+		table := pgx.Identifier(parts[:2]).Sanitize()
+		trigger := pgx.Identifier(parts[2:]).Sanitize()
+		var mode string
+		switch before[name] {
+		case "A":
+			mode = "enable always"
+		case "O":
+			mode = "enable"
+		default:
+			t.Fatalf("unexpected growth fixture trigger mode %s: %q", name, before[name])
+		}
+		write("alter table " + table + " disable trigger " + trigger)
+		restore = append(restore, "alter table "+table+" "+mode+" trigger "+trigger)
+	}
+	write(fixture, issue, count, from, "another-agent", true)
+	write(`set constraints all immediate`)
+	for _, statement := range restore {
+		write(statement)
+	}
+	var after map[string]string
+	if err := tx.QueryRow(ctx, modesSQL, names).Scan(&after); err != nil || !maps.Equal(before, after) {
+		t.Fatalf("growth fixture changed trigger modes from %v to %v: %v", before, after, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const commentsCutMaintenance = `vacuum (analyze) events, comments, messages, comment_deliveries, message_deliveries, post_body_history`
+
+func maintainCommentsCutFixture(t *testing.T, database *store.Store) {
+	t.Helper()
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, commentsCutMaintenance); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func matchCommentsCutGrowth(t *testing.T, cut time.Time, readRelations map[string]bool) {
+	t.Helper()
+	for _, relation := range []string{"events", "comment_deliveries", "message_deliveries"} {
+		if !readRelations[relation] {
+			t.Fatalf("no historical read plan named %s", relation)
+		}
+	}
+	for _, relation := range []string{"comments", "messages", "post_body_history"} {
+		readRelations[relation] = true
+	}
+	relations := slices.Sorted(maps.Keys(readRelations))
+	const startPosts = "gen_random_uuid() as id, gen_random_uuid() as message_id"
+	const repeatablePosts = "md5('comment:' || $1::text || $3::text || g)::uuid as id, md5('message:' || $1::text || $3::text || g)::uuid as message_id"
+	const startResults = "jsonb_build_object('id', gen_random_uuid())"
+	const repeatableResults = "jsonb_build_object('id', md5('result:' || $1::text || $3::text || g)::uuid)"
+	if strings.Count(deliveredPosts, startPosts) != 1 || strings.Count(commentsCutResults, startResults) != 1 {
+		t.Fatal("the growth fixture no longer assigns the IDs that the slice replays")
+	}
+	posts := strings.Replace(deliveredPosts, startPosts, repeatablePosts, 1)
+	results := strings.Replace(commentsCutResults, startResults, repeatableResults, 1)
+
+	type digest struct {
+		rows int
+		hash string
+	}
+	replay := func(t *testing.T, suspend bool) map[string]digest {
+		t.Helper()
+		ctx := t.Context()
+		database := storetest.Open(t)
+		exec := func(statement string, args ...any) {
+			t.Helper()
+			if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
+				t.Fatalf("write the slice: %v\n%s", err, statement)
+			}
+		}
+		const issue, other = "ASOL-1", "ASOL-2"
+		created := cut.Add(-sessionanswers.Window - 3*time.Hour)
+		exec(`insert into projects(key, name, owner, default_assignee, created_at)
+			values ('ASOL', 'A long log', 'alice', 'alice', $1)`, created)
+		exec(`insert into issues(key, title, project_key, number, created_by, rank, created_at, updated_at) values
+			('ASOL-1', 'The issue read', 'ASOL', 1, '{"kind":"user","id":"alice"}', 'a0', $1, $1),
+			('ASOL-2', 'Another issue', 'ASOL', 2, '{"kind":"user","id":"alice"}', 'a1', $1, $1)`, created)
+		const size = 2
+		exec(posts, other, size, cut.Add(-sessionanswers.Window-2*time.Hour), apitest.AsOfListenerSession, false)
+		exec(posts, issue, size, cut.Add(-time.Minute), apitest.AsOfListenerSession, false)
+		for _, from := range []time.Time{cut.Add(-10 * time.Minute), cut.Add(time.Millisecond)} {
+			exec(results, issue, size, from)
+			if suspend {
+				writeCommentsCutGrowth(t, database, posts, other, size, from)
+			} else {
+				exec(posts, other, size, from, "another-agent", true)
+			}
+		}
+		maintainCommentsCutFixture(t, database)
+		observed := make(map[string]digest, len(relations))
+		for _, relation := range relations {
+			var value digest
+			statement := `select count(*), encode(sha256(convert_to(
+				coalesce(jsonb_agg(to_jsonb(r) order by to_jsonb(r)), '[]'::jsonb)::text, 'UTF8')), 'hex')
+				from ` + pgx.Identifier{"public", relation}.Sanitize() + ` r`
+			if err := database.Pool.QueryRow(ctx, statement).Scan(&value.rows, &value.hash); err != nil {
+				t.Fatalf("digest the slice's %s: %v", relation, err)
+			}
+			observed[relation] = value
+		}
+		for relation, rows := range map[string]int{
+			"comments": 4 * size, "messages": 4 * size, "comment_deliveries": 4 * size,
+			"message_deliveries": 4 * size, "events": 18 * size,
+		} {
+			if observed[relation].rows != rows {
+				t.Fatalf("the slice has %d rows of %s, want %d", observed[relation].rows, relation, rows)
+			}
+		}
+		return observed
+	}
+
+	var stock, optimized map[string]digest
+	if !t.Run("ordinary_fixture_slice", func(t *testing.T) { stock = replay(t, false) }) {
+		return
+	}
+	if !t.Run("suspended_fixture_slice", func(t *testing.T) { optimized = replay(t, true) }) {
+		return
+	}
+	for _, relation := range relations {
+		if stock[relation] != optimized[relation] {
+			t.Errorf("growth fixture digest for %s differs with triggers on (%+v) and suspended (%+v)", relation, stock[relation], optimized[relation])
+		}
+	}
+	t.Logf("compared growth fixture digests for %s", strings.Join(relations, ", "))
 }
 
 const askedQuestions = apitest.AskedQuestions
