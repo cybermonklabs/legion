@@ -871,6 +871,7 @@ registerText(
   pageColor("page-ink"),
   pageColor("page-waiting-tint")
 );
+registerText("danger text on page-paper", DANGER_TEXT, pageColor("page-paper"));
 registerText(
   "page-waiting-text text on page-paper",
   pageColor("page-waiting-text"),

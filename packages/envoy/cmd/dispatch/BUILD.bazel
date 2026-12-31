@@ -8,9 +8,14 @@ load("//packages/envoy/scripts:defs.bzl", "dispatch_build_inner", "dispatch_buil
 load(":request_role_tests.bzl", "request_role_tests")  # keep
 load(":server_variants.bzl", "dispatch_checkout_builds", "dispatch_next_release_build", "dispatch_next_release_edits", "dispatch_planted_migration_builds")  # keep
 load(":test_parts.bzl", "dispatch_test_parts")  # keep
-load(":test_servers.bzl", "LINE_SERVERS", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
+load(":test_servers.bzl", "LINE_SERVERS", "PRODUCTION_SERVER", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
 
 workspace_sources(name = "tree")
+
+workspace_sources(
+    name = "go_tree",
+    kind = "go",
+)
 
 # gazelle:build_tags basebuild
 # gazelle:build_tags bazel
@@ -62,7 +67,26 @@ _EVENT_STORE_PARTS = [
         "clickhouse_migrated",
         {"tags": ["resources:memory:1500"]},
     ),
+    (
+        "event_store_silent_replica_test",
+        "TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders",
+        "clickhouse_replicas_first_migrated",
+        {"tags": [
+            "cpu:4",
+            "exclusive-if-local",
+            "resources:memory:3000",
+        ]},
+    ),
 ]
+
+# keep
+_EVENT_LINES_PARTS = {
+    "dispatch_event_lines_behind_test": "TestDispatchWritesOneLineForTheRouteHeldBehindItsHoldersMention",
+    "dispatch_event_lines_held_back_test": "TestDispatchWritesOneLineForEachRouteHeldBackByItsHolderOrItsConnection",
+    "dispatch_event_lines_test": "TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute",
+    "dispatch_event_lines_twin_test": "TestDispatchWritesOneLineForTheRouteReadAgainAfterItsForwardWhileItsTwinWaits",
+    "dispatch_event_lines_unacknowledged_test": "TestDispatchWritesOneLineForTheRouteSentAgainAfterAnUnacknowledgedForward",
+}
 
 # keep
 _PLAIN_BINARY = {
@@ -123,7 +147,16 @@ _TEST_BINARIES = [
         "command": command,
     }
     for binary, (command, settings) in LINE_SERVERS.items()
-]
+] + [{
+    "binaries": [{
+        "flags": [
+            "-ldflags",
+            " ".join(["-X %s=%s" % setting for setting in PRODUCTION_SERVER[2].items()]),
+        ],
+        "path": "$(rlocationpath :%s)" % PRODUCTION_SERVER[0],
+    }],
+    "command": PRODUCTION_SERVER[1],
+}]
 
 go_library(
     name = "dispatch_lib",
@@ -155,7 +188,16 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/access",
+        "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/delivery",
+        "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/api/going",
+        "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/api/platform",
+        "//packages/envoy/internal/dispatch/api/search",
+        "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asof",
@@ -303,6 +345,7 @@ dispatch_checkout_builds(
 )
 
 _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVERS] + [
+    ":" + PRODUCTION_SERVER[0],
     ":dispatch",
     ":dispatch_test_c1",
     ":dispatch_test_c2",
@@ -328,6 +371,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVE
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    "//bazel/tools:duckdb",
 ]
 
 # keep
@@ -515,15 +559,31 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        args = ["-test.parallel=1"],
-        cases = ["TestMigrateExitsNonZeroWhenARequiredPassFails"],
+        args = ["-test.parallel=2"],
+        cases = [
+            "TestAServerWhoseBusHandshakeHangsServesAfterTheBound",
+            "TestMigrateExitsNonZeroWhenARequiredPassFails",
+        ],
         rule = dict(
             name = "dispatch_migrate_bounds_test",
             size = "medium",
             timeout = "moderate",
             of = "dispatch_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_migrate_bounds_test.tsv",
             deadline = 120,
             services = ["postgres"],
+            shared = True,
+        ),
+    ),
+    dict(
+        cases = ["TestTheBackfillStep"],
+        rule = dict(
+            name = "dispatch_backfill_step_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
             shared = True,
         ),
     ),
@@ -734,6 +794,20 @@ _DISPATCH_TEST_PARTS = [
     ),
 ] + [
     dict(
+        cases = [case],
+        rule = dict(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    )
+    for name, case in _EVENT_LINES_PARTS.items()
+] + [
+    dict(
         cases = _LIVE_TESTS["deploys_test"],
         rule = dict(
             name = "deploys_test",
@@ -881,7 +955,10 @@ go_test(
     deadline = 120,  # keep
     embed = [":dispatch_lib"],
     embedsrcs = ["ci-backfill-job.jq"],
-    env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
+    env = {
+        "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
+        "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+    },  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 24,  # keep
     tags = ["cpu:2"],  # keep
@@ -909,6 +986,7 @@ go_test(
         "//packages/envoy/consumernames",
         "//packages/envoy/contractshape",
         "//packages/envoy/dispatchlog",
+        "//packages/envoy/dispatchlog/dispatchlogtest",
         "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
@@ -934,7 +1012,15 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/api/continuation",
+        "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/delivery",
+        "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/api/legion",
+        "//packages/envoy/internal/dispatch/api/platform",
+        "//packages/envoy/internal/dispatch/api/search",
+        "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
@@ -1038,6 +1124,7 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
@@ -1050,6 +1137,7 @@ go_test(
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/session",
+        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
@@ -1358,6 +1446,7 @@ dispatch_test_parts([
             deadline = 60,
             env = {
                 "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+                "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
                 "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
                 "SERVED_ADDRESSES_E2E_DISPATCH_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
             },

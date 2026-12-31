@@ -316,6 +316,65 @@ func TestOutsideTaskLaunchKeepsSourceAndExecutingTeamSeparate(t *testing.T) {
 	}
 }
 
+func TestClearingAnUnstartedTaskProcessNamesItsExactLaunch(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	seedTaskCustodyIssue(t, st)
+	worker := tmuxClaim("legion-LEGION-209-implementer")
+	worker.State, worker.Locator = supervise.StateLaunching, nil
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	bind := func(task string) SavedTaskLaunch {
+		t.Helper()
+		take, err := st.ReserveTaskTake(ctx, worker.Issue, task, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt := uuid.NewString()
+		if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+			t.Fatal(err)
+		}
+		key := claim.TaskLaunch{Issue: worker.Issue, Task: task, Attempt: attempt, Launch: 1}
+		saved, err := st.ReserveTaskLaunch(ctx, key, take.TeamRun, worker.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.BindTaskProcess(ctx, saved, worker.Generation); err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	cut := bind("work")
+	other := bind("another-task")
+	if err := st.ClearUnstartedTaskProcess(ctx, cut, worker.Generation+1); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Errorf("the clear of a generation this launch never ran = %v, want ErrTaskCustodyChanged", err)
+	}
+	stale := cut
+	stale.BindingID = uuid.NewString()
+	if err := st.ClearUnstartedTaskProcess(ctx, stale, worker.Generation); !errors.Is(err, ErrTaskCustodyChanged) {
+		t.Errorf("the clear of another binding of the launch = %v, want ErrTaskCustodyChanged", err)
+	}
+	if bound, err := st.ReadTaskLaunch(ctx, cut.TaskLaunch, cut.TeamRun); err != nil || bound.ProcessGeneration != worker.Generation {
+		t.Fatalf("the clears naming another generation or binding left the launch at process generation %d, %v, want %d", bound.ProcessGeneration, err, worker.Generation)
+	}
+	if err := st.ClearUnstartedTaskProcess(ctx, cut, worker.Generation); err != nil {
+		t.Fatalf("clear the exact unstarted launch: %v", err)
+	}
+	cleared, err := st.ReadTaskLaunch(ctx, cut.TaskLaunch, cut.TeamRun)
+	if err != nil || cleared.ProcessGeneration != 0 {
+		t.Fatalf("the cut launch reads process generation %d, %v, want 0", cleared.ProcessGeneration, err)
+	}
+	kept, err := st.ReadTaskLaunch(ctx, other.TaskLaunch, other.TeamRun)
+	if err != nil || kept.ProcessGeneration != worker.Generation {
+		t.Fatalf("the clear of one launch left the other at process generation %d, %v, want %d", kept.ProcessGeneration, err, worker.Generation)
+	}
+	if err := st.ClearUnstartedTaskProcess(ctx, cut, worker.Generation); err != nil {
+		t.Fatalf("a repeat of the exact clear = %v, want the cleared launch answered again", err)
+	}
+}
+
 func TestUnstartedOutsideReleaseKeepsTheExactParkAndLaunch(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
