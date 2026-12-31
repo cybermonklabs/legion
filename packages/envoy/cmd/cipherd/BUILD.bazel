@@ -9,6 +9,7 @@ go_library(
     name = "cipherd_lib",
     srcs = [
         "activation.go",
+        "after_restore.go",
         "approvals.go",
         "approve.go",
         "boot.go",
@@ -408,6 +409,7 @@ go_test(
     srcs = [
         "account_powers_test.go",
         "activation_test.go",
+        "after_restore_test.go",
         "airlock_cache_live_test.go",
         "airlock_cluster_ranges_test.go",
         "airlock_mint_live_test.go",
@@ -649,6 +651,7 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",

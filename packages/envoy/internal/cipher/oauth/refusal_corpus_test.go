@@ -44,6 +44,8 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names the project %s, which its person %s cannot see.", []any{corpusProject, corpusPerson}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names no project, and its person %s is a restricted member, who sees only the projects that name them.", []any{corpusPerson}, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked whether the token's person sees the projects it names; try again.", nil, "exchange.go"},
+	{oauth2.ErrTemporarilyUnavailable, "Access to a project was lost while this request was decided; try again.", nil, "exchange.go"},
+	{oauth2.ErrInvalidRequest, "The sign-in names no project, and its person %s is a restricted member, who sees only the projects that name them: set AGENT_SECRETS_PROJECTS to those that this session works on, or send them as '%s'.", []any{corpusPerson, oauthwire.FormProjects}, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch has not confirmed this session's new use; try again.", nil, "numbered_uses.go"},
 	{oauth2.ErrTemporarilyUnavailable, "The broker's record of session uses did not answer in time; try again.", nil, "numbered_uses.go"},
 	{oauth2.ErrInvalidRequest, "Claim 'iss' from token names no issuer this broker's exchange takes.", nil, "exchange.go"},

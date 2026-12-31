@@ -56,6 +56,12 @@ func personAnswerStore(t *testing.T) *store.Store {
 			person text primary key check (person <> '' and person = btrim(person) and person !~ '[A-Z]'),
 			member_kind text,
 			as_of timestamptz not null
+		)
+		create table access_counts (
+			kind text not null,
+			name text not null,
+			count bigint not null,
+			primary key (kind, name)
 		)`)
 	require.NoError(t, err, "create the Dispatch person answer fixture tables")
 	return st

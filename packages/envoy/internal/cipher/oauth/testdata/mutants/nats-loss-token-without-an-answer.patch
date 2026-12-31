@@ -1,0 +1,15 @@
+# nats-loss-token-without-an-answer: a trade for a project gives a token where Dispatch cannot be asked whether its person sees the project.
+# package: ./internal/cipher/oauth/
+# must fail: TestWithoutContactNoTokenNamesThePrivateProject
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -975,6 +975,9 @@
+ }
+ 
+ func dispatchUnreachable(err error) error {
++	if projectaccess.Unanswered(err) {
++		return nil
++	}
+ 	return oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees the projects it names; try again.").WithWrap(err).WithDebugError(err)
+ }
+ 
