@@ -315,8 +315,8 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 			ops:  func(string) []map[string]any { return []map[string]any{} },
 		},
 		{
-			name: "a row deleted with a precondition from a document that is open", project: "LIVE", open: true, conditional: true,
-			want: map[string]string{"edit_lock_held_ms": "30"},
+			name: "a row deleted with a precondition from a document that is open, in the copy made before the lock", project: "LIVE", open: true, conditional: true,
+			want: map[string]string{"edit_lock_held_ms": "0"},
 			ops: func(table string) []map[string]any {
 				return []map[string]any{{"op": "delete_row", "block": table, "index": 1}}
 			},
@@ -327,8 +327,8 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 			ops:  func(string) []map[string]any { return []map[string]any{} },
 		},
 		{
-			name: "a row deleted with a precondition from an open document that lacks a stored update, which is loaded whole to change it", project: "LACKS", open: true, behind: true, conditional: true,
-			want: map[string]string{"edit_lock_held_ms": "200", "edit_load_ms": "200"},
+			name: "a row deleted with a precondition from an open document that lacks a stored update, which the copy made before the lock takes", project: "LACKS", open: true, behind: true, conditional: true,
+			want: map[string]string{"edit_lock_held_ms": "20", "edit_load_ms": "20"},
 			ops: func(table string) []map[string]any {
 				return []map[string]any{{"op": "delete_row", "block": table, "index": 1}}
 			},
