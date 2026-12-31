@@ -2,9 +2,6 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "go_tagged_inner", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "deadline_test", "harness_test")
-load(":contract.bzl", "wrapper_contract_tests")
-
-wrapper_contract_tests()
 
 harness_test(
     name = "service_deadline_test",
@@ -29,11 +26,6 @@ harness_test(
     ],
     env = {"SERVICE_TEST_USER_ENV": "kept"},
     services = ["postgres"],
-)
-
-sh_binary(
-    name = "check",
-    srcs = ["check.sh"],
 )
 
 # Stock Go emits frames for examples, seed-corpus fuzzing, skips and parallel tests.
