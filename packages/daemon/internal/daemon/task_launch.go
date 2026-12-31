@@ -361,7 +361,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		defer unpin()
 		c := m.View().Claim
 		failedOwner = failedChildArchitect(c, c.State)
-		if !failedOwner && !outsideTask && c.State == supervise.StateFailed {
+		if false && !failedOwner && !outsideTask && c.State == supervise.StateFailed {
 			failedOwner, err = w.childArchitectInItsOwnTree(ctx, c)
 			if err != nil {
 				return err
