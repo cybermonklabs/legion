@@ -28,6 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
 		Replay:   core.ReplayKeptOrRecovered(s, s.ReplayUpload(s.ReplayedUploadV2)),
-		Refusals: core.UploadBodyRefusals(core.SessionIDMalformedRefusal, core.DocumentPreconditionRefusal),
+		Refusals: core.UploadBodyRefusals(core.SessionIDMalformedRefusal, core.DocumentPreconditionRefusal, core.OwnerBusyRefusal),
 	}
 })

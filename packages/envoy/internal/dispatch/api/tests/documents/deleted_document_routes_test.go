@@ -100,7 +100,6 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 	"GET /api/v2/me/marks":                                answerListed,
 	"PATCH /api/v2/me/marks":                              answer410,
 	"GET /api/v1/references/questions":                    answer410,
-	"POST /api/v1/definitions":                            answer410,
 	"POST /api/v2/definitions":                            answer410,
 	"GET /api/v1/references":                              answerLive,
 	"GET /api/v2/references":                              answerLive,
