@@ -30,7 +30,7 @@ type HoldStatus struct {
 	ExpiresAt   *time.Time  `json:"expires_at"`
 	Active      bool        `json:"active"`
 	Drained     bool        `json:"drained"`
-	EngineState EngineState `json:"engine_state"`
+	EngineState EngineState `json:"engine_state" enum:"preparing,active,retired,broken"`
 	WriterJobs  []string    `json:"writer_jobs"`
 }
 

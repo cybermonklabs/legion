@@ -11,6 +11,12 @@
       "type": "string"
     },
     "engine_state": {
+      "enum": [
+        "preparing",
+        "active",
+        "retired",
+        "broken"
+      ],
       "type": "string"
     },
     "expires_at": {

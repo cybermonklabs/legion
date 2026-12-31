@@ -79,7 +79,7 @@ type codegraphEngineView struct {
 	ArchiveSHA256 string            `json:"archive_sha256"`
 	Engine        json.RawMessage   `json:"engine"`
 	Settings      map[string]string `json:"settings"`
-	State         string            `json:"state"`
+	State         string            `json:"state" enum:"preparing,active,retired,broken"`
 	ActivatedAt   *time.Time        `json:"activated_at"`
 	RetireAt      *time.Time        `json:"retire_at"`
 }

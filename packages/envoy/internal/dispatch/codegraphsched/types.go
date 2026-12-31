@@ -200,7 +200,7 @@ type JobRequest struct {
 
 type ProbeStatus struct {
 	Job     string  `json:"job"`
-	State   string  `json:"state"`
+	State   string  `json:"state" enum:"open,done,failed,superseded,fallback,broken"`
 	Outcome string  `json:"outcome,omitempty"`
 	Result  *Result `json:"result,omitempty"`
 }

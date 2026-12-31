@@ -35,6 +35,12 @@
       ]
     },
     "state": {
+      "enum": [
+        "preparing",
+        "active",
+        "retired",
+        "broken"
+      ],
       "type": "string"
     }
   },
