@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -259,7 +260,7 @@ func launchOfAttempt(t *testing.T, pool *store.Pool, issue, attempt string) save
 // TestADaemonCutBeforeTheStopOfARemovedTaskStopsItsProcessOnce: plan version 2 removes the running
 // task a, so Dispatch cancels a's slot while the daemon still holds a's launch open on its process
 // generation. The daemon died before the runtime stopped a's process. The next daemon stops that
-// process once, ends the launch, and Dispatch closes a's release.
+// process once and ends the launch.
 func TestADaemonCutBeforeTheStopOfARemovedTaskStopsItsProcessOnce(t *testing.T) {
 	t.Parallel()
 	cut := newIntentCut(t)
@@ -302,6 +303,9 @@ func TestADaemonCutBeforeTheStopOfARemovedTaskStopsItsProcessOnce(t *testing.T) 
 	if len(stops) != 1 || stops[0] != stored.generation {
 		t.Fatalf("the runtime stopped a's process at the generations %v, want one stop at %d", stops, stored.generation)
 	}
+	if ends := processEndsOf(r.rt, agent.token); ends != 1 {
+		t.Fatalf("the runtime stopped or released %s %d times, want one stop", agent.token, ends)
+	}
 	controlFailed(t)
 }
 
@@ -317,7 +321,7 @@ func TestADaemonRestartDuringABranchRunKeepsTheAgentOnItsLaunch(t *testing.T) {
 	branch := claim.IssueBranch(r.key)
 	r.repo.Commit(t, branch, map[string]string{"a.txt": "the first half of a\n"}, "begin a")
 	before := launchOfAttempt(t, r.st.Pool(), r.key, start.Run)
-	starts := len(launchesOf(r.rt, agent.token))
+	starts, ends := len(launchesOf(r.rt, agent.token)), processEndsOf(r.rt, agent.token)
 
 	r.restartAttestation()
 
@@ -330,7 +334,21 @@ func TestADaemonRestartDuringABranchRunKeepsTheAgentOnItsLaunch(t *testing.T) {
 	if again := len(launchesOf(r.rt, agent.token)); again != starts {
 		t.Fatalf("the runtime started %s %d times, %d before the restart; want no start after it", agent.token, again, starts)
 	}
+	// The test commits and reports for the agent, so only the runtime shows that its process lived on.
+	if again := processEndsOf(r.rt, agent.token); again != ends {
+		t.Fatalf("the runtime stopped or released %s %d times, %d before the restart; want its process to live on", agent.token, again, ends)
+	}
 	oneLaunchOf(t, client, r.key, "a", start.Run, start.Launch)
+}
+
+func processEndsOf(rt *fake.Runtime, token claim.Token) int {
+	n := 0
+	for _, call := range rt.Calls() {
+		if call.Method == "Stop" && call.Locator.Claim == token || call.Method == "Release" && call.Released.Claim == token {
+			n++
+		}
+	}
+	return n
 }
 
 // TestADaemonCutBeforeTheAdmissionsStatusWriteWritesItOnceUnderItsKey: admission reserved a slot for
