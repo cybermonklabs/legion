@@ -158,6 +158,10 @@ func startUnownedRelayRig(t *testing.T, rig *sessionConsumerRig, url string, edg
 	return &relayRig{sessionConsumerRig: rig, relays: relays, url: url}
 }
 
+func (r *relayRig) serve(known *session.KnownSessions) {
+	r.deps.known, r.deps.delivery.known, r.relays.cfg.known = known, known, known
+}
+
 func consumerRegistration(sessionID, epoch string, topics ...string) string {
 	body, err := json.Marshal(map[string]any{
 		"session_id":      sessionID,
@@ -1342,10 +1346,10 @@ func testDelayedDirectSend(t *testing.T, withholdFirstCopy bool) {
 	client := relay.harness.client
 	ctx := testwait.Context(t)
 	lookup, cancel := context.WithTimeout(ctx, time.Second)
-	forgedAt, _, _ := client.DirectSendReceivedAt(lookup, sessionID, messageID, 1, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	forgedAt, _, lookupErr := client.DirectSendReceivedAt(lookup, sessionID, messageID, 1, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 	cancel()
-	if !forgedAt.IsZero() {
-		t.Fatal("forged receipt before the relay reached the session: the bus holds first handling for it")
+	if !forgedAt.IsZero() || !errors.Is(lookupErr, context.DeadlineExceeded) {
+		t.Fatalf("the bus answered a forged receipt, before the relay reached the session, with first handling at %v (%v), want none within the lookup's second", forgedAt, lookupErr)
 	}
 
 	fake.Set(resume)
