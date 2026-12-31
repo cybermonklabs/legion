@@ -1274,6 +1274,7 @@ export class CodexScenarios {
               rows: async (words) => host.shown(words).length,
               leave: () => host.kill(),
               comeBack: () => host.resume(),
+              records: async () => readFileSync(host.recordsPath, "utf8"),
               conversation: async () => host.rollouts().map(({ path }) => readFileSync(path, "utf8")).join("\n"),
             });
           } finally {
