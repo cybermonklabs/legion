@@ -39,7 +39,7 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 			t.Fatalf("LEGION_NEWS_MODEL_SEED=%q is no seed: %v", named, err)
 		}
 		seeds = []int64{seed}
-	} else if count := keptPropertyEnv(t, "LEGION_NEWS_MODEL_RUNS", 18); count > 0 {
+	} else if count := keptPropertyEnv(t, "LEGION_NEWS_MODEL_RUNS", 40); count > 0 {
 		seeds = seeds[:0]
 		for seed := int64(1); seed <= int64(count); seed++ {
 			seeds = append(seeds, seed)
@@ -889,6 +889,26 @@ func (m *newsModel) quiesce() {
 		return err
 	})
 	m.t.Logf("REVIEW given entry %d, served entry %d, latest entry of the reviewer %d", held.GivenEntry, held.ServedEntry, latest)
+	m.r.inTx(func(tx pgx.Tx) error {
+		rows, err := tx.Query(m.r.ctx, `select id, attempts, last_error, payload::text from outbox where issue = $1 and kind = 'supervise' and attempts > 0 order by id`, pathChild)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			var attempts int
+			var lastError, payload string
+			if err := rows.Scan(&id, &attempts, &lastError, &payload); err != nil {
+				return err
+			}
+			m.t.Logf("DIAG held supervise row %d attempts %d last error %q payload %s", id, attempts, lastError, payload)
+		}
+		return rows.Err()
+	})
+	if p := held.Pending; p != nil {
+		m.t.Logf("DIAG pending %s task launch %v confirmed %t ran %t prompted %t entry %d news-only %t", p.ID, p.TaskLaunch, !p.ConfirmedAt.IsZero(), p.Ran, p.Prompted, p.Entry, p.NewsOnly)
+	}
 	m.fail("the run did not quiesce: the record the child's reviewer reads is %+v, the approved version %d, the reviewer's claim holds %+v (state %s, given entry %d), its agent holds %q in a turn and %q not started; owed %+v",
 		told, m.latest, held.Pending, held.State, held.GivenEntry, rev.turn, rev.next, owed)
 }

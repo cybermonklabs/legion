@@ -568,6 +568,14 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 	after := worker.machine.Claim()
 	confirmed := board.confirmed.Load()
 	m.owedLaunch = confirmed == 0
+	pendingWords := func(p *supervise.Delivery) string {
+		if p == nil {
+			return "nothing"
+		}
+		return fmt.Sprintf("%s (task launch %t, confirmed %t, ran %t, entry %d)", p.ID, p.TaskLaunch != nil, !p.ConfirmedAt.IsZero(), p.Ran, p.Entry)
+	}
+	m.t.Logf("DIAG seed %d step %d relaunch (rereading %t): before %s holding %s given %d; confirmed %d, err %v; after %s holding %s given %d",
+		m.seed, m.step, m.rereading, before.State, pendingWords(before.Pending), before.GivenEntry, confirmed, err, after.State, pendingWords(after.Pending), after.GivenEntry)
 	switch held := before.Pending; {
 	case err != nil:
 	case before.State == supervise.StateWorking || held != nil && held.TaskLaunch == nil && !held.Relaunch():
