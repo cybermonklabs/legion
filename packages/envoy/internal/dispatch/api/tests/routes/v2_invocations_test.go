@@ -312,6 +312,18 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 	for service, invocation := range private {
 		apitest.SeedInvocationReadOwner(t, database, "service:"+service, invocation, strings.Repeat("b", 64))
 	}
+	t.Run("service token", func(t *testing.T) {
+		token := issuer.MintMethod(t, apitest.ServiceTokenAudience)
+		before := invocationStorageSnapshot(t, database)
+		response := rig.Serve(bearer(token)("/api/v2/me/invocations/" + id))
+		refusal := apitest.GateRefusalOf(response)
+		if response.Code != http.StatusUnauthorized || refusal.Code != "UNAUTHORIZED" || refusal.Error != "invalid bearer token" {
+			t.Fatalf("service token off its route: %d %s, want 401 UNAUTHORIZED (invalid bearer token)", response.Code, response.Body)
+		}
+		if after := invocationStorageSnapshot(t, database); after != before {
+			t.Fatalf("refused invocation GET changed its stored metadata or steps:\nbefore %s\nafter %s", before, after)
+		}
+	})
 	limits := map[string]struct {
 		token, code string
 		status      int
@@ -337,7 +349,6 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 		{"delegated", "A", func(path string) *http.Request {
 			return caller.Presenting(t, http.MethodGet, path, "inv-delegated", nil)
 		}},
-		{"service token", "e", bearer(issuer.MintMethod(t, apitest.ServiceTokenAudience))},
 		{"deploys-only", "B", broker("inv-deploy", apitest.DeploysOnlyToken(caller.Jkt))},
 		{"dispatch-judge", "1", broker("inv-judge", reader("dispatch-judge"))},
 		{"legion-full-suite-publisher", "2", broker("inv-publisher", reader("legion-full-suite-publisher"))},
