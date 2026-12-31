@@ -133,6 +133,11 @@ func (l *landing) step(ctx context.Context) error {
 				return err
 			}
 			if reason != "" {
+				if l.s.Tester != TesterBuild {
+					if err := l.store.PauseLanding(ctx, l.s.Repo, l.s.ID, reason); err != nil {
+						return err
+					}
+				}
 				return l.fail(ctx, reason)
 			}
 			proved = true
@@ -156,12 +161,12 @@ func (l *landing) step(ctx context.Context) error {
 // rules the bot judged with to spec R21 at the staging commit (passedAtStaging).
 func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot) (string, error) {
 	if l.s.Tester != TesterBuild {
-		list := stagingCheckList(snapshot.RequiredChecks, snapshot.Rules.CheckApps)
+		list := stagingCheckList(snapshot)
 		runs, statuses, err := l.reads.ChecksAt(ctx, l.s.Repo, l.s.SHA, list)
 		if err != nil {
 			return "", err
 		}
-		failed, succeeded := passedAtStaging(list, snapshot.Rules.CheckApps, runs, statuses)
+		failed, succeeded := passedAtStaging(snapshot, list, runs, statuses)
 		switch {
 		case failed != "":
 			return fmt.Sprintf("the required check %s did not pass at the staging commit %s", failed, l.s.SHA), nil
@@ -188,30 +193,45 @@ func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot
 	return "", nil
 }
 
-// stagingCheckList is the list of checks that must pass at a staging commit (spec R21): the checks
-// that the rules require, less those Dispatch posts itself. mergewindow.RequiredHeadChecks leaves
-// out the window's; merge-bot stays only where the rules also take it from an App other than the
-// bot's own (MergeBotApp), which posts it on no staging commit.
-func stagingCheckList(required []string, apps map[string][]int64) []string {
-	return slices.DeleteFunc(mergewindow.RequiredHeadChecks(required), func(name string) bool {
-		return name == checknames.MergeBotCheck && len(otherAppsThanTheBots(apps[name])) == 0
-	})
+// stagingApps is the Apps that the rules take the check name from at a staging commit, none for any
+// App, and whether the commit owes that check at all (spec R21): Dispatch posts its own checks on
+// pull request heads alone, so none of them is asked for there.
+func stagingApps(s mergewindow.Snapshot, name string) ([]int64, bool) {
+	pins := s.Rules.CheckApps[name]
+	var own int64
+	switch {
+	case name == checknames.DispatchVerificationCheck:
+		return nil, false
+	case name == checknames.MergeBotCheck:
+		own = mergewindow.MergeBotApp
+	case s.ApprovalCheck.Name != "" && name == s.ApprovalCheck.Name:
+		own = s.ApprovalCheck.AppID
+	default:
+		return pins, true
+	}
+	pins = slices.DeleteFunc(slices.Clone(pins), func(app int64) bool { return app == own })
+	return pins, len(pins) > 0
 }
 
-func otherAppsThanTheBots(apps []int64) []int64 {
-	return slices.DeleteFunc(slices.Clone(apps), func(app int64) bool { return app == mergewindow.MergeBotApp })
+// stagingCheckList is the list of checks that must pass at a staging commit (spec R21): the checks
+// that the rules require, less those Dispatch posts itself.
+func stagingCheckList(s mergewindow.Snapshot) []string {
+	return slices.DeleteFunc(mergewindow.RequiredHeadChecks(s.RequiredChecks), func(name string) bool {
+		_, owed := stagingApps(s, name)
+		return !owed
+	})
 }
 
 // passedAtStaging answers the first check of list that did not pass at a staging commit with runs
 // and statuses, and whether a check of list ended with success there. A check passed when it ended
-// success, neutral or skipped: where the rules take it from Apps (apps), the newest run of each of
-// those Apps but the bot's own; else each run and status of its name, of which there is one at
-// least. A run still going, a pending status, and a failure or a cancel do not pass.
-func passedAtStaging(list []string, apps map[string][]int64, runs []mergewindow.CheckRun, statuses []mergewindow.CommitStatus) (string, bool) {
+// success, neutral or skipped: where the rules take it from Apps (stagingApps), the newest run of
+// each of those Apps; else each run and status of its name, of which there is one at least. A run
+// still going, a pending status, and a failure or a cancel do not pass.
+func passedAtStaging(s mergewindow.Snapshot, list []string, runs []mergewindow.CheckRun, statuses []mergewindow.CommitStatus) (string, bool) {
 	succeeded := false
 	for _, name := range list {
 		var ended []cievidence.Conclusion
-		if pins := otherAppsThanTheBots(apps[name]); len(pins) > 0 {
+		if pins, _ := stagingApps(s, name); len(pins) > 0 {
 			for _, app := range pins {
 				at := slices.IndexFunc(runs, func(run mergewindow.CheckRun) bool { return run.Name == name && run.App == app })
 				if at < 0 || runs[at].Running || runs[at].Failed {

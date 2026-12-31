@@ -193,6 +193,7 @@ type LandStore interface {
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	NextMainBuild(context.Context, string) (BuildEvent, bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
+	PauseLanding(context.Context, string, uuid.UUID, string) error
 	RecordLandingDeparture(context.Context, StagingLeft) error
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
 }
