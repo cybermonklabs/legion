@@ -539,12 +539,15 @@ func TestMergeBotRehearsal1dSilentMemberWarnsAndPages(t *testing.T) {
 	var warned, paged, pagedEarly []string
 	var fresh []string
 	var inWindow []specLogLine
+	// The lines naming #3 before the window: no page among them passes only where there are some.
+	seenBefore := 0
 	for _, line := range r.logLines() {
 		if !line.names(3) {
 			continue
 		}
 		switch {
 		case line.At.Before(from):
+			seenBefore++
 			if line.warns() {
 				before[line.Message] = true
 			}
@@ -571,7 +574,11 @@ func TestMergeBotRehearsal1dSilentMemberWarnsAndPages(t *testing.T) {
 		map[string]any{"window": window, "warn_lines_in_window": warned, "warn_messages_before": slices.Sorted(maps.Keys(before))})
 	h.expect("page-at-the-10-minute-limit-names-3", check, nil, len(paged) > 0,
 		map[string]any{"window": window, "want": "a WARN line naming #3 with page=true", "page_lines_in_window": paged, "warn_lines_in_window": len(warned)})
-	h.expect("no-page-before-the-limit", check, nil, len(pagedEarly) == 0, pagedEarly)
+	early := map[string]any{"page_lines_before_the_window": pagedEarly, "lines_naming_3_before_the_window": seenBefore}
+	if seenBefore == 0 {
+		early["unseen"] = "no log line named #3 before the window, so the log could not show an early page"
+	}
+	h.expect("no-page-before-the-limit", check, nil, len(pagedEarly) == 0 && seenBefore > 0, early)
 	p1, p2 = r.pull(1), r.pull(2)
 	h.expect("member-3-leaves-after-the-limit", check, nil, !leftSeen.IsZero() && !leftUnseen.Before(from) && !leftSeen.After(to) && p1.Merged && p2.Merged,
 		map[string]any{"window": window, "last_seen_without_a_departure": leftUnseen, "first_seen_with_one": leftSeen,
@@ -655,13 +662,24 @@ func TestMergeBotRehearsal1aTreeDriftReported(t *testing.T) {
 	h.expect("member-3-lands-after-the-difference", check, []string{"1a-refuse-3"}, p2.Merged && p3.Merged && p3.Head == head3 && !p3.MergedAt.Before(p2.MergedAt),
 		map[string]any{"pulls": []runtimePull{p2, p3}, "merge_calls_of_3": r.puts(3)})
 	h.expect("landing-not-failed", check, []string{"1a-refuse-3"}, state.Ended && !state.Discarded && state.Failure == "" && state.Error == "", state)
+	// No error for #1 and #3 passes only where the log names each of them at all.
 	var others []string
+	seen := map[int]int{}
 	for _, line := range r.logLines() {
+		for _, n := range []int{1, 3} {
+			if line.names(n) {
+				seen[n]++
+			}
+		}
 		if line.errs() && (line.names(1) || line.names(3)) {
 			others = append(others, line.Raw)
 		}
 	}
-	h.expect("no-error-for-1-and-3", check, nil, len(others) == 0, others)
+	quiet := map[string]any{"error_lines": others, "lines_naming_1": seen[1], "lines_naming_3": seen[3]}
+	if seen[1] == 0 || seen[3] == 0 {
+		quiet["unseen"] = "the log names #1 or #3 on no line, so it could not show an error for them"
+	}
+	h.expect("no-error-for-1-and-3", check, nil, len(others) == 0 && seen[1] > 0 && seen[3] > 0, quiet)
 }
 
 // specGitHub plants the rehearsals' GitHub faults through runtimeScenario.GitHub: a mergeable answer
