@@ -21,6 +21,11 @@ export function isStandard(variant: string): variant is StandardButtonVariant {
   return variant in VARIANT;
 }
 
-export function buttonLook(variant: StandardButtonVariant, square: boolean): string {
-  return `${CONTROL_TARGET} ${square ? CONTROL_SQUARE : `${CONTROL_FACE} px-3`} inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border text-sm font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${VARIANT[variant]}`;
+export function buttonLook(
+  variant: StandardButtonVariant,
+  square: boolean,
+  size?: "compact"
+): string {
+  const [sides, words] = size === "compact" ? ["px-2", "text-xs"] : ["px-3", "text-sm"];
+  return `${CONTROL_TARGET} ${square ? CONTROL_SQUARE : `${CONTROL_FACE} ${sides}`} inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border ${words} font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${VARIANT[variant]}`;
 }

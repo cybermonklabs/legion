@@ -22,6 +22,22 @@ test("a compact secondary button keeps the narrow-screen target and native focus
   expect(button.hasAttribute("data-design-focus")).toBe(false);
 });
 
+test("a compact button has smaller words and sides, and the height and press area of every button", () => {
+  const { rerender } = render(<Button variant="primary">Approve</Button>);
+  const button = screen.getByRole("button", { name: "Approve" });
+  const words = () => new Set(button.classList);
+  const usual = words();
+  rerender(
+    <Button size="compact" variant="primary">
+      Approve
+    </Button>
+  );
+  const compact = words();
+  expect([...usual].filter((word) => !compact.has(word)).sort()).toEqual(["px-3", "text-sm"]);
+  expect([...compact].filter((word) => !usual.has(word)).sort()).toEqual(["px-2", "text-xs"]);
+  expect(button.hasAttribute("data-design-focus")).toBe(true);
+});
+
 test("a small secondary button keeps the native focus outline", () => {
   render(<Button variant="secondary-small">Details</Button>);
   const button = screen.getByRole("button", { name: "Details" });

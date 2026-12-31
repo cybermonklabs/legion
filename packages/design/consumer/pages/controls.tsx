@@ -89,6 +89,16 @@ export function Page() {
           </Button>
         </div>
       </Section>
+      <Section heading="Compact">
+        <div className={CONTROL_ROW} data-row="compact">
+          <Button onClick={press} size="compact" variant="primary">
+            Approve v3
+          </Button>
+          <Button onClick={press} size="compact">
+            Request changes
+          </Button>
+        </div>
+      </Section>
       <Section heading="Held">
         <div className="flex flex-col gap-4">
           <div className={CONTROL_ROW} data-row="held">
