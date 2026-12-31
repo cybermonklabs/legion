@@ -389,8 +389,7 @@ test("a send to a session lands with its press and the read of its conversation"
 
 test("a refusal survives a reload with the draft written over it, until it is discarded", async () => {
   const tab = keptTab();
-  const refused = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
-  const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValueOnce(refused);
+  const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValueOnce(verdict);
   const before = heldOf(tab).held;
   try {
     before.send(agentKey, agentSend);
@@ -405,8 +404,8 @@ test("a refusal survives a reload with the draft written over it, until it is di
     expect(held).toMatchObject({ draft: rewritten, status: "refused" });
     expect(held?.request).toEqual(agentSend);
     expect(held?.status === "refused" && held.refusal).toMatchObject({
-      code: "KEY_REUSED",
-      status: 422,
+      code: "COMMENT_INPUT",
+      status: 400,
     });
     expect(createDirectPost).toHaveBeenCalledTimes(1);
     expect(after.discard(agentKey)).toBe(true);

@@ -681,7 +681,7 @@ function agentMessage(session: string, marker: string): Promise<unknown> {
 
 /** The person's broadcast to both sessions, marked `marker`. */
 function broadcast(marker: string): Promise<unknown> {
-  return asPerson("POST", "/api/v1/broadcasts", {
+  return asPerson("POST", "/api/v2/broadcasts", {
     body: `${marker} - a broadcast to both sessions.`,
     delivery: "aside",
     session_ids: [sessionA, sessionB],

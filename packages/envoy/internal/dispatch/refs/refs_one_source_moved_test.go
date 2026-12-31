@@ -40,7 +40,7 @@ func TestTheOneSourceSeedOwesAMovedPostAsItsComment(t *testing.T) {
 			update refs_one_source_seed_cursor
 			   set after_id = case when kind = 'message' then $1::uuid end,
 			       done_at = case when kind in ('ask', 'comment') then now() end`)
-		batch, err := SeedOneSourceBatch(ctx, tx, 1000, testOrigins, steppingClock(time.Millisecond))
+		batch, err := SeedOneSourceBatch(ctx, tx.Begin, 1000, testOrigins, steppingClock(time.Millisecond))
 		if err != nil {
 			t.Fatalf("%s: seed the message kind's batch: %v", cursor.what, err)
 		}
@@ -50,7 +50,7 @@ func TestTheOneSourceSeedOwesAMovedPostAsItsComment(t *testing.T) {
 		if owed := queuedRows(t, tx, RefsOneSourceSeedOwed); !slices.Contains(owed, "comment "+post) {
 			t.Errorf("%s: the seed owes %v, want the moved post's comment, comment %s", cursor.what, owed, post)
 		}
-		next, err := SeedOneSourceBatch(ctx, tx, 1000, testOrigins, steppingClock(time.Millisecond))
+		next, err := SeedOneSourceBatch(ctx, tx.Begin, 1000, testOrigins, steppingClock(time.Millisecond))
 		if err != nil || next.Kind != "artifact" {
 			t.Errorf("%s: the batch after the message kind's end is %+v (%v), want the artifact kind's", cursor.what, next, err)
 		}

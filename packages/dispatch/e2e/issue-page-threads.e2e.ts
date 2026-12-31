@@ -1150,7 +1150,7 @@ test("an opened thread draws each reply under the entry it answers, with one box
 test.skip("an opened thread draws each reply under the entry it answers, with one box at its foot, and marks the thread read: the selection control in the opened record @owed", {
   annotation: {
     description:
-      "Owed on dispatch://INFRA-5706 (R16): its selection control is mounted in the opened record, under its gate THREADS, only once that part is on the base, so this reading is skipped until then.",
+      "Owed on INFRA-1196: on main the Threads list draws no row for the thread this test writes in.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1372,7 +1372,7 @@ test("New thread sends a post that mentions an agent, and the agent's reply come
 test.skip("New thread sends a post that mentions an agent, and the agent's reply comes back in that thread: the new thread is no row of the outline @owed", {
   annotation: {
     description:
-      "Owed on dispatch://INFRA-4062: the outline draws a message thread a person wrote in until that part's read is on the base (R10), so this reading is skipped until then.",
+      "Owed on INFRA-1196: on main the outline can draw a new thread's message as one of its rows.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1653,8 +1653,7 @@ test("/threads and /threads/<id> open Threads, a message's address opens where t
 
 test.skip("/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list: a message's context row opens its record in Threads @owed", {
   annotation: {
-    description:
-      "Owed on dispatch://INFRA-4062: a message's context row in Conversation, a message under which a node it produced stands, comes with that part's read, so this reading is skipped until it is on the base.",
+    description: "Owed on INFRA-1196: on main the outline draws no context row for a message.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1676,7 +1675,7 @@ test.skip("/threads, /threads/<id> and the address of a message only Threads dra
 test.skip("/threads, /threads/<id> and the address of a message only Threads draws open Threads, and Back and Escape return to the list: a comment on text opens by INFRA-5706's rule @owed", {
   annotation: {
     description:
-      "Owed on dispatch://INFRA-5706 (R12): a comment on text opens in the view that draws its node, with its margin thread open, only once that part is on the base, so this reading is skipped until then.",
+      "Owed on INFRA-1196: on main the address of a comment on text opens no margin thread of that comment.",
     type: "owed",
   },
 }, async ({ browser }) => {

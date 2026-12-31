@@ -26,7 +26,9 @@ import {
 import {
   MOD_POLL_HOLD_VARIABLE,
   type ModLink,
+  ModRequestLateError,
   ModRequestNotSentError,
+  ModRequestUnansweredError,
   startModLink,
 } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
@@ -648,6 +650,25 @@ test("the link reports the first poll of a mod that never said hello, and only t
   })
   expect(await answeredAgain).toBe("claude-opus-5")
   expect(rises).toBe(1)
+})
+
+test("a request that the mod took is late only where its limit passed, not where the link closed", async () => {
+  const link = await start(await directory(), "s23")
+  const failed = (limit: { readonly timeoutMs?: number }): Promise<unknown> =>
+    link.request("model.fork", { prompt: "which file?" }, limit).catch((error: unknown) => error)
+  const taken = async () => polled(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
+  const first = taken()
+  await untilPolled(link)
+  const late = failed({ timeoutMs: 20 })
+  expect(await first).toHaveLength(1)
+  expect(await late).toBeInstanceOf(ModRequestLateError)
+
+  const cut = failed({})
+  expect(await taken()).toHaveLength(1)
+  await link.close()
+  const error = await cut
+  expect(error).toBeInstanceOf(ModRequestUnansweredError)
+  expect(error).not.toBeInstanceOf(ModRequestLateError)
 })
 
 test("the queue goes with the link, so nothing of it waits for a later mod", async () => {

@@ -572,7 +572,6 @@ _DISPATCH_TEST_PARTS = [
             size = "medium",
             timeout = "moderate",
             of = "dispatch_test",
-            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_migrate_bounds_test.tsv",
             deadline = 120,
             services = ["postgres"],
             shared = True,

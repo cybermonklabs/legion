@@ -244,7 +244,9 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 		s.Log().Warn("dispatch: write a rewrite's side question", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return sideAnswer{}
 	}
-	post, err := s.postRewriteSideQuestion(ctx, run, subject.Writer, question)
+	post, err := docs.UnderTransactionSchema(ctx, func(ctx context.Context) (string, error) {
+		return s.postRewriteSideQuestion(ctx, run, subject.Writer, question)
+	})
 	if err != nil {
 		s.Log().Warn("dispatch: send a rewrite's side question", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
 		return sideAnswer{}

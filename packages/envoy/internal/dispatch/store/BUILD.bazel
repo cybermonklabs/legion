@@ -35,10 +35,21 @@ RANKERS = {
 _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 
 # keep
-_TABLE_CLASSES = ["TestEveryTableStatesItsClass"]
+_TABLE_CLASSES = [
+    "TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo",
+    "TestEveryTableIsClassedForRowSecurity",
+    "TestEveryTableStatesItsClass",
+    "TestEveryTableStatesWhereItsProtectionComesFrom",
+    "TestEveryTriggerThatSeesAKeyAloneIsJudged",
+    "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
+    "TestTheKeyOfEveryTableCanBeReadFromItsParents",
+    "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
+]
 
 # keep
-_FUNCTION_LIST = [
+_GENERATED_SQL = [
+    "TestContentRowSecurityMigrationMatchesRegistry",
+    "TestTheDatabaseHoldsWhatTheGeneratorRenders",
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
 ]
@@ -94,7 +105,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _FUNCTION_LIST + [
+        anchored(ISOLATED.values() + _DOWN_FILES + REQUEST_ROLE_TESTS + _READS_REST_ON + _TABLE_CLASSES + _GENERATED_SQL + [
             test
             for _, tests in RANKERS.values()
             for test in tests
@@ -240,22 +251,6 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "store_function_list_test",
-    size = "small",
-    timeout = "short",
-    of = "store_test",
-    args = [
-        "-test.run",
-        anchored(_FUNCTION_LIST),
-    ],
-    deadline = 60,
-    services = ["postgres"],
-    shared = True,
-    tags = ["cpu:3"],
-)
-
-# keep
 [
     go_test_part(
         name = name,
@@ -296,6 +291,23 @@ go_test_part(
     )
     for part in range(_DOWN_FILE_PARTS)
 ]
+
+# keep
+go_test_part(
+    name = "store_generated_sql_test",
+    size = "small",
+    timeout = "short",
+    # keep: runs the plain binary of store_builtin_ranker_test, which comes first and keeps shared_inner
+    of = "store_builtin_ranker_test",
+    args = [
+        "-test.run",
+        anchored(_GENERATED_SQL),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["cpu:3"],
+)
 
 # keep
 filegroup(

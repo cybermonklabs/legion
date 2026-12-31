@@ -173,8 +173,9 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 	if err != nil {
 		return err
 	}
-	notice, kind, post, eventID, refusal := read.KeptCopyExpiry, read.CopyKind(), read.post, read.eventID, read.refusal
-	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) (holderWrite, error) {
+	notice, kind, post, eventID := read.KeptCopyExpiry, read.CopyKind(), read.post, read.eventID
+	return inHolderTransaction(ctx, deps, instance, func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
+		refusal := read.refusal
 		var written holderWrite
 		if refusal == nil {
 			switch kind {
@@ -302,7 +303,7 @@ func (attempts keptDeliveryAttempts) failCarried(
 		written.appended = append(written.appended, appended)
 		undelivered.Attempts = append(undelivered.Attempts, one.attempt)
 	}
-	if written.commitComment, err = deps.QueueUndelivered(ctx, tx, undelivered); err != nil {
+	if written.commitComment, err = deps.Undelivered.Queue(ctx, tx, undelivered); err != nil {
 		return 0, holderWrite{}, err
 	}
 	return len(failed), written, nil

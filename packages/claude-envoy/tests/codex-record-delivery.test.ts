@@ -1,14 +1,24 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
-import { existsSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
+import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
 import { processRunning } from "@legion/test-fixtures/process-end"
 import { span } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory, inboxContext, inboxDeliveries } from "../src/codex/codex-inbox"
 import { QUEUE_RUN_MAX_MS } from "../src/codex/codex-run-claims"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
 import { codexPhaseNewsDirectory } from "../src/legion/codex-phase-news"
 import {
@@ -295,7 +305,7 @@ test.each([
     let shown = queued
     if (again) {
       shown = await run.nextRun()
-      expect(shown.message).toBe(queued.message)
+      expect(shown.message).toBe(`${queued.message}\n${MAY_BE_A_REPEAT}`)
       shown.end()
     } else {
       await span(LOOKS_MS, NO_ANSWER_COMES)
@@ -437,6 +447,54 @@ test("a server that still looks for a row makes no removed state directory again
   await span(1_500, "a look that leaves the directory removed leaves nothing to wait for")
   await run.end()
   expect(existsSync(run.state)).toBe(false)
+})
+
+test("a session with a damaged record file is told what to do, and makes a removed one again from the conversation", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const shown = run.mail("evt-shown", "the build is green")
+  const sent = run.send(shown)
+  const queued = await run.nextRun()
+  queued.end()
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the message's answer", () => sent.answers().includes("done"))
+  await run.kill()
+  const file = codexHostRecordsFile(run.state, THREAD)
+  appendFileSync(file, "damaged\n")
+  const clock = run.clockThatJumps()
+
+  await run.start(journal, { preload: clock.preload })
+  expect(run.takesNoMail()).toBe(true)
+  clock.jump()
+  const told = await run.postToolUse()
+  expect(told).toContain(file)
+  expect(told).toContain("Repair it, or remove it")
+  expect(told).not.toContain("earlier Codex threads")
+
+  rmSync(file)
+  await run.until("the session to take mail again", run.subscribed)
+  expect(await run.relay(shown)).toBe("done")
+  expect(run.queuedRuns()).toBe(1)
+})
+
+test("the advice about a damaged record file waits for no prompt once the file is whole again", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  await run.kill()
+  const file = codexHostRecordsFile(run.state, THREAD)
+  const whole = readFileSync(file)
+  appendFileSync(file, "damaged\n")
+  const clock = run.clockThatJumps()
+  await run.start(journal, { preload: clock.preload })
+  clock.jump()
+  await run.until("the advice to wait for a hook", () => run.waiting() === 1)
+
+  writeFileSync(file, whole)
+  await run.until("the session to take mail again", run.subscribed)
+  expect(await run.relay(run.mail("evt-later", "the tag is cut"))).toBe("queued")
+  expect(run.waiting()).toBe(0)
 })
 
 test("a server ends with its terminal although a sync of its rollout never returns", async () => {

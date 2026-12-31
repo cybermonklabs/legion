@@ -195,6 +195,7 @@ go_library(
         "direct_post_answer_gate.go",
         "direct_post_rig.go",
         "direct_post_routes.go",
+        "direct_schema_writes.go",
         "display_trees.go",
         "display_trees_routes.go",
         "display_trees_routes_seed.go",

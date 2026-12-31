@@ -1003,6 +1003,12 @@ func AnsweredTargetOf(ctx context.Context, mentions []model.Mention, target *str
 }
 
 func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, input CommentReplyInput, followUp bool, followUpErr error) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.answerCommentDelivery(w, r, input, followUp, followUpErr)
+		})
+		return
+	}
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return

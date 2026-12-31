@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -22,7 +23,9 @@ func (s *Server) PostSystemMessage(ctx context.Context, actor model.Actor, messa
 	if posted, err := s.systemCommentPosted(ctx, actor, message); err != nil || posted {
 		return message.ID, err
 	}
-	err := s.writeSystemComment(poolguard.WithTransactionTracking(ctx), actor, message)
+	_, err := docs.UnderTransactionSchema(poolguard.WithTransactionTracking(ctx), func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, s.writeSystemComment(ctx, actor, message)
+	})
 	if core.IsUniqueViolation(err) {
 		if posted, readErr := s.systemCommentPosted(ctx, actor, message); readErr != nil || posted {
 			return message.ID, readErr
