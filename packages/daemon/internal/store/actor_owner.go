@@ -38,6 +38,8 @@ const (
 	ActorDeleteRescued ActorDeleteReason = "rescued"
 )
 
+func (r ActorDeleteReason) known() bool { return r == ActorDeleteCleanup || r == ActorDeleteRescued }
+
 // ActorOwner is the daemon's record of one Agent Substrate actor that it owns, a row of actor_owners. The daemon
 // writes the record before each call to Agent Substrate that changes the actor.
 //
@@ -91,6 +93,8 @@ var ErrActorRevived = errors.New("an actor owner record intended deleted stays i
 var ErrActorDeleted = errors.New("the actor owner record is closed: its actor is gone, or was never created")
 
 var ErrActorDeleteReason = errors.New("the actor owner record holds another reason for the actor's deletion")
+
+var ErrUnknownActorDeleteReason = errors.New("the reason for an actor's deletion is neither cleanup nor rescued")
 
 const actorOwnerColumns = `atespace, actor_name, coalesce(actor_uid, ''), project, owner_kind, owner_key, tree, template, repository,
 	intended_state, transition_id, transition_phase, transition_started_at, earliest_timer_at, suspended_since, suspended_seconds,
@@ -286,7 +290,9 @@ func (s *Store) ActorOwners(ctx context.Context, project string) ([]ActorOwner, 
 // the write. It may change every field but the actor that the record names (Atespace, Name, UID), what the actor
 // serves (Project, Kind, Key), DeletedAt, which a close alone writes, and Revision, CreatedAt and UpdatedAt: a change
 // of one of those is refused with ErrActorOwnerFixed. A change that takes a record intended deleted to another state
-// is refused with ErrActorRevived.
+// is refused with ErrActorRevived, and one that changes the delete reason of a record intended deleted with
+// ErrActorDeleteReason. A delete reason that is not empty, cleanup or rescued is refused with
+// ErrUnknownActorDeleteReason.
 func (s *Store) ChangeActorOwner(ctx context.Context, project, uid string, revision int64, change func(*ActorOwner) error) (ActorOwner, error) {
 	var changed ActorOwner
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -305,11 +311,15 @@ func (s *Store) ChangeActorOwner(ctx context.Context, project, uid string, revis
 		if err := change(&next); err != nil {
 			return err
 		}
-		if !actorOwnerFixedFieldsEqual(prior, next) {
+		switch {
+		case !actorOwnerFixedFieldsEqual(prior, next):
 			return ErrActorOwnerFixed
-		}
-		if prior.IntendedState == ActorDeleted && next.IntendedState != ActorDeleted {
+		case prior.IntendedState == ActorDeleted && next.IntendedState != ActorDeleted:
 			return fmt.Errorf("%w: the change wants it %s", ErrActorRevived, next.IntendedState)
+		case next.DeleteReason != "" && !next.DeleteReason.known():
+			return fmt.Errorf("%w: %q", ErrUnknownActorDeleteReason, next.DeleteReason)
+		case prior.IntendedState == ActorDeleted && next.DeleteReason != prior.DeleteReason:
+			return fmt.Errorf("%w: it holds %q, and the change wants %q", ErrActorDeleteReason, prior.DeleteReason, next.DeleteReason)
 		}
 		changed, err = scanActorOwner(tx.QueryRow(ctx, `update actor_owners set tree = $4, template = $5, repository = $6,
 				intended_state = $7, transition_id = $8, transition_phase = $9, transition_started_at = $10,
@@ -340,7 +350,8 @@ func actorOwnerFixedFieldsEqual(prior, next ActorOwner) bool {
 // actor, for reason. The record becomes intended deleted, with reason, the deletion time, no transition and no timer,
 // and the time since SuspendedSince added to SuspendedSeconds. ActorOwners and LiveActorOwner then no longer read it,
 // so its owner may have a new actor. Closing it again for the same reason changes nothing. A record that holds
-// another reason is refused with ErrActorDeleteReason.
+// another reason is refused with ErrActorDeleteReason, and a reason that is neither cleanup nor rescued with
+// ErrUnknownActorDeleteReason.
 func (s *Store) MarkActorDeleted(ctx context.Context, project, uid string, reason ActorDeleteReason) (ActorOwner, error) {
 	closed, err := s.closeActorOwner(ctx, reason, false, actorOwnerOfUID, project, uid)
 	if err != nil {
@@ -362,8 +373,8 @@ func (s *Store) CloseUnboundActorOwner(ctx context.Context, project, atespace, n
 }
 
 func (s *Store) closeActorOwner(ctx context.Context, reason ActorDeleteReason, unbound bool, where string, args ...any) (ActorOwner, error) {
-	if reason == "" {
-		return ActorOwner{}, errors.New("the deletion needs its reason")
+	if !reason.known() {
+		return ActorOwner{}, fmt.Errorf("%w: %q", ErrUnknownActorDeleteReason, reason)
 	}
 	guard := ""
 	if unbound {
