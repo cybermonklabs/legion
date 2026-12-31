@@ -4732,6 +4732,7 @@ function installSessionAdoption(
     identity.set(next)
     inboundOutage.sessionChanged()
     noteRoleTransfer({ vars, previous })
+    vars.heldRole = undefined
     vars.shortRegistryKeys = undefined
     options.adopted?.(previous, next)
     vars.directSubject = nextSubject
@@ -5020,7 +5021,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       }
       await serialized(async () => {
         if (vars.shuttingDown) return
-        await transferRole()
+        if (vars.shuttingDown) await transferRole()
         if (handedOffFrom !== undefined) {
           sessionStderr(
             `envoy: session id changed ${handedOffFrom} -> ${identity.id}; re-registered\n`,
