@@ -24,6 +24,26 @@ func AppendOpenAPIHooksForTest(public []OpenAPIFile) ([]OpenAPIFile, error) {
 	return appendOpenAPIHooks(public)
 }
 
+func RenderStockOpenAPIForTest() ([]OpenAPIFile, error) {
+	documents, err := openAPIDocuments()
+	if err != nil {
+		return nil, err
+	}
+	files := make([]OpenAPIFile, 0, len(documents)+1)
+	for _, version := range []core.ApiVersion{core.ApiV1, core.ApiV2} {
+		rendered, err := encodeOpenAPISpec(version, documents[version].spec)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version), Bytes: rendered})
+	}
+	hooks, err := renderOpenAPIHooks()
+	if err != nil {
+		return nil, err
+	}
+	return append(files, hooks...), nil
+}
+
 func renderOpenAPIHooks() ([]OpenAPIFile, error) {
 	hooked := &server{Server: &core.Server{Deps: everyRouteDeps()}}
 	routes := slices.DeleteFunc(hooked.routes(), func(route core.ApiRoute) bool { return !route.TestHook })

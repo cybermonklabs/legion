@@ -54,6 +54,49 @@ func TestOpenAPIDocumentIsTheSameBytesEveryRun(t *testing.T) {
 			t.Errorf("%s does not end with a newline", first[index].Path)
 		}
 	}
+	t.Run("matches_stock_bytes", requireStockOpenAPIBytes)
+}
+
+func requireStockOpenAPIBytes(t *testing.T) {
+	stock, err := api.RenderStockOpenAPIForTest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stock) != 3 {
+		t.Fatalf("stock rendered %d documents, want 2 public and 1 hooks", len(stock))
+	}
+	match := func(got, want api.OpenAPIFile) bool {
+		return got.Version == want.Version && got.Path == want.Path && bytes.Equal(got.Bytes, want.Bytes)
+	}
+	if len(stock[0].Bytes) == 0 {
+		t.Fatal("stock public document is empty")
+	}
+	altered := stock[0]
+	altered.Bytes = bytes.Clone(altered.Bytes)
+	altered.Bytes[0] ^= 1
+	if match(altered, stock[0]) {
+		t.Fatal("the comparison missed a changed renderer byte")
+	}
+	t.Log("comparison detected a changed renderer byte")
+	for index, version := range testserver.OpenAPIVersions {
+		raw := testserver.RenderOpenAPI(t, version)
+		if !match(api.OpenAPIFile{Version: int(version), Path: api.OpenAPIDocumentPathOfForTest(version), Bytes: raw}, stock[index]) {
+			t.Errorf("/api/v%d public test helper differs from the stock renderer", version)
+		}
+	}
+	all, err := testserver.RenderedOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != len(stock) {
+		t.Fatalf("full test helper rendered %d documents, want %d", len(all), len(stock))
+	}
+	for index, file := range all {
+		if !match(file, stock[index]) {
+			t.Errorf("document %d (%s) differs from the stock renderer", index, file.Path)
+		}
+		t.Logf("compared %s, %d bytes", file.Path, len(file.Bytes))
+	}
 }
 
 // Every reference resolves to a schema the document declares. An unresolved one is a type a
