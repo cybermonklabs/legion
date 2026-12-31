@@ -384,6 +384,7 @@ func eachMessageArrivesOncePastEachChain(t *testing.T, forgets bool, options ...
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
 				rig := newSizedRig(t, options...)
+				startWalksThatOnlyClaimsWake(t, rig.cfg)
 				for n, chain := range part {
 					t.Run(strings.Join(append([]string{"behind"}, chain...), ", "), func(t *testing.T) {
 						t.Parallel()

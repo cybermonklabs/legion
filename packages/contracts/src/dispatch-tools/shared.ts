@@ -560,7 +560,7 @@ const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
 const ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL =
-  "A fold requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path /api/v1/issues/<child> and pass it as --expected-sequence. If the reply is lost, repeat the same fold with the original value.";
+  "A fold requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path '/api/v2/issues/<child>?exclude=artifacts' and pass it as --expected-sequence. If the reply is lost, repeat the same fold with the original value.";
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}. Use labels_add to keep existing labels or labels to replace the full set.`;
 const ISSUE_UPDATE_REMOVE_LINK_RULE =
@@ -892,7 +892,8 @@ function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string)
       `In the CLI, attach local PNG, JPEG, GIF or WebP files, each up to 25 MiB. The command checks the bytes, not the extension. ` +
         `The CLI uploads to ${owner} and appends a Markdown image reference per file, in order after a blank line. ` +
         "A post refusal does not undo those uploads. Check the post and uploads before retrying. For an issue or project, use dispatch read to list artifact slugs. " +
-        "Listing recent conversation uploads requires the person scope: dispatch api --path /api/v1/agents/<session>/artifacts. " +
+        "Listing conversation uploads requires the person scope: dispatch api --path '/api/v2/agents/<session>/artifacts?limit=200'. " +
+        "It lists the oldest first. If total is more than 200, read the newest with &offset=<total minus 200>. " +
         "To reuse a saved picture, embed its Markdown reference and omit its --image flag. If you cannot verify the upload, do not resend the file. " +
         "If the post needs that picture, recover its reference before posting. " +
         "Catalogue calls take picture references in text, not local paths. Image references count toward the server's text limit."
@@ -1201,9 +1202,8 @@ function resultProblem(value: unknown): string | undefined {
 
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
-  "issue's Verification document. With project, it prints the results that CI jobs and " +
-  "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or " +
-  "with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
+  "issue's Verification document. With project, it prints stored spec-file check results at " +
+  "the commit. Use reads to list the project's historical CI-results run receipts there.";
 
 function resultsProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
@@ -1217,10 +1217,10 @@ function resultsProblem(value: unknown): string | undefined {
       return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (commit === undefined) {
-      return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, it prints.`;
+      return `With project, the read needs commit (${COMMIT_ID_RULE_WORDS}) to list results or historical run receipts.`;
     }
     if (input["reads"] === true && input["check"] !== undefined) {
-      return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
+      return "reads (--reads) lists historical CI-results run receipts and cannot be used with check (--check). Drop --check to read receipts or --reads to read that check's results.";
     }
     return undefined;
   }

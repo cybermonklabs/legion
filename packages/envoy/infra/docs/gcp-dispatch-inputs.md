@@ -526,7 +526,7 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (142), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (50), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (141), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (50), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
 An entry's `poolSizes.shared` is 48 by default (`store.sharedPoolSize`), whatever its roles.
 An entry whose roles include `worker` counts the background index builds' pool in that size, set or not: its shared pool is the size less `store.IndexBuildConnections`, and the component, like `envoy-dispatch`, refuses a size below 9 there.
 An entry whose roles leave out `worker` opens no background index builds' pool, its shared pool is that size, and the floor of the size is 3.
@@ -744,18 +744,21 @@ When splitting an all-role Deployment into separate API/rooms and worker Deploym
 
 An example deployment, whose instance has `max_connections` 800 with 3 reserved for a superuser, counts each process that connects at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
-The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the two migrate Jobs are a sixth and a seventh process, `roles.server` is 7 times `dispatchConnectionsPerPod`, 994 in this build, the account and the `maxConnections` that covers it each grow by two `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=7`.
+The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time.
+Budget each process at the larger of `dispatchConnectionsPerPod` and the most connections that a compatible bridge release opens, so both a roll and a rollback fit.
+The bridge releases 65.7.0 to 65.9.0 open 145 connections and no other opens more than 144, so 145 sets the larger bound in this example: five processes need `roles.server: 725`.
+This account assumes `migrateStep` off.
+With it on, the two migrate Jobs are a sixth and a seventh process: budget seven times that larger bound, `roles.server: 1015` with the bridge, and raise `maxConnections` by twice that bound, from 910 to 1200 in the block below.
+The app pods and the migrate Job then render `DISPATCH_CONNECTION_PROCESSES=7`.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), the backend of each concurrent index build that runs on after its worker process stopped (4: the search index build and the owed index build, each kept to one at a time by the advisory key its backend holds, and two meaning graph builds for each CPU of `meaningGraphBuildCpus`, 1 by default), `versions` (1) and the operator's read login (2), which are 8 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`, the default of a store opened with every role, as each operator command opens its own) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 52, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
 The transition operators `restore-answered-asks` and `convert-decisions` also connect as the server's role.
 Declare each concurrently running operator in `otherProcesses`, with its command as `kind` and its process count.
-Use one conservative bound for each command's modes: 68 connections, the sum of shared 42, the two GitHub GraphQL lanes' 8, rooms 4, document checks 3, room-appends 8, compaction 2 and one dedicated room-sync sender.
-Reserve the sender even when a run sends no room notification.
-The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection and one lock watch total at most 52, within the same 68 bound.
+Use one conservative bound for each command's modes: 67 connections, the sum of shared 42, the two GitHub GraphQL lanes' 8, rooms 4, document checks 3, room-appends 8 and compaction 2.
+The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection and one lock watch total at most 52, within the same 67 bound.
 The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
-For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 68 }`; keep the same bound when using `--dry-run`.
+For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 67 }`; keep the same bound when using `--dry-run`.
 `keyword-versions-restore` and `refill-issue-list-times` can each open only the shared pool, the lanes and the migration-phase connections, so declare each with `connections: 52`.
 Neither starts a document service or a permanent listener.
 `lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 50`, though each holds one connection for its one transaction.
@@ -763,15 +766,15 @@ Neither starts a document service or a permanent listener.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
-With no backfill Job or restore/conversion operator declared the account holds 5 × `dispatchConnectionsPerPod` + 8, which this build's constant puts above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
-A block of this shape, with `roles.server` at 5 × `dispatchConnectionsPerPod` and a `maxConnections` that covers the account, is accepted:
+With no backfill Job or restore/conversion operator declared the account holds `roles.server` + 8, or 733 at the bridge bound, above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
+The following block budgets for five processes at that larger bound and is accepted:
 
 ```yaml
 connectionBudget:
   maxConnections: 910
   otherDatabases: 165
   roles:
-    server: 710 # 5 × dispatchConnectionsPerPod
+    server: 725
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: outlived-index-build, count: 4, connections: 1 }

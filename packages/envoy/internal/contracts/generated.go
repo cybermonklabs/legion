@@ -98,12 +98,14 @@ func ControllerRoleToken(project string) string {
 }
 
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
-// /v1/messages/publish answer for a message that was refused before anything was sent: the deployed
-// stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed), or the listener is
-// at the end of its stop. Nothing was stored, and the same message may be sent again once the stream
-// captures the topic or a listener runs. Generated from MESSAGE_NOT_SENT_PREFIX in
-// packages/contracts, which envoy-client's transport reads to tell this answer from a 5xx after which
-// the message may have been stored, so the listener and the client cannot word it apart.
+// /v1/messages/publish answer for a message the listener never published: one the bus refused
+// before it sent anything, because the deployed stream does not capture a topic this build stores
+// (bus.ErrSubjectNotDeployed), a send whose lookup of its idempotency_key's message id got no
+// answer, and one refused because the listener is at the end of its stop. Nothing was stored, and
+// the same message may be sent again: after a refused topic once the stream captures it, after a
+// stop once a listener runs. Generated from MESSAGE_NOT_SENT_PREFIX in packages/contracts, which
+// envoy-client's transport reads to tell this answer from a 5xx after which the message may have
+// been stored, so the listener and the client cannot word it apart.
 const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent again later"
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
@@ -165,6 +167,11 @@ const StoreUnconfirmedCause = "The listener sent the message but could not confi
 // KEPT_FORWARD_UNCONFIRMED_CAUSE in packages/contracts so the string Dispatch writes and the
 // string the dashboard keys its retry wording on cannot drift apart.
 const KeptForwardUnconfirmedCause = "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered."
+
+// HiddenDeliveryCause is the reason of a failed delivery for a reader who may not see the agent.
+// Generated from HIDDEN_DELIVERY_CAUSE in packages/contracts so the string Dispatch writes and the
+// string the dashboard keys its retry wording on cannot drift apart.
+const HiddenDeliveryCause = "the delivery failed"
 
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's
@@ -1097,10 +1104,11 @@ const ListenerCallTimeout = 5000 * time.Millisecond
 const ListenerCallRetryDelay = 250 * time.Millisecond
 const ListenerCallAttempts = 2
 
-// BusUnansweredPrefix opens the error of every 503 the listener answers when its message bus did
-// not answer a request. Generated from BUS_UNANSWERED_PREFIX in packages/contracts, which
-// envoy-client's isBusUnanswered reads, so the words the listener writes and the words a client
-// tells that answer by cannot drift apart.
+// BusUnansweredPrefix opens the error of the 503 the listener answers when its message bus did not
+// answer a request, except a send whose lookup of its idempotency_key's message id got no answer,
+// which published nothing and opens with MessageNotSentPrefix. Generated from
+// BUS_UNANSWERED_PREFIX in packages/contracts, which envoy-client's isBusUnanswered reads, so the
+// words the listener writes and the words a client tells that answer by cannot drift apart.
 const BusUnansweredPrefix = "envoy: the message bus did not answer"
 
 // DispatchLoginHeader is the request header a page puts on every write it makes, naming the login

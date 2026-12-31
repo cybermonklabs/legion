@@ -139,10 +139,10 @@ type VersionedStore interface {
 
 // Service reads and writes the documents, and holds the rooms of those that are open.
 //
-// The readers of an open document's rendering share one build, by a flight of its own and not by
-// singleflight: a reader finds that no build runs and takes its snapshot in one view of the document,
-// and builds from it after that view. singleflight's Do would hold the view for the whole build, and
-// its DoChan would take the snapshot in a later view.
+// The readers of an open document's rendering share one build, by a flight of its own (residentRead)
+// and not by singleflight: a reader finds that no build runs and takes its snapshot in one view of
+// the document, and builds from it after that view. singleflight's Do would hold the view for the
+// whole build, and its DoChan would take the snapshot in a later view.
 type Service struct {
 	settleSeams
 	issueSeams
@@ -225,10 +225,9 @@ type Service struct {
 	storeDelivery       time.Duration
 	compactions         *compactionQueue
 	processID           string
-	roomSyncSender      *roomSyncSender
 	catchUps            *roomCatchUps
 	awarenessRelay      *awarenessRelay
-	roomQueries         *roomQueries
+	roomAnswerWait      func() time.Duration
 	roomBus             *roombus.Bus
 	roomFaults          *roombus.Faults
 	roomReread          *roomReread
@@ -629,13 +628,13 @@ func New(deps Deps) *Service {
 	pg := persist.pgVersioned()
 	pg.processID, pg.owners, pg.roomBus = processID, service.roomOwners, service.roomBus
 	pg.openHere = func(room string) bool { return service.srv.GetDoc(room) != nil }
+	pg.headCommitted = service.headCommitted
 	service.catchUps = newRoomCatchUps(service)
-	service.roomSyncSender = newRoomSyncSender(service)
 	service.awarenessRelay = newAwarenessRelay(service)
-	service.roomQueries = newRoomQueries(service)
+	service.roomAnswerWait = func() time.Duration { return roomQueryWait }
 	service.roomReread = newRoomReread(service)
 	if end := deps.RoomQueryDeadline; !end.IsZero() {
-		service.roomQueries.waitEach = func() time.Duration {
+		service.roomAnswerWait = func() time.Duration {
 			span, bounded := end.Within(clock.Real(), roomQueryWait)
 			if !bounded {
 				return math.MaxInt64
@@ -659,7 +658,6 @@ func New(deps Deps) *Service {
 	}
 	note := service.noteStoredUpdates
 	persist.pgVersioned().noteStored.Store(&note)
-	persist.pgVersioned().roomSyncSends.Store(service.metered.syncSends)
 	adapter := &servicePersistenceAdapter{store: persist, service: service}
 	srv := websocket.NewServerWithPersistence(adapter)
 	srv.HocuspocusFraming = true
@@ -689,7 +687,7 @@ func New(deps Deps) *Service {
 	if err := srv.AttachRelay(service.awarenessRelay); err != nil {
 		panic(fmt.Sprintf("dispatch: attach the document awareness relay: %v", err))
 	}
-	srv.Authorize = service.authorize
+	srv.Authorize = admittedConfig
 	srv.OnTokenAuthContext = service.authorizeSchemaVersion
 	srv.OnInject = service.allowInject
 	srv.OnStateAnswer = service.refuseReplacedHistory
@@ -952,7 +950,6 @@ func (s *Service) giveUpRooms(ctx context.Context) {
 	flushing, cancel := context.WithTimeout(ctx, shutdownFlushLimit)
 	defer cancel()
 	s.roomBus.Flush(flushing)
-	s.roomSyncSender.close()
 }
 
 func (s *Service) roomsOwingSettlement(ctx context.Context, rooms []string) (map[string]bool, error) {

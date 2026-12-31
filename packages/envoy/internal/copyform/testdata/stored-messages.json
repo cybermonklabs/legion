@@ -1,0 +1,1258 @@
+{
+  "description": "Stored messages of the log and the form in which every reader gets each. In data, shown and want, %PAD% stands for pad times the letter x. first_subject is the name under which the message was first stored, and shown the text that this reader may see, where it is not the whole. A stored_at is in nanoseconds. Nobody gets a copy of a refused message, and so none of a message without an event id. refusal is the reason with which copyrules.ReadStoredFrame refuses it already, and empty where that lets it through.",
+  "messages": [
+    {
+      "name": "a native message",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.team.alpha",
+      "first_subject": "notifications.team.alpha",
+      "header": {
+        "Nats-Msg-Id": [
+          "msg-1"
+        ]
+      },
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}",
+      "want": {
+        "kind": "message",
+        "message_id": "b2f79dcec028790def30904767a3a2d0b09fcb470f2f81f94b904615a8add4ce",
+        "first_at": 1798387190123,
+        "publication_digest": "b2f79dcec028790def30904767a3a2d0b09fcb470f2f81f94b904615a8add4ce",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.team.alpha",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}"
+      }
+    },
+    {
+      "name": "a native message after a restore of the log",
+      "log_id": "lNOTIFICATIONS.0c2d",
+      "log_seq": 12,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.team.alpha",
+      "first_subject": "notifications.team.alpha",
+      "header": {
+        "Nats-Msg-Id": [
+          "msg-1"
+        ]
+      },
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}",
+      "want": {
+        "kind": "message",
+        "message_id": "b2f79dcec028790def30904767a3a2d0b09fcb470f2f81f94b904615a8add4ce",
+        "first_at": 1798387190123,
+        "publication_digest": "b2f79dcec028790def30904767a3a2d0b09fcb470f2f81f94b904615a8add4ce",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.team.alpha",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}"
+      }
+    },
+    {
+      "name": "a message id without a sender",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.team.alpha",
+      "first_subject": "notifications.team.alpha",
+      "header": {
+        "Nats-Msg-Id": [
+          "msg-1"
+        ]
+      },
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "5b52a645d424b9ab51b43f62f6f7839214bd376dd67bd837e21b665fd720b5e5",
+        "first_at": 1798387190123,
+        "publication_digest": "c03c0d8455f56c1da1c72a60f897ecb88a98c139e11bffc8649bf1168fac2d7b",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.team.alpha",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a sender without a message id",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.team.alpha",
+      "first_subject": "notifications.team.alpha",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}",
+      "want": {
+        "kind": "message",
+        "message_id": "5b52a645d424b9ab51b43f62f6f7839214bd376dd67bd837e21b665fd720b5e5",
+        "first_at": 1798387190123,
+        "publication_digest": "0a1f12194f3a67307045fe81a4bc92ab1cd9bb758568e83c724ce64e4333ac13",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.team.alpha",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}"
+      }
+    },
+    {
+      "name": "a sender without a message id after a restore of the log",
+      "log_id": "lNOTIFICATIONS.0c2d",
+      "log_seq": 12,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.team.alpha",
+      "first_subject": "notifications.team.alpha",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}",
+      "want": {
+        "kind": "message",
+        "message_id": "5b52a645d424b9ab51b43f62f6f7839214bd376dd67bd837e21b665fd720b5e5",
+        "first_at": 1798387190123,
+        "publication_digest": "1fc03a8f0c7964e5e9a99f5326bfb682e5ef83e6fca775f3177875ba89553289",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.team.alpha",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}"
+      }
+    },
+    {
+      "name": "an event id",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.team.alpha",
+      "first_subject": "notifications.team.alpha",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "5b52a645d424b9ab51b43f62f6f7839214bd376dd67bd837e21b665fd720b5e5",
+        "first_at": 1798387190123,
+        "publication_digest": "3f0e7d1dcbe964c1d9c6d124d8b34550373de4d5d598004522553675b19131b7",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.team.alpha",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "an event id after a restore of the log",
+      "log_id": "lNOTIFICATIONS.0c2d",
+      "log_seq": 12,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.team.alpha",
+      "first_subject": "notifications.team.alpha",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "5b52a645d424b9ab51b43f62f6f7839214bd376dd67bd837e21b665fd720b5e5",
+        "first_at": 1798387190123,
+        "publication_digest": "a774508541c8240bc8245add967b75ac3fd9d7d0b97b8194fb27a79a3d308b19",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.team.alpha",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a long event id with letters past ASCII",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.team.alpha",
+      "first_subject": "notifications.team.alpha",
+      "header": {},
+      "data": "{\"event_id\":\"evt é eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "6c997636c5d6b132b0bb5b10c2c11f2f92a9b36000b1b817d8a7bf9ec693de63",
+        "first_at": 1798387190123,
+        "publication_digest": "3f0e7d1dcbe964c1d9c6d124d8b34550373de4d5d598004522553675b19131b7",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.team.alpha",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt é eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "an event of a project",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "an event on the lane of a session from Dispatch",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.agent.ACME.ses_a",
+      "first_subject": "notifications.dispatch.agent.ACME.ses_a",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.agent.ACME.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "0ab50982822e3187e94e2ce8270e657ba12510e49fced78ec37c39df43760238",
+        "first_at": 1798387190123,
+        "publication_digest": "6c51713a4e3b0f7b053a93b299fd815bbb7b48e5e05f30c084dbed2581f752ce",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.agent.ACME.ses_a",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.agent.ACME.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a role send of Dispatch",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "envoy.roles.v1.send.dispatch.ses_a",
+      "first_subject": "envoy.roles.v1.send.dispatch.ses_a",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "73614c736930225bb4b83866f69560bee3f1cc9ff51e616342068f396ab2de1e",
+        "first_at": 1798387190123,
+        "publication_digest": "28211e21a5cee3f3e79a9c83114b5fa15c12b942230c578a6a46d611fb3073de",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "envoy.roles.v1.send.dispatch.ses_a",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a push on GitHub",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.github.acme.widgets.push",
+      "first_subject": "notifications.github.acme.widgets.push",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.push\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "ce219fd6677f84f97c17013eb36f5fadd32eb0220773f9777bb528bf16425bd1",
+        "first_at": 1798387190123,
+        "publication_digest": "2e5d0f7a9b606912f6bd88e3206286c12f85e00b2bb23d6b52e905ef6b20c71f",
+        "publisher": "github",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.github.acme.widgets.push",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.push\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a merge state",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widgets.7",
+      "first_subject": "notifications.github._._.merge_state.ses_a.acme.widgets.7",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "14c66c40314f598e62492ec1490f12d1eff4dc51ce17a67dd61598ea0ed6cea7",
+        "first_at": 1798387190123,
+        "publication_digest": "d1ae8d42d17801975e4c4ebbb592122d85ba95de7d4b7ec7ce779aaa1b081d5a",
+        "publisher": "github",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.github._._.merge_state.ses_a.acme.widgets.7",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a raw event of CI",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.ci.acme",
+      "first_subject": "notifications.ci.acme",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.ci.acme\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "72869a5bdf2b8a769c4a36e046453141f6d386c4d584a67e6f441a24c1d8b125",
+        "first_at": 1798387190123,
+        "publication_digest": "2d644f01619c958d832b0d4bd6f98744284ada182dbb1de36d409353dde9bf10",
+        "publisher": "github",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.ci.acme",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.ci.acme\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a notice",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.envoy.notice.ACME.ses_a",
+      "first_subject": "notifications.envoy.notice.ACME.ses_a",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"envoy\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.notice.ACME.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "516f5d10b9c66c36fe54642771c759e7db4801889a0110f06f31660ef9442561",
+        "first_at": 1798387190123,
+        "publication_digest": "8442939f7594336866093cb8ce7ff0de78887e7fc29862e95a68d5ac0105a42b",
+        "publisher": "envoy",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.envoy.notice.ACME.ses_a",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"envoy\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.notice.ACME.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a wake",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.envoy.brokerwake.ses_a",
+      "first_subject": "notifications.envoy.brokerwake.ses_a",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"envoy\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.brokerwake.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "cb093025f6518c6bc857f375a2900f60db2f94dbda1d6f09393de8c19afbe684",
+        "first_at": 1798387190123,
+        "publication_digest": "6d7eddd51b4ee6ff37c718109bf88dc74b1aca6f1a9c5d23295cb79052d6759d",
+        "publisher": "envoy",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.envoy.brokerwake.ses_a",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"envoy\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.brokerwake.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "an instruction of the daemon",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.legion.acme.input.v1.ses_a.instruction",
+      "first_subject": "notifications.legion.acme.input.v1.ses_a.instruction",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"legion-daemon\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.legion.acme.input.v1.ses_a.instruction\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "c49331dc7ec9674e2e47eeac595d840d5e4292c556dccd5d9a220176fd294699",
+        "first_at": 1798387190123,
+        "publication_digest": "3a505923ed61b8bd85a3b31a176f279bfbd238dbd8f9d910940efd8ab1b314fb",
+        "publisher": "legion-daemon",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.legion.acme.input.v1.ses_a.instruction",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"legion-daemon\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.legion.acme.input.v1.ses_a.instruction\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a status of the daemon",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.legion.acme.ACME-1",
+      "first_subject": "notifications.legion.acme.ACME-1",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.legion.acme.ACME-1\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "372cbb390d42181dba947c517492dc4fe5f75899109899c86360a45199019cfd",
+        "first_at": 1798387190123,
+        "publication_digest": "d6c9082f0aa1ba2f2f92cad3515a8981405535b2bdeb4226d36241dd3af13565",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.legion.acme.ACME-1",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.legion.acme.ACME-1\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a rate report of the daemon",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.envoy.github_rate._app.5341305",
+      "first_subject": "notifications.envoy.github_rate._app.5341305",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"legion-daemon\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rate._app.5341305\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "09ce13c797cefadb540596ca01b68cf9f7f61a1fc19e92463de79465c7cdd78a",
+        "first_at": 1798387190123,
+        "publication_digest": "0b550a18c04ef2e1f73e6efbdbb1ea7c5599773fe80e65bf159145178c044c1b",
+        "publisher": "legion-daemon",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.envoy.github_rate._app.5341305",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"legion-daemon\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rate._app.5341305\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a rate report of Dispatch",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.envoy.github_rate._none.dispatch",
+      "first_subject": "notifications.envoy.github_rate._none.dispatch",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rate._none.dispatch\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "cc81c71987d05068483c38867cafb712e8c8fb41eca1ff9b7d0c9c59ce0a4ba8",
+        "first_at": 1798387190123,
+        "publication_digest": "c34dc213c1c34c2fe6659bf130bc509f7ead7decad4fac03e829aa647e7a20e5",
+        "publisher": "legion-daemon",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.envoy.github_rate._none.dispatch",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rate._none.dispatch\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a topic beside the rate reports",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.envoy.github_rates._none.dispatch",
+      "first_subject": "notifications.envoy.github_rates._none.dispatch",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rates._none.dispatch\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "f3f84c828410621a8f8a359329ec88df5d0be04aa05dd52eb4e20a2181b44656",
+        "first_at": 1798387190123,
+        "publication_digest": "c498cbb3a46291d3d46cdd5bd6f27f0e770f25a8c0d6cf4f750d4e3382d2ec16",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.envoy.github_rates._none.dispatch",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rates._none.dispatch\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "an event of a private project",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-7.updated",
+      "first_subject": "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-7.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.issue.PRIV.PRIV-7.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "da19c19604db30d6021ba135fe5e6a0a349f9c24b06d611f9480f7316a7b45f3",
+        "first_at": 1798387190123,
+        "publication_digest": "ec560803674c77775ec38f2cbf6ba45fb9453c38e258771aa958f2d35494be2c",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-7.updated",
+        "origin_project": "PRIV",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.issue.PRIV.PRIV-7.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a record of a private project",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "first_subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.record.PRIV.PRIV-7.plan.recorded\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "1e1e6781939c7964d8a52bee7833fb9e583393d15c6c58d43545cbd3682a9b18",
+        "first_at": 1798387190123,
+        "publication_digest": "b932fd7f5f9c85ef647b19b37a629e98212548a40586e3dc85893b16fca62507",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
+        "origin_project": "PRIV",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.record.PRIV.PRIV-7.plan.recorded\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "mail of a role stored again for a session",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.agent.ses_c",
+      "first_subject": "notifications.role.ACME.reviewer",
+      "header": {
+        "Envoy-Origin-Subject": [
+          "notifications.role.ACME.reviewer"
+        ],
+        "Nats-Msg-Id": [
+          "msg-1"
+        ]
+      },
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.role.ACME.reviewer\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}",
+      "want": {
+        "kind": "message",
+        "message_id": "1210e5d9331bd89b536c3c776c90406390d9375ad38b4f4b4c884d58dab7ccd5",
+        "first_at": 1798387190123,
+        "publication_digest": "1210e5d9331bd89b536c3c776c90406390d9375ad38b4f4b4c884d58dab7ccd5",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.agent.ses_c",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.role.ACME.reviewer\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}"
+      }
+    },
+    {
+      "name": "mail of another session stored again",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.agent.ses_c",
+      "first_subject": "notifications.agent.ACME.ses_a",
+      "header": {
+        "Envoy-Origin-Subject": [
+          "notifications.agent.ACME.ses_a"
+        ]
+      },
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.agent.ACME.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "81c052d58c56a375e92d928cf75aab69f50471821efb14a322fcaec9b5c29e8c",
+        "first_at": 1798387190123,
+        "publication_digest": "c87799c1872bc7faa8c599aa8dc77930f136282d3687cfc4ff998ec254943797",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.agent.ses_c",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.agent.ACME.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "mail whose first name is a private one",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.agent.ses_c",
+      "first_subject": "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-7.updated",
+      "header": {
+        "Envoy-Origin-Subject": [
+          "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-7.updated"
+        ]
+      },
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.issue.PRIV.PRIV-7.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "81c052d58c56a375e92d928cf75aab69f50471821efb14a322fcaec9b5c29e8c",
+        "first_at": 1798387190123,
+        "publication_digest": "c87799c1872bc7faa8c599aa8dc77930f136282d3687cfc4ff998ec254943797",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.agent.ses_c",
+        "origin_project": "PRIV",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.issue.PRIV.PRIV-7.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "mail whose first name is not known",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.agent.ses_c",
+      "first_subject": "unknown",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "81c052d58c56a375e92d928cf75aab69f50471821efb14a322fcaec9b5c29e8c",
+        "first_at": 1798387190123,
+        "publication_digest": "c87799c1872bc7faa8c599aa8dc77930f136282d3687cfc4ff998ec254943797",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.agent.ses_c",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "keys of mentions",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"mention_dedupe_keys\":{\"ses_b\":\"mention-b\"}}",
+      "want": {
+        "kind": "message",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {
+          "ses_b": "mention-b"
+        },
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"mention_dedupe_keys\":{\"ses_b\":\"mention-b\"}}"
+      }
+    },
+    {
+      "name": "keys of mentions beside one that is no session",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"mention_dedupe_keys\":{\"ses_a\":\"m-a\",\"bad.session\":\"m-b\"}}",
+      "want": {
+        "kind": "message",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {
+          "ses_a": "m-a"
+        },
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"mention_dedupe_keys\":{\"ses_a\":\"m-a\",\"bad.session\":\"m-b\"}}"
+      }
+    },
+    {
+      "name": "keys of mentions past their bound",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.team.alpha",
+      "first_subject": "notifications.team.alpha",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"mention_dedupe_keys\":{\"ses_b\":\"%PAD%\"}}",
+      "pad": 16400,
+      "want": {
+        "kind": "message",
+        "message_id": "5b52a645d424b9ab51b43f62f6f7839214bd376dd67bd837e21b665fd720b5e5",
+        "first_at": 1798387190123,
+        "publication_digest": "3f0e7d1dcbe964c1d9c6d124d8b34550373de4d5d598004522553675b19131b7",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.team.alpha",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"mention_dedupe_keys\":{\"ses_b\":\"%PAD%\"}}"
+      }
+    },
+    {
+      "name": "an event of GitHub with its own body",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.github.acme.widgets.pull_request",
+      "first_subject": "notifications.github.acme.widgets.pull_request",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.pull_request\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"github_body\":\"{\\\"ref\\\":\\\"main\\\"}\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"github_event\":\"pull_request\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "e63abea6f5d0dd56c2d27bec50d6f3723c784508a9a534063921393d1fed3734",
+        "first_at": 1798387190123,
+        "publication_digest": "7826a735c52b781a2fc7f890fc584691cda862d9c1921cebbfa2ca8a7149d0e0",
+        "publisher": "github",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.github.acme.widgets.pull_request",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.pull_request\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"github_event\":\"pull_request\"}"
+      }
+    },
+    {
+      "name": "an event of GitHub whose own body stands under an escaped name",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.github.acme.widgets.pull_request",
+      "first_subject": "notifications.github.acme.widgets.pull_request",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.pull_request\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"github\\u005fbody\":\"{\\\"ref\\\":\\\"main\\\"}\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"github_event\":\"pull_request\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "e63abea6f5d0dd56c2d27bec50d6f3723c784508a9a534063921393d1fed3734",
+        "first_at": 1798387190123,
+        "publication_digest": "7826a735c52b781a2fc7f890fc584691cda862d9c1921cebbfa2ca8a7149d0e0",
+        "publisher": "github",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.github.acme.widgets.pull_request",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.pull_request\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"github_event\":\"pull_request\"}"
+      }
+    },
+    {
+      "name": "an event of GitHub whose own body alone passes the bound",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.github.acme.widgets.pull_request",
+      "first_subject": "notifications.github.acme.widgets.pull_request",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.pull_request\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"github_body\":\"%PAD%\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"github_event\":\"pull_request\"}",
+      "pad": 1000001,
+      "want": {
+        "kind": "message",
+        "message_id": "e63abea6f5d0dd56c2d27bec50d6f3723c784508a9a534063921393d1fed3734",
+        "first_at": 1798387190123,
+        "publication_digest": "7826a735c52b781a2fc7f890fc584691cda862d9c1921cebbfa2ca8a7149d0e0",
+        "publisher": "github",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.github.acme.widgets.pull_request",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.pull_request\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"github_event\":\"pull_request\"}"
+      }
+    },
+    {
+      "name": "a text at the bound",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\"}",
+      "pad": 999733,
+      "want": {
+        "kind": "message",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a text without a format that would not fit with one",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\"}",
+      "pad": 999721,
+      "want": {
+        "kind": "message",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a text one byte past the bound",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\"}",
+      "pad": 999734,
+      "want": {
+        "kind": "too_large",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.dispatch.project.ACME.updated, 999965 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.ACME.updated\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999965,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a text at the bound with line feeds between its fields",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\n\"event_id\":\"evt-1\",\n\"source\":\"agent\",\n\"source_event_id\":\"src-1\",\n\"topic\":\"notifications.dispatch.project.ACME.updated\",\n\"dedupe_key\":\"dedupe-1\",\n\"issued_at\":1798387190000,\n\"payload_summary\":\"a summary\",\n\"payload\":\"%PAD%\",\n\"trace_id\":\"trace-1\"}",
+      "pad": 999715,
+      "want": {
+        "kind": "message",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\n\"event_id\":\"evt-1\",\n\"source\":\"agent\",\n\"source_event_id\":\"src-1\",\n\"topic\":\"notifications.dispatch.project.ACME.updated\",\n\"dedupe_key\":\"dedupe-1\",\n\"issued_at\":1798387190000,\n\"payload_summary\":\"a summary\",\n\"payload\":\"%PAD%\",\n\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a text that passes the bound by the line feeds between its fields",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\n\"event_id\":\"evt-1\",\n\"source\":\"agent\",\n\"source_event_id\":\"src-1\",\n\"topic\":\"notifications.dispatch.project.ACME.updated\",\n\"dedupe_key\":\"dedupe-1\",\n\"issued_at\":1798387190000,\n\"payload_summary\":\"a summary\",\n\"payload\":\"%PAD%\",\n\"trace_id\":\"trace-1\"}",
+      "pad": 999716,
+      "want": {
+        "kind": "too_large",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.dispatch.project.ACME.updated, 999956 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.ACME.updated\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999956,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a word for a text with a large field that no envelope has",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"note\":\"%PAD%\"}",
+      "pad": 1000100,
+      "want": {
+        "kind": "too_large",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.dispatch.project.ACME.updated, 1000361 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.ACME.updated\\\",\\\"stream_seq\\\":90177,\\\"size\\\":1000361,\\\"frame_size\\\":1000409,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a word for a text that names another project",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.OTHER.renamed\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\"}",
+      "pad": 999733,
+      "want": {
+        "kind": "too_large",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.dispatch.project.OTHER.renamed\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.dispatch.project.OTHER.renamed, 999965 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.OTHER.renamed\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999965,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a word for an event whose project cannot be read",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\"}",
+      "pad": 999731,
+      "want": {
+        "kind": "too_large",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.dispatch.project.ACME.updated, 999965 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.ACME.updated\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999965,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"dispatch\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a word on a repository",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.github.acme.widgets.push",
+      "first_subject": "notifications.github.acme.widgets.push",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.push\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"repo\\\":\\\"acme/widgets\\\",\\\"text\\\":\\\"%PAD%\\\"}\",\"trace_id\":\"trace-1\"}",
+      "pad": 999681,
+      "want": {
+        "kind": "too_large",
+        "message_id": "ce219fd6677f84f97c17013eb36f5fadd32eb0220773f9777bb528bf16425bd1",
+        "first_at": 1798387190123,
+        "publication_digest": "2e5d0f7a9b606912f6bd88e3206286c12f85e00b2bb23d6b52e905ef6b20c71f",
+        "publisher": "github",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.github.acme.widgets.push",
+        "origin_project": "",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.github.acme.widgets.push\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.github.acme.widgets.push, 999949 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.github.acme.widgets.push\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999949,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"github\\\",\\\"payload_summary\\\":\\\"a summary\\\",\\\"repo\\\":\\\"acme/widgets\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a word on a repository with a dot in its name",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.github.acme.my_lib.push",
+      "first_subject": "notifications.github.acme.my_lib.push",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.my_lib.push\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"repo\\\":\\\"acme/my.lib\\\",\\\"text\\\":\\\"%PAD%\\\"}\",\"trace_id\":\"trace-1\"}",
+      "pad": 999683,
+      "want": {
+        "kind": "too_large",
+        "message_id": "f21a4ca5c55dc7d65bd970faaf51e79a7713c6a3392963156e303814f49ae66f",
+        "first_at": 1798387190123,
+        "publication_digest": "46423b1d83a95adbc19900ecccf073cdcc00ee6774d55d417cb922122c41876d",
+        "publisher": "github",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.github.acme.my_lib.push",
+        "origin_project": "",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.github.acme.my_lib.push\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.github.acme.my_lib.push, 999949 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.github.acme.my_lib.push\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999949,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"github\\\",\\\"payload_summary\\\":\\\"a summary\\\",\\\"repo\\\":\\\"acme/my.lib\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a word on a run of CI in a repository with a dot in its name",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.github.acme.my_lib.ci.check_run",
+      "first_subject": "notifications.github.acme.my_lib.ci.check_run",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.my_lib.ci.check_run\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"action\\\":\\\"completed\\\",\\\"repository\\\":{\\\"full_name\\\":\\\"acme/my.lib\\\"},\\\"text\\\":\\\"%PAD%\\\"}\",\"trace_id\":\"trace-1\"}",
+      "pad": 999616,
+      "want": {
+        "kind": "too_large",
+        "message_id": "48d158c8b679ee0fd4cd9c00db713b52d0dd7053885895a4eb01cbbae3e0c941",
+        "first_at": 1798387190123,
+        "publication_digest": "0f353392e612e80d394ca0f27b5ceda8c9c9681442e10fab691e28167732a7ed",
+        "publisher": "github",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.github.acme.my_lib.ci.check_run",
+        "origin_project": "",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.github.acme.my_lib.ci.check_run\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.github.acme.my_lib.ci.check_run, 999937 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.github.acme.my_lib.ci.check_run\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999937,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"github\\\",\\\"payload_summary\\\":\\\"a summary\\\",\\\"repo\\\":\\\"acme/my.lib\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a word on a repository that two readers could name differently",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.github.acme.widgets.push",
+      "first_subject": "notifications.github.acme.widgets.push",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.push\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"repo\\\":\\\"acme/widgets\\\",\\\"repo\\\":\\\"acme/other\\\",\\\"text\\\":\\\"%PAD%\\\"}\",\"trace_id\":\"trace-1\"}",
+      "pad": 999649,
+      "want": {
+        "kind": "too_large",
+        "message_id": "ce219fd6677f84f97c17013eb36f5fadd32eb0220773f9777bb528bf16425bd1",
+        "first_at": 1798387190123,
+        "publication_digest": "2e5d0f7a9b606912f6bd88e3206286c12f85e00b2bb23d6b52e905ef6b20c71f",
+        "publisher": "github",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.github.acme.widgets.push",
+        "origin_project": "",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.github.acme.widgets.push\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.github.acme.widgets.push, 999941 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.github.acme.widgets.push\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999941,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"github\\\",\\\"payload_summary\\\":\\\"a summary\\\",\\\"cut\\\":[\\\"repo\\\"]}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a word for an event of GitHub with its own body",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.github.acme.widgets.push",
+      "first_subject": "notifications.github.acme.widgets.push",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.push\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"github_body\":\"{\\\"ref\\\":\\\"main\\\"}\",\"payload\":\"{\\\"repo\\\":\\\"acme/widgets\\\",\\\"text\\\":\\\"%PAD%\\\"}\",\"trace_id\":\"trace-1\"}",
+      "pad": 999681,
+      "want": {
+        "kind": "too_large",
+        "message_id": "ce219fd6677f84f97c17013eb36f5fadd32eb0220773f9777bb528bf16425bd1",
+        "first_at": 1798387190123,
+        "publication_digest": "2e5d0f7a9b606912f6bd88e3206286c12f85e00b2bb23d6b52e905ef6b20c71f",
+        "publisher": "github",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.github.acme.widgets.push",
+        "origin_project": "",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.github.acme.widgets.push\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.github.acme.widgets.push, 999949 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.github.acme.widgets.push\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999949,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"github\\\",\\\"payload_summary\\\":\\\"a summary\\\",\\\"repo\\\":\\\"acme/widgets\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a word for mail of a role stored again",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.agent.ses_c",
+      "first_subject": "notifications.role.ACME.reviewer",
+      "header": {
+        "Envoy-Origin-Subject": [
+          "notifications.role.ACME.reviewer"
+        ]
+      },
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.role.ACME.reviewer\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\"}",
+      "pad": 999745,
+      "want": {
+        "kind": "too_large",
+        "message_id": "81c052d58c56a375e92d928cf75aab69f50471821efb14a322fcaec9b5c29e8c",
+        "first_at": 1798387190123,
+        "publication_digest": "c87799c1872bc7faa8c599aa8dc77930f136282d3687cfc4ff998ec254943797",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.agent.ses_c",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.role.ACME.reviewer\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.role.ACME.reviewer, 999965 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.role.ACME.reviewer\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999965,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a word for mail whose first name is not known",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.agent.ses_c",
+      "first_subject": "unknown",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.role.ACME.reviewer\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\"}",
+      "pad": 999745,
+      "want": {
+        "kind": "too_large",
+        "message_id": "81c052d58c56a375e92d928cf75aab69f50471821efb14a322fcaec9b5c29e8c",
+        "first_at": 1798387190123,
+        "publication_digest": "c87799c1872bc7faa8c599aa8dc77930f136282d3687cfc4ff998ec254943797",
+        "publisher": "agent",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.agent.ses_c",
+        "origin_project": "",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.role.ACME.reviewer\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.role.ACME.reviewer, 999965 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.role.ACME.reviewer\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999965,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a word that cuts long fields",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a\\nsecond line\",\"payload\":\"%PAD%\",\"trace_id\":\"tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\",\"source_session\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"role\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"holder_epoch\":4}",
+      "pad": 998883,
+      "want": {
+        "kind": "too_large",
+        "message_id": "dc39a70973220f08fcab990be5dbc3514bca8b697e84eff96f53426ca8460ba4",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee…\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"holder_epoch\":4,\"payload_summary\":\"a message too large to deliver: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee… on notifications.dispatch.project.ACME.updated, 999954 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee…\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.ACME.updated\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999954,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"source_session\\\":\\\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss…\\\",\\\"payload_summary\\\":\\\"a\\\",\\\"cut\\\":[\\\"event_id\\\",\\\"source_session\\\",\\\"payload_summary\\\",\\\"role\\\",\\\"trace_id\\\"]}\",\"trace_id\":\"ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt…\"}"
+      }
+    },
+    {
+      "name": "a text shown in part",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hidden\\\"}\",\"trace_id\":\"trace-1\"}",
+      "shown": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"…\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"…\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a text shown in part with the body that GitHub sent",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.github.acme.widgets.pull_request",
+      "first_subject": "notifications.github.acme.widgets.pull_request",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.pull_request\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"github_body\":\"{\\\"ref\\\":\\\"main\\\"}\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"github_event\":\"pull_request\"}",
+      "shown": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.pull_request\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a shown summary\",\"github_body\":\"{\\\"ref\\\":\\\"main\\\"}\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"github_event\":\"pull_request\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "e63abea6f5d0dd56c2d27bec50d6f3723c784508a9a534063921393d1fed3734",
+        "first_at": 1798387190123,
+        "publication_digest": "7826a735c52b781a2fc7f890fc584691cda862d9c1921cebbfa2ca8a7149d0e0",
+        "publisher": "github",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.github.acme.widgets.pull_request",
+        "origin_project": "",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.pull_request\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a shown summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"github_event\":\"pull_request\"}"
+      }
+    },
+    {
+      "name": "a text shown in part that hides a key of a mention",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hidden\\\"}\",\"trace_id\":\"trace-1\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\",\"ses_b\":\"mention-b\"}}",
+      "shown": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"…\\\"}\",\"trace_id\":\"trace-1\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"}}",
+      "want": {
+        "kind": "message",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {
+          "ses_a": "mention-a"
+        },
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"…\\\"}\",\"trace_id\":\"trace-1\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"}}"
+      }
+    },
+    {
+      "name": "a text shown in part that fits where the whole does not",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\"}",
+      "pad": 999734,
+      "shown": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"visible\\\"}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"visible\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a text shown in part that is still too large",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"y%PAD%\",\"trace_id\":\"trace-1\"}",
+      "pad": 999734,
+      "shown": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "too_large",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.dispatch.project.ACME.updated, 999965 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.ACME.updated\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999965,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "a word for a text shown in part",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "first_subject": "notifications.dispatch.project.ACME.updated",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"repo\\\":\\\"acme/hidden\\\",\\\"text\\\":\\\"%PAD%\\\"}\",\"trace_id\":\"trace-1\",\"source_session\":\"ses_hidden\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\",\"ses_b\":\"mention-b\"}}",
+      "pad": 999734,
+      "shown": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"one issue\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"}}",
+      "want": {
+        "kind": "too_large",
+        "message_id": "5b30c4e9c24c6a25bc7b48f7ae8cb4f992cd9eca3ce7b40f9bf18126eee9bb29",
+        "first_at": 1798387190123,
+        "publication_digest": "eda067a6da1c7bf8ffa5a195a501d77cf74c213341a3bf49bc6296c0bc3c10c1",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {
+          "ses_a": "mention-a"
+        },
+        "origin_subject": "notifications.dispatch.project.ACME.updated",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.dispatch.project.ACME.updated, 1000009 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.ACME.updated\\\",\\\"stream_seq\\\":90177,\\\"size\\\":1000009,\\\"frame_size\\\":1000051,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"one issue\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "an envelope without an event id",
+      "subject": "notifications.team.alpha",
+      "refusal": "",
+      "data": "{\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+    },
+    {
+      "name": "an envelope with a blank event id",
+      "subject": "notifications.team.alpha",
+      "refusal": "",
+      "data": "{\"event_id\":\" \",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+    },
+    {
+      "name": "a text without the fields of an envelope",
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "refusal": "",
+      "data": "{\"event_id\":\"evt-1\"}"
+    },
+    {
+      "name": "a text that is no JSON",
+      "subject": "notifications.dispatch.project.ACME.updated",
+      "refusal": "",
+      "data": "hello"
+    },
+    {
+      "name": "a role in a message to a team",
+      "subject": "notifications.team.alpha",
+      "refusal": "forged_topic",
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"role\":\"ACME.reviewer\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+    }
+  ]
+}

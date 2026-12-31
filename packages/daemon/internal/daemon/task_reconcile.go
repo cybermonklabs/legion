@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -358,7 +359,7 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 			resumed, err = q.applyLifecycle(ctx, snapshot, hint, readEvent)
 		case !hint.Lifecycle && taskSnapshotStops(snapshot):
 			// A read that shows a stop no delivered event applied takes it from the current facts (R53).
-			err = q.recoverTaskStopFromRead(ctx, snapshot)
+			err = q.recoverTaskStopFromRead(ctx, snapshot, &scan)
 		case hint.Reload && snapshot.Open && snapshot.Status == "todo" && snapshot.Parent == nil && snapshot.Labeled:
 			var history *intake.TaskRootHistoryRead
 			history, resumed, err = q.recoverTaskRootReopen(ctx, snapshot)
@@ -1166,11 +1167,15 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 }
 
 type missedStopScan struct {
-	through int64
-	took    bool
+	through     int64
+	took        bool
+	seen        *record.Issue
+	ifUnchanged bool
 }
 
 func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan) error {
+	resume := !scan.ifUnchanged
+	scan.ifUnchanged = false
 	if q.work.records == nil {
 		return nil
 	}
@@ -1178,11 +1183,15 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
-	missed, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, max(local.LastDispatchSeq, scan.through), through)
+	from := local.LastDispatchSeq
+	if resume || reflect.DeepEqual(scan.seen, local) {
+		from = max(from, scan.through)
+	}
+	missed, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, from, through)
 	if err != nil {
 		return err
 	}
-	scan.through = through
+	scan.through, scan.seen = through, local
 	held, took := local.StoppedBy != "", scan.took
 	defer func() { scan.took = took }()
 	settle := func() error {
@@ -1605,7 +1614,7 @@ func taskSnapshotStops(snapshot dispatch.WorkflowSnapshot) bool {
 // recoverTaskStopFromRead takes the stop the current workflow shows for an issue whose notification
 // was lost (R53): it reads the issue as Dispatch shows it now, at the workflow's revision, and stops
 // the issue and its open descendants as the delivered event would have (recoverTaskStop).
-func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot, scan *missedStopScan) error {
 	local, err := q.recordedForStop(ctx, snapshot.Issue)
 	if err != nil || local == nil || !local.Behind(snapshot.Revision) ||
 		!dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" && (!local.HandedOver || snapshot.Labeled) {
@@ -1619,7 +1628,7 @@ func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot d
 		return fmt.Errorf("Dispatch shows %s at revision %d with status %s, not as its workflow at revision %d with status %s; read it again",
 			issue.Key, issue.LastSeq, issue.Status, snapshot.Revision, snapshot.Status)
 	}
-	_, err = q.recoverTaskStop(ctx, snapshot, intake.ObservedIssue(issue))
+	_, err = q.recoverTaskStop(ctx, snapshot, intake.ObservedIssue(issue), scan)
 	return err
 }
 
@@ -1639,11 +1648,12 @@ func (q *taskIssueQueue) recordedForStop(ctx context.Context, key string) (*reco
 // applied: a backlog, icebox or triage, or a removed legion label, on an issue the record still has
 // at work (R36, R53). It applies the issue fact read with the stop, as applyLifecycle applies the
 // event's. The stop keeps the actor the workflow names for the current status (stopActorOfRead).
-func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) (bool, error) {
+func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue, scan *missedStopScan) (bool, error) {
 	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
 		return false, nil
 	}
-	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}); err != nil {
+	scan.took, scan.ifUnchanged = false, true
+	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, scan); err != nil {
 		return false, err
 	}
 	local, err := q.recordedForStop(ctx, snapshot.Issue)

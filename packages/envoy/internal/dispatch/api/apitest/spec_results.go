@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -150,17 +151,10 @@ jobs:
       - run: go test ./...
 `
 
-type SpecCheckRunAnswer struct {
-	Name, HeadSHA string
-}
-
 type SpecGitHub struct {
 	Mu             sync.Mutex
-	CheckRuns      map[int64]SpecCheckRunAnswer
 	Files          map[string]map[string]string
 	Workflows      map[string]map[string]string
-	CheckRunStatus int
-	CheckRunAnswer http.HandlerFunc
 	TokenAnswer    http.HandlerFunc
 	TokenExpires   string
 	FilesStatus    int
@@ -168,7 +162,6 @@ type SpecGitHub struct {
 	Truncated      bool
 	Padding        int
 	ListedSize     int
-	CheckRunReads  int
 	TreeReads      int
 	BlobReads      int
 	WorkflowsAsked []string
@@ -189,28 +182,11 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, cmp.Or(g.TokenExpires, "2099-01-01T00:00:00Z"))
 	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
+		githubtest.Unexpected(t, w, r)
+	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/check-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
-		g.Mu.Lock()
-		defer g.Mu.Unlock()
-		g.CheckRunReads++
-		if g.CheckRunAnswer != nil {
-			g.CheckRunAnswer(w, r)
-			return
-		}
-		if g.CheckRunStatus != 0 {
-			w.WriteHeader(g.CheckRunStatus)
-			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.GithubWords)
-			return
-		}
-		var id int64
-		fmt.Sscan(r.PathValue("id"), &id)
-		run, ok := g.CheckRuns[id]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprint(w, `{"message":"Not Found"}`)
-			return
-		}
-		fmt.Fprintf(w, `{"id":%d,"name":%q,"head_sha":%q,"status":"in_progress"}`, id, run.Name, run.HeadSHA)
+		githubtest.Unexpected(t, w, r)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
 		g.Mu.Lock()
@@ -273,6 +249,12 @@ func (g *SpecGitHub) Serve(t *testing.T) string {
 		_ = json.NewEncoder(w).Encode(answer)
 	})
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+}
+
+func SpecResultCheckRun(id int64, name, headSHA string) cieventstest.Run {
+	return cieventstest.Run{
+		Repo: SpecResultsRepository, SHA: headSHA, ID: id, SuiteID: 7, Name: name, Status: "in_progress",
+	}
 }
 
 func PassOf(check string) map[string]any {

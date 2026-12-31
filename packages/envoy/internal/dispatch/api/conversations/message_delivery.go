@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -55,7 +56,7 @@ func (s *Server) createDelivery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
-	if !core.ValidDelivery(delivery) {
+	if !listenerwire.IsDeliveryMode(delivery) {
 		core.WriteError(w, r, apicode.MessageInput, "delivery must be one of btw, aside, steer")
 		return
 	}
@@ -661,7 +662,7 @@ func messageDeliveryReceipt(
 func (s *Server) storedSessionTitle(ctx context.Context, sessionID string) string {
 	titles, err := delivery.ResolveSessionTitles(ctx, s.Deps.Store.Pool, []string{sessionID})
 	if err != nil {
-		slog.Warn("dispatch: read the title of the session a role publish reached; its attempt names none",
+		slog.Warn("dispatch: read the stored title of a delivery's session; its delivery line names none",
 			"session", sessionID, "error", err)
 		return ""
 	}

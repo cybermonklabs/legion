@@ -840,6 +840,8 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts 
 		}
 		if pending {
 			result.Decision = report.TaskWaiting
+		} else {
+			result.Serial = workflow.DecidedCheckSerial(a, launch.Placement, facts.Commit)
 		}
 	}
 	return &taskReportWrite{TaskDecision: result, workflow: workflow, attempt: a, historical: historical}, nil

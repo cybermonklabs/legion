@@ -265,18 +265,32 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
 		}
 	},
+	"DISPATCH_TEST_ROOM_OUTAGE_RENEWAL": func(t *testing.T) {
+		const name = "DISPATCH_TEST_ROOM_OUTAGE_RENEWAL"
+		for raw, want := range map[string]bool{"": false, "on": false, "off": true} {
+			boot := resolveWith(t, map[string]string{name: raw})
+			if boot.RoomOutageRenewalOff != want {
+				t.Errorf("%s=%q: RoomOutageRenewalOff = %t, want %t", name, raw, boot.RoomOutageRenewalOff, want)
+			}
+		}
+		for _, invalid := range []string{"1", "false", "Off"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected on or off)", name, invalid))
+		}
+	},
 	"DISPATCH_TEST_ROOM_DROP_LEGACY": func(t *testing.T) {
 		const name = "DISPATCH_TEST_ROOM_DROP_LEGACY"
-		for raw, want := range map[string][]string{
-			"": nil,
-			"dispatch_doc_head, dispatch_issue_open_changed": {"dispatch_doc_head", "dispatch_issue_open_changed"},
-		} {
+		for raw, want := range map[string][]string{"": nil, " dispatch_doc_awareness ": {"dispatch_doc_awareness"}} {
 			boot := resolveWith(t, map[string]string{name: raw})
 			if got := documentDeps(boot, "https://dispatch.example", docs.Deps{}).RoomFaults.DropLegacy; !slices.Equal(got, want) {
 				t.Errorf("%s=%q: the document service's RoomFaults.DropLegacy = %q, want %q", name, raw, got, want)
 			}
 		}
-		for _, invalid := range []string{"dispatch_events", "dispatch_doc_head,"} {
+		for _, invalid := range []string{
+			"dispatch_events", "dispatch_doc_awareness,",
+			"dispatch_doc_head", "dispatch_doc_changed", "dispatch_doc_removed",
+			"dispatch_doc_query", "dispatch_doc_answer", "dispatch_issue_open_changed",
+		} {
 			refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q", name, invalid))
 		}
 	},
@@ -472,25 +486,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		if boot := resolveWith(t, map[string]string{name: "true"}); boot.MigrateWaitOnce {
 			t.Errorf("%s=true: MigrateWaitOnce true, want only 1 to set it", name)
-		}
-	},
-	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
-		const name = "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE"
-		if boot := resolveWith(t, map[string]string{}); !boot.DeliveryReconcilePassDeadline.IsZero() {
-			t.Errorf("%s unset: DeliveryReconcilePassDeadline = %q, want the zero value (the pass bound at its interval)", name, boot.DeliveryReconcilePassDeadline)
-		}
-		for _, want := range []clock.Deadline{
-			clock.DeadlineAt(time.Date(2026, time.December, 7, 12, 0, 0, 123456789, time.UTC), true),
-			clock.DeadlineAt(time.Time{}, false),
-		} {
-			boot := resolveWith(t, map[string]string{name: want.String()})
-			if got := boot.DeliveryReconcilePassDeadline; got.String() != want.String() {
-				t.Errorf("%s=%q: DeliveryReconcilePassDeadline = %q, want %q", name, want, got, want)
-			}
-		}
-		for _, invalid := range []string{"not-a-deadline", "90s", "0", "2026-12-07"} {
-			refusedWith(t, map[string]string{name: invalid},
-				fmt.Sprintf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, invalid))
 		}
 	},
 	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS": func(t *testing.T) {

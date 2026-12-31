@@ -115,6 +115,80 @@ func withFixtureCICopies() GitHubOption {
 	return WithCICopies(true, func() int64 { return 12345 }, copyEpochAt(12345))
 }
 
+const (
+	fixtureCopyLastSequence = 20
+	fixtureCopyAckSequence  = 27
+
+	fixtureCreatedCheckHead      = "ec26c3e57ca3a959ca5aad62de7213c562f8c821"
+	fixtureCreatedCheckReadiness = "notifications.github.scrubbed-login-2.Hello-World.readiness"
+	fixtureCreatedCheckCopy      = "envoy.ci.copies.scrubbed-login-2.Hello-World.check_run.created"
+	fixtureCreatedCheckReceipt   = "envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created"
+)
+
+type receiptOrderPublisher struct {
+	mockPublisher
+	copyErr error
+}
+
+func (p *receiptOrderPublisher) CIStreamInfoWithin(ctx context.Context, stream string) (bus.NotificationStreamState, error) {
+	state, err := p.mockPublisher.CIStreamInfoWithin(ctx, stream)
+	state.LastSeq = fixtureCopyLastSequence
+	return state, err
+}
+
+func (p *receiptOrderPublisher) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, key string, epoch int64, published func(string, bool, bool, int)) (uint64, error) {
+	if p.copyErr != nil {
+		_ = p.mockPublisher.PublishEachWithin(ctx, item, nil)
+		return 0, p.copyErr
+	}
+	_, err := p.mockPublisher.PublishCICopyWithin(ctx, item, key, epoch, published)
+	return fixtureCopyAckSequence, err
+}
+
+func requireWebhookTopics(t *testing.T, items []contracts.Envelope, want []string) {
+	t.Helper()
+	var topics []string
+	for _, item := range items {
+		topics = append(topics, item.Topic)
+	}
+	if !slices.Equal(topics, want) {
+		t.Fatalf("published %q in order, want %q", topics, want)
+	}
+}
+
+func requireFixtureCopyReceipt(t *testing.T, item contracts.Envelope, want contracts.GitHubCIReceipt, accepted bool) {
+	t.Helper()
+	want.RawStream, want.RawEpoch, want.ReceiptFirst = "ENVOY_CI_COPIES", 12345, true
+	want.CopyAccepted = accepted
+	want.RawSequence = fixtureCopyLastSequence + 1
+	if accepted {
+		want.RawSequence = fixtureCopyAckSequence
+	}
+	got, err := contracts.DecodeGitHubCIReceipt(item.Topic, item)
+	if err != nil || got != want {
+		t.Fatalf("receipt on %s = %+v (%v), want %+v", item.Topic, got, err, want)
+	}
+}
+
+func requireFixtureCopyReceipts(t *testing.T, items []contracts.Envelope, want contracts.GitHubCIReceipt) {
+	t.Helper()
+	requireFixtureCopyReceipt(t, items[0], want, false)
+	if copy := items[1]; copy.Source != "github" || copy.SourceEventID != want.DeliveryGUID || copy.DedupeKey != "github-ci."+want.DeliveryGUID {
+		t.Fatalf("raw copy on %s does not identify delivery %s", copy.Topic, want.DeliveryGUID)
+	}
+	requireFixtureCopyReceipt(t, items[2], want, true)
+}
+
+func createdCheckReceipt(delivery, head string) contracts.GitHubCIReceipt {
+	return contracts.GitHubCIReceipt{
+		Repository:   contracts.GitHubCIReceiptRepository{FullName: "scrubbed-login-2/Hello-World", ID: 1000004},
+		HeadSHA:      head,
+		Kind:         "check_run",
+		ObjectID:     1000001,
+		DeliveryGUID: delivery,
+	}
+}
+
 // copyEpochRead answers each read of the copy stream's identity with *epoch, the value the
 // test's cache holds: a test that replaces the copy stream sets it to the new stream's.
 func copyEpochRead(epoch *int64) func(context.Context) (int64, error) {
@@ -131,28 +205,25 @@ type replacingCopyPublisher struct {
 	replace func()
 }
 
-func (p *replacingCopyPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, key string, observed func(string, bool, bool, int)) (uint64, error) {
+func (p *replacingCopyPublisher) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, key string, epoch int64, observed func(string, bool, bool, int)) (uint64, error) {
 	replace := p.replace
-	if stream != "ENVOY_CI_COPIES" || replace == nil {
-		return p.Client.PublishStoredEachWithin(ctx, item, stream, key, observed)
+	if replace == nil {
+		return p.Client.PublishCICopyWithin(ctx, item, key, epoch, observed)
 	}
 	p.replace = nil
 	if p.before {
 		replace()
 	}
-	seq, err := p.Client.PublishStoredEachWithin(ctx, item, stream, key, observed)
+	seq, err := p.Client.PublishCICopyWithin(ctx, item, key, epoch, observed)
 	if err == nil && !p.before {
 		replace()
 	}
 	return seq, err
 }
 
-// A copy's acknowledgement names its stream and sequence, not the incarnation of
-// ENVOY_CI_COPIES (its creation epoch) that stored it. A receipt that pairs one incarnation's
-// epoch with another's sequence names no copy, and Dispatch can file it under an earlier
-// receipt's position (INFRA-9991). A 200 answer's receipt names the incarnation that holds its
-// copy. Where a read after the acknowledgement does not confirm that incarnation, the answer is
-// a 503 that stores no receipt, and GitHub's redelivery stores it.
+// Each attempt writes a receipt with the epoch and lower bound it saw before
+// publishing. A failed post-acknowledgement read leaves that receipt intact
+// and returns 503. The redelivery stores its own receipt in the current epoch.
 func TestCICopyReceiptNamesTheStreamThatHoldsItsCopy(t *testing.T) {
 	t.Parallel()
 	const stream = "ENVOY_CI_COPIES"
@@ -172,10 +243,10 @@ func TestCICopyReceiptNamesTheStreamThatHoldsItsCopy(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newCILaneRig(t, nil)
-			cached := addCopyStream(t, rig.js, 12*time.Hour)
+			original := addCopyStream(t, rig.js, 12*time.Hour)
+			cached := original
 			publisher := &replacingCopyPublisher{Client: rig.client, before: row.before}
 			if row.replace {
-				original := cached
 				publisher.replace = func() {
 					if err := rig.js.DeleteStream(stream); err != nil {
 						t.Fatal(err)
@@ -219,25 +290,17 @@ func TestCICopyReceiptNamesTheStreamThatHoldsItsCopy(t *testing.T) {
 				if post.Code != http.StatusServiceUnavailable {
 					t.Fatalf("answers %v; a delivery whose copy is not confirmed gets 503", codes)
 				}
-				if n := len(rig.streamMessages(t, "ENVOY_CI_RECEIPTS")); n != 0 {
-					t.Fatalf("answers %v: the 503 stored %d receipts; want none before a 200", codes, n)
+				receipts := rig.receiptsOf(t, delivery)
+				if len(receipts) != 1 || !withoutIDNaming(receipts, original) || receipts[0].RawSequence != 1 {
+					t.Fatalf("answers %v left receipts %+v, want the first attempt's receipt at sequence 1 of epoch %d", codes, receipts, original)
 				}
 			}
-			receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
-			if len(receipts) != 1 {
-				t.Fatalf("answers %v stored %d receipts; want one", codes, len(receipts))
-			}
-			receipt, err := contracts.DecodeGitHubCIReceipt(receipts[0].Subject, envelopeOf(t, receipts[0]))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if now := live(); receipt.RawStream != stream || receipt.RawEpoch != now {
-				t.Fatalf("answers %v: the receipt names copy %d of epoch %d; the stream that holds the copies has epoch %d",
-					codes, receipt.RawSequence, receipt.RawEpoch, now)
-			}
-			copies := rig.streamMessages(t, stream)
-			if len(copies) != 1 || copies[0].Sequence != receipt.RawSequence || envelopeOf(t, copies[0]).SourceEventID != delivery {
-				t.Fatalf("answers %v: the receipt names copy %d; the stream holds %d copies", codes, receipt.RawSequence, len(copies))
+			receipts := rig.receiptsOf(t, delivery)
+			copies := rig.copiesOf(t, delivery)
+			if now := live(); len(receipts) != row.answers+1 || !withoutIDNaming(receipts, now) ||
+				len(copies) != 1 || !bounds(receipts, copies[0], now) {
+				t.Fatalf("answers %v left receipts %+v and %d copies; want one bounded copy in epoch %d",
+					codes, receipts, len(copies), now)
 			}
 			if codes[len(codes)-1] != http.StatusOK || len(codes) != row.answers {
 				t.Fatalf("answers %v; want %d answers: a 503 for each attempt whose copy's stream the read after its acknowledgement did not confirm, then a 200",
@@ -389,12 +452,14 @@ func TestCICopyRefreshesAZeroEpochBeforePublishing(t *testing.T) {
 			code, reads)
 	}
 	receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
-	if len(receipts) != 1 {
-		t.Fatalf("got %d receipts, want exactly one", len(receipts))
+	if len(receipts) != 2 {
+		t.Fatalf("got %d receipt records, want two", len(receipts))
 	}
-	receipt, err := contracts.DecodeGitHubCIReceipt(receipts[0].Subject, envelopeOf(t, receipts[0]))
-	if err != nil || receipt.RawEpoch != actual {
-		t.Fatalf("refreshed receipt: %+v, %v; want epoch %d", receipt, err, actual)
+	for _, msg := range receipts {
+		receipt, err := contracts.DecodeGitHubCIReceipt(msg.Subject, envelopeOf(t, msg))
+		if err != nil || receipt.RawEpoch != actual {
+			t.Fatalf("refreshed receipt: %+v, %v; want epoch %d", receipt, err, actual)
+		}
 	}
 }
 
@@ -406,29 +471,42 @@ func TestUnfollowedCIDeliveryStillStoresADispatchReceipt(t *testing.T) {
 	rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil), WithCISessionFollowers(nil))
 	epoch = addCopyStream(t, rig.js, 12*time.Hour)
 	delivery := uuid.NewString()
-	for range 2 {
+	send := func() {
+		t.Helper()
 		if rec := rig.postFrom(t, "workflow_job", delivery, recordedJob(t, "completed"), "", ""); rec.Code != http.StatusOK {
 			t.Fatalf("send with no follower: HTTP %d: %s", rec.Code, rec.Body.String())
 		}
 	}
+	boundTheCopy := func(msg *nats.RawStreamMsg, stored *nats.RawStreamMsg, want uint64) {
+		t.Helper()
+		receipt, err := contracts.DecodeGitHubCIReceipt(msg.Subject, envelopeOf(t, msg))
+		if err != nil || msg.Subject != receiptSubject || msg.Header.Get("Nats-TTL") != "" || msg.Header.Get(nats.MsgIdHdr) != "" ||
+			receipt.RawStream != "ENVOY_CI_COPIES" || receipt.RawSequence != want || receipt.RawEpoch != epoch || receipt.DeliveryGUID != delivery {
+			t.Fatalf("Dispatch receipt %d does not name copy %d of the stream that took copy %d, with no message id: %+v, %v", msg.Sequence, want, stored.Sequence, receipt, err)
+		}
+	}
+	send()
+	copies, receipts := rig.streamMessages(t, "ENVOY_CI_COPIES"), rig.streamMessages(t, receiptStream)
+	if len(receipts) != 2 || len(copies) != 1 {
+		t.Fatalf("retained %d receipts and %d copies; want two receipts and one copy", len(receipts), len(copies))
+	}
+	boundTheCopy(receipts[0], copies[0], copies[0].Sequence-1)
+	boundTheCopy(receipts[1], copies[0], copies[0].Sequence)
+	info, err := rig.js.StreamInfo(receiptStream, testnats.MaxWait(t))
+	if err != nil || info.State.Msgs != 2 || info.State.Bytes == 0 || info.Config.Storage != nats.FileStorage {
+		t.Fatalf("need the stored byte count of both file-backed receipts: %+v, %v", info, err)
+	}
+	t.Logf("file-backed Dispatch receipt STREAM.INFO state.bytes=%d for one delivery", info.State.Bytes)
+	send()
 	if held := rig.notificationSubjects(t); len(held) != 0 {
 		t.Errorf("unfollowed repository generated notification records: %v", held)
 	}
-	copies, receipts := rig.streamMessages(t, "ENVOY_CI_COPIES"), rig.streamMessages(t, receiptStream)
-	if len(receipts) != 1 || len(copies) != 1 {
-		t.Fatalf("retained %d receipts and %d copies; want one of each", len(receipts), len(copies))
+	copies, receipts = rig.streamMessages(t, "ENVOY_CI_COPIES"), rig.streamMessages(t, receiptStream)
+	if len(copies) != 1 || len(receipts) != 4 {
+		t.Fatalf("after a redelivery the streams retain %d copies and %d receipts; want one copy and two receipt records per attempt", len(copies), len(receipts))
 	}
-	item := envelopeOf(t, receipts[0])
-	receipt, err := contracts.DecodeGitHubCIReceipt(receipts[0].Subject, item)
-	if err != nil || receipts[0].Subject != receiptSubject || receipts[0].Header.Get("Nats-TTL") != "" ||
-		receipt.RawStream != "ENVOY_CI_COPIES" || receipt.RawSequence != copies[0].Sequence || receipt.RawEpoch != epoch || receipt.DeliveryGUID != delivery {
-		t.Fatalf("Dispatch receipt does not name the acknowledged copy: %+v, %v", receipt, err)
-	}
-	info, err := rig.js.StreamInfo(receiptStream, testnats.MaxWait(t))
-	if err != nil || info.State.Msgs != 1 || info.State.Bytes == 0 || info.Config.Storage != nats.FileStorage {
-		t.Fatalf("need the stored byte count of exactly one file-backed receipt: %+v, %v", info, err)
-	}
-	t.Logf("file-backed Dispatch receipt STREAM.INFO state.bytes=%d", info.State.Bytes)
+	boundTheCopy(receipts[2], copies[0], copies[0].Sequence+1)
+	boundTheCopy(receipts[3], copies[0], copies[0].Sequence)
 }
 
 func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
@@ -477,10 +555,11 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 				kind = "marker"
 			}
 			labels := fmt.Sprintf(`{family="workflow_job",kind=%q}`, kind)
+			copyBytes := uint64(34 + len(copies[0].Subject) + bus.MessageBytes(&nats.Msg{Data: copies[0].Data, Header: copies[0].Header}))
 			text := string(registry.Text(metric))
 			if !strings.Contains(text, metric+"_count"+labels+" 1\n") ||
-				!strings.Contains(text, metric+"_sum"+labels+" "+strconv.FormatUint(info.State.Bytes, 10)+"\n") {
-				t.Fatalf("histogram does not count exactly one %s of %d stored bytes:\n%s", kind, info.State.Bytes, text)
+				!strings.Contains(text, metric+"_sum"+labels+" "+strconv.FormatUint(copyBytes, 10)+"\n") {
+				t.Fatalf("histogram does not count exactly one %s of %d stored bytes:\n%s", kind, copyBytes, text)
 			}
 			if len(receipts) != 2 || receipts[0].Subject != referenceSubject || receipts[1].Subject != receiptSubject {
 				t.Fatalf("notification stream holds %v; want one body-free reference then one receipt", receipts)
@@ -535,11 +614,11 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 			t.Fatalf("post %s: HTTP %d: %s", event, rec.Code, rec.Body.String())
 		}
 	}
-	streamBytes := func(t *testing.T, rig *ciLaneRig, name string) uint64 {
+	streamBytes := func(t *testing.T, rig *ciLaneRig, name string, records uint64) uint64 {
 		t.Helper()
 		info, err := rig.js.StreamInfo(name, testnats.MaxWait(t))
-		if err != nil || info.State.Msgs != 1 || info.Config.Storage != nats.FileStorage {
-			t.Fatalf("%s must contain one file-backed record: %+v, %v", name, info, err)
+		if err != nil || info.State.Msgs != records || info.Config.Storage != nats.FileStorage {
+			t.Fatalf("%s must contain %d file-backed records: %+v, %v", name, records, info, err)
 		}
 		return info.State.Bytes
 	}
@@ -568,12 +647,12 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 					t.Fatal(err)
 				}
 				escapedBodyBytes := uint64(len(encoded) - 2)
-				stored := streamBytes(t, rig, copyStream)
+				stored := streamBytes(t, rig, copyStream, 2)
 				if stored <= escapedBodyBytes {
 					t.Fatalf("stored size %d does not include the encoded body of %d bytes", stored, escapedBodyBytes)
 				}
-				t.Logf("COPY_SIZE family=%s action=%s topic_bytes=%d raw_bytes=%d escaped_body_bytes=%d fixed_bytes=%d copy_stored_bytes=%d receipt_stored_bytes=%d",
-					family.event, action, len(messages[0].Subject), len(body), escapedBodyBytes, stored-escapedBodyBytes, stored, streamBytes(t, rig, receiptStream))
+				t.Logf("COPY_SIZE family=%s action=%s topic_bytes=%d raw_bytes=%d escaped_body_bytes=%d fixed_bytes=%d copy_stored_bytes=%d receipts_stored_bytes=%d",
+					family.event, action, len(messages[0].Subject), len(body), escapedBodyBytes, stored-escapedBodyBytes, stored, streamBytes(t, rig, receiptStream, 2))
 			})
 		}
 	}
@@ -605,8 +684,114 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 				t.Fatalf("oversized delivery did not become a marker: %+v, %v", marker, err)
 			}
 			t.Logf("COPY_CEILING family=%s topic_bytes=%d broker_payload_bytes=%d file_ceiling_bytes=%d oversized_raw_bytes=%d marker_stored_bytes=%d",
-				row.event, len(raw[0].Subject), limit, limit+int64(len(raw[0].Subject))+34, len(body), streamBytes(t, rig, copyStream))
+				row.event, len(raw[0].Subject), limit, limit+int64(len(raw[0].Subject))+34, len(body), streamBytes(t, rig, copyStream, 2))
 		})
+	}
+}
+
+func TestCIDeliveryReceiptsDoNotUseRememberedMessageIDs(t *testing.T) {
+	t.Parallel()
+	const receiptStream, budget = "ENVOY_CI_RECEIPTS", 2120
+	type fixture struct {
+		name, event string
+		body        []byte
+	}
+	var fixtures []fixture
+	for _, family := range []struct {
+		event   string
+		actions []string
+	}{
+		{"check_run", []string{"created", "completed", "rerequested"}},
+		{"check_suite", []string{"completed", "requested"}},
+		{"workflow_job", []string{"queued", "in_progress", "waiting", "completed"}},
+		{"workflow_run", []string{"requested", "completed"}},
+	} {
+		for _, action := range family.actions {
+			fixtures = append(fixtures, fixture{family.event + "/" + action, family.event, githubFixtureBody(t, "recorded/"+family.event+"-"+action+".json")})
+		}
+	}
+	for _, row := range ciCopyDeliveries(t) {
+		if row.copy == "" {
+			continue
+		}
+		body := row.body
+		if row.event == "status" {
+			status := map[string]any{}
+			if err := json.Unmarshal(body, &status); err != nil {
+				t.Fatal(err)
+			}
+			status["created_at"] = "2026-12-24T05:08:13Z"
+			var err error
+			if body, err = json.Marshal(status); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fixtures = append(fixtures, fixture{row.name, row.event, body})
+	}
+	largest := ""
+	var most uint64
+	for _, f := range fixtures {
+		var epoch int64
+		rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil), WithCISessionFollowers(nil))
+		epoch = addCopyStream(t, rig.js, 12*time.Hour)
+		if err := rig.js.PurgeStream(receiptStream); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
+			t.Fatalf("%s: empty %s: %v", f.name, receiptStream, err)
+		}
+		if rec := rig.postFrom(t, f.event, uuid.NewString(), f.body, "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
+			t.Fatalf("%s: HTTP %d: %s", f.name, rec.Code, rec.Body.String())
+		}
+		info, err := rig.js.StreamInfo(receiptStream, testnats.MaxWait(t))
+		if err != nil || info.State.Msgs != 2 {
+			t.Fatalf("%s: %s holds %+v, %v; want two receipt records", f.name, receiptStream, info, err)
+		}
+		receipts := rig.streamMessages(t, receiptStream)
+		for _, receipt := range receipts {
+			if id := receipt.Header.Get(nats.MsgIdHdr); id != "" {
+				t.Errorf("%s: the receipt was stored under the message id %q", f.name, id)
+			}
+		}
+		receipt := receipts[0]
+		if info.State.Bytes > budget {
+			t.Errorf("%s: the receipt costs %d stored bytes, over the %d-byte budget", f.name, info.State.Bytes, budget)
+		}
+		if info.State.Bytes > most {
+			largest, most = f.name, info.State.Bytes
+		}
+		if f.event == "status" {
+			var body struct {
+				ID        uint64 `json:"id"`
+				CreatedAt string `json:"created_at"`
+			}
+			decoded, err := contracts.DecodeGitHubCIReceipt(receipt.Subject, envelopeOf(t, receipt))
+			if json.Unmarshal(f.body, &body) != nil || err != nil || body.CreatedAt == "" || decoded.StatusCreatedAt != body.CreatedAt {
+				t.Errorf("%s: the status receipt names status_created_at %q (%v), want the status's created_at %q", f.name, decoded.StatusCreatedAt, err, body.CreatedAt)
+			}
+			if body.ID == 0 || decoded.StatusID != body.ID {
+				t.Errorf("%s: the status receipt names status_id %d, want the status's GitHub id %d", f.name, decoded.StatusID, body.ID)
+			}
+		}
+		t.Logf("RECEIPT_SIZE fixture=%q receipt_stored_bytes=%d remembered_ids=%d subject_bytes=%d data_bytes=%d", f.name, info.State.Bytes,
+			map[bool]int{true: 1, false: 0}[receipt.Header.Get(nats.MsgIdHdr) != ""], len(receipt.Subject), len(receipt.Data))
+	}
+	t.Logf("RECEIPT_SIZE largest=%q receipt_stored_bytes=%d budget=%d", largest, most, budget)
+}
+
+func TestALongRepositoryNameKeepsItsReceipt(t *testing.T) {
+	t.Parallel()
+	base := "elastic-machines-testing"
+	name := base + strings.Repeat("x", 60)
+	body := bytes.ReplaceAll(githubFixtureBody(t, "recorded/workflow_job-waiting.json"), []byte(base), []byte(name))
+	var epoch int64
+	rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil), WithCISessionFollowers(nil))
+	epoch = addCopyStream(t, rig.js, 12*time.Hour)
+	delivery := uuid.NewString()
+	if rec := rig.postFrom(t, "workflow_job", delivery, body, "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
+		t.Fatalf("the long repository name got HTTP %d: %s", rec.Code, rec.Body)
+	}
+	copies, receipts := rig.copiesOf(t, delivery), rig.receiptsOf(t, delivery)
+	if len(copies) != 1 || len(receipts) != 2 || !bounds(receipts, copies[0], epoch) ||
+		!strings.HasSuffix(receipts[0].Repository.FullName, "/"+name) {
+		t.Fatalf("the long name was not stored whole in the receipt pair: %+v", receipts)
 	}
 }
 
@@ -813,23 +998,20 @@ func TestAStatusFromAnyWebhookButTheAppsPublishesNoCopy(t *testing.T) {
 func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *testing.T) {
 	t.Parallel()
 	head := githubFixtureBody(t, "recorded/check_run-created.json")
+	const mergeHead = "0123456789abcdef0123456789abcdef01234567"
 	merge := bodyVariant(t, head, func(body map[string]any) {
 		run := body["check_run"].(map[string]any)
-		run["head_sha"] = "0123456789abcdef0123456789abcdef01234567"
+		run["head_sha"] = mergeHead
 		run["pull_requests"] = []any{}
 		run["check_suite"].(map[string]any)["head_branch"] = "refs/pull/2/merge"
 	})
-	const repository = "notifications.github.scrubbed-login-2.Hello-World"
-	const readiness = repository + ".readiness"
-	const copy = "envoy.ci.copies.scrubbed-login-2.Hello-World.check_run.created"
-	const receipt = "envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created"
 	for _, run := range []struct {
-		name     string
-		body     []byte
-		recorded int
+		name, head string
+		body       []byte
+		recorded   int
 	}{
-		{"pull_request_head", head, 1},
-		{"test_merge_without_pull_request", merge, 0},
+		{"pull_request_head", fixtureCreatedCheckHead, head, 1},
+		{"test_merge_without_pull_request", mergeHead, merge, 0},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()
@@ -838,28 +1020,36 @@ func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *tes
 				copies         bool
 				topics         []string
 			}{
-				{"authorized", ciCopyStatusApp, true, []string{copy, receipt, readiness}},
-				{"other_webhook", "5341240", true, []string{copy, receipt}},
+				{"authorized", ciCopyStatusApp, true, []string{fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt, fixtureCreatedCheckReadiness}},
+				{"other_webhook", "5341240", true, []string{fixtureCreatedCheckReceipt, fixtureCreatedCheckCopy, fixtureCreatedCheckReceipt}},
 				{"copies_off", ciCopyStatusApp, false, nil},
 			} {
 				t.Run(setting.name, func(t *testing.T) {
-					publisher, recorder := &mockPublisher{}, &mockRecorder{}
+					publisher, recorder := &receiptOrderPublisher{}, &mockRecorder{}
 					handler := GitHubHandler("s", "@legion", "", publisher, recorder,
 						bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(setting.copies, func() int64 { return 12345 }, copyEpochAt(12345)), WithStatusApp(ciCopyStatusApp))
-					rec := serveSigned(handler, "check_run", uuid.NewString(), run.body, "integration", setting.targetID)
+					delivery := uuid.NewString()
+					rec := serveSigned(handler, "check_run", delivery, run.body, "integration", setting.targetID)
 					if rec.Code != http.StatusOK {
 						t.Fatalf("signed check run returned %d, want 200: %s", rec.Code, rec.Body.String())
 					}
 					if got := len(recorder.calls); got != run.recorded {
-						t.Errorf("recorded %d CI observations, want %d", got, run.recorded)
+						t.Fatalf("recorded %d CI observations, want %d", got, run.recorded)
 					}
-					var topics []string
-					for _, item := range publisher.published {
-						topics = append(topics, item.Topic)
+					if run.recorded != 0 && (recorder.calls[0].Number != "2" || recorder.calls[0].SHA != run.head) {
+						t.Errorf("recorded %+v, want pull request #2 at %s", recorder.calls[0], run.head)
 					}
-					if !slices.Equal(topics, setting.topics) {
-						t.Errorf("published %q in order, want %q", topics, setting.topics)
+					requireWebhookTopics(t, publisher.published, setting.topics)
+					if !setting.copies {
+						return
 					}
+					if setting.targetID == ciCopyStatusApp {
+						var readiness map[string]string
+						if err := json.Unmarshal([]byte(publisher.published[len(setting.topics)-1].Payload), &readiness); err != nil || readiness["sha"] != run.head {
+							t.Errorf("readiness payload = %v (%v), want head %s", readiness, err, run.head)
+						}
+					}
+					requireFixtureCopyReceipts(t, publisher.published[:3], createdCheckReceipt(delivery, run.head))
 				})
 			}
 		})
@@ -942,6 +1132,20 @@ func (p *copyFailingPublisher) PublishStoredEachWithin(ctx context.Context, item
 	return p.mockPublisher.PublishStoredEachWithin(ctx, item, stream, key, published)
 }
 
+func (p *copyFailingPublisher) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, key string, epoch int64, published func(string, bool, bool, int)) (uint64, error) {
+	if p.copyErr != nil {
+		return 0, p.copyErr
+	}
+	return p.mockPublisher.PublishCICopyWithin(ctx, item, key, epoch, published)
+}
+
+func (p *copyFailingPublisher) PublishStoredOnceWithin(_ context.Context, _ contracts.Envelope, stream string) (uint64, error) {
+	if stream == "ENVOY_CI_RECEIPTS" {
+		return 1, nil
+	}
+	return 0, p.copyErr
+}
+
 func TestACopyThatIsNotStoredIsAnswered503AfterTheRecordAndTheEnvelopes(t *testing.T) {
 	t.Parallel()
 	for _, row := range ciCopyDeliveries(t) {
@@ -999,9 +1203,9 @@ func TestACopiedCheckRunThatRecordsNothingPublishesOnlyItsReadiness(t *testing.T
 	if got := rig.notificationSubjects(t); !slices.Equal(got, []string{"notifications.github.acme.widgets.readiness"}) {
 		t.Errorf("notification subjects = %q, want only readiness", got)
 	}
-	for _, stream := range []string{"ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS"} {
-		if got := rig.streamMessages(t, stream); len(got) != 1 {
-			t.Errorf("%s holds %d envelopes, want one", stream, len(got))
+	for stream, want := range map[string]int{"ENVOY_CI_COPIES": 1, "ENVOY_CI_RECEIPTS": 2} {
+		if got := rig.streamMessages(t, stream); len(got) != want {
+			t.Errorf("%s holds %d envelopes, want %d", stream, len(got), want)
 		}
 	}
 	want := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, ciCopyStatusApp, "published")
@@ -1152,53 +1356,35 @@ func TestCICopyReferenceAlsoUsesTheFormerRepositorySubject(t *testing.T) {
 
 func TestCICopyStatusContextSize(t *testing.T) {
 	t.Parallel()
-	const receiptTopic = "notifications.github.example-org.Hello-World.ci.receipt"
-	post := func(value string) (stored *nats.RawStreamMsg, limit int) {
+	const receiptTopic, receiptStream = "notifications.github.example-org.Hello-World.ci.receipt", "ENVOY_CI_RECEIPTS"
+	for _, value := range []string{"ci/a", strings.Repeat("🌱", 100)} {
 		t.Run(fmt.Sprintf("context-%d-bytes", len(value)), func(t *testing.T) {
 			var epoch int64
 			rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCILane(nil, nil))
 			epoch = addCopyStream(t, rig.js, 12*time.Hour)
-			limit = int(rig.client.Conn.MaxPayload())
+			if err := rig.js.PurgeStream(receiptStream); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
+				t.Fatalf("empty %s: %v", receiptStream, err)
+			}
 			body := bodyVariant(t, githubFixtureBody(t, "status-example.json"), func(b map[string]any) {
 				b["context"] = value
 			})
 			result := rig.postFrom(t, "status", uuid.NewString(), body, "integration", ciCopyStatusApp)
 			msg, err := rig.js.GetLastMsg(bus.Stream, receiptTopic, testnats.MaxWait(t))
-			if result.Code == http.StatusUnprocessableEntity && errors.Is(err, nats.ErrMsgNotFound) {
-				return
+			info, infoErr := rig.js.StreamInfo(receiptStream, testnats.MaxWait(t))
+			if infoErr != nil {
+				t.Fatalf("read %s: %v", receiptStream, infoErr)
 			}
-			if result.Code != http.StatusOK || err != nil {
-				t.Fatalf("status context of %d bytes answered %d and receipt read returned %v", len(value), result.Code, err)
+			if result.Code != http.StatusOK {
+				t.Fatalf("status context of %d bytes answered %d: %s", len(value), result.Code, result.Body)
+			}
+			if err != nil || info.State.Msgs != 2 {
+				t.Fatalf("status context of %d bytes answered %d, the receipt read returned %v and %s holds %d receipts",
+					len(value), result.Code, err, receiptStream, info.State.Msgs)
 			}
 			decoded, err := contracts.DecodeGitHubCIReceipt(msg.Subject, envelopeOf(t, msg))
 			if err != nil || decoded.Context != value {
 				t.Fatalf("receipt changed the %d-byte status context: %v", len(value), err)
 			}
-			stored = msg
 		})
-		return stored, limit
 	}
-	stress := strings.Repeat("🌱", 100)
-	msg, limit := post(stress)
-	if msg == nil {
-		t.Fatal("the 100-character UTF-8 status context was refused")
-	}
-	t.Logf("status context=%d bytes (100 four-byte characters), receipt envelope=%d, wire-body=%d",
-		len(stress), len(msg.Data), bus.MessageBytes(&nats.Msg{Data: msg.Data, Header: msg.Header}))
-	low, high := 0, limit
-	for high-low > 1 {
-		middle := low + (high-low)/2
-		if candidate, _ := post(strings.Repeat("x", middle)); candidate != nil {
-			low = middle
-		} else {
-			high = middle
-		}
-	}
-	largest, _ := post(strings.Repeat("x", low))
-	firstRefused, _ := post(strings.Repeat("x", high))
-	if largest == nil || firstRefused != nil {
-		t.Fatalf("context admission boundary did not reproduce at %d and %d bytes on the %d-byte broker", low, high, limit)
-	}
-	t.Logf("broker max=%d bytes, longest admitted ASCII context=%d bytes, next byte refused, receipt envelope=%d, wire-body=%d bytes",
-		limit, low, len(largest.Data), bus.MessageBytes(&nats.Msg{Data: largest.Data, Header: largest.Header}))
 }

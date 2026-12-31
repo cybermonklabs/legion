@@ -112,7 +112,7 @@ func reopenFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission,
 func handOverAtTheLingersEnd(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key string) {
 	t.Helper()
 	expireLinger(t, pool, admission, engine)
-	apply(t, pool, admission, key+"-handed-over", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: key, Parent: finishedRoot, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+	apply(t, pool, admission, key+"-handed-over", handOverEvent(key, finishedRoot, 4), engine)
 	if got := issue(t, pool, key); got.Tree != key || got.Generation != 2 {
 		t.Fatalf("the handed-over %s = %#v, want a root of its own at generation 2", key, got)
 	}

@@ -138,11 +138,14 @@ func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workfl
 			if attribute.Name != "serves" {
 				continue
 			}
-			pointers, err := pmdoc.ParseBlockPointerValue(attribute.Value)
+			pointers, err := pmdoc.ParseTypedBlockPointerValue(block.Type, attribute.Name, attribute.Value)
 			if err != nil {
 				return nil, err
 			}
 			for _, pointer := range pointers {
+				if _, node := pmdoc.RequirementNodeID(pointer); node {
+					continue
+				}
 				ref, ok := text.CanonicalBlockRef(pointer)
 				if !ok {
 					return nil, fmt.Errorf("task %s of the selected plan names a requirement that is no block reference", block.ID)

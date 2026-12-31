@@ -355,20 +355,26 @@ type PlanWrite struct {
 	CancelAll           bool
 }
 
-// IssuePlan is one finished issue of a project as the read of the project answers it: its plan
-// (the node of its newest run, nil where it has none), the rating of each retro of its runs (nil
-// where no retro rated it; the route answers that as []), the earliest start and the latest end its
-// runs hold (each nil where none holds one), its count of runs of kind step that failed, the
-// experiment and the variant the records of its newest run name (nil where they name none), and
-// its count of fixes, the runs that name a fix_check. SetModelSteps counts its runs that name an
-// agent against their set model.
+// IssuePlan is one finished issue of a project as the read of the project answers it
+// (ProjectPlans): its plan (the node of its newest run, nil where it has none), every selection its
+// plan nodes recorded (Plans, newest first, each version as it was written), the rating of each
+// retro of its runs (nil where no retro rated it; the route answers that as []), the earliest start
+// and the latest end its runs hold (each nil where none holds one), its count of step nodes of kind
+// step that failed (FailedSteps), its count of runs (Attempts: its step nodes and its task attempts,
+// an attempt that both hold counted once), its count of those runs of kind step that failed
+// (Failures: a step node whose result is failed, or a task attempt whose standing report Dispatch
+// decided as fail), the experiment and the variant the step nodes of its newest run name (nil where
+// they name none), and its count of fixes, the runs that name a fix_check. SetModelSteps counts its
+// step nodes that name an agent against their set model.
 type IssuePlan struct {
 	Issue, Title       string
 	ClosedAt           time.Time
 	Plan               *Plan
+	Plans              []Plan
 	Ratings            []Rating
 	StartedAt, EndedAt *time.Time
 	FailedSteps        int
+	Attempts, Failures int
 	Experiment         *StepExperiment
 	SetModelSteps      SetModelSteps
 	Fixes              int
@@ -403,11 +409,15 @@ type Window struct {
 }
 
 // PlansFilter narrows ProjectPlans past its window. PlannedOrRated keeps only an issue that has a
-// plan or at least one rating, the issues an owner learns from; Limit, above 0, keeps the newest
-// Limit of those by close. The zero value keeps every finished issue of the window.
+// plan or at least one rating, the issues an owner learns from; Offset skips the newest Offset of
+// those by close, and Limit, above 0, keeps the newest Limit of the rest. The zero value keeps
+// every finished issue of the window.
 type PlansFilter struct {
 	PlannedOrRated bool
 	Limit          int
+	Offset         int
+	// Nil allows runs from every project. A non-nil slice lists the projects the reader sees.
+	VisibleProjects []string
 }
 
 // PlansRead is what ProjectPlans answers: the issues it lists, newest close first; Total, every
