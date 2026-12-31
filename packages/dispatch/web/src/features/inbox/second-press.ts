@@ -1,5 +1,5 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import {
   type RetryableMutation,
@@ -19,7 +19,13 @@ const PUT_IN_WITHOUT_A_KEY: ReadonlySet<string> = new Set([
   "insertReplacementText",
 ]);
 
-type PressAction = "answer" | "approve" | "ask back" | "decline" | "reply" | "retry";
+export type PressAction = "answer" | "approve" | "ask back" | "decline" | "reply" | "retry";
+
+export interface HeldPress {
+  readonly action: PressAction;
+  readonly because: "came" | "version";
+  readonly item: string;
+}
 
 const NAMES_THE_VERSION: Record<PressAction, boolean> = {
   answer: true,
@@ -44,6 +50,8 @@ interface Seen {
 }
 
 interface Presses {
+  held?: HeldPress | undefined;
+  readonly heard: Set<() => void>;
   run?: Run | undefined;
   sent?:
     | {
@@ -59,6 +67,19 @@ interface Presses {
 
 const pressesOf = new WeakMap<QueryClient, Presses>();
 
+function showHeld(presses: Presses, held: HeldPress | undefined): void {
+  const shown = presses.held;
+  if (
+    shown?.item === held?.item &&
+    shown?.action === held?.action &&
+    shown?.because === held?.because
+  ) {
+    return;
+  }
+  presses.held = held;
+  for (const heard of presses.heard) heard();
+}
+
 function isSameAct(first: Act, second: Act): boolean {
   if ("key" in first) {
     return "key" in second && first.key === second.key && first.ctrl === second.ctrl;
@@ -71,7 +92,7 @@ function isSameAct(first: Act, second: Act): boolean {
 function pressesIn(queryClient: QueryClient): Presses {
   const known = pressesOf.get(queryClient);
   if (known !== undefined) return known;
-  const presses: Presses = {};
+  const presses: Presses = { heard: new Set() };
   pressesOf.set(queryClient, presses);
   const note = (act: Act): void => {
     const { run } = presses;
@@ -81,6 +102,7 @@ function pressesIn(queryClient: QueryClient): Presses {
     }
     presses.run = { acts: [act] };
     presses.sent = undefined;
+    showHeld(presses, undefined);
   };
   window.addEventListener(
     "pointerdown",
@@ -112,6 +134,7 @@ function pressesIn(queryClient: QueryClient): Presses {
       if (!PUT_IN_WITHOUT_A_KEY.has(event.inputType)) return;
       presses.run = undefined;
       presses.sent = undefined;
+      showHeld(presses, undefined);
     },
     true
   );
@@ -123,6 +146,19 @@ export function useNotedPresses(): void {
   useLayoutEffect(() => {
     pressesIn(queryClient);
   }, [queryClient]);
+}
+
+export function useHeldPress(item: string): HeldPress | undefined {
+  const presses = pressesIn(useQueryClient());
+  const listen = useMemo(
+    () => (heard: () => void) => {
+      presses.heard.add(heard);
+      return () => presses.heard.delete(heard);
+    },
+    [presses]
+  );
+  const held = useSyncExternalStore(listen, () => presses.held);
+  return held?.item === item ? held : undefined;
 }
 
 function useItemPresses(item: string, held = false, version?: string | null) {
@@ -142,8 +178,9 @@ function useItemPresses(item: string, held = false, version?: string | null) {
       const { run } = presses;
       if (run !== undefined) run.acts = [run.acts[0]];
       presses.sent = { action, at: performance.now(), item, version: named.current };
+      showHeld(presses, undefined);
     };
-    const isSecond = (action?: PressAction): boolean => {
+    const heldBecause = (action?: PressAction): HeldPress["because"] | undefined => {
       const { run, sent } = presses;
       const namesIt = action !== undefined && NAMES_THE_VERSION[action];
       if (
@@ -152,18 +189,21 @@ function useItemPresses(item: string, held = false, version?: string | null) {
         sent.item === item &&
         (!namesIt || sent.version === named.current)
       ) {
-        return false;
+        return undefined;
       }
       const now = performance.now();
-      const since = namesIt
-        ? [came.current, freed.current, moved.current]
-        : [came.current, freed.current];
-      if (
-        since.some(({ at, by }) => run !== undefined && run === by && now - at < SECOND_PRESS_MS)
-      ) {
-        return true;
+      const within = ({ at, by }: Seen) =>
+        run !== undefined && run === by && now - at < SECOND_PRESS_MS;
+      if (namesIt && within(moved.current)) return "version";
+      if (within(came.current) || within(freed.current)) return "came";
+      return sent !== undefined && now - sent.at < SECOND_PRESS_MS ? "came" : undefined;
+    };
+    const isSecond = (action?: PressAction): boolean => {
+      const because = heldBecause(action);
+      if (because !== undefined && action !== undefined) {
+        showHeld(presses, { action, because, item });
       }
-      return sent !== undefined && now - sent.at < SECOND_PRESS_MS;
+      return because !== undefined;
     };
     const seen = (mark: Act | undefined): Seen => {
       const { run, sent } = presses;

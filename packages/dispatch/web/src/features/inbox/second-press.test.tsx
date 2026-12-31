@@ -5,7 +5,7 @@ import { type ReactNode, useState } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
-import { useAskSubmitGuard, useItemPress, useNotedPresses } from "./second-press";
+import { useAskSubmitGuard, useHeldPress, useItemPress, useNotedPresses } from "./second-press";
 
 const SPOT = { clientX: 300, clientY: 200 };
 
@@ -24,6 +24,7 @@ function Card({
   version,
 }: Outbox & { askId: string; held?: boolean; version?: string | undefined }): ReactNode {
   const submitGuard = useAskSubmitGuard(askId, held, version);
+  const heldPress = useHeldPress(askId);
   const send = () => {
     sent.push(version === undefined ? askId : `${askId} ${version}`);
     landing.set(askId, submitGuard.release);
@@ -55,6 +56,9 @@ function Card({
       <button onClick={() => submitGuard.guard("ask back", send)} type="button">
         Ask back {askId}
       </button>
+      <output aria-label={`Held ${askId}`}>
+        {heldPress === undefined ? "" : `${heldPress.action} ${heldPress.because}`}
+      </output>
     </>
   );
 }
@@ -163,6 +167,49 @@ test("the second press of a double click never sends the question that took the 
   await tick(60);
   await press("Answer second");
   expect(sent).toEqual(["first", "second"]);
+});
+
+const heldWords = (askId: string) => screen.getByRole("status", { name: `Held ${askId}` });
+
+test("the press that the next question holds back says why until the reader presses elsewhere", async () => {
+  const { sent, show } = onePlace();
+  await press("Answer first");
+  show("second");
+  await tick(300);
+  await press("Answer second");
+  expect(sent).toEqual(["first"]);
+  expect(heldWords("second")).toHaveTextContent("answer came");
+  expect(heldWords("second")).not.toHaveTextContent("first");
+
+  await tick(5_000);
+  expect(heldWords("second")).toHaveTextContent("answer came");
+  await pressBeside(20);
+  expect(heldWords("second").textContent).toBe("");
+});
+
+test("the press that sends after the second takes the held words away", async () => {
+  const { sent, show } = onePlace();
+  await press("Answer first");
+  show("second");
+  await tick(300);
+  await press("Answer second");
+  expect(heldWords("second")).toHaveTextContent("answer came");
+
+  await tick(1_050);
+  await press("Answer second");
+  expect(sent).toEqual(["first", "second"]);
+  expect(heldWords("second").textContent).toBe("");
+});
+
+test("a press held back for a new version says so", async () => {
+  const { name, sent } = onePlace(undefined, "v4");
+  await press("Answer first");
+  await tick(2_000);
+  name("v5");
+  await tick(300);
+  await press("Answer first");
+  expect(sent).toEqual(["first v4"]);
+  expect(heldWords("first")).toHaveTextContent("answer version");
 });
 
 test("a question held when it comes takes no press like the one that sent until a second after its hold ends", async () => {
