@@ -223,9 +223,16 @@ export function deploymentRoles(world: CaseWorld): DeploymentRole[] | undefined 
   return world.moment === "planning" ? world.roles : undefined;
 }
 
-const OLD_PLANS_ROUTE = /^\/api\/v1\/projects\/[^/?]+\/plans(?:\?|$)/;
+const OLD_ROUTES = [
+  {
+    route: /^\/api\/v1\/projects\/[^/?]+\/plans(?:\?|$)/,
+    asker: "dispatch plans",
+    now: "the route under /api/v2",
+  },
+  { route: /^\/api\/v1\/whoami(?:\?|$)/, asker: "the dispatch command", now: "GET /api/v2/me" },
+] as const;
 
-function refineNamedPlans(
+function refineNamedReads(
   kase: { dispatchReads: readonly string[]; world: CaseWorld },
   context: z.RefinementCtx
 ): void {
@@ -234,13 +241,15 @@ function refineNamedPlans(
     [["dispatchReads"], kase.dispatchReads],
     [["world", "dispatch"], overrides],
   ] as const) {
-    const old = reads.find((read) => OLD_PLANS_ROUTE.test(read));
-    if (old !== undefined)
-      context.addIssue({
-        code: "custom",
-        path: [...path],
-        message: `the case names GET ${old}, which dispatch plans no longer asks: change it in the case to the route under /api/v2`,
-      });
+    for (const { route, asker, now } of OLD_ROUTES) {
+      const old = reads.find((read) => route.test(read));
+      if (old !== undefined)
+        context.addIssue({
+          code: "custom",
+          path: [...path],
+          message: `the case names GET ${old}, which ${asker} no longer asks: change it in the case to ${now}`,
+        });
+    }
   }
 }
 
@@ -342,7 +351,7 @@ export const RebuildCase = z
   .superRefine(refineCaseBase)
   .superRefine(refineActs)
   .superRefine(refineSessionEntry)
-  .superRefine(refineNamedPlans)
+  .superRefine(refineNamedReads)
   .superRefine(refineCatchUpPatch);
 export type RebuildCase = z.infer<typeof RebuildCase>;
 
@@ -490,17 +499,19 @@ function refineStagedTask(
     });
 }
 
-function refineCapturedPlans(
+function refineCapturedReads(
   kase: { dispatch: readonly CapturedRead[] },
   context: z.RefinementCtx
 ): void {
-  const old = kase.dispatch.find((read) => OLD_PLANS_ROUTE.test(read.path));
-  if (old !== undefined)
-    context.addIssue({
-      code: "custom",
-      path: ["dispatch"],
-      message: `the case holds the answer of GET ${old.path}, which dispatch plans no longer asks: stage the case again`,
-    });
+  for (const { route, asker } of OLD_ROUTES) {
+    const old = kase.dispatch.find((read) => route.test(read.path));
+    if (old !== undefined)
+      context.addIssue({
+        code: "custom",
+        path: ["dispatch"],
+        message: `the case holds the answer of GET ${old.path}, which ${asker} no longer asks: stage the case again`,
+      });
+  }
 }
 
 export const StagedCase = z
@@ -521,6 +532,6 @@ export const StagedCase = z
   .superRefine(refineActs)
   .superRefine(refineStagedTask)
   .superRefine(refineCatchUpRecord)
-  .superRefine(refineCapturedPlans)
+  .superRefine(refineCapturedReads)
   .superRefine(refineCatchUpPatch);
 export type StagedCase = z.infer<typeof StagedCase>;

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The `dispatch` command asks `GET /api/v2/me` who its credential acts for, and reads and writes a
+  project's spec sources on the `/api/v2` routes of Dispatch, every page of the list. So
+  `dispatch config` now calls `/api/v2` for every setting. What the command prints stays the same,
+  except that `dispatch spec-source` and `dispatch config` name a project that does not exist with
+  `PROJECT_NOT_FOUND`. `dispatch config set` of a spec source to the branch it already has writes
+  nothing.
+time: 2026-12-31T13:00:00Z
+custom:
+  Issue: INFRA-10470
