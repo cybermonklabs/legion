@@ -151,7 +151,7 @@ tool_harness_test(
     ],
 )
 
-tool_harness_test(
+harness_test(
     name = "leak_guard_image_job_test",
     size = "small",
     timeout = "short",
