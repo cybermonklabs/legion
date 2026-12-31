@@ -23,10 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func TaskDependencyContext(ctx context.Context, callerProject string) context.Context {
+func TaskDependencyContext(ctx context.Context, callerProject ProjectTie) context.Context {
 	seen := ReferenceSeen(ctx)
 	return workflowstore.WithDependencyVisibility(ctx, func(project string, private bool) bool {
-		return seen(project) && (!private || callerProject == "" || callerProject == project)
+		return seen(project) && (!private || callerProject.Allows(project))
 	})
 }
 
@@ -44,7 +44,7 @@ func TaskSourceScope(ctx context.Context, q Queryer, writer IssueWriter, issue s
 	if err != nil {
 		return err
 	}
-	if private && writer.CallerProject != "" && writer.CallerProject != project {
+	if private && !writer.CallerProject.Allows(project) {
 		return OutsideProjectScopeError(writer.CallerProject)
 	}
 	return nil
@@ -138,11 +138,14 @@ func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workfl
 			if attribute.Name != "serves" {
 				continue
 			}
-			pointers, err := pmdoc.ParseBlockPointerValue(attribute.Value)
+			pointers, err := pmdoc.ParseTypedBlockPointerValue(block.Type, attribute.Name, attribute.Value)
 			if err != nil {
 				return nil, err
 			}
 			for _, pointer := range pointers {
+				if _, node := pmdoc.RequirementNodeID(pointer); node {
+					continue
+				}
 				ref, ok := text.CanonicalBlockRef(pointer)
 				if !ok {
 					return nil, fmt.Errorf("task %s of the selected plan names a requirement that is no block reference", block.ID)
@@ -417,7 +420,7 @@ func RequireTaskPlanSelection(ctx context.Context, q Queryer, writer IssueWriter
 		return nil
 	}
 	if writer.Caller.ID == architect && writer.Caller.Proven && CredentialProvesSession(writer.Caller) &&
-		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject == held.TeamProject {
+		writer.Credential != nil && writer.Credential.Session == architect && writer.CallerProject.Is(held.TeamProject) {
 		return nil
 	}
 	return errNotPlanArchitect

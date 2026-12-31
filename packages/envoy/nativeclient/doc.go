@@ -40,10 +40,11 @@
 //     no word either, and End and Close wait for it. While
 //     Config.Presence does not return, no heartbeat goes out, and the session soon looks gone.
 //   - It forgets the number that answers gave it when it starts a new Session, which counts from 0.
-//   - It answers a gap that it has shown before with Handled.
-//   - It keeps the last word of each role itself. A Claim for a role that the session holds already brings
-//     no new one.
-//   - It gives End a deadline where its program has to be gone sooner than the session's own bound.
+//   - It answers a gap that it has shown before with Handled, and so a message that cannot be read.
+//   - It keeps the last word of each role itself. The last Claim of a role is answered with a word of its own, also
+//     where the session holds the role already, so a second WordHeld is no new hold: RoleStatus.HeldSince tells that.
+//   - It gives End the time at which its program has to be gone as a deadline. Without one the session
+//     takes its own bound.
 //   - Once it hears WordLost or WordNotAllowed it shows no more of the role's mail, and answers NotNow for
 //     what it has not shown.
 //   - It names the native path for an agent only in a build whose library carries both parts of session
