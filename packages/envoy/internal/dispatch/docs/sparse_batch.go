@@ -144,6 +144,10 @@ func (b *sparseBatch) fillRange(doc *pmdoc.SparseDocument, target pmdoc.Range) e
 	if err != nil {
 		return err
 	}
+	return b.fillBetween(doc, first, last)
+}
+
+func (b *sparseBatch) fillBetween(doc *pmdoc.SparseDocument, first, last int) error {
 	for index := first; index <= last && index < doc.Blocks(); index++ {
 		if _, read := doc.Block(index); read {
 			continue
@@ -346,8 +350,8 @@ func (b *sparseBatch) asStored(doc *pmdoc.SparseDocument, runs []pmdoc.BlockRun)
 	return doc.Replacing(stored), nil
 }
 
-func (b *sparseBatch) tokenWithMarks(visit pmdoc.MarkVisitor) (string, error) {
-	token, err := pmdoc.StreamDocumentTokenAndMarks(b.txn, b.fragment, nil, nil, pmdoc.AnchorMark, visit)
+func (b *sparseBatch) token() (string, error) {
+	token, err := pmdoc.StreamDocumentToken(b.txn, b.fragment, nil, nil)
 	if err != nil {
 		return "", documentSchemaError(err)
 	}

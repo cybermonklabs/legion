@@ -82,33 +82,6 @@ func TestTouchedReadbackLeavesUnalignedKeptBlocksToTheWholeCheck(t *testing.T) {
 	}
 }
 
-func TestTouchedReadbackAcceptsKeptEmptyParagraphWithoutWholeRead(t *testing.T) {
-	t.Parallel()
-	for _, before := range []*Node{
-		{Type: "doc", Children: []*Node{paragraph("")}},
-		{Type: "doc", Children: []*Node{paragraph(""), paragraph("kept")}},
-	} {
-		after := documentAdding(before, paragraph("new"))
-		runs := []BlockRun{{Edit: BlockKept, Blocks: len(before.Children)}, {Edit: BlockInserted, Blocks: 1}}
-		if err := RefuseMisreadWrite(before, after, nil); err != nil {
-			t.Fatalf("%d kept blocks: the fixture needs a write the whole check accepts: %v", len(before.Children), err)
-		}
-		_, _, measured := measuredReadbackLayout(t, before)
-		_, _, carried := partialReadbackLayout(t, before)
-		for _, row := range []struct {
-			name string
-			from *Layout
-		}{
-			{"measured records", measured},
-			{"carried totals", carried},
-		} {
-			if !row.from.WriteReadsBackFromBlocks(WholeDocument(before), WholeDocument(after), runs) {
-				t.Errorf("%d kept blocks, %s: a kept idless empty paragraph needs a whole read-back", len(before.Children), row.name)
-			}
-		}
-	}
-}
-
 func TestTouchedStoredReadbackExcusesAnUnchangedStaleSpread(t *testing.T) {
 	t.Parallel()
 	before, err := Parse("- one\n- two\n\nAfter.\n")

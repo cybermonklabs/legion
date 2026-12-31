@@ -20,20 +20,27 @@ type censusMark struct {
 }
 
 type blockMark struct {
-	ref    MarkRef
+	markKey
+	bytes  uint32
 	opens  bool
 	closes bool
 	split  bool
 }
 
+type markKey struct {
+	ref   MarkRef
+	named bool
+}
+
 type markRuns struct {
 	runs  int
-	at    map[MarkRef]int
+	at    map[markKey]int
 	marks []anchoredRun
 }
 
 type anchoredRun struct {
-	ref         MarkRef
+	markKey
+	bytes       uint32
 	first, last int
 	split       bool
 }
@@ -41,27 +48,31 @@ type anchoredRun struct {
 func (r *markRuns) text(marks []Mark) {
 	r.runs++
 	for _, mark := range marks {
-		id, held := mark.Attrs.ID().Get()
-		if !held || !AnchorMark(mark.Type) {
+		if !AnchorMark(mark.Type) {
 			continue
 		}
-		ref := MarkRef{Type: mark.Type, ID: id}
-		if at, seen := r.at[ref]; seen {
+		id, named := mark.Attrs.ID().Get()
+		key := markKey{ref: MarkRef{Type: mark.Type, ID: id}, named: named}
+		if at, seen := r.at[key]; seen {
 			r.marks[at].split = r.marks[at].split || r.marks[at].last < r.runs-1
 			r.marks[at].last = r.runs
 			continue
 		}
 		if r.at == nil {
-			r.at = make(map[MarkRef]int)
+			r.at = make(map[markKey]int)
 		}
-		r.at[ref] = len(r.marks)
-		r.marks = append(r.marks, anchoredRun{ref: ref, first: r.runs, last: r.runs})
+		r.at[key] = len(r.marks)
+		run := anchoredRun{markKey: key, first: r.runs, last: r.runs}
+		for value := range mark.Strings() {
+			run.bytes += uint32(len(value))
+		}
+		r.marks = append(r.marks, run)
 	}
 }
 
 func (r *markRuns) endBlock(visit func(blockMark)) (text bool) {
 	for _, mark := range r.marks {
-		visit(blockMark{ref: mark.ref, opens: mark.first == 1, closes: mark.last == r.runs, split: mark.split})
+		visit(blockMark{markKey: mark.markKey, bytes: mark.bytes, opens: mark.first == 1, closes: mark.last == r.runs, split: mark.split})
 	}
 	text = r.runs > 0
 	clear(r.at)
@@ -113,13 +124,38 @@ func (d *SparseDocument) AnchorMarkSplits(census BlockIDCensus) map[MarkRef]bool
 		closes bool
 	}
 	splits, lasts := make(map[MarkRef]bool), make(map[MarkRef]place)
-	texts := 0
-	visit := func(mark blockMark) {
+	d.eachAnchorMark(census, func(text int, mark blockMark) {
+		if !mark.named {
+			return
+		}
 		last, seen := lasts[mark.ref]
-		apart := seen && (!last.closes || !mark.opens || last.text != texts-1)
+		apart := seen && (!last.closes || !mark.opens || last.text != text-1)
 		splits[mark.ref] = splits[mark.ref] || mark.split || apart
-		lasts[mark.ref] = place{text: texts, closes: mark.closes}
+		lasts[mark.ref] = place{text: text, closes: mark.closes}
+	})
+	return splits
+}
+
+// AnchorMarkBytes is how many bytes of text the marks of d that anchor a comment, a suggestion or
+// an ask hold in their attributes, each mark once. A block that still stands for a live one is read
+// from census.
+func (d *SparseDocument) AnchorMarkBytes(census BlockIDCensus) int {
+	seen, bytes := make(map[MarkRef]struct{}), 0
+	d.eachAnchorMark(census, func(_ int, mark blockMark) {
+		if _, counted := seen[mark.ref]; !counted {
+			seen[mark.ref] = struct{}{}
+			bytes += int(mark.bytes)
+		}
+	})
+	return bytes
+}
+
+func (d *SparseDocument) eachAnchorMark(census BlockIDCensus, visit func(text int, mark blockMark)) {
+	if d.Blocks() == 0 {
+		return
 	}
+	texts := 0
+	inBlock := func(mark blockMark) { visit(texts, mark) }
 	var runs markRuns
 	for _, block := range d.doc.Children {
 		if live, stands := d.liveIndex(block); stands && live < census.Blocks() {
@@ -127,7 +163,7 @@ func (d *SparseDocument) AnchorMarkSplits(census BlockIDCensus) map[MarkRef]bool
 				continue
 			}
 			for _, mark := range census.marks.marksOf(uint32(live)) {
-				visit(mark.blockMark)
+				inBlock(mark.blockMark)
 			}
 			texts++
 			continue
@@ -138,11 +174,10 @@ func (d *SparseDocument) AnchorMarkSplits(census BlockIDCensus) map[MarkRef]bool
 			}
 			return true
 		})
-		if runs.endBlock(visit) {
+		if runs.endBlock(inBlock) {
 			texts++
 		}
 	}
-	return splits
 }
 
 // PlaceReadMarks is PlaceMarks of the blocks d holds read. A mark that also stands in an unread

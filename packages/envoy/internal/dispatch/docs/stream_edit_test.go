@@ -74,8 +74,7 @@ func batchPreconditionToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, 
 	if err != nil {
 		return "", err
 	}
-	marks, _ := anchorMarkSum()
-	document, err := batch.tokenWithMarks(marks)
+	document, err := batch.token()
 	if err != nil {
 		return "", err
 	}

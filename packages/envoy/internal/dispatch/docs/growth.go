@@ -165,22 +165,6 @@ func anchorText(tree *pmdoc.Node) int {
 	return text
 }
 
-func anchorMarkSum() (pmdoc.MarkVisitor, func() int) {
-	seen := map[string]struct{}{}
-	size := 0
-	return func(markType string, attrs pmdoc.MarkAttrs) {
-		mark := pmdoc.Mark{Type: markType, Attrs: attrs}
-		key := markType + "\x00" + attrs.ID().Value()
-		if _, held := seen[key]; held {
-			return
-		}
-		seen[key] = struct{}{}
-		for value := range mark.Strings() {
-			size += len(value)
-		}
-	}, func() int { return size }
-}
-
 func binarySize(bytes int) string {
 	switch {
 	case bytes%(1<<20) == 0:

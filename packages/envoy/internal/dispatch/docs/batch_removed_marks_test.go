@@ -32,8 +32,7 @@ func underSparseBatch(t *testing.T, tree *pmdoc.Node, use func(sparse *sparseBat
 		if err != nil {
 			return err
 		}
-		marks, _ := anchorMarkSum()
-		before, err := sparse.tokenWithMarks(marks)
+		before, err := sparse.token()
 		if err != nil {
 			return err
 		}
@@ -69,13 +68,13 @@ func TestABatchOverUnreadBlocksRecordsTheMarksItRemovesAsOverAWholeDocument(t *t
 		}, []model.EditOp{{Op: "delete", Block: "a"}}, 0},
 		{"a mark that stands apart in two blocks", []*pmdoc.Node{
 			paragraph("a", text("Alpha", "c1"), text(" ends.")), paragraph("b", text("Bravo.")), paragraph("c", text("Charlie", "c1")),
-		}, []model.EditOp{{Op: "delete", Block: "a"}}, 0},
+		}, []model.EditOp{{Op: "delete", Block: "a"}}, 1},
 		{"a mark in the later of two blocks under one id", []*pmdoc.Node{
 			paragraph("a", text("Alpha.")), paragraph("b", text("Bravo.")), paragraph("a", text("Charlie "), text("marked", "c1"), text(" ends.")), paragraph("d", text("Delta.")),
 		}, []model.EditOp{{Op: "delete", Find: "marked"}}, 1},
-		{"a mark that one operation splits and the next removes", []*pmdoc.Node{
-			paragraph("a", text("Alpha "), text("one two", "c1")), paragraph("b", text("Bravo.")), paragraph("c", text("Charlie.")),
-		}, []model.EditOp{{Op: "replace", Find: "one two", With: "one\n\ntwo"}, {Op: "delete", Find: "Alpha "}}, 1},
+		{"a mark that one operation splits and the next leaves so", []*pmdoc.Node{
+			paragraph("a", text("Alpha "), text("one", "c1")), paragraph("b", text("two", "c1"), text(" Bravo.")), paragraph("c", text("Charlie.")),
+		}, []model.EditOp{{Op: "insert", After: "one", Markdown: "Between."}, {Op: "delete", Find: "Alpha "}}, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

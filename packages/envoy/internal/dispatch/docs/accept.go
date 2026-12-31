@@ -55,7 +55,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 			return nil, err
 		}
 	}
-	next = settleAccepted(valid, next, found, with, nil)
+	next = pmdoc.AgreeWithReadBack(valid.Node(), next, found.first, found.lastAfter(len(next.Children)), with != "", nil)
 	if err := refuseCodePipeInTableCell(pmdoc.WholeDocument(tree), pmdoc.WholeDocument(next), found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
 		return nil, err
 	}
@@ -94,10 +94,6 @@ func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, wi
 		"replace_with %q replaces part of the link %q, which is written as its own text, so accepting it would leave a link that shows one address and goes to another; reject the suggestion, or reply asking for a suggestion over the whole link (%q)",
 		with, link.Text, link.Text,
 	)}
-}
-
-func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, kept *pmdoc.WrittenReadBack) *pmdoc.Node {
-	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(len(after.Children)), with != "", kept)
 }
 
 func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmdoc.Range) string {

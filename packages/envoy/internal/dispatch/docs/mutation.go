@@ -2447,8 +2447,8 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 		}
 	}
 	judgment.before = sparse.markdown
-	beforeMarks, beforeSum := anchorMarkSum()
-	before, err := sparse.tokenWithMarks(beforeMarks)
+	marksBefore := sparse.doc.AnchorMarkBytes(sparse.census)
+	before, err := sparse.token()
 	if err != nil {
 		return writtenOperation{}, err
 	}
@@ -2475,6 +2475,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 			return writtenOperation{}, err
 		}
 	}
+	var started *layoutRendering
 	if layout == nil {
 		if err := sparse.fillAll(); err != nil {
 			return writtenOperation{}, err
@@ -2486,11 +2487,13 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 		_, cause := write.spliceInto()
 		done := write.wholeRenderAt("batch rendering", cause)
 		write.countWholeRender()
-		sparse.markdown, _, sparse.layout, err = documentRenderingWithLayout(whole)
+		var offsets []pmdoc.BlockOffset
+		sparse.markdown, offsets, sparse.layout, err = documentRenderingWithLayout(whole)
 		done()
 		if err != nil {
 			return writtenOperation{}, err
 		}
+		started = layoutRenderingWith(sparse.layout.Schema(), sparse.markdown, offsets, sparse.layout)
 		if err := measuredEditRendering(sparse.doc, sparse.markdown, sparse.layout); err != nil {
 			return writtenOperation{}, err
 		}
@@ -2578,8 +2581,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	if batch.tree, err = sparse.asStored(batch.tree, runs); err != nil {
 		return writtenOperation{}, err
 	}
-	afterMarks, afterSum := anchorMarkSum()
-	after, err := sparse.tokenWithMarks(afterMarks)
+	after, err := sparse.token()
 	if err != nil {
 		return writtenOperation{}, err
 	}
@@ -2595,6 +2597,9 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 		return writtenOperation{unchanged: true}, nil
 	}
 	held, missing := write.spliceInto()
+	if started != nil {
+		held = started
+	}
 	rendered, cause := spliceWritten(held, missing, sparse, batch.tree)
 	if rendered == nil {
 		if err := sparse.fillAll(); err != nil {
@@ -2620,7 +2625,7 @@ func (s *Service) runEditBatch(ctx context.Context, artifactID string, txn *crdt
 	judgment.batch, judgment.valid = batch, valid
 	judgment.before, judgment.from = sparse.markdown, sparse.layout
 	judgment.written, judgment.stamped, judgment.outsideSchema = *rendered, stamped, outsideSchema
-	judgment.anchors = anchorWatch{beforeSum: beforeSum(), afterSum: afterSum(), summed: true}
+	judgment.anchors = anchorWatch{beforeSum: marksBefore, afterSum: batch.tree.AnchorMarkBytes(sparse.census), summed: true}
 	prior := sparse.doc
 	switch {
 	case outsideSchema:

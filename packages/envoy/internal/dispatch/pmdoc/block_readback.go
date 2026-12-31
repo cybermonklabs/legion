@@ -33,7 +33,6 @@ func (l *Layout) keptMeasurements(runs []BlockRun) (blockTotals, bool) {
 		return blockTotals{
 			spanless: totals.ReadSpanless, written: totals.ReadWritten,
 			unrenderable: totals.Unrenderable, refused: totals.NotReadingBack,
-			unaligned: totals.Unaligned,
 		}, true
 	}
 	if !l.BlocksMeasured() {
@@ -70,8 +69,7 @@ func (l *Layout) WriteReadsBackFromBlocks(beforeDoc, afterDoc *SparseDocument, r
 		return false
 	}
 	kept, ok := l.keptMeasurements(runs)
-	soleEmpty := len(l.ends) == 1 && l.flags[0]&blockEmptyParagraph != 0
-	if !ok || kept.unrenderable != 0 || kept.unaligned != 0 && !soleEmpty {
+	if !ok || kept.unrenderable != 0 {
 		return false
 	}
 	unrenderable, spanless := int64(0), int64(0)

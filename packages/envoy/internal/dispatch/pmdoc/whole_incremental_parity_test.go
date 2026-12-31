@@ -482,18 +482,23 @@ type sparseParityValid struct {
 }
 
 func (v sparseParityValid) move(id string, target Range, after bool) (*SparseDocument, error) {
-	out, err := v.MoveBlock(id, target, after, nil)
-	if !errors.Is(err, ErrStandIn) {
+	out, first, last, err := v.MoveBlock(id, target, after)
+	if err != nil || last < first {
 		return out, err
+	}
+	read := v.side.read(out)
+	for index := first; index <= last; index++ {
+		if _, err := read(index); err != nil {
+			return nil, err
+		}
+	}
+	if agreed, decided := v.side.layout.AgreeWithReadBackFromBlocks(v.Document(), out, first, last, false); decided {
+		return agreed, nil
 	}
 	if err := v.side.fillAll(); err != nil {
 		return nil, err
 	}
-	valid, err := v.side.layout.ValidateSparseDocument(v.side.doc, "MoveBlock")
-	if err != nil {
-		return nil, err
-	}
-	return valid.MoveBlock(id, target, after, nil)
+	return out.derived(AgreeWithReadBack(v.Document().node(), out.node(), first, last, false, nil)), nil
 }
 
 func parityToken(tree *Node) (string, error) {

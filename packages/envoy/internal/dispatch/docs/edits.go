@@ -2039,8 +2039,25 @@ func (t *batchTree) blockTokens() (treeTokens, error) {
 }
 
 func (t *batchTree) agreeWithReadBack(before pmdoc.ValidSparseDocument, after *pmdoc.SparseDocument, found matchBlocks, with string, kept *pmdoc.WrittenReadBack) *pmdoc.SparseDocument {
+	return t.agreeBetween(before, after, found.first, found.lastAfter(after.Blocks()), with != "", kept)
+}
+
+func (t *batchTree) moveBlock(before pmdoc.ValidSparseDocument, id string, target pmdoc.Range, after bool, kept *pmdoc.WrittenReadBack) (*pmdoc.SparseDocument, error) {
+	moved, first, last, err := before.MoveBlock(id, target, after)
+	if err != nil || last < first {
+		return moved, err
+	}
 	if t.sparse != nil {
-		if out, decided := t.sparse.layout.AgreeWithReadBackFromBlocks(before.Document(), after, found.first, found.lastAfter(after.Blocks()), with != ""); decided {
+		if err := t.sparse.fillBetween(moved, first, last); err != nil {
+			return nil, err
+		}
+	}
+	return t.agreeBetween(before, moved, first, last, false, kept), nil
+}
+
+func (t *batchTree) agreeBetween(before pmdoc.ValidSparseDocument, after *pmdoc.SparseDocument, first, last int, halves bool, kept *pmdoc.WrittenReadBack) *pmdoc.SparseDocument {
+	if t.sparse != nil {
+		if out, decided := t.sparse.layout.AgreeWithReadBackFromBlocks(before.Document(), after, first, last, halves); decided {
 			return out
 		}
 		if err := t.sparse.fillAll(); err != nil {
@@ -2057,7 +2074,7 @@ func (t *batchTree) agreeWithReadBack(before pmdoc.ValidSparseDocument, after *p
 	if err != nil {
 		return after
 	}
-	return pmdoc.WholeDocument(settleAccepted(wholeBefore, wholeAfter, found, with, kept))
+	return pmdoc.WholeDocument(pmdoc.AgreeWithReadBack(wholeBefore.Node(), wholeAfter, first, last, halves, kept))
 }
 
 func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidator, before string, working stillWorking) (editBatch, error) {
@@ -2738,7 +2755,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 		var out *pmdoc.SparseDocument
 		if err == nil {
 			if err = tree.needBlock(op.Block, false); err == nil {
-				out, err = valid.MoveBlock(op.Block, target, after, kept)
+				out, err = tree.moveBlock(valid, op.Block, target, after, kept)
 			}
 		}
 		err = blockNotFound(tree, op, "block", op.Block, err)

@@ -18,6 +18,24 @@ func anchorSplitsOf(tree *Node) map[MarkRef]bool {
 	return splits
 }
 
+func anchorBytesOf(tree *Node) int {
+	seen, bytes := map[MarkRef]bool{}, 0
+	Walk(tree, func(node *Node) bool {
+		for _, mark := range node.Marks {
+			ref := MarkRef{Type: mark.Type, ID: mark.Attrs.ID().Value()}
+			if !AnchorMark(mark.Type) || seen[ref] {
+				continue
+			}
+			seen[ref] = true
+			for value := range mark.Strings() {
+				bytes += len(value)
+			}
+		}
+		return true
+	})
+	return bytes
+}
+
 func TestTheMarksOfASparseDocumentAreTheWholeTreesMarks(t *testing.T) {
 	t.Parallel()
 	ids := []string{"one", "two", "three", "four"}
@@ -25,6 +43,14 @@ func TestTheMarksOfASparseDocumentAreTheWholeTreesMarks(t *testing.T) {
 	seen := map[string]int{}
 	for number := range 400 {
 		tree := randomMarkedDocument(random, ids)
+		Walk(tree, func(node *Node) bool {
+			if node.Type == "text" && random.IntN(5) == 0 {
+				author := []string{"alice", "bartholomew"}[random.IntN(2)]
+				node.Marks = append(node.Marks, Mark{Type: "dispatchAsk", Attrs: decodeMarkAttrs("dispatchAsk", map[string]any{"by": author}, false)})
+				seen["without an id"]++
+			}
+			return true
+		})
 		doc, fragment, live := writeLiveDocument(t, tree)
 		var census BlockIDCensus
 		var bounds []Range
@@ -44,6 +70,9 @@ func TestTheMarksOfASparseDocumentAreTheWholeTreesMarks(t *testing.T) {
 		}
 		requireAnchorSplits := func(what string, got *SparseDocument, want *Node) {
 			t.Helper()
+			if bytes, whole := got.AnchorMarkBytes(census), anchorBytesOf(want); bytes != whole {
+				t.Fatalf("document %d, %s: the sparse document's marks hold %d bytes, want %d", number, what, bytes, whole)
+			}
 			splits, whole := got.AnchorMarkSplits(census), anchorSplitsOf(want)
 			if len(splits) == 0 && len(whole) == 0 {
 				return
@@ -120,7 +149,7 @@ func TestTheMarksOfASparseDocumentAreTheWholeTreesMarks(t *testing.T) {
 			}
 		}
 	}
-	for _, kind := range []string{"split", "in one piece", "removed", "removed from a later holder of its id"} {
+	for _, kind := range []string{"split", "in one piece", "removed", "removed from a later holder of its id", "without an id"} {
 		if seen[kind] == 0 {
 			t.Errorf("no document holds a mark %s, so the comparison says nothing of one", kind)
 		}
