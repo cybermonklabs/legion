@@ -155,8 +155,10 @@ func TestAWriteStoresNoNewPicturesLinkAndLosesNone(t *testing.T) {
 	t.Run("an edit that also deletes content the strict reader refuses", func(t *testing.T) {
 		before := "Before " + linked + " after.\n\nBeside the embed.\n\nThe end.\n"
 		artifactID := newDocument(t, before)
-		seedServiceText(t, service, artifactID, before)
+		service := newTestServiceOnTo(t, database, slog.New(slog.DiscardHandler))
+		service.settle = time.Hour
 		holdRoomsResident(t, service)
+		seedServiceText(t, service, artifactID, before)
 		warmRooms(t, service, []string{artifactID})
 		readPointGuardBrowserWrites(t, service, artifactID, "Beside the embed.", func(txn *crdt.Transaction, run *crdt.YXmlText) {
 			run.InsertEmbed(txn, 0, "an embedded string", nil)
