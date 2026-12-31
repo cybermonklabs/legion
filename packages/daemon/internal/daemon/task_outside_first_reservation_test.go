@@ -332,8 +332,8 @@ func serveOutsideResumeTeam(t *testing.T, w http.ResponseWriter, r *http.Request
 		history = history[:2]
 	}
 	switch r.Method + " " + r.URL.Path {
-	case "GET /api/v1/issues":
-		writeOutsideTaskTestJSON(t, w, []dispatch.IssueSummary{})
+	case "GET /api/v2/issues":
+		writeOutsideTaskTestJSON(t, w, dispatchtest.Page(r.URL.Query(), []any{}))
 	case "GET /api/v2/issues/" + custodyTestIssue + "/events":
 		query := r.URL.Query()
 		after, err := strconv.Atoi(cmp.Or(query.Get("after"), "0"))

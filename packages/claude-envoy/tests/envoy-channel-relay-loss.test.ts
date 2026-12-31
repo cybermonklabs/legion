@@ -218,6 +218,12 @@ test("a connection closed for good between a /clear's deregistration and its reg
   }
   const reopened = Promise.withResolvers<void>()
   const registered: string[] = []
+  const stores = new Map<string, SavingStore>()
+  const storeOf = (sessionId: string): SavingStore => {
+    const store = stores.get(sessionId) ?? new SavingStore(sessionId, true)
+    stores.set(sessionId, store)
+    return store
+  }
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
       connection: first,
@@ -225,6 +231,10 @@ test("a connection closed for good between a /clear's deregistration and its reg
       notifier,
       heartbeatMs: 25,
       handoffPid: 779,
+      hostRecords: {
+        file: (sessionId) => join(directory, `${sessionId}.records`),
+        open: (request) => storeOf(request.binding.sessionId).open(request),
+      },
       reopen: async () => {
         await reopened.promise
         return { connection: second, followSession: follow(second, "second") }
