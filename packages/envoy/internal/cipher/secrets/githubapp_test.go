@@ -356,7 +356,7 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 		"GitHub's secondary rate limit, 403":            {github(secondary), value, "upstream", "a rate limit; retry after 60s", 1, "secondary"},
 		"GitHub's secondary rate limit naming its wait": {github(named), value, "upstream", "a rate limit; retry after 120s", 1, "secondary"},
 		"GitHub's 403 naming only its wait":             {github(forbiddenWaits), value, "upstream", "a rate limit; retry after 120s", 1, "secondary"},
-		"GitHub's 422 naming only its wait":             {github(unprocessableWaits), value, "upstream", "a rate limit; retry after 120s", 1, "secondary"},
+		"GitHub's 422 naming only its wait":             {github(unprocessableWaits), value, "upstream", "a rate limit; retry after 120s", 1, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logs logtest.Buffer
@@ -579,19 +579,15 @@ func TestEachNonRateRefusalOfTheBrokerWritesARecordOfItsKind(t *testing.T) {
 // githubrate.LogRefusal writes. A primary 403
 // (X-RateLimit-Remaining 0, "API rate limit exceeded") and a secondary 403 (Retry-After, "You have
 // exceeded a secondary rate limit") are counted rate_limited and retried after their wait, and a
-// 429 that names nothing is counted rate_limited, since a 429 is always a refusal. A 422 is read by
-// the same rule, a rate refusal only on rate evidence: a 422 with X-RateLimit-Remaining 0 is
-// counted rate_limited, retried after its wait, and writes one github_quota_refusal line of class
-// primary; a 422 of a validation failure with requests remaining is counted refused, makes no
-// second attempt, fails the mint as the scope's refusal (narrowing), and writes no line. A 403 of
+// 429 that names nothing is counted rate_limited, since a 429 is always a refusal. A 403 of
 // GitHub's abuse wording, or of its hyphenated "secondary rate-limit", with no
 // X-RateLimit-Remaining 0 and no Retry-After writes one github_quota_refusal line of class
 // secondary, but it is no rate limit of the mint, as before the rule, since the mint's own reading
 // names none in it: it is counted refused, makes no second attempt and fails the mint as refused,
 // where a rate limit would fail it upstream, which the Airlock answers 503 (may retry). Google's
 // answers keep Google's rule (X-RateLimit-Remaining 0 is a rate limit there, a Retry-After alone is
-// none), and the Kubernetes API's keep its own (a 429 alone). The named reverts:
-// secrets-mint-classifier-reads-headers-first and githubrate-rule-drops-the-422-branch.
+// none), and the Kubernetes API's keep its own (a 429 alone). The named revert:
+// secrets-mint-classifier-reads-headers-first.
 func TestAGitHubRefusalOfNoRateIsNoRateLimitOfTheMint(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -604,7 +600,6 @@ func TestAGitHubRefusalOfNoRateIsNoRateLimitOfTheMint(t *testing.T) {
 		header.Set("X-Github-Request-Id", "F00D:1:2:3")
 		return reply{status: status, header: header, body: body}
 	}
-	const validation = `{"message":"Validation Failed","errors":[{"resource":"Issue","code":"invalid","field":"title"}],"documentation_url":"https://docs.github.com/rest/apps/apps#create-an-installation-access-token-for-an-app","status":"422"}`
 	noneLeft := func(now time.Time) http.Header {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(time.Second).Unix(), 10)}}
 	}
@@ -640,13 +635,6 @@ func TestAGitHubRefusalOfNoRateIsNoRateLimitOfTheMint(t *testing.T) {
 		{"a 429 that names nothing", func(time.Time) []reply {
 			return []reply{installed, answer(http.StatusTooManyRequests, http.Header{}, `{"message":"no"}`)}
 		}, []string{`outcome="rate_limited",attempt="1"} 1`}, 1, "upstream", []string{"unclassified"}, nil},
-		{"a 422 with none remaining, then a token", func(now time.Time) []reply {
-			return []reply{installed, answer(http.StatusUnprocessableEntity, noneLeft(now), `{"message":"Validation Failed"}`), tokenMinted}
-		}, []string{`outcome="rate_limited",attempt="1"} 1`, `outcome="ok",attempt="2"} 1`}, 2, "", []string{"primary"}, nil},
-		{"a 422 of a validation failure", func(time.Time) []reply {
-			refused := answer(http.StatusUnprocessableEntity, http.Header{"X-Ratelimit-Remaining": {"4000"}}, validation)
-			return []reply{installed, refused, refused, refused}
-		}, []string{`outcome="refused",attempt="1"} 1`, `outcome="rate_limited",attempt="1"} 0`, `outcome="ok",attempt="1"} 1`}, 1, "narrowing", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs logtest.Buffer

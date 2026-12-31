@@ -185,26 +185,6 @@ func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request, refusal []byt
 
 const ghRefusalBound = 64 << 10
 
-// ghReadRefusal reads the body of a dispatch GitHub refused with 422 up to ghRefusalBound, before
-// the relay sends anything more for the call. A body that ends within the bound is read to its end
-// and closed, so the quota observer writes the 422's receipt now, and response.Body then gives the
-// same bytes again. A longer body, or one whose read fails, passes on as it came, the bytes read
-// first; the refusal rule does not read a body past that bound, and the receipt of such a body
-// comes when the relay closes it.
-func ghReadRefusal(response *http.Response) []byte {
-	read, err := io.ReadAll(io.LimitReader(response.Body, ghRefusalBound+1))
-	if err == nil && len(read) <= ghRefusalBound {
-		response.Body.Close()
-		response.Body = io.NopCloser(bytes.NewReader(read))
-		return read
-	}
-	response.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(read), response.Body), response.Body}
-	return read
-}
-
 const ghUnknownDispatchText = "legion gh: GitHub refused this dispatch with 422 (%s), where the relay had added a request_id input, " +
 	"so the relay sent it again as written, without request_id, and %s. Its outcome is unknown: a run may have started. " +
 	"Check gh run list --workflow <w> --event workflow_dispatch, with <w> the workflow you dispatched, before you dispatch it again."

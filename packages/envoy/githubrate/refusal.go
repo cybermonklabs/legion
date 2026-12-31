@@ -46,33 +46,14 @@ var (
 	}
 )
 
-// submittedTooQuickly is the message of GitHub's limit on content creation, a secondary limit it
-// answers with a 422 (POLL efb4438d): an error's message in the 422's "Validation Failed" envelope,
-// or the end of a top-level one, as in "Could not clone: was submitted too quickly".
-const submittedTooQuickly = "was submitted too quickly"
-
-// isSubmittedTooQuickly is whether message says it was submitted too quickly: it ends, once trimmed
-// of its space and its final periods, with submittedTooQuickly as words of their own, in any case.
-func isSubmittedTooQuickly(message string) bool {
-	message = strings.TrimRight(strings.TrimSpace(message), ".")
-	cut := len(message) - len(submittedTooQuickly)
-	if cut < 0 || !strings.EqualFold(message[cut:], submittedTooQuickly) {
-		return false
-	}
-	return cut == 0 || message[cut-1] == ' '
-}
-
 // ruleBody is what the rule read of a body: whether it read GitHub's envelope whole (read), the
-// highest rate limit its messages name (said), the kind of the first top-level message that is a
-// non-rate one (topNonRate): a REST envelope's message, never an error of
-// an errors array, since GitHub's documented exclusion is of the top-level message (rule (A)),
-// empty for none; and whether a message, the top-level one or an error's, says it was submitted too
-// quickly (quick), which ruleKind reads as the secondary limit on a 422 alone.
+// highest rate limit its messages name (said), and the kind of the first top-level message that is
+// a non-rate one (topNonRate): a REST envelope's message, never an error of an errors array, since
+// GitHub's documented exclusion is of the top-level message (rule (A)), empty for none.
 type ruleBody struct {
 	read       bool
 	said       LimitKind
 	topNonRate string
-	quick      bool
 }
 
 func (b *ruleBody) note(errorType, message string) {
@@ -83,7 +64,6 @@ func (b *ruleBody) note(errorType, message string) {
 	if saidRank(said) > saidRank(b.said) {
 		b.said = said
 	}
-	b.quick = b.quick || isSubmittedTooQuickly(message)
 }
 
 func saidRank(kind LimitKind) int {
@@ -132,25 +112,16 @@ func ruleHeaders(header http.Header) LimitKind {
 // refusal, whatever its headers name, unless its body carries rate evidence (said: a documented
 // rate message, the top-level one or an error's, or an error typed RATE_LIMITED), which wins, as on
 // main (POLL 64d65476: the tie goes to counting). Rule (A) counts those messages on a 403 alone and
-// from its top-level message alone: an error's non-rate message changes nothing, and a 422 of one
-// is read as any 422. Else a 429 or a 403 is a refusal; a 422 is one only on rate evidence; a
-// query's 200 is one when its errors name a limit, whatever other error is beside it; and any other
-// answer is none. A refusal's kind is primary for X-RateLimit-Remaining 0, else secondary for any
-// Retry-After, else the limit its messages name, else unclassified. On a 422 alone, a message that
-// says it was submitted too quickly (quick) names the secondary limit (POLL efb4438d).
+// from its top-level message alone: an error's non-rate message changes nothing. Else a 429 or a
+// 403 is a refusal; a query's 200 is one when its errors name a limit, whatever other error is
+// beside it; and any other answer is none. A refusal's kind is primary for X-RateLimit-Remaining
+// 0, else secondary for any Retry-After, else the limit its messages name, else unclassified.
 func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
-	if status == http.StatusUnprocessableEntity && body.read && body.quick {
-		body.said = SecondaryLimit
-	}
 	if body.read && body.topNonRate != "" && body.said == NoLimit && status == http.StatusForbidden {
 		return NoLimit
 	}
 	switch status {
 	case http.StatusTooManyRequests, http.StatusForbidden:
-	case http.StatusUnprocessableEntity:
-		if ruleHeaders(header) == NoLimit && (!body.read || body.said != PrimaryLimit && body.said != SecondaryLimit) {
-			return NoLimit
-		}
 	case http.StatusOK:
 		if !body.read || body.said == NoLimit {
 			return NoLimit
@@ -289,8 +260,8 @@ func readRefusal(response *http.Response, graphQL bool, finish func(ruleReading)
 	readRuleAnswer(response, false, decodeRuleBody, finish)
 }
 
-// readRuleAnswer reads one of GitHub's answers by the rule as its body passes: the body of a 403, a
-// 422 or a 429, or of a query's 200 (query), with decode, the reader of that body's form
+// readRuleAnswer reads one of GitHub's answers by the rule as its body passes: the body of a 403 or
+// a 429, or of a query's 200 (query), with decode, the reader of that body's form
 // (decodeRuleBody, readGraphQLRule). A 401 refuses the credential whatever its body
 // says, so its body is left unread and the reading names NonRateUnauthorized. Any other answer
 // refused nothing, and its body is left as it was, unread.
@@ -353,22 +324,19 @@ type AnswerReading struct {
 // one of GitHub's non-rate messages (nonRateMessages: a missing permission, SAML enforcement, an IP
 // allow list, a suspended installation) is no rate refusal, whatever its headers name, unless its
 // body carries rate evidence: a documented rate message, the top-level one or an error's, or an
-// error typed RATE_LIMITED, which wins. Else a 429 and a 403 are always a refusal; a 422 is one
-// only on rate evidence, whatever its message: X-RateLimit-Remaining 0, any Retry-After, or a
-// documented rate message in its body (on a 422, "was submitted too quickly", GitHub's limit on
-// content creation, is a secondary one), so a 422 of a validation failure is none; a GraphQL
+// error typed RATE_LIMITED, which wins. Else a 429 and a 403 are always a refusal; a GraphQL
 // query's 200 (graphQL) is one when the errors of its body name a rate limit, by type RATE_LIMITED
 // or by a documented rate message, whatever other error is beside it. A refusal's kind is primary
 // for X-RateLimit-Remaining 0, else secondary for any Retry-After, else the limit its body's
 // documented rate message names ("API rate limit exceeded" or "API rate limit already exceeded"
 // primary, "You have exceeded a secondary rate limit" or "You have triggered an abuse detection
 // mechanism" secondary), else unclassified. The body is read to the inspection limit (64 KiB of a
-// 403's, a 422's or a 429's body; for a query's 200, the bound the quota observer's GraphQL reader
+// 403's or a 429's body; for a query's 200, the bound the quota observer's GraphQL reader
 // keeps); a body that is cut off, passes that limit or has an encoding the reader does not read is
-// left to the headers, and the reading names that gap: for a 422 whose headers name no limit, a gap
-// of no class. A 401, and a 403 of a non-rate message, refuse for no rate: the reading names no
-// class and no gap, and a 403's kind is its top-level message's where that is a non-rate one
-// (NonRate). Any other answer's body is returned as it was, and its reading names neither.
+// left to the headers, and the reading names that gap. A 401, and a 403 of a non-rate message,
+// refuse for no rate: the reading names no class and no gap, and a 403's kind is its top-level
+// message's where that is a non-rate one (NonRate). Any other answer's body is returned as it
+// was, and its reading names neither.
 func ReadAnswer(status int, header http.Header, body io.ReadCloser, graphQL bool) (io.ReadCloser, *AnswerReading) {
 	reading := &AnswerReading{status: status, header: header}
 	response := &http.Response{StatusCode: status, Header: header, Body: body}

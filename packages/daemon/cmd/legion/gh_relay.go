@@ -290,14 +290,10 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		panic(http.ErrAbortHandler)
 	}
 	if write.refusedForKey(response.StatusCode) {
-		// The quota observer writes a 422's receipt when its body ends or is closed, since
-		// githubrate reads a 422 by the refusal rule as its body passes. So the relay reads the
-		// refusal before it sends anything more for this call (staleKey's read of the workflow,
-		// then refused's send without the key), and the 422's receipt comes before theirs.
-		refusal := ghReadRefusal(response)
 		if stale, shown := write.staleKey(r, upstream); stale {
+			refusal, _ := io.ReadAll(io.LimitReader(response.Body, ghRefusalBound))
 			response.Body.Close()
-			response = write.refused(r, upstream, refusal[:min(len(refusal), ghRefusalBound)], shown)
+			response = write.refused(r, upstream, refusal, shown)
 		}
 	}
 	defer response.Body.Close()

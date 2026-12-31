@@ -573,7 +573,7 @@ keyed-write answers. `msg: "legion_gh_quota_response"` carries
 `msg: "github_quota_refusal"` instead, adds `class` (`primary`, `secondary` or `unclassified`) and may carry
 GitHub's request ID as `request_id`. A refusal with incomplete budget headers omits the whole tuple.
 The relay reads each answer by the refusal rule that Dispatch, the broker and the airlock use: a
-401, 403, 422 or 429, and an HTTP 200 GraphQL response whose top-level `errors` name a rate limit
+401, 403 or 429, and an HTTP 200 GraphQL response whose top-level `errors` name a rate limit
 (GitHub's `RATE_LIMITED` type or a documented rate-limit message). A refusal of no rate, a 401 or
 a 403 of one of GitHub's non-rate messages such as an ordinary permission denial, is not a
 rate-limit refusal. For it the relay writes `msg: "github_quota_non_rate_refusal"` with

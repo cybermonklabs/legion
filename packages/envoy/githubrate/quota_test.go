@@ -77,12 +77,12 @@ func TestGitHubQuotaConcurrentResetWindows(t *testing.T) {
 // secondary; a documented non-rate 403 (a permission, SAML enforcement, an IP allow list, a
 // suspended installation) is no rate refusal and names its kind, whatever its headers name, unless
 // its body carries rate evidence, which wins (POLL 64d65476); a 401 is no rate refusal and names
-// unauthorized; a 422 is a refusal only on rate evidence; a body the rule cannot read whole is the
-// rule's gap, unclassified where the headers name no limit; and a query's 200 is read by its errors
-// and its headers. The relay writes a rate refusal from Kind alone, so a non-rate row's Kind is
-// NoLimit. The controls: a secondary 403 with Retry-After is secondary, a query's 200 typed
-// RATE_LIMITED is primary, a 422 of a validation failure is none, and a query's 200 cut off is a
-// gap, under both readers. Each answer is observed once, and its body passes on unchanged.
+// unauthorized; a body the rule cannot read whole is the rule's gap, unclassified where the
+// headers name no limit; and a query's 200 is read by its errors and its headers. The relay writes
+// a rate refusal from Kind alone, so a non-rate row's Kind is NoLimit. The controls: a secondary
+// 403 with Retry-After is secondary, a query's 200 typed RATE_LIMITED is primary, and a query's
+// 200 cut off is a gap, under both readers. Each answer is observed once, and its body passes on
+// unchanged.
 //
 // The named revert: githubrate-old-relay-reads-by-its-own-classifier.
 func TestTheOldRelaysObserverReadsByTheRefusalRule(t *testing.T) {
@@ -137,9 +137,6 @@ func TestTheOldRelaysObserverReadsByTheRefusalRule(t *testing.T) {
 		{"a permission's 403 whose errors name the secondary limit, with Retry-After 60", false, http.StatusForbidden, retryAfter("60"),
 			`{"message":"Resource not accessible by integration","errors":[{"message":"You have exceeded a secondary rate limit."}]}`, SecondaryLimit, "", true},
 		{"a 401 with no request remaining", false, http.StatusUnauthorized, spent, badCredentials, NoLimit, NonRateUnauthorized, true},
-		{"a 422 of a validation failure with Retry-After 60", false, http.StatusUnprocessableEntity, retryAfter("60"), ruleValidation, SecondaryLimit, "", true},
-		{"a 422 of a validation failure with no request remaining", false, http.StatusUnprocessableEntity, spent, ruleValidation, PrimaryLimit, "", true},
-		{"a 422 of a validation failure", false, http.StatusUnprocessableEntity, remaining, ruleValidation, NoLimit, "", true},
 		{"a headerless 403 whose body passes the inspection limit", false, http.StatusForbidden, headerless, padded, UnclassifiedLimit, "", false},
 		{"a headerless 403 of a body in an encoding the rule does not read", false, http.StatusForbidden, http.Header{"Content-Encoding": {"br"}},
 			secondaryLimit, UnclassifiedLimit, "", false},
@@ -541,110 +538,6 @@ func TestACountedRateLimitReadsRefusalIsReadByTheRule(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestAGitHub422IsARateRefusalOnlyOnItsRateEvidence: GitHub answers a call 422, the status of a
-// request it could not process, which it also gives a call it refuses for a rate. The refusal rule
-// reads a 422 by the rate evidence it reads a 403's by: X-RateLimit-Remaining 0 is a primary
-// refusal, else a Retry-After a secondary one, else a message that names a limit names it. Such a
-// 422 writes one github_quota_refusal of its class, from LogRefusal and from the counter's
-// observer alike. The counter holds the rate readings for none of them, as on main: only a 403 or a
-// 429, the statuses GitHub documents a secondary limit with, holds them, and a 403 of the same
-// headers and body holds them for its Retry-After, or a minute for a secondary message or a
-// primary refusal that names no reset. A 422 of a validation failure, with requests remaining and no
-// Retry-After, is no refusal: it writes no line (no rate refusal, no non-rate refusal, no gap) and
-// holds nothing. The named revert: githubrate-rule-drops-the-422-branch.
-func TestAGitHub422IsARateRefusalOnlyOnItsRateEvidence(t *testing.T) {
-	t.Parallel()
-	now := time.Unix(1_900_000_000, 0)
-	untimed := &slog.HandlerOptions{ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
-		if a.Key == slog.TimeKey && len(groups) == 0 {
-			return slog.Attr{}
-		}
-		return a
-	}}
-	answered := func(pairs ...string) http.Header {
-		header := http.Header{"X-Ratelimit-Resource": {"core"}, "X-Github-Request-Id": {"F00D:1:2:3"}}
-		for i := 0; i+1 < len(pairs); i += 2 {
-			header.Set(pairs[i], pairs[i+1])
-		}
-		return header
-	}
-	const validation = `{"message":"Validation Failed","errors":[{"resource":"Issue","code":"invalid","field":"title"}],"documentation_url":"https://docs.github.com/rest/issues/issues#create-an-issue"}`
-	for _, row := range []struct {
-		name   string
-		header http.Header
-		body   string
-		class  string
-		hold   time.Duration
-	}{
-		{"a 422 with no request remaining", answered("X-Ratelimit-Remaining", "0"), validation, "primary", time.Minute},
-		{"a 422 with Retry-After", answered("Retry-After", "120", "X-Ratelimit-Remaining", "4000"), validation, "secondary", 2 * time.Minute},
-		{"a 422 naming the secondary limit", answered("X-Ratelimit-Remaining", "4000"),
-			`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, "secondary", time.Minute},
-		{"a 422 of a validation failure", answered("X-Ratelimit-Remaining", "4000"), validation, "", 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			var lines []string
-			if row.class != "" {
-				lines = []string{QuotaRefusalMsg}
-			}
-			var logged bytes.Buffer
-			LogRefusal(slog.New(slog.NewJSONHandler(&logged, untimed)), "101", "4242", "/repos/acme/widgets/issues", http.StatusUnprocessableEntity, row.header, []byte(row.body), true, now)
-			if written := refusalLines(t, logged.String(), row.class); !slices.Equal(written, lines) {
-				t.Errorf("LogRefusal wrote the lines %v; want %v:\n%s", written, lines, logged.String())
-			}
-			holds := map[int]time.Duration{}
-			for _, status := range []int{http.StatusUnprocessableEntity, http.StatusForbidden} {
-				url := refusingServer(t, status, row.header, row.body)
-				counter := NewCounterWithClock(func() time.Time { return now })
-				var observed bytes.Buffer
-				counter.quota.Store(NewQuotaObserver(slog.New(slog.NewJSONHandler(&observed, untimed)), func() time.Time { return now }))
-				counter.RegisterInstallation("ghs_known", "101", "4242")
-				client := &http.Client{Transport: counter.Transport(url, nil)}
-				call(t, client, url+"/repos/acme/widgets/issues", "Bearer ghs_known", "outbox")
-				if until := counter.SecondaryUntil("101"); !until.IsZero() {
-					holds[status] = until.Sub(now)
-				}
-				if status != http.StatusUnprocessableEntity {
-					continue
-				}
-				if written := refusalLines(t, observed.String(), row.class); !slices.Equal(written, lines) {
-					t.Errorf("the counter's observer wrote the lines %v for the counted call answered 422; want %v:\n%s", written, lines, observed.String())
-				}
-			}
-			if holds[http.StatusUnprocessableEntity] != 0 || holds[http.StatusForbidden] != row.hold {
-				t.Errorf("the counter holds installation 101 for %s after the 422 and for %s after a 403 of the same headers and body; want none after the 422 and %s after the 403",
-					holds[http.StatusUnprocessableEntity], holds[http.StatusForbidden], row.hold)
-			}
-		})
-	}
-}
-
-// refusalLines are the messages of the refusal lines (github_quota_refusal,
-// github_quota_non_rate_refusal, github_quota_inspection_gap) written to text, each a JSON line;
-// a github_quota_refusal line must name class.
-func refusalLines(t *testing.T, text, class string) []string {
-	t.Helper()
-	var messages []string
-	for line := range strings.Lines(text) {
-		var written map[string]any
-		if err := json.Unmarshal([]byte(line), &written); err != nil {
-			t.Fatalf("the line %q is no JSON: %v", line, err)
-		}
-		switch written["msg"] {
-		case QuotaRefusalMsg:
-			if written["class"] != class || written["installation"] != "101" || written["app"] != "4242" {
-				t.Errorf("the refusal line %v names class %v of installation %v and app %v; want class %q of installation 101 and app 4242",
-					written, written["class"], written["installation"], written["app"], class)
-			}
-			messages = append(messages, QuotaRefusalMsg)
-		case QuotaNonRateRefusalMsg, QuotaInspectionGapMsg:
-			messages = append(messages, written["msg"].(string))
-		}
-	}
-	return messages
 }
 
 // TestTheObserverWritesASeenLinePerSourceAndHour: the first answer the observer sees from a source

@@ -27,9 +27,6 @@ const (
 	rulePrimary    = `{"message":"API rate limit exceeded for installation ID 7.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"}`
 	rulePermission = `{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest"}`
 	ruleTyped      = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 7."}]}`
-	ruleValidation = `{"message":"Validation Failed","errors":[{"resource":"Issue","code":"invalid","field":"title"}],"documentation_url":"https://docs.github.com/rest/issues/issues#create-an-issue"}`
-	// ruleTooQuick is the 422 GitHub answers a burst of content creation with.
-	ruleTooQuick = `{"message":"Validation Failed","errors":[{"resource":"IssueComment","code":"unprocessable","field":"data","message":"was submitted too quickly"}],"documentation_url":"https://docs.github.com/rest/issues/comments#create-an-issue-comment"}`
 )
 
 // TestTheRefusalRuleReadsEachAnswer holds the rule every classifier of GitHub's answers keeps
@@ -38,29 +35,20 @@ const (
 // or with errors each naming its type or its message; a query's object with data or errors, each of
 // its errors naming its type or its message. A body that is empty, cut off, past the inspection
 // limit, stops short of its JSON, or names no message and holds an error that names neither (an
-// empty error object) is a gap. A 422 is read by a 403's rate evidence and is a refusal on it
-// alone, whatever its message: a 422 of a validation failure, or of a permission's message, with no
-// rate evidence is no refusal, one with X-RateLimit-Remaining 0, a Retry-After or a message that
-// names a limit is a refusal of that class, and one whose body was cut off is a gap of the class
-// its headers name, if any (the named revert: githubrate-rule-drops-the-422-branch). NonRate is the
-// kind of a 403's refusal of no rate, empty for every other answer, any 422 among them. A 403 whose
-// top-level message is one of GitHub's non-rate messages (rule (A): on a 403 alone) is no rate
-// refusal, whatever its headers name, and its NonRate is that message's kind, unless its body
-// carries rate evidence: a documented rate message, the top-level one or an error's, or an error
-// typed RATE_LIMITED. Then the rate evidence wins, as on main (POLL 64d65476: the tie goes to
-// counting): the answer is a refusal of the class its headers name, else of the limit its body
-// names, else unclassified, with no NonRate (the named revert:
+// empty error object) is a gap. NonRate is the kind of a 403's refusal of no rate, empty for every
+// other answer. A 403 whose top-level message is one of GitHub's non-rate messages (rule (A): on a
+// 403 alone) is no rate refusal, whatever its headers name, and its NonRate is that message's kind,
+// unless its body carries rate evidence: a documented rate message, the top-level one or an
+// error's, or an error typed RATE_LIMITED. Then the rate evidence wins, as on main (POLL 64d65476:
+// the tie goes to counting): the answer is a refusal of the class its headers name, else of the
+// limit its body names, else unclassified, with no NonRate (the named revert:
 // githubrate-rule-non-rate-before-limit-words). A non-rate message that an error alone carries
 // makes no answer one of no rate: GitHub's documented exclusion is of a 403's top-level message
 // (rule (A)), so a 403 of no message whose one error is a permission's message is a rate refusal of
 // the kind its headers name, else unclassified. A query's 200 whose errors hold a RATE_LIMITED
 // entry is a rate refusal whatever error is beside it, a FORBIDDEN one of a missing permission
 // among them: a parity row with #13698's reader, not a difference. The body passes on unchanged. A
-// row with no body is sent as http.NoBody, as net/http hands on an answer of Content-Length 0. A
-// 422 whose message, the top-level one or an error's, says it was submitted too quickly (GitHub's
-// limit on content creation) is a refusal of the secondary limit, unless its headers name a class
-// first (POLL efb4438d); a 403 that says it is read as any other 403, since that message counts on
-// a 422 alone (the named revert: githubrate-rule-drops-submitted-too-quickly).
+// row with no body is sent as http.NoBody, as net/http hands on an answer of Content-Length 0.
 func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 	t.Parallel()
 	var zipped bytes.Buffer
@@ -165,26 +153,6 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 		{"a query's 200 whose errors are a permission's FORBIDDEN and a RATE_LIMITED", http.StatusOK, http.Header{},
 			`{"data":null,"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"},{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 7."}]}`, false, true, "primary", false, ""},
 		{"a REST 200 holding the words", http.StatusOK, spent, ruleTyped, false, false, "", false, ""},
-		{"a 422 with no request remaining", http.StatusUnprocessableEntity, spent, ruleValidation, false, false, "primary", false, ""},
-		{"a 422 with Retry-After", http.StatusUnprocessableEntity, waited, ruleValidation, false, false, "secondary", false, ""},
-		{"a headerless 422 naming the secondary limit", http.StatusUnprocessableEntity, http.Header{}, ruleSecondary, false, false, "secondary", false, ""},
-		{"a headerless 422 naming the installation's limit", http.StatusUnprocessableEntity, http.Header{}, rulePrimary, false, false, "primary", false, ""},
-		{"a 422 of a validation failure", http.StatusUnprocessableEntity, left, ruleValidation, false, false, "", false, ""},
-		{"a 422 of a permission's message with requests remaining", http.StatusUnprocessableEntity, left, rulePermission, false, false, "", false, ""},
-		// Rule (A): GitHub's non-rate messages count on a 403 alone, so a 422 of one is read by its
-		// rate evidence, as any 422 is.
-		{"a 422 of a permission's message whose errors name the secondary limit", http.StatusUnprocessableEntity, http.Header{}, beside("Resource not accessible by integration"), false, false, "secondary", false, ""},
-		{"a 422 of a permission's message with no request remaining", http.StatusUnprocessableEntity, spent, rulePermission, false, false, "primary", false, ""},
-		{"a 422 of a permission's message with Retry-After", http.StatusUnprocessableEntity, waited, rulePermission, false, false, "secondary", false, ""},
-		{"a 422 of a permission's message with no rate evidence", http.StatusUnprocessableEntity, http.Header{}, rulePermission, false, false, "", false, ""},
-		// POLL efb4438d: on a 422, "was submitted too quickly" is a secondary limit's message.
-		{"a headerless 422 whose error says it was submitted too quickly", http.StatusUnprocessableEntity, http.Header{}, ruleTooQuick, false, false, "secondary", false, ""},
-		{"a 422 whose error says it was submitted too quickly, with no request remaining", http.StatusUnprocessableEntity, spent, ruleTooQuick, false, false, "primary", false, ""},
-		{"a headerless 422 whose message ends saying it was submitted too quickly", http.StatusUnprocessableEntity, http.Header{},
-			`{"message":"Could not clone: was submitted too quickly"}`, false, false, "secondary", false, ""},
-		{"a headerless 403 whose error says it was submitted too quickly", http.StatusForbidden, http.Header{}, ruleTooQuick, false, false, "unclassified", false, ""},
-		{"a 422 whose body was cut off", http.StatusUnprocessableEntity, http.Header{}, ruleValidation[:30], true, false, "", true, ""},
-		{"a 422 with no request remaining whose body was cut off", http.StatusUnprocessableEntity, spent, ruleValidation[:30], true, false, "primary", true, ""},
 		{"a 404", http.StatusNotFound, spent, rulePrimary, false, false, "", false, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {

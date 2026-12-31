@@ -13,7 +13,7 @@ import (
 // ObserveGraphQLQuotaResponse reads one of GitHub's answers to a GraphQL query for the old Legion
 // daemon's GitHub relay (packages/daemon), its only caller, by the refusal rule, as
 // ObserveHTTPQuotaResponse reads a REST call's: a query's 200 by its errors and its headers, a 401,
-// 403, 422 or 429 as a REST call's answer of that status, and any other answer observed at once. Its
+// 403 or 429 as a REST call's answer of that status, and any other answer observed at once. Its
 // resource is GraphQL where GitHub's headers name none.
 func ObserveGraphQLQuotaResponse(installation string, response *http.Response, at time.Time, observe func(answer QuotaResponse, inspected bool)) {
 	if response == nil || response.StatusCode == http.StatusNotModified {
