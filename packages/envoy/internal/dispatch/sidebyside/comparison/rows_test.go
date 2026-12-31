@@ -43,6 +43,9 @@ func TestTheSlotsAWriteTakesAreComparedByTheirNumberAlone(t *testing.T) {
 	take := func(slot, before float64) Change {
 		return Change{Table: table, Op: "UPDATE", Old: row("slot", slot, "touched", before), New: row("slot", slot, "touched", before+1)}
 	}
+	first := func(slot float64) Change {
+		return Change{Table: table, Op: "INSERT", New: row("slot", slot, "touched", 1.0)}
+	}
 	for _, tc := range []struct {
 		name       string
 		base, head []Change
@@ -50,6 +53,8 @@ func TestTheSlotsAWriteTakesAreComparedByTheirNumberAlone(t *testing.T) {
 	}{
 		{"one slot each, another number", []Change{take(28316, 0)}, []Change{take(11643, 0)}, 0},
 		{"the same slot, taken once more before on the head", []Change{take(3357, 0)}, []Change{take(3357, 1)}, 0},
+		{"a slot that the head is the first to take", []Change{take(28316, 0)}, []Change{first(11643)}, 0},
+		{"a slot that the head deletes", []Change{take(28316, 0)}, []Change{{Table: table, Op: "DELETE", Old: row("slot", 28316.0, "touched", 1.0)}}, 2},
 		{"a slot the head does not take", []Change{take(28316, 0), take(40, 0)}, []Change{take(11643, 0)}, 1},
 		{"a slot the head alone takes", nil, []Change{take(11643, 0)}, 1},
 	} {

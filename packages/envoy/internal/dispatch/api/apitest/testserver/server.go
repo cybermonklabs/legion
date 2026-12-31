@@ -93,24 +93,25 @@ func RunTests(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		return 1
 	}
-	code := listenerservertest.Run(func() int {
+	ran := listenerservertest.Run(func() int {
 		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
+	guards := 0
 	if violations := apitest.LeftRoutePolicyViolations(); len(violations) > 0 {
 		fmt.Fprint(os.Stderr, apitest.FormatRoutePolicyViolations(violations))
-		code = max(code, 1)
+		guards = 1
 	}
 	report, failed := takeHeldV2Refusals()
 	fmt.Fprint(os.Stderr, report)
 	if failed {
-		code = max(code, 1)
+		guards = 1
 	}
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
-		code = max(code, 1)
+		guards = 1
 	}
-	code = max(code, apitest.ContentWriteVerdict(os.Stderr, takeContentWriteCensus(), *apitest.SideBySideList != "" || *apitest.SideBySideRecord != "" || *apitest.SideBySideServe != ""))
+	guards = max(guards, apitest.ContentWriteVerdict(os.Stderr, takeContentWriteCensus()))
 	unreached, undeclared, reached := unreachedUndeclaredWrites()
 	if undeclared == 0 {
 		fmt.Fprintln(os.Stderr, "UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
@@ -121,7 +122,7 @@ func RunTests(m *testing.M) int {
 			fmt.Fprintf(os.Stderr, "\t%s\n", route)
 		}
 	}
-	return code
+	return apitest.GuardedCode(ran, guards, apitest.SideBySide())
 }
 
 func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {

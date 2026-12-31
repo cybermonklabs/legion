@@ -146,6 +146,12 @@ var leftOutColumns = map[string]string{
 	"search_upkeep_window_slots.touched": "how many writes took the slot, which follows from the slot's number",
 }
 
+// firstUseTables are the tables where a write makes a row at the row's first use and updates it after
+// that. The row a write takes is random there, so either operation stands for the other.
+var firstUseTables = map[string]string{
+	"search_upkeep_window_slots": "whether the write is the first to take the slot, which follows from the slot's number",
+}
+
 var leftOutColumnMembers = map[string]map[string]string{
 	"ask_rewrites.calls":   {"elapsed_ms": measured, "queued_ms": measured},
 	"definitions.calls":    {"elapsed_ms": measured, "queued_ms": measured},

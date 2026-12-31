@@ -56,13 +56,10 @@ func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
 
 func PanicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
 
-// contentWriteVerdict writes what the run's content-write census judged and returns the exit code it
-// calls for. The census judges a test run, and the side-by-side run's modes are none, so it judges
-// nothing in them.
-func ContentWriteVerdict(stderr io.Writer, census ContentWriteCensus, sideBySide bool) int {
+// ContentWriteVerdict writes what the run's content-write census judged and returns the exit code it
+// calls for.
+func ContentWriteVerdict(stderr io.Writer, census ContentWriteCensus) int {
 	switch {
-	case sideBySide:
-		return 0
 	case census.Requested == 0:
 		fmt.Fprintln(stderr, "UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
 	case census.Answered == 0:

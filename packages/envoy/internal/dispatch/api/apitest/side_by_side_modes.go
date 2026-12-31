@@ -20,6 +20,21 @@ var (
 		"serve the world this file names on the database it names until standard input closes, for cmd/dispatch-side-by-side")
 )
 
+// SideBySide reports whether this process lists, records or serves for cmd/dispatch-side-by-side.
+func SideBySide() bool {
+	return *SideBySideList != "" || *SideBySideRecord != "" || *SideBySideServe != ""
+}
+
+// GuardedCode is the exit code of a run whose tests ended with ran and whose guards over the whole run
+// call for guards. The guards judge a test run. A side of a comparison is none: what they report of it
+// stands in its log, and the comparison goes on.
+func GuardedCode(ran, guards int, sideBySide bool) int {
+	if sideBySide {
+		return ran
+	}
+	return max(ran, guards)
+}
+
 // sideBySideKeys holds the key of each broker caller the process made, by its JWK coordinates, so
 // that the recorder can hand the run the key a recorded DPoP proof was signed with.
 var SideBySideKeys = struct {

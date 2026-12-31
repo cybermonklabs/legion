@@ -187,11 +187,16 @@ func (p *Pairing) fits(c *Context, l int) []int {
 	scores := make([]int, len(p.right))
 	for r, written := range p.right {
 		scores[r] = -1
-		if !p.paired[r] && written.Op == p.left[l].Op && c.sameRow(p.identity, p.shape, p.left[l], written) {
+		if !p.paired[r] && p.sameOp(written.Op, p.left[l].Op) && c.sameRow(p.identity, p.shape, p.left[l], written) {
 			scores[r] = c.score(p.shape, p.left[l], written)
 		}
 	}
 	return scores
+}
+
+func (p *Pairing) sameOp(l, r string) bool {
+	written := func(op string) bool { return op == "INSERT" || op == "UPDATE" }
+	return l == r || firstUseTables[p.table] != "" && written(l) && written(r)
 }
 
 func (p *Pairing) certain(c *Context) bool {
@@ -265,6 +270,9 @@ func (p *Pairing) differences(c *Context) []Difference {
 		}
 		other := p.right[p.pair[l]]
 		found = append(found, c.columns(p.table, p.shape, written, other)...)
+		if written.Op != other.Op {
+			c.leave(p.table, "table "+p.table+" (inserted or updated)", firstUseTables[p.table])
+		}
 		switch key := rowKey(p.shape, image(written)); {
 		case written.cleared == clearedBeforeItsSave || other.cleared == clearedBeforeItsSave:
 			found = append(found, Difference{Request: c.request, Where: "table " + p.table + " (when it is cleared)", Row: key, Base: written.cleared.String(), Head: other.cleared.String()})

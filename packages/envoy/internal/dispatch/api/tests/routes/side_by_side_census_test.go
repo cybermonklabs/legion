@@ -9,17 +9,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-// The content-write census judges a test run. The side-by-side run's record and serve modes are no
-// test run, so the census judges nothing there, and a binary of either mode exits on its own test's
-// result.
-func TestTheContentWriteCensusJudgesNothingInASideBySideMode(t *testing.T) {
+// The guards over a whole run, such as the content-write census, judge a test run. A side of a
+// side-by-side run is none, so its binary exits on its own test's result.
+func TestTheGuardsOverARunFailATestRunAndNoSideOfAComparison(t *testing.T) {
 	t.Parallel()
-	unseen := apitest.ContentWriteCensus{Declared: 3, Requested: 5, Answered: 5}
-	var judged, skipped bytes.Buffer
-	if code := apitest.ContentWriteVerdict(&judged, unseen, false); code != 1 || judged.Len() == 0 {
-		t.Errorf("a test run whose recorder saw no document write: exit %d, wrote %q, want 1 and the reason", code, judged.String())
+	var judged bytes.Buffer
+	guards := apitest.ContentWriteVerdict(&judged, apitest.ContentWriteCensus{Declared: 3, Requested: 5, Answered: 5})
+	if guards != 1 || judged.Len() == 0 {
+		t.Fatalf("a run whose recorder saw no document write: exit %d, wrote %q, want 1 and the reason", guards, judged.String())
 	}
-	if code := apitest.ContentWriteVerdict(&skipped, unseen, true); code != 0 || skipped.Len() != 0 {
-		t.Errorf("a side-by-side mode: exit %d, wrote %q, want 0 and nothing", code, skipped.String())
+	for _, tc := range []struct {
+		name       string
+		ran        int
+		sideBySide bool
+		want       int
+	}{
+		{"a test run that passes", 0, false, 1},
+		{"a side whose test passes", 0, true, 0},
+		{"a side whose test fails", 1, true, 1},
+	} {
+		if code := apitest.GuardedCode(tc.ran, guards, tc.sideBySide); code != tc.want {
+			t.Errorf("%s: exit %d, want %d", tc.name, code, tc.want)
+		}
 	}
 }
