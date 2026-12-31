@@ -53,10 +53,10 @@ const (
 )
 
 type answer struct {
-	Error    *nats.APIError `json:"error"`
-	Sequence uint64         `json:"seq"`
-	Purged   uint64         `json:"purged"`
-	Message  *struct {
+	Error   *nats.APIError `json:"error"`
+	Stream  string         `json:"stream"`
+	Purged  uint64         `json:"purged"`
+	Message struct {
 		Subject  string    `json:"subject"`
 		Sequence uint64    `json:"seq"`
 		Header   []byte    `json:"hdrs"`
@@ -66,6 +66,7 @@ type answer struct {
 	Total   int                    `json:"total"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	Config  struct {
+		Name     string            `json:"name"`
 		Copies   int               `json:"num_replicas"`
 		Metadata map[string]string `json:"metadata"`
 	} `json:"config"`
@@ -90,7 +91,7 @@ func (s *Store) send(ctx context.Context, msg *nats.Msg) (answer, error) {
 		if api, asked := strings.CutPrefix(msg.Subject, jsAPI); asked {
 			eventline.APIError("Store.send", strings.TrimSuffix(api, "."+s.stream), a.Error)
 		}
-		return answer{}, fmt.Errorf("%w: %s: %w", meaning(a.Error), msg.Subject, a.Error)
+		return a, fmt.Errorf("%w: %s: %w", meaning(a.Error), msg.Subject, a.Error)
 	}
 	return a, nil
 }
@@ -150,14 +151,23 @@ func (s *Store) info(ctx context.Context, request infoRequest) (answer, error) {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	return bus.AskLeader(ctx, func(ctx context.Context) (answer, error) {
-		a, err := s.ask(ctx, try, s.request("STREAM.INFO", request))
-		if err != nil {
-			return answer{}, err
-		}
-		if err := bus.AnsweredByLeader(a.Cluster, a.Config.Copies); err != nil {
-			return answer{}, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
-		}
-		return a, nil
+		return bus.AskTwice(func() (answer, error) {
+			a, err := s.ask(ctx, try, s.request("STREAM.INFO", request))
+			if err != nil {
+				return answer{}, err
+			}
+			err = bus.AnsweredByLeader(a.Cluster, a.Config.Copies)
+			if err == nil {
+				err = bus.RefuseCrossed(s.stream, a.Config.Name)
+			}
+			if err == nil {
+				err = bus.RefuseCrossed(request.Subjects, slices.Collect(maps.Keys(a.State.Subjects))...)
+			}
+			if err != nil {
+				return answer{}, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
+			}
+			return a, nil
+		})
 	})
 }
 
@@ -189,7 +199,10 @@ func (s *Store) Put(ctx context.Context, subject string, meta map[string]string,
 		msg.Header[name] = []string{value}
 	}
 	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, "0")
-	_, err = s.write(ctx, msg)
+	stored, err := s.write(ctx, msg)
+	if stored.Stream != s.stream && (err == nil || stored.Stream != "") {
+		return fmt.Errorf("%w: %s: %w", rolemailbox.ErrTryAgain, subject, bus.RefuseCrossed(s.stream, stored.Stream))
+	}
 	if refusedWith(err, nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant) {
 		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
 	}
@@ -204,7 +217,18 @@ func (s *Store) Read(ctx context.Context, subject string) (rolemailbox.Copy, err
 		Last string `json:"last_by_subj"`
 	}{subject})
 	for range 2 {
-		a, err := bus.AskLeader(ctx, func(ctx context.Context) (answer, error) { return s.ask(ctx, readTry, get) })
+		a, err := bus.AskLeader(ctx, func(ctx context.Context) (answer, error) {
+			return bus.AskTwice(func() (answer, error) {
+				a, err := s.ask(ctx, readTry, get)
+				if err != nil {
+					return answer{}, err
+				}
+				if err := bus.RefuseCrossed(subject, a.Message.Subject); err != nil {
+					return answer{}, fmt.Errorf("%w: %w", rolemailbox.ErrTryAgain, err)
+				}
+				return a, nil
+			})
+		})
 		if err == nil {
 			return copyOf(a)
 		}
@@ -224,9 +248,6 @@ func (s *Store) Read(ctx context.Context, subject string) (rolemailbox.Copy, err
 
 func copyOf(a answer) (rolemailbox.Copy, error) {
 	m := a.Message
-	if m == nil {
-		return rolemailbox.Copy{}, fmt.Errorf("%w: an answer without a message", rolemailbox.ErrTryAgain)
-	}
 	meta := map[string]string{}
 	if bus.WrittenByClient(m.Header) {
 		fields, err := nats.DecodeHeadersMsg(m.Header)
@@ -267,8 +288,9 @@ func (s *Store) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, er
 }
 
 // End implements rolemailbox.Store. It is one purge with the copy's subject and the sequence after its
-// own, which the server compares and deletes in one step. A purge of 0 messages also stands for a
-// copy whose bytes are damaged, so the subject is read again before it counts as gone.
+// own, which the server compares and deletes in one step. The answer names no subject, and a purge of
+// 0 messages also stands for a copy whose bytes are damaged, so the subject is read again before it
+// counts as gone.
 func (s *Store) End(ctx context.Context, subject string, sequence uint64) error {
 	if !rolemailbox.Literal(subject) || sequence == 0 {
 		return fmt.Errorf("%w: a delete of %q at %d", rolemailbox.ErrInvalid, subject, sequence)
@@ -277,15 +299,20 @@ func (s *Store) End(ctx context.Context, subject string, sequence uint64) error 
 		Subject string `json:"filter"`
 		Below   uint64 `json:"seq"`
 	}{subject, sequence + 1}))
-	if err != nil || a.Purged > 0 {
+	if err != nil {
 		return err
 	}
 	left, err := s.Read(ctx, subject)
+	if err == nil && left.Sequence > sequence {
+		err = rolemailbox.ErrGone
+	}
 	switch {
+	case a.Purged > 0 && errors.Is(err, rolemailbox.ErrGone):
+		return nil
 	case err != nil:
 		return err
-	case left.Sequence > sequence:
-		return rolemailbox.ErrGone
+	case a.Purged > 0:
+		return fmt.Errorf("%w: the purge of %s: %w", rolemailbox.ErrTryAgain, subject, bus.ErrCrossed)
 	}
 	return fmt.Errorf("%w: the purge of %s passed over it", rolemailbox.ErrUnreadable, subject)
 }

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The role service, and the marks, positions and presences, take an answer only if it belongs to what they asked. A read that gets another answer asks once more. Then it fails with `the answer belongs to another request`, and the role service answers `unavailable`. A write that gets another answer counts neither as stored nor as refused. A role message counts as ended only after the service has read that it is gone. A copy of a bucket that gets another stream's answer about its own stream counts it as no answer.
+time: 2026-12-31T06:00:00Z
+custom:
+  Issue: INFRA-8535
