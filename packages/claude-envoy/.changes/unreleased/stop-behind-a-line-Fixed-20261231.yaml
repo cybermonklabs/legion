@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  In a Claude Code terminal, a message that waits for another line to be written is no longer written
+  after a Stop that ended it during that wait.
+time: 2026-12-31T10:00:00Z
+custom:
+  Issue: INFRA-8612
