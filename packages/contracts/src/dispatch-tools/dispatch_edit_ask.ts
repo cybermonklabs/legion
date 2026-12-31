@@ -61,7 +61,7 @@ export function dispatch_edit_ask() {
             label: z.string().describe("Selectable option label."),
             description: z.string().optional().describe("Consequence of choosing this option."),
           }),
-          { max: 8 }
+          { max: DISPATCH_ASK_OPTIONS_MAX }
         )
         .optional()
         .describe(
