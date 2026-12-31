@@ -32,7 +32,7 @@ func withoutClock(body json.RawMessage) string {
 // pass stopped at it, and the delivery settings' last error names its issue. Once VAULT is private,
 // alice, whom its list names, is answered on each route what she was answered before, byte for byte
 // but for the time of the read, and bob, whom it does not name, is answered no word of VAULT's: not
-// its key, nor the title of the issue or of the pull request. He still learns that there is an error.
+// its key, nor the title of the issue or of the pull request. He still learns whether there is an error.
 // The number and the commit may stay. An agent of alice's whose token from the broker names HUB alone
 // is answered bob's bytes. While VAULT is public all are answered the same bytes. Alice is shown
 // VAULT's key in the last error alone: on the other routes the test guards against a later field that
@@ -97,7 +97,6 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		"/api/v2/merge-window/decisions?repo=" + repo + "&day=" + day: {`"kind":"push"`, `"kind":"rank"`, `"kind":"issue_link"`, `"kind":"design_gate"`, vaultCommit, hubCommit},
 		"/api/v2/merge-window/labels?repo=" + repo + "&day=" + day:    {vaultCommit, hubCommit},
 		"/api/v1/merge-window/repos/" + repo + "/tail":                {`"remove":[{"place":2,`, vaultCommit, hubCommit},
-		"/api/v1/ci-reconcile/passes":                                 {passRow},
 		"/api/v2/ci-reconcile-passes":                                 {passRow},
 		"/api/v1/settings/delivery":                                   {"on VAULT-1: no such session", `"last_error":"`},
 		"/api/v2/settings/delivery":                                   {"on VAULT-1: no such session", `"last_error":"`},
@@ -167,11 +166,19 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		if row := routes[target][len(routes[target])-1]; !strings.Contains(body, row) {
 			t.Errorf("GET %s no longer answers bob the row with %s: %s", target, row, body)
 		}
-		if strings.Contains(body, `"last_error":""`) {
-			t.Errorf("GET %s answers bob an error without a word: %s", target, body)
+		if strings.HasSuffix(target, "/settings/delivery") && !strings.Contains(body, `"last_error":"The last delivery reconcile failed."`) {
+			t.Errorf("GET %s does not answer bob that the last reconcile failed: %s", target, body)
 		}
 	}
 
 	makeVault("public")
 	same("bob once VAULT is public again", read(bob), before)
+
+	makeVault("private")
+	apitest.SeedExec(t, rig.Database, "the deliveries read without an error", `update delivery_settings set last_error = null`)
+	for target, body := range read(bob) {
+		if strings.HasSuffix(target, "/settings/delivery") && !strings.Contains(body, `"last_error":null`) {
+			t.Errorf("GET %s answers bob an error where there is none: %s", target, body)
+		}
+	}
 }
