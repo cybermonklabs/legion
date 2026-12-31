@@ -27,7 +27,7 @@ func (s *server) projectThreadMark(ctx context.Context, tx pgx.Tx, ledger *docs.
 		}
 		marked = root
 	} else {
-		s.RegisterCommentAnchor(ledger, comment, actor, true)
+		s.RegisterCommentAnchor(ledger, comment, actor)
 	}
 	replies, err := s.LoadReplyChain(ctx, tx, core.EveryReader, "reply_to", marked.ID)
 	if err != nil {
@@ -56,17 +56,17 @@ func withWrittenReply(replies []model.Comment, written model.Comment) []model.Co
 	return replies
 }
 
-func (s *server) commentCorrectionPayload(ctx context.Context, tx pgx.Tx, comment *model.Comment, artifactName string, changes model.ReferenceChanges) (model.CommentEventPayload, *events.Logins, error) {
+func (s *server) commentCorrectionPayload(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, comment *model.Comment, artifactName string, changes model.ReferenceChanges) (model.CommentEventPayload, *events.Logins, error) {
 	var thread core.CommentEventThread
 	if comment.ReplyTo != nil {
 		thread.ThreadRootID = *comment.ReplyTo
 	}
-	payload, err := s.CommentEventPayload(ctx, tx, comment, artifactName, thread, changes)
+	payload, err := s.CommentEventPayload(ctx, tx, ledger, comment, artifactName, thread, changes)
 	if err != nil {
 		return model.CommentEventPayload{}, nil, err
 	}
 	if comment.DeletedAt != nil {
-		payload.ReplyBlock = deleteEventReplyBlock(payload.ReplyBlock)
+		payload.ReplyBlock = core.DeleteEventReplyBlock(payload.ReplyBlock)
 	}
 	return payload, events.ThreadLoginsOf(core.CommentThread(*comment)), nil
 }

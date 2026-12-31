@@ -1,9 +1,11 @@
 -- 20261231031924_outbox_first_reading.up.sql — an outbox row keeps the Dispatch reading of the issue
 -- at which a person's handover was first attempted, so a retry can read Dispatch's events after it.
 --
--- outbox.first_reading is the issue's sequence that the first attempt of a person's handover read
--- (record.Store.KeepFirstReading), written under the row's lease before that attempt writes, and
--- null on every row no such attempt has run for. The retry reads Dispatch's events after it: an
+-- outbox.first_reading is the earliest sequence of the issue that an attempt of a person's handover
+-- read (record.Store.KeepFirstReading), written under the row's lease before that attempt writes, and
+-- null on every row no such attempt has run for. An attempt that finds the own-write record of an
+-- earlier attempt of the row at a lower sequence, as one the release before made, keeps that lower
+-- sequence, so the reading outlasts the record. The retry reads Dispatch's events after it: an
 -- event that shows the root at todo is a handover that took effect, so a person's later move of the
 -- root stands and the retry writes no second todo. The own-write record of the first attempt
 -- (own_write_askers) cannot answer this: intake takes it when it applies the todo's event, which is
