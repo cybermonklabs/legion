@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package pmdoc
 
 import (
@@ -478,7 +480,7 @@ func mostShortParagraphs(t *testing.T) int {
 	one, two := measure(1), measure(2)
 	elements, bytes := two.Elements-one.Elements, two.Bytes-one.Bytes
 	most := min((MaxDocumentElements-(one.Elements-elements))/elements, (MaxDocumentBytes-(one.Bytes-bytes))/bytes)
-	if size := measure(most); size.TooLong() || size.TooHeavy() {
+	if size := measure(most); size.Bytes > MaxDocumentBytes || size.TooHeavy() {
 		t.Fatalf("%d short paragraphs measure %+v, past what one upload may send", most, size)
 	}
 	return most

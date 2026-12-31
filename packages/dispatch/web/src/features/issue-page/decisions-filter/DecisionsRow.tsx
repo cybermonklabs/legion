@@ -120,7 +120,7 @@ export function DecisionsRow({
   return (
     <div
       aria-level={level}
-      className="relative my-0.5 min-w-0 outline-none"
+      className="relative my-1 min-w-0 outline-none"
       data-node-context={entry.kind === "named" ? "" : undefined}
       data-node-id={node.id}
       data-node-row=""
@@ -142,7 +142,7 @@ export function DecisionsRow({
         <div className={NODE_ROW_LAYOUT.content} data-node-content="">
           {}
           <div
-            className={`relative text-[15px] leading-6 ${
+            className={`relative text-sm leading-prose ${
               standing?.token === "replaced" ? `line-through ${pageQuietText}` : pageWordsText
             } ${clamped ? "overflow-clip" : ""}`}
             data-node-words=""
@@ -231,7 +231,7 @@ export function DecisionsRow({
           )}
           {}
           <div
-            className="mt-1 mb-0.5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 [&>[role=alert]]:order-last [&>[role=alert]]:basis-full [&>form]:order-last [&>form]:basis-full"
+            className="my-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 [&>[role=alert]]:order-last [&>[role=alert]]:basis-full [&>form]:order-last [&>form]:basis-full"
             data-entry-actions=""
             onClickCapture={(event) => {
               if (event.target instanceof Element && event.target.closest(KEEP) !== null)
@@ -248,7 +248,7 @@ export function DecisionsRow({
             ) : null}
             {entry.path === undefined ? null : (
               <Link
-                className={`dispatch-inline-link text-xs leading-5 font-medium underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
+                className={`dispatch-inline-link text-xs font-medium underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
                 data-entry-link=""
                 tabIndex={-1}
                 to={entry.path}
@@ -274,7 +274,7 @@ export function DecisionsRow({
           ) : null}
           {report === undefined ? null : (
             <p
-              className={`text-xs leading-5 ${pageMutedText}`}
+              className={`text-xs ${pageMutedText}`}
               data-row-report=""
               role="status"
               {...pageChrome}
@@ -346,7 +346,7 @@ function Declined({
       </p>
       {note === undefined ? null : (
         <div
-          className={`text-[15px] leading-6 ${own ? pageInkText : pageWordsText}`}
+          className={`text-sm leading-prose ${own ? pageInkText : pageWordsText}`}
           data-declined-note=""
           {...authorText}
         >
@@ -423,7 +423,7 @@ function Changed({
         </span>
       </p>
       <div
-        className={`text-[15px] leading-6 ${by.reader ? pageInkText : pageWordsText}`}
+        className={`text-sm leading-prose ${by.reader ? pageInkText : pageWordsText}`}
         data-change-words=""
         {...authorText}
       >

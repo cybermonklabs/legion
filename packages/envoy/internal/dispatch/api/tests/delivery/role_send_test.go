@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -169,6 +169,34 @@ func (rig *roleSendRig) retry(t *testing.T, post listenerwire.DispatchPost) {
 		t.Fatalf("retry the %s: status=%d body=%s", post.Kind, response.Code, response.Body.String())
 	}
 	testserver.AwaitIntentsSettled(t, rig.database, post.ID)
+}
+
+func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
+	t.Parallel()
+	rig := newRoleSendRig(t)
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		for _, named := range []struct{ role, topic string }{
+			{"legion-infra-infra-9-planner", "notifications.role.INFRA.legion-infra-infra-9-planner"},
+			{"lead-reviewer", "notifications.role._.lead-reviewer"},
+		} {
+			t.Run(kind+", "+named.role, func(t *testing.T) {
+				post := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+named.role).Post
+				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Stored})
+				requireRelayed(t, rig.server, post.ID)
+				requests := rig.sender.requests()
+				if len(requests) != 1 {
+					t.Fatalf("the relay made %d sends, want 1: %+v", len(requests), requests)
+				}
+				request := requests[0]
+				if request.Envelope.Topic != named.topic {
+					t.Errorf("the relay sent the %s on %q, want %q", kind, request.Envelope.Topic, named.topic)
+				}
+				if request.Role != named.role || !slices.Equal(request.Projects, []string{"TEST"}) {
+					t.Errorf("the relay asked for role %q with projects %v, want role %q with the post's project TEST", request.Role, request.Projects, named.role)
+				}
+			})
+		}
+	}
 }
 
 func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
@@ -513,8 +541,8 @@ func requireKeys(t *testing.T, requests []rolesend.Request, post listenerwire.Di
 			request.Role != servedRole || request.ConnectedOnly || !slices.Equal(request.Projects, []string{"TEST"}) {
 			t.Errorf("try %d was %+v, want the post %+v to the role %s alone", index+1, request, post, servedRole)
 		}
-		if kind := bus.ClassifyKeptCopy(envelope); kind != bus.KeptCopyDispatchDelivery {
-			t.Errorf("a copy of try %d that is kept is of kind %d, want %d: its end is told to Dispatch by that kind", index+1, kind, bus.KeptCopyDispatchDelivery)
+		if kind := envoybustest.ClassifyKeptCopy(envelope); kind != envoybustest.KeptCopyDispatchDelivery {
+			t.Errorf("a copy of try %d that is kept is of kind %d, want %d: its end is told to Dispatch by that kind", index+1, kind, envoybustest.KeptCopyDispatchDelivery)
 		}
 	}
 	if first := requests[0].Envelope.EventID; first == "" || first == requests[1].Envelope.EventID {
@@ -549,7 +577,7 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 					if row.crash {
 						rig.sender.tell(delivered, delivered)
 						ctx, die := context.WithCancel(t.Context())
-						_, err := api.ServerBackgroundForTest(rig.server).RelayIntent(ctx, testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{OnAnswered: die})
+						_, err := api.ServerBackgroundForTest(rig.server).RelayIntent(ctx, testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{FenceHooks: model.FenceHooks{OnAnswered: die}})
 						if err == nil {
 							t.Fatal("the relay recorded an answer after its process was gone")
 						}

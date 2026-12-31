@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { actorActText, type SessionAnswer } from "@legion/contracts";
 import { urlForText } from "@legion/contracts/log-text";
@@ -6,7 +6,7 @@ import { deletedMark, editedMark } from "./actor-text";
 import { dispatchWordsText, QUESTION_HEAD, textHead } from "./ask-answer";
 import { leftOutWords, type ReadTime } from "./dispatch-commands/as-of";
 import type { DispatchConfigResolution } from "./dispatch-config";
-import { AnswerCut, DispatchClient, DispatchNoRouteError, isNoRoute } from "./dispatch-http";
+import { AnswerCut, answeredByOlderBuild, DispatchClient } from "./dispatch-http";
 import { ownerTitle } from "./dispatch-owner";
 import { sessionDirectory, writeAtomically } from "./dispatch-session-directory";
 import { messageFor } from "./errors";
@@ -32,10 +32,6 @@ export const NO_ANSWERS_ROUTE_REASON = "this Dispatch build has no answers route
 
 export function isSessionAnswersText(text: string): boolean {
   return text.startsWith(SESSION_ANSWERS_MARKER) || text.startsWith(FAILURE_MARKER);
-}
-
-export function isNoAnswersRoute(error: unknown): boolean {
-  return isNoRoute(error) || error instanceof DispatchNoRouteError;
 }
 
 export function renderSessionAnswerItem(item: SessionAnswer): string {
@@ -687,6 +683,15 @@ export async function readSessionAnswers(
           if (asOf !== undefined && sessionAnswersWereLeftOut(response, cut)) {
             current.noRouteReported = false;
             current.omittedAtCut = true;
+            if (directory !== undefined) {
+              try {
+                const parsed = JSON.parse(readFileSync(join(directory, CACHE_FILE), "utf-8"));
+                if (parsed?.dispatch_url === url) {
+                  rmSync(join(directory, CACHE_FILE), { force: true });
+                }
+              } catch {}
+            }
+            current.cache = undefined;
             return { omittedAt: asOf };
           }
           if (!Array.isArray(response?.items) || typeof response.total !== "number") {
@@ -711,7 +716,7 @@ export async function readSessionAnswers(
           return { cache };
         },
         (error: unknown): ReadOutcome => {
-          if (isNoAnswersRoute(error)) {
+          if (answeredByOlderBuild(error)) {
             state.noRouteUntil.set(url, now() + NO_ROUTE_BACKOFF_MS);
             return { noRoute: true };
           }

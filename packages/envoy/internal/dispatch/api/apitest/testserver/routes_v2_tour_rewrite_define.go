@@ -83,7 +83,7 @@ func rewriteDefineTourSteps() []TourStep {
 
 func (tour *RouteTour) definition(t *testing.T) string {
 	t.Helper()
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/definitions", map[string]any{
+	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/definitions", map[string]any{
 		"ask_id": tour.Ask(t, tour.Issue(t)), "words": []string{"tour"},
 	}, "alice")
 	if created.Code != http.StatusCreated {

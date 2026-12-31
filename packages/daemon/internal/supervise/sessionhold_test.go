@@ -976,8 +976,8 @@ func TestADeathsRelaunchIntoAHeldSessionIsChargedToTheLaunchBudget(t *testing.T)
 	if calls := h.calls("Resume")[resumes:]; len(calls) != 0 {
 		t.Fatalf("the runtime was asked to resume %s's session: %+v", other, calls)
 	}
-	if c := h.claim(); c.State != StateFailed || !strings.Contains(c.Failure, "recorded for another claim") {
-		t.Fatalf("the claim is %s (%q), want it failed at its launch budget by the hold's refusal rather than relaunching under %s", c.State, c.Failure, session)
+	if c := h.claim(); c.State != StateExhausted || !strings.Contains(c.Failure, "recorded for another claim") {
+		t.Fatalf("the claim is %s (%q), want it exhausted at its launch budget by the hold's refusal rather than relaunching under %s", c.State, c.Failure, session)
 	}
 }
 

@@ -24,6 +24,7 @@ type RequestTraceStatement struct {
 	Traced            bool
 	CallerResolution  bool
 	CallerTransaction bool
+	LiftedPrepare     bool
 }
 
 type RequestTrace struct {

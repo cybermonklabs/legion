@@ -2,7 +2,6 @@
 ["TestABundleDefaultsToTheDirectoryItsIssuesRepositoryRoutesTo"]	300
 ["TestABundleFailsWhenTheAppsInstallationsCannotBeRead"]	300
 ["TestABundleIsHeldUnderTheAppItsAskRead"]	300
-["TestABundleReadsEachAppsInstallationsFromGitHubAtEveryBuild"]	300
 ["TestABundleRefusesADefaultOwnerGitHubRefusesEveryLeaseOf"]	300
 ["TestABundleTakesItsDefaultFromTheOwnersTheMintAnsweredFor"]	300
 ["TestABundleWhoseDefaultOwnerHoldsAnUnderscoreBuilds"]	300

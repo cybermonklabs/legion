@@ -1,8 +1,8 @@
 # nats-loss-restore-forgets-a-hold: the work on a restored database also deletes that somebody is held.
 # package: ./cmd/cipherd/
 # must fail: TestARestoredBrokerDatabaseGivesNothingBack
---- a/packages/envoy/cmd/cipherd/after_restore.go
-+++ b/packages/envoy/cmd/cipherd/after_restore.go
+--- a/packages/envoy/internal/cipher/store/after_restore.go
++++ b/packages/envoy/internal/cipher/store/after_restore.go
 @@ -21,7 +21,7 @@
  	{"result grants deleted", `delete from result_grants`},
  	{"approve grants deleted", `delete from approve_grants`},

@@ -155,8 +155,7 @@ type PushImports interface {
 // settings (route). It binds nothing before the settings cache's first read has answered
 // (SettingsCache.Read), whatever that read found: until then the cache holds nil, and a deployment
 // with settings would route a merge, a workflow run and the event freshness by no settings and drop
-// them. A Run whose ctx ends before that read returns at once, having bound and held nothing. As it
-// begins that wait it runs its tuning's awaitingSettings hook, when a test set one.
+// them. A Run whose ctx ends before that read returns at once, having bound and held nothing.
 //
 // The durable carries the filter subjects githubIntakeSubjects, which no setting changes, so no
 // setting rebinds it. Each message is routed by the settings the cache holds when its handler
@@ -188,9 +187,7 @@ type PushImports interface {
 // (openHeadMarks); Run returns once both have stopped, so the caller's stop closes neither the
 // client nor the pool under them.
 func (in *Intake) Run(ctx context.Context) {
-	if hook := in.tuning.awaitingSettings.Load(); hook != nil {
-		(*hook)()
-	}
+	in.tuning.runBeforeSettingsWait()
 	select {
 	case <-in.settings.Read():
 	case <-ctx.Done():
@@ -489,7 +486,7 @@ func (in *Intake) pullRequestWriter() pullRequestWriter {
 	}
 }
 
-func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
+func (w pullRequestWriter) storeMergedDelivery(ctx context.Context, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
 	repoFull, author := payload["repo"], payload["author"]
 
 	if containsString(settings.ExcludedRepos, repoFull) {
@@ -505,10 +502,10 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 	}
 
 	var readFrom time.Time
-	if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&readFrom); err != nil {
+	if err := w.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&readFrom); err != nil {
 		return false, fmt.Errorf("read the time before the read of merged PR %s#%d: %w", repoFull, number, err)
 	}
-	fetched, fetchErr := FetchPullRequest(ctx, clock, github, owner, repo, number)
+	fetched, fetchErr := FetchPullRequest(ctx, w.clock, w.github, owner, repo, number)
 	if fetchErr != nil {
 		return false, fmt.Errorf("complete merged PR %s#%d: %w", repoFull, number, fetchErr)
 	}
@@ -522,14 +519,14 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		left, err := DeletePullRequest(ctx, pool, settings, repoFull, number, readFrom)
+		left, err := DeletePullRequest(ctx, w.pool, settings, repoFull, number, readFrom)
 		if err == nil && left {
 			err = fmt.Errorf("left the row of %s#%d, judged not to count: the row was written, or delivery settings were saved, since that judgment's facts were read", repoFull, number)
 		}
 		return false, err
 	}
 
-	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
+	return w.attributor.completePullRequest(ctx, w.clock, w.pool, w.github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
 }
 
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {

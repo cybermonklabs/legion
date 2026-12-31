@@ -30,6 +30,7 @@ func namesHoldingKey(t *testing.T, db *Store, key string) []string {
 			union all select 'policy ' || polname, coalesce(pg_get_expr(polqual, polrelid), '') || coalesce(pg_get_expr(polwithcheck, polrelid), '') from pg_policy
 			union all select 'function', proname::text from pg_proc
 			union all select 'comment', description from pg_description
+			union all select 'first try of ' || index_name, table_name from public.index_build_declarations
 		)
 		select distinct at || ': ' || text from held where position(lower($1) in lower(text)) > 0 order by 1`, key)
 	if err != nil {
@@ -80,7 +81,7 @@ func (p partitionedProject) jobs(t *testing.T) {
 	if err := p.db.EnsureMeaningVectorPartitions(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.db.BuildMeaningVectorIndexes(t.Context()); err != nil {
+	if _, err := p.db.BuildMeaningVectorIndexes(t.Context(), GraphBuildBudget{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -356,7 +357,7 @@ func TestAProjectMadePrivateWhileAGraphIsBuiltGetsNoGraph(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() {
-				built, err := db.BuildMeaningVectorIndexes(ctx)
+				built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{})
 				done <- result{built, err}
 			}()
 			testwait.Until(t, "the build of the first graph to wait for a writer of its partition", func() (bool, bool) {
@@ -381,7 +382,15 @@ func TestAProjectMadePrivateWhileAGraphIsBuiltGetsNoGraph(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := testwait.Receive(t, "the pass that builds the graphs", done)
-			if want := []string{"meaning_vectors_p_labl_hnsw", building.partition + "_hnsw", public.partition + "_hnsw"}; got.err != nil || !slices.Equal(got.built, want) {
+			var want []string
+			for _, kind := range MeaningGraphKinds {
+				want = append(want, MeaningGraphName("meaning_vectors_p_labl", kind.Key))
+			}
+			want = append(want, MeaningGraphName(building.partition, MeaningGraphKinds[0].Key))
+			for _, kind := range MeaningGraphKinds {
+				want = append(want, MeaningGraphName(public.partition, kind.Key))
+			}
+			if got.err != nil || !slices.Equal(got.built, want) {
 				t.Errorf("the pass built %q (%v), want %q", got.built, got.err, want)
 			}
 
