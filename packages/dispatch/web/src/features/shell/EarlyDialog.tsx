@@ -74,6 +74,7 @@ export function EarlyDialog({
         role="dialog"
       >
         <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>{name}</h2>
+        {failed ? null : (
         <Field label={field} labelHidden>
           <Input
             aria-disabled={words.submits || undefined}
@@ -85,6 +86,7 @@ export function EarlyDialog({
             value={words.text}
           />
         </Field>
+        )}
         {failed ? (
           <NotOpened name={name} onClose={onClose} typed={words.text !== ""} />
         ) : (
@@ -108,6 +110,8 @@ function NotOpened({
 }): ReactNode {
   const reload = usePersonReload();
   const lostId = useId();
+  const close = useRef<HTMLButtonElement>(null);
+  useEffect(() => close.current?.focus(), []);
   return (
     <>
       <p className={`text-sm ${textPrimaryOnSurface}`} role="alert">
@@ -124,7 +128,9 @@ function NotOpened({
         </p>
       ) : null}
       <div className="flex items-center justify-end gap-2">
-        <Button onClick={onClose}>Close</Button>
+        <Button onClick={onClose} ref={close}>
+          Close
+        </Button>
         <Button aria-describedby={typed ? lostId : undefined} onClick={reload.press}>
           Reload
         </Button>
