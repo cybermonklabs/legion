@@ -9,13 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"golang.org/x/mod/module"
+	naming "golang.org/x/mod/module"
 	"golang.org/x/mod/sumdb/dirhash"
 )
 
 // sums says which of the go.mod files that a go.sum names are others in the module cache than it says. The go command reads them to choose
-// the version of each module, and refuses to build anything where one of them is another. So an edit of
-// one leaves no binary at all, and never makes another one. One that is not there counts for nothing: the go command fetches it.
+// the version of each module, and refuses to build anything where one of them is another. So an edit of one leaves no binary at all, and
+// never makes another one. One that is not there counts for nothing: the go command fetches it.
 //
 // No build is looked at again for them once it has ended, as the go command has looked itself.
 func sums(root, name, modules string) full {
@@ -31,8 +31,8 @@ func sums(root, name, modules string) full {
 			continue
 		}
 		version, isMod := strings.CutSuffix(words[1], "/go.mod")
-		path, err := module.EscapePath(words[0])
-		escaped, versionErr := module.EscapeVersion(version)
+		path, err := naming.EscapePath(words[0])
+		escaped, versionErr := naming.EscapeVersion(version)
 		if !isMod || errors.Join(err, versionErr) != nil {
 			continue
 		}
