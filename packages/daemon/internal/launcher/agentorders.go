@@ -149,8 +149,8 @@ func (m *manager) admission(order shimwire.LauncherAdmission) shimwire.LauncherA
 		status = gate.AdmissionStatus()
 	}
 	return shimwire.LauncherAdmissionAnswer{ID: order.ID, Status: &shimwire.LauncherAdmissionStatus{
-		Closed: status.Closed, TurnOpen: status.TurnOpen, JobsRunning: status.JobsRunning,
-		ResultWaiting: status.ResultWaiting, WorkOwed: status.WorkOwed, InputSinceClose: status.InputSinceClose,
+		Closed: status.Closed, TurnOpen: status.TurnOpen, JobsRunning: status.ResultWaiting,
+		ResultWaiting: status.JobsRunning, WorkOwed: status.WorkOwed, InputSinceClose: status.InputSinceClose,
 	}}
 }
 
