@@ -944,6 +944,72 @@ func TestEachUnknownBroadcastStepIsRecoveredBySendingItsKey(t *testing.T) {
 	}
 }
 
+func TestAnAnswerLostBroadcastStepIsRecoveredBySendingItsKey(t *testing.T) {
+	const sessionD = "1c9d8f7e-6b5a-4f3e-9d2c-1b0a9f8e7d6c"
+	invocation := "0f8fad5b-d9cb-469f-a165-70867728950e"
+	keyC := uuid.NewSHA1(uuid.MustParse(invocation), []byte(sessionC)).String()
+	keyD := uuid.NewSHA1(uuid.MustParse(invocation), []byte(sessionD)).String()
+	rerunC := "envoy session send " + sessionC + " --idempotency-key " + keyC
+	rerunD := "envoy session send " + sessionD + " --idempotency-key " + keyD
+	sent := func(session string) listenerclienttest.Answer {
+		return listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + session + `","state":"connected"}`}
+	}
+	noReceipt := listenerclienttest.Answer{Status: http.StatusAccepted, Body: `{}`}
+	busy := listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Body: `{"error":"busy"}`}
+	for _, tc := range []struct {
+		name, applied, whose, reruns string
+		answers                      []listenerclienttest.Answer // to B, C and D; the last answers again
+	}{
+		{"alone", "", "answer_lost", rerunC, []listenerclienttest.Answer{sent(sessionB), noReceipt, sent(sessionD)}},
+		{"beside an unknown step", "unknown", "unknown or answer_lost", rerunC + "; " + rerunD, []listenerclienttest.Answer{sent(sessionB), noReceipt, busy}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+			r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[{"session_id":"` + sessionB + `"},{"session_id":"` + sessionC + `"},{"session_id":"` + sessionD + `"}]`})
+			r.Listener.Script(http.MethodPost, "/v1/messages/send", tc.answers...)
+			ops := open(t, r)
+			_, err := ops.Broadcast(t.Context(), envoyops.BroadcastInput{InvocationID: invocation, Message: message("hello")})
+			p := envoyops.Problem(err)
+			wantHint := "A message may have landed. Send the same message again to each recipient whose step is " + tc.whose +
+				", with that step's key (" + tc.reruns + "): the listener does not deliver one key twice."
+			if string(p.Applied) != tc.applied || p.Hint != wantHint {
+				t.Fatalf("Problem(err) applied %q, hint %q; want %q and %q", p.Applied, p.Hint, tc.applied, wantHint)
+			}
+			lost := false
+			for _, step := range p.Steps {
+				lost = lost || step.Step == sessionC && step.Applied == "answer_lost" && step.Key == keyC
+			}
+			if !lost {
+				t.Fatalf("steps %+v; want %s answer_lost with key %s", p.Steps, sessionC, keyC)
+			}
+			var toC [][]byte
+			for _, request := range r.Requests("/v1/messages/send") {
+				if body(t, request.Body)["target_session"] == sessionC {
+					toC = append(toC, request.Body)
+				}
+			}
+			if len(toC) != 1 {
+				t.Fatalf("%d broadcast writes to %s; want one, as a 2xx answer is not sent again", len(toC), sessionC)
+			}
+			// The listener's answer to the caller's own key: its earlier message, marked duplicate, with
+			// its source (an answer without one is another sender's, KEY_TAKEN).
+			r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-2","duplicate":true,"source":"agent","source_session":"` + sessionA + `","recipient":"` + sessionC + `","state":"connected"}`})
+			before := len(r.Requests("/v1/messages/send"))
+			receipt, err := ops.Send(t.Context(), envoyops.SendInput{Session: sessionC, Message: envoyops.Message{Text: "hello", IdempotencyKey: keyC}})
+			if err != nil || receipt.Value.EventID != "e-2" || !receipt.Value.Duplicate {
+				t.Fatalf("the recovering Send: %+v, %v; want the landed message's receipt, e-2, as a duplicate", receipt.Value, err)
+			}
+			sends := r.Requests("/v1/messages/send")
+			if len(sends) != before+1 {
+				t.Fatalf("the recovering Send made %d requests; want one", len(sends)-before)
+			}
+			if a, b := mustJSON(t, body(t, sends[before].Body)), mustJSON(t, body(t, toC[0])); a != b {
+				t.Errorf("the recovering send's body %s differs from the broadcast's write to %s %s; the listener keeps one key only for the same inputs", a, sessionC, b)
+			}
+		})
+	}
+}
+
 func TestABroadcastUnderAReplyGrantSendsTheGrantsKeyToItsDestination(t *testing.T) {
 	g := agentsockettest.NewGrantCase(t)
 	r := envoyopstest.New(t).WithServer(g.Server, "go-harness")

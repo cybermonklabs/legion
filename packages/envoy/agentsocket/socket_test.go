@@ -198,6 +198,30 @@ func TestDraft11SessionRefusalsBindNothingAndLetNothingBeSent(t *testing.T) {
 	}
 }
 
+func TestDraft11RoleRefusalsTakeNoRoleAndAreNotSentAgain(t *testing.T) {
+	t.Parallel()
+	for _, r := range agentsockettest.RoleRefusals() {
+		t.Run(r.Name, func(t *testing.T) {
+			t.Parallel()
+			fixture := agentsockettest.New(t)
+			fixture.Script(http.MethodGet, "/session", agentsockettest.Session(agentsessiontest.SessionA, ""))
+			fixture.Script(http.MethodPost, "/role", r.Answer, agentsockettest.Answer{Body: `{"role":"` + agentsockettest.RefusedRole + `","warnings":[]}`})
+			_, err := agentsocket.New(agentsocket.Options{Path: fixture.Path}).Role(t.Context(), agentsockettest.RefusedRole)
+			e := code(t, err, r.Code)
+			if e.Status != r.Status || e.Detail != r.Detail || e.Applied != "no" || e.Retryable != r.Retryable {
+				t.Fatalf("error %+v; want status %d, Envoy's text %q, nothing applied and retryable %t", e, r.Status, r.Detail, r.Retryable)
+			}
+			requests := fixture.Requests()
+			if got := paths(requests); !slices.Equal(got, []string{"/session", "/role"}) {
+				t.Fatalf("requests %q; want one GET /session and one POST /role, which is not sent again", got)
+			}
+			if body := string(requests[1].Body); body != `{"role":"`+agentsockettest.RefusedRole+`"}` {
+				t.Errorf("POST /role body %s; want the role %s", body, agentsockettest.RefusedRole)
+			}
+		})
+	}
+}
+
 func TestASocketThatDoesNotAnswerCanBeTriedAgain(t *testing.T) {
 	t.Parallel()
 	fixture := agentsockettest.New(t)

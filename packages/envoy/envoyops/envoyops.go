@@ -1142,9 +1142,14 @@ func Problem(err error) problem.Problem {
 	return p
 }
 
+// broadcastProblem lists every step. Each failed step whose message may have landed (unknown) or
+// whose answer was lost after the write (answer_lost) gets the session send that recovers it with
+// its key: the listener does not deliver one key twice, and gives a landed message's receipt back.
+// Only an unknown step makes the broadcast's outcome unknown.
 func broadcastProblem(result BroadcastResult) problem.Problem {
 	p := problem.Problem{Code: "BROADCAST_INCOMPLETE", InvocationID: result.InvocationID}
 	var failures, reruns []string
+	resent := map[problem.Applied]bool{}
 	for _, step := range result.Sent {
 		p.Steps = append(p.Steps, problem.Step{Step: step.Session, Applied: problem.AppliedYes, Key: step.Key})
 	}
@@ -1154,12 +1159,21 @@ func broadcastProblem(result BroadcastResult) problem.Problem {
 		failures = append(failures, step.Session+": "+Problem(step.Err).Code)
 		if applied == problem.AppliedUnknown {
 			p.Applied = problem.AppliedUnknown
+		}
+		if applied == problem.AppliedUnknown || applied == problem.AppliedAnswerLost {
+			resent[applied] = true
 			reruns = append(reruns, "envoy session send "+step.Session+" --idempotency-key "+step.Key)
 		}
 	}
 	p.Detail = fmt.Sprintf("The broadcast sent to %d of %d sessions; these failed: %s.", len(result.Sent), len(result.Sent)+len(result.Failed), strings.Join(failures, "; "))
-	if p.Applied == problem.AppliedUnknown {
-		p.Hint = "A message may have landed. Send the same message again to each recipient whose step is unknown, with that step's key (" + strings.Join(reruns, "; ") + "): the listener does not deliver one key twice."
+	if len(reruns) > 0 {
+		var whose []string
+		for _, applied := range []problem.Applied{problem.AppliedUnknown, problem.AppliedAnswerLost} {
+			if resent[applied] {
+				whose = append(whose, string(applied))
+			}
+		}
+		p.Hint = "A message may have landed. Send the same message again to each recipient whose step is " + strings.Join(whose, " or ") + ", with that step's key (" + strings.Join(reruns, "; ") + "): the listener does not deliver one key twice."
 	}
 	return p
 }

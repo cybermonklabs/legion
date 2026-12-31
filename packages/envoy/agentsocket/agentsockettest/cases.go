@@ -44,9 +44,11 @@ func FirstBindingStarts() []Answer {
 // RefusedReason is Envoy's reason in the refused answer of SessionRefusals.
 const RefusedReason = "Envoy refuses the reply address subagent~QQ~task: its owner is not this session"
 
-// SessionRefusal is one GET /session answer of local contract draft 11 for a subagent whose reply
-// address cannot be registered: the Answer, and the error's Code, Status, Detail (Envoy's text)
-// and whether a second try can help. The client binds nothing, and the caller sends nothing.
+// SessionRefusal is one refusal of local contract draft 11 that applies nothing: the Answer, and
+// the error's Code, Status, Detail (Envoy's text) and whether a second try can help. In
+// SessionRefusals it answers GET /session for a subagent whose reply address cannot be registered:
+// the client binds nothing, and the caller sends nothing. In RoleRefusals it answers POST /role:
+// no role is taken, and the write is not sent again.
 type SessionRefusal struct {
 	Name      string
 	Answer    Answer
@@ -64,6 +66,42 @@ func SessionRefusals() []SessionRefusal {
 			Name:   "refused",
 			Answer: Answer{Status: http.StatusForbidden, Body: `{"code":"refused","error":"` + RefusedReason + `"}`},
 			Code:   "refused", Status: http.StatusForbidden, Detail: RefusedReason,
+		},
+		{
+			Name:   "not_connected",
+			Answer: Answer{Status: http.StatusServiceUnavailable, Body: `{"code":"not_connected","error":"Envoy does not answer"}`},
+			Code:   "not_connected", Status: http.StatusServiceUnavailable, Detail: "Envoy does not answer", Retryable: true,
+		},
+	}
+}
+
+// RefusedRole is the role that the POST /role of each RoleRefusals answer asks for.
+const RefusedRole = "infra-helper"
+
+// FixedRoleText is the text of the role_fixed answer of RoleRefusals: draft 11's own example, for
+// an agent that Legion gave the role infra-lead.
+const FixedRoleText = "Legion gave this agent the role infra-lead, and it stays"
+
+// RefusedRoleReason is Envoy's reason in the refused answer of RoleRefusals, in the form of the
+// listener's refusal of a role of no project of the session (edgeRoleRefusal in
+// cmd/listener/project_scope.go).
+const RefusedRoleReason = "role " + RefusedRole + " is not claimed or read here: it works for no project of research"
+
+// RoleRefusals are draft 11's answers to POST /role {"role":RefusedRole} that take no role:
+// role_fixed (409) with the contract's example text, for a role that Legion gave at the start;
+// refused (403) with Envoy's reason; and not_connected (503), for a role asked without a connection
+// to Envoy, when nothing is saved. Only after not_connected can a second try help.
+func RoleRefusals() []SessionRefusal {
+	return []SessionRefusal{
+		{
+			Name:   "role_fixed",
+			Answer: Answer{Status: http.StatusConflict, Body: `{"code":"role_fixed","error":"` + FixedRoleText + `"}`},
+			Code:   "role_fixed", Status: http.StatusConflict, Detail: FixedRoleText,
+		},
+		{
+			Name:   "refused",
+			Answer: Answer{Status: http.StatusForbidden, Body: `{"code":"refused","error":"` + RefusedRoleReason + `"}`},
+			Code:   "refused", Status: http.StatusForbidden, Detail: RefusedRoleReason,
 		},
 		{
 			Name:   "not_connected",

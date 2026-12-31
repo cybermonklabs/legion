@@ -1017,6 +1017,30 @@ func TestCommandSubscribeRefusedAsInvalid(t *testing.T) {
 	}
 }
 
+func TestCommandRoleClaimRefusedByTheSocket(t *testing.T) {
+	for _, refusal := range agentsockettest.RoleRefusals() {
+		t.Run(refusal.Name, func(t *testing.T) {
+			r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""))
+			r.Socket.Script(http.MethodPost, "/role", refusal.Answer)
+			problem := expectFailure(t, rigEnvoy(t, r, "omp", "", "role", "claim", agentsockettest.RefusedRole, "--json"), 1, refusal.Code)
+			if problem["detail"] != refusal.Detail || problem["status"] != float64(refusal.Status) || problem["applied"] != "no" {
+				t.Errorf("problem %v; want Envoy's text %q as it came, status %d and applied no", problem, refusal.Detail, refusal.Status)
+			}
+			if retryable, given := problem["retryable"].(bool); !given || retryable != refusal.Retryable {
+				t.Errorf("problem %v; want retryable %t", problem, refusal.Retryable)
+			}
+			text := rigEnvoy(t, r, "omp", "", "role", "claim", agentsockettest.RefusedRole)
+			if text.exit != 1 || text.stdout != "" || !strings.HasPrefix(text.stderr, refusal.Code+": "+refusal.Detail+"\n") {
+				t.Errorf("text: exit %d, stdout %q, stderr %q; want exit 1 and the socket's error", text.exit, text.stdout, text.stderr)
+			}
+			if got := r.SocketRequests("/role"); len(got) != 2 {
+				t.Errorf("%d role writes; want one for each call", len(got))
+			}
+			expectNothingSent(t, r)
+		})
+	}
+}
+
 var scenarioVariables = []string{
 	"PATH", "HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
 	"ENVOY_URL", "ENVOY_TOKEN", "ENVOY_AGENT_SOCKET", "ENVOY_AGENT_SOCKET_KIND", "ENVOY_MACHINE_ID", "ENVOY_TEST_ANCESTRY",
