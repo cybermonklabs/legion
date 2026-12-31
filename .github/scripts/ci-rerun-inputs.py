@@ -127,10 +127,6 @@ class Inputs:
                 names = {label.rpartition(':')[2] for label in listed}
             else:
                 package_complete = complete
-            if '*' in names:
-                listed, _ = self.list_labels(source, bazel, startup, env, targets)
-                names = {label.rpartition(':')[2] for label in listed}
-                package_complete = False
             for label in targets:
                 if label.rpartition(':')[2] in names:
                     found.add(label)
