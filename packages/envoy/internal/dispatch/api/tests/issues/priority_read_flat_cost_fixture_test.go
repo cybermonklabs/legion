@@ -5,6 +5,7 @@ package issues_test
 import (
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -78,6 +79,21 @@ func buildFlatCostFixture(t *testing.T) {
 	clients.DumpTo(t, database, os.Getenv("DISPATCH_FLAT_COST_BUILD_SMALL"))
 	growFlatCostFixture(t, database, flatCostAddedIssues)
 	fingerprint.Large = fingerprintFlatCostTables(t, database)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), "set local session_replication_role = replica"); err != nil {
+			return err
+		}
+		changed, err := tx.Exec(t.Context(), "update public.projects set name = name || ' changed in the dump' where key = 'SIDE'")
+		if err != nil {
+			return err
+		}
+		if changed.RowsAffected() != 1 {
+			return fmt.Errorf("changed %d rows in the wiring control, want 1", changed.RowsAffected())
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	clients.DumpTo(t, database, os.Getenv("DISPATCH_FLAT_COST_BUILD_LARGE"))
 	encoded, err := json.Marshal(fingerprint)
 	if err != nil {
