@@ -313,3 +313,60 @@ test("Reload Dispatch at a refused panel brings the panels' script @webkit @fire
     await context.close();
   }
 });
+
+for (const { field, key, name } of [
+  { field: "Filter shortcuts", key: "?", name: "Keyboard shortcuts" },
+  { field: "Title", key: "c", name: "Create issue" },
+]) {
+  // SLOW(>=2s): the script is held until the dialog has been typed in, then the dialog is closed.
+  test(`${key} before the panels' script has come opens ${name} once, and keeps what is typed until then @webkit @firefox`, async ({
+    browser,
+  }) => {
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      const panels = await holdPanels(page);
+      await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
+      await expect(page.getByText("First opening row")).toBeVisible();
+      await panels.asked;
+      await page.keyboard.press(key);
+      await page.keyboard.type("spec c");
+      const dialog = page.getByRole("dialog", { exact: true, name });
+      const box = dialog.getByLabel(field, { exact: true });
+      await expect(dialog.getByRole("status").filter({ hasText: "Loading…" })).toBeVisible();
+      await expect(box).toHaveValue("spec c");
+
+      panels.release();
+      await expect(dialog.getByText("Loading…")).toHaveCount(0);
+      await expect(box).toBeFocused();
+      await page.keyboard.type("!");
+      await expect(box).toHaveValue("spec c!");
+      await expect(dialog).toHaveCount(1);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test(`${name} says that it could not open when the panels' script fails @webkit @firefox`, async ({
+    browser,
+  }) => {
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await page.route(PANELS, (route) => route.abort());
+      await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
+      await expect(page.getByText("First opening row")).toBeVisible();
+      await page.keyboard.press(key);
+      const dialog = page.getByRole("dialog", { exact: true, name });
+      await expect(dialog.getByRole("alert")).toHaveText(`Could not open ${name}.`);
+      await expect(dialog.getByRole("button", { exact: true, name: "Reload" })).toBeVisible();
+      await expect(dialog.getByRole("button", { exact: true, name: "Close" })).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(dialog).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
+}
