@@ -198,6 +198,9 @@ func (b *Bus) countDrops(kind Kind, n uint64) {
 // Connected reports whether this process has its connection to the bus. It never waits.
 func (b *Bus) Connected() bool { return b.transport.Connected() }
 
+// Alone reports that the deployment has no bus, so this process has no other to ask.
+func (b *Bus) Alone() bool { return b.transport.Alone() }
+
 // ConnectionChanged reports changes in this process's connection to the bus.
 func (b *Bus) ConnectionChanged() <-chan struct{} { return b.transport.ConnectionChanged() }
 
