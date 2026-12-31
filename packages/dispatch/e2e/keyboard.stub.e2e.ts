@@ -303,8 +303,8 @@ boardTest(
       ],
       ["Indent a list item", ["Tab"]],
       ["Outdent a list item", ["Shift+Tab"]],
-      ["Leave a list to the next control", ["Control+M", "Tab"]],
-      ["Leave a list to the previous control", ["Control+M", "Shift+Tab"]],
+      ["Leave the text to the next control", ["Control+M", "Tab"]],
+      ["Leave the text to the previous control", ["Control+M", "Shift+Tab"]],
     ] as const) {
       const row = writing.getByRole("listitem").filter({ hasText: label });
       await expect(row.locator("kbd"), label).toHaveText([...keys]);
