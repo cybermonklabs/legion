@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -45,11 +46,30 @@ func (r *issueReconcileRig) envelopeOf(t *testing.T, event intake.DispatchIssue)
 	return "notifications.dispatch.issue." + event.Key + ".issue.updated", envelope, eventID
 }
 
-func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq uint64) record.IntakeFailure {
+func (r *issueReconcileRig) failedMessage(t *testing.T, event intake.DispatchIssue, seq uint64) record.IntakeMessage {
 	t.Helper()
 	subject, envelope, eventID := r.envelopeOf(t, event)
-	message := record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: subject,
+	return record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: subject,
 		StreamSeq: seq, StoredAt: time.Now().Add(-3 * time.Hour).UTC(), Payload: envelope, EventSource: "dispatch", EventID: eventID}
+}
+
+func (r *issueReconcileRig) keptGiveUp(t *testing.T, event intake.DispatchIssue, seq uint64) record.IntakeFailure {
+	t.Helper()
+	message := r.failedMessage(t, event, seq)
+	var given record.IntakeFailure
+	if err := store.Transact(t.Context(), r.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		given, err = recordtest.SeedKeptGiveUp(ctx, tx, message, 21, record.GiveUpBound, "the handler failed", time.Now().Add(-time.Hour))
+		return err
+	}); err != nil {
+		t.Fatalf("keep the give-up of event %s of %s: %v", message.EventID, event.Key, err)
+	}
+	return given
+}
+
+func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq uint64) record.IntakeFailure {
+	t.Helper()
+	message := r.failedMessage(t, event, seq)
 	var given record.IntakeFailure
 	records := record.NewStore()
 	if err := store.Transact(t.Context(), r.w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -60,7 +80,7 @@ func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq
 		given, _, err = records.GiveUpIntakeMessage(ctx, tx, "CAPTURE", noted.ID, record.GiveUpBound, "the handler failed", time.Now().Add(-time.Hour))
 		return err
 	}); err != nil {
-		t.Fatalf("give up event %s of %s: %v", eventID, event.Key, err)
+		t.Fatalf("give up event %s of %s: %v", message.EventID, event.Key, err)
 	}
 	return given
 }
@@ -518,7 +538,7 @@ func TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing(t *testing.
 	t.Run("the control, the todo's replay with no backlog after it", func(t *testing.T) {
 		control := newIssueReconcileRig(t)
 		unrecordedRoot(t, control)
-		given := control.giveUp(t, control.client.move(t, reconcileUnrecorded, "status", todo), 11)
+		given := control.keptGiveUp(t, control.client.move(t, reconcileUnrecorded, "status", todo), 11)
 		control.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileUnrecorded})
 		control.replay(t, given)
 		if got := readIssue(t, control.w.pool, reconcileUnrecorded); got == nil || got.DispatchStatus != "todo" {
@@ -528,8 +548,8 @@ func TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing(t *testing.
 
 	rig := newIssueReconcileRig(t)
 	unrecordedRoot(t, rig)
-	given := rig.giveUp(t, rig.client.move(t, reconcileUnrecorded, "status", todo), 11)
-	rig.giveUp(t, rig.client.move(t, reconcileUnrecorded, "status", backlog), 12)
+	given := rig.keptGiveUp(t, rig.client.move(t, reconcileUnrecorded, "status", todo), 11)
+	rig.keptGiveUp(t, rig.client.move(t, reconcileUnrecorded, "status", backlog), 12)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileUnrecorded})
 	if got := readIssue(t, rig.w.pool, reconcileUnrecorded); got != nil {
 		t.Fatalf("%s after the give-up's read = %+v, want it unrecorded: Dispatch shows it in backlog", reconcileUnrecorded, got)
