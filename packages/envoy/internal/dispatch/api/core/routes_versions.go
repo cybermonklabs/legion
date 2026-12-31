@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -318,9 +317,6 @@ func (route ApiRoute) ShapeForAPI() RouteShape {
 	if !route.Columns {
 		return shape
 	}
-	if route.RefusalFormForAPI() == apirefusal.V2Problem && slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.ArtifactDeleted }) {
-		shape.Refusals = append(slices.Clone(shape.Refusals), RouteAnswer{Status: apicode.ArtifactDeleted.Status(), Body: ArtifactDeletedBody{}})
-	}
 	shape.Params = route.Query
 	switch route.Body.Kind {
 	case BodyJSON, BodyUpload:
@@ -363,6 +359,9 @@ func V1Route(s *Server, declaration RouteDecl) ApiRoute {
 		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
 		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
+	}
+	if declaration.Describe != nil {
+		row.Description = declaration.Describe(s)
 	}
 	switch {
 	case declaration.HandlerKey != "":

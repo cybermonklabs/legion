@@ -214,7 +214,7 @@ func rolesBootJobs(set roles.Set) []string {
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
-			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm:
+			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -2064,6 +2064,10 @@ var workerAloneWork = []workerAloneRow{
 		"TestMeaningVectorIndexPassBuildsAfterPartitionListFailure",
 		"TestMeaningVectorIndexesWaitForFillAndRepairLeftovers",
 	}},
+	{job: jobMeaningVectorPrewarm, unitTests: []string{
+		"TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff",
+		"TestAPrewarmReadsTheRowsAWalkReads",
+	}},
 	{job: jobSearchItemsWorker, wait: time.Second, after: (*workerAloneRig).seedLiveSearch, check: (*workerAloneRig).checkLiveSearch},
 	{job: jobFileTextExtractor, seed: (*workerAloneRig).seedFileText, check: workerAloneSQL(`select exists (
 		select from file_text f join artifacts a on a.id = f.artifact_id
@@ -3066,10 +3070,8 @@ func (r *workerAloneRig) openEventGap() {
 	}
 	r.t.Cleanup(func() { rollback(r.lowTx) })
 	appendEvent := func(tx pgx.Tx, issue string) int64 {
-		event, err := events.NewBroker().Append(ctx, tx, model.Event{
-			IssueKey: &issue, Type: "test.concurrent", Actor: model.Actor{Kind: "session", ID: "worker-alone"},
-			Payload: map[string]any{},
-		})
+		event, err := events.NewBroker().Append(ctx, tx, model.PlanRecorded.New(
+			model.Event{IssueKey: &issue}, model.Actor{Kind: "session", ID: "worker-alone"}, model.PlanRecordedEventPayload{}))
 		if err != nil {
 			r.t.Fatalf("append an event on %s: %v", issue, err)
 		}

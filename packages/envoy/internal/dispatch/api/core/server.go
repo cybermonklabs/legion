@@ -443,7 +443,17 @@ func (s *Server) GoReadWorker(work func()) {
 	go work()
 }
 
-const MeaningSearchLimit = 4
+// DefaultMeaningSlots is how many meaning slots a process has where SearchDepsInput.MeaningSlots
+// is zero.
+const DefaultMeaningSlots = 4
+
+// MinMeaningSlots is the fewest meaning slots with which related checks, which leave one slot to
+// searches, can run.
+const MinMeaningSlots = 2
+
+// MeaningSlotConnections is the most connections of the shared pool that the holder of one meaning
+// slot has at once: a search's own and those of its helpers.
+const MeaningSlotConnections = 1 + meaningQueueHelpers
 
 const SearchBusyRetryAfterSeconds = 1
 
@@ -470,21 +480,45 @@ func (s *Server) MeaningSlotWaitBound() time.Duration {
 // shared slot if one is free, and with none answers by its keyword statement (runSearch). The
 // question answerer waits for a shared slot within its deadline. Related checks also need one of
 // the relatedWork places, so those checks cannot occupy the final shared slot.
+//
+// filtered is the process's one extended-budget place. A search filtered by status, author or a
+// written time whose document or comment slice is above its kind's exact-read bound tries to take
+// it once, without waiting, before its count passes (meaningQueue.build), and gives it back only
+// once its meaning queue has stopped (meaningQueue.stop). Such a search spends up to 1 s on
+// documents and 4 s on comments beside its other slices, while it holds a shared slot and its
+// helpers' connections, so a few of them at once would hold every slot for seconds. A search
+// refused the place runs no count pass: it walks each such slice with the walk's first graph
+// search alone, within the slice's share of the time left, marked filter_budget.
 type meaningSlots struct {
 	shared      *semaphore.Weighted
 	relatedWork *semaphore.Weighted
+	filtered    *semaphore.Weighted
 }
 
 // meaningSearchSlots is the process's one meaningSlots, which every route and direct server
 // caller shares; the first call makes it.
 func (s *Server) MeaningSearchSlots() meaningSlots {
 	s.MeaningSlotsOnce.Do(func() {
+		slots := int64(s.MeaningSlotCount())
 		s.MeaningSlots = meaningSlots{
-			shared:      semaphore.NewWeighted(MeaningSearchLimit),
-			relatedWork: semaphore.NewWeighted(MeaningSearchLimit - 1),
+			shared:      semaphore.NewWeighted(slots),
+			relatedWork: semaphore.NewWeighted(slots - 1),
+			filtered:    semaphore.NewWeighted(1),
 		}
 	})
 	return s.MeaningSlots
+}
+
+func (s *Server) MeaningSlotCount() int {
+	return cmp.Or(s.Deps.MeaningSlots, DefaultMeaningSlots)
+}
+
+func (s meaningSlots) tryFilteredPlace() bool {
+	return s.filtered.TryAcquire(1)
+}
+
+func (s meaningSlots) releaseFilteredPlace() {
+	s.filtered.Release(1)
 }
 
 // errMeaningSlotsBusy is waitInteractive's answer when no shared slot came free within its wait
@@ -965,8 +999,8 @@ func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, s
 }
 
 func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string, session string) error {
-	if authority, ok := q.(interface{ sessionAuthorityQueryer() Queryer }); ok {
-		q = authority.sessionAuthorityQueryer()
+	if refused, ok := q.(RefusedQueryer); ok && refused.Authority != nil {
+		q = refused.Authority
 	}
 	if person == nil {
 		return nil
@@ -992,10 +1026,6 @@ func PathSessionPersonRefusal(ctx context.Context, q Queryer, acting model.Actor
 		return nil
 	}
 	return refuseSessionOfAnotherPerson(ctx, q, &acting.ID, session)
-}
-
-func (s *Server) mayNameSession(ctx context.Context, person model.Actor, session string) error {
-	return PathSessionPersonRefusal(ctx, s.Database(), person, session)
 }
 
 // actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written
@@ -1392,7 +1422,7 @@ func personActor(caller model.Actor, session string) model.Actor {
 }
 
 func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, session, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
+	acting, session, err := apiform.ActingSession(r.Context(), actor, supplied, mayNameSessionIn(s.Database()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false
@@ -1752,23 +1782,9 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 func (s *Server) Database() Queryer {
 	pool, err := s.ReadyPool()
 	if err != nil {
-		return refusedQueryer{err}
+		return RefusedQueryer{Err: err}
 	}
 	return pool
-}
-
-type refusedQueryer struct{ err error }
-
-func (q refusedQueryer) QueryRow(context.Context, string, ...any) pgx.Row {
-	return RefusedRow{Err: q.err}
-}
-
-func (q refusedQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
-	return nil, q.err
-}
-
-func (q refusedQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
-	return RefusedBatch{Err: q.err}
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the
