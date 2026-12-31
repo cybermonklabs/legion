@@ -34,8 +34,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"update gives 413 CAP_EXCEEDED with the item count.\n\n" +
 		"A refusal or failed rebuild leaves the document unchanged. The report's source_version identifies " +
 		"the latest saved version or the new version created from the supplied Markdown.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).rebuildArtifact(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).rebuildArtifact(arg0, arg1)
 	},
 	GoingExempt:   core.GoingWriteNoToolYet,
 	Successor:     core.SuccessorIs(http.MethodPost, "/artifacts/{id}/rebuilds"),

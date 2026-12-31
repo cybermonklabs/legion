@@ -14,8 +14,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Description: "Everyone who has signed in, by lowercase email: the assignee picker's options. Every authenticated caller reads it: it belongs to no project." +
 		" The response is {users: [{login}]}, sorted by lowercase email. It supplies the assignee picker's " +
 		"options.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).listUsers(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).listUsers(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/users"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

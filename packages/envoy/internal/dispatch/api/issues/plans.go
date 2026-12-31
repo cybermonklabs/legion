@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -519,7 +518,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 	}
 	if write.taskForm && write.trees != nil {
-		if err := apiMoveCore.AssertPlanDependencyGraph(ctx, tx, write.trees, write.written); err != nil {
+		if err := core.AssertPlanDependencyGraph(ctx, tx, write.trees, write.written); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -601,7 +600,7 @@ func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []w
 		}
 		if task.Needs != nil {
 			for _, need := range *task.Needs {
-				if _, held := apiMoveCore.HeldNeed(&prior, need); !held && workflowstore.IsQualifiedNeed(need) {
+				if _, held := core.HeldNeed(&prior, need); !held && workflowstore.IsQualifiedNeed(need) {
 					return true
 				}
 			}

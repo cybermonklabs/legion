@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -128,7 +128,7 @@ func newRepairRig(t *testing.T) repairRig {
 }
 
 func repairAtBoot(ctx context.Context, deps core.Deps, projects []string) error {
-	rule, err := apiMoveIssues.NewParentStatusRule(ctx, deps.Store.Pool, projects)
+	rule, err := apiissues.NewParentStatusRule(ctx, deps.Store.Pool, projects)
 	if err != nil {
 		return err
 	}
@@ -483,7 +483,7 @@ func TestARepairReportsFailureAfterRepairingItsOtherIssues(t *testing.T) {
 func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
-	rule, err := apiMoveIssues.NewParentStatusRule(t.Context(), rig.Database.Pool, []string{"ACME", "ZETA"})
+	rule, err := apiissues.NewParentStatusRule(t.Context(), rig.Database.Pool, []string{"ACME", "ZETA"})
 	if err != nil {
 		t.Fatalf("make the rule: %v", err)
 	}

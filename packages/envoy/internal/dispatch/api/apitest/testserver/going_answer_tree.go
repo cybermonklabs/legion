@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -25,9 +25,9 @@ func (rig GoingRoutesRig) RecordAnswer(t *testing.T, frames ...going.Event) stri
 	}
 	for _, frame := range frames {
 		if frame.Terminal() {
-			_, err = apiMoveGoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, frame)
+			_, err = apigoing.EndGoingRunForTest(ctx, rig.Database.Pool, run.ID, frame)
 		} else {
-			_, err = apiMoveGoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, frame)
+			_, err = apigoing.AppendGoingEventForTest(ctx, rig.Database.Pool, run.ID, frame)
 		}
 		if err != nil {
 			t.Fatalf("store the %s frame: %v", frame.Name, err)

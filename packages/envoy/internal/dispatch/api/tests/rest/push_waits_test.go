@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -300,7 +300,7 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 		}
 		unified := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, "bob")
 		apitest.RequirePushAnswer(t, unified, http.StatusOK, "")
-		if got := apitest.DecodeBody[apiMoveInbox.MeInboxForTest](t, unified).Counts.AsksWaiting; got != len(listed) {
+		if got := apitest.DecodeBody[apiinbox.MeInboxForTest](t, unified).Counts.AsksWaiting; got != len(listed) {
 			t.Errorf("Bob's Inbox listed %v and the unified Inbox counted %d", listed, got)
 		}
 	}

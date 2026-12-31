@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -380,7 +380,7 @@ func (b *readSize) commentThread(call askSizeCall) {
 func (b *readSize) personalReplies(call askSizeCall) {
 	s := &api.ServerForTest{Server: &core.Server{}}
 	ctx := b.t.Context()
-	b.Stage(call, "clock", apiMoveAccess.SelectNowQueryForTest)
+	b.Stage(call, "clock", apiaccess.SelectNowQueryForTest)
 	who := call.who
 	who.Credential = &model.Credential{}
 	viewer, err := access.Resolve(ctx, b.conn, who)

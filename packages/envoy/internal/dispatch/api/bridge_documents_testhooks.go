@@ -22,8 +22,8 @@ func ServerBeforeTreeStoreForTest(v *server) *func() { return &v.BeforeTreeStore
 
 var ServerCommentEventPayloadForTest = (*server).CommentEventPayload
 
-var ServerDocumentSocketStillResolvesForTest = func(apiMoveServer *server, arg0 *http.Request) error {
-	return (&documents.Server{Server: apiMoveServer.Server}).DocumentSocketStillResolves(arg0)
+var ServerDocumentSocketStillResolvesForTest = func(s *server, arg0 *http.Request) error {
+	return (&documents.Server{Server: s.Server}).DocumentSocketStillResolves(arg0)
 }
 
 var ServerFindArtifactByNameOrSlugForTest = (*server).FindArtifactByNameOrSlug

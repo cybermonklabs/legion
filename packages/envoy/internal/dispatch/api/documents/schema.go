@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -18,12 +17,12 @@ import (
 )
 
 type blockSchemaRead struct {
-	Version    int                        `json:"version"`
-	Nodes      installedSchemaElements    `json:"nodes,omitempty"`
-	Marks      installedSchemaElements    `json:"marks,omitempty"`
-	Types      installedSchemaElements    `json:"types"`
-	StoreTypes []storeTypeRead            `json:"store_types,omitzero"`
-	LensKinds  []apiMoveCore.LensKindRead `json:"lens_kinds,omitzero"`
+	Version    int                     `json:"version"`
+	Nodes      installedSchemaElements `json:"nodes,omitempty"`
+	Marks      installedSchemaElements `json:"marks,omitempty"`
+	Types      installedSchemaElements `json:"types"`
+	StoreTypes []storeTypeRead         `json:"store_types,omitzero"`
+	LensKinds  []core.LensKindRead     `json:"lens_kinds,omitzero"`
 }
 
 type installedSchemaElements json.RawMessage

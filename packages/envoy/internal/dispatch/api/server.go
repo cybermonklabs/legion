@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
@@ -682,7 +682,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 }
 
 func (s *server) mountDocumentSocket(mux RouteMux) {
-	if websocket, ok := s.Deps.Docs.(apiMoveDocuments.DocumentSocket); ok {
+	if websocket, ok := s.Deps.Docs.(apidocuments.DocumentSocket); ok {
 		documentSocketPath.Handle(mux, s.documentSocketHandler(websocket))
 	}
 }
@@ -1115,7 +1115,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			}
 			var handedOn <-chan time.Time
 			if readsRoom != nil {
-				handedOn = apiMoveDocuments.RoomReadsFrom(check)
+				handedOn = apidocuments.RoomReadsFrom(check)
 			}
 			var readAt time.Time
 			var reads clock.Timer

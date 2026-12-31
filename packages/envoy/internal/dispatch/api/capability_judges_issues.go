@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	apiMoveContext "context"
 	"errors"
 	"fmt"
 
@@ -16,15 +15,15 @@ import (
 )
 
 var (
-	_ = core.DeclareCapabilityJudge("PATCH /api/v2/issues/{key}", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&server{Server: apiMoveServer}).judgeIssuePatch(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("PATCH /api/v2/issues/{key}", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: s}).judgeIssuePatch(arg0, arg1, arg2, arg3)
 	})
 
-	_ = core.DeclareCapabilityJudge("PUT /api/v2/issues/{key}/claim", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&server{Server: apiMoveServer}).judgeIssueClaim(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("PUT /api/v2/issues/{key}/claim", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: s}).judgeIssueClaim(arg0, arg1, arg2, arg3)
 	})
-	_ = core.DeclareCapabilityJudge("DELETE /api/v2/issues/{key}/claim", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&server{Server: apiMoveServer}).judgeIssueRelease(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("DELETE /api/v2/issues/{key}/claim", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&server{Server: s}).judgeIssueRelease(arg0, arg1, arg2, arg3)
 	})
 )
 

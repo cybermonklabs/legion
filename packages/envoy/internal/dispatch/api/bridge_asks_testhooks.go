@@ -16,10 +16,10 @@ import (
 
 var ServerProjectEventRelationshipsForTest = (*server).ProjectEventRelationships
 
-var ServerScanMyAgentRowsForTest = func(apiMoveServer *server, arg0 pgx.Rows, arg1 bool) ([]displaymodel.MyReplyRow, int, error) {
-	return (&apiinbox.Server{Server: apiMoveServer.Server}).ScanMyAgentRows(arg0, arg1)
+var ServerScanMyAgentRowsForTest = func(s *server, arg0 pgx.Rows, arg1 bool) ([]displaymodel.MyReplyRow, int, error) {
+	return (&apiinbox.Server{Server: s.Server}).ScanMyAgentRows(arg0, arg1)
 }
 
-var ServerScanMyReplyRowsForTest = func(apiMoveServer *server, arg0 context.Context, arg1 pgx.Rows) ([]displaymodel.MyReplyRow, map[string]struct{}, error) {
-	return (&apiinbox.Server{Server: apiMoveServer.Server}).ScanMyReplyRows(arg0, arg1)
+var ServerScanMyReplyRowsForTest = func(s *server, arg0 context.Context, arg1 pgx.Rows) ([]displaymodel.MyReplyRow, map[string]struct{}, error) {
+	return (&apiinbox.Server{Server: s.Server}).ScanMyReplyRows(arg0, arg1)
 }

@@ -62,8 +62,8 @@ var RoutePostV1Issues = core.DeclareRoute(core.RouteDecl{
 		contracts.IssueTitleMax, contracts.MaxIssueAdvances, core.ParentDepthCap,
 		core.RouteDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements), pmdoc.MaxDocumentBytes>>20,
 	),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).createIssue(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).createIssue(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/issues"),
 	WriteClass: core.ScopeProjectInBodyForAPI,

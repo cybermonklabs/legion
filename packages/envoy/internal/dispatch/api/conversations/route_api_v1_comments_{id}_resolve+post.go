@@ -14,11 +14,11 @@ var RoutePostV1CommentsIdResolve = core.DeclareRoute(core.RouteDecl{
 	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:       core.SightPathForAPI,
 	Description: "Resolve a comment thread.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).resolveComment(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).resolveComment(arg0, arg1)
 	},
-	Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
-		(&Server{Server: apiMoveServer}).rereadComment(arg0, arg1, arg2, arg3, arg4)
+	Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+		(&Server{Server: s}).rereadComment(arg0, arg1, arg2, arg3, arg4)
 	},
 	Successor:       core.SuccessorIs(http.MethodPut, "/comments/{id}/state"),
 	WriteClass:      core.ScopeProjectForAPI,

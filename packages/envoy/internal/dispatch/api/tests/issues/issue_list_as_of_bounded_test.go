@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -32,8 +32,8 @@ const mainListingProgressGrouped = `left join (
 // mainListingAtCut is main's text of a listing at a cut from before the lists read an untouched
 // issue from its row: it builds every issue from its events before it filters one.
 func mainListingAtCut(projectFilter, order string, paged bool) string {
-	filters := strings.Replace(apiMoveIssues.IssueListFiltersForTest, apiMoveIssues.IssueListProjectFilterForTest, projectFilter, 1)
-	rowColumns, rows, seed, from := apiMoveIssues.IssueListRowColumnsForTest, "filtered", "filtered i", "filtered i"
+	filters := strings.Replace(apiissues.IssueListFiltersForTest, apiissues.IssueListProjectFilterForTest, projectFilter, 1)
+	rowColumns, rows, seed, from := apiissues.IssueListRowColumnsForTest, "filtered", "filtered i", "filtered i"
 	pageTerms, total, progress := "", "", mainListingProgressGrouped
 	if paged {
 		rowColumns, rows, seed = `i.key, i.status, i.rank, i.created_at`, "listed", "subjects s join issues i on i.key = s.key"
@@ -49,9 +49,9 @@ func mainListingAtCut(projectFilter, order string, paged bool) string {
 		select (select f.key from filtered f limit 1), false where not exists (select 1 from page)
 	)`
 	}
-	reads := apiMoveIssues.ListingReadsAtCutForTest
-	chain := refs.IssueComponentChainOn(apiMoveIssues.ListingChainAtCutForTest)
-	values := strings.Replace(apiMoveIssues.ListingReadsValueTermsForTest(&reads), refs.IssueComponentOwnerTermsByKey(chain), refs.IssueComponentOwnerTerms(chain), 1)
+	reads := apiissues.ListingReadsAtCutForTest
+	chain := refs.IssueComponentChainOn(apiissues.ListingChainAtCutForTest)
+	values := strings.Replace(apiissues.ListingReadsValueTermsForTest(&reads), refs.IssueComponentOwnerTermsByKey(chain), refs.IssueComponentOwnerTerms(chain), 1)
 	priorities := `priority_candidates as (
 		select i.key from issues i
 		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
@@ -60,25 +60,25 @@ func mainListingAtCut(projectFilter, order string, paged bool) string {
 		select s.key from priority_candidates s
 		where $8::boolean and not exists (select 1 from priority_inherited p where p.key = s.key)
 	)`
-	return `with recursive ` + apiMoveIssues.ListingReadsFilterTermsForTest(&reads) + `, ` + priorities + `, filtered as (
+	return `with recursive ` + apiissues.ListingReadsFilterTermsForTest(&reads) + `, ` + priorities + `, filtered as (
 		select ` + rowColumns + `
 		from issues i
 		` + filters + `
 	)` + pageTerms + `, subjects as (
 		select key from ` + rows + `
-	), ` + refs.IssueChainTerm(apiMoveIssues.ListingChainAtCutForTest, seed) + `, ` + apiMoveIssues.ListingReadsAdvancesTermsForTest(&reads) + `, ` + values + `
-	select ` + total + core.IssueSummaryColumnsForTest(core.IssueAdvancesColumnsForTest, apiMoveIssues.ListingReadsValuesForTest(&reads)) + `
+	), ` + refs.IssueChainTerm(apiissues.ListingChainAtCutForTest, seed) + `, ` + apiissues.ListingReadsAdvancesTermsForTest(&reads) + `, ` + values + `
+	select ` + total + core.IssueSummaryColumnsForTest(core.IssueAdvancesColumnsForTest, apiissues.ListingReadsValuesForTest(&reads)) + `
 	from ` + from + `
-	` + apiMoveIssues.IssueSummaryJoinsForTest(apiMoveIssues.ListingReadsValuesForTest(&reads), progress, core.IssueMovedJoinForTest) + `
+	` + apiissues.IssueSummaryJoinsForTest(apiissues.ListingReadsValuesForTest(&reads), progress, core.IssueMovedJoinForTest) + `
 	order by ` + order
 }
 
 func mainAtCutListing() string {
-	return strings.Replace(mainListingAtCut(apiMoveIssues.IssueListProjectFilterForTest, core.IssueListOrderForTest, true), core.IssueProgressLateralAtCutForTest, mainListingProgressGrouped, 1)
+	return strings.Replace(mainListingAtCut(apiissues.IssueListProjectFilterForTest, core.IssueListOrderForTest, true), core.IssueProgressLateralAtCutForTest, mainListingProgressGrouped, 1)
 }
 
 func withListingCut(args []any, cut asof.Cut) []any {
-	return slices.Insert(slices.Clone(args), apiMoveIssues.IssueListFiltersParametersForTest, any(cut.Time()))
+	return slices.Insert(slices.Clone(args), apiissues.IssueListFiltersParametersForTest, any(cut.Time()))
 }
 
 func listingAtCutPageArgs(project string, limit, offset int) []any {
@@ -194,20 +194,20 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 	for index, cut := range []asof.Cut{first, second} {
 		for _, texts := range []struct {
 			name, projectFilter, order, project string
-			head                                apiMoveIssues.ListingTextsForTest
+			head                                apiissues.ListingTextsForTest
 		}{
-			{"every project", apiMoveIssues.IssueListProjectFilterForTest, core.IssueListOrderForTest, "", apiMoveIssues.ListingTextsV1ForTest},
-			{"one project", apiMoveIssues.IssueListProjectFilterForTest, core.IssueListOrderForTest, project, apiMoveIssues.ListingTextsV1ForTest},
-			{"one project in the board order", `(i.project_key = $1::text)`, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), project, apiMoveIssues.RankProjectListingsV1ForTest},
+			{"every project", apiissues.IssueListProjectFilterForTest, core.IssueListOrderForTest, "", apiissues.ListingTextsV1ForTest},
+			{"one project", apiissues.IssueListProjectFilterForTest, core.IssueListOrderForTest, project, apiissues.ListingTextsV1ForTest},
+			{"one project in the board order", `(i.project_key = $1::text)`, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), project, apiissues.RankProjectListingsV1ForTest},
 		} {
 			for _, filter := range filters {
 				for _, page := range [][2]int{{0, 0}, {3, 0}, {3, 2}, {3, 90}} {
 					paged := page[0] > 0
 					args := listingAtCutPageArgs(texts.project, page[0], page[1])
 					filter.set(args)
-					headText := apiMoveIssues.ListingTextsPagedAtCutForTest(&texts.head)
+					headText := apiissues.ListingTextsPagedAtCutForTest(&texts.head)
 					if !paged {
-						args, headText = args[:apiMoveIssues.IssueListFiltersParametersForTest], apiMoveIssues.ListingTextsAtCutForTest(&texts.head)
+						args, headText = args[:apiissues.IssueListFiltersParametersForTest], apiissues.ListingTextsAtCutForTest(&texts.head)
 					}
 					head := atCutListingRows(t, database, apitest.BoundAtCut(t, headText, cut), withListingCut(args, cut))
 					main := atCutListingRows(t, database, apitest.BoundAtCut(t, mainListingAtCut(texts.projectFilter, texts.order, paged), cut), args)
@@ -298,7 +298,7 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+closed, map[string]any{"status": "done"}, "alice")
 	cut := apitest.CutAfterSettling(t, database, settle)
 
-	head := apitest.BoundAtCut(t, apiMoveIssues.ListingTextsPagedAtCutForTest(&apiMoveIssues.ListingTextsV1ForTest), cut)
+	head := apitest.BoundAtCut(t, apiissues.ListingTextsPagedAtCutForTest(&apiissues.ListingTextsV1ForTest), cut)
 	oracle := apitest.BoundAtCut(t, mainAtCutListing(), cut)
 	args := listingAtCutPageArgs(project, 50, 0)
 	headArgs := withListingCut(args, cut)

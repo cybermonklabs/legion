@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	apiMoveChecks "github.com/sjawhar/envoy/internal/dispatch/api/checks"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -24,7 +24,7 @@ func projectSourcesRefusal(ctx context.Context, q core.Queryer, key string) erro
 		return fmt.Errorf("read whether %s holds an architecture source: %w", key, err)
 	}
 	if !held {
-		return apiMoveChecks.ProjectSourceMissingError(key)
+		return checks.ProjectSourceMissingError(key)
 	}
 	return nil
 }
