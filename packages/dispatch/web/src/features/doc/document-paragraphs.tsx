@@ -1,4 +1,4 @@
-import type { EditorLineHosts, LineHost } from "@legion/proof-editor";
+import type { EditorLineHosts } from "@legion/proof-editor";
 import {
   Activity,
   createContext,
@@ -16,7 +16,11 @@ import { parseIssueListReference } from "../refs/routes";
 import {
   type ClassifyStandaloneParagraph,
   classifyParagraphHosts,
+  NO_PARAGRAPH_HOSTS,
+  ParagraphReadTiming,
+  portalKey,
   StandaloneParagraphClassifier,
+  type TimedParagraphHost,
 } from "../refs/standalone-paragraphs";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { EditorHandle } from "./editor";
@@ -36,9 +40,10 @@ export const classifyIssueQueryParagraph: ClassifyStandaloneParagraph = (source)
   return {
     kind: "issue-query",
     placement: "replace",
-    children: (ordinal) => (
+    waitForEdits: true,
+    children: (ordinal, readAfter = 0) => (
       <Suspense fallback={<LoadingSkeleton label="Loading issues" />}>
-        <IssueQueryTable query={query} stateKey={`list${ordinal}`} />
+        <IssueQueryTable query={query} readAfter={readAfter} stateKey={`list${ordinal}`} />
       </Suspense>
     ),
   };
@@ -60,13 +65,18 @@ export function DocumentParagraphs({
   const active = useContext(DocumentParagraphsActive);
   const contextClassifier = useContext(StandaloneParagraphClassifier);
   const classify = classifier ?? contextClassifier;
-  const [lines, setLines] = useState<readonly LineHost[]>([]);
+  const [paragraphReads] = useState(() => new ParagraphReadTiming());
+  const [drawn, setDrawn] = useState<{
+    editor: EditorHandle;
+    hosts: readonly TimedParagraphHost[];
+  }>();
+  const hosts = drawn !== undefined && drawn.editor === editor ? drawn.hosts : NO_PARAGRAPH_HOSTS;
   const [popupContainer] = useState(() => {
     const container = document.createElement("div");
     container.style.display = "contents";
     return container;
   });
-  const showsWidgets = active && lines.length > 0 && classify !== undefined && editor !== undefined;
+  const showsWidgets = active && hosts.length > 0 && classify !== undefined;
   useLayoutEffect(() => {
     if (!showsWidgets) return;
     // Body-portaled controls must leave the page with their tab.
@@ -84,22 +94,35 @@ export function DocumentParagraphs({
       });
       return mark === undefined || !paragraph.rangeHasMark(0, paragraph.content.size, mark);
     };
+    let registered = true;
     editor.setLineHosts({
       accepts: (source) => classify(source) !== undefined,
       ...(replacesSource ? { replaces } : {}),
-      changed: setLines,
+      changed: (lines) => {
+        if (!registered) return;
+        const hosts = classifyParagraphHosts(lines, classify);
+        setDrawn({
+          editor,
+          hosts: paragraphReads.draw(editor, hosts, ({ blockId, element }) => blockId ?? element),
+        });
+      },
     });
-    return () => editor.setLineHosts(null);
-  }, [classify, editor, highlight, replacesSource]);
+    return () => {
+      registered = false;
+      editor.setLineHosts(null);
+    };
+  }, [classify, editor, highlight, paragraphReads, replacesSource]);
   if (classify === undefined || editor === undefined) return null;
   // Keep widget DOM for the tab's scroll restoration while React pauses hidden effects.
-  return classifyParagraphHosts(lines, classify).map(({ element, ordinal, paragraph }) =>
+  return hosts.map(({ element, ordinal, paragraph, readAfter }) =>
     createPortal(
       <PopupContainer.Provider value={popupContainer}>
-        <Activity mode={active ? "visible" : "hidden"}>{paragraph.children(ordinal)}</Activity>
+        <Activity mode={active ? "visible" : "hidden"}>
+          {paragraph.children(ordinal, readAfter)}
+        </Activity>
       </PopupContainer.Provider>,
       element,
-      `${paragraph.kind}-${ordinal}`
+      `paragraph-${portalKey(element)}`
     )
   );
 }

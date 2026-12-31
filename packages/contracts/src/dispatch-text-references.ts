@@ -57,6 +57,8 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
   },
   { body: "dispatch://issues?priority=P7", refs: [], issueList: null },
   { body: "dispatch://issues?label=", refs: [], issueList: null },
+  { body: "dispatch://issues?label=+", refs: [], issueList: null },
+  { body: "dispatch://issues?status=todo&label=%C2%A0", refs: [], issueList: null },
   {
     body: "dispatch://issues?project=INFRA&project=OSSV&label=overnight&status=todo&priority=P0",
     refs: [],

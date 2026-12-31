@@ -149,7 +149,7 @@ export function parseIssueListReference(source: string): IssueListQuery | undefi
     if (name === "project" && projectKeyOnlyPattern.test(value)) projects.add(value);
     else if (name === "status" && (ISSUE_STATUSES as readonly string[]).includes(value)) {
       statuses.add(value);
-    } else if (name === "label") labels.add(value);
+    } else if (name === "label" && /\P{White_Space}/u.test(value)) labels.add(value);
     else if (name === "priority" && /^(?:P[0-3]|none)$/.test(value)) priorities.add(value);
     else return undefined;
   }

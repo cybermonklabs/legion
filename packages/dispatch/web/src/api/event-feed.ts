@@ -11,8 +11,12 @@ import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
-import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
-import { issueQueryListKey } from "./issue-query";
+import {
+  askThreadsIssue,
+  documentIssueAccess,
+  eventRefreshTargets,
+  unknownEventTargets,
+} from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
 import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
@@ -183,7 +187,7 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
-          refreshQueries(queryClient, [{ queryKey: issueQueryListKey, discard: true }]);
+          refreshQueries(queryClient, [documentIssueAccess]);
           refreshEverything();
         }
         if (!afterGap && !missedReplay) return;

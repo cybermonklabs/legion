@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
+import { tick } from "../__tests__/fake-clock";
 import { issueSummary } from "../__tests__/issue-picks";
 import { answerRequests } from "../__tests__/network";
 import { documentIssueQuery } from "./issue-query";
@@ -85,5 +86,76 @@ test("a list with no authorized total rejects instead of drawing its partial row
     expect(client.getQueryData(options.queryKey)).toBeUndefined();
   } finally {
     client.clear();
+  }
+});
+
+for (const { statuses, expected, final } of [
+  { statuses: [503, 503, 200], expected: [503, 503, 200], final: 200 },
+  { statuses: [503, 503, 503, 200], expected: [503, 503, 503], final: 503 },
+  { statuses: [403, 200], expected: [403], final: 403 },
+  { statuses: [503, 404, 200], expected: [503, 404], final: 404 },
+]) {
+  test(`a document query stops at ${expected.join(", ")} when the server can answer ${statuses.join(", ")}`, async () => {
+    const sent: number[] = [];
+    const row = { ...issueSummary, last_event_id: 1 };
+    answerRequests(
+      http.get("/api/v2/issues", ({ request }) => {
+        const query = new URL(request.url).searchParams;
+        const status = statuses[sent.length] ?? 500;
+        sent.push(status);
+        if (status !== 200) return Response.json({ error: "Read refused" }, { status });
+        return Response.json({
+          items: [row],
+          total: 1,
+          limit: Number(query.get("limit")),
+          offset: Number(query.get("offset")),
+        });
+      })
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+    const options = documentIssueQuery(allStatuses);
+    try {
+      const read = client.fetchQuery(options);
+      if (final === 200) {
+        expect(await read).toEqual([row]);
+      } else {
+        await expect(read).rejects.toMatchObject({ status: final });
+        expect(client.getQueryData(options.queryKey)).toBeUndefined();
+      }
+      expect(sent).toEqual(expected);
+    } finally {
+      client.clear();
+    }
+  });
+}
+
+test("cancelling a document query during retry delay leaves the next attempt unsent", async () => {
+  let sent = 0;
+  answerRequests(
+    http.get("/api/v2/issues", () => {
+      sent += 1;
+      return Response.json({ error: "Try again" }, { status: 503 });
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 500 } } });
+  const options = documentIssueQuery(allStatuses);
+  const retrying = Promise.withResolvers<string>();
+  const stop = client.getQueryCache().subscribe((event) => {
+    if (event.type === "updated" && event.action.type === "failed") retrying.resolve("retry");
+  });
+  jest.useFakeTimers();
+  try {
+    const fetched = client.fetchQuery(options);
+    const ended = fetched.catch(() => undefined);
+    expect(await Promise.race([retrying.promise, ended])).toBe("retry");
+    await client.cancelQueries({ exact: true, queryKey: options.queryKey });
+    await ended;
+    await tick(2_000);
+    expect(sent).toBe(1);
+    expect(client.getQueryData(options.queryKey)).toBeUndefined();
+  } finally {
+    stop();
+    client.clear();
+    jest.useRealTimers();
   }
 });

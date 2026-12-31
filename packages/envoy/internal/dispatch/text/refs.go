@@ -712,7 +712,7 @@ func ParseIssueList(source string) (IssueList, bool) {
 				list.Projects = append(list.Projects, value)
 			case name == "status" && contracts.IsIssueStatus(value):
 				list.Statuses = append(list.Statuses, value)
-			case name == "label":
+			case name == "label" && strings.TrimSpace(value) != "":
 				list.Labels = append(list.Labels, value)
 			case name == "priority" && (value == "none" || len(value) == 2 && value[0] == 'P' && value[1] >= '0' && value[1] <= '3'):
 				list.Priorities = append(list.Priorities, value)

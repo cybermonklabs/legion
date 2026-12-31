@@ -7,6 +7,7 @@ export type SliceYield = "page" | undefined;
 
 export interface PaintOutlet {
   opaque?: boolean;
+  paragraph?: string;
   reference?: { readonly address: string; readonly words: string };
 }
 
@@ -72,6 +73,7 @@ function* identify(
     attributes?.sort(),
     outlet?.reference?.words,
     outlet?.reference?.address,
+    outlet?.paragraph,
     ownsChildren,
     children,
   ]);
@@ -96,6 +98,7 @@ export function nodeCount(node: Node, limit: number): number {
 function kind(node: Node, outlets: PaintOutlets | undefined): string {
   const source = drawnSources.get(node) ?? node;
   const outlet = outletOf(source, outlets);
+  if (outlet?.paragraph !== undefined) return `paragraph:${outlet.paragraph}`;
   if (outlet?.opaque !== true && outlet?.reference === undefined) return source.nodeName;
   return `${source.nodeName}:${outlet.opaque === true}:${outlet.reference?.address ?? ""}`;
 }

@@ -102,7 +102,7 @@ func TestAWriteSpellsAReferenceLinkInline(t *testing.T) {
 			if _, err := Parse(test.markdown); !errors.Is(err, ErrSchema) {
 				t.Errorf("Parse answers %v, want the refusal of a definition", err)
 			}
-			written, back, err := ParseWritten(test.markdown, nil)
+			written, _, back, err := ParseWritten(test.markdown, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,12 +116,146 @@ func TestAWriteSpellsAReferenceLinkInline(t *testing.T) {
 			if back.Markdown != test.want {
 				t.Errorf("a replacement stores\n%q\nwant\n%q", back.Markdown, test.want)
 			}
-			if again, _, err := ParseWritten(back.Markdown, nil); err != nil || !again.Equal(written) {
+			if again, _, _, err := ParseWritten(back.Markdown, nil); err != nil || !again.Equal(written) {
 				t.Errorf("%q written again gives %v (%v), want the same tree", back.Markdown, again, err)
 			}
 			if read, err := ParseRendering(test.want); err != nil || !read.Equal(written) || !read.Equal(replacement) {
 				t.Errorf("%q reads back as %v (%v), want the tree written", test.want, read, err)
 			}
+		})
+	}
+}
+
+func TestAReferenceDefinitionInATypedBlockSettlesBeforeIDCarry(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, markdown, inline, listPath string
+		explicitIDs                      map[string]string
+	}{
+		{
+			name:     "absent callout ID",
+			markdown: ":::callout{kind=\"note\" title=\"Note\"}\n- See [a][ref].\n\n  [ref]: /u\n- Two.\n:::\n",
+			inline:   ":::callout{kind=\"note\" title=\"Note\"}\n- See [a](/u).\n- Two.\n:::\n",
+			listPath: "0/0",
+		},
+		{
+			name:        "written callout ID",
+			markdown:    ":::callout{#c1 kind=\"note\" title=\"Note\"}\n- See [a][ref].\n\n  [ref]: /u\n- Two.\n:::\n",
+			inline:      ":::callout{#c1 kind=\"note\" title=\"Note\"}\n- See [a](/u).\n- Two.\n:::\n",
+			listPath:    "0/0",
+			explicitIDs: map[string]string{"0": "c1"},
+		},
+		{
+			name:     "absent nested callout IDs",
+			markdown: "::::callout{kind=\"note\" title=\"Outer\"}\n:::callout{kind=\"note\" title=\"Note\"}\n- See [a][ref].\n\n  [ref]: /u\n- Two.\n:::\n::::\n",
+			inline:   "::::callout{kind=\"note\" title=\"Outer\"}\n:::callout{kind=\"note\" title=\"Note\"}\n- See [a](/u).\n- Two.\n:::\n::::\n",
+			listPath: "0/0/0",
+		},
+		{
+			name:        "written outer ID and absent inner ID",
+			markdown:    "::::callout{#c1 kind=\"note\" title=\"Outer\"}\n:::callout{kind=\"note\" title=\"Note\"}\n- See [a][ref].\n\n  [ref]: /u\n- Two.\n:::\n::::\n",
+			inline:      "::::callout{#c1 kind=\"note\" title=\"Outer\"}\n:::callout{kind=\"note\" title=\"Note\"}\n- See [a](/u).\n- Two.\n:::\n::::\n",
+			listPath:    "0/0/0",
+			explicitIDs: map[string]string{"0": "c1"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			want, err := ParseWithBlockIDs(test.inline, counterBlockIDs())
+			if err != nil {
+				t.Fatalf("parse the inline fixture: %v", err)
+			}
+			normalized := func(t *testing.T, tree *Node) map[string]*Node {
+				t.Helper()
+				if !tree.Equal(want) {
+					t.Fatalf("the returned tree differs from the normalized inline form %q", test.inline)
+				}
+				byPath := map[string]*Node{}
+				ids := map[string]string{}
+				for node, path := range blockPaths(tree) {
+					byPath[path] = node
+					id := blockIDOfNode(t, node)
+					if previous, duplicate := ids[id]; duplicate {
+						t.Errorf("blocks %s and %s share ID %q", previous, path, id)
+					}
+					ids[id] = path
+				}
+				for path, id := range test.explicitIDs {
+					if node := byPath[path]; node == nil || node.ID() != id {
+						t.Errorf("block %s does not retain written ID %q", path, id)
+					}
+				}
+				list := byPath[test.listPath]
+				if list == nil || list.Type != "bullet_list" || len(list.Children) != 2 {
+					t.Fatalf("block %s is not a two-item bullet list", test.listPath)
+				}
+				for index, node := range []*Node{list, list.Children[0], list.Children[1]} {
+					if spread, present := listSpread(node).Get(); !present || spread {
+						t.Errorf("list node %d has spread %v, want false", index, listSpread(node))
+					}
+				}
+				for index, item := range list.Children {
+					if item.Type != "list_item" || len(item.Children) != 1 || item.Children[0].Type != "paragraph" {
+						t.Fatalf("list item %d does not hold exactly one paragraph", index)
+					}
+				}
+				runs := list.Children[0].Children[0].Children
+				if len(runs) != 3 || runs[0].Text != "See " || runs[1].Text != "a" || runs[2].Text != "." {
+					t.Fatalf("the first item does not store the inline text See a.")
+				}
+				if marks := runs[1].Marks; len(marks) != 1 || marks[0].Type != "link" || attrsOf[LinkAttrs](marks[0].Attrs.Core).Href.Value() != "/u" {
+					t.Errorf("the first item's a does not store a link to /u")
+				}
+				return byPath
+			}
+
+			_, _, live := writeLiveDocument(t, cloneNode(want))
+			t.Run("first upload", func(t *testing.T) {
+				written, _, _, err := ParseWritten(test.markdown, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				normalized(t, written)
+				_, _, live = writeLiveDocument(t, written)
+				if !live.EqualWithBlockIDs(written) {
+					t.Fatal("storing the first upload changes its semantics or IDs")
+				}
+			})
+			t.Run("same original text reuploaded", func(t *testing.T) {
+				before := cloneNode(live)
+				written, stands, _, err := ParseWritten(test.markdown, live)
+				if !live.EqualWithBlockIDs(before) {
+					t.Error("the upload mutates the live tree")
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				byPath := normalized(t, written)
+				found, err := stands.In(live, written)
+				if err != nil {
+					t.Fatalf("the parse's stand-ins in the returned tree: %v", err)
+				}
+				heldPaths := blockPaths(live)
+				if len(found) != len(heldPaths) {
+					t.Errorf("%d blocks stand in, want all %d surviving blocks", len(found), len(heldPaths))
+				}
+				for held, path := range heldPaths {
+					node := byPath[path]
+					if node == nil || node.ID() != held.ID() {
+						t.Errorf("block %s does not retain live ID %q", path, held.ID())
+					}
+					if found[held] != node {
+						t.Errorf("the stand-in for live block %s is not the returned node at the same path", path)
+					}
+					if stands.Unread(held) {
+						t.Errorf("unchanged live block %s is unread", path)
+					}
+				}
+				_, _, stored := writeLiveDocument(t, written)
+				if !stored.EqualWithBlockIDs(written) {
+					t.Error("storing the reupload changes its semantics or IDs")
+				}
+			})
 		})
 	}
 }
@@ -157,7 +291,7 @@ func TestTextThatDefinesNoLinkIsWrittenAsItWas(t *testing.T) {
 		"See [a]: /u here.\n":                                        "See \\[a]: /u here.\n",
 		"See [text][^a].\n\n[^a]: /u\n":                              "See [text][^a].\n\n[^a]: /u\n",
 	} {
-		_, back, err := ParseWritten(markdown, nil)
+		_, _, back, err := ParseWritten(markdown, nil)
 		if err != nil || back.Markdown != want {
 			t.Errorf("%q is stored as %q (%v), want %q", markdown, back.Markdown, err, want)
 		}
@@ -198,7 +332,7 @@ func TestDefinitionsAWriteCannotStoreAreRefused(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			if _, _, err := ParseWritten(test.markdown, nil); !errors.Is(err, test.refusal) || !strings.Contains(err.Error(), test.reason) {
+			if _, _, _, err := ParseWritten(test.markdown, nil); !errors.Is(err, test.refusal) || !strings.Contains(err.Error(), test.reason) {
 				t.Errorf("the write answers %v, want %v naming %q", err, test.refusal, test.reason)
 			}
 		})
@@ -207,7 +341,7 @@ func TestDefinitionsAWriteCannotStoreAreRefused(t *testing.T) {
 		"as many lines of definitions as are read": "[r0]\n\n" + definitions.String(),
 		"addresses that fill a document's bytes":   strings.Repeat("[r] ", uses) + "\n\n[r]: " + address + "\n",
 	} {
-		if _, _, err := ParseWritten(markdown, nil); err != nil {
+		if _, _, _, err := ParseWritten(markdown, nil); err != nil {
 			t.Errorf("%s: %v, want them stored", name, err)
 		}
 	}

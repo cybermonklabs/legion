@@ -308,9 +308,6 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return err
-	}
 	held, err := lockMergeEvidence(ctx, tx, prior.Issue, prior.EvidenceBasis(pull.Repository, pull.Number, receipts))
 	if err != nil {
 		return err
@@ -368,9 +365,6 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 	if evidence.snapshot == nil || decided.Pull.State != "open" || decided.Pull.Head != head || decided.Pull.Number != number ||
 		!strings.EqualFold(decided.Pull.Repository, repo) || !strings.EqualFold(decided.Pull.HeadRepository, repo) {
 		return core.ErrReportStale
-	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return err
 	}
 	// The decision read its snapshot and GitHub outside this transaction. Under the locks of the
 	// issue and of each owner of a deciding report, lockMergeEvidence confirms that the stored rows

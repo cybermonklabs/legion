@@ -156,11 +156,12 @@ test("the document list updates membership and shows the whole key at 400 pixels
   await patchIssue(changing.key, { status: "done", title: "Completed in the document" });
   await expect(rows(first)).toContainText("Completed in the document", { timeout: 10_000 });
   await expectKeys(second, [changing.key]);
-  await expect(patchIssue(changing.key, { labels: [] })).rejects.toMatchObject({
-    status: 409,
-    code: "ISSUE_CLOSED",
-  });
+  await expect(
+    patchIssue(changing.key, { labels: [], title: "Refused mixed removal" })
+  ).rejects.toMatchObject({ status: 409, code: "ISSUE_CLOSED" });
   await expectKeys(second, [changing.key]);
+  await expectKeys(first, [changing.key]);
+  await expect(rows(first)).toContainText("Completed in the document");
   const reopening = performance.now();
   await patchIssue(changing.key, { status: "todo" });
   await expectKeys(second, []);

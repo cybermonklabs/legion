@@ -13,6 +13,7 @@ import { createPortal } from "react-dom";
 
 import { dispatchOrigins } from "../../api/origins";
 import type { DisplayTree } from "../../api/types";
+import { focusLost } from "../../components/focus-place";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
   type AskBlockHost,
@@ -24,8 +25,9 @@ import { drawCodeHighlights } from "./code-highlighting";
 import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
+import { focusCopy } from "./focus-copies";
 import { drawGitHubSnippets } from "./github-snippets";
-import { releaseHeldImages, useHeldMarkdown } from "./held-markdown";
+import { HELD_IMAGE_SOURCE, releaseHeldImages, useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
   type AnswerSlot,
@@ -60,7 +62,10 @@ import {
   type ClassifyStandaloneParagraph,
   collectParagraphHosts,
   NO_PARAGRAPH_HOSTS,
+  ParagraphReadTiming,
+  portalKey,
   type StandaloneParagraphHost,
+  type TimedParagraphHost,
 } from "./standalone-paragraphs";
 import type { TaskCommentScope } from "./task-comments";
 import { sameDisplayTree } from "./tree-fragment";
@@ -186,13 +191,30 @@ function paintSlice(
 function paintAcrossTasks(
   slices: Generator<SliceYield>,
   afterPageBatch: () => void,
-  onComplete: () => void
+  onComplete: () => void,
+  beforeSlice: () => void,
+  onFail: () => void
 ): () => void {
   let timer: number | undefined;
+  const fail = (): void => {
+    try {
+      slices.return(undefined);
+    } finally {
+      onFail();
+    }
+  };
   const nextSlice = (): void => {
-    if (paintSlice(slices, afterPageBatch)) {
-      onComplete();
-      return;
+    try {
+      beforeSlice();
+      if (paintSlice(slices, afterPageBatch)) {
+        onComplete();
+        return;
+      }
+    } catch (error) {
+      try {
+        fail();
+      } catch {}
+      throw error;
     }
     timer = window.setTimeout(nextSlice, 0);
   };
@@ -273,6 +295,140 @@ function prepareDraftMarkdown(body: ParentNode): void {
   }
 }
 
+const referenceWords = new WeakMap<Element, string>();
+
+function focusKeys(node: Element): readonly string[] {
+  const picture = node.getAttribute("data-dispatch-picture");
+  const reference = node.getAttribute("data-dispatch-ref");
+  const kind = [node.tagName, node.getAttribute("data-dispatch-bare"), picture, reference];
+  const held = picture === null ? node.querySelector("[data-dispatch-picture], img") : null;
+  const shows =
+    held === null
+      ? []
+      : held.hasAttribute("data-dispatch-picture")
+        ? [held.getAttribute("data-dispatch-picture"), held.getAttribute("data-picture-caption")]
+        : [
+            held.getAttribute(HELD_IMAGE_SOURCE) ?? held.getAttribute("src"),
+            held.getAttribute("alt"),
+          ];
+  if (picture === null && reference === null) {
+    const address = [
+      ...kind,
+      node.getAttribute("href"),
+      node.getAttribute("type"),
+      node.textContent,
+    ];
+    const link = JSON.stringify(address);
+    return [held === null ? link : JSON.stringify([...address, ...shows]), link];
+  }
+  const words =
+    picture === null
+      ? (referenceWords.get(node) ?? node.textContent)
+      : node.getAttribute("data-picture-caption");
+  return [JSON.stringify([...kind, words, ...shows]), JSON.stringify(kind)];
+}
+
+function focusMatches(
+  element: HTMLElement,
+  tagName: string,
+  rank: number,
+  key: string
+): HTMLElement[] {
+  return Array.from(element.getElementsByTagName(tagName)).filter(
+    (node): node is HTMLElement => node instanceof HTMLElement && focusKeys(node)[rank] === key
+  );
+}
+
+interface FocusedNode {
+  readonly keys: readonly string[];
+  readonly node: HTMLElement;
+  readonly matches: readonly (readonly HTMLElement[])[];
+}
+
+function focusTwin(
+  element: HTMLElement,
+  { keys, node, matches }: FocusedNode
+): HTMLElement | undefined {
+  for (const [rank, key] of keys.entries()) {
+    const found = focusMatches(element, node.tagName, rank, key);
+    const was = matches[rank] ?? [];
+    if (found.length !== was.length || (rank > 0 && was.length !== 1)) continue;
+    const twin = found[was.indexOf(node)];
+    if (twin !== undefined) return twin;
+  }
+  return undefined;
+}
+
+interface FocusHold {
+  readonly focused: () => FocusedNode | undefined;
+  readonly release: () => void;
+  readonly restore: () => boolean;
+  readonly sample: () => void;
+}
+
+interface HeldFocus {
+  readonly hold: FocusHold;
+  readonly anchors?: PortalAnchors;
+  readonly asks?: readonly AskBlockHost[];
+}
+
+function focusedNode(element: HTMLElement, node: HTMLElement): FocusedNode {
+  const keys = focusKeys(node);
+  return {
+    keys,
+    matches: keys.map((key, rank) => focusMatches(element, node.tagName, rank, key)),
+    node,
+  };
+}
+
+function holdFocus(
+  element: HTMLElement,
+  carried: FocusedNode | undefined,
+  acrossTasks: boolean
+): FocusHold {
+  const page = element.ownerDocument;
+  let held = carried;
+  let released = false;
+  const drop = (): void => {
+    held = undefined;
+  };
+  const left = ({ target }: FocusEvent): void => {
+    if (target instanceof Node && (target === element || !element.contains(target))) drop();
+  };
+  const sample = (): void => {
+    if (released) return;
+    const now = page.activeElement;
+    if (now instanceof HTMLElement && now !== element && element.contains(now)) {
+      if (now !== held?.node) held = focusedNode(element, now);
+    } else if (held?.node.isConnected === true || !focusLost()) {
+      drop();
+    }
+  };
+  sample();
+  if (acrossTasks) {
+    page.addEventListener("pointerdown", drop, true);
+    page.addEventListener("focusin", left, true);
+  }
+  return {
+    focused: () => held,
+    release: () => {
+      released = true;
+      drop();
+      page.removeEventListener("pointerdown", drop, true);
+      page.removeEventListener("focusin", left, true);
+    },
+    restore: () => {
+      if (held === undefined) return false;
+      if (page.activeElement === held.node || !focusLost()) return false;
+      const match = element.contains(held.node) ? held.node : focusTwin(element, held);
+      if (match === undefined) return true;
+      focusCopy(match, held.node);
+      return false;
+    },
+    sample,
+  };
+}
+
 function portalAnchors(
   element: HTMLElement,
   decorate: DecorateMarkdown | undefined,
@@ -289,6 +445,7 @@ function portalAnchors(
   }
   const live = hostLinksReferences(host) ? found : inertLinks(element, found);
   const drawn = transformReferences?.(element, live) ?? live;
+  for (const { anchor, text } of drawn) referenceWords.set(anchor, text);
   decorate?.(element);
   const placeholders = collectPictureAnchors(element);
   return {
@@ -324,20 +481,11 @@ function paintOutlets({
     outlets.set(header, { opaque: true });
     outlets.set(footer, { opaque: true });
   }
-  for (const { element } of paragraphs) outlets.set(element, { opaque: true });
-  return outlets;
-}
-
-const portalKeys = new WeakMap<HTMLElement, number>();
-let nextPortalKey = 0;
-
-function portalKey(element: HTMLElement): number {
-  let key = portalKeys.get(element);
-  if (key === undefined) {
-    key = nextPortalKey++;
-    portalKeys.set(element, key);
+  for (const { blockId, element, paragraph, source } of paragraphs) {
+    const identity = JSON.stringify([paragraph.kind, blockId, source]);
+    outlets.set(element, { opaque: true, paragraph: identity });
   }
-  return key;
+  return outlets;
 }
 
 interface BoundPaint {
@@ -536,7 +684,9 @@ export function useRenderedMarkdown(
   const anchoredReferences = useRef<ReferenceLinking | undefined>(undefined);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
-  const [paragraphHosts, setParagraphHosts] = useState(NO_PARAGRAPH_HOSTS);
+  const [paragraphHosts, setParagraphHosts] =
+    useState<readonly TimedParagraphHost[]>(NO_PARAGRAPH_HOSTS);
+  const [paragraphReads] = useState(() => new ParagraphReadTiming());
   const [isFallback, setIsFallback] = useState(false);
   const [isPending, setIsPending] = useState(false);
   const [isSource, setIsSource] = useState(false);
@@ -556,14 +706,17 @@ export function useRenderedMarkdown(
 
   const renders = useRef(0);
   const readyRender = useRef(0);
-  const replacingPaint = useRef<(() => void) | undefined>(undefined);
+  const replacingPaint = useRef<(() => FocusedNode | undefined) | undefined>(undefined);
   const answerSlot = useRef<AnswerSlot>({});
   const preservingPaint = useRef<PreservingPaintRunner | undefined>(undefined);
   const drawing = useRef<(() => void) | undefined>(undefined);
   const cellLines = useRef<CellLineWatch | undefined>(undefined);
+  const focusHold = useRef<HeldFocus | undefined>(undefined);
 
   useLayoutEffect(
     () => () => {
+      focusHold.current?.hold.release();
+      focusHold.current = undefined;
       replacingPaint.current?.();
       const active = preservingPaint.current;
       preservingPaint.current = undefined;
@@ -619,24 +772,58 @@ export function useRenderedMarkdown(
       setIsSource(shows);
     }
 
-    function showSource(): void {
+    function holdTheFocus(carried: FocusedNode | undefined, acrossTasks: boolean): FocusHold {
+      focusHold.current?.hold.release();
+      const hold = holdFocus(element, carried, acrossTasks);
+      focusHold.current = { hold };
+      return hold;
+    }
+
+    function settleFocus(
+      hold: FocusHold,
+      anchors: PortalAnchors,
+      asks: readonly AskBlockHost[]
+    ): void {
+      if (focusHold.current?.hold !== hold) return;
+      const portals = anchors.references.length + anchors.pictures.length + asks.length > 0;
+      if (hold.restore() && portals) {
+        focusHold.current = { anchors, asks, hold };
+        return;
+      }
+      hold.release();
+      focusHold.current = undefined;
+    }
+
+    function showSource(carried?: FocusedNode): void {
+      const hold = holdTheFocus(carried, false);
       element.replaceChildren(document.createTextNode(markdown));
       markSource(true);
       setAskHosts(NO_ASK_HOSTS);
+      paragraphReads.clear();
       setParagraphHosts(NO_PARAGRAPH_HOSTS);
-      setAnchors(
-        portalAnchors(element, decorate, transformReferences, references, host, holdsTreeRow, {
-          wholeText,
-        })
+      const anchors = portalAnchors(
+        element,
+        decorate,
+        transformReferences,
+        references,
+        host,
+        holdsTreeRow,
+        { wholeText }
       );
+      setAnchors(anchors);
+      settleFocus(hold, anchors, NO_ASK_HOSTS);
     }
 
-    function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
+    function applyPaint(
+      { engine, openMermaidFence, parsed }: MarkdownRendering,
+      carried?: FocusedNode
+    ): void {
       drawing.current?.();
       drawing.current = undefined;
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
       const first = painted.current !== markdown || !sameDisplayTree(paintedTree.current, tree);
+      let focus: FocusHold | undefined;
       let releaseTheirPlace: (() => void) | undefined;
       const releasePlace = (): void => {
         const release = releaseTheirPlace;
@@ -669,7 +856,7 @@ export function useRenderedMarkdown(
         blockPaint.current = undefined;
         setIsFallback(true);
         settlePending();
-        showSource();
+        showSource(carried);
         notifyRendered();
         return;
       }
@@ -681,19 +868,31 @@ export function useRenderedMarkdown(
       const paragraphsOf = (root: HTMLElement): readonly StandaloneParagraphHost[] =>
         classifyParagraph === undefined
           ? NO_PARAGRAPH_HOSTS
-          : collectParagraphHosts(root, parsed, classifyParagraph);
+          : collectParagraphHosts(root, parsed, classifyParagraph, tree !== undefined);
       const finish = (prepared?: PreparedPaint, openFence = openMermaidFence): void => {
         markSource(false);
         settlePending();
-        setAskHosts(
+        const asks =
           prepared?.asks ??
-            (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
-        );
-        setParagraphHosts(prepared?.paragraphs ?? paragraphsOf(element));
-        setAnchors(
+          (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument));
+        const paragraphs = prepared?.paragraphs ?? paragraphsOf(element);
+        for (const { element, ordinal, paragraph } of paragraphs) {
+          const label = `${paragraph.kind}-${ordinal}`;
+          if (element.dataset.standaloneParagraph !== label) {
+            element.dataset.standaloneParagraph = label;
+          }
+        }
+        if (classifyParagraph === undefined) {
+          paragraphReads.clear();
+          setParagraphHosts(NO_PARAGRAPH_HOSTS);
+        } else {
+          setParagraphHosts(paragraphReads.draw(element, paragraphs));
+        }
+        const anchors =
           prepared ??
-            portalAnchors(element, decorate, transformReferences, references, host, holdsTreeRow)
-        );
+          portalAnchors(element, decorate, transformReferences, references, host, holdsTreeRow);
+        setAskHosts(asks);
+        setAnchors(anchors);
         let stopDecorations: (() => void) | undefined;
         startDecorations.current = () => {
           if (stopDecorations !== undefined) return;
@@ -721,6 +920,7 @@ export function useRenderedMarkdown(
           startDecorations.current = undefined;
           stopDecorations?.();
         };
+        if (focus !== undefined) settleFocus(focus, anchors, asks);
         notifyRendered();
       };
       const layoutBatch = (): void => {
@@ -732,6 +932,8 @@ export function useRenderedMarkdown(
           first && paintInSlices !== undefined && paintsAcrossTasks(parsed)
             ? paintInSlices
             : undefined;
+        const hold = holdTheFocus(carried, replaceInSlices !== undefined);
+        focus = hold;
         if ((replacesPending || replaceInSlices !== undefined) && keepsTheirPlace.current) {
           releaseTheirPlace = keepTheReadersPlace(element);
         }
@@ -745,6 +947,20 @@ export function useRenderedMarkdown(
         setIsPending(true);
         const restoresSource = showsSource.current;
         let running = true;
+        const letGo = (): void => {
+          hold.release();
+          if (focusHold.current?.hold === hold) focusHold.current = undefined;
+        };
+        const fail = (): void => {
+          replacingPaint.current = undefined;
+          try {
+            hold.restore();
+            if (running) markSource(restoresSource);
+            if (!settlePending()) onPaintFailedRef.current?.();
+          } finally {
+            letGo();
+          }
+        };
         const stop = paintAcrossTasks(
           replaceInSlices(element, parsed, paintEngine, taskComments, beforeAttach),
           () => {
@@ -757,13 +973,22 @@ export function useRenderedMarkdown(
             painted.current = markdown;
             paintedTree.current = tree;
             finish();
-          }
+          },
+          hold.sample,
+          fail
         );
         if (running) {
           replacingPaint.current = () => {
-            stop();
-            releasePlace();
-            markSource(restoresSource);
+            try {
+              hold.sample();
+              stop();
+              const unmatched = hold.restore() ? hold.focused() : undefined;
+              releasePlace();
+              markSource(restoresSource);
+              return unmatched;
+            } finally {
+              letGo();
+            }
           };
         }
         return;
@@ -863,9 +1088,9 @@ export function useRenderedMarkdown(
           return;
         }
         readyRender.current = render;
-        replacingPaint.current?.();
+        const carried = replacingPaint.current?.();
         replacingPaint.current = undefined;
-        if (runner === undefined) applyPaint(answer);
+        if (runner === undefined) applyPaint(answer, carried);
         else runner.accept(() => applyPaint(answer));
       },
       { keepAPostedParse: true, slot: answerSlot.current }
@@ -881,6 +1106,7 @@ export function useRenderedMarkdown(
     markdown,
     paint,
     paintInSlices,
+    paragraphReads,
     rawHtml,
     references,
     root,
@@ -906,6 +1132,20 @@ export function useRenderedMarkdown(
     }
     return registerBodyReferences(element, referenceAnchors);
   }, [referenceAnchors, root]);
+
+  useLayoutEffect(() => {
+    const owed = focusHold.current;
+    if (
+      owed?.anchors?.references !== referenceAnchors ||
+      owed.anchors.pictures !== pictureAnchors ||
+      owed.asks !== askHosts
+    ) {
+      return;
+    }
+    focusHold.current = undefined;
+    owed.hold.restore();
+    owed.hold.release();
+  }, [askHosts, pictureAnchors, referenceAnchors]);
 
   const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
 
@@ -950,8 +1190,12 @@ export function useRenderedMarkdown(
         : askHosts.map((host) => (
             <Card host={host} key={`ask-${preserving ? portalKey(host.header) : host.key}`} />
           ))),
-      ...paragraphHosts.map(({ element, ordinal, paragraph }) =>
-        createPortal(paragraph.children(ordinal), element, `paragraph-${portalKey(element)}`)
+      ...paragraphHosts.map(({ element, ordinal, paragraph, readAfter }) =>
+        createPortal(
+          paragraph.children(ordinal, readAfter),
+          element,
+          `paragraph-${portalKey(element)}`
+        )
       ),
     ],
   };

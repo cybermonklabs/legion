@@ -56,7 +56,7 @@ import { isViewer } from "./write-events";
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
 const documentIssueQueries: RefreshTarget = { queryKey: issueQueryListKey };
-const documentIssueAccess: RefreshTarget = { ...documentIssueQueries, discard: true };
+export const documentIssueAccess: RefreshTarget = { ...documentIssueQueries, discard: true };
 
 const ASK_COUNTS: RefreshTarget = { queryKey: myAsksKey };
 

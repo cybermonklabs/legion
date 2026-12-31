@@ -79,9 +79,11 @@ const noAction = (): void => undefined;
 
 export function IssueQueryTable({
   query,
+  readAfter = 0,
   stateKey,
 }: {
   readonly query: IssueListQuery;
+  readonly readAfter?: number;
   readonly stateKey: string;
 }): ReactNode {
   const start = useMemo(() => issueQueryStart(query), [query]);
@@ -98,22 +100,38 @@ export function IssueQueryTable({
   const priorities = Array.isArray(priorityFilter)
     ? priorityFilter.filter((value: string) => priorityValues.includes(value))
     : [];
-  const read = useQuery(
-    documentIssueQuery({
+  const sectionRef = useRef<HTMLElement>(null);
+  const [readyAt, setReadyAt] = useState(0);
+  const settled = readAfter === 0 || readyAt === readAfter;
+  useLayoutEffect(() => {
+    if (settled) return;
+    const wait = readAfter - Date.now();
+    if (wait <= 0) {
+      setReadyAt(readAfter);
+      return;
+    }
+    const timer = setTimeout(() => setReadyAt(readAfter), wait);
+    return () => clearTimeout(timer);
+  }, [readAfter, settled]);
+  const read = useQuery({
+    ...documentIssueQuery({
       ...query,
       statuses,
       priorities: priorities.map((value) => (value === "" ? "none" : `P${value}`)),
-    })
-  );
-  const sectionRef = useRef<HTMLElement>(null);
+    }),
+    enabled: settled,
+  });
+  const isPending = !settled || read.isPending;
+  const isSuccess = settled && read.isSuccess;
+  const isError = settled && read.isError;
   const loadedHeight = useRef(0);
   useLayoutEffect(() => {
     const section = sectionRef.current;
     if (section === null) return;
     // A returning tab can restore its scroll offset while the rows reload.
     section.style.minHeight =
-      read.isPending && loadedHeight.current > 0 ? `${loadedHeight.current}px` : "";
-    if (!read.isSuccess) return;
+      isPending && loadedHeight.current > 0 ? `${loadedHeight.current}px` : "";
+    if (!isSuccess) return;
     const rememberHeight = () => {
       const height = section.getBoundingClientRect().height;
       if (height > 0) loadedHeight.current = height;
@@ -123,9 +141,9 @@ export function IssueQueryTable({
       typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(rememberHeight);
     sizes?.observe(section);
     return () => sizes?.disconnect();
-  }, [read.isPending, read.isSuccess]);
+  }, [isPending, isSuccess]);
   const userState = useQuery(userStateQuery()).data;
-  const answer = read.isError ? noRows : (read.data ?? noRows);
+  const answer = isSuccess ? (read.data ?? noRows) : noRows;
   const items = useMemo(() => buildItems(answer, (actor) => actor.id), [answer]);
   const layout = useTableLayout("issue-query", layoutSpec);
   const { compact } = layout.responsive;
@@ -205,8 +223,8 @@ export function IssueQueryTable({
   const keyOrder = keyColumn?.getIsSorted();
   const lastPage = Math.max(0, table.getPageCount() - 1);
   useEffect(() => {
-    if (read.isSuccess && view.page > lastPage) table.setPageIndex(lastPage);
-  }, [lastPage, read.isSuccess, table, view.page]);
+    if (isSuccess && view.page > lastPage) table.setPageIndex(lastPage);
+  }, [isSuccess, lastPage, table, view.page]);
   const counts = useMemo(
     () => (openFilter === undefined ? noCounts : facetCounts(items, openFilter, filters, "")),
     [filters, items, openFilter]
@@ -223,7 +241,7 @@ export function IssueQueryTable({
   ]);
   const chips = [
     ["Project", query.projects],
-    ["Label", query.labels],
+    ["Label", query.labels.map((value) => (/[,"\\]/.test(value) ? JSON.stringify(value) : value))],
   ] as const;
   const description = chips
     .flatMap(([field, values]) => (values.length ? [`${field} ${values.join(", ")}`] : []))
@@ -247,7 +265,7 @@ export function IssueQueryTable({
           )}
         </div>
       )}
-      {read.isError ? (
+      {isError ? (
         <p role="alert">
           Could not load issues.{" "}
           <Button onClick={() => void read.refetch()} variant="link">
@@ -256,10 +274,8 @@ export function IssueQueryTable({
         </p>
       ) : null}
       <DataTable
-        empty={
-          read.isPending ? "Loading issues…" : read.isError ? "" : "No issues match these filters."
-        }
-        filterCounted={read.isSuccess}
+        empty={isPending ? "Loading issues…" : isError ? "" : "No issues match these filters."}
+        filterCounted={isSuccess}
         filterCounts={counts}
         filterUnloaded={unloaded}
         fitRows
@@ -269,7 +285,7 @@ export function IssueQueryTable({
         onOpenFilterChange={setOpenFilter}
         openFilter={openFilter}
         pager={
-          read.isSuccess
+          isSuccess
             ? { allRows: ALL_ROWS, pageSizes: PAGE_SIZES, testId: `${stateKey}-pager` }
             : undefined
         }
@@ -306,7 +322,7 @@ export function IssueQueryTable({
                   )}
                   <ColumnFilter
                     column={column}
-                    counted={read.isSuccess}
+                    counted={isSuccess}
                     counts={counts}
                     noun={noun}
                     onOpenChange={onOpenChange}
@@ -324,7 +340,7 @@ export function IssueQueryTable({
         {({ row, index, measure }) =>
           row === undefined ? null : (
             <IssueRow
-              allIn={read.isSuccess}
+              allIn={isSuccess}
               busy={false}
               index={index}
               measure={measure}
