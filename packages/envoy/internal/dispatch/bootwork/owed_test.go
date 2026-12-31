@@ -118,6 +118,9 @@ const (
 var owe = map[string][]string{
 	"meaning_vectors":              {`update meaning_vectors_fill set done = false, paused = false`},
 	"search_items_bm25_terms_fill": {`update search_items_bm25_terms_fill set done = false`},
+	"key_fills": {`update key_fill_control set paused = false`,
+		`insert into key_fills (table_name) values ('issues') on conflict (table_name) do update set done_at = null`},
+	"session_tuple_marks": {`update key_fill_control set paused = false`, `insert into session_tuple_marks (session_id) values ('session')`},
 	"search_text_versions_fill": {`insert into events (seq, type, actor, payload, notify)
 		values (1, 'bootwork.planted', '{"kind":"user","id":"alice"}', '{}', false)`},
 	"search_indexes": {`drop index ` + store.SearchIndexes()[0].Name},
@@ -271,6 +274,40 @@ func TestAFillWhoseRecordIsMissingOrNullStillOwes(t *testing.T) {
 					t.Fatalf("a %s %s record owes %d (%v), want 1", state.name, table, n, err)
 				}
 			})
+		}
+	}
+}
+
+// TestAPausedKeyFillOwesNothing: the key fill makes no batch while it is paused or its watch has ended,
+// and the walk of the session marks waits for it while everything is public, so no wait ends either.
+// A restricted member ends that waiting alone.
+func TestAPausedKeyFillOwesNothing(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	run := func(statement string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	run(`delete from key_fills`)
+	run(`insert into key_fills (table_name) values ('issues')`)
+	run(`insert into session_tuple_marks (session_id) values ('session')`)
+	for _, state := range []struct {
+		name, prepare string
+		fill, marks   int64
+	}{
+		{"running", `update key_fill_control set paused = false, watched_until = null`, 1, 1},
+		{"paused", `update key_fill_control set paused = true`, 0, 0},
+		{"no longer watched", `update key_fill_control set paused = false, watched_until = now() - interval '1 minute'`, 0, 0},
+		{"no longer watched, beside a restricted member", `insert into people (login, member_kind) values ('guest', 'restricted')`, 0, 1},
+	} {
+		run(state.prepare)
+		for name, want := range map[string]int64{"key_fills": state.fill, "session_tuple_marks": state.marks} {
+			if n, err := workNamed(t, name).Owed(ctx, database.Pool); err != nil || n != want {
+				t.Errorf("with a key fill %s, %s owes %d (%v), want %d", state.name, name, n, err, want)
+			}
 		}
 	}
 }
