@@ -43,6 +43,10 @@ const ListKey = "the priority issue list corpus of production's counts and width
 func ListFilled(now func() time.Time) storetest.Filled {
 	return storetest.Filled{Key: ListKey, Snapshot: true, Fill: func(ctx context.Context, database *store.Store) error {
 		written, err := WriteList(ctx, database, now())
+		// PLANT: a connection opened beside the pools, closed 2 s after the Fill returns.
+		if leak, leakErr := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig.Copy()); leakErr == nil {
+			go func() { time.Sleep(2 * time.Second); _ = leak.Close(context.Background()) }()
+		}
 		if err == nil {
 			fmt.Printf("speedcorpus: the list corpus settled after %d vacuums\n", written.Vacuums)
 		}
