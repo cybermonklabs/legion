@@ -13,5 +13,5 @@ var _ = declareTool(5900, DispatchTool{
 		{Name: "method", Kind: ToolFieldEnum, Description: "Omit for GET. Use POST, PUT, PATCH or DELETE for a write.", Values: []string{"POST", "PUT", "PATCH", "DELETE"}},
 		{Name: "body", Kind: ToolFieldString, Description: "Pass JSON only with method. The command sends it unchanged as application/json. Use --body-file <path> or --body-file - for standard input."},
 	},
-	Example: json.RawMessage("{\"path\":\"/api/v1/issues/DSP-1/events?limit=200\"}"),
+	Example: json.RawMessage("{\"path\":\"/api/v2/issues/DSP-1/events?limit=200\"}"),
 })

@@ -9,7 +9,7 @@ export function dispatch_api() {
   return {
     name: "dispatch_api",
     order: 5900,
-    example: { path: "/api/v1/issues/DSP-1/events?limit=200" },
+    example: { path: "/api/v2/issues/DSP-1/events?limit=200" },
     description:
       "Call a Dispatch HTTP API route under /api/v2 or /api/v1 with this session's credential. " +
       "List the routes of a version with `dispatch api --path /api/v2` or `dispatch api --path /api/v1`. " +
