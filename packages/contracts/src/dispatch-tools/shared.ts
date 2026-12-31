@@ -258,15 +258,13 @@ function uploadPreconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E
         document: z
           .string({ min: 1 })
           .describe(
-            "`Document token:` of the version your file came from. The dispatch doc-read or the upload of that version printed it, for a document, a file or a picture. " +
-              "Do not use the token from a dispatch doc-edit. After a dispatch doc-edit, read the document and put each difference in your file before you save the file."
+            "Token of the version this upload replaces, as dispatch doc-read prints it for a document, a file or a picture."
           ),
       },
       { strict: true }
     )
     .describe(
-      "To save a file that you keep as the next version, give the token of the version it came from. The token needs no --force. " +
-        "Omit it for a new name or when no token exists. " +
+      "For an ordinary replacement, use the version token from dispatch doc-read. Omit it for a new name or when no token exists. " +
         "When converting an issue's plan or Verification file or picture to a document, use --force without a token."
     )
     .optional();

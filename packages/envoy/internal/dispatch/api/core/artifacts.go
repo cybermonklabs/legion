@@ -439,10 +439,9 @@ func uploadContentType(declared, name string) string {
 }
 
 func uploadAdvice(what string) string {
-	return "nothing was written. Read the " + what + " again with `dispatch doc-read`. " +
-		"Compare it with the version that your file came from, and put each difference in your file, deletions too. " +
-		"Then upload your file with the token of that read, `Document token: sha256:…`, as the precondition " +
-		"`{\"document\":\"sha256:…\"}`. That token with your old file would remove what somebody else wrote"
+	return "read the " + what + " with `dispatch doc-read`, which prints " +
+		"`Document token: sha256:…`, and upload again naming that token as the upload's " +
+		"precondition, `{\"document\":\"sha256:…\"}`"
 }
 
 func (s *Server) WriteUploadDocumentError(w http.ResponseWriter, r *http.Request, tx pgx.Tx, err error, name, artifactID string) {
@@ -466,8 +465,8 @@ func (s *Server) WriteUploadDocumentError(w http.ResponseWriter, r *http.Request
 func uploadPreconditionBody(name string, stale *docs.ErrPreconditionFailed, version int) EditPreconditionError {
 	body := editPreconditionBody(stale)
 	body.Current.Version = &version
-	body.Error += fmt.Sprintf("; somebody changed %q or commented on it after the token that this upload names, and %s. "+
-		"If your file is another document, correct the name", name, uploadAdvice("document"))
+	body.Error += fmt.Sprintf("; somebody changed %q or commented on it after this token, and nothing was written. "+
+		"Read it with `dispatch doc-read`, put its changes in your file, and upload the file with the token of that read", name)
 	return body
 }
 

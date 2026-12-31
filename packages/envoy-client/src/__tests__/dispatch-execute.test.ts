@@ -15963,7 +15963,10 @@ describe("executeDispatchTool", () => {
   });
 
   test("hands the reader the words a stale base was refused with", async () => {
-    const error = "document edit precondition failed: document changed; read the document again";
+    const error =
+      "document edit precondition failed: the document changed; read the document with `dispatch doc-read`, " +
+      "which prints `Document token: sha256:…`, and upload again naming that token as " +
+      '`--precondition-json \'{"document":"sha256:…"}\'`';
     const uploads: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const preflight = heldSpecPreflight(url, init);

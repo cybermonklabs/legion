@@ -33,22 +33,12 @@ export function dispatch_artifact() {
       "The dry run does not check whether the name exists. A pass does not guarantee the upload succeeds. " +
       "If Dispatch cannot check a nonempty text or Markdown file, the dry run passes with a warning. Empty inline text needs no server check.",
     description:
-      "Attach a document, picture or file to an issue or project, or save a file that you keep as the next version of one. Use dispatch doc-edit to change some words of a live document. " +
+      "Attach a document, picture or file to an issue or project. Use dispatch doc-edit to change part of a live document. " +
       `${ARTIFACT_SOURCE_RULE} Without --path, missing or blank content cannot replace an existing artifact, even with --force and a token.\n\n` +
-      'To save a file that you keep, upload the whole file with --precondition-json \'{"document":"sha256:…"}\' and the `Document token:` of the version it came from. The token needs no --force. ' +
-      "Blocks that did not change keep their IDs and comments. The result prints the new `Document token:` for the next save. " +
-      "It prints none if the document changed after the upload or the token could not be read.\n\n" +
-      "Update your file before the save if you do not have that token, if you ran dispatch doc-edit since, or on PRECONDITION_FAILED. " +
-      "PRECONDITION_FAILED means that somebody changed the artifact or commented on it after that token, and nothing was written. " +
-      "To update your file, read the document and compare it with the version your file came from. " +
-      "That is the read that you made your file from, or dispatch doc-read --version <n> where an upload printed version <n>. " +
-      "Put each difference in your file, deletions too. Ignore the states and answers of asks, which only a version shows. " +
-      "Of a document that dispatch doc-read prints, leave out the last `Document token:` or `Content:` line above the comments and all lines after it. Of a file, leave out the lines up to the first empty one. " +
-      "If no text differs, a comment changed the token, so leave your file as it is. Then save with the token of that read. " +
-      "A new token with your old file removes what others wrote, and Dispatch does not refuse it.\n\n" +
-      "If the owner holds nothing under the name, the command refuses the token and uploads nothing. " +
-      "For a first upload, omit the token. If the latest version of a file or picture has no token, use --force alone. " +
-      "A replacement without a token does not check which version it replaces. " +
+      'To save a file as the next version, use --precondition-json \'{"document":"sha256:…"}\' with the `Document token:` of the version the file came from. ' +
+      "dispatch doc-read prints it, and so does an upload, unless the document changed right after it. " +
+      "Do not use the token of a dispatch doc-edit: your file does not hold that edit. --force alone replaces without a check. " +
+      "For a first upload, omit the token. If a successful read of a file or picture reports no token, use --force alone. " +
       "Use a new name to change the kind, except for a file or picture at an issue's plan or Verification slug. Convert it by uploading Markdown with --force and no token.\n\n" +
       `A Markdown document can hold ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB. A file or picture can hold 25 MiB. ` +
       `The command and dry run check Markdown from --content-file (including stdin) and Markdown --path files before contacting Dispatch, ${ARTIFACT_DOCUMENT_BYTES_ORDER} ` +
@@ -85,7 +75,7 @@ export function dispatch_artifact() {
       force: z
         .boolean()
         .describe(
-          "Without a token, write the next version and do not check the version it replaces. Use it only where dispatch doc-read of a file or picture prints no token, to replace a document that answers DOC_SCHEMA, or where a refusal names it. The command checks the text before checking for an existing name."
+          "Write the next version if the name already exists. The command checks the text before checking for an existing name."
         )
         .optional(),
       precondition: uploadPreconditionArgument(z),

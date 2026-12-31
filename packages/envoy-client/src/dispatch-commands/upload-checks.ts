@@ -70,7 +70,7 @@ export function artifactNameUnheldProblem(
   name: string,
   owner: { readonly kind: "issue" | "project"; readonly key: string }
 ): string {
-  return `${owner.kind} ${owner.key} lists no document, file or picture named ${JSON.stringify(name)}, so the token names no version to replace, and nothing was uploaded. Correct the name. If the document was renamed, dispatch read --${owner.kind} ${owner.key} lists its name now, and --name also takes its slug. A retired document is in no list and takes no new text. To make a new document under this name, send the upload again without --precondition-json.`;
+  return `${owner.kind} ${owner.key} holds nothing named ${JSON.stringify(name)}, so nothing was uploaded. Correct the name, or leave out --precondition-json for a first upload.`;
 }
 
 export function artifactNameExistsProblem(

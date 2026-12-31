@@ -617,12 +617,9 @@ test("a refused upload tells the person the document changed, not a command to r
     code: "PRECONDITION_FAILED",
     current: { document: "sha256:live-notes", version: 2 },
     error:
-      'document edit precondition failed: document changed; somebody changed "notes.md" or commented on it ' +
-      "after the token that this upload names, and nothing was written. Read the document again with " +
-      "`dispatch doc-read`. Compare it with the version that your file came from, and put each " +
-      "difference in your file, deletions too. Then upload your file with the token of that read, " +
-      '`Document token: sha256:…`, as the precondition `{"document":"sha256:…"}`. That token with your ' +
-      "old file would remove what somebody else wrote. If your file is another document, correct the name",
+      "document edit precondition failed: document changed; read the document with " +
+      "`dispatch doc-read`, which prints `Document token: sha256:…`, and upload again naming " +
+      'that token as `--precondition-json \'{"document":"sha256:…"}\'`',
   };
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(new ApiError(409, changed));
   const view = renderHarness();
@@ -632,6 +629,7 @@ test("a refused upload tells the person the document changed, not a command to r
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("changed");
     expect(alert.textContent).not.toContain("dispatch doc-read");
+    expect(alert.textContent).not.toContain("--precondition-json");
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();

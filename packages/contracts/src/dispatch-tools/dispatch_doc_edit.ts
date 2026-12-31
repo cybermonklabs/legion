@@ -27,9 +27,6 @@ export function dispatch_doc_edit() {
     description:
       "Edit a live document in one ordered batch. Use --ref, --issue with optional --artifact, or --project with --artifact. " +
       "Use dispatch comment or dispatch suggest for feedback. Use dispatch doc-read for the text.\n\n" +
-      "Use this command to change some words. To save a file that you keep, upload the whole file with dispatch artifact and the token of the version it came from. " +
-      "The token that this command returns is not for that upload. After an edit, read the document and put each difference in your file before you save the file. " +
-      "Never delete and insert text that did not change. That text gets new block IDs, and its comments lose their place.\n\n" +
       "Use replace or delete with quoted text. Use insert with an anchor. Use move or delete with a block ID. " +
       "Use retype to change a paragraph or typed block to a supported typed block. " +
       "Use delete_row or delete_column with a table ID and zero-based index from dispatch doc-read --blocks. " +

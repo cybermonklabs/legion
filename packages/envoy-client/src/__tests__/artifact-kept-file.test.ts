@@ -276,12 +276,27 @@ describe.each(SOURCES)("dispatch artifact saves a kept file whole, by %s", (_fla
     expect(documents.map(({ versions }) => versions)).toEqual([[FIRST, THEIRS]]);
   });
 
+  test("--force beside the token still checks the token", async () => {
+    const flags = [...naming(tokenOf(FIRST)), "--force"];
+
+    const saved = await upload("plan.md", sourceOf(SECOND), flags);
+    expect(saved.code, saved.stdout).toBe(0);
+    expect(uploads).toEqual([
+      { name: "plan.md", text: SECOND, precondition: { document: tokenOf(FIRST) } },
+    ]);
+
+    const refused = await upload("plan.md", sourceOf(THEIRS), flags);
+    expect(refused.code, refused.stdout).toBe(1);
+    expect(refused.stdout).toContain("PRECONDITION_FAILED");
+    expect(documents.map(({ versions }) => versions)).toEqual([[FIRST, SECOND]]);
+  });
+
   test("a renamed document is not made again under its old name, and is saved by its slug", async () => {
     if (documents[0] !== undefined) documents[0].name = "steps.md";
 
     const refused = await upload("plan.md", sourceOf(SECOND), naming(tokenOf(FIRST)));
     expect(refused.code, refused.stdout).toBe(2);
-    expect(problemOf(refused.stdout)).toContain("dispatch read --issue DSP-1");
+    expect(problemOf(refused.stdout)).toContain("Correct the name");
 
     const saved = await upload("plan-md", sourceOf(SECOND), naming(tokenOf(FIRST)));
     expect(saved.code, saved.stdout).toBe(0);
@@ -297,7 +312,7 @@ describe.each(SOURCES)("dispatch artifact saves a kept file whole, by %s", (_fla
 
     const refused = await upload("plna.md", sourceOf(SECOND), naming(tokenOf(SECOND)));
     expect(refused.code, refused.stdout).toBe(2);
-    expect(problemOf(refused.stdout)).toContain("project DSP lists no document");
+    expect(problemOf(refused.stdout)).toContain('project DSP holds nothing named "plna.md"');
     expect(uploads).toHaveLength(1);
   });
 
@@ -348,7 +363,7 @@ describe.each(SOURCES)("dispatch artifact saves a kept file whole, by %s", (_fla
 
       expect(saved.code, saved.stdout).toBe(2);
       expect(problemOf(saved.stdout)).toContain(
-        'issue DSP-1 lists no document, file or picture named "plna.md"'
+        'issue DSP-1 holds nothing named "plna.md"'
       );
       expect(uploads).toEqual([]);
       expect(documents.map(({ name }) => name)).toEqual(["plan.md"]);
@@ -415,7 +430,7 @@ test("a token with a name nobody holds and no text makes no empty document", asy
 
   expect(made.code, made.stdout).toBe(2);
   expect(problemOf(made.stdout)).toContain(
-    'issue DSP-1 lists no document, file or picture named "plna.md"'
+    'issue DSP-1 holds nothing named "plna.md"'
   );
   expect(uploads).toEqual([]);
 });

@@ -49,7 +49,7 @@ For comments to your role, match `mentions[].target` to `role:<name>`.
 1. **Record the work.**
    Record each item you take on in its plan before you start the work.
    To create a plan, run `dispatch artifact --issue KEY --name plan.md --path FILE`.
-   To change the plan, see "Change a document" below.
+   To edit the plan, run `dispatch doc-edit` with `--artifact plan-md`.
    For architectural work, use `--components-json` on `dispatch issue` or `dispatch issue-update` to attach the affected components.
    Attach the root issue to its components before splitting the work.
    Under `depends_on:`, write each edge on a line of its own with its kind, as in `  api: build`, sorted by target.
@@ -69,26 +69,6 @@ For comments to your role, match `mentions[].target` to `role:<name>`.
    Use `dispatch result` for the requested check rather than its prerequisites.
    Record a pass only after the named check finishes and passes at the revision you tested.
    While it is pending, record the wait on that issue without calling `dispatch result`.
-
-### Change a document
-
-Choose the way by what you have:
-
-- **Some words to change:** run `dispatch doc-edit` with `replace` on those words.
-
-- **A file that you keep:** save the whole file under the document's name, with the token of the version that the file came from:
-  `dispatch artifact --issue KEY --name plan.md --path FILE --precondition-json '{"document":"sha256:…"}'`.
-  The `dispatch doc-read` or the upload of that version printed it as `Document token:`, and each save prints the token for the next one.
-
-Before the save, bring your file up to date if you do not have that token, if you ran `dispatch doc-edit` since then, or if the save answered `PRECONDITION_FAILED`.
-Compare the document with the version that your file came from, put each difference in your file, deletions too, and save with the token of that read.
-The steps are in `dispatch artifact --help`.
-If you do not have that version, put each passage in your file that only the document has, and take the document's words where the two differ, unless you made that change yourself.
-
-A new token with your old file removes what others wrote, and Dispatch does not refuse that save.
-
-Leave text that did not change in place.
-If you delete it and insert it again, it gets new block ids and its comments lose their place.
 
 ## 3. Check who receives the write
 
