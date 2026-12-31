@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -192,6 +196,54 @@ type windowStatements struct {
 	mu     sync.Mutex
 	pass   []explaintest.Statement
 	judged []judgedPass
+
+	probeSpent map[string]time.Duration
+	probeCount map[string]int
+	probeAll   atomic.Bool
+}
+
+type probeStart struct{}
+
+func probeKey(sql string) string {
+	text := strings.Join(strings.Fields(sql), " ")
+	if len(text) > 160 {
+		text = text[:160]
+	}
+	return text
+}
+
+func (s *windowStatements) probeRecord(ctx context.Context, key string) {
+	start, ok := ctx.Value(probeStart{}).(time.Time)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.probeSpent == nil {
+		s.probeSpent, s.probeCount = map[string]time.Duration{}, map[string]int{}
+	}
+	s.probeSpent[key] += time.Since(start)
+	s.probeCount[key]++
+}
+
+func (s *windowStatements) probeDump(t *testing.T, what string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	keys := make([]string, 0, len(s.probeSpent))
+	var total time.Duration
+	for k, d := range s.probeSpent {
+		keys = append(keys, k)
+		total += d
+	}
+	slices.SortFunc(keys, func(a, b string) int { return int(s.probeSpent[b] - s.probeSpent[a]) })
+	t.Logf("PROBE %s: %d statement kinds, %s in statements", what, len(keys), total)
+	for i, k := range keys {
+		if i == 25 {
+			break
+		}
+		t.Logf("PROBE %s: %10s x%-5d %s", what, s.probeSpent[k].Round(time.Millisecond), s.probeCount[k], k)
+	}
+	s.probeSpent, s.probeCount = nil, nil
 }
 
 func (s *windowStatements) send(ctx context.Context, sql string, args []any) {
@@ -212,21 +264,36 @@ func (s *windowStatements) send(ctx context.Context, sql string, args []any) {
 
 func (s *windowStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	s.send(ctx, data.SQL, data.Args)
+	if ctx.Value(windowRun{}) != nil || s.probeAll.Load() {
+		ctx = context.WithValue(context.WithValue(ctx, probeStart{}, time.Now()), probeSQL{}, data.SQL)
+	}
 	return ctx
 }
 
-func (s *windowStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+type probeSQL struct{}
+
+func (s *windowStatements) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	sql, _ := ctx.Value(probeSQL{}).(string)
+	s.probeRecord(ctx, probeKey(sql))
+}
 
 func (s *windowStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	for _, q := range data.Batch.QueuedQueries {
 		s.send(ctx, q.SQL, q.Arguments)
+	}
+	if (ctx.Value(windowRun{}) != nil || s.probeAll.Load()) && len(data.Batch.QueuedQueries) > 0 {
+		ctx = context.WithValue(context.WithValue(ctx, probeStart{}, time.Now()), probeSQL{},
+			fmt.Sprintf("BATCH of %d: %s", len(data.Batch.QueuedQueries), data.Batch.QueuedQueries[0].SQL))
 	}
 	return ctx
 }
 
 func (s *windowStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-func (s *windowStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (s *windowStatements) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	sql, _ := ctx.Value(probeSQL{}).(string)
+	s.probeRecord(ctx, probeKey(sql))
+}
 
 func (s *windowStatements) startPass() {
 	s.mu.Lock()
@@ -355,6 +422,7 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	began := time.Now()
 	heads := make([]string, 0, open)
 	var probeAnswers, probeOpen, probeSettle, probeEdit time.Duration
+	statements.probeAll.Store(true)
 	for _, n := range numbers {
 		head := fmt.Sprintf("%040x", n)
 		p0 := time.Now()
@@ -391,6 +459,8 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	t.Logf("PROBE setup phases: answers %s, open %s, settle %s, edit %s, reconcile %s, analyze %s, seed %s",
 		probeAnswers, probeOpen, probeSettle, probeEdit, p6.Sub(p5), probeAnalyze, probeSeed)
+	statements.probeAll.Store(false)
+	statements.probeDump(t, "setup")
 	t.Logf("opened, settled and read %d pull requests in %s", open, time.Since(began))
 
 	r.h.Exec(`create function verdict_time_notify_decided() returns trigger language plpgsql as $$
@@ -426,6 +496,15 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	go func() { defer close(hubDone); hub.Run(ctx) }()
 	testcleanup.Add(t, func() { cancel(); <-hubDone })
 	testwait.Receive(t, "the window's listener to connect", connected)
+	profileName := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name())
+	profile, profileErr := os.Create(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "cpu-"+profileName+".pprof"))
+	if profileErr == nil {
+		if err := pprof.StartCPUProfile(profile); err != nil {
+			t.Logf("PROBE no CPU profile: %v", err)
+		}
+	} else {
+		t.Logf("PROBE no CPU profile file: %v", profileErr)
+	}
 	began = time.Now()
 	go func() {
 		defer close(runDone)
@@ -451,6 +530,11 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		t.Fatalf("first decision for #350 is %s at %s held by %s; want held at %s by %s", verdict, head, holders, beforePush, wantHolders)
 	}
 	t.Logf("the first decision of %d pull requests took %s", open, time.Since(began))
+	if profileErr == nil {
+		pprof.StopCPUProfile()
+		profile.Close()
+	}
+	statements.probeDump(t, "first decision")
 	requireVerdictTimeStats(t, r, !cold)
 
 	since := journalLastID(t, r)
