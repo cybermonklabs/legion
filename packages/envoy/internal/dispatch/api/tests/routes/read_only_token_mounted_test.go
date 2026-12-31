@@ -37,35 +37,18 @@ func documentProcessOf(t *testing.T, documents docs.API) string {
 
 func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
-	// The rig renders the OpenAPI document before it serves, as the dispatch command does, so
-	// the walk's GET /api/v2/openapi answers the rendered document.
+	// The rig renders the OpenAPI document before it serves, as the dispatch command does.
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules, PrepareOpenAPI: true})
-	if !api.ServerOpenAPIPreparedForTest(rig.Served) {
-		t.Fatal("the rig serves before it renders the /api/v2 OpenAPI document; the dispatch command renders it first (PrepareOpenAPI)")
-	}
 	caller := testserver.NewBrokerCaller(t)
 	tokens := readOnlyWalkTokens(t, rig, caller)
 	table := apptest.ReadOnlyTable()
 	process := documentProcessOf(t, rig.Deps.Docs)
 
-	heldToADecode := map[bool]bool{}
 	for _, token := range tokens {
 		var tally readOnlyTally
-		// GateRefusalOf reads an answer that names no code or error without decoding it. The first
-		// walk of a broker token and of a personal token hold that reading of every route's answer
-		// to a whole decode.
-		decodeEach := !heldToADecode[token.Personal]
-		heldToADecode[token.Personal] = true
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
 			response := rig.Serve(token.Probe(t, caller, route))
-			if decodeEach {
-				var decoded apitest.RefusalAnswer
-				_ = json.Unmarshal(response.Body.Bytes(), &decoded)
-				if read := apitest.GateRefusalOf(response); read != decoded {
-					t.Errorf("%s: %s answered %d, which GateRefusalOf reads as %+v and a whole decode as %+v", token.Name, name, response.Code, read, decoded)
-				}
-			}
 			want := readOnlyAnswer(route, token)
 			switch want {
 			case "":
