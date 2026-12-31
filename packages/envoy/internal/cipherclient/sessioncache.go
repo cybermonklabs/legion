@@ -1,6 +1,7 @@
 package cipherclient
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
@@ -9,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -51,10 +53,33 @@ type sessionCacheLookup struct {
 }
 
 func (l sessionCacheLookup) failed(operation string, err error) {
-	if l.log != nil && err != nil {
-		l.log.Warn("session cache operation failed", "operation", operation)
+	if err == nil {
+		return
 	}
+	class := cacheErrorClass(err)
+	if l.log != nil {
+		l.log.Warn("session cache operation failed", "operation", operation, "error_class", class)
+		return
+	}
+	_, _ = fmt.Fprintf(os.Stderr, "session cache: %s: %s\n", operation, class)
 }
+
+func cacheErrorClass(err error) string {
+	for _, known := range []error{
+		context.Canceled, context.DeadlineExceeded, io.EOF, io.ErrUnexpectedEOF, io.ErrShortWrite,
+		os.ErrClosed, errUnsafeSessionCacheFile,
+	} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	if class := sessionCacheSystemError(err); class != "" {
+		return class
+	}
+	return fmt.Sprintf("%T", err)
+}
+
+var errUnsafeSessionCacheFile = errors.New("unsafe file metadata")
 
 type sessionAccess struct {
 	token     *Token
@@ -124,40 +149,51 @@ func (c *lockedSessionCache) close() {
 	c.lookup.failed("close directory", c.root.Close())
 }
 
-func (c *lockedSessionCache) load(name string) *sessionCacheEntry {
-	file := openSessionCacheFile(c.root, name, os.O_RDONLY, c.lookup)
-	if file == nil {
-		return nil
+func (c *lockedSessionCache) load(name string) (*sessionCacheEntry, error) {
+	file, err := openSessionCacheFile(c.root, name, os.O_RDONLY, c.lookup)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	defer func() { c.lookup.failed("close entry", file.Close()) }()
 	data, err := io.ReadAll(io.LimitReader(file, sessionCacheEntryLimit+1))
 	if err != nil {
 		c.lookup.failed("read entry", err)
-		return nil
+		return nil, err
 	}
 	var entry sessionCacheEntry
 	if len(data) > sessionCacheEntryLimit || !uniqueJSON(data) || json.Unmarshal(data, &entry) != nil {
-		return nil
+		return nil, nil
 	}
-	return &entry
+	return &entry, nil
 }
 
 func (c *lockedSessionCache) live(now time.Time, refused string) *sessionAccess {
-	entry := c.load(c.name)
+	entry, _ := c.load(c.name)
 	if entry == nil || entry.sessionCacheKey != c.lookup.key || entry.Token.AccessToken == refused ||
 		c.refusedOnDisk(entry.Token.AccessToken) {
 		return nil
 	}
-	token := entry.Token.restore()
-	if !sessionTokenFresh(token, c.lookup.key.Scope, now) {
-		return nil
-	}
-	parsed, err := x509.ParsePKCS8PrivateKey(entry.Key)
-	key, ok := parsed.(*ecdsa.PrivateKey)
-	if err != nil || !ok || key.Curve != elliptic.P256() || !entry.matchesToken(key) {
+	token, key := entry.credentials(now)
+	if token == nil {
 		return nil
 	}
 	return &sessionAccess{token: token, key: key, session: entry.TradeSession, cache: c.lookup}
+}
+
+func (e *sessionCacheEntry) credentials(now time.Time) (*Token, *ecdsa.PrivateKey) {
+	token := e.Token.restore()
+	if e.Version != sessionCacheVersion || !sessionTokenFresh(token, e.Scope, now) {
+		return nil, nil
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(e.Key)
+	key, ok := parsed.(*ecdsa.PrivateKey)
+	if err != nil || !ok || key.Curve != elliptic.P256() || !e.matchesToken(key) {
+		return nil, nil
+	}
+	return token, key
 }
 
 func (e *sessionCacheEntry) matchesToken(key *ecdsa.PrivateKey) bool {
@@ -302,7 +338,7 @@ func (c *lockedSessionCache) remove(name string) bool {
 	if errors.Is(err, os.ErrNotExist) {
 		return true
 	}
-	c.lookup.failed("remove entry", err)
+	c.lookup.failed("remove cache file", err)
 	return err == nil
 }
 
@@ -317,7 +353,7 @@ func (c *lockedSessionCache) sync() {
 }
 
 func (c *lockedSessionCache) drop(token string) {
-	entry := c.load(c.name)
+	entry, _ := c.load(c.name)
 	if entry != nil && entry.Token.AccessToken != token {
 		return
 	}
@@ -327,12 +363,24 @@ func (c *lockedSessionCache) drop(token string) {
 	}
 	if _, err := c.lock.WriteAt([]byte(sessionDigest(token)), 0); err != nil {
 		c.lookup.failed("write rejected token marker", err)
-		if file := openSessionCacheFile(c.root, c.name, os.O_WRONLY, c.lookup); file != nil {
-			c.lookup.failed("truncate rejected entry", file.Truncate(0))
-			c.lookup.failed("sync truncated entry", file.Sync())
-			c.lookup.failed("close rejected entry", file.Close())
-		}
+	} else if err := c.lock.Sync(); err != nil {
+		c.lookup.failed("sync rejected token marker", err)
+	} else {
 		return
 	}
-	c.lookup.failed("sync rejected token marker", c.lock.Sync())
+	if entry == nil {
+		return
+	}
+	file, err := openSessionCacheFile(c.root, c.name, os.O_WRONLY, c.lookup)
+	if errors.Is(err, errUnsafeSessionCacheFile) {
+		c.lookup.failed("open rejected entry for truncation", err)
+	}
+	if file != nil {
+		defer func() { c.lookup.failed("close rejected entry", file.Close()) }()
+		if err := file.Truncate(0); err != nil {
+			c.lookup.failed("truncate rejected entry", err)
+			return
+		}
+		c.lookup.failed("sync truncated entry", file.Sync())
+	}
 }
