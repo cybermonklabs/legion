@@ -229,7 +229,7 @@ func (a *AgentListener) claim(ctx context.Context, request agentwire.ClaimReques
 	if request.Instance == "" {
 		return agentwire.ClaimAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "a claim names its instance")
 	}
-	wait := cmp.Or(a.S.Deps.GoingClaimClock, clock.Real()).NewTimer(goingClaimWait)
+	wait := cmp.Or(a.S.Deps.GoingClaimClock, clock.Real()).NewTimer(24 * time.Second)
 	defer wait.Stop()
 	for {
 		woken, done := a.S.GoingRunEvents.Wait("")
