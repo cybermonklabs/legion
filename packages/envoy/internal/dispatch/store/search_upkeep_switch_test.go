@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -371,4 +372,32 @@ func TestPreparedWindowInvocationCrossesTheSwitchFunctionsBeforeItsProbe(t *test
 	settledVersions := readText(t, store, allVersions)
 	enqueueSwitchWindows(t, store.Pool, last...)
 	requireSwitchText(t, store.Pool, "the vector versions after the same windows are written again", settledVersions, allVersions)
+}
+
+func TestScratchTheSwitchFunctionsApplyBehindLaterMigrations(t *testing.T) {
+	t.Parallel()
+	const all = 99991231235959
+	const bodies = `select count(*) || ' ' || md5(string_agg(pg_get_functiondef(p.oid), '' order by p.oid::regprocedure::text))
+		from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prokind = 'f'
+		and (p.proname like 'search\_%' or p.proname like 'embedding%')`
+	late := openEmptyTestStore(t)
+	without := migrationsThrough(t, all)
+	for name := range without {
+		if strings.Contains(name, "20261230232000_") {
+			delete(without, name)
+		}
+	}
+	if err := late.migrate(t.Context(), without); err != nil {
+		t.Fatal(err)
+	}
+	switchExec(t, late.Pool, activateUpkeep)
+	requireSwitchText(t, late.Pool, "the later versions stand without this one", "13 later, this one false",
+		`select count(*) filter (where version > 20261230232000) || ' later, this one ' || bool_or(version = 20261230232000) from schema_migrations`)
+	requireSwitchText(t, late.Pool, "the older triggers before", "true", keptTriggersStand)
+	if err := late.migrate(t.Context(), migrationsThrough(t, all)); err != nil {
+		t.Fatal(err)
+	}
+	requireSwitchText(t, late.Pool, "this version after", "true", `select bool_or(version = 20261230232000)::text from schema_migrations`)
+	requireSwitchText(t, late.Pool, "the older triggers after", "false", keptTriggersStand)
+	requireSwitchText(t, late.Pool, "the bodies against a database migrated in order", readText(t, openTestStore(t), bodies), bodies)
 }
