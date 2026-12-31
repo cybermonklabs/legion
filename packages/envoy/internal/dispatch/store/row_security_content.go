@@ -74,7 +74,7 @@ var contentRelations = []string{
 	"spec_check_run_reads", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
 	"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "word_questions", "write_suggestions",
 	"block_grammar_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending",
-	"going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
+	"going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs", "search_vectors", "search_vectors_fill",
 	"dpop_proofs", "podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
 	"embedding_queue", "search_upkeep_counts", "search_upkeep_enqueues", "search_upkeep_issues", "search_upkeep_mark_texts",
 	"search_upkeep_marks", "search_upkeep_state", "search_upkeep_window_ages",

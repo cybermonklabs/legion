@@ -1010,6 +1010,8 @@ var RowSecurityClasses = RowSecurityList{
 	"meaning_vectors_default":              {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true, PartitionOf: "meaning_vectors"},
 	"meaning_vectors_fill":                 {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
 	"meaning_vectors_owner_repairs":        {Class: RowSecurityServer, Holds: "an item whose vectors a worker owes a repair", Requests: true},
+	"search_vectors":                       {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true},
+	"search_vectors_fill":                  {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
 	"merge_bot_judgements":                 {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_bot_outcome_claims":             {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_bot_runner_events":              {Class: RowSecurityServer, Holds: "a CI run"},
