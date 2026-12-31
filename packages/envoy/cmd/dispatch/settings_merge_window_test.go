@@ -34,6 +34,7 @@ func TestTheVerificationSettingIsOffUnlessOn(t *testing.T) {
 		want bool
 	}{
 		{nil, false},
+		{map[string]string{name: ""}, false},
 		{map[string]string{name: "off"}, false},
 		{map[string]string{name: "on"}, true},
 	} {
@@ -41,7 +42,7 @@ func TestTheVerificationSettingIsOffUnlessOn(t *testing.T) {
 			t.Errorf("%v: Verification = %t, want %t", row.env, got, row.want)
 		}
 	}
-	for _, value := range []string{"yes", "", "ON", "true"} {
+	for _, value := range []string{"yes", "ON", "true"} {
 		refusedWith(t, map[string]string{name: value}, name)
 	}
 }

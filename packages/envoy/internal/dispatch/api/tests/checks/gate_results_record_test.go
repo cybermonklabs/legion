@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/verification"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -786,6 +787,30 @@ func TestTheGateLogsTheRecordReadsOfItsReadAtAHead(t *testing.T) {
 	}
 	if held := noneLogs.Lines(line); held != "" {
 		t.Fatalf("an issue with no check CI proves wrote %q", held)
+	}
+}
+
+// TestTheVerificationReadLogsItsRecordReadsUnderItsOwnName reads #70's checks at headCommit through
+// the verification reader, where the listener's record holds #70's runs: the read logs its reads of
+// the record as Dispatch verification's, and writes no merge gate line, so an operator who counts
+// the gate's reads counts none of it.
+func TestTheVerificationReadLogsItsRecordReadsUnderItsOwnName(t *testing.T) {
+	t.Parallel()
+	r := newLegacyGateRig(t, ciEachHeadVerification)
+	r.legacy.Set(r.repo, apitest.HeadCommit, apitest.CompletedRun(81, "go-checks", "success"))
+	r.legacy.Deliver(t, r.repo, 70, apitest.HeadCommit)
+	logs := &logtest.Buffer{}
+	deps := *api.ServerDepsForTest(r.served)
+	deps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+	pr := verification.PR{Repo: r.repo, Number: 70, Head: apitest.HeadCommit}
+	if _, err := api.NewVerificationReader(deps).Checks(t.Context(), r.issue, pr); err != nil {
+		t.Fatalf("the verification reader's checks at %s: %v", apitest.HeadCommit, err)
+	}
+	if held := logs.Lines("dispatch: merge gate: read the listener's CI record at a head"); held != "" {
+		t.Errorf("the verification read logged as the merge gate: %s", held)
+	}
+	if held := logs.Lines("dispatch: verification: read the listener's CI record at a head"); held == "" {
+		t.Errorf("the verification read logged no read of the record under its own name: %s", logs.String())
 	}
 }
 

@@ -223,6 +223,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/toolspec",
+        "//packages/envoy/internal/dispatch/verification",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logging",
