@@ -251,7 +251,7 @@ func (w *world) step(s Step) {
 	case "mail_waits":
 		w.mailWaitsUntil = time.Now().Add(s.For.d())
 	case "long_wait":
-		w.longWait = true
+		w.longWait = cmp.Or(s.Within.d(), 30*longestWait)
 	case "note_gap":
 		w.stores.addGap(s.Name, uint64(time.Now().UnixMilli()), uint64(s.Count), false)
 	case "slow_saves":

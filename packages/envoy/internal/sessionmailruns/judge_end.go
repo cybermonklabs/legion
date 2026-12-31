@@ -163,7 +163,7 @@ func (w *world) waitsAtStop() string {
 	if w.paceOf(native.SessionCallVerbReceipt).unfit || w.receiptComesTooLate() || w.otherHolds(native.SessionCallVerbReceipt) {
 		return ""
 	}
-	if w.newestUnsaid() {
+	if w.newestOwed() {
 		return "no receipt has named " + w.nameOf(w.newest.MessageID) + ", which is handled"
 	}
 	for name, state := range inOrder(w.gaps) {
@@ -309,7 +309,7 @@ func (w *world) receiptComesTooLate() bool {
 	return p.open == nil && (p.tries > 0 || p.named) && p.until.After(w.endAt.Add(w.endWithin-time.Second))
 }
 
-// mayHoldTheEnd says that a receipt is out, or that the first place of this program still has no answer. The end may wait for it, and
+// mayHoldTheEnd says that a receipt has no answer yet, or that the first place of this program still has no answer. The end may wait for it, and
 // need not.
 func (w *world) mayHoldTheEnd() bool {
 	if w.receiptComesTooLate() || w.paceOf(native.SessionCallVerbReceipt).waits() || w.mailNoList && !w.noList && !w.firstPage || w.otherHolds(native.SessionCallVerbReceipt) || w.otherHolds(native.SessionCallVerbRefuse) || w.paceOf(native.SessionCallVerbReceipt).unfit {
@@ -320,6 +320,10 @@ func (w *world) mayHoldTheEnd() bool {
 			return true
 		}
 	}
+	receipt := w.paceOf(native.SessionCallVerbReceipt)
+	if receipt.unfit || !w.firstPage {
+		return false
+	}
 	_, known := w.place()
-	return known && w.firstPage && !w.knowsPlace && !w.paceOf(native.SessionCallVerbReceipt).unfit
+	return known && !w.knowsPlace || receipt.tries > 0 || receipt.named
 }
