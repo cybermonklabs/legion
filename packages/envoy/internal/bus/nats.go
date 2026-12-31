@@ -620,6 +620,8 @@ func prepareDial(ctx context.Context, name string, urls []string, environment fu
 
 var errKeeperNeedsDial = errors.New("bus: a credential with a keeper connects by Dial, which tells the keeper of each server that does not take it")
 
+var errRefusalsNeedDial = errors.New("bus: a client judges its subscriptions by the refusals that its connection reports, and WithRefusedSubscriptions keeps them from it: connect by Dial")
+
 func Connect(urls []string, options ...ConnectOption) (*Client, error) {
 	return newClient(urls, false, parseConnectOptions(options))
 }
@@ -631,6 +633,9 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client, error) {
 	if opts.notConnected != nil {
 		return nil, errKeeperNeedsDial
+	}
+	if opts.refusedSubscriptions {
+		return nil, errRefusalsNeedDial
 	}
 	urls, err := checkedNATSURLs(configured)
 	if err != nil {

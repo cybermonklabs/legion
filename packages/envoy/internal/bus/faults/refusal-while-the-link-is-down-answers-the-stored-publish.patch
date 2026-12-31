@@ -1,11 +1,12 @@
 --- a/packages/envoy/internal/bus/heard_errors.go
 +++ b/packages/envoy/internal/bus/heard_errors.go
-@@ -131,7 +131,7 @@
- 	watch.from = h.nextLocked()
- 	switch {
- 	case watch.before == nil:
--		watch.behind = watch.down || handled.reconnects != watch.reconnects
-+		watch.behind = handled.reconnects != watch.reconnects
- 	case errors.Is(watch.before, nats.ErrPermissionViolation):
- 		watch.behind = !SameError(handled.refusal, watch.before)
- 	}
+@@ -115,9 +115,6 @@
+ 		h.mu.Unlock()
+ 		watch := &errorWatch{errors: h, conn: conn, before: conn.LastError(), keeps: keeps, more: make(chan struct{})}
+ 		reconnects := reconnectsOf(conn)
+-		if conn != nil && !conn.IsConnected() {
+-			reconnects++
+-		}
+ 		watch.reconnects = max(reconnects, reconnectsOf(conn))
+ 		if h.open(watch, seen) {
+ 			return watch

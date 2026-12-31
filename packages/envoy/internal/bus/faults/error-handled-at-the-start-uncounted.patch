@@ -1,0 +1,17 @@
+--- a/packages/envoy/internal/bus/heard_errors.go
++++ b/packages/envoy/internal/bus/heard_errors.go
+@@ -63,11 +63,9 @@
+ 	h.mu.Lock()
+ 	defer h.mu.Unlock()
+ 	at = h.nextLocked()
+-	h.handledLocked(conn, func(handled *handledErrors) {
+-		if errors.Is(err, nats.ErrPermissionViolation) {
+-			handled.refusal = err
+-		}
+-	})
++	if errors.Is(err, nats.ErrPermissionViolation) {
++		h.handledLocked(conn, func(handled *handledErrors) { handled.refusal = err })
++	}
+ 	for watch := range h.watches {
+ 		behind := watch.conn == conn && watch.behind
+ 		switch {
