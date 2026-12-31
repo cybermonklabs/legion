@@ -1,4 +1,4 @@
-import type { ChangePlan, ChangeRun, PlanRow } from "./run-api";
+import type { ChangePlan, ChangeRun, PlanRow, PlanValue } from "./run-api";
 
 export function planRow(row: number, shape: Partial<PlanRow> = {}): PlanRow {
   return {
@@ -13,9 +13,89 @@ export function planRow(row: number, shape: Partial<PlanRow> = {}): PlanRow {
     row,
     state: "waiting",
     tool: "dispatch_update_issue",
+    undoable: true,
     ...shape,
   };
 }
+
+export function callRow(
+  row: number,
+  method: string,
+  path: string,
+  values: readonly PlanValue[],
+  shape: Partial<PlanRow> = {}
+): PlanRow {
+  const body = Object.fromEntries(
+    values.filter((value) => value.in === "body").map((value) => [value.name, value.value])
+  );
+  return planRow(row, {
+    after: body,
+    arguments: { body, method, path },
+    before: null,
+    class: "call",
+    editable: values.filter((value) => value.editable).map((value) => value.name),
+    fields: Object.keys(body),
+    issue: undefined,
+    item: path,
+    tool: "dispatch",
+    values: [...values],
+    ...shape,
+  });
+}
+
+export const commentCall = callRow(
+  0,
+  "POST",
+  "/api/v2/issues/DEMO-1/comments",
+  [
+    { editable: false, in: "path", name: "key", type: "string", value: "DEMO-1" },
+    { editable: true, in: "body", name: "body", type: "string", value: "The ferry is late." },
+  ],
+  {
+    issue: "DEMO-1",
+    says: "Post a comment on an issue: key DEMO-1; body The ferry is late.",
+  }
+);
+
+export const broadcastCall = callRow(
+  0,
+  "POST",
+  "/api/v2/broadcasts",
+  [
+    { editable: true, in: "body", name: "body", type: "string", value: "Standup moves to ten." },
+    { editable: true, in: "body", name: "delivery", type: "string", value: "aside" },
+    { editable: true, in: "body", name: "session_ids", type: "array", value: ["s-ana", "s-ben"] },
+  ],
+  {
+    says: "Send a message to agent sessions: body Standup moves to ten.; delivery aside; session ids s-ana, s-ben",
+    undoable: false,
+  }
+);
+
+export const issueCall = callRow(
+  0,
+  "PATCH",
+  "/api/v2/issues/DEMO-15",
+  [
+    { editable: false, in: "path", name: "key", type: "string", value: "DEMO-15" },
+    { editable: false, in: "body", name: "labels", type: "array", value: ["export"] },
+    { editable: true, in: "body", name: "priority", type: "integer", value: 2 },
+    {
+      allowed: ["todo", "in_progress", "done"],
+      editable: true,
+      in: "body",
+      name: "status",
+      type: "string",
+      value: "todo",
+    },
+    { editable: true, in: "body", name: "title", type: "string", value: "Export the board" },
+    { editable: true, in: "query", name: "notify", type: "boolean", value: false },
+  ],
+  {
+    issue: "DEMO-15",
+    says: "Change an issue: key DEMO-15; labels export; priority 2; status todo; title Export the board; notify false",
+  }
+);
 
 export function changePlan(rows: readonly PlanRow[], shape: Partial<ChangePlan> = {}): ChangePlan {
   return {

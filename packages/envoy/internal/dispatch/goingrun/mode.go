@@ -22,7 +22,6 @@ var Modes = []string{ModeAsk, ModeAutoReview}
 // KnownMode reports whether mode is one of Modes.
 func KnownMode(mode string) bool { return slices.Contains(Modes, mode) }
 
-// shapeOf is the persisted shape of a run in mode: AutoReviewShape in Auto-review, else AskShape.
 func shapeOf(mode string) int {
 	if mode == ModeAutoReview {
 		return AutoReviewShape
