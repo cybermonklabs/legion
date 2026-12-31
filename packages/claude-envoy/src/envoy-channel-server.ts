@@ -4229,7 +4229,7 @@ function installRoleRecord(
         const stays = vars.shuttingDown || wanted.some((role) => sameRole(each.role, role))
         const mayLand = each.until !== undefined && Date.now() < each.until
         const isGiven = !stays && (await giveBack(each).catch(leftNotGiven))
-        if (!isGiven || mayLand) owed.push(each)
+        if (!isGiven && !mayLand) owed.push(each)
       }
       if (owed.length < left.length) await writeLeft(owed)
       if (owed.length === 0) leftFailureReported = false
@@ -5150,6 +5150,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       try {
         return await claim(released)
       } catch (error) {
+        if (roleClaimMayLand(error)) await serialized(() => leaveUnanswered(sessionID, role))
         throw error
       } finally {
         await endAskedRole(file)

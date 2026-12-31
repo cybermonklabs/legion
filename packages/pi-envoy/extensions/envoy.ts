@@ -9013,7 +9013,7 @@ function installReconcile(
         leftBy: claimedBy === own || claimedBy === item.left_by ? claimedBy : undefined,
         unanswered: until !== undefined,
       });
-      if (!given || mayLand) owed.push(item);
+      if (!given && !mayLand) owed.push(item);
     }
     return owed;
   };
@@ -9044,7 +9044,7 @@ function installReconcile(
         });
       }
       const claimed = await handle.claimRole(role).catch((error: unknown) => {
-        if (error === undefined) {
+        if (roleClaimMayLand(error)) {
           owed = [
             ...left.filter((each) => listenerRoleKey(each.role) !== listenerRoleKey(role)),
             {
