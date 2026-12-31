@@ -24,6 +24,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/cipher/accesscount",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/exchange",
@@ -143,6 +144,7 @@ go_test(
     shards = 3,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cipher/accesscount",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/ciphertest",
