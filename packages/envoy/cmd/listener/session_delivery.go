@@ -1496,8 +1496,8 @@ func reconcileRemoval(ctx context.Context, d *listenerDeps, sessionID string, re
 	return reconcileFollowedTopics(ctx, d, sessionID, mutation.sent, removalChangedRow(removal) || err != nil)
 }
 
-func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger) {
-	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged))
+func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger, restored ...string) {
+	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged, restored...))
 }
 
 func warnTopicsUnrecorded(logger *logging.Logger, sessionID string, err error) {
@@ -1511,14 +1511,12 @@ func removalChangedRow(removal store.InterestRemoval) bool {
 	return removal.TookTopic || len(removal.Removed) > 0
 }
 
-func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool) error {
-	return reconcileRestoredTopics(ctx, d, sessionID, sent, rowChanged, restoredTopics{})
-}
-
-func reconcileRestoredTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored restoredTopics) error {
-	entry := restored.entry
-	if len(restored.topics) == 0 {
-		entry, _ = d.sessions.Get(sessionID)
+func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, restored ...string) error {
+	entry, _ := d.sessions.Get(sessionID)
+	if len(restored) > 0 {
+		if stored, found, err := d.sessions.StoredByWriter(ctx, sessionID); err == nil && found {
+			entry = stored
+		}
 	}
 	judged := false
 	readRow := func(ctx context.Context) ([]string, bool, error) {
@@ -1541,7 +1539,7 @@ func reconcileRestoredTopics(ctx context.Context, d *listenerDeps, sessionID str
 		}
 		return topics, true, nil
 	}
-	err := d.known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, readRow, sent, restored.topics...)
+	err := d.known.ReconcileTopicsWithin(ctx, sessionID, entry, rowChanged, readRow, sent, restored...)
 	if err == nil && !judged {
 		_, _, err = readRow(ctx)
 	}

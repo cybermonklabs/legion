@@ -94,16 +94,8 @@ func TestTopicsStoredAgainReturnOnlyToARecordOfTheEntrysProjects(t *testing.T) {
 			t.Parallel()
 			known, ctx := openKnown(t, stillNow()), testwait.Context(t)
 			const sessionID = "ses_topics_stored_again"
-			stored := KnownSession{SessionID: sessionID, Topics: []string{kept}, LastSeen: known.now().UnixMilli(), Principal: principal, PrincipalRecorded: true, Scope: row.scope}
-			value, err := json.Marshal(stored)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := known.watch().KV().Put(sessionID, value); err != nil {
-				t.Fatalf("write the record: %v", err)
-			}
-			if held := storedRecord(t, known, sessionID); held.ScopeRecorded() != (row.scope != nil) {
-				t.Fatalf("the record holds a scope: %t, want %t", held.ScopeRecorded(), row.scope != nil)
+			if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{kept}, Principal: principal, Scope: row.scope}); err != nil {
+				t.Fatalf("record the registration: %v", err)
 			}
 			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), false, func(context.Context) ([]string, bool, error) { return row.row, true, nil }, nil, returned); err != nil {
 				t.Fatalf("complete the record after the topic was stored again: %v", err)

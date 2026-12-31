@@ -899,25 +899,25 @@ func (d *listenerDeps) removeGithubTopics(ctx context.Context, sessionID string,
 	}
 	defer removal.End()
 	left, restored, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, mutation)
-	warnTopicsUnrecorded(logger, sessionID, reconcileRestoredTopics(removeCtx, d, sessionID, mutation.sent, true, restored))
+	recordFollowedTopics(removeCtx, d, sessionID, mutation.sent, removalStands(removal, restored), logger, restored...)
 	d.consumers.refollow(ctx, d, sessionID)
 	return left, err
 }
 
-func (d *listenerDeps) keepGithubTopicsAllowedSince(ctx context.Context, sessionID string, removal *store.TopicRemoval, sent bus.Sent) (left []string, restored restoredTopics, err error) {
+func (d *listenerDeps) keepGithubTopicsAllowedSince(ctx context.Context, sessionID string, removal *store.TopicRemoval, sent bus.Sent) (left, restored []string, err error) {
 	entry, found, err := d.sessions.ReadEntry(ctx, sessionID)
 	if err == nil && !found {
-		return removal.Taken, restoredTopics{}, nil
+		return removal.Taken, nil, nil
 	}
 	if err == nil {
 		left, _ = d.githubTopicsLeaving(sessionID, entry, removal.Taken)
 	}
 	allowed := topicsBeside(removal.Taken, left)
 	if len(allowed) == 0 {
-		return left, restoredTopics{}, err
+		return left, nil, err
 	}
-	stored, restoreErr := removal.Restore(ctx, allowed, sent)
-	return left, restoredTopics{topics: stored, entry: entry}, errors.Join(err, restoreErr)
+	restored, restoreErr := removal.Restore(ctx, allowed, sent)
+	return left, restored, errors.Join(err, restoreErr)
 }
 
 func (e *edgeRepositories) notePruneList(err error) bool {
