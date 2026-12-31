@@ -39,6 +39,7 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"CommentStateInput.state":         "the change that a write asks for, which its operation's oneOf lists",
 	"DeclineAskStateInput.state":      "the change that a write asks for, which its operation's oneOf lists",
 	"DefinitionAgent.state":           "how a definition's agent stands",
+	"DefinitionAnswerRead.state":      "how a definition's agent stands",
 	"HostedCICensusAnswer.state":      "a census answer's state: produce, complete, pending or unavailable",
 	"HostedCIFacts.state":             "how far the stored copy vouches for a run or job: terminal, pending or unknown",
 	"HostedCIJobFact.status":          "a workflow job's status as GitHub sent it",
@@ -77,6 +78,7 @@ var openAPIMembersOfOtherSets = map[string]string{
 // one of them lists that set, lists values that are none of the set's, or is named here. A member
 // lists null only where the server takes a null. The sets are also read against each check in the
 // table below, since a check with a list of its own would refuse a value that the document offers.
+// The /api/v1 document is not read: it lists a set only where the field's tag ends in ",v1".
 func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 	t.Parallel()
 	type check struct {

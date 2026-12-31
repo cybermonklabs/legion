@@ -30,10 +30,7 @@ const (
 	fenceTestDaemon  = core.LegionDaemonSessionPrefixForTest + fenceTestProject
 )
 
-var fenceRaiseRoutes = []string{
-	"PUT /api/v1/projects/{key}/legion/fence",
-	"PUT /api/v2/projects/{key}/legion/fence",
-}
+const fenceRaiseRoute = "PUT /api/v2/projects/{key}/legion/fence"
 
 func fenceOuterRefusal(route core.ApiRouteForTest) string {
 	facts := core.CallerKindFactsOfForTest(route.Caller.Kind)
@@ -113,8 +110,8 @@ func fenceWalkPath(route core.ApiRouteForTest, fixture apitest.ProjectFixture) s
 // Idempotency-Key, on the daemon's own broker token (FenceDaemonToken). Each answers 409
 // STALE_EPOCH, runs no handler and stores no request_keys row, but:
 //
-//   - the two raise rows (fenceRaiseRoutes), sent a raise to 3 and no key, whose handler runs:
-//     the comparison passes over them, and their caller check admits the project's daemon;
+//   - the raise's row (fenceRaiseRoute), sent a raise to 3 and no key, whose handler runs:
+//     the comparison passes over it, and its caller check admits the project's daemon;
 //   - the rows no daemon credential passes (fenceOuterRefusal), each answering its outer layer's
 //     own code; the walk must meet each of the three codes at least once, or the derivation reads
 //     no row it was written for;
@@ -148,7 +145,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 		}
 		writes++
 		name := route.Method + " " + route.Pattern
-		raise := slices.Contains(fenceRaiseRoutes, name)
+		raise := name == fenceRaiseRoute
 		ran := 0
 		route.Handler = func(w http.ResponseWriter, _ *http.Request) {
 			ran++
@@ -202,8 +199,8 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 			fenced++
 		}
 	}
-	if raises != len(fenceRaiseRoutes) {
-		t.Errorf("the walk met %d of the raise rows %v, want both mounted", raises, fenceRaiseRoutes)
+	if raises != 1 {
+		t.Errorf("the walk met %d rows of the raise, want %s alone", raises, fenceRaiseRoute)
 	}
 	for _, code := range []string{apicode.BrowserSignInRequired.Name(), apicode.OAuthScopeRequired.Name(), apicode.ProjectScopeDeployment.Name()} {
 		if outside[code] == 0 {
