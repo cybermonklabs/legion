@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "checks_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "acceptance_reassigned_test.go",
         "approval_schema_install_test.go",
@@ -28,6 +29,7 @@ go_test(
         "check_states_publish_test.go",
         "check_states_refusals_test.go",
         "check_states_route_test.go",
+        "check_states_schema_install_test.go",
         "check_states_settle_test.go",
         "check_states_stops_test.go",
         "check_states_subjects_test.go",
@@ -38,6 +40,7 @@ go_test(
         "ci_record_trimmed_test.go",
         "ci_verification_route_test.go",
         "ci_verification_test.go",
+        "direct_schema_decisions_results_test.go",
         "e3_agent_epoch_test.go",
         "e3_delivery_epoch_test.go",
         "e3_document_epoch_test.go",
@@ -52,6 +55,8 @@ go_test(
         "gate_task_missing_evidence_test.go",
         "issue_ask_repair_passes_test.go",
         "main_test.go",
+        "reopen_schema_install_test.go",
+        "result_carry_schema_test.go",
         "result_role_test.go",
         "results_after_merge_test.go",
         "results_branch_newest_test.go",
@@ -87,6 +92,7 @@ go_test(
         "results_latency_test.go",
         "results_line_test.go",
         "results_linked_test.go",
+        "results_log_fields_test.go",
         "results_many_heads_test.go",
         "results_merge_refresh_test.go",
         "results_merged_heads_test.go",
@@ -101,6 +107,7 @@ go_test(
         "results_parent_pull_request_test.go",
         "results_pass_and_fail_heads_test.go",
         "results_pass_and_fail_test.go",
+        "results_pin_schema_install_test.go",
         "results_pin_test.go",
         "results_prefetch_test.go",
         "results_read_only_test.go",
@@ -143,6 +150,7 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 3,  # keep
@@ -173,11 +181,18 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/callerheadertest",
+        "//packages/envoy/internal/dispatch/api/checks",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/delivery",
+        "//packages/envoy/internal/dispatch/api/documents",
+        "//packages/envoy/internal/dispatch/api/issues",
+        "//packages/envoy/internal/dispatch/api/platform",
+        "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
@@ -218,6 +233,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",

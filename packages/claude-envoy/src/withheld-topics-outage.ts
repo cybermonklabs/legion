@@ -46,5 +46,9 @@ export function inboundUnavailableWithTopics(
       }
       for (const outage of ended) options.restored?.(outage)
     },
+    sessionChanged() {
+      withheld = undefined
+      tracker.sessionChanged()
+    },
   }
 }

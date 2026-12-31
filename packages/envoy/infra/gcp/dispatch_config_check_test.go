@@ -32,6 +32,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			renders []string
 		}{
 			{"defaults", dispatchArgs, nil},
+			{"values in named Secrets", dispatchArgsWith(setDispatchSecretNames), nil},
 			{"broker and App", func() *gcp.DispatchArgs { return dispatchBrokerAndAppArgs(t) }, nil},
 			{"verdict App", func() *gcp.DispatchArgs { return dispatchVerdictAppArgs(t) }, nil},
 			{"GitHub link", dispatchArgsWith(setGitHubLink), nil},
@@ -56,7 +57,6 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 				a.ParentStatusRuleProjects = []string{"ACME"}
 				a.ProjectOwnerFallback = "owner@example.com"
 				a.PprofPort = pulumi.IntRef(6060)
-				a.ApiV1End = dispatchAPIV1End
 				a.MergeWindowImage = dispatchMergeWindowImage
 				setMergeGroupCancel(a)
 				a.SignInWorkspaceDomains = dispatchWorkspaceDomains

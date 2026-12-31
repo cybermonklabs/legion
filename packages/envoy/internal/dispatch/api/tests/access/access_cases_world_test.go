@@ -25,9 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -138,6 +140,7 @@ func newAccessCaseWorld(t *testing.T) *accessCaseWorld {
 	reads := &apitest.AccessCaseReads{}
 	stand := modeltest.New(t, modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: accessCaseDefinition}})
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{
+		Register:      apptest.RegisterModules,
 		Store:         storetest.TracedStore(t, storetest.Open(t), reads),
 		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
@@ -523,7 +526,7 @@ func accessCaseNamesHidden(statement apitest.SentStatement, names []string) (str
 func (world *accessCaseWorld) handlerReads(t *testing.T, method, pattern string, request *http.Request) (*httptest.ResponseRecorder, []apitest.SentStatement) {
 	t.Helper()
 	name := method + " " + pattern
-	for _, route := range api.ServerRoutesForTest(world.Served) {
+	for _, route := range testserver.ServedRoutes(world.Served) {
 		if route.Method+" "+route.Pattern != name {
 			continue
 		}
@@ -556,7 +559,7 @@ func accessCaseLiveSockets(t *testing.T, handler http.Handler, database *store.S
 func accessCaseFeedThrough(t *testing.T, client *testserver.SocketClient, sub, what string, done func([]byte) bool) []byte {
 	t.Helper()
 	var sent []byte
-	for range api.MaxLiveReplayForTest {
+	for range apiMoveAccess.MaxLiveReplayForTest {
 		frame := testserver.EventFeedEvent(t, client, sub).Event
 		sent = append(sent, frame...)
 		sent = append(sent, '\n')
@@ -564,7 +567,7 @@ func accessCaseFeedThrough(t *testing.T, client *testserver.SocketClient, sub, w
 			return sent
 		}
 	}
-	t.Fatalf("%s did not reach %s within %d events", sub, what, api.MaxLiveReplayForTest)
+	t.Fatalf("%s did not reach %s within %d events", sub, what, apiMoveAccess.MaxLiveReplayForTest)
 	return nil
 }
 

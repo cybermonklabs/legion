@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -35,6 +37,11 @@ func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
 	k.WriteHandlerError(w, r, err)
 }
 
+func (k AskKit) LogUnread(r *http.Request, what string, code apicode.Code, err error) {
+	k.Log().Warn("dispatch: "+what+" could not be read",
+		append([]any{"operation", RouteName(r.Context()), "code", code.Name()}, apirefusal.LogFields(err)...)...)
+}
+
 func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
 	actor, human, ok := AdmittedCallerOf(r)
 	if !ok {
@@ -57,12 +64,20 @@ func (k AskKit) Writer(r *http.Request, supplied *model.Actor) (writer model.Act
 	return k.ResolveRecordedActor(r, caller, human, supplied)
 }
 
-func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Actor) {
-	NoteActorSession(r, session, supplied)
+func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Actor) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
+	return k.writeAsSession(r, caller, session, supplied)
 }
 
-func (k AskKit) ChargeActing(r *http.Request, session string) {
-	accesslog.NoteActingSession(r.Context(), session)
+func (k AskKit) ChargeActing(r *http.Request, session string) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
+	return k.actThroughSession(r, caller, session)
 }
 
 func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
@@ -74,7 +89,7 @@ func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
 }
 
 func (k AskKit) MayNameSession(ctx context.Context, person model.Actor, session string) error {
-	return k.mayNameSession(ctx, person, session)
+	return PathSessionPersonRefusal(ctx, k.Database(), person, session)
 }
 
 func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error) {
@@ -112,6 +127,11 @@ func (k AskKit) Offer(r *http.Request, question string) (offered func(asks.Ask, 
 		})
 		return suggestions
 	}, embedding.end
+}
+
+func (k AskKit) Stream(r *http.Request, read draftstream.Source) (*http.Request, draftstream.Source) {
+	r = ObserveAndClearAuthTime(r)
+	return r, k.WhileCallerStands(r, read)
 }
 
 func (k AskKit) RewriteModel(r *http.Request) (reviewer.Model, bool, error) {

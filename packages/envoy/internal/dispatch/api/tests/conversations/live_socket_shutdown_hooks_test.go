@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -37,7 +38,7 @@ func TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline(t *testing.T) {
 	clients := []*testserver.SocketClient{rig.DialBuild(t, "dev", apitest.AsUser("alice")), rig.DialBuild(t, "dev", apitest.AsUser("alice"))}
 	for _, client := range clients {
 		client.SubscribeAgent(t, "agent", apitest.PlannerSessionID)
-		client.AgentFrame(t, "agent", api.AgentEventResponderForTest)
+		client.AgentFrame(t, "agent", access.AgentEventResponderForTest)
 	}
 	hold.HoldStalledWrite(t, conn)
 	if t.Failed() {
@@ -88,7 +89,7 @@ func TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues(t *testi
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{AgentStream: source, Logger: logger}, nil)
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	client.SubscribeAgent(t, "agent", apitest.PlannerSessionID)
-	client.AgentFrame(t, "agent", api.AgentEventResponderForTest)
+	client.AgentFrame(t, "agent", access.AgentEventResponderForTest)
 
 	rig.Stop()
 	ids, continued := make(chan uint64, 1), make(chan bool, 1)

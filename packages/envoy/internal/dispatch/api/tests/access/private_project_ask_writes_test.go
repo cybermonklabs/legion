@@ -10,11 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
@@ -58,6 +61,7 @@ func askWrites() []apitest.AskWrite {
 		{Route: "GET /api/v2/asks/{id}/rewrites/stream", Path: "/api/v2/asks/{id}/rewrites/stream"},
 		{Route: "PUT /api/v2/asks/{id}/state", Path: "/api/v2/asks/{id}/state", Body: `{"state":"resolved","reason":"Answered elsewhere."}`},
 		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/ask/{id}", Body: snooze},
+		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/ask/{id}", Body: `{"snoozed_until":null}`, Snoozed: true},
 		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/thread/{id}", Body: readThrough, Replied: true},
 		{Route: "PATCH /api/v2/me/marks", Path: "/api/v2/me/marks", Body: marks(snoozeItem)},
 		{Route: "PATCH /api/v2/me/marks", Path: "/api/v2/me/marks", Body: marks(`{"kind":"ask","id":"{ask}","snoozed_until":null}`), Snoozed: true},
@@ -69,7 +73,6 @@ func askWrites() []apitest.AskWrite {
 		{Route: "POST /api/v2/issues/{key}/comments", Path: "/api/v2/issues/{key}/comments", Body: comment},
 		{Route: "POST /api/v2/issues/{key}/notice-comments", Path: "/api/v2/issues/{key}/notice-comments",
 			Body: `{"body":"A notice on the ask's issue.\n\n<!-- legion-outbox:7 -->","actor":{"kind":"session","id":"legion-daemon:PRIV"}}`},
-		{Route: "POST /api/v1/definitions", Path: "/api/v1/definitions", Body: `{"ask_id":"{ask}","words":["node"]}`},
 		{Route: "POST /api/v2/definitions", Path: "/api/v2/definitions", Body: `{"ask_id":"{ask}","words":["node"]}`},
 		{Route: "GET /api/v1/asks/{id}/followers", Path: "/api/v1/asks/{id}/followers", OnFile: true},
 		{Route: "GET /api/v1/asks/{id}/followers", Path: "/api/v1/asks/{id}/followers", Short: true},
@@ -86,6 +89,7 @@ func newPrivateAskRig(t *testing.T) *testserver.PrivateProjectRig {
 		modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"node","meaning":"The machine the reviewer runs on.","links":[]}]}`}},
 	)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Register:      apptest.RegisterModules,
 		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
@@ -112,7 +116,7 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	rig := newPrivateAskRig(t)
 	writes := askWrites()
 	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	for _, route := range apptest.Table(false) {
 		name := route.Method + " " + route.Pattern
 		routes[name] = route
 	}
@@ -197,5 +201,166 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		}
 		rig.SettleRewrite(t, c.hidden)
 		rig.SettleRewrite(t, c.control)
+	}
+}
+
+func storeSideQuestion(t *testing.T, rig *testserver.PrivateProjectRig, source, sourceID, project, writer string) string {
+	t.Helper()
+	var id string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		insert into definitions (id, person, `+source+`, project, words, writer, agent_question)
+		values (gen_random_uuid(), $1, $2::uuid, $3, '{node}', $4, 'What is a node?')
+		returning id::text`, apitest.ListedPerson, sourceID, project, writer).Scan(&id); err != nil {
+		t.Fatalf("store a definition whose side question went to %s: %v", writer, err)
+	}
+	return id
+}
+
+func TestASessionAnswersTheSideQuestionsOfTheProjectsItsPersonSees(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateAskRig(t)
+	type words struct{ source, id, project string }
+	var asked []words
+	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
+		asked = append(asked,
+			words{"ask_id", rig.OpenAsk(t, rig.Issue(t, project, "The walk", nil)), project},
+			words{"artifact_id", testserver.CreateProjectDocument(t, rig.Handler, project, "The nodes", "# The nodes\n").ID, project})
+	}
+	rig.MakePrivate(t)
+
+	for _, person := range []string{apitest.ListedPerson, apitest.UnlistedPerson} {
+		token := rig.NamingTokenOf(person)
+		for _, path := range []string{"/api/v1/messages/{id}/reply", "/api/v2/messages/{id}/replies"} {
+			reply := func(id string) *httptest.ResponseRecorder {
+				return rig.Send(t, token, http.MethodPost, strings.ReplaceAll(path, "{id}", id), map[string]any{
+					"actor": map[string]any{"kind": "session", "id": apitest.BrokerTestSession}, "attempt": 1, "body": "The machine it runs on.",
+				})
+			}
+			missing := reply(apitest.MissingAsk)
+			for _, of := range asked {
+				id := storeSideQuestion(t, rig, of.source, of.id, of.project, apitest.BrokerTestSession)
+				name := fmt.Sprintf("the answer of %s's session on %s to a definition of %s in %s", person, path, of.source, of.project)
+				answer, want := reply(id), int64(1)
+				if person == apitest.UnlistedPerson && of.project == apitest.PrivateTestProject {
+					want = 0
+					for _, difference := range apitest.AnswerDifferences(answer, missing, strings.NewReplacer(apitest.MissingAsk, id)) {
+						t.Errorf("%s %s", name, difference)
+					}
+				} else if answer.Code != http.StatusAccepted {
+					t.Errorf("%s: %d %s, want 202", name, answer.Code, answer.Body.String())
+				}
+				if kept := apitest.CountRows(t, rig.Database,
+					`select count(*) from definitions where id::text = $1 and agent_answer = 'The machine it runs on.'`, id); kept != want {
+					t.Errorf("%s is kept %d times, want %d", name, kept, want)
+				}
+			}
+		}
+	}
+}
+
+func TestAKeyedRepeatOfADefinitionsAnswerGoesToItsWriterAlone(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateAskRig(t)
+	ask := rig.OpenAsk(t, rig.Issue(t, apitest.BrokerTestProject, "The walk", nil))
+	send := func(request *http.Request, key string) *httptest.ResponseRecorder {
+		if key != "" {
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		}
+		return rig.Serve(request)
+	}
+	requireRepeated := func(name string, first, again *httptest.ResponseRecorder) {
+		t.Helper()
+		apitest.RequireTaken(t, name, first, http.StatusAccepted)
+		if again.Code != http.StatusAccepted || again.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" ||
+			apitest.DecodeBody[conversations.DefinitionAnswerReadForTest](t, again) != apitest.DecodeBody[conversations.DefinitionAnswerReadForTest](t, first) {
+			t.Errorf("%s, sent again under its key: %d %v %s, want the first answer replayed: %s", name, again.Code, again.Header(), again.Body, first.Body)
+		}
+	}
+	unnamed := map[string]any{"attempt": 1, "body": "The machine it runs on."}
+	named := map[string]any{"attempt": 1, "body": "The machine it runs on.", "actor": apitest.NamedSession(apitest.BrokerTestSession)}
+	routes := map[string]struct {
+		path    string
+		refused int
+	}{
+		"v1": {"/api/v1/messages/{id}/reply", http.StatusForbidden},
+		"v2": {"/api/v2/messages/{id}/replies", http.StatusNotFound},
+	}
+	for version, route := range routes {
+		path := strings.ReplaceAll(route.path, "{id}", storeSideQuestion(t, rig, "ask_id", ask, apitest.BrokerTestProject, apitest.BrokerTestSession))
+		shared := func() *httptest.ResponseRecorder {
+			return send(apitest.BrokerRequest(t, http.MethodPost, path, named, "Bearer agent-token", ""), "a-shared-token-answers-"+version)
+		}
+		requireRepeated("the answer of a token that proves no session, on "+path, shared(), shared())
+	}
+	rig.MakePrivate(t)
+
+	writer := rig.NamingTokenOf(apitest.ListedPerson)
+	const another = "another session of the same person"
+	answer := apitest.LiveNamedToken(rig.Caller.Jkt)
+	answer.Person, answer.Session, answer.Projects = apitest.ListedPerson, "ses_another_of_the_person", []string{apitest.PrivateTestProject}
+	rig.Broker.Says(another, answer)
+	for version, route := range routes {
+		for form, body := range map[string]map[string]any{"unnamed": unnamed, "named": named} {
+			path := strings.ReplaceAll(route.path, "{id}", storeSideQuestion(t, rig, "ask_id", ask, apitest.BrokerTestProject, apitest.BrokerTestSession))
+			as := func(token, key string) *httptest.ResponseRecorder {
+				return send(rig.Caller.Presenting(t, http.MethodPost, path, token, body), key)
+			}
+			key, name := "a-session-answers-"+version+"-"+form, "the "+form+" writer's answer on "+path
+			first := as(writer, key)
+			unkeyed, repeated := as(another, ""), as(another, key)
+			if unkeyed.Code < http.StatusBadRequest || form == "unnamed" && unkeyed.Code != route.refused {
+				t.Errorf("%s, sent by %s: %d %s, want %d", name, another, unkeyed.Code, unkeyed.Body, route.refused)
+			}
+			if repeated.Code != unkeyed.Code || repeated.Body.String() != unkeyed.Body.String() || repeated.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
+				t.Errorf("%s, sent again under its key by %s: %d %v %s, want the refusal it gets without the key: %d %s", name, another,
+					repeated.Code, repeated.Header(), repeated.Body, unkeyed.Code, unkeyed.Body)
+			}
+			requireRepeated(name, first, as(writer, key))
+		}
+	}
+}
+
+// A definition of a private project's ask answers a session that may not read the project as an id
+// that names nothing does, on both versions of the reply route: the session its side question went
+// to and any other one learn nothing, and no answer is kept. The same session's answer is kept
+// while the project is not private.
+func TestAReplyToAPrivateProjectsDefinitionAnswersAsAMissingOne(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateAskRig(t)
+	ask := rig.OpenAsk(t, rig.Issue(t, apitest.PrivateTestProject, "The walk", nil))
+	define := func(writer string) string {
+		t.Helper()
+		return storeSideQuestion(t, rig, "ask_id", ask, apitest.PrivateTestProject, writer)
+	}
+	token := rig.NamingTokenOf(apitest.UnlistedPerson)
+	reply := func(path, id string) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Send(t, token, http.MethodPost, strings.ReplaceAll(path, "{id}", id), map[string]any{
+			"actor": map[string]any{"kind": "session", "id": apitest.BrokerTestSession}, "attempt": 1, "body": "The machine it runs on.",
+		})
+	}
+	paths := []string{"/api/v1/messages/{id}/reply", "/api/v2/messages/{id}/replies"}
+	for _, path := range paths {
+		apitest.RequireTaken(t, "the asked session's answer while the project is not private, on "+path,
+			reply(path, define(apitest.BrokerTestSession)), http.StatusAccepted)
+	}
+	asked, anothers := define(apitest.BrokerTestSession), define("ses_another_writer")
+	rig.MakePrivate(t)
+
+	for _, path := range paths {
+		missing := reply(path, apitest.MissingAsk)
+		if missing.Code != http.StatusNotFound || !answerRefusesWith(t, missing, apicode.MessageNotFound) {
+			t.Fatalf("a reply on %s to an id that names nothing: %d %s, want 404 MESSAGE_NOT_FOUND", path, missing.Code, missing.Body.String())
+		}
+		for name, hidden := range map[string]string{"this session": asked, "another session": anothers} {
+			names := strings.NewReplacer(apitest.MissingAsk, hidden)
+			for _, difference := range apitest.AnswerDifferences(reply(path, hidden), missing, names) {
+				t.Errorf("a reply on %s to a private definition that asks %s %s", path, name, difference)
+			}
+		}
+	}
+	if kept := apitest.CountRows(t, rig.Database,
+		`select count(*) from definitions where id::text = any($1) and agent_answer is not null`, []string{asked, anothers}); kept != 0 {
+		t.Errorf("%d of the private definitions keep an answer, want none", kept)
 	}
 }

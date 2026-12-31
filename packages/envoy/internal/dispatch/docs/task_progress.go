@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -41,7 +42,7 @@ const TaskProgressOwedChannel = "dispatch_task_progress_owed"
 // the issue nothing (migration 20261222175306). It runs in the transaction that writes the
 // version, so the version, the counts and the stamp commit together or not at all; a project
 // document or a non-primary artifact owns no issue row and records nothing. The caller holds the
-// issue's owner lock already (lockArtifactOwner, requireOpenOwner), and every writer of the row
+// issue's owner lock already (lockArtifactOwner, RequireOpenOwner), and every writer of the row
 // takes that lock before the row, so this write waits on nothing.
 func RecordTaskProgress(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) error {
 	return recordTaskProgress(ctx, tx, artifactID, pmdoc.CountTasks(tree))
@@ -353,7 +354,11 @@ func (s *Service) reconcileTaskProgressBatch(ctx context.Context, after int64, p
 		result.remaining = true
 		return result, nil
 	}
-	written, remaining, err := s.publishTaskProgress(ctx, counted)
+	written, remaining, err := s.publishTaskProgress(ctx, counted, schema)
+	if errors.Is(err, errSchemaMoved) {
+		result.remaining = true
+		return result, nil
+	}
 	if err != nil {
 		return result, err
 	}
@@ -447,7 +452,7 @@ const taskProgressPublish = `
 
 const taskProgressRemaining = `select exists(select 1 from task_progress_owed)`
 
-func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgressIssue) (written []string, remaining bool, err error) {
+func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgressIssue, schema pmdoc.Schema) (written []string, remaining bool, err error) {
 	err = s.runTaskProgressTransaction(ctx, "publish", len(counted), func(ctx context.Context, tx pgx.Tx) error {
 		owners := make([]store.Owner, len(counted))
 		for index, issue := range counted {
@@ -489,7 +494,7 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 			return fmt.Errorf("check for owed issue task counts left: %w", err)
 		}
 		s.taskProgressTest.written(ctx, tx.Conn().PgConn().PID())
-		return nil
+		return schemaMovedFrom(schema)
 	})
 	if err != nil {
 		return nil, false, err

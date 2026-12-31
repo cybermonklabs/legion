@@ -208,6 +208,7 @@ go_test(
         "roleinit_temporaries_linux_test.go",
         "roleinit_test.go",
         "rolenamespace_test.go",
+        "rolespace_linux_test.go",
         "savedreport_test.go",
         "session_shutdown_test.go",
         "session_store_test.go",
@@ -328,7 +329,7 @@ go_test(
 )
 
 # The warm pod's dial over TLS and its TCP companion need no user namespace, so they run apart from
-# launcher_test, whose requires-userns runs on no CI runner.
+# launcher_test, which requires user namespaces and runs in Larger package tests / ci.
 go_test_part(
     name = "launcher_pool_wss_test",
     size = "small",

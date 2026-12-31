@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -2346,7 +2347,22 @@ exec `+shellprefix.Literal(r.omp)+` "$@"
 `), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	r.rt = r.newRuntime(func(o *Options) { o.Launchers = ompOnly(shellprefix.Word(agent)) })
+	var asked atomic.Int64
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(origin.Close)
+	originCA := filepath.Join(t.TempDir(), "origin-ca.pem")
+	if err := os.WriteFile(originCA, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: origin.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.rt = r.newRuntime(func(o *Options) {
+		o.Launchers = ompOnly(shellprefix.Word(agent))
+		o.Environ = slices.DeleteFunc(slices.Clone(o.Environ), func(entry string) bool {
+			return strings.HasPrefix(entry, "GIT_SSL_CAINFO=")
+		})
+	})
 	for _, tc := range []struct{ issue, dir, proof, status string }{
 		{issue: "LEGION-21", dir: control.Dir, status: "1"},
 		{issue: "LEGION-22", dir: treatment.Dir, status: "0",
@@ -2356,10 +2372,12 @@ exec `+shellprefix.Literal(r.omp)+` "$@"
 		spec.Repository, spec.DefaultBranch = repo, "main"
 		spec.Env[workspace.ReviewBaseEnv], spec.Env[workspace.ReviewHeadEnv] = base, head
 		spec.Env[workspace.ReviewGitExecEnv] = git
-		spec.Env[workspace.GitBaseURLVariable] = "https://127.0.0.1:1"
+		spec.Env[workspace.GitBaseURLVariable], spec.Env[workspace.GitOriginCAFileVariable] = origin.URL, originCA
+		spec.Env["NO_PROXY"], spec.Env["no_proxy"] = "127.0.0.1", "127.0.0.1"
 		if tc.proof != "" {
 			spec.Env[workspace.ReviewComparisonEnv] = tc.proof
 		}
+		requestsBefore := asked.Load()
 		if _, err := r.rt.Spawn(ctx, spec); err != nil {
 			t.Fatal(err)
 		}
@@ -2377,12 +2395,13 @@ exec `+shellprefix.Literal(r.omp)+` "$@"
 			read("base") != "target\n" || read("head") != "reviewed\n" {
 			t.Fatalf("%s: cwd=%q status=%q patch=%q diagnostic=%q", tc.issue, cwd, status, patch, diagnostic)
 		}
+		requests := asked.Load() - requestsBefore
 		if tc.proof == "" {
-			if patch != "" || !strings.Contains(diagnostic, "incomplete review ancestry") {
-				t.Fatalf("legacy control wrote %q and diagnostic %q", patch, diagnostic)
+			if patch != "" || !strings.Contains(diagnostic, "incomplete review ancestry") || requests != 2 {
+				t.Fatalf("legacy control wrote %q and diagnostic %q after %d requests to the origin, want 2 requests", patch, diagnostic, requests)
 			}
-		} else if patch != want || strings.Contains(diagnostic, "merge-base took") {
-			t.Fatalf("recorded comparison wrote %q and diagnostic %q, want %q without an ancestry walk", patch, diagnostic, want)
+		} else if patch != want || strings.Contains(diagnostic, "merge-base took") || requests != 0 {
+			t.Fatalf("recorded comparison wrote %q and diagnostic %q after %d requests to the origin, want %q without an ancestry walk or requests", patch, diagnostic, requests, want)
 		}
 	}
 }
