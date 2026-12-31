@@ -101,11 +101,13 @@ With the three inputs unset, the component mounts no broker certificate and sets
 Each URL must be an absolute HTTP or HTTPS URL with no user, password, query or fragment.
 `brokerUrl` must use HTTPS or loopback HTTP, with no path.
 `brokerCaConfigMap` must be a Kubernetes object name.
-The optional `brokerServiceAccount` identifies the Google service account that the broker already serves as `dispatch-writer`.
+`brokerServiceAccount` identifies the Google service account that the broker already serves as `dispatch-writer`.
 Set it only with all three broker inputs, and use a nonblank value.
 The component trims surrounding whitespace and sets `DISPATCH_BROKER_SERVICE_ACCOUNT` in the app container, not the migration job.
 Omit it to leave that variable unset.
-It grants no permissions and does not change the Dispatch image.
+It grants no permissions.
+The input stays optional for the component, but Dispatch names no default account: while the three broker inputs are set, a merge window that writes with the GitHub App's key refuses to start without `DISPATCH_BROKER_SERVICE_ACCOUNT`, naming the setting, so a deployment that runs such a window sets this input too, on its current image, before it pins an image that requires it.
+The read-only merge window, `dispatch config check` and `dispatch migrate` open no writer session at the broker, so they need no account, and the migration job carries none.
 The component refuses any broker input with `clusterOnly` and reports invalid inputs by name, without their values.
 Dispatch reads and checks the three settings at startup, and the merge bot writes to GitHub only with the broker's profiles: a repository in stage, drain or land mode needs them. Dispatch refuses to start when the broker refuses a profile that its mode needs, and waits, not ready, while the broker does not answer (the merge bot site guide describes the profiles).
 
@@ -1219,8 +1221,9 @@ app pod gets a projected volume of its own, `agent-secrets-account-token`, whose
 `agent-secrets-account-token` and mounted read-only into `envoy-dispatch` at
 `/var/run/secrets/dispatch`; `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE` names
 `/var/run/secrets/dispatch/agent-secrets-account-token`. The kubelet rewrites that file in place
-before the token expires and Dispatch reads it on every call, so nothing stores the token, no
-rotation restarts a pod, and no Secret Manager secret, grant or SecretProviderClass exists for it.
+before the token expires and Dispatch reads it again within 30 seconds, so nothing stores the
+token, no rotation restarts a pod, and no Secret Manager secret, grant or SecretProviderClass
+exists for it.
 The URL must be reachable from the app pod's own network, because Dispatch's broker client dials
 it directly, never through the front door's SOCKS5 proxy, which only the NATS clients use and only
 without `natsInCluster`: an Internet host through Cloud NAT, an in-cluster Service, or a name a
