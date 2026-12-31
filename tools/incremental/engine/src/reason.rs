@@ -201,6 +201,15 @@ pub enum Gap {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         others: Vec<String>,
     },
+    /// Another unit wrote over an output of this one while this one ran, so what the record holds there can be what that one
+    /// wrote: the engine reads an output when it hears the end. Not even the run that made the record uses it, and the unit
+    /// starts again in that run where it may ([`crate::drive`]).
+    WrittenOver {
+        /// The output.
+        path: String,
+        /// The other unit.
+        unit: String,
+    },
     /// The unit had two starts in one run, and what the first one wrote was there for the second.
     RanTwice {
         /// One of the places that the first start wrote.

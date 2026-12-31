@@ -71,13 +71,16 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// where somebody wrote unsaid.
 ///
 /// Whatever has units decided again, one that ran in this run starts again in it only where an output of another unit that it
-/// read is another one now, and once at most. All else that is wrong with its record is for the next run, and this one says so
-/// ([`Engine::later`]).
+/// read is another one now, or where another unit wrote over an output of it while it ran, and once at most. All else that is
+/// wrong with its record is for the next run, and this one says so ([`Engine::later`]).
 ///
 /// A unit that ran only because somebody asked for it, and failed, takes its earlier results with it ([`Engine::take_back`]).
 ///
-/// Where a unit wrote over an output of one that had its end before it, and has no output there itself, that one is put back
-/// in this pass ([`Drive::wrote_over`]). The writer starts again only as often as any unit may, so this comes as often at most.
+/// Where a unit wrote over an output of one that had its end before the writer started, and has no output there itself, that
+/// one is put back in this pass ([`Drive::wrote_over`]). The writer starts again only as often as any unit may, so this comes
+/// as often at most. Where the writer started before the end of one that ran, what the engine read of that output at that end
+/// can be what the writer wrote, whichever ended first: that record is not used, and the unit starts again in this pass once
+/// the writer has ended, where it may ([`Drive::written_over`]).
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     engine.begin_run();
     let ends = pass(engine, wanted, jobs).and_then(|ends| {
@@ -515,9 +518,16 @@ struct Drive<'a, 'b> {
     /// unit was decided with it, and what it does with it is for the next run.
     held_for: BTreeMap<String, Why>,
     /// The units of which another one wrote over an output after they had their end in this pass, where it has no output there
-    /// itself ([`Engine::take_wrote_over`]): each with the last such writer, where it wrote, and the count of ends with the
-    /// writer's own. The next round of [`Drive::list_again`] puts each of them back, so that their outputs are their own.
+    /// itself ([`Engine::take_wrote_over`]) and started only after that end: each with the last such writer, where it wrote,
+    /// and the count of ends with the writer's own. The next round of [`Drive::list_again`] puts each of them back, so that
+    /// their outputs are their own.
     wrote_over: BTreeMap<String, (String, String, usize)>,
+    /// The units that ran, of which another one wrote over an output while they ran: it started before their end and ended
+    /// after their start ([`Engine::written_over`]). Each with the writer and where it wrote. What the engine read of that
+    /// output at their end can be the writer's, so the next round of [`Drive::list_again`] starts each of them again.
+    written_over: BTreeMap<String, (String, String)>,
+    /// How many units had an end when each unit started last in this pass.
+    started: HashMap<String, usize>,
     /// The units that have a record and that no list of the last round of [`Drive::list_again`] names.
     gone: BTreeSet<String>,
     /// The newest list of the project and of each unit that makes others.
@@ -618,6 +628,8 @@ impl<'a, 'b> Drive<'a, 'b> {
             held_late: BTreeSet::new(),
             held_for: BTreeMap::new(),
             wrote_over: BTreeMap::new(),
+            written_over: BTreeMap::new(),
+            started: HashMap::new(),
             gone: BTreeSet::new(),
             lists: BTreeMap::new(),
             named: BTreeSet::new(),
@@ -777,7 +789,11 @@ impl<'a, 'b> Drive<'a, 'b> {
         self.engine.alone.does("asks the plug-in again what the units that ran had asked");
         let otherwise = self.answered_otherwise(is_asked)?;
         self.engine.alone.does("works out which unit reads what another one made");
-        if otherwise.is_empty() && self.wrote_over.is_empty() && self.is_still_in_order()? {
+        if otherwise.is_empty()
+            && self.wrote_over.is_empty()
+            && self.written_over.is_empty()
+            && self.is_still_in_order()?
+        {
             return Ok(false);
         }
         // A unit can have read the output of one that its maker lists only later in the run, or no more: what each reads is
@@ -823,6 +839,26 @@ impl<'a, 'b> Drive<'a, 'b> {
                     self.plan.hold_back(&unit.unit)?;
                     continue;
                 };
+                // Another unit wrote over an output of it while it ran, so its record can hold what that one wrote, and that
+                // record is not used ([`Engine::written_over`]): nothing is put back from it. That writer has ended, and it
+                // starts again once, where it may. Else it keeps no result, the next run starts it, and the line names both.
+                if let Some((writer, path)) = self.written_over.remove(&unit.unit) {
+                    self.wrote_over.remove(&unit.unit);
+                    let owner = unit.unit.as_str();
+                    let while_ = format!("{writer} wrote {path}, which is an output of {owner}, while {owner} ran");
+                    if self.engine.may_start_again(owner) {
+                        crate::aside::tell(&format!("{owner} runs again: {while_}"));
+                        held.insert(
+                            owner.to_owned(),
+                            format!("{writer}, which wrote over its output {path} while it ran"),
+                        );
+                        self.plan.hold_back(owner)?;
+                        continue;
+                    }
+                    crate::aside::tell(&format!(
+                        "{owner} keeps no result, and nothing starts again for it in this run: {while_}"
+                    ));
+                }
                 // Another unit wrote over an output of it after it had its end, and has no output there itself: it is put back,
                 // so that what is there is its result. That comes once for each run of the writer that wrote there, so as often
                 // at most as the writer may start in this run ([`Engine::may_start_again`]). Where it may not start again, the
@@ -1218,6 +1254,9 @@ impl<'a, 'b> Drive<'a, 'b> {
             }
             self.engine.alone.pause();
             let id = self.engine.start(units.iter().map(|(unit, why)| (unit.unit.clone(), why.clone())).collect())?;
+            for (unit, _) in &units {
+                self.started.insert(unit.unit.clone(), self.count);
+            }
             self.did += 1;
             let until = time.map(|time| Instant::now() + Duration::from_millis(time));
             self.open.insert(id, Open { units, until, ended: false });
@@ -1258,15 +1297,47 @@ impl<'a, 'b> Drive<'a, 'b> {
         self.decide_again(again, Held::ToRun)
     }
 
-    /// Takes from the engine the units of which the one that ended wrote over an output ([`Drive::wrote_over`]). Only one that
-    /// had its end in this pass before the writer's counts: one that ends later makes its outputs itself.
-    fn note_wrote_over(&mut self) {
+    /// Takes from the engine the units of which the one that ended wrote over an output, and looks whether another one wrote
+    /// over an output of the one that ended while it ran. An owner that ran and had its end after the writer started has a
+    /// record that can hold what the writer wrote, whichever of the two ended first ([`Drive::written_over`]). One that had
+    /// its end before the writer started is put back ([`Drive::wrote_over`]). One that started again since its end makes its
+    /// outputs once more, and its own end looks at them.
+    fn note_wrote_over(&mut self, ended: &str) {
         for over in self.engine.take_wrote_over() {
             let Some(at) = self.settled.get(&over.writer).map(|one| one.settled) else { continue };
-            if self.settled.get(&over.owner).is_some_and(|one| one.settled < at) {
+            let Some(owner) = self.settled.get(&over.owner) else { continue };
+            let (settled, has_run) = (owner.settled, matches!(owner.end, End::Ran(..)));
+            let started = |unit: &str| self.started.get(unit).copied();
+            if started(&over.owner).is_some_and(|start| start >= settled) {
+                continue;
+            }
+            if has_run && started(&over.writer).is_some_and(|start| start < settled) {
+                self.write_over(over.owner, over.writer, over.path);
+            } else if settled < at {
                 self.wrote_over.insert(over.owner, (over.writer, over.path, at));
             }
         }
+        // A writer that ended while this one ran had its end before this one had one.
+        let Some(one) = self.settled.get(ended).filter(|one| matches!(one.end, End::Ran(..))) else { return };
+        let (start, settled) = (self.started.get(ended).copied().unwrap_or_default(), one.settled);
+        let meanwhile = self
+            .settled
+            .iter()
+            .filter(|(writer, other)| writer.as_str() != ended && start < other.settled && other.settled < settled);
+        let mut writers: Vec<&String> = meanwhile.map(|(writer, _)| writer).collect();
+        writers.sort();
+        let found =
+            writers.into_iter().find_map(|writer| Some((writer.clone(), self.engine.wrote_over_by(ended, writer)?)));
+        if let Some((writer, path)) = found {
+            self.write_over(ended.to_owned(), writer, path);
+        }
+    }
+
+    /// Notes that `writer` wrote over the output of `owner` at `path` while `owner` ran ([`Drive::written_over`]).
+    fn write_over(&mut self, owner: String, writer: String, path: String) {
+        self.engine.written_over(&owner, &writer, &path);
+        self.wrote_over.remove(&owner);
+        self.written_over.insert(owner, (writer, path));
     }
 
     fn hear(&mut self, heard: Heard) -> Result<()> {
@@ -1286,7 +1357,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                             _ => End::Failed(why, word.unwrap_or_default()),
                         };
                         self.end(&unit, end)?;
-                        self.note_wrote_over();
+                        self.note_wrote_over(&unit.unit);
                         return Ok(());
                     }
                 }

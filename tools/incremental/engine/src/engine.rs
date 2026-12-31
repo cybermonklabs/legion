@@ -1199,6 +1199,9 @@ impl<'a> Engine<'a> {
     /// ([`Gap::Changed`]) and has the answer of the end. Then the record stays one that is not used, where the output itself is
     /// one that came since the unit began. So it makes no difference which of the two units ends first.
     ///
+    /// So it is where another unit wrote over an output of it while it ran ([`Gap::WrittenOver`]): what the record holds there
+    /// can be what that one wrote, and no look can tell, as the record and the output then agree.
+    ///
     /// For all else that is wrong with its record, from before its end or after, the unit stays as it ended, and the run says
     /// so ([`Engine::note_later`]). So it does where the unit had its second start already, as two units that read what the
     /// other makes would start each other for ever. The next run decides by the record as it is.
@@ -1251,7 +1254,11 @@ impl<'a> Engine<'a> {
             at.is_some_and(|at| at.places().any(|(place, has_below)| is_theirs(place) && is_new(place, has_below)))
         };
         let is_changed = match &record.complete {
-            Complete::No(missing) => matches!(&*missing.gap, Gap::Changed { question } if is_theirs_anew(question)),
+            Complete::No(missing) => match &*missing.gap {
+                Gap::Changed { question } => is_theirs_anew(question),
+                Gap::WrittenOver { .. } => true,
+                _ => false,
+            },
             _ => false,
         };
         let of_others = |list: &Notes| list.iter().copied().filter(&mut is_of_others).collect::<Vec<_>>().into();
@@ -6001,18 +6008,52 @@ impl<'a> Engine<'a> {
                 true
             }
         };
-        if let Some((ran, ..)) = self.ran.get_mut(&unit) {
+        self.take_back_record(&unit, note);
+        self.struck.insert(unit);
+    }
+
+    /// Changes what the record of the last run of this unit in this run says that it misses, by `note`, which says whether it
+    /// changed that. The run may be over for long, and its record written: then one that says so takes its place.
+    fn take_back_record(&mut self, unit: &str, mut note: impl FnMut(&mut Complete) -> bool) {
+        if let Some((ran, ..)) = self.ran.get_mut(unit) {
             note(&mut ran.complete);
         } else if let Some(record) = self.pending.iter_mut().rfind(|record| record.unit == unit) {
             note(&mut record.complete);
-        } else if let Some(record) = self.of_own_run(&unit).cloned() {
+        } else if let Some(record) = self.of_own_run(unit).cloned() {
             let mut complete = record.complete.clone();
             if note(&mut complete) {
                 let (id, of) = (String::new(), Some(record.first().to_owned()));
                 self.keep_later(Record { id, of, complete, ..Record::clone(&record) });
             }
         }
-        self.struck.insert(unit);
+    }
+
+    /// Takes back the record of the last run of this unit in this run, since the writer wrote over its output at `path` while
+    /// it ran ([`Gap::WrittenOver`]). The engine read that output when it heard the end, and the writer can have written
+    /// before that and after the unit itself, so what the record holds can be what the writer wrote; the record and what lies
+    /// there then agree, and no later look can tell. What it misses for another reason gives way: the record is not used in
+    /// this run either ([`Engine::ran_already`]), so the unit runs again where it may ([`crate::drive`]).
+    pub(crate) fn written_over(&mut self, unit: &str, writer: &str, path: &str) {
+        let why =
+            format!("{writer} wrote {path} while it ran, and what its record holds there can be what {writer} wrote");
+        let note = |complete: &mut Complete| {
+            if matches!(complete, Complete::No(missing) if matches!(*missing.gap, Gap::WrittenOver { .. })) {
+                return false;
+            }
+            let gap = Gap::WrittenOver { path: path.to_owned(), unit: writer.to_owned() };
+            *complete = Complete::No(Missing::new(gap, why.clone()));
+            true
+        };
+        self.take_back_record(unit, note);
+        self.struck.insert(unit.to_owned());
+    }
+
+    /// Where the writer said that it wrote at an output of `owner`, or above or below one, in this run ([`Ran::touched`]): that
+    /// path, below the root of the project where it is in that. Only an output of a unit that is settled counts.
+    pub(crate) fn wrote_over_by(&self, owner: &str, writer: &str) -> Option<String> {
+        let touched = self.touched_by.get(writer)?;
+        let at = touched.iter().find(|at| self.made.around(at).contains(&owner))?;
+        Some(self.shown(at))
     }
 
     /// Reads with whom a unit that is to run raced when it ran last, so that nothing runs beside it now.
