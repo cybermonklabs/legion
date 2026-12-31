@@ -3,7 +3,7 @@
 # must fail: TestThePrivateRuleCutsWhatItsReaderMayNotSee
 --- a/packages/envoy/cmd/listener/private_frames.go
 +++ b/packages/envoy/cmd/listener/private_frames.go
-@@ -46,7 +46,7 @@
+@@ -33,7 +33,7 @@
  
  func privateFrameVerdict(held mailAccess, private visible.PrivateList, scope copyScope) frameVerdict {
  	verdict := visible.Judge(privateReader(scope.reader, held), private, scope.copied)

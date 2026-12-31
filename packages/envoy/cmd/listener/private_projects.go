@@ -301,6 +301,9 @@ func (p *privateProjects) current() ([]string, bool) {
 }
 
 func (p *privateProjects) visibilityList() visible.PrivateList {
+	if p == nil {
+		return visible.PrivateList{State: visible.ListWhole}
+	}
 	view := p.fresh()
 	switch {
 	case view == nil:

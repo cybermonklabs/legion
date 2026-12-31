@@ -3,13 +3,13 @@
 # must fail: TestJudge/slack-topic-on-a-team-subject
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -230,9 +230,6 @@
+@@ -231,9 +231,6 @@
  }
  
  func judgeCopy(reader Reader, private PrivateList, copied Copy, origin sight) Verdict {
 -	if err := copied.refusal(); err != nil {
 -		return Verdict{Answer: Withheld, Err: err}
 -	}
- 	if copied.isInputTo(reader.Replaced) {
- 		return Verdict{Answer: AnotherSession}
- 	}
+ 	name, text := copied.PrivateName()
+ 	if name != nil && name.Err != nil {
+ 		return Verdict{Answer: Withheld, Err: name.Err}

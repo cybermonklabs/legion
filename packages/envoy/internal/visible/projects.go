@@ -11,8 +11,17 @@ import (
 )
 
 // TextFor returns the copy's text as it counts for reader. A message that a person wrote to the reader's
-// session alone and Dispatch's announcement of its start are of no project, so they have no EventErr.
+// session alone and Dispatch's announcement of its start are of no project, so they have no EventErr. The
+// text of a private name is the one that PrivateName returns.
 func (c Copy) TextFor(reader Reader) frameprojects.Text {
+	private, text := c.PrivateName()
+	if private != nil {
+		return text
+	}
+	return c.publicTextFor(reader)
+}
+
+func (c Copy) publicTextFor(reader Reader) frameprojects.Text {
 	text := c.text
 	if errors.Is(text.EventErr, frameprojects.ErrDispatchProjectUnread) {
 		direct, err := c.DirectTo(reader)

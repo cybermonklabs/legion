@@ -46,6 +46,8 @@ func frameUnread(err error) frameVerdict {
 		return frameDrops(withheldAmbiguousKey)
 	case errors.Is(err, frameprojects.ErrDispatchProjectUnread):
 		return frameDrops(withheldDispatchProjectUnread)
+	case errors.Is(err, visible.ErrPrivateName):
+		return frameDrops(withheldProjectNotHeld)
 	}
 	return frameDrops(withheldFrameUnread)
 }
@@ -112,14 +114,14 @@ func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope c
 	if scope.refusal != "" {
 		return frameDrops(scope.refusal)
 	}
-	if verdict, record := privateRecordVerdict(scope, projects); record {
+	if name, _ := scope.copied.PrivateName(); name != nil {
 		switch {
-		case verdict.action == framePass:
-			return cutForProjects(scope, projects)
-		case verdict.reason == withheldPrivateProject:
-			verdict.reason = withheldProjectNotHeld
+		case name.Err != nil:
+			return frameUnread(name.Err)
+		case !slices.Contains(projects, name.Project):
+			return frameDrops(withheldProjectNotHeld)
 		}
-		return verdict
+		return cutForProjects(scope, projects)
 	}
 	canonical := func(subject string) string { return subject }
 	if repositories != nil {

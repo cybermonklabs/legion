@@ -34,9 +34,6 @@ func checkedCopyScope(reader, origin string, frame copyrules.StoredFrame) copySc
 	subject := frame.Subject()
 	scope := copyScope{reader: reader, session: contracts.SubjectSession(subject), subject: subject, origin: origin, copied: copied, text: copied.Text()}
 	scope.form, scope.isForm = contracts.PerSessionFormOf(subject)
-	if project, verdict, record := privateRecordFrame(scope); record && verdict.action == framePass {
-		scope.copied = copied.OfPrivateRecord(project)
-	}
 	return scope
 }
 

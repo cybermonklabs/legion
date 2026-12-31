@@ -3,12 +3,12 @@
 # must fail: TestFactsWithoutTheMessagesAsksWaitOnlyWhileAnAnswerIsMissing
 --- a/packages/envoy/cmd/listener/expiry_access.go
 +++ b/packages/envoy/cmd/listener/expiry_access.go
-@@ -156,7 +156,7 @@
- func recordedVerdict(sessionID string, held mailAccess, private visible.PrivateList, facts session.ExpiryAccessFacts) frameVerdict {
+@@ -130,7 +130,7 @@
+ 	}
  	asks := facts.Asks
  	if asks == nil {
 -		asks = &session.ExpiryAsks{Results: []string{""}}
 +		asks = &session.ExpiryAsks{}
  	}
- 	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, held), private, visible.RecordedFacts{
+ 	recorded := visible.RecordedFacts{
  		OriginFamily: visible.OriginFamily(facts.OriginFamily), Projects: facts.Projects, ProjectErr: recordedError(facts.Unread),

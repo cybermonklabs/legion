@@ -5,12 +5,12 @@
 # must fail: TestRecordedVisibility/slack-list-absent
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -310,7 +310,7 @@
+@@ -314,7 +314,7 @@
  // A record of no project that asks nothing is Whole even for a limited member where Judge withholds a
  // GitHub or Slack event. Like the copy, a record of Slack waits until the list of private projects is whole.
  func JudgeRecorded(reader Reader, private PrivateList, facts RecordedFacts) (Answer, error) {
 -	worst := private.sightOf(facts.OriginFamily)
 +	worst := seen
- 	verdict := judge(reader, private, worst, facts.Projects, facts.ProjectErr, &eventFacts{undelivered: facts.Undelivered, cut: func(by frameprojects.Reader) ([]byte, bool, error) {
- 		mentionHidden, resultHidden := false, false
- 		for _, project := range facts.MentionedProjects {
+ 	if name := facts.Private; name != nil {
+ 		if name.Err != nil {
+ 			return Withheld, name.Err

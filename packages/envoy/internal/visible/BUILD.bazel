@@ -4,6 +4,7 @@ go_library(
     name = "visible",
     srcs = [
         "direct.go",
+        "private.go",
         "projects.go",
         "visible.go",
     ],
@@ -23,6 +24,7 @@ go_test(
     size = "small",
     srcs = [
         "event_test.go",
+        "private_test.go",
         "visible_test.go",
     ],
     data = glob(["testdata/**"]),

@@ -4,8 +4,8 @@
 # must fail: TestJudge/projects-not-stated
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -245,9 +245,6 @@
- 	worst := max(origin, reader.seesProjectsOf(copied, private))
+@@ -244,9 +244,6 @@
+ 	}
  	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.frame.Subject())) {
  		worst = max(worst, reader.seesBeyondRights())
 -	}

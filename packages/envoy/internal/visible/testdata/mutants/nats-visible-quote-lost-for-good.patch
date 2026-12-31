@@ -3,7 +3,7 @@
 # must fail: TestJudge/quote-of-an-unnamed-project-list-unread
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -363,7 +363,7 @@
+@@ -380,7 +380,7 @@
  		Sees:             func(project string) bool { return reader.seesMentioned(project, private).now(&waits) },
  		SeesResult:       func(project string) bool { return reader.seesResult(project, event.owner, private).now(&waits) },
  		SeesUnplaced:     func() bool { return reader.seesUnplaced(private).now(&waits) },
