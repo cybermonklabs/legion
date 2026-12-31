@@ -665,11 +665,17 @@ Where the disk lacks entries of that list and the transcript there holds no word
     The work has ended where the issue's own work has, as the grant of a claim tests it too (`record.WorkEnded`), where a new run or a next change of the issue started, or where the record shows that this message has nothing left to say.
     Where the record does not show it, the daemon sends: a message too many costs less than a message lost.
 
-  - A new run is one that started after the message was queued (`run_retros.started_at`).
-    The number of the run alone does not say so, since a child that is admitted again as a root of its own gets a new number and goes on with the run it had, whose row it carries along (`CarryRunRetro`).
+  - A hook prompt has nothing left to say once its role completed a run of its step that started after the hook fired, also where the step has started again since.
+    The step's row shows its present run alone, since a start clears it.
+    So the daemon reads an earlier completion from the event that ended its run (`CompletedStepSince` in `internal/corerun/workflowcore/load.go`).
+
+  - A new run is one that started after the message was queued (`run_retros.started_at`), or whose first step did (`RunBeganAfter` in `internal/record/run_retro.go`).
+    The date of the run alone does not say so, since a merge that the record learned late dates the run back to that merge.
+    The number of the run alone does not say so either, since a child that is admitted again as a root of its own gets a new number and goes on with the run it had, whose row it carries along (`CarryRunRetro`).
+    Such a run is in another tree than the one before it and has no later date, which tells the two apart.
+    A new run in another tree that is dated back so far looks the same, and there the daemon sends the message.
     An issue whose number is above that of its newest such row has started a new run too, since a run gets its row with its first phase.
     So the daemon's clock dates these rows, as it dates the runs that they are compared with.
-    Where a merge that the record learned late dates a run from before such a row, the daemon sends the message.
 
   - An attempt that got no decision can have reached its role.
     A row keeps that until it ends (`undecided_before` in `outbox.send_fault`), since a later refusal does not say what became of an earlier attempt, and no text about its end then says that nobody received the words.

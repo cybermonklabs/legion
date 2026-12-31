@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -132,7 +133,13 @@ func (r *outbox) keptRoleMessageWorkOver(ctx context.Context, row record.OutboxR
 		if err != nil {
 			return "", err
 		}
-		if change != nil && (change.Generation < issue.Generation || change.StartedAt.After(row.CreatedAt)) {
+		newRun := change != nil && (change.Generation < issue.Generation || change.StartedAt.After(row.CreatedAt))
+		if !newRun {
+			if newRun, err = r.records.RunBeganAfter(ctx, tx, issue.Key, row.CreatedAt); err != nil {
+				return "", err
+			}
+		}
+		if newRun {
 			return fmt.Sprintf("a new run of %s started after %s", issue.Key, m.after), nil
 		}
 		if m.over == nil {
@@ -176,13 +183,16 @@ func (r *outbox) finishedStepSince(ctx context.Context, tx pgx.Tx, issue record.
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(runs, func(run record.Run) bool {
+	if slices.ContainsFunc(runs, func(run record.Run) bool {
 		if run.Ref.Kind() != record.PlaceStep || run.StartedAt.Before(since) {
 			return false
 		}
 		row, found := record.StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Position())
 		return found == record.RowOfTheStep && !row.CompletedAt.Before(run.StartedAt)
-	}), nil
+	}) {
+		return true, nil
+	}
+	return workflowcore.CompletedStepSince(ctx, tx, issue.Key, token, since)
 }
 
 func (r *outbox) keptRoleMessagePastItsHour(row record.OutboxRow, launch claimLaunch) bool {
