@@ -201,7 +201,7 @@ func TestNativeTaskQueueAppliesAReasonedCancellationOfAChild(t *testing.T) {
 			snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Revision: 4, Open: false,
 				Status: record.DoneStatus, Parent: tc.parent}
 			queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
-				func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+				func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 			if err != nil {
 				t.Fatal(err)
 			}

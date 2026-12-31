@@ -9,7 +9,7 @@ This package has no `AGENTS.md`.
 ## Parts
 
 - `@legion/design/theme.css` defines the light and dark colour roles as Tailwind v4 theme variables, the Inter font and its fallbacks, the stacking layers of popups, modals and notices, and shared line height and spacing.
-  A consumer imports it into its Tailwind stylesheet, and its `@source` directives tell that build to emit the utilities of the controls, the DOM forms, the forms and the compositions, with their unit tests left out.
+  A consumer imports it into its Tailwind stylesheet, and its `@source` directives tell that build to emit the utilities of the controls, the DOM forms, the forms and the compositions, with their unit tests left out, so a consumer needs none of its own; the consumer page adds one for its own pages.
 
 - `@legion/design/ui` provides React controls such as buttons, fields, menus, dialogs, popovers and tooltips.
   Many of the controls, including dialogs and popovers, wrap Base UI and share focus and layering behaviour.
@@ -28,7 +28,11 @@ This package has no `AGENTS.md`.
 
 - `@legion/design/compositions` builds `CardHeader`, `Row` and the empty state from the controls and forms.
   Callers map their records to the display values and supply links and action callbacks, so routing, data loading and writes stay in the application.
-  The consumer page is the only app that currently renders the forms and compositions.
+  The consumer page renders them all.
+  `CardHeader` draws the parts of the Dispatch Inbox card's head in the card's order, on one line from 768 px.
+  The theme names each width at which a part of that head gives way as a `--container-card-head-*` size.
+  `CardHeader` reads these sizes against its `cardhead` container and the Dispatch card's own head against its `askhead` container, so the two heads give way at the same widths.
+  The Dispatch app renders the few it needs: `Status` from the forms, and `CardHeaderIssueTitle`, `useFittedTitle` and `watchCompactKind`, the kind's width measure on a phone, from the compositions.
 
 - `@legion/design/checks` exports functions that read source and built CSS so consumers can test their own code against the design rules.
   The checks flag text whose contrast against its background is too low, and classes or theme tokens missing from the build.
@@ -91,7 +95,7 @@ This package has no `AGENTS.md`.
 - A module of this package only defines its exports when it loads: `sideEffects` in `package.json` lists the stylesheets alone, and a bundler drops every other module that a page does not use.
   A module that must act when it loads joins that list.
 
-- The Envoy image builds Dispatch's web app from a copy of the theme and the controls alone (`packages/envoy/docker/Dockerfile`), so the web app's shipped code imports nothing else from this package.
+- The Envoy image builds Dispatch's web app from a copy of this package's `src` alone (`packages/envoy/docker/Dockerfile`), so the web app's shipped code imports nothing of this package outside `src`, the checks included.
 
 ## Build and run
 
