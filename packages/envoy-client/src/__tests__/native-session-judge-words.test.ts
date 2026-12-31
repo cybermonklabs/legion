@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
 import type { HeartbeatMail } from "@legion/contracts/envoy-native";
-import { Bench, copy, ID, page, read, receipt, start } from "../../test/native/session-judge/cases";
+import {
+  Bench,
+  copy,
+  ID,
+  list,
+  page,
+  read,
+  receipt,
+  start,
+} from "../../test/native/session-judge/cases";
 import { SESSION } from "../../test/native/session-judge/context";
 import type { SessionRequest } from "../../test/native/session-judge/types";
 
@@ -14,6 +23,7 @@ const beat = (mailbox_id: string, log_id: string): HeartbeatMail => ({
   mailbox_id,
   log_id,
   list_seq: 1n,
+  list_write: list.write,
   list_read: true,
   newest: new Map(),
   taken_off: new Map(),

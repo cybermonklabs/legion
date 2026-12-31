@@ -13,6 +13,8 @@ const waitsBefore = ({ waits }: Pick<Facts, "waits">, sent: Moment): readonly un
     wait.nth !== undefined && wait.nth <= sent.waits ? [[waitName(key), waitUntil(wait)]] : []
   );
 
+const LONGEST_PAUSE_MS = 30_000;
+
 /** @internal No pause grows after the fifth try. */
 const rowText = (row: Row): unknown => ({
   ...row,
@@ -247,6 +249,22 @@ export function textOf(
     stands: [...facts.stands].sort(byName),
     signedAt: facts.signedAt > (facts.stands.get("mail") ?? now) && facts.signedAt,
     broughtGaps: [...facts.broughtGaps].filter(isGapOpen).sort(),
+    fullGaps: [...facts.fullGaps].sort(),
+    fullOn: facts.fullOn === undefined ? undefined : facts.fullOn === facts.link,
+    confirming: {
+      tries: Math.min(facts.confirming.tries, 4),
+      at: Math.max(facts.confirming.at, now - LONGEST_PAUSE_MS),
+      link: facts.confirming.link === facts.link,
+      newer: [...facts.removals.words].flatMap(([topic, { savedAt }]) =>
+        savedAt > facts.confirming.through ? [topic] : []
+      ),
+    },
+    otherNamedAt: facts.otherNamedAt === undefined ? undefined : newerThan(facts.otherNamedAt),
+    lacking: {
+      open: [...facts.lacking.open].sort(),
+      saved: [...facts.lacking.saved].sort(),
+      due: facts.lacking.due,
+    },
     burst: facts.burst.at === now ? facts.burst.calls : 0,
   };
 }

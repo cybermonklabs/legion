@@ -21,7 +21,7 @@ const listOf = (
     start: false,
     whole: false,
     new_session: false,
-    base: { log_id: "log-1", list_seq: b.host.at?.listSeq ?? 0n },
+    base: { log_id: "log-1", list_seq: b.host.at?.listSeq ?? 0n, write: list.write },
     add: [],
     remove: [],
     saved: [],
@@ -33,9 +33,9 @@ const change = (b: Bench): number => b.send(listOf(b, { add: ["T"] }));
 
 /** @internal The change hears `no_list`, and the whole list after it is stored, at once or on the answered base. */
 function loses(b: Bench, isOnAnsweredBase = false): void {
-  b.answer(change(b), { status: "no_list" });
+  b.answer(change(b), { status: "no_list", last_write: null });
   b.host = { ...b.host, isAsked: true };
-  let call = b.send(listOf(b, { start: true, whole: true }));
+  let call = b.send(listOf(b, { start: true, whole: true, last_write: null }));
   const list_seq = (b.host.at?.listSeq ?? 0n) + 1n;
   if (isOnAnsweredBase) {
     const { log_id, list_seq } = { ...list, list_seq: b.host.at?.listSeq ?? 0n };
@@ -48,7 +48,7 @@ function loses(b: Bench, isOnAnsweredBase = false): void {
     b.now += 1_000;
   }
   b.answer(call, { status: "stored", list: { ...list, list_seq }, added: [], refused: [] });
-  const at = { logId: "log-1", listSeq: list_seq };
+  const at = { logId: "log-1", listSeq: list_seq, write: list.write };
   const after = { ...b.host, at };
   const news = { answered: [], refused: [], takenOff: [], takenOn: [] };
   b.judge.saved({ ...news, list: { topics: [], leavesOut: [], at } }, b.host, after);
@@ -63,7 +63,7 @@ function lost(times: number, isOnAnsweredBase = false): Bench {
   b.read();
   b.host = {
     ...b.host,
-    at: { logId: "log-1", listSeq: 1n },
+    at: { logId: "log-1", listSeq: 1n, write: list.write },
     wish: new Set(["T"]),
     changes: [{ id: "c1", topic: "T", kind: "follow" }],
   };
@@ -144,7 +144,7 @@ test("a change that is stored ends the count", () => {
     added: [],
     refused: [],
   });
-  b.host = { ...b.host, at: { logId: "log-1", listSeq: list_seq } };
+  b.host = { ...b.host, at: { logId: "log-1", listSeq: list_seq, write: list.write } };
   loses(b);
   change(b);
   expect(b.judge.faults).toEqual([]);

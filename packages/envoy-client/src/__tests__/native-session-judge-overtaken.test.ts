@@ -10,7 +10,7 @@ const follow = (seq: bigint) => ({
   start: false as const,
   whole: false as const,
   new_session: false as const,
-  base: { log_id: "log-1", list_seq: seq },
+  base: { log_id: "log-1", list_seq: seq, write: list.write },
   add: ["T"],
   remove: [],
   saved: [],
@@ -28,7 +28,7 @@ function rests(b: Bench): readonly string[] {
 function hearsChanged(b: Bench, call = send(b)): void {
   const list_seq = (b.host.at?.listSeq ?? 0n) + 1n;
   b.answer(call, { status: "changed", list: { ...list, list_seq }, context_id: "context" });
-  const at = { logId: "log-1", listSeq: list_seq };
+  const at = { logId: "log-1", listSeq: list_seq, write: list.write };
   const after = { ...b.host, at };
   const news = { answered: [], refused: [], takenOff: [], takenOn: [] };
   b.judge.saved({ ...news, list: { topics: [], leavesOut: [], at } }, b.host, after);
@@ -42,7 +42,7 @@ function overtaken(times: number): Bench {
   b.read();
   b.host = {
     ...b.host,
-    at: { logId: "log-1", listSeq: 1n },
+    at: { logId: "log-1", listSeq: 1n, write: list.write },
     wish: new Set(["T"]),
     changes: [{ id: "c1", topic: "T", kind: "follow" }],
   };
@@ -127,7 +127,7 @@ test("a stored list ends the row", () => {
   b.now += 10_000;
   const list_seq = (b.host.at?.listSeq ?? 0n) + 1n;
   b.answer(send(b), { status: "stored", list: { ...list, list_seq }, added: [], refused: [] });
-  b.host = { ...b.host, at: { logId: "log-1", listSeq: list_seq } };
+  b.host = { ...b.host, at: { logId: "log-1", listSeq: list_seq, write: list.write } };
   hearsChanged(b);
   send(b);
   expect(b.judge.faults).toEqual([]);
@@ -152,7 +152,7 @@ test("a moment in which no list is wanted and the last answer is not saved may e
   const { changes } = b.host;
   b.host = { ...b.host, changes: [] };
   b.judge.rests(b.seen);
-  b.host = { ...b.host, changes, at: { logId: "log-1", listSeq: list_seq } };
+  b.host = { ...b.host, changes, at: { logId: "log-1", listSeq: list_seq, write: list.write } };
   expect(rests(b)).toEqual([]);
   send(b);
   expect(b.judge.faults).toEqual([]);

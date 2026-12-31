@@ -1,3 +1,4 @@
+import { isToldByList } from "./answer-gaps";
 import { type Facts, PUT_OFF_MS } from "./facts";
 import { gapName } from "./host";
 import type { Seen } from "./judge";
@@ -47,7 +48,9 @@ export function putOffDemands(facts: Facts, seen: Seen, hostCalls: number): read
     host.open.length >= hostCalls
   )
     return [];
-  const unsaved = page?.page.gaps.map(gapName).filter((name) => !gaps.has(name)) ?? [];
+  const unsaved = (page?.page.gaps ?? [])
+    .map(gapName)
+    .filter((name) => !gaps.has(name) && !isToldByList(facts, name));
   if ([...putOff.keys()].some((name) => isGap(name) && !unsaved.includes(name))) return [];
   const row = [...unsaved, ...inMemory(facts, seen)];
   const at = row.findIndex((name) => putOff.has(name));

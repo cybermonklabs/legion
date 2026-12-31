@@ -1,7 +1,7 @@
 {
   "heads": {
-    "step": "a252cac807a8ea96a131b23e73a59ecafd220027",
-    "standIn": "6a58184631a1883d747f79e54d5c4c5f6c96c869"
+    "step": "d71456218636ca136d80d07e0b55e33bd034be3f",
+    "standIn": "d71456218636ca136d80d07e0b55e33bd034be3f"
   },
   "command": "bun test/native/session-orders/run-controls.ts all",
   "cases": [
@@ -1860,6 +1860,134 @@
       "status": "found",
       "statement": "receipts: a receipt leaves out a finished place",
       "order": "a copy is stored, and its live copy is late → a late live copy comes with a damaged header → a new connection takes the place of the old one → all is healed"
+    },
+    {
+      "id": "246",
+      "depth": 1,
+      "start": "a gap that came with the whole list",
+      "status": "found",
+      "statement": "3: a gap is given that the save of a list tells the host",
+      "order": "mail is answered"
+    },
+    {
+      "id": "247",
+      "depth": 0,
+      "start": "a gap that came with the whole list",
+      "status": "found",
+      "statement": "follows: a list is saved without the gap that its answer brought",
+      "order": "at the start"
+    },
+    {
+      "id": "248",
+      "depth": 0,
+      "start": "a gap that came with the whole list",
+      "status": "found",
+      "statement": "follows: the gap of a list does not say that the follows slept",
+      "order": "at the start"
+    },
+    {
+      "id": "249",
+      "depth": 0,
+      "start": "a gap that came with a changed list",
+      "status": "found",
+      "statement": "follows: the gap of a list says that they slept, and no ask for the list stood",
+      "order": "at the start"
+    },
+    {
+      "id": "251",
+      "depth": 0,
+      "start": "another list under the number of the saved one",
+      "status": "found",
+      "statement": "calls: a base has a write that no answer has brought with its number",
+      "order": "at the start"
+    },
+    {
+      "id": "252",
+      "depth": 0,
+      "start": "another list under the number of the saved one",
+      "status": "found",
+      "statement": "5: the list is not what the host asked for last",
+      "order": "at the start"
+    },
+    {
+      "id": "253",
+      "depth": 0,
+      "start": "a whole list after a move",
+      "status": "found",
+      "statement": "follows: a list for another stay goes out before the host has named its topics",
+      "order": "at the start"
+    },
+    {
+      "id": "254",
+      "depth": 0,
+      "start": "a program whose saved list no store has any more",
+      "status": "found",
+      "statement": "calls: a whole list does not carry the words of the answer that asked for it",
+      "order": "at the start"
+    },
+    {
+      "id": "255",
+      "depth": 0,
+      "start": "a whole list after a move",
+      "status": "found",
+      "statement": "calls: a whole list does not carry the words of the answer that asked for it",
+      "order": "at the start"
+    },
+    {
+      "id": "256",
+      "depth": 0,
+      "start": "a whole list after a move",
+      "status": "found",
+      "statement": "follows: a list for another stay goes out before the host has named its topics",
+      "order": "at the start"
+    },
+    {
+      "id": "257",
+      "depth": 2,
+      "start": "a whole list beside all else",
+      "status": "found",
+      "statement": "follows: a whole list leaves out a follow that waits for its answer",
+      "order": "list is answered, and its topics have to wait → the log and the records are restored"
+    },
+    {
+      "id": "258",
+      "depth": 2,
+      "start": "a removal on its way to the host",
+      "status": "found",
+      "statement": "calls: a list that only calls removals saved goes again before its pause",
+      "order": "the service takes a topic off → list is answered"
+    },
+    {
+      "id": "260",
+      "depth": 2,
+      "start": "a refusal that has to wait",
+      "status": "found",
+      "statement": "8: a refusal goes under another number than the one that shows its message",
+      "order": "a message gets a second number → the host refuses the oldest and gives the end a second"
+    },
+    {
+      "id": "262",
+      "depth": 0,
+      "start": "a list that lacks a project beside new rights",
+      "status": "found",
+      "statement": "projects: the host never hears that mail of a project can be missing",
+      "order": "at the start"
+    },
+    {
+      "id": "263",
+      "depth": 0,
+      "start": "a list that lacks a project beside new rights",
+      "status": "found",
+      "statement": "projects: the host never hears that mail of a project can be missing",
+      "order": "at the start"
+    },
+    {
+      "id": "264",
+      "depth": 0,
+      "start": "a list that lacks a project beside new rights",
+      "status": "found",
+      "statement": "projects: the host hears of a project, and its record is not in the same write",
+      "order": "at the start"
     }
   ]
 }
