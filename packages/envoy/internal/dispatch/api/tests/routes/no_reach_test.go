@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -71,7 +72,7 @@ func personReadReach(t *testing.T) {
 		ID string `json:"id"`
 	}](t, created)
 	personal := testserver.PersonalTokenHolding(t, database, model.ScopePerson)
-	const page = "/api/v1/people/alice/nodes"
+	const page = "/api/v2/nodes?person=alice"
 
 	anonymous := apitest.PersonPageRequest(t, handler, page, "")
 	if anonymous.Code != http.StatusUnauthorized {
@@ -81,19 +82,19 @@ func personReadReach(t *testing.T) {
 	if shared.Code != http.StatusForbidden {
 		t.Fatalf("the shared agent bearer: status=%d body=%s, want 403", shared.Code, shared.Body.String())
 	}
-	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, shared); refusal.Code != apicode.OAuthScopeRequired.V1Name() {
-		t.Fatalf("the shared agent bearer is refused %+v, want %s", refusal, apicode.OAuthScopeRequired.V1Name())
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, shared); refusal.Code != apicode.OAuthScopeRequired.Name() {
+		t.Fatalf("the shared agent bearer is refused %+v, want %s", refusal, apicode.OAuthScopeRequired.Name())
 	}
 
 	answered := apitest.PersonPageRequest(t, handler, page, personal)
 	if answered.Code != http.StatusOK {
 		t.Fatalf("a person-scoped credential: status=%d body=%s, want 200", answered.Code, answered.Body.String())
 	}
-	read := apitest.DecodeBody[core.PersonNodesForTest](t, answered)
-	if read.Person != "alice" || read.Total != 1 || len(read.Rows) != 1 {
+	read := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, answered)
+	if read.Total != 1 || len(read.Items) != 1 {
 		t.Fatalf("the page = %+v, want alice's one authored comment", read)
 	}
-	row := read.Rows[0]
+	row := read.Items[0]
 	if row.Kind != "comment" || row.ID != comment.ID {
 		t.Fatalf("the row = %+v, want the comment %s", row, comment.ID)
 	}
@@ -103,40 +104,31 @@ func personReadReach(t *testing.T) {
 	if want := "/issues/" + issue.Key + "/comments/" + comment.ID; row.Href != want {
 		t.Fatalf("the row opens at %q, want %q", row.Href, want)
 	}
-	if cookie := apitest.DispatchRequest(t, handler, http.MethodGet, page, nil, "alice"); cookie.Code != http.StatusOK {
-		t.Fatalf("alice reading her own page: status=%d body=%s, want 200", cookie.Code, cookie.Body.String())
-	}
-
-	unknown := apitest.PersonPageRequest(t, handler, "/api/v1/people/nobody-at-all/nodes", personal)
-	signedIn := apitest.PersonPageRequest(t, handler, "/api/v1/people/bob/nodes", personal)
-	for _, answer := range []*httptest.ResponseRecorder{unknown, signedIn} {
-		if answer.Code != http.StatusNotFound {
-			t.Fatalf("an unknown login: status=%d body=%s, want 404", answer.Code, answer.Body.String())
+	for _, login := range []string{"alice", "Alice"} {
+		own := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/nodes?person="+login, nil, "alice")
+		if read := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, own); own.Code != http.StatusOK || len(read.Items) != 1 || read.Items[0].ID != comment.ID {
+			t.Fatalf("alice reading her own page as %s: status=%d body=%s, want 200 and the comment %s", login, own.Code, own.Body.String(), comment.ID)
 		}
 	}
-	if unknown.Body.String() != signedIn.Body.String() {
-		t.Fatalf("the two 404s differ:\n %s\n %s", unknown.Body.String(), signedIn.Body.String())
+
+	unknown := apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=nobody-at-all", personal)
+	carol := testserver.PersonalTokenOwnedBy(t, database, "carol", model.ScopePerson)
+	for reader, answer := range map[string]*httptest.ResponseRecorder{
+		"alice reading an unknown login":            unknown,
+		"alice reading a member with no node":       apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=bob", personal),
+		"alice reading carol's page with no node":   apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=carol", personal),
+		"carol reading her own page by her token":   apitest.PersonPageRequest(t, handler, "/api/v2/nodes?person=carol", carol),
+		"carol reading her own page by her browser": apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/nodes?person=carol", nil, "carol"),
+	} {
+		if answer.Code != http.StatusOK || answer.Body.String() != unknown.Body.String() {
+			t.Fatalf("%s: status=%d body=%s, want 200 and what an unknown login reads: %s", reader, answer.Code, answer.Body.String(), unknown.Body.String())
+		}
+		if read := apitest.DecodeBody[core.PageForTest[core.PersonNodeForTest]](t, answer); read.Total != 0 || len(read.Items) != 0 {
+			t.Fatalf("%s: the page = %+v, want no node", reader, read)
+		}
 	}
 	if body := unknown.Body.String(); strings.Contains(body, "nobody-at-all") || strings.Contains(body, "person") {
-		t.Fatalf("the 404 tells the caller something: %s", body)
-	}
-
-	carol := testserver.PersonalTokenOwnedBy(t, database, "carol", model.ScopePerson)
-	for _, own := range []*httptest.ResponseRecorder{
-		apitest.PersonPageRequest(t, handler, "/api/v1/people/carol/nodes", carol),
-		apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/people/Carol/nodes", nil, "carol"),
-	} {
-		if own.Code != http.StatusOK {
-			t.Fatalf("carol reading her own page with no node: status=%d body=%s, want 200", own.Code, own.Body.String())
-		}
-		if read := apitest.DecodeBody[core.PersonNodesForTest](t, own); read.Person != "carol" || read.Total != 0 || len(read.Rows) != 0 {
-			t.Fatalf("carol's own page with no node = %+v, want carol's page with no rows", read)
-		}
-	}
-	if other := apitest.PersonPageRequest(t, handler, "/api/v1/people/carol/nodes", personal); other.Code != http.StatusNotFound ||
-		other.Body.String() != unknown.Body.String() {
-		t.Fatalf("alice reading carol's page with no node: status=%d body=%s, want the same 404 an unknown login reads",
-			other.Code, other.Body.String())
+		t.Fatalf("an unknown login's page tells the caller something: %s", body)
 	}
 }
 
@@ -154,6 +146,7 @@ func followersAcrossTheBackfill(t *testing.T) {
 	}
 
 	previousAsker, previousFollower := "019a1c0c-2222-7000-8000-000000000001", "019a1c0c-2222-7000-8000-000000000002"
+	facts.LetRowsDiffer(t, database.Pool)
 	var previous string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into asks (issue_key, author, question) values ($1, $2, 'Who followed before?') returning id::text
@@ -203,6 +196,9 @@ func followersAcrossTheBackfill(t *testing.T) {
 	apiBefore, previousBefore := read(opened.ID), read(previous)
 	if got, want := followedBy(opened.ID), []string{"session:" + asker["id"].(string), "session:" + follower}; !slices.Equal(got, want) {
 		t.Fatalf("the ask opened and followed through the API answers followed_by %v before the backfill, want %v", got, want)
+	}
+	if got := followedBy(previous); len(got) != 0 {
+		t.Fatalf("the previous release's ask answers followed_by %v before the backfill, want none", got)
 	}
 	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("backfill: %v", err)
@@ -549,6 +545,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/agents/states":                url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v1/agents/pods":                  url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v1/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
+		"GET /api/v2/issues/{key}/handoffs/bodies": url.Values{"ids": {"00000000-0000-0000-0000-000000000001"}}.Encode(),
 
 		"GET /api/v2/search-results":        url.Values{"q": {"project"}}.Encode(),
 		"GET /api/v2/references":            url.Values{"to": {"dispatch://" + owned.issue}}.Encode(),
@@ -577,6 +574,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		}.Encode(),
 		"GET /api/v2/merge-window/decisions": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/merge-window/labels":    url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
+		"GET /api/v2/merge-window/tail":      url.Values{"repo": {"acme/widgets"}}.Encode(),
 		"GET /api/v2/design-gate-changes":    url.Values{"day": {"2026-12-07"}}.Encode(),
 
 		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
@@ -967,32 +965,42 @@ type reasoningProbe struct {
 }
 
 func reasoningCrossProject(owned crossProject) map[string]reasoningProbe {
-	under := "/api/v1/issues/" + owned.otherIssue
+	under, underV2 := "/api/v1/issues/"+owned.otherIssue, "/api/v2/issues/"+owned.otherIssue
 	node := func(of lensOrConstraint, route string) string {
 		return under + apitest.NodePath(of.storeAddress(), route)
 	}
+	nodeV2 := func(of lensOrConstraint, route string) string {
+		return underV2 + apitest.NodePath(of.storeAddress(), route)
+	}
+	risk := map[string]any{"lens": owned.premortem.address, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard."}
+	finding := map[string]any{"text": "A finding written under another project's issue."}
+	pointer := map[string]any{"kind": graphstore.TupleHasKind, "action": "retarget", "from": "trade-off", "to": "botec"}
+	constraint := map[string]any{"standard": "A standard of the other project", "reference": "Its notes"}
 	return map[string]reasoningProbe{
 		"POST /api/v1/issues/{key}/lenses": {target: under + "/lenses", refused: "NOT_FOUND",
 			body: map[string]any{"on": "dispatch://" + owned.issue + "/spec", "kind": "trade-off"}},
-		"POST /api/v1/issues/{key}/risks": {target: under + "/risks", refused: "NOT_FOUND", body: map[string]any{
-			"lens": owned.premortem.address, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
-		}},
-		"POST /api/v1/issues/{key}/nodes/{id}/findings": {target: node(owned.tradeoff, "findings"), refused: "NOT_FOUND",
-			body: map[string]any{"text": "A finding written under another project's issue."}},
-		"POST /api/v1/issues/{key}/nodes/{id}/pointers": {target: node(owned.tradeoff, "pointers"), refused: "NOT_FOUND",
-			body: map[string]any{"kind": graphstore.TupleHasKind, "action": "retarget", "from": "trade-off", "to": "botec"}},
+		"POST /api/v1/issues/{key}/risks":               {target: under + "/risks", refused: "NOT_FOUND", body: risk},
+		"POST /api/v2/issues/{key}/risks":               {target: underV2 + "/risks", refused: "NOT_FOUND", body: risk},
+		"POST /api/v1/issues/{key}/nodes/{id}/findings": {target: node(owned.tradeoff, "findings"), refused: "NOT_FOUND", body: finding},
+		"POST /api/v2/issues/{key}/nodes/{id}/findings": {target: nodeV2(owned.tradeoff, "findings"), refused: "NOT_FOUND", body: finding},
+		"POST /api/v1/issues/{key}/nodes/{id}/pointers": {target: node(owned.tradeoff, "pointers"), refused: "NOT_FOUND", body: pointer},
+		"POST /api/v2/issues/{key}/nodes/{id}/pointers": {target: nodeV2(owned.tradeoff, "pointers"), refused: "NOT_FOUND", body: pointer},
 		"POST /api/v1/issues/{key}/nodes/{id}/state": {target: node(owned.premortem, "state"), refused: "NOT_FOUND",
 			body: map[string]any{"state": graphstore.StateOvertaken}},
 		"POST /api/v1/issues/{key}/nodes/{id}/settle": {target: node(owned.tradeoff, "settle"), refused: "NOT_FOUND",
 			body: map[string]any{}},
+		"PUT /api/v2/issues/{key}/nodes/{id}/state": {target: nodeV2(owned.tradeoff, "state"), refused: "NOT_FOUND",
+			body: map[string]any{"state": graphstore.StateSettled}},
 		"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": {
 			target: under + "/artifacts/" + owned.slug + "/premortem-convert", refused: "ARTIFACT_NOT_FOUND",
 			body: map[string]any{"prevented_by": []any{}, "dry_run": true},
 		},
-		"POST /api/v1/issues/{key}/constraints": {target: under + "/constraints",
-			body: map[string]any{"standard": "A standard of the other project", "reference": "Its notes"}},
-		"GET /api/v1/issues/{key}/constraints": {target: under + "/constraints"},
-		"GET /api/v1/issues/{key}/proposed":    {target: under + "/proposed"},
+		"POST /api/v1/issues/{key}/constraints": {target: under + "/constraints", body: constraint},
+		"POST /api/v2/issues/{key}/constraints": {target: underV2 + "/constraints", body: constraint},
+		"GET /api/v1/issues/{key}/constraints":  {target: under + "/constraints"},
+		"GET /api/v2/issues/{key}/constraints":  {target: underV2 + "/constraints"},
+		"GET /api/v1/issues/{key}/proposed":     {target: under + "/proposed"},
+		"GET /api/v2/issues/{key}/nodes":        {target: underV2 + "/nodes?state=proposed"},
 	}
 }
 

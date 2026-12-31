@@ -28,6 +28,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 import { expectNothingLater, watchLoad } from "./traffic";
 
@@ -36,6 +37,12 @@ declare global {
     __dispatchNavigationBegun?: boolean;
   }
 }
+
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  request: "GET //stub/api/v1/issues/CORE-3/subscribers",
+  row: "a page whose main stylesheet fails once reloads and renders styled",
+});
 
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -73,6 +80,8 @@ const test = stubbed(async () => {
     withMargin: withMargin.key,
   };
 });
+
+test.use({ abortsUnanswered });
 
 test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_READ_FAILED", async ({
   page,

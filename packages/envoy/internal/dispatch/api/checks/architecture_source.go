@@ -80,16 +80,7 @@ type putArchitectureSourceInput struct {
 	Actor  *model.Actor `json:"actor"`
 }
 
-func (s *Server) putArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	var input putArchitectureSourceInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.putArchitectureSourceFrom(w, r, input, nil)
-}
-
-func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Request, input putArchitectureSourceInput, unchanged func(stored model.ArchitectureSource, input putArchitectureSourceInput) bool) {
+func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Request, input putArchitectureSourceInput) {
 	key := r.PathValue("key")
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
@@ -105,20 +96,14 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		core.WriteError(w, r, apicode.SourceInput, "branch is required")
 		return
 	}
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), "select key from projects where key = $1", key).Scan(new(string)); err != nil {
+	stored, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 and repo = $2`, key, owner+"/"+name)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if unchanged != nil {
-		stored, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 and repo = $2`, key, owner+"/"+name)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if len(stored) == 1 && unchanged(stored[0], input) {
-			core.WriteJSON(w, http.StatusOK, stored[0])
-			return
-		}
+	if len(stored) == 1 && architectureSourceSaveChangesNothing(stored[0], input) {
+		core.WriteJSON(w, http.StatusOK, stored[0])
+		return
 	}
 
 	installationID, err := s.CheckSourceAccess(r.Context(), owner, name, input.Branch)
@@ -202,18 +187,6 @@ func (s *Server) LogSourceAccess(ctx context.Context, err error) {
 
 func sourceAccessMessage(words, repo, branch string) string {
 	return fmt.Sprintf("Dispatch cannot read branch %s of %s: %s", branch, repo, words)
-}
-
-func (s *Server) deleteArchitectureSource(w http.ResponseWriter, r *http.Request) {
-	var input core.ActorInput
-	if !s.DecodeOptionalJSON(w, r, &input) {
-		return
-	}
-	actor, ok := s.RequireActor(w, r, input.Actor)
-	if !ok {
-		return
-	}
-	s.deleteArchitectureSourceAs(w, r, actor)
 }
 
 func (s *Server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {

@@ -54,7 +54,7 @@ type issueChildrenFixture struct {
 func newIssueChildrenFixture(t *testing.T) issueChildrenFixture {
 	t.Helper()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create the project: status=%d body=%s", response.Code, response.Body.String())
@@ -220,7 +220,7 @@ func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 	}
 
 	for _, child := range []model.IssueChild{blocked, claimed} {
-		own := apitest.ReadTestIssue(t, fixture.handler, child.Key)
+		own := apitest.ReadIssue(t, fixture.handler, child.Key, "alice")
 		if !slices.Equal(child.Needs, own.BlockedBy) {
 			t.Errorf("%s needs %v as a child and is blocked by %v as an issue", child.Key, child.Needs, own.BlockedBy)
 		}

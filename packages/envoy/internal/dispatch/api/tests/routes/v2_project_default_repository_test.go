@@ -119,8 +119,7 @@ func TestV2PatchSetsAndClearsAProjectsDefaultRepository(t *testing.T) {
 // A default_repository that is not a repository GitHub could hold, or no string and no null, is
 // refused 400 INVALID_PROJECT naming default_repository, the code PATCH /api/v2/projects/{key}
 // answers a body naming none of its fields, a blank default_assignee, a bad gated_steps and a bad
-// default_repository with, and the one PUT /api/v1/projects/{key}/default-repository answers for
-// the same values; the project keeps the default it had and no event is appended.
+// default_repository with; the project keeps the default it had and no event is appended.
 func TestV2PatchRefusesADefaultRepositoryThatIsNoRepository(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -148,11 +147,10 @@ func TestV2PatchRefusesADefaultRepositoryThatIsNoRepository(t *testing.T) {
 	}
 }
 
-// The default belongs to the deployment and is a setting on /api/v2 as on /api/v1
-// (TestTheDefaultRepositoryIsADeploymentWrite): a credential that may write one project holds no
-// settings scope, so a patch naming default_repository is refused 403 OAUTH_SCOPE_REQUIRED naming
-// settings and the member, though the path names that very project, and nothing is written. A token
-// holding the settings scope that names no project writes it.
+// The default belongs to the deployment and is a setting: a credential that may write one project
+// holds no settings scope, so a patch naming default_repository is refused 403 OAUTH_SCOPE_REQUIRED
+// naming settings and the member, though the path names that very project, and nothing is written. A
+// token holding the settings scope that names no project writes it.
 func TestV2PatchRefusesAProjectScopedCredentialTheDefaultRepository(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
