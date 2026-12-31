@@ -1169,6 +1169,13 @@ func TestTaskLaunchPinsDefaultBranchHead(t *testing.T) {
 }
 
 func TestImportedWorktreeLaunchRetainsRecordedPlacementAfterCheckoutMismatch(t *testing.T) {
+	for role, kind := range map[string]string{"implementer": "implementation", "reviewer": "review"} {
+		t.Run(role, func(t *testing.T) { checkImportedWorktreeLaunch(t, role, kind) })
+	}
+}
+
+func checkImportedWorktreeLaunch(t *testing.T, role, kind string) {
+	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	const task = "recorded"
 	const repo = "acme/widgets"
@@ -1188,7 +1195,7 @@ func TestImportedWorktreeLaunchRetainsRecordedPlacementAfterCheckoutMismatch(t *
 	importBody := map[string]any{
 		"import_id": importID, "team_run": team,
 		"plan": map[string]any{"id": planID, "source": "default", "generation": 2, "tasks": []map[string]any{{
-			"id": task, "role": "implementer", "type": "implementation", "workspace": "worktree", "merges": false,
+			"id": task, "role": role, "type": kind, "workspace": "worktree", "merges": false,
 		}}},
 		"attempts": []map[string]any{{
 			"id": attempt, "task": task, "team_run": team, "current": true, "legacy_task": task, "legacy_place": 1,
