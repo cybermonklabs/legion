@@ -26,11 +26,7 @@ const holdName = "dispatch-outbox"
 
 func mustTakeHold(t *testing.T, db duty.Holds, holder uuid.UUID, opts duty.HoldOptions) *duty.Hold {
 	t.Helper()
-	take := func() (*duty.Hold, error) { return duty.TryHoldOn(context.Background(), db, holdName, holder, opts) }
-	if pool, ok := db.(duty.HoldPool); ok {
-		take = func() (*duty.Hold, error) { return duty.TryHold(context.Background(), pool, holdName, holder, opts) }
-	}
-	hold, err := take()
+	hold, err := duty.TryHoldOn(context.Background(), db, holdName, holder, opts)
 	if err != nil {
 		t.Fatalf("take the hold: %v", err)
 	}

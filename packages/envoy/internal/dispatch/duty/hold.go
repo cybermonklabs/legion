@@ -36,11 +36,6 @@ type HoldPool interface {
 	Leases
 }
 
-type takeConn interface {
-	Holds
-	Release()
-}
-
 // ErrHoldLost is a hold finding that its row is no longer its own. SetToken answers it where the row
 // names another holder or records a write this hold did not make: the hold was taken over after it
 // lapsed, or released, or a take of the same holder that TryHold gave up on reached the database
@@ -191,15 +186,14 @@ type ReplacedHold struct {
 // never lets two processes hold the name.
 //
 // The end of a take's context does not cut it off at once: TryHold waits for its answer and gives back
-// the row it took. TryHold gives up on a take that has no answer at takeAnswerBound, one sent just
-// before it included, and on one that ends with an error, which can hide a commit, as a lost
-// connection does. Such a take can have written the row, or can reach the database late. While a later
-// hold of the same holder has the row, it writes over it (takeHold), and that hold's Release still
-// frees it. While the holder has no hold, or once its hold is released, no hold ends the row it
-// writes, and the name is free at the TTL. One order of three late statements still frees a live
-// hold's row: such a take from before hold A lands while the same holder's later hold B has the row,
-// and puts its older id there, and then a Release that A gave up on lands. B learns it at its next
-// renewal.
+// the row it took. TryHold gives up on a take that has no answer at takeAnswerBound, and on one that
+// ends with an error, which can hide a commit, as a lost connection does. Such a take can have written
+// the row, or can reach the database late. While a later hold of the same holder has the row, it writes
+// over it (takeHold), and that hold's Release still frees it. While the holder has no hold, or once its
+// hold is released, no hold ends the row it writes, and the name is free at the TTL. One order of three
+// late statements still frees a live hold's row: such a take from before hold A lands while the same
+// holder's later hold B has the row, and puts its older id there, and then a Release that A gave up on
+// lands. B learns it at its next renewal.
 type Hold struct {
 	db       Holds
 	name     string
@@ -241,7 +235,7 @@ func newWriteID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
 // opts.CompareToken is set and the row records another token than opts.Token. It takes the name
 // when its row is absent, lapsed or already holder's, in one statement that sets the expiry to the
 // database's now() plus opts.TTL and records opts.Token. On success it starts the renewal, which
-// runs until Release or until the hold is lost. ctx bounds the take alone.
+// runs until Release or until the hold is lost, whatever becomes of ctx.
 //
 // The take waits for its connection until ctx ends, and one that this end finds waiting sends nothing. A
 // take that it finds under way has about 1 s more to answer (takeAnswerBound): cut off, it can leave a
@@ -253,19 +247,19 @@ func newWriteID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
 // name held answers nil, nil after that end too. A take that fails after it answers ctx's error, and logs
 // that its row can last until the TTL.
 func TryHold(ctx context.Context, pool HoldPool, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
-	return tryHold(ctx, pool, func() (takeConn, error) { return pool.Acquire(ctx) }, name, holder, opts)
-}
-
-func tryHold(ctx context.Context, db Holds, acquire func() (takeConn, error), name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
 	if opts.Margin < 0 || opts.TTL <= opts.Margin || opts.Renew <= 0 || opts.Renew >= opts.TTL-opts.Margin {
 		return nil, fmt.Errorf("hold %q: options TTL %s, Renew %s, Margin %s: need 0 <= Margin < TTL and 0 < Renew < TTL - Margin",
 			name, opts.TTL, opts.Renew, opts.Margin)
 	}
-	conn, err := acquire()
+	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("take hold %q: %w", name, err)
 	}
 	defer conn.Release()
+	return takeOn(ctx, conn, pool, name, holder, opts)
+}
+
+func takeOn(ctx context.Context, conn, db Holds, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("take hold %q: %w", name, err)
 	}
@@ -279,7 +273,7 @@ func tryHold(ctx context.Context, db Holds, acquire func() (takeConn, error), na
 	write := newWriteID()
 	var previous *uuid.UUID
 	var expiresAt *time.Time
-	err = conn.QueryRow(taking, takeHold, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken, write).Scan(&previous, &expiresAt)
+	err := conn.QueryRow(taking, takeHold, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken, write).Scan(&previous, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

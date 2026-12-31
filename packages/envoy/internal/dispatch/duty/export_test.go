@@ -32,12 +32,8 @@ var PeriodBoundary = periodBoundary
 
 var JitterN = &jitterN
 
-type noPool struct{ Holds }
-
-func (noPool) Release() {}
-
 func TryHoldOn(ctx context.Context, db Holds, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
-	return tryHold(ctx, db, func() (takeConn, error) { return noPool{db}, nil }, name, holder, opts)
+	return takeOn(ctx, db, db, name, holder, opts)
 }
 
 func RunLeasedUnderGate(ctx context.Context, name string, interval time.Duration, first FirstTick, exclusive ExclusiveFunc, pass func(context.Context)) {

@@ -2,12 +2,11 @@ package delivery
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -40,10 +39,10 @@ func TestAStandbysTakeAfterAnotherProcessRecordedAStartKeepsThatStart(t *testing
 	})
 	release := sync.OnceFunc(func() { close(gate.release) })
 	t.Cleanup(release)
-	testwait.Receive(t, "the standby's take of the hold, sent once its read found the hold free", gate.reached)
+	testwait.Receive(t, "the standby's take of the hold, held back once its read found the hold free", gate.reached)
 	var absent bool
 	if err := pool.QueryRow(ctx, "select not exists (select 1 from duty_holds where name = $1)", holdName).Scan(&absent); err != nil || !absent {
-		t.Fatalf("the hold's row as the standby's take was sent: absent %t, error %v; want none, as the read before the take found", absent, err)
+		t.Fatalf("the hold's row as the standby's take was held back: absent %t, error %v; want none, as the read before the take found", absent, err)
 	}
 
 	other, err := duty.TryHold(ctx, deliveryTestLeases(t, pool), holdName, uuid.New(), duty.HoldOptions{
@@ -88,11 +87,9 @@ type heldTake struct {
 	once             sync.Once
 }
 
-func (h *heldTake) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+func (h *heldTake) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	held := false
-	if strings.HasPrefix(sql, holdTake) {
-		h.once.Do(func() { held = true })
-	}
+	h.once.Do(func() { held = true })
 	if held {
 		close(h.reached)
 		select {
@@ -100,5 +97,5 @@ func (h *heldTake) QueryRow(ctx context.Context, sql string, args ...any) pgx.Ro
 		case <-ctx.Done():
 		}
 	}
-	return h.DurableLeases.QueryRow(ctx, sql, args...)
+	return h.DurableLeases.Acquire(ctx)
 }
