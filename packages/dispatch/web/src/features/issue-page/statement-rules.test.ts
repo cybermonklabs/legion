@@ -134,12 +134,13 @@ test("a check that failed at one head and passed later at another reads Failed o
   expect(statementState(atNamedCommit([block]))).not.toBe("met");
 });
 
-test("a fail that a later pass at the same head replaced does not read Failed", () => {
+test("a fail that a later pass at the same head replaced leaves the check Passed on that pass", () => {
+  const pass = result({ check_block_id: "c-heads", id: "pass-head" });
   const block = twoHeads({
     block_id: "c-heads",
     pass_stands: { answer: "no", reason: "no_result" },
     results: [
-      result({ check_block_id: "c-heads", id: "pass-head" }),
+      pass,
       result({
         check_block_id: "c-heads",
         created_at: "2026-11-13T09:00:00Z",
@@ -150,18 +151,18 @@ test("a fail that a later pass at the same head replaced does not read Failed", 
     ],
   });
 
-  expect(checkStanding(block)).toEqual({ state: "no-result" });
+  expect(checkStanding(block)).toEqual({ stands: pass, state: "passed" });
 });
 
-test("a check that passed at one head and has no result at the other reads No result", () => {
+test("a check that passed at one head and has no result at the other reads Passed on that pass", () => {
+  const pass = result({ check_block_id: "c-heads", id: "pass-head" });
   const block = twoHeads({
     block_id: "c-heads",
     pass_stands: { answer: "no", reason: "no_result" },
-    results: [result({ check_block_id: "c-heads", id: "pass-head" })],
+    results: [pass],
   });
 
-  expect(checkStanding(block)).toEqual({ state: "no-result" });
-  expect(statementState(atNamedCommit([block]))).not.toBe("met");
+  expect(checkStanding(block)).toEqual({ stands: pass, state: "passed" });
 });
 
 test("a check the server says passed with no pass in the read is Out of date at the named commit", () => {

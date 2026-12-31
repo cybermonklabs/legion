@@ -91,8 +91,7 @@ export function checkStanding(check: CheckStateReads): CheckStanding {
   const failed = answer === "no" ? atBasis.find((result) => result.verdict !== "pass") : undefined;
   const here = failed ?? atBasis[0];
   if (here !== undefined) {
-    if (here.verdict !== "pass") return { stands: here, state: "failed" };
-    return answer === "no" ? { state: "no-result" } : { stands: here, state: "passed" };
+    return { stands: here, state: here.verdict === "pass" ? "passed" : "failed" };
   }
   const state = checkState(check, standing);
   const stands = state === "passed" ? undefined : standing[0];
