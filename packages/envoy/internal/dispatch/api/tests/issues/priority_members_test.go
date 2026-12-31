@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -213,8 +214,8 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 		summary bool
 		ends    []string
 	}{
-		{"full", false, []string{store.ReadOnlyConfig, store.StatementTimeoutConfig(api.PriorityReadStatementTimeoutForTest), api.PriorityReadQueryForTest}},
-		{"summary", true, []string{api.PrioritySummaryQueryForTest}},
+		{"full", false, []string{store.ReadOnlyConfig, store.StatementTimeoutConfig(issues.PriorityReadStatementTimeoutForTest), issues.PriorityReadQueryForTest}},
+		{"summary", true, []string{issues.PrioritySummaryQueryForTest}},
 	} {
 		since := counter.Mark()
 		if _, _, err := api.ServerReadPrioritiesForTest(server, ctx, []string{}, form.summary); err != nil {
