@@ -162,9 +162,11 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersOnAccessTree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree); err != nil {
+	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
+	if err != nil {
 		t.Fatalf("seed AccessTree: %v", err)
 	}
+	recordCorpusAgents(t, database, corpus.PublicProject)
 	if _, err := database.Pool.Exec(ctx, `update issues set route = null where route is not null`); err != nil {
 		t.Fatalf("clear AccessTree's routes: %v", err)
 	}

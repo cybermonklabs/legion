@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -255,6 +256,62 @@ func rebuildJoined(ctx context.Context, service *Service, artifactID string, kin
 	}
 	_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
 	return op.write.loss, err
+}
+
+func TestARebuildIsLoggedOnlyWhereItsTransactionCommits(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, line string
+		rebuild    func(context.Context, *Service, string) error
+	}{
+		{"a person's", "rebuilt a document's history", func(ctx context.Context, service *Service, artifactID string) error {
+			_, _, err := service.RebuildDocument(ctx, artifactID, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
+			return err
+		}},
+		{"an upload's", "rebuilt its document's history", func(ctx context.Context, service *Service, artifactID string) error {
+			_, err := rebuildJoined(ctx, service, artifactID, capRebuildUpload, func() {})
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "Text.\n")
+			service, held, logs := newUnloadableService(t, database)
+			seedServiceText(t, service, artifactID, "Text.\n")
+			if err := service.Evict(context.Background(), artifactID); err != nil {
+				t.Fatalf("close the document's room: %v", err)
+			}
+			unloadable := test.name == "a person's"
+			held.broken.Store(unloadable)
+			history := historyCountOf(t, service, artifactID)
+
+			later := errors.New("a later write of the request fails")
+			err := joinedWrite(service, func(ctx context.Context) error {
+				if err := test.rebuild(ctx, service, artifactID); err != nil {
+					return err
+				}
+				return later
+			})
+			if !errors.Is(err, later) {
+				t.Fatalf("the request answered %v, want its later write's failure", err)
+			}
+			if after := historyCountOf(t, service, artifactID); after != history {
+				t.Fatalf("the request that failed left the history %+v, want %+v", after, history)
+			}
+			if line := linesHolding(logs.String(), test.line); line != "" {
+				t.Fatalf("the rebuild that did not commit logged %q, want nothing", line)
+			}
+
+			held.broken.Store(unloadable)
+			if err := joinedWrite(service, func(ctx context.Context) error { return test.rebuild(ctx, service, artifactID) }); err != nil {
+				t.Fatalf("rebuild the document: %v", err)
+			}
+			if lines := linesHolding(logs.String(), test.line); strings.Count(lines, "\n") != 1 {
+				t.Fatalf("the rebuild that committed logged %q, want one line", lines)
+			}
+		})
+	}
 }
 
 func rebuildRefused(t *testing.T, service *Service, artifactID, name string, err error, cause, next string, history historyCount) {

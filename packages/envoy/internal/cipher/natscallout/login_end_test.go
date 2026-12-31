@@ -248,31 +248,36 @@ func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 		name   string
 		issued time.Time
 		left   time.Duration
+		unread bool
 		want   time.Time
 		drawn  bool
 	}{
-		{"a hub whose clock is far behind", hub, time.Hour, hub.Add(15 * time.Minute), false},
-		{"a part of a second counts as a whole one", hub, 90*time.Second + 100*time.Millisecond, hub.Add(91 * time.Second), false},
-		{"a request that names no time", time.Time{}, time.Hour, now.Add(13 * time.Minute), false},
-		{"a request that names no time with 2 minutes left", time.Time{}, 2 * time.Minute, time.Time{}, false},
-		{"a request that names no time whose end is past what a span can hold", time.Time{}, -1 << 63, time.Time{}, false},
-		{"nothing left", hub, 0, time.Time{}, false},
-		{"a drawn service login with the hub's time", hub, time.Hour, hub.Add(765 * time.Second), true},
-		{"a drawn service login with no hub time", time.Time{}, time.Hour, now.Add(663 * time.Second), true},
-		{"a drawn service login with less than 2 minutes left", hub, 119 * time.Second, hub.Add(119 * time.Second), true},
-		{"a drawn service login with no hub time and less than 2 minutes after the reserve", time.Time{}, 239 * time.Second, now.Add(119 * time.Second), true},
+		{"a hub whose clock is far behind", hub, time.Hour, false, hub.Add(15 * time.Minute), false},
+		{"a part of a second counts as a whole one", hub, 90*time.Second + 100*time.Millisecond, false, hub.Add(91 * time.Second), false},
+		{"a request that names no time", time.Time{}, time.Hour, false, now.Add(13 * time.Minute), false},
+		{"a request that names no time with 2 minutes left", time.Time{}, 2 * time.Minute, false, time.Time{}, false},
+		{"a request that names no time whose end is past what a span can hold", time.Time{}, -1 << 63, false, time.Time{}, false},
+		{"nothing left", hub, 0, false, time.Time{}, false},
+		{"an end that nobody could read", hub, time.Hour, true, hub.Add(time.Minute), false},
+		{"an end that nobody could read and 20 seconds left", hub, 20 * time.Second, true, hub.Add(20 * time.Second), false},
+		{"an end that nobody could read at a request that names no time", time.Time{}, time.Hour, true, now.Add(time.Minute), false},
+		{"a drawn service login with the hub's time", hub, time.Hour, false, hub.Add(765 * time.Second), true},
+		{"a drawn service login with no hub time", time.Time{}, time.Hour, false, now.Add(663 * time.Second), true},
+		{"a drawn service login with less than 2 minutes left", hub, 119 * time.Second, false, hub.Add(119 * time.Second), true},
+		{"a drawn service login with no hub time and less than 2 minutes after the reserve", time.Time{}, 239 * time.Second, false, now.Add(119 * time.Second), true},
+		{"a drawn service login with an end that nobody could read", hub, time.Hour, true, hub.Add(time.Minute), true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			grant, err := natsgrant.Session("ses_a")
 			require.NoError(t, err)
 			req := Request{UserNkey: "UUSER", ServerID: "NSERVER", IssuedAt: row.issued, Received: now}
-			decision := Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(row.left), Drawn: row.drawn}
+			decision := Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(row.left), EndUnread: row.unread, Drawn: row.drawn}
 			middle := func() float64 { return 0.5 }
 			draw := middle
 			if !row.drawn {
 				draw = nil
 			}
-			ends, live := loginEnd(req.IssuedAt, req.Received, decision.Expires, draw)
+			ends, live := loginEnd(req.IssuedAt, req.Received, decision, draw)
 			require.Equal(t, !row.want.IsZero(), live)
 			if live {
 				require.Equal(t, row.want, ends)

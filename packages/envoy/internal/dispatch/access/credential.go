@@ -82,3 +82,12 @@ func CredentialCovers(cred Credential, project string, private bool) bool {
 func (c Credential) Sees(project string, private bool) bool {
 	return CredentialCovers(c, project, private)
 }
+
+// TokenMark is the WriterMark of a personal token, and nil for every other caller. Each personal token of a person
+// writes as the same author, so model.Actor.SameCredential takes them all for one.
+func TokenMark(caller model.Actor) *string {
+	if caller.Credential == nil || caller.Credential.Session != "" || caller.Credential.TokenID == "" {
+		return nil
+	}
+	return new(WriterMark(caller))
+}
