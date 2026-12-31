@@ -125,7 +125,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It reports the migration and affected object, earlier query, or unsupported statement.
   A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts only the trigger and foreign-key refusals it lists for the one migration it names,
   printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read,
-  and a record whose file the candidate lacks fails the check, even when the candidate adds no migration.
+  and for a release of main, whose reserved `legion-v*` tag points at the candidate, a record whose file the candidate lacks fails the check, even when the candidate adds no migration.
+  Any other build, such as a test image of a branch that left main before the recorded migration, ignores such a record, since a record applies only to a file at its path with its SHA-256.
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.
   It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
   It accepts only literal defaults when adding columns because evaluating an expression can change existing state.

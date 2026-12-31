@@ -22,13 +22,14 @@ func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
 	records := flag.Bool("records", false, "check only that the candidate has the file of each accepted-migration record")
+	release := flag.Bool("release", false, "with --records: the candidate is a release of main, so a record whose file it lacks fails the check")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: migration-rollback-check [--replay] PREVIOUS_RELEASE CANDIDATE")
-		fmt.Fprintln(os.Stderr, "       migration-rollback-check --records CANDIDATE")
+		fmt.Fprintln(os.Stderr, "       migration-rollback-check --records [--release] CANDIDATE")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if *apply != "" && flag.NArg() == 0 && !*replay && !*records {
+	if *apply != "" && flag.NArg() == 0 && !*replay && !*records && !*release {
 		exitOnError(applyReplayMigrations(context.Background(), os.Stdout, *apply))
 		return
 	}
@@ -37,10 +38,10 @@ func main() {
 			flag.Usage()
 			os.Exit(2)
 		}
-		exitOnError(checkRecords(os.Stdout, flag.Arg(0), false))
+		exitOnError(checkRecords(os.Stdout, flag.Arg(0), *release))
 		return
 	}
-	if flag.NArg() != 2 || *apply != "" {
+	if flag.NArg() != 2 || *apply != "" || *release {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -125,7 +126,6 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	if len(targets) > 0 {
 		problems = append(problems, checkReferences(out, previous, loaded, targets))
 	}
-	problems = append(problems, staleRecords(candidate))
 	if replay {
 		if err := errors.Join(problems...); err != nil || len(loaded) == 0 {
 			return err

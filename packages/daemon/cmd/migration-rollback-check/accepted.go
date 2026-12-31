@@ -110,10 +110,14 @@ func checkRecords(out io.Writer, candidateRef string, release bool) error {
 	if err != nil {
 		return fmt.Errorf("resolve daemon release candidate %q: %w", candidateRef, err)
 	}
+	if !release {
+		fmt.Fprintf(out, "Daemon rollback check records: candidate %s is not a release of main, so a record whose file it lacks is ignored; a record applies only to its exact file and SHA-256\n", candidate)
+		return nil
+	}
 	if err := staleRecords(candidate); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Daemon rollback check records: candidate %s has the file of each of %d accepted-migration records\n", candidate, len(acceptedMigrations))
+	fmt.Fprintf(out, "Daemon rollback check records: release candidate %s has the file of each of %d accepted-migration records\n", candidate, len(acceptedMigrations))
 	return nil
 }
 
