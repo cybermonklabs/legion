@@ -1,8 +1,8 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, useRef } from "react";
 
-import { LONE_MODIFIERS } from "../../components/focus-place";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { MODIFIER_KEYS } from "../shell/keymap";
 
 const SECOND_PRESS_MS = 1_000;
 const SAME_SPOT_PX = 24;
@@ -44,7 +44,7 @@ function pressesIn(queryClient: QueryClient): Presses {
   window.addEventListener(
     "keydown",
     ({ ctrlKey, key, metaKey, repeat }) => {
-      if (LONE_MODIFIERS[key] === true) return;
+      if (MODIFIER_KEYS[key] === true) return;
       const { sent } = presses;
       if (!repeat) note({ ctrl: ctrlKey || metaKey, key });
       else if (sent !== undefined && "key" in sent.by && sent.by.key === key) {
