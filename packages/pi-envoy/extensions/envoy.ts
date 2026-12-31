@@ -37,6 +37,7 @@ import {
   type OpenAsksResponse,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
+  publicForm,
   ROLE_TOPIC_PREFIX,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
@@ -75,6 +76,7 @@ import {
   createDeliveryLedger,
   type DeliveryLedger,
   envoyNoticeText,
+  FOLLOW_NOT_SAVED,
   failureNoticeFields,
   ledgerIdentity,
   releasedOnResume,
@@ -93,6 +95,7 @@ import {
   type DispatchClientOptions,
   DispatchServiceError,
   DispatchWriteLandedError,
+  refusedForGood,
 } from "@legion/envoy-client/dispatch-http";
 import { forgetShownPictures, shownPictures } from "@legion/envoy-client/dispatch-picture-tools";
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures";
@@ -139,6 +142,7 @@ import {
   mayRepeat,
   repeats,
   STILL_HELD,
+  wordsKey,
 } from "@legion/envoy-client/host/identity";
 import { decideCommand, queuedCommand } from "@legion/envoy-client/host/legacy-takeover";
 import {
@@ -187,6 +191,7 @@ import {
   RegistrationSessionChangedError,
   type RegistrationVisit,
   registrationLane,
+  settledWithin,
 } from "@legion/envoy-client/registration-lane";
 import {
   NoRelaySubjectError,
@@ -205,7 +210,6 @@ import {
 import { postSlackReply } from "@legion/envoy-client/slack-post";
 import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
 import {
-  interestSubject,
   namedShortRegistryRemovals,
   reachesPrivateStreamSubject,
   refusingEmptyTopics,
@@ -321,6 +325,7 @@ import {
   isBeforeStop,
   OMP_STOP_NOT_KNOWN,
   readAttempt,
+  returnsLog,
   type ShownAttempt,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
@@ -389,7 +394,7 @@ import {
   type SubagentTopicTarget,
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
-import { FOLLOW_NOT_SAVED, FollowSaves } from "../src/follow-saves";
+import { FollowSaves } from "../src/follow-saves";
 import { cardIdentity, type HandledOutcome } from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import { listenerRoleKey } from "../src/listener-role-name";
@@ -485,8 +490,8 @@ import {
 import {
   type CardDelivery,
   type FrameClaim,
-  type HandedTurn,
   STOP_SAVE_WAIT_MS,
+  type StoppedFrame,
   type TurnClaim,
   UnwrittenFrames,
 } from "../src/unwritten-frames";
@@ -2284,20 +2289,44 @@ function withdrawDispatchTurn(
   typedPictures.withdraw(messageID);
 }
 
+type KeyedPost = (
+  identity: HandledIdentity,
+  error: string,
+  post: (key: string) => Promise<void>
+) => Promise<void>;
+
+function stopNoticePoster(): KeyedPost {
+  const refusals = new Map<string, number>();
+  return async (identity, error, post) => {
+    const name = JSON.stringify([wordsKey(identity), error]);
+    const refused = refusals.get(name) ?? 0;
+    const key = createHash("sha256").update(`stop-notice:${refused}:${name}`).digest("hex");
+    try {
+      await post(key);
+    } catch (failure) {
+      if (refusedForGood(failure)) refusals.set(name, refused + 1);
+      throw failure;
+    }
+  };
+}
+
 async function tellStoppedTurn(
   scope: Pick<DispatchReplyPart, "postDispatchReply"> & {
     readonly vars: EnvoyExtensionState;
     readonly commandKind: EnvoyExtensionLater["commandKind"];
+    readonly postKeyed: KeyedPost;
     readonly identity: HandledIdentity;
     readonly delivery: DispatchDelivery;
     readonly stopped: string;
     readonly withdrawn: boolean;
+    readonly isCard: boolean;
   }
 ): Promise<HandledOutcome> {
-  const { postDispatchReply, vars, commandKind, identity, delivery, stopped, withdrawn } = scope;
+  const { postDispatchReply, postKeyed, vars, commandKind, identity, delivery } = scope;
+  const { stopped, withdrawn, isCard } = scope;
   const records = recordsFor({ vars, session: stopped });
   if (records === undefined) throw new Error("the records of its session are closed");
-  if (!withdrawn) {
+  if (!withdrawn && !isCard) {
     const placed = await records.shown(identity);
     if (placed !== undefined) return placed;
   }
@@ -2306,7 +2335,7 @@ async function tellStoppedTurn(
     : commandKind(delivery.body) === undefined
       ? STOP_NOT_SAVED
       : STOP_NOT_SAVED_COMMAND;
-  await postDispatchReply(delivery, { error }, stopped);
+  await postKeyed(identity, error, (key) => postDispatchReply(delivery, { error, key }, stopped));
   return { kind: "stop-not-known", shown: false, answer: records.answered(delivery) };
 }
 
@@ -2322,6 +2351,7 @@ function installUnwrittenFrames(
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
     later.hostSessionID(...args);
   const commandKind: EnvoyExtensionLater["commandKind"] = (...args) => later.commandKind(...args);
+  const postKeyed = stopNoticePoster();
   const unwritten = new UnwrittenFrames({
     sessionID: () => vars.sessionID,
     hostIsOn: (card) => hostSessionID() === card,
@@ -2352,15 +2382,17 @@ function installUnwrittenFrames(
       if (records === undefined) throw new Error("the records of its session are closed");
       return records.written(identity);
     },
-    tellStopped: ({ identity, delivery, sessionID: stopped }, withdrawn) =>
+    tellStopped: ({ identity, delivery, sessionID: stopped, isCard }, withdrawn) =>
       tellStoppedTurn({
         postDispatchReply,
+        postKeyed,
         vars,
         commandKind,
         identity,
         delivery,
         stopped,
         withdrawn,
+        isCard: isCard === true,
       }),
     tellStoppedFailed: (messageID, error) => {
       logger.warn("envoy: Dispatch was not told that a stopped message's outcome is not known", {
@@ -3172,6 +3204,7 @@ function installPersonTurns(
         async () =>
           (await sendCommandOutcome(delivery, owner.sessionID, {
             body: COMMAND_NOT_KNOWN_REPLY,
+            followUp: true,
           })) ?? {
             kind: "answered-command",
             shown: false,
@@ -4428,6 +4461,7 @@ function installDelivery(
       late,
     });
 
+  const wentBack = returnsLog((line) => logger.warn(`envoy: ${line}`));
   const deliver = async (owner: Relay, relayed: ConsumerFrame): Promise<void> => {
     const session = owner.sessionID;
     const rendered = renderFrame(relayed, session);
@@ -4587,8 +4621,10 @@ function installDelivery(
         (error: unknown) => {
           if (owner.closing.signal.aborted) relayed.nak(closedRelayRefusal());
           else if (error instanceof FrameReturnedError) relayed.nak(error.refusal);
-          else if (error instanceof StopUnreadError && !error.refused) relayed.nak("other");
-          else if (handed) relayed.nak("other");
+          else if (error instanceof StopUnreadError && !error.refused) {
+            wentBack(session, error);
+            relayed.nak("other");
+          } else if (handed) relayed.nak("other");
           else {
             failedFrames.set(eventID ?? "", identity);
             placed.reject(error);
@@ -4786,7 +4822,16 @@ function installDelivery(
         claim.release();
         return "closed";
       }
-      return unwritten.sendCard(session, content, deliverAs, identity, claim, rendered.delivery);
+      const isPersons = isUserTurnCandidate(rendered);
+      return unwritten.sendCard(
+        session,
+        content,
+        deliverAs,
+        identity,
+        claim,
+        rendered.delivery,
+        isPersons
+      );
     };
     const untilAnswering = (): Promise<void> =>
       owner.records.untilAnswering().catch((error: unknown) => {
@@ -5014,7 +5059,17 @@ function installDelivery(
   const pendingSubscriptions = new Set<string[]>();
   const pendingFollows = new Set<PendingFollow>();
   const releasesOnWire = new Map<string, Promise<void>>();
-  const releaseOnWire = (id: string, release: Promise<void>): Promise<void> => {
+  const releaseAtListener = (
+    id: string,
+    client: Pick<ReturnType<typeof createEnvoyClient>, "unsubscribe">,
+    topics: readonly string[]
+  ): Promise<void> => {
+    const release = client.unsubscribe({
+      sessionID: id,
+      topics,
+      exactTopics: true,
+      shortRegistryKeys: shortRegistryKeysFor(id),
+    });
     recordLatest(releasesOnWire, id, Promise.allSettled([releasesOnWire.get(id), release]));
     return release;
   };
@@ -5279,15 +5334,7 @@ function installDelivery(
     async unfollow(topics) {
       if (!sessionOpen(id) || active === undefined) return "unanswered";
       try {
-        await releaseOnWire(
-          id,
-          active.client.unsubscribe({
-            sessionID: id,
-            topics,
-            exactTopics: true,
-            shortRegistryKeys: shortRegistryKeysFor(id),
-          })
-        );
+        await releaseAtListener(id, active.client, topics);
       } catch (error) {
         logger.warn(
           isBusUnanswered(error)
@@ -5384,11 +5431,10 @@ function installDelivery(
   const ledgerFollowedChanged = async (
     unfollowed?: readonly string[],
     exactShortKeys?: readonly string[]
-  ): Promise<void> => {
-    if (ledger === undefined || !ledgerOpen()) return;
+  ): Promise<boolean | undefined> => {
+    if (ledger === undefined || !ledgerOpen()) return undefined;
     if (subagentTargets.size === 0 && directSubagents.size === 0) {
-      await ledger.followedChanged(unfollowed, exactShortKeys);
-      return;
+      return await ledger.followedChanged(unfollowed, exactShortKeys);
     }
     const pending = new Set([...directSubagents.keys(), ...(unfollowed ?? [])]);
     for (const target of subagentTargets) {
@@ -5396,7 +5442,7 @@ function installDelivery(
         if (!followed.has(topic)) pending.add(topic);
       }
     }
-    await ledger.followedChanged([...pending], exactShortKeys);
+    return await ledger.followedChanged([...pending], exactShortKeys);
   };
   const saveFollows = async (
     saves: FollowSaves,
@@ -5646,7 +5692,7 @@ function installDelivery(
       }
       if (vars.hasRelayedSubagentTopics) {
         const mail = {
-          subject: interestSubject(frame.subject),
+          subject: publicForm(frame.subject),
           storedAtMs: frame.storedAtMs,
         };
         const forParent = isForMainConversation(
@@ -6001,7 +6047,7 @@ function installDelivery(
     pendingSubscriptions,
     pendingFollows,
     releasesOnWire,
-    releaseOnWire,
+    releaseAtListener,
     childTopicHeld,
     parentTopicHeld,
     registrationFollows,
@@ -7050,6 +7096,16 @@ function installAgentStream(
     }
   };
 
+  const stopSaver =
+    (owner: Relay | undefined, pressedAt: number) =>
+    async (met: Pick<StoppedFrame, "identity" | "delivery">): Promise<void> => {
+      if (owner === undefined) return;
+      owner.stoppedAttempts.add(handledAttemptKey(met.delivery.id, met.delivery.attempt));
+      await within(saveStop(owner, met, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop").catch(
+        () => undefined
+      );
+    };
+
   const finishStopWithdrawal = (
     turn: AgentStreamTurn,
     withdrawal: StopWithdrawal,
@@ -7063,13 +7119,7 @@ function installAgentStream(
         sessionID: turn.session,
       });
     };
-    const save = async (met: HandedTurn): Promise<void> => {
-      if (owner === undefined) return;
-      owner.stoppedAttempts.add(handledAttemptKey(met.delivery.id, met.delivery.attempt));
-      await within(saveStop(owner, met, pressedAt), STOP_SAVE_WAIT_MS, "saving a Stop").catch(
-        () => undefined
-      );
-    };
+    const save = stopSaver(owner, pressedAt);
     const saves = (aborted ? unplaced : []).map((messageID) =>
       unwritten.turnStopped(messageID, save)
     );
@@ -7189,8 +7239,10 @@ function installAgentStream(
       runningShellCommands.get(session)?.stopStart();
       const saved = finishStopWithdrawal(turn, withdrawal, true);
       if (owner !== undefined) for (const input of taking) void saveStop(owner, input, pressedAt);
-      if (withdrawal.removed.length + withdrawal.unplaced.length === 0) closeWithdrawal();
-      else void saved.then(closeWithdrawal);
+      const cards = unwritten.cardsStopped(session, stopSaver(owner, pressedAt));
+      const { removed, unplaced } = withdrawal;
+      if (removed.length + unplaced.length + cards.length === 0) closeWithdrawal();
+      else void Promise.all([saved, ...cards]).then(closeWithdrawal);
       if (pending !== undefined) {
         void pending.catch((error: unknown) => {
           logger.warn("envoy: Oh My Pi's abort rejected", {
@@ -9112,11 +9164,10 @@ function installSubagentRelays(
     attachedSubagents,
     subagentMail,
     pendingSubagentRemovals,
-    releaseOnWire,
+    releaseAtListener,
     childTopicHeld,
     parentTopicHeld,
     drainingFollows,
-    shortRegistryKeysFor,
     noteInbox,
     ledger,
     ledgerOpen,
@@ -9372,17 +9423,7 @@ function installSubagentRelays(
         !parentTopicHeld(topic, drainingFollows) &&
         !childTopicHeld(topic)
     );
-    if (release.length > 0) {
-      await releaseOnWire(
-        parentID,
-        active.client.unsubscribe({
-          sessionID: parentID,
-          topics: release,
-          exactTopics: true,
-          shortRegistryKeys: shortRegistryKeysFor(parentID),
-        })
-      );
-    }
+    if (release.length > 0) await releaseAtListener(parentID, active.client, release);
     if (vars.shuttingDown || !sessionOpen(parentID)) return;
     for (const topic of topics) pendingSubagentRemovals.delete(topic);
     if (release.length > 0) {
@@ -9820,8 +9861,18 @@ function installSessionLifecycle(
     if (from === "" || vars.sessionID === "") return;
     vars.announced = { from, reason };
   };
-  pi.on("session_before_switch", async (event, context) => announce(event.reason, context));
-  pi.on("session_before_branch", async (_event, context) => announce(undefined, context));
+  const lastFollowsSaved = (): Promise<void> =>
+    settledWithin(Promise.resolve(later.ledger?.leave()), SHUTDOWN_SETTLE_MS);
+  pi.on("session_before_switch", async (event, context) => {
+    const saved = lastFollowsSaved();
+    announce(event.reason, context);
+    await saved;
+  });
+  pi.on("session_before_branch", async (_event, context) => {
+    const saved = lastFollowsSaved();
+    announce(undefined, context);
+    await saved;
+  });
 
   const releaseRoleClaims = async (): Promise<void> => {
     if (active === undefined) return;
@@ -9847,6 +9898,7 @@ function installSessionLifecycle(
   };
 
   const shutDownSession = async (context: SessionContext): Promise<void> => {
+    const saved = lastFollowsSaved();
     cancelStopAtExit?.();
     cancelStopAtExit = undefined;
     stopAgentStreamWork();
@@ -9889,7 +9941,7 @@ function installSessionLifecycle(
         movedBtwReplies,
         returnedCommandReplies,
       });
-      await Promise.all([deregistered, Promise.race([replies, deadline.promise])]);
+      await Promise.all([deregistered, Promise.race([replies, deadline.promise]), saved]);
     } finally {
       clearTimeout(timer);
       vars.stoppedRelay?.records.close();
