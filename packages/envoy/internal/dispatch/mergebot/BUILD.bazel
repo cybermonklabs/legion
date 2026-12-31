@@ -209,9 +209,11 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":go_tree",
         "//:workflows",
+        "//bazel/tools:duckdb",
         "//packages/envoy/internal/dispatch/mergewindow:go_tree",
     ],  # keep
     embed = [":mergebot"],
+    env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 2,  # keep
     tools = [
@@ -230,8 +232,8 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/delivery",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cievents",
@@ -255,6 +257,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/ordertest",

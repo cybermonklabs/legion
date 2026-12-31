@@ -195,22 +195,27 @@ func TestTheDecisionJournalRecordsTheJudgementOfARelabelledRun(t *testing.T) {
 		return s, a
 	}
 	for _, row := range []struct {
-		name    string
-		peer    mergewindow.DeliveryRank
-		journal string
-		lower   mergewindow.VerdictKind
+		name       string
+		peer       mergewindow.DeliveryRank
+		journal    string
+		lower      mergewindow.VerdictKind
+		conclusion string
 	}{
 		{"#3's Dispatch issue is unread: #2 is judged Not judged and journalled unread",
 			mergewindow.DeliveryRank{Unread: "the Dispatch issue of #3", LinkUnread: true},
-			"unread", mergewindow.NotJudged},
+			"unread", mergewindow.NotJudged, "action_required"},
 		{"#3 is read below #1: #2 is judged a conflict with main and journalled free",
-			issueAt("ACME", 50), "free", mergewindow.Free},
+			issueAt("ACME", 50), "free", mergewindow.Free, "success"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, a := build(row.peer)
 			e := mergewindow.Evaluate(s, a)
-			if _, v := verdictOf(t, e.Heads, 2); v.Kind != mergewindow.ConflictsWithBase {
+			head, v := verdictOf(t, e.Heads, 2)
+			if v.Kind != mergewindow.ConflictsWithBase {
 				t.Fatalf("published #2 = kind %v on %q; want a conflict with main in both rows", v.Kind, v.Unread)
+			}
+			if head.Conclusion != row.conclusion {
+				t.Fatalf("published #2 = %s, want %s with its %s journal verdict", head.Conclusion, row.conclusion, row.journal)
 			}
 			if _, v := verdictOf(t, e.Heads, 1); v.Kind != row.lower {
 				t.Fatalf("#1 = kind %v; want %v, which makes #2's judgement what this row tests", v.Kind, row.lower)
