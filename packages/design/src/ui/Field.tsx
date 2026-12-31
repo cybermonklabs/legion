@@ -7,7 +7,14 @@ import {
   useId,
   useRef,
 } from "react";
-import { FIELD_LABEL, FIELD_LOOK, FIELD_STACK, INPUT_FRAME, INPUT_LOOK } from "./field-look";
+import {
+  FIELD_LABEL,
+  FIELD_LOOK,
+  FIELD_STACK,
+  INPUT_FRAME,
+  INPUT_LIST_LOOK,
+  INPUT_LOOK,
+} from "./field-look";
 import { usePaletteMark } from "./PaletteScope";
 
 interface FieldControl {
@@ -138,7 +145,7 @@ export function Input({ type = "text", mono = false, ref, ...props }: InputProps
         {...usePaletteMark()}
         aria-describedby={describedBy}
         aria-invalid={invalid || undefined}
-        className={`${INPUT_LOOK} ${mono ? "font-mono" : ""}`}
+        className={`${INPUT_LOOK} ${props.list === undefined ? "" : INPUT_LIST_LOOK} ${mono ? "font-mono" : ""}`}
         id={id}
         ref={(node) => {
           input.current = node;

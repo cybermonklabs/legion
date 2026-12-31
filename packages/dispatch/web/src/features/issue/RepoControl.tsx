@@ -44,7 +44,6 @@ const INHERIT = "";
 type RepoLayoutMode = "page-details" | "page-inline" | "today";
 
 interface RepoLayout {
-  readonly box: string;
   readonly clear: string;
   readonly line: string;
   readonly place: string;
@@ -53,23 +52,18 @@ interface RepoLayout {
 
 const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
   today: {
-    box: "",
     clear: "inline-flex min-h-11 w-8 shrink-0 md:min-h-7",
     line: "w-full min-w-0 flex-wrap",
     place: "inline-flex w-full min-w-0 max-w-md",
     placeText: "inline-flex w-full min-w-0",
   },
-  /* Chromium keeps the datalist indicator's width in the room an input gives its text even where
-     the indicator is not drawn. */
   "page-details": {
-    box: "[&_input::-webkit-calendar-picker-indicator]:hidden [&_input::-webkit-calendar-picker-indicator]:w-0",
     clear: "inline-flex min-h-11 min-w-11 md:min-h-7 md:min-w-8",
     line: "w-full min-w-0 max-w-full flex-wrap",
     place: "flex w-full min-w-0 max-w-full flex-wrap gap-y-1 md:any-pointer-coarse:gap-y-2",
     placeText: "inline-flex min-w-0 max-w-full",
   },
   "page-inline": {
-    box: "",
     clear: "inline-flex min-h-11 w-8 shrink-0 md:min-h-7",
     line: "min-w-0 max-w-full flex-wrap",
     place: "inline-flex w-[200px] min-w-0 max-w-full",
@@ -422,7 +416,7 @@ function RepositoryBox({
           ) : (
             <>
               <span
-                className={`grid min-h-11 w-full min-w-0 content-center md:min-h-7 ${layout.box} ${disabled ? "opacity-50" : ""}`}
+                className={`grid min-h-11 w-full min-w-0 content-center md:min-h-7 ${disabled ? "opacity-50" : ""}`}
               >
                 <PaletteScope name={page === null ? null : "page"}>
                   <Field

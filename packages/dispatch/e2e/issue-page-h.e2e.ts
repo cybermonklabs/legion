@@ -89,7 +89,7 @@ import {
 } from "./issue-page-h";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { assigneeTrigger } from "./issue-page-p";
+import { assigneeTrigger, expectHeaderDrawn } from "./issue-page-p";
 import { modKey } from "./keyboard-palette";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
@@ -898,6 +898,8 @@ for (const width of [390, 1366]) {
       await withIssuePage(context, "alice");
       const page = await context.newPage();
       await gotoIssue(page, `/issues/${one}/conversation`);
+      await expectHeaderDrawn(page);
+      await expect(filterRow(page), "the page draws no row of views").toBeVisible();
       await openDetails(page);
       const tap = async (control: Locator, across: number, away: number) => {
         await control.scrollIntoViewIfNeeded();

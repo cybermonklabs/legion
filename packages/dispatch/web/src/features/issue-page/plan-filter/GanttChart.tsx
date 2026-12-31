@@ -110,16 +110,12 @@ export function axisTicksFor(width: number): number {
   return Math.min(12, Math.floor(width / 48));
 }
 
-/** A part of a row that the caller draws: a cycle's line, which its row draws in place of a label,
- *  facts and a track; a row's line of facts; a row's label, also drawn after "Waits on" in the
- *  track of a row that waits on it; and what stands in the third column. */
 export type GanttPart =
   | { readonly kind: "cycle"; readonly rows: readonly GanttRow[] }
   | { readonly kind: "facts" | "label" | "third"; readonly row: GanttRow };
 
 /** What the chart is drawn from: its layout, the words of its rows, and its caller's handlers. */
 export interface GanttChartProps {
-  /** Draws a part of a row. */
   readonly children: (part: GanttPart) => ReactNode;
   /** Whether the chart draws the row of `key`: every row unless the caller says otherwise. A
    *  cycle is drawn where any of its rows is. A row not drawn is still a row of the layout, so
@@ -146,7 +142,6 @@ export interface GanttChartProps {
   readonly reveal: string | undefined;
   /** The marks a row's element spreads, by the key of the row it stands for. */
   readonly rowMarks: (key: string) => Readonly<Record<string, string>>;
-  /** The heading of a third column, where the chart has one. */
   readonly thirdHeading?: string;
   /** The reader's time zone, which the ticks and the due mark name their times in. */
   readonly timeZone: string;

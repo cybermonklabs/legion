@@ -116,6 +116,26 @@ test("an input ends a value longer than its box with an ellipsis", () => {
   expect(input.classList.contains("text-ellipsis")).toBe(true);
 });
 
+test("an input with a list of suggestions draws no arrow of the browser's and keeps no room for it, and only then", () => {
+  render(
+    <>
+      <Field label="Repository">
+        <Input list="repositories" />
+      </Field>
+      <Field label="Day">
+        <Input type="date" />
+      </Field>
+    </>
+  );
+  const arrow = "[&::-webkit-calendar-picker-indicator]:";
+  const read = (label: string) =>
+    ["hidden", "w-0"].filter((look) =>
+      screen.getByLabelText(label).classList.contains(`${arrow}${look}`)
+    );
+  expect(read("Repository")).toEqual(["hidden", "w-0"]);
+  expect(read("Day")).toEqual([]);
+});
+
 test("a placeholder takes the empty state's colour, not the value's", () => {
   render(
     <>
