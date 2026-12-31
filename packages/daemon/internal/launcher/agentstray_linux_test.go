@@ -366,18 +366,16 @@ func loggedIn(t *testing.T, keygen bool) func(*strayRig, *shimwire.LauncherStart
 	}
 }
 
-// TestAStopEndsWhatAStartLeftThatTheDiskHoldsUp has a disk that does not give the start a file: the
-// role text is a pipe that nobody writes.
-// heldUpStart is a launcher whose start waits for the disk, in the read of the role's text, after its
-// login has left a job that writes.
+// heldUpStart is a launcher whose start waits for the disk, in the read of the pod's token, after its
+// login has left a job that writes. The token is a pipe that nobody writes.
 func heldUpStart(t *testing.T) (a *strayRig, release func()) {
 	t.Helper()
 	a = newStrayLauncher(t)
 	order := a.order("tester", strayGeneration)
 	order.TaskScope = true
 	loggedIn(t, true)(a, &order)
-	order.Agent.RoleTextFile = filepath.Join(a.state, "role.md")
-	if err := unix.Mkfifo(order.Agent.RoleTextFile, 0o600); err != nil {
+	token := filepath.Join(a.rig.root, agentSecretsTokenDirName, AgentSecretsTokenFile)
+	if err := errors.Join(os.Remove(token), unix.Mkfifo(token, 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	a.conn.send(order)
@@ -386,12 +384,17 @@ func heldUpStart(t *testing.T) (a *strayRig, release func()) {
 	var held *os.File
 	if !testwait.Holds(waitBound(t), testwait.Poll, func() (reads bool) {
 		var err error
-		held, err = os.OpenFile(order.Agent.RoleTextFile, os.O_WRONLY|unix.O_NONBLOCK, 0)
+		held, err = os.OpenFile(token, os.O_WRONLY|unix.O_NONBLOCK, 0)
 		return err == nil
 	}) {
-		t.Fatalf("the start never read the text of the role; the launcher's log:\n%s", a.log.String())
+		t.Fatalf("the start never read the token of the pod; the launcher's log:\n%s", a.log.String())
 	}
-	release = func() { _ = held.Close() }
+	release = func() {
+		if err := errors.Join(os.Remove(token), os.WriteFile(token, []byte(loginPodToken), 0o600)); err != nil {
+			t.Error(err)
+		}
+		_ = held.Close()
+	}
 	t.Cleanup(release)
 	a.agent = processesUnder(t, a.launcher)
 	return a, release
@@ -422,6 +425,30 @@ func TestAStopEndsWhatAStartLeftThatTheDiskHoldsUp(t *testing.T) {
 	a.orderStop(strayGeneration, time.Minute)
 	a.endsInTime(t)
 	release()
+	if result, ok := a.conn.reply().(shimwire.LauncherStartResult); !ok || result.OK {
+		t.Errorf("the start was answered %#v, want a refusal", result)
+	}
+	if result := a.stopAnswer(t); !result.OK || !result.ScopeEnded {
+		t.Errorf("the stop was answered %#v, want the proof that nothing of the run is left", result)
+	}
+}
+
+func TestAStopEndsTheCommandThatMakesTheRolesDirectories(t *testing.T) {
+	t.Parallel()
+	a := newStrayLauncher(t)
+	order := a.order("tester", strayGeneration)
+	order.TaskScope = true
+	bin := filepath.Join(a.rig.root, "bin")
+	held := "#!/bin/sh\n" + writer + "\nsetsid /bin/sh -c \"$write\" \"$XDG_STATE_HOME/mkdir\" </dev/null >/dev/null 2>&1 &\nexec sleep 120\n"
+	if err := errors.Join(os.MkdirAll(bin, 0o700), execfile.Write(filepath.Join(bin, "mkdir"), []byte(held), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	order.Env = append(order.Env, "PATH="+bin+":/usr/bin:/bin", "TMPDIR="+filepath.Join(a.state, "tmp"))
+	a.conn.send(order)
+	a.waitForLines(t, "mkdir")
+	a.agent = processesUnder(t, a.launcher)
+	a.orderStop(strayGeneration, time.Minute)
+	a.endsInTime(t)
 	if result, ok := a.conn.reply().(shimwire.LauncherStartResult); !ok || result.OK {
 		t.Errorf("the start was answered %#v, want a refusal", result)
 	}
@@ -640,12 +667,33 @@ func TestNothingThatARunLeftOutlivesTheWordThatItEnded(t *testing.T) {
 	}
 }
 
-// TestAStopProvesNoEndWhileACommandIsStillToStart holds the start of a command of the run in the
-// kernel, as a disk does that does not give the command's file: a lease on the file, which breaks
-// after 45 seconds. The command starts after the order to stop, and leaves a writer.
-// A stopped launcher thread proves that group stop has begun even while the thread in vfork waits.
 func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 	t.Parallel()
+	noEndWhileACommandIsStillToStart(t,
+		func(a *strayRig) { a.orderStop(strayGeneration, time.Minute) },
+		func(a *strayRig) bool { return a.stopResult(t, strayGeneration, time.Second).ScopeEnded })
+}
+
+// The launcher tells this end by itself, and no stop looks again after it.
+func TestAProgramThatEndsProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
+	t.Parallel()
+	noEndWhileACommandIsStillToStart(t,
+		func(a *strayRig) { _ = syscall.Kill(a.conn.latest.Child.PID, syscall.SIGKILL) },
+		func(a *strayRig) bool {
+			for !a.conn.awaitExit(strayGeneration).ScopeEnded {
+				a.conn.next()
+			}
+			return true
+		})
+}
+
+// noEndWhileACommandIsStillToStart holds the start of a command of the run in the kernel, as a disk
+// does that does not give the command's file: a lease on the file, which breaks after 45 seconds. The
+// command starts after the run was ended by end, and leaves a writer. ended reports the launcher's word
+// that nothing of the run is left.
+// A stopped launcher thread proves that group stop has begun even while the thread in vfork waits.
+func noEndWhileACommandIsStillToStart(t *testing.T, end func(*strayRig), ended func(*strayRig) bool) {
+	t.Helper()
 	a := newStrayRig(t, loggedIn(t, false))
 	a.conversation(t)
 	file, err := os.Open(filepath.Join(a.rig.root, "bin", agentSecretsBinary))
@@ -682,7 +730,7 @@ func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 			_ = syscall.Kill(key.pid, syscall.SIGKILL)
 		}
 	}
-	a.orderStop(strayGeneration, time.Minute)
+	end(a)
 	time.Sleep(agentEndBound + time.Second)
 	tasks := filepath.Join("/proc", strconv.Itoa(a.launcher), "task")
 	threads, err := procPIDs(tasks)
@@ -717,11 +765,11 @@ func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 	if err := syscall.Kill(a.launcher, syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return a.stopResult(t, strayGeneration, time.Second).ScopeEnded }) {
-		t.Fatalf("the same order, given again, never got the proof that nothing of the run is left; the launcher's log:\n%s", a.log.String())
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return ended(a) }) {
+		t.Fatalf("the launcher never told that nothing of the run is left; the launcher's log:\n%s", a.log.String())
 	}
 	if alive := stillAlive(t, a.agent); len(alive) > 0 {
-		t.Errorf("the launcher answered that the run has ended, and what its command left is alive: %v", alive)
+		t.Errorf("the launcher told that the run has ended, and what its command left is alive: %v", alive)
 	}
 }
 

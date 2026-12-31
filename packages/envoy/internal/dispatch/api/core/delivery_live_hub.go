@@ -94,17 +94,13 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 	}
 	view.subs[sub] = struct{}{}
 	subs[frame.Sub] = sub
-	if sub.checksSight() && sub.epoch != h.Server.SocketAccess.Epoch() {
-		h.awaitReadLocked(g, sub, now)
-		return true
-	}
 	h.answerJoinedLocked(g, sub, now)
 	return true
 }
 
 func (h *DeliveryHub) answerJoinedLocked(g *hubGeneration, sub *deliverySub, now time.Time) {
 	switch view := sub.view; {
-	case answeredByAReadAlone(view.spec.kind, sub.missesProject):
+	case sub.checksSight() && sub.epoch != h.Server.SocketAccess.Epoch(), answeredByAReadAlone(view.spec.kind, sub.missesProject):
 		h.awaitReadLocked(g, sub, now)
 	case view.computing || view.immediate:
 	case view.body != nil && !view.dirty:
@@ -175,7 +171,8 @@ type DeliveryHub struct {
 	Server   *Server         `json:"-" dispatch:"private"`
 	Clock    HubClock        `json:"-" dispatch:"private"`
 	Lifetime context.Context `json:"-" dispatch:"private"`
-	observe  func(deliveryHubNote)
+
+	hubTestHooks
 
 	running duty.Work
 	inbox   atomic.Pointer[hubInbox]
@@ -189,7 +186,6 @@ type hubGeneration struct {
 	stop     context.CancelFunc
 	ready    chan struct{}
 	wakeWork chan struct{}
-	barrier  chan chan struct{}
 	inbox    *hubInbox
 	log      hubEventLog
 
@@ -206,6 +202,8 @@ type hubGeneration struct {
 	sent                 deliveryFreshnessVerdict
 	known                bool
 	heard                int64
+
+	generationTestHooks
 }
 
 type HubClock interface {
@@ -378,6 +376,7 @@ func (h *DeliveryHub) holdSubs(g *hubGeneration, views ...*deliveryView) error {
 	if err != nil {
 		return err
 	}
+	h.note(deliveryHubNote{what: "readers read"})
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -492,7 +491,6 @@ func (h *DeliveryHub) startLocked() *hubGeneration {
 		ctx: ctx, stop: stop,
 		ready:    make(chan struct{}),
 		wakeWork: make(chan struct{}, 1),
-		barrier:  make(chan chan struct{}),
 		inbox:    &hubInbox{filled: make(chan struct{}, 1)},
 		views:    map[string]*deliveryView{},
 		conns:    map[deliveryLiveConn]map[string]*deliverySub{},
@@ -522,12 +520,6 @@ func Signal(wake chan struct{}) {
 
 func (g *hubGeneration) readContext() context.Context {
 	return poolguard.WithTransactionTracking(g.ctx)
-}
-
-func (h *DeliveryHub) note(n deliveryHubNote) {
-	if h.observe != nil {
-		h.observe(n)
-	}
 }
 
 func (h *DeliveryHub) dirtyLegionProject(g *hubGeneration, project string) {
@@ -564,21 +556,6 @@ func (h *DeliveryHub) dirtyLegionViews(g *hubGeneration) {
 		if view.spec.classes().reads == viewReadsLegion {
 			h.markDirtyLocked(g, view, now, deliveryMarkConnected)
 		}
-	}
-}
-
-func (h *DeliveryHub) catchUpNow() {
-	h.mu.Lock()
-	g := h.generation
-	h.mu.Unlock()
-	if g == nil {
-		return
-	}
-	done := make(chan struct{})
-	select {
-	case g.barrier <- done:
-		<-done
-	case <-g.ctx.Done():
 	}
 }
 

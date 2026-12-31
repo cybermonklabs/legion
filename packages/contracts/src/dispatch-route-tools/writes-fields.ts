@@ -201,8 +201,9 @@ export const issueFieldWrites = ({
           .string()
           .describe(
             "With status done, give a nonblank reason. Omit reason with other statuses. A fold records its reason on the close event. " +
-              "For an ordinary close, the CLI posts the reason before trying the close. It posts nothing if the issue is already closed on the first read or a precheck stops the call. " +
-              "If the child precheck returns PARENT_STATUS_CONFLICT, the CLI still posts the reason and attempts the close. " +
+              "For an ordinary close, the CLI first sends the close as a dry run, with any link, repository or parent change of the call, then posts the reason, then tries the close. " +
+              "It posts nothing if the issue is already closed on the first read or the dry run refuses the close. " +
+              "If the dry run returns PARENT_STATUS_CONFLICT, the CLI still posts the reason and attempts the close. " +
               "After a failed close, read the issue. If done, stop. If open, fix the refusal. Cite an already posted note in the new reason. " +
               BODY_BLOCK_RULE
           )
@@ -318,7 +319,7 @@ export const issueFieldWrites = ({
         expected_sequence: z
           .number({ int: true, min: 1 })
           .describe(
-            "The issue's last event sequence (last_seq) from dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none'. " +
+            "The issue's last event sequence (last_seq) from dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'. " +
               "A fold requires this value on the first attempt. If the reply is lost, repeat the same fold with the original value. " +
               "Dispatch refuses a stale sequence with 409 ISSUE_CHANGED unless the request exactly repeats the issue's current fold. " +
               "With include_children or unlink_children, Dispatch checks the sequence again at each step. If another writer changes the issue, Dispatch names any steps already committed. " +
@@ -366,7 +367,7 @@ export const issueFieldWrites = ({
       description:
         "Make an issue wait for the named issues. Concurrent writes to other links are preserved. " +
         "The result lists all blockers, the keys added, and the keys already present. " +
-        `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers in total. ` +
+        `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers that you can see. ` +
         "On DEPENDENCY_CYCLE, choose links that do not make the issue wait on itself, and whose check reads at most 1,024 issue trees. " +
         "On ISSUE_CLOSED, reopen the issue first. A refusal leaves all links unchanged. " +
         "An older server without this command leaves all links unchanged and exits 1. " +

@@ -13,7 +13,6 @@ import {
   type ReplayedAnswer,
   readAloneFromItsBatch,
   readsBatchedAnotherWay,
-  recordable,
   recordedWrite,
 } from "./recording";
 
@@ -28,7 +27,6 @@ interface Fulfilment {
 
 type Replayed =
   | { readonly kind: "build-poll" }
-  | { readonly kind: "continue" }
   | { readonly kind: "fulfil"; readonly fulfilment: Fulfilment }
   | { readonly kind: "hang" }
   | { readonly kind: "redirect"; readonly url: string }
@@ -65,7 +63,6 @@ function replayedAnswer(replay: Replay, request: LookedUp, held = false): Replay
   if (held && method !== "GET" && HELD_WRITE.test(url)) {
     return { fulfilment: HELD_ANSWER, kind: "fulfil" };
   }
-  if (!recordable(method, url)) return { kind: "continue" };
   if (method !== "GET" && method !== "POST") {
     const write = recordedWrite(har, method, url, request.postData ?? null);
     if (write === undefined) return { kind: "refuse" };
@@ -190,8 +187,6 @@ export async function replayByRoute(
     switch (answer.kind) {
       case "build-poll":
         return routed.fulfill(buildPoll(await entryScript(page)));
-      case "continue":
-        return routed.continue();
       case "fulfil":
         return routed.fulfill(answer.fulfilment);
       case "hang":
@@ -275,9 +270,6 @@ export async function replayByFetch(
         if (!stopped) await fulfil(buildPoll(entry));
         return;
       }
-      case "continue":
-        await session.send("Fetch.continueRequest", { requestId }).catch(ignoreAClosedTarget);
-        return;
       case "fulfil":
         await fulfil(answer.fulfilment);
         return;

@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -52,7 +53,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 	rig.Broker.Says("follower-b", answerB)
 	body := map[string]any{"actor": map[string]string{"kind": "session", "id": sessionB}}
 	contract := testserver.NewTourContract(t)
-	pathPattern := strings.NewReplacer(askID, "{id}", document.ID, "{id}", issue.Key, "{key}", sessionB, "{session_id}")
+	pathPattern := strings.NewReplacer(askID, "{id}", commentID, "{id}", document.ID, "{id}", issue.Key, "{key}", sessionB, "{session_id}")
 	for _, route := range []struct {
 		name, method, target, event, code string
 		status                            int
@@ -61,11 +62,12 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 		{"ask-v1-unfollow", http.MethodDelete, "/api/v1/asks/" + askID + "/followers/" + sessionB, "ask.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
 		{"ask-v2-follow", http.MethodPut, "/api/v2/asks/" + askID + "/followers/" + sessionB, "ask.follower_added", "FOLLOWER_FORBIDDEN", http.StatusOK},
 		{"ask-v2-unfollow", http.MethodDelete, "/api/v2/asks/" + askID + "/followers/" + sessionB, "ask.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
-		{"thread-follow", http.MethodPut, "/api/v1/comments/" + commentID + "/followers/" + sessionB, "thread.follower_added", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
-		{"thread-unfollow", http.MethodDelete, "/api/v1/comments/" + commentID + "/followers/" + sessionB, "thread.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
+		{"thread-v1-follow", http.MethodPut, "/api/v1/comments/" + commentID + "/followers/" + sessionB, "thread.follower_added", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
+		{"thread-v1-unfollow", http.MethodDelete, "/api/v1/comments/" + commentID + "/followers/" + sessionB, "thread.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
+		{"thread-v2-follow", http.MethodPut, "/api/v2/comments/" + commentID + "/followers/" + sessionB, "thread.follower_added", "FOLLOWER_FORBIDDEN", http.StatusOK},
+		{"thread-v2-unfollow", http.MethodDelete, "/api/v2/comments/" + commentID + "/followers/" + sessionB, "thread.follower_removed", "FOLLOWER_FORBIDDEN", http.StatusNoContent},
 		{"issue-v1-unsubscribe", http.MethodDelete, "/api/v1/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 		{"issue-v2-unsubscribe", http.MethodDelete, "/api/v2/issues/" + issue.Key + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
-		{"document-v1-unsubscribe", http.MethodDelete, "/api/v1/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 		{"document-v2-unsubscribe", http.MethodDelete, "/api/v2/artifacts/" + document.ID + "/subscribers/" + sessionB, "subscription.remove_requested", "OAUTH_SCOPE_REQUIRED", http.StatusAccepted},
 	} {
 		t.Run(route.name, func(t *testing.T) {
@@ -136,7 +138,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 			}
 			switch route.status {
 			case http.StatusOK:
-				if follower := apitest.DecodeBody[model.AskFollower](t, success); follower.SessionID != sessionB || follower.Since.IsZero() {
+				if follower := apitest.DecodeBody[model.AskFollower](t, success); follower.SessionID != sessionB || strings.HasPrefix(route.name, "ask-") && follower.Since.IsZero() {
 					t.Fatalf("the saved success = %+v, want the path's persisted follower", follower)
 				}
 			case http.StatusAccepted:
@@ -246,6 +248,7 @@ func TestSubscriptionCallerRuleKeepsIssueVisibilityBeforeSessionRefusal(t *testi
 	caller := testserver.NewBrokerCaller(t)
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Person, answer.Session = "bob", "session-reader"
+	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 	rig.Broker.Says("hidden-subscription-reader", answer)
 	body := map[string]any{"actor": map[string]string{"kind": "session", "id": "session-other"}}
 	for _, version := range []string{"v1", "v2"} {

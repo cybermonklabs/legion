@@ -14,13 +14,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const previousBuildVariable = "DISPATCH_PREVIOUS_BUILD"
@@ -232,8 +233,8 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 func declareClickHouseDurable(t *testing.T, natsURL string) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	_, js := streamCheckBus(t, natsURL)
-	durable := bus.ClickHouseDurableConfig()
-	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+	durable := envoybustest.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
 		t.Fatalf("declare ClickHouse's durable: %v", err)
 	}
 }
@@ -475,4 +476,42 @@ func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *d
 		return readWith(protocols, process.Output), one
 	})
 	return registered.read[0]
+}
+
+func blockAskOf(t *testing.T, p *dispatchProcess, issueKey, blockID string) string {
+	t.Helper()
+	return listedAskOf(t, p, "/api/v1/issues/"+issueKey+"/asks?state=all", blockID)
+}
+
+func listedAskOf(t *testing.T, p *dispatchProcess, listing, blockID string) string {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	var id string
+	testwait.Until(t, fmt.Sprintf("GET %s to list an ask of the block %s", listing, blockID), func() (string, bool) {
+		var asks []blockAsk
+		if _, err := tryGetJSON(reading, p, listing, &asks); err != nil {
+			failOnAnswer(t, err)
+			return err.Error(), false
+		}
+		for _, ask := range asks {
+			if ask.BlockID != nil && *ask.BlockID == blockID {
+				id = ask.ID
+				return "", true
+			}
+		}
+		return fmt.Sprintf("%+v", asks), false
+	})
+	return id
+}
+
+type blockAsk struct {
+	ID      string  `json:"id"`
+	BlockID *string `json:"block_id"`
+}
+
+func (a blockAsk) String() string {
+	if a.BlockID == nil {
+		return a.ID + " from no block"
+	}
+	return a.ID + " from block " + *a.BlockID
 }
