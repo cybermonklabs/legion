@@ -50,7 +50,7 @@ func (s *server) refuseUploadToAClosedIssue(route core.ApiRoute, handler http.Ha
 			return
 		}
 		if core.RequestAPIVersion(r) == core.ApiV2 && errors.Is(refusal, pgx.ErrNoRows) {
-			refusal = core.Errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key"))
+			refusal = core.Errorf(apicode.IssueNotFound, contracts.NoIssue+"%s", r.PathValue("key"))
 		}
 		var ownerRefusal *apicode.Refused
 		if keyed && errors.As(refusal, &ownerRefusal) && refusedStatus(ownerRefusal, r) < http.StatusInternalServerError {

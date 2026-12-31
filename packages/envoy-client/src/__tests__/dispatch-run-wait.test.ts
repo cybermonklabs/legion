@@ -272,7 +272,7 @@ test.each([
     const { retry, stall, elapsed } = fakePacing();
     const keys: string[] = [];
     let ended = false;
-    const edited = routeAnswer<EditArtifactResponse>("POST /api/v1/artifacts/{id}/edits", {
+    const edited = routeAnswer<EditArtifactResponse>("POST /api/v2/artifacts/{id}/edits", {
       applied: 1,
     });
     const fetchImpl = keyedLayer(async (_input, init) => {
