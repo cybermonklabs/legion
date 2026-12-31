@@ -311,7 +311,7 @@ func (c *leaseChecked) sent(call leaseCall, part uint32, now time.Time) uint64 {
 		c.seen.claimedAt = now
 	}
 	number := c.lease.sent(call, part, now)
-	c.lostCalls[number] = c.lost.goes(now, &lostCall{verb: call.verb, epoch: cmp.Or(call.epoch, call.seen), isHard: call.mode == native.RoleClaimModeHard})
+	c.lostCalls[number] = c.lost.goes(now, &lostCall{verb: call.verb, epoch: cmp.Or(call.epoch, call.seen), isHard: call.mode == native.RoleClaimModeHard, names: call.previous, isSlow: call.isSlow})
 	if c.seen.calls[number] = c.seen.events; call.verb == native.RoleCallVerbRelease {
 		c.seen.releases = append(c.seen.releases, checkedRelease{asked: c.seen.events, epoch: call.epoch})
 	}
@@ -499,7 +499,17 @@ func (c *leaseChecked) checksUnwanted(now time.Time) string {
 		return ""
 	}
 	epoch := c.epoch()
-	if x, is := c.lastSeen(func(x checkedAnswer) uint64 { return x.asked }); epoch == 0 && is && x.who == leaseOurs && !x.handedBack && c.seen.over[x.epoch] != 0 && (c.seen.over[x.epoch] < x.asked || slices.ContainsFunc(c.seen.releases, func(r checkedRelease) bool { return r.epoch == x.epoch && r.isDone && r.asked < x.asked })) {
+	if x, is := c.lastSeen(func(x checkedAnswer) uint64 { return x.asked }); epoch == 0 && is && x.who == leaseOurs && !x.handedBack && c.seen.over[x.epoch] != 0 {
+		isOver := c.seen.over[x.epoch] < x.asked
+		isBeside := slices.ContainsFunc(c.seen.releases, func(r checkedRelease) bool {
+			return (isOver || r.epoch == x.epoch) && r.isDone && r.asked < x.asked && r.heard > x.asked
+		})
+		if !isOver && !isBeside {
+			return ""
+		}
+		if look := c.latest(native.RoleCallVerbRead); isBeside && look != nil && now.Before(look.at.Add(7*time.Minute)) {
+			return ""
+		}
 		if !slices.ContainsFunc(c.seen.releases, func(r checkedRelease) bool {
 			return r.asked > x.asked && (r.epoch == x.epoch && r.isAnswered || r.epoch > x.epoch && r.isDone)
 		}) && !slices.ContainsFunc(c.seen.answers, func(y checkedAnswer) bool { return y.epoch > x.epoch && y.heard > x.heard }) {
