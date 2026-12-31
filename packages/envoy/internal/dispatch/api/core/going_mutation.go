@@ -21,6 +21,7 @@ type GoingRouteMutation struct {
 	Keep        func(context.Context, pgx.Tx, *goingplan.Effect, int) error `json:"-" dispatch:"private"`
 	made        []string
 	withdrawn   []string
+	stopped     int
 }
 
 func withGoingMutation(ctx context.Context, m *GoingRouteMutation) context.Context {

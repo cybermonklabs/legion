@@ -160,7 +160,7 @@ func storedGoingReversalVisible(ctx context.Context, reader *core.PlanBackend, r
 func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goingplan.UndoLine) ([]string, bool) {
 	effect := l.Effect
 	if goingCallEffect(effect) {
-		if receipt == nil || receipt.Plan != l.Plan || receipt.Row != l.Row || len(receipt.Fields) != len(effect.Fields) {
+		if receipt == nil || receipt.Plan != l.Plan || receipt.Row != l.Row || !goingplan.BesideReceipt(receipt.Fields, len(effect.Fields)) {
 			return nil, false
 		}
 		for i, field := range effect.Fields {

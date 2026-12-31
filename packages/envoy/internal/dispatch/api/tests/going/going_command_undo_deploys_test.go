@@ -102,7 +102,7 @@ func (rig undoDeployRig) requireUndone(t *testing.T, response *httptest.Response
 	t.Helper()
 	apitest.RequireCommandStatus(t, "undo the create", response, http.StatusOK)
 	undo := apitest.DecodeBody[goingplan.Undo](t, response)
-	if len(undo.Lines) != 1 || undo.Lines[0].Row != 0 || len(undo.Lines[0].Fields) != 1 || !undo.Lines[0].Fields[0].OK {
+	if len(undo.Lines) != 1 || undo.Lines[0].Row != 0 || len(undo.Lines[0].Fields) == 0 || !undo.Lines[0].Fields[0].OK || !goingplan.BesideReceipt(undo.Lines[0].Fields, 1) {
 		t.Errorf("the undo answered %s, want the create alone, reversed", response.Body)
 	}
 	apitest.CloseCheckStatus(t, rig.Database, rig.created, "done", true)

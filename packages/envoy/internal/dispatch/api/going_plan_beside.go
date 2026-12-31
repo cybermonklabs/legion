@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,11 +15,26 @@ import (
 )
 
 func (s *server) goingBesideLeft(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, line goingplan.UndoLine) ([]goingplan.UndoField, error) {
-	beside := effect.Beside
-	if beside == nil || !slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.Field == "status" && field.OK }) {
-		return nil, nil
+	reversed := func(name string) bool {
+		return slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.OK && (name == "" || field.Field == name) })
 	}
 	var left []goingplan.UndoField
+	if effect.Kind == "create" && reversed("status") {
+		left = append(left, goingplan.UndoField{Field: "issue", Message: "the issue it made stays, closed; Undo does not delete an issue"})
+	}
+	beside := effect.Beside
+	if beside == nil {
+		return left, nil
+	}
+	switch {
+	case beside.Stopped == 1 && reversed(""):
+		left = append(left, goingplan.UndoField{Field: "stops", Message: "told 1 open issue under it to stop; Undo does not start it again"})
+	case beside.Stopped > 1 && reversed(""):
+		left = append(left, goingplan.UndoField{Field: "stops", Message: fmt.Sprintf("told %d open issues under it to stop; Undo does not start them again", beside.Stopped)})
+	}
+	if !reversed("status") {
+		return left, nil
+	}
 	if len(beside.Withdrawn) != 0 {
 		var closed int
 		if err := tx.QueryRow(ctx, `select count(*) from asks a where a.id = any($1::uuid[]) and not (`+askrows.RowOpenOf("a")+`)`,
@@ -38,4 +55,58 @@ func (s *server) goingBesideLeft(ctx context.Context, tx pgx.Tx, effect *goingpl
 		}
 	}
 	return left, nil
+}
+
+const goingDetachedStatement = `select
+	(select count(*) from comments c where c.deleted_at is null and c.anchor->>'artifact_id' = $1
+		and coalesce((c.anchor->>'orphaned')::boolean, false) and exists (select 1 from events e
+			where e.issue_key = c.issue_key and e.type = 'comment.anchor_refreshed' and e.payload->>'id' = c.id::text
+			and coalesce((e.payload->'anchor'->>'orphaned')::boolean, false) and e.actor->'act'->>'run' = $2)),
+	(select count(*) from asks a where a.anchor->>'artifact_id' = $1
+		and coalesce((a.anchor->>'orphaned')::boolean, false) and exists (select 1 from events e
+			where e.issue_key = a.issue_key and e.type = 'ask.anchor_refreshed' and e.payload->>'id' = a.id::text
+			and coalesce((e.payload->'anchor'->>'orphaned')::boolean, false) and e.actor->'act'->>'run' = $2))`
+
+const goingReopenedStatement = `select exists (select 1 from comments c join comments root on root.id = c.reply_to
+	join events e on e.issue_key = root.issue_key and e.type = 'comment.reopened' and e.payload->>'id' = root.id::text
+	where c.id = $1::uuid and not root.resolved and e.actor->'act'->>'run' = $2)`
+
+func goingDetachedField(field string, count int) []goingplan.UndoField {
+	switch {
+	case count == 1:
+		return []goingplan.UndoField{{Field: field, Message: "1 anchored in the edited blocks stays detached from its words; Undo does not attach it again"}}
+	case count > 1:
+		return []goingplan.UndoField{{Field: field, Message: fmt.Sprintf("%d anchored in the edited blocks stay detached from their words; Undo does not attach them again", count)}}
+	}
+	return nil
+}
+
+func (s *server) goingCallLeft(ctx context.Context, run string, effect *goingplan.Effect, line goingplan.UndoLine) ([]goingplan.UndoField, error) {
+	if effect.Undo == nil || !slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.OK }) {
+		return nil, nil
+	}
+	pool, undo := s.Deps.Store.Pool, *effect.Undo
+	comment, onComment := strings.CutPrefix(undo.Path, "/api/v2/comments/")
+	artifact, onArtifact := strings.CutPrefix(undo.Path, "/api/v2/artifacts/")
+	switch {
+	case undo.Method == http.MethodDelete && onComment && !strings.Contains(comment, "/"):
+		left := []goingplan.UndoField{{Field: "comment", Message: "deleted; the conversation keeps its place as a deleted comment"}}
+		var reopened bool
+		if err := pool.QueryRow(ctx, goingReopenedStatement, comment, run).Scan(&reopened); err != nil {
+			return nil, err
+		}
+		if reopened {
+			left = append(left, goingplan.UndoField{Field: "thread", Message: "the reply opened its resolved thread again; Undo does not resolve it"})
+		}
+		return left, nil
+	case undo.Method == http.MethodPut && onComment && strings.HasSuffix(comment, "/body"):
+		return []goingplan.UndoField{{Field: "comment", Message: "marked edited; its earlier words stay in its history"}}, nil
+	case undo.Method == http.MethodPost && onArtifact && strings.HasSuffix(artifact, "/block-edits"):
+		var comments, questions int
+		if err := pool.QueryRow(ctx, goingDetachedStatement, strings.TrimSuffix(artifact, "/block-edits"), run).Scan(&comments, &questions); err != nil {
+			return nil, err
+		}
+		return append(goingDetachedField("comments", comments), goingDetachedField("questions", questions)...), nil
+	}
+	return nil, nil
 }

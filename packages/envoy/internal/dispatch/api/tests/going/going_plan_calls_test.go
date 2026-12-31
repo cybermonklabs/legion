@@ -105,8 +105,11 @@ func TestADispatchCallRowIsUndoneByTheCallItsRouteDeclares(t *testing.T) {
 	res := apitest.ReverseCommand(c.W.Alice, c.Path)
 	apitest.RequireCommandStatus(t, "Undo the run", res, http.StatusOK)
 	outcome := apitest.DecodeBody[goingplan.Undo](t, res)
-	if len(outcome.Lines) != 1 || len(outcome.Lines[0].Fields) != 1 || !outcome.Lines[0].Fields[0].OK {
-		t.Fatalf("the Undo answered %s, want the comment's one line reversed", res.Body)
+	if len(outcome.Lines) != 1 {
+		t.Fatalf("the Undo answered %s, want the comment's one line", res.Body)
+	}
+	if fields := outcome.Lines[0].Fields; len(fields) != 2 || !fields[0].OK || fields[1].Field != "comment" || fields[1].OK {
+		t.Fatalf("the Undo answered %s, want the comment's line reversed and the deleted comment it leaves named", res.Body)
 	}
 	var deleted bool
 	if err := c.W.Db.Pool.QueryRow(t.Context(), `select deleted_at is not null from comments where id = $1::uuid`,

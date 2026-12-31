@@ -101,8 +101,8 @@ func (c CommandCallRun) Undo(t *testing.T) goingplan.UndoLine {
 	res := apitest.ReverseCommand(c.W.Alice, c.Path)
 	apitest.RequireCommandStatus(t, "Undo the run", res, http.StatusOK)
 	outcome := apitest.DecodeBody[goingplan.Undo](t, res)
-	if len(outcome.Lines) != 1 || len(outcome.Lines[0].Fields) != 1 {
-		t.Fatalf("the Undo answered %s, want one line with one field", res.Body)
+	if len(outcome.Lines) != 1 || len(outcome.Lines[0].Fields) == 0 || !goingplan.BesideReceipt(outcome.Lines[0].Fields, 1) {
+		t.Fatalf("the Undo answered %s, want one line with its call's field and only named leftovers after it", res.Body)
 	}
 	return outcome.Lines[0]
 }

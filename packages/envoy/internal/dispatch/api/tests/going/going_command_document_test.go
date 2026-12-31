@@ -4,6 +4,7 @@ package going_test
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -57,10 +58,13 @@ func TestACommandBarSuggestionsUndoTakesOutItsSuggestionAlone(t *testing.T) {
 	if undo.Run != plan.Run || len(undo.Lines) != 1 || undo.Lines[0].Row != 0 || len(undo.Lines[0].Fields) == 0 {
 		t.Fatalf("Undo did not account for the run's suggestion row: %s", res.Body)
 	}
-	for _, field := range undo.Lines[0].Fields {
-		if !field.OK {
-			t.Fatalf("Undo did not take out the run's suggestion: %s", res.Body)
-		}
+	fields := undo.Lines[0].Fields
+	own := slices.IndexFunc(fields, func(field goingplan.UndoField) bool { return !field.OK })
+	if own == -1 {
+		own = len(fields)
+	}
+	if own == 0 || !goingplan.BesideReceipt(fields, own) {
+		t.Fatalf("Undo did not take out the run's suggestion: %s", res.Body)
 	}
 	f.RequireDocument(t, "after Undo (later text and version survive)", later)
 	f.RequireSuggestions(t, 1, 1)

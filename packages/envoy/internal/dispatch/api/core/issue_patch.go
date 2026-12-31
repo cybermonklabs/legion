@@ -1466,6 +1466,7 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 			appended = append(appended, stopEvents...)
+			mutation.Stopped(key, recipients)
 		}
 		if previousClaim != nil {
 			released, err := s.QueueEvent(ledger, ClaimEvent(model.IssueReleased, key, actor, after, previousClaim, "closed", payload.Ancestors))

@@ -97,6 +97,11 @@ func (s *server) undoGoingCall(ctx context.Context, id string, person model.Acto
 			line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: lasting})
 		}
 	}
+	left, err := s.goingCallLeft(ctx, id, effect, line)
+	if err != nil {
+		return line, false, err
+	}
+	line.Fields = append(line.Fields, left...)
 	return line, true, s.keepCallReversal(ctx, id, login, signIn, l, line)
 }
 
