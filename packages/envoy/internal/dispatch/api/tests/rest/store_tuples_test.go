@@ -170,35 +170,34 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 			t.Fatalf("the run wrote no %s node, so the loop below reads none of that kind", kind)
 		}
 	}
-	documentBlocks := false
+	ofDocument := func(held graphstore.Node) bool {
+		document, _, _ := strings.Cut(held.ID, "#")
+		return held.Kind == refs.BlockNodeKind && slices.ContainsFunc(nodes, func(node graphstore.Node) bool {
+			return node.Kind == graphstore.KindArtifact && node.ID == document
+		})
+	}
+	if !slices.ContainsFunc(nodes, ofDocument) {
+		t.Fatal("the run wrote no block of a document, so the loop below reads none")
+	}
 	for _, held := range nodes {
 		if held.Visibility == "" || held.State == "" {
 			t.Fatalf("%s %s carries visibility %q and state %q", held.Kind, held.ID,
 				held.Visibility, held.State)
 		}
-		document, _, _ := strings.Cut(held.ID, "#")
-		ofDocument := held.Kind == refs.BlockNodeKind && slices.ContainsFunc(nodes, func(node graphstore.Node) bool {
-			return node.Kind == graphstore.KindArtifact && node.ID == document
-		})
-		documentBlocks = documentBlocks || ofDocument
-		for _, attribute := range []string{"visibility", "state"} {
+		states := map[string]bool{graphstore.AttributeVisibility: true, graphstore.AttributeState: true}
+		if ofDocument(held) {
+			states[graphstore.AttributeVisibility], states[graphstore.AttributeProject] = false, false
+		}
+		for attribute, want := range states {
 			value, ok, err := graphstore.CurrentValue(ctx, database.Pool, held.Kind, held.ID, attribute)
 			if err != nil {
 				t.Fatalf("read the %s of %s %s: %v", attribute, held.Kind, held.ID, err)
 			}
-			if ofDocument && attribute == "visibility" {
-				if ok {
-					t.Fatalf("%s %s carries a visibility tuple, %q, beside its document's", held.Kind, held.ID, value)
-				}
-				continue
-			}
-			if !ok || value == "" {
-				t.Fatalf("%s %s carries no %s tuple", held.Kind, held.ID, attribute)
+			if stated := ok && value != ""; stated != want {
+				t.Fatalf("%s %s states its %s: %t (%q), want %t, since a block leaves out what its document states",
+					held.Kind, held.ID, attribute, stated, value, want)
 			}
 		}
-	}
-	if !documentBlocks {
-		t.Fatal("the run wrote no block of a document, so the loop above read none")
 	}
 
 	if counts, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"},
