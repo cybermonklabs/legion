@@ -108,6 +108,11 @@ func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 		}
 		return total
 	}
+	// numbered is the pass's reads of one message by its sequence alone. A read by store time, as of
+	// the floor's time bound, names no sequence and is left out.
+	numbered := func(reads takeoverReads) []uint64 {
+		return slices.DeleteFunc(slices.Clone(reads.sequences), func(seq uint64) bool { return seq == 0 })
+	}
 
 	first := pass()
 	t.Logf("the first pass over %d ended lanes sent %d walk reads and %d head and cursor reads", lanes, first.walks, headsOf(first, roles))
@@ -119,15 +124,23 @@ func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 	for _, role := range roles[:fresh] {
 		cursors[role] = keepEnded(t, harness.client, role, cursors[role])
 	}
+	through, end := sweep.through, streamLastSeq(t, harness.client)
 	second := pass()
 	freshHeads, otherHeads := headsOf(second, roles[:fresh]), headsOf(second, roles[fresh:])
 	t.Logf("the pass after %d lanes took one more ended copy each sent %d bound reads, %d kept-prefix reads, %d head and cursor reads of those lanes and %d of the other %d", fresh, second.walkBounds, second.walks, freshHeads, otherHeads, lanes-fresh)
-	if second.walkBounds != 1 || second.walks != 2*fresh+1 || second.readBacks != 2 || otherHeads != 0 {
-		t.Fatalf("the pass sent %d bound reads, %d kept-prefix reads, %d exact reads and %d head and cursor reads of the %d other lanes; want one bound read, %d kept-prefix reads (each fresh lane's copy and the cursor its end wrote, and the state the first pass recorded, all stored since the last pass read through), two exact reads (the message the last pass read through and the message this pass reads through; the sweep holds no copy, so it reads back nothing else) and no other lane reads",
-			second.walkBounds, second.walks, second.readBacks, otherHeads, lanes-fresh, 2*fresh+1)
+	var want []uint64
+	for seq := through + 1; seq <= end; seq++ {
+		want = append(want, seq)
 	}
-	if first.readBacks != 1 {
-		t.Fatalf("the first pass sent %d exact reads, want one, of the message its walk reads through: it had no start to read back", first.readBacks)
+	if starts := searchesOf(second.nexts, bus.KeptTopicPrefix+">"); second.walkBounds != 1 || second.walks != 2*fresh+1 || len(want) != 2*fresh+1 || !slices.Equal(starts, want) || second.readBacks != 2 || !slices.Equal(numbered(second), []uint64{through, end}) || otherHeads != 0 {
+		t.Fatalf("the pass sent %d bound reads, %d kept-prefix reads from %v, %d exact reads at %v and %d head and cursor reads of the %d other lanes; want one bound read, %d kept-prefix reads from %v (each fresh lane's copy and the cursor its end wrote, and the state the first pass recorded, all stored since the last pass read through), two exact reads, at %d and %d (the message the last pass read through and the message this pass reads through; the sweep holds no copy, so it reads back nothing else) and no other lane reads",
+			second.walkBounds, second.walks, starts, second.readBacks, numbered(second), otherHeads, lanes-fresh, 2*fresh+1, want, through, end)
+	}
+	if second.leaders != 0 {
+		t.Fatalf("the pass asked %d times who leads the stream, want none: the answer that lists the newest kept message says it", second.leaders)
+	}
+	if first.readBacks != 1 || !slices.Equal(numbered(first), []uint64{through}) {
+		t.Fatalf("the first pass sent %d exact reads, at %v, want one, of the message its walk reads through, at %d: it had no start to read back", first.readBacks, numbered(first), through)
 	}
 	if freshHeads < 2*fresh {
 		t.Fatalf("the pass after %d lanes took one more copy each read those lanes' heads and cursors %d times, want each lane's head and cursor at least once (%d)", fresh, freshHeads, 2*fresh)

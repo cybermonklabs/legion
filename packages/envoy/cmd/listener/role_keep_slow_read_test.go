@@ -56,7 +56,7 @@ func TestASlowReadBySubjectOfAKeptLaneIsLoggedWithItsSubjectAndStart(t *testing.
 				if err != nil {
 					t.Fatal(err)
 				}
-				stored, err := cfg.client.StoredMessageAt(ctx, last)
+				stored, err := cfg.client.StoredMessageAtInTurn(ctx, last)
 				if err != nil {
 					t.Fatal(err)
 				}

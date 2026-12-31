@@ -300,7 +300,7 @@ func TestADrainsFindingSurvivesAWalkThatMovedPastThePublishedState(t *testing.T)
 		t.Fatalf("after the first pass the stretch is %+v (open %v), want it to start at %d", open, ok, copies[0]+1)
 	}
 
-	stored, err := harness.client.StoredMessageAt(ctx, copies[1])
+	stored, err := harness.client.StoredMessageAtInTurn(ctx, copies[1])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +308,7 @@ func TestADrainsFindingSurvivesAWalkThatMovedPastThePublishedState(t *testing.T)
 
 	other := keepUnended(t, harness.client, role+"-other")
 	keepUnended(t, harness.client, role+"-other")
-	read, err := harness.client.StoredMessageAt(ctx, other)
+	read, err := harness.client.StoredMessageAtInTurn(ctx, other)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ func TestAPassTakesWhatADrainFoundInALaneJustBeforeItReadsThatLane(t *testing.T)
 					t.Fatalf("after the first pass role %s's stretch is %+v (open %v), want it to start at %d", lane.role, open, ok, first+1)
 				}
 			}
-			found, err := harness.client.StoredMessageAt(ctx, copiesB[1])
+			found, err := harness.client.StoredMessageAtInTurn(ctx, copiesB[1])
 			if err != nil {
 				t.Fatal(err)
 			}

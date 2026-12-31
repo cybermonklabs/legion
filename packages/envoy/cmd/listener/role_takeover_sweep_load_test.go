@@ -39,6 +39,7 @@ type takeoverReads struct {
 	mailReads          map[string]int
 	heads              map[string]int
 	nexts              []nextRead
+	sequences          []uint64
 }
 
 type nextRead struct {
@@ -130,6 +131,9 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 				reads.laneReads++
 			}
 			continue
+		}
+		if named == "" {
+			reads.sequences = append(reads.sequences, read.Seq)
 		}
 		switch {
 		case read.Seq > 0 && strings.HasPrefix(read.Next, "notifications.agent."):

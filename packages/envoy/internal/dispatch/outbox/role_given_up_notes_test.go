@@ -39,7 +39,7 @@ func storeGivenUpNaming(t *testing.T, rig *roleRig, role, keepFor, reason, strea
 		if err != nil {
 			t.Fatalf("store a message of the stretch: %v", err)
 		}
-		if stored[i], err = rig.client.StoredMessageAt(ctx, ack.Sequence); err != nil {
+		if stored[i], err = rig.client.StoredMessageAtInTurn(ctx, ack.Sequence); err != nil {
 			t.Fatalf("read back the message at %d: %v", ack.Sequence, err)
 		}
 		time.Sleep(1100 * time.Millisecond)

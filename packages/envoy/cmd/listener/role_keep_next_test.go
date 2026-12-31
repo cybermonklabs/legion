@@ -184,15 +184,20 @@ func TestAClaimReadsTheCopiesTheSweepSawWaitWithNoWalk(t *testing.T) {
 		t.Fatal("the claim's drain did not let go of the role")
 	}
 	release()
-	sent := wire.count(client)
-	for _, start := range searchesOf(sent.nexts, bus.KeptTopicPrefix+">") {
-		if !slices.Contains(seen, start) {
-			t.Errorf("the claim read the kept messages from %d, want only the end the sweep read through and the two copies, at %v: the sweep had seen each waiting copy", start, seen)
+	reads := wire.count(client)
+	for _, read := range reads.nexts {
+		if bus.SubjectContains(bus.KeptTopicPrefix+">", read.filter) {
+			t.Errorf("the claim searched %s from %d, want no search: the sweep had seen each waiting copy", read.filter, read.seq)
 		}
 	}
+	slices.Sort(seen)
+	slices.Sort(reads.sequences)
+	if read, want := slices.Compact(reads.sequences), slices.Compact(seen); !slices.Equal(read, want) {
+		t.Errorf("the claim read the messages at %v, want only the end the sweep read through and the two copies, at %v", read, want)
+	}
 	// #13421's drain asks who leads at each read of the sweep's index (nextKeptCopy), the read that finds the lane's end too.
-	if sent.leaders != len(keys)+1 {
-		t.Errorf("the claim asked %d times who leads the stream for %d copies, want once for each copy and once at the lane's end", sent.leaders, len(keys))
+	if reads.leaders != len(keys)+1 {
+		t.Errorf("the claim asked %d times who leads the stream for %d copies, want once for each copy and once at the lane's end", reads.leaders, len(keys))
 	}
 }
 
@@ -345,7 +350,7 @@ func TestACopyALeaderCannotReadKeepsTheCursorBeforeItUntilALeaderThatCanReadLead
 			if early := rig.forwardsSoFar(); !slices.Equal(named, []uint64{firstSeq, secondSeq}) || len(early) != 0 {
 				t.Fatalf("UNKNOWN: two passes left the index naming %v and forwarded %v, want the copies at %d and %d named and nothing forwarded before a holder claims the role", named, early, firstSeq, secondSeq)
 			}
-			firstAt, err := client.StoredMessageAt(ctx, firstSeq)
+			firstAt, err := client.StoredMessageAtInTurn(ctx, firstSeq)
 			if err != nil {
 				t.Fatalf("read the copy at %d: %v", firstSeq, err)
 			}
@@ -378,7 +383,7 @@ func TestACopyALeaderCannotReadKeepsTheCursorBeforeItUntilALeaderThatCanReadLead
 						ends = append(ends, start.Through)
 					}
 					for _, seq := range ends {
-						at, err := client.StoredMessageAt(ctx, seq)
+						at, err := client.StoredMessageAtInTurn(ctx, seq)
 						if err != nil {
 							t.Fatalf("read the end at %d: %v", seq, err)
 						}
@@ -389,7 +394,7 @@ func TestACopyALeaderCannotReadKeepsTheCursorBeforeItUntilALeaderThatCanReadLead
 					if err != nil || recordSeq <= secondSeq {
 						t.Fatalf("UNKNOWN: the sweep's record is at %d (%v), want past the role's copies at %d and %d", recordSeq, err, firstSeq, secondSeq)
 					}
-					at, err := client.StoredMessageAt(ctx, recordSeq)
+					at, err := client.StoredMessageAtInTurn(ctx, recordSeq)
 					if err != nil {
 						t.Fatalf("read the sweep's record at %d: %v", recordSeq, err)
 					}
@@ -404,7 +409,7 @@ func TestACopyALeaderCannotReadKeepsTheCursorBeforeItUntilALeaderThatCanReadLead
 				cluster.AwaitStreamStored(t, "$G", bus.Stream, 3, newest)
 				cluster.MoveStreamLeader(t, bus.Stream, damaged)
 				for _, seq := range unread {
-					if _, err := client.StoredMessageAt(ctx, seq); !errors.Is(err, natsgo.ErrMsgNotFound) {
+					if _, err := client.StoredMessageAtInTurn(ctx, seq); !errors.Is(err, natsgo.ErrMsgNotFound) {
 						t.Fatalf("UNKNOWN: under the leader with the damaged disk a read at %d answered %v, want no message: the damage did not take", seq, err)
 					}
 				}

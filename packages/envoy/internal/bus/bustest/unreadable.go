@@ -121,12 +121,17 @@ func (u *UnreadableReads) Fail(kind ReadKind, subject string, reads int) {
 	u.faults[unreadableRead{kind: kind, subject: subject}] = reads
 }
 
-// FailSequence makes exact reads of seq alone answer "no message found"; a negative count lasts
-// until Heal.
-func (u *UnreadableReads) FailSequence(seq uint64, reads int) {
+// FailAt is Fail for the reads by stream sequence seq alone.
+func (u *UnreadableReads) FailAt(seq uint64, reads int) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.faults[unreadableRead{kind: SequenceRead, seq: seq}] = reads
+}
+
+// FailSequence is FailAt: it makes exact reads of seq alone answer "no message found"; a negative
+// count lasts until Heal.
+func (u *UnreadableReads) FailSequence(seq uint64, reads int) {
+	u.FailAt(seq, reads)
 }
 
 // FailNextFrom makes reads of the next message on subject that start at or past from answer "no
@@ -165,6 +170,23 @@ func (u *UnreadableReads) Reads() []StoredRead {
 	return slices.Clone(u.reads)
 }
 
+// RequireNoSearch fails t unless every read sent through u was of one message at its place: at a
+// sequence, the newest on a subject, or the first of the whole stream. nats-server crosses blocks for
+// any other, with every publish waiting.
+func (u *UnreadableReads) RequireNoSearch(t testing.TB) {
+	t.Helper()
+	sent := u.Reads()
+	if len(sent) == 0 {
+		t.Fatal("the relay saw no stored-message read")
+	}
+	for _, read := range sent {
+		first := read.Kind == NextRead && read.Subject == ">" && read.Seq <= 1
+		if (read.Kind == NextRead || read.Kind == SinceRead) && !first {
+			t.Errorf("a read at a known sequence asked the server for the first message on %s from %d on, which holds the stream while it searches", read.Subject, read.Seq)
+		}
+	}
+}
+
 func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 	var request struct {
 		Seq       uint64     `json:"seq,omitempty"`
@@ -188,16 +210,15 @@ func (u *UnreadableReads) rewrite(data []byte) ([]byte, error) {
 		read.Kind = StartRead
 	}
 	u.mu.Lock()
-	key := unreadableRead{kind: read.Kind, subject: read.Subject}
-	if left, ok := u.faults[key]; (!ok || left == 0) && read.Kind == SequenceRead {
-		key.seq = read.Seq
-	}
-	if left, ok := u.faults[key]; ok && left != 0 {
-		read.Unread = true
-		if left > 0 {
-			u.faults[key] = left - 1
+	for _, key := range []unreadableRead{{kind: read.Kind, subject: read.Subject}, {kind: read.Kind, subject: read.Subject, seq: read.Seq}} {
+		if left := u.faults[key]; left != 0 && !read.Unread {
+			read.Unread = true
+			if left > 0 {
+				u.faults[key] = left - 1
+			}
 		}
-	} else if fault, ok := u.nextFrom[read.Subject]; ok && read.Kind == NextRead && read.Seq >= fault.from && fault.reads != 0 {
+	}
+	if fault, ok := u.nextFrom[read.Subject]; ok && !read.Unread && read.Kind == NextRead && read.Seq >= fault.from && fault.reads != 0 {
 		read.Unread = true
 		if fault.reads > 0 {
 			fault.reads--

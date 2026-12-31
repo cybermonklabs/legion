@@ -87,7 +87,7 @@ func TestAnUnusableRecordFallsBackToSeeding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stored, err := harness.client.StoredMessageAt(ctx, held)
+			stored, err := harness.client.StoredMessageAtInTurn(ctx, held)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -238,7 +238,7 @@ func TestAnAdoptedRecordBelowTheFloorListsTheLanesAndDoesNotWalkFromItsThrough(t
 			if err != nil {
 				t.Fatal(err)
 			}
-			stored, err := client.StoredMessageAt(ctx, stuck)
+			stored, err := client.StoredMessageAtInTurn(ctx, stuck)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -388,7 +388,7 @@ func publishIndexNaming(t *testing.T, cfg listenerDeliveryHandlerConfig, lane ke
 	if err != nil {
 		t.Fatalf("read the stream's position: %v", err)
 	}
-	end, err := client.StoredMessageAt(ctx, last)
+	end, err := client.StoredMessageAtInTurn(ctx, last)
 	if err != nil {
 		t.Fatalf("read the newest message at %d: %v", last, err)
 	}
@@ -398,7 +398,7 @@ func publishIndexNaming(t *testing.T, cfg listenerDeliveryHandlerConfig, lane ke
 	}
 	var walk keptCopyWalk
 	for _, seq := range seqs {
-		stored, err := client.StoredMessageAt(ctx, seq)
+		stored, err := client.StoredMessageAtInTurn(ctx, seq)
 		if err != nil {
 			t.Fatalf("read the copy at %d: %v", seq, err)
 		}
@@ -548,11 +548,11 @@ func TestACopyAFormerLeaderPassedOverIsDeliveredBeforeTheCopyItsIndexNames(t *te
 			if err != nil {
 				t.Fatalf("read the stream's position: %v", err)
 			}
-			namedAt, err := client.StoredMessageAt(ctx, second)
+			namedAt, err := client.StoredMessageAtInTurn(ctx, second)
 			if err != nil {
 				t.Fatalf("read the named copy at %d: %v", second, err)
 			}
-			end, err := client.StoredMessageAt(ctx, last)
+			end, err := client.StoredMessageAtInTurn(ctx, last)
 			if err != nil {
 				t.Fatalf("read the newest message at %d: %v", last, err)
 			}
@@ -626,7 +626,7 @@ func TestANamedCopyIsReadAtItsSequenceAloneAndGivenUpOnlyOnceItLeft(t *testing.T
 			if row.former {
 				restOnFormerLeader(rig.cfg.keptIndex)
 			}
-			namedAt, err := client.StoredMessageAt(ctx, namedSeq)
+			namedAt, err := client.StoredMessageAtInTurn(ctx, namedSeq)
 			if err != nil {
 				t.Fatalf("read the named copy at %d: %v", namedSeq, err)
 			}
@@ -713,7 +713,7 @@ func TestACarriedCopyGivesWayToAFreshReadAndGoesWhenTheStreamWentBack(t *testing
 			}
 			read := func(seq uint64) bus.StoredMessage {
 				t.Helper()
-				stored, err := client.StoredMessageAt(ctx, seq)
+				stored, err := client.StoredMessageAtInTurn(ctx, seq)
 				if err != nil {
 					t.Fatalf("read the message at %d: %v", seq, err)
 				}
@@ -797,7 +797,7 @@ func TestACopyOfTheLaneAtANamedSequenceIsTheLanesNextCopy(t *testing.T) {
 			}
 			read := func(seq uint64) bus.StoredMessage {
 				t.Helper()
-				stored, err := client.StoredMessageAt(ctx, seq)
+				stored, err := client.StoredMessageAtInTurn(ctx, seq)
 				if err != nil {
 					t.Fatalf("read the message at %d: %v", seq, err)
 				}
@@ -872,7 +872,7 @@ func TestAGoneCarriedEndDropsNoNameARecordGives(t *testing.T) {
 			}
 			read := func(seq uint64) bus.StoredMessage {
 				t.Helper()
-				stored, err := client.StoredMessageAt(ctx, seq)
+				stored, err := client.StoredMessageAtInTurn(ctx, seq)
 				if err != nil {
 					t.Fatalf("read the message at %d: %v", seq, err)
 				}
@@ -1027,7 +1027,7 @@ func TestAFormerLeadersSearchProgressDoesNotCloseAStretchOfTheNextLeadersRecord(
 			}
 			read := func(seq uint64) bus.StoredMessage {
 				t.Helper()
-				stored, err := client.StoredMessageAt(ctx, seq)
+				stored, err := client.StoredMessageAtInTurn(ctx, seq)
 				if err != nil {
 					t.Fatalf("read the message at %d: %v", seq, err)
 				}
@@ -1611,7 +1611,7 @@ func TestAFirstPassWithNoRecordGivesUpNoStuckCopyBehindBlocksItCannotRead(t *tes
 	t.Run("control: the stuck copies read at their sequences, and a read of the kept prefix from past the first block's kept messages does not reach them", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		for _, held := range []laneCopy{stuckNotice, stuckLetter} {
-			if stored, err := client.StoredMessageAt(ctx, held.sequence); err != nil || stored.Sequence != held.sequence {
+			if stored, err := client.StoredMessageAtInTurn(ctx, held.sequence); err != nil || stored.Sequence != held.sequence {
 				t.Fatalf("read the stuck copy at %d: %+v, %v; want it, from the last block, which is not closed", held.sequence, stored, err)
 			}
 		}

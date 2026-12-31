@@ -1,4 +1,5 @@
 import {
+  ASK_BLOCK_FORM,
   CHECK_WRITE_RULES,
   type DispatchToolSpec,
   DOC_EDIT_ANCHOR_PLACEMENT_RULE,
@@ -31,6 +32,7 @@ export function dispatch_doc_edit() {
       "Use delete_row or delete_column with a table ID and zero-based index from dispatch doc-read --blocks. " +
       "The table keeps its ID. Dispatch refuses removal of cells with open asks or unresolved comments. Resolve them first. " +
       "Dispatch refuses removal or retyping of open ask blocks. A session without the person scope also gets ANSWERED_ASK_KEPT for an answered block. Keep the answer in the document.\n\n" +
+      `${ASK_BLOCK_FORM}\n\n` +
       "Each operation sees the previous operations' changes. A block delete removes its original descendants but keeps blocks inserted or moved there earlier in the batch. " +
       "If the block field names a block deleted earlier by ID, INVALID_OP identifies that delete. Reorder only if that still makes the intended edit. " +
       "Other missing targets get TARGET_NOT_FOUND, including anchors or text removed earlier in the batch. Nothing was written. Fix the batch before retrying.\n\n" +

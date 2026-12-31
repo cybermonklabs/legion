@@ -85,6 +85,34 @@ func SessionOwnerRows(t *testing.T, database *store.Store) map[string]bool {
 	return held
 }
 
+// AgentSessionRows is each row of agent_sessions as a digest, by its session.
+func AgentSessionRows(t *testing.T, database *store.Store) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select id, md5(s::text) from agent_sessions s`)
+	if err != nil {
+		t.Fatalf("read agent_sessions: %v", err)
+	}
+	held := map[string]string{}
+	var id, row string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &row}, func() error { held[id] = row; return nil }); err != nil {
+		t.Fatalf("read agent_sessions: %v", err)
+	}
+	return held
+}
+
+// AllowTheUseOf takes agent_sessions out of both fingerprints where no row but writer's changed: Dispatch records the use
+// of a request's own session before it judges the request, so a refused request keeps that record.
+func AllowTheUseOf(writer string, before, after, sessionsBefore, sessionsAfter map[string]string) {
+	ofWriter := func(id, _ string) bool { return id == writer }
+	othersBefore, othersAfter := maps.Clone(sessionsBefore), maps.Clone(sessionsAfter)
+	maps.DeleteFunc(othersBefore, ofWriter)
+	maps.DeleteFunc(othersAfter, ofWriter)
+	if maps.Equal(othersBefore, othersAfter) {
+		delete(before, "agent_sessions")
+		delete(after, "agent_sessions")
+	}
+}
+
 func RefusedWriteProblems(before, after map[string]string, proofsBefore, proofsAfter map[DpopProof]bool, ownersBefore, ownersAfter map[string]bool, proof DpopProof, carried bool, wantTie string) []string {
 	var problems []string
 	for _, table := range slices.Sorted(maps.Keys(after)) {

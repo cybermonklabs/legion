@@ -51,7 +51,7 @@ func TestReadFloorBoundsTheReadsByTimeAndByBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	afterGap, err := client.StoredMessageAt(ctx, stored[1])
+	afterGap, err := client.StoredMessageAtInTurn(ctx, stored[1])
 	if err != nil {
 		t.Fatal(err)
 	}

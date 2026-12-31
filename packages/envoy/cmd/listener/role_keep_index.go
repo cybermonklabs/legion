@@ -291,7 +291,7 @@ func storedAtGone(ctx context.Context, client *bus.Client, seq uint64, at time.T
 	if seq == 0 {
 		return true, nil
 	}
-	stored, err := client.StoredMessageAt(ctx, seq)
+	stored, err := client.StoredMessageAtInTurn(ctx, seq)
 	switch {
 	case err == nil:
 		return !stored.Time.Equal(at), nil
@@ -561,7 +561,7 @@ func (e *keptCopyUnread) Error() string {
 // leader's disk as for one that left. Then the copy is unread (keptCopyUnread), and the drain waits
 // at it until a leader reads it or it ends.
 func readNamedKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string, lane keptLane, named walkedKeptCopy, cover keptCover) (keptNext, error) {
-	stored, err := cfg.client.StoredMessageAt(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role), named.seq)
+	stored, err := cfg.client.StoredMessageAtInTurn(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role), named.seq)
 	missing := &keptGap{stream: stream, start: named.seq, to: named.seq, reason: bus.KeptGivenUpMissing, cover: cover}
 	switch {
 	case err == nil && stored.Subject == lane.subject():

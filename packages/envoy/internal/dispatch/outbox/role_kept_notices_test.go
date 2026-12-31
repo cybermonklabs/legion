@@ -99,7 +99,7 @@ func fillerAt(t *testing.T, rig *roleRig) bus.StoredMessage {
 	if err != nil {
 		t.Fatalf("store a filler message: %v", err)
 	}
-	stored, err := rig.client.StoredMessageAt(context.Background(), ack.Sequence)
+	stored, err := rig.client.StoredMessageAtInTurn(context.Background(), ack.Sequence)
 	if err != nil {
 		t.Fatalf("read back the filler at %d: %v", ack.Sequence, err)
 	}
@@ -856,11 +856,11 @@ type expiryCopyReadFault struct {
 	sequence uint64
 }
 
-func (r *expiryCopyReadFault) ReadStoredMessageAt(ctx context.Context, sequence uint64) (bus.StoredMessage, error) {
+func (r *expiryCopyReadFault) StoredMessageAt(ctx context.Context, subject string, sequence uint64) (bus.StoredMessage, error) {
 	if r.sequence != 0 && sequence == r.sequence {
 		return bus.StoredMessage{}, context.DeadlineExceeded
 	}
-	return r.KeptLaneReader.ReadStoredMessageAt(ctx, sequence)
+	return r.KeptLaneReader.StoredMessageAt(ctx, subject, sequence)
 }
 
 func requireExpiryCopyReadError(t *testing.T, records []slog.Record, subject string) {

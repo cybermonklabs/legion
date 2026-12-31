@@ -89,14 +89,6 @@ type gatedLanes struct {
 	gate    *passGate
 }
 
-func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (stored envoybustest.StoredMessage, err error) {
-	err = g.gated(ctx, subject, func() error {
-		stored, err = g.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
-		return err
-	})
-	return stored, err
-}
-
 func (g gatedLanes) NextKeptMessage(ctx context.Context, subject string, after uint64, searched envoybustest.KeptSearch) (stored envoybustest.StoredMessage, crossed envoybustest.KeptSearch, err error) {
 	crossed = searched
 	err = g.gated(ctx, subject, func() error {
@@ -131,14 +123,14 @@ func (g gatedLanes) TakeKeptNotices(ctx context.Context, max int) (_ []bus.CIMes
 	return g.KeptLaneReader.TakeKeptNotices(ctx, max)
 }
 
-func (g gatedLanes) ReadStoredMessageAt(ctx context.Context, seq uint64) (_ envoybustest.StoredMessage, err error) {
+func (g gatedLanes) StoredMessageAt(ctx context.Context, subject string, seq uint64) (_ envoybustest.StoredMessage, err error) {
 	if g.call == gateStoredAt && g.gate.takes() {
 		defer func() { g.gate.ended <- err }()
 		if err := g.gate.wait(ctx); err != nil {
 			return envoybustest.StoredMessage{}, err
 		}
 	}
-	return g.KeptLaneReader.ReadStoredMessageAt(ctx, seq)
+	return g.KeptLaneReader.StoredMessageAt(ctx, subject, seq)
 }
 
 type gatedClaims struct {

@@ -156,16 +156,16 @@ func warnRetiredSettings(env settingValues) {
 	}
 }
 
-func refuseBlankFileSettings(env settingValues) error {
-	if blank := blankFileSettings(env); len(blank) > 0 {
+func refuseBlankFileSettings(env settingValues, rows []setting) *settingFileError {
+	if blank := blankFileSettings(env, rows); len(blank) > 0 {
 		return blankFileSetting(blank[0])
 	}
 	return nil
 }
 
-func blankFileSettings(env settingValues) []string {
+func blankFileSettings(env settingValues, rows []setting) []string {
 	var blank []string
-	for _, row := range settings() {
+	for _, row := range rows {
 		names := []string{row.Name}
 		switch {
 		case row.File:
@@ -174,7 +174,7 @@ func blankFileSettings(env settingValues) []string {
 			continue
 		}
 		for _, name := range names {
-			if value, set := env.lookup(name); set && strings.TrimSpace(value) == "" {
+			if env.blank(name) {
 				blank = append(blank, name)
 			}
 		}
@@ -182,7 +182,7 @@ func blankFileSettings(env settingValues) []string {
 	return blank
 }
 
-func blankFileSetting(name string) error {
+func blankFileSetting(name string) *settingFileError {
 	return &settingFileError{name, "empty", fmt.Errorf("%s is set but empty", name)}
 }
 
@@ -251,6 +251,7 @@ var testSettingNames = []string{
 	"DISPATCH_TEST_POOL_BUDGET",
 	"DISPATCH_TEST_POOL_IDLE",
 	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT",
+	"DISPATCH_TEST_BOOT_PROBE_TIMEOUT",
 	"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT",
 	"DISPATCH_TEST_CI_RECONCILE_AT_START",
 	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY",
@@ -355,7 +356,12 @@ func (values settingValues) get(name string) string {
 	return value
 }
 
-func fileSetting(env settingValues, name string) (value, variable string, err error) {
+func (values settingValues) blank(name string) bool {
+	value, set := values.lookup(name)
+	return set && strings.TrimSpace(value) == ""
+}
+
+func fileSetting(env settingValues, name string) (value, variable string, err *settingFileError) {
 	fileVariable := name + "_FILE"
 	if path := strings.TrimSpace(env.get(fileVariable)); path != "" {
 		data, err := os.ReadFile(path)
