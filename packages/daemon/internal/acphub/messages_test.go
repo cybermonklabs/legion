@@ -55,22 +55,34 @@ func TestWhoMayWriteAMessage(t *testing.T) {
 		"a connection for many, by nobody that it can say": {"", "write", "m-81", "", 0, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, method := range []string{legionacp.MethodSteering, acp.AgentMethodSessionPrompt} {
+			for _, method := range []string{legionacp.MethodSteering, acp.AgentMethodSessionPrompt, legionacp.MethodShell} {
 				synctest.Test(t, func(t *testing.T) {
 					r := opened(t)
 					r.agent.end = make(chan struct{})
 					close(r.agent.end)
 					c := r.joinAs(tc.person, tc.access)
-					answer := c.answer(c.ask(method, written(tc.message, tc.writer)))
+					params := written(tc.message, tc.writer)
+					if method == legionacp.MethodShell {
+						delete(params, "prompt")
+						params["command"] = "git status"
+					}
+					answer := c.answer(c.ask(method, params))
 					if tc.code != 0 {
-						if answer.Error == nil || answer.Error.Code != tc.code || len(r.agent.messages) != 0 {
+						if answer.Error == nil || answer.Error.Code != tc.code || len(r.agent.messages)+len(r.agent.commands) != 0 {
 							t.Fatalf("%s answered %s and the error %v, with %d messages at the agent; want the error %d", method, answer.Result, answer.Error, len(r.agent.messages), tc.code)
 						}
 						return
 					}
-					want := map[string]string{legionacp.MethodSteering: `{"outcome":"injected"}`, acp.AgentMethodSessionPrompt: `{"stopReason":"cancelled"}`}[method]
+					want := map[string]string{legionacp.MethodSteering: `{"outcome":"injected"}`, acp.AgentMethodSessionPrompt: `{"stopReason":"cancelled"}`,
+						legionacp.MethodShell: `{"output":"On branch main","exitCode":0,"ended":"exit"}`}[method]
 					if string(answer.Result) != want {
 						t.Fatalf("%s answered %s and the error %v, want %s", method, answer.Result, answer.Error, want)
+					}
+					if method == legionacp.MethodShell {
+						if got := r.agent.commands; !slices.Equal(got, []acphub.Command{{ID: "m-81", Actor: tc.by, Line: "git status"}}) {
+							t.Fatalf("the agent got %+v, want m-81 by %q", got, tc.by)
+						}
+						return
 					}
 					if got := r.agent.messages; len(got) != 1 || got[0].ID != "m-81" || got[0].Actor != tc.by || len(got[0].Blocks) != 1 || got[0].Blocks[0].Text.Text != "Use main." {
 						t.Fatalf("the agent got %+v, want m-81 by %q", got, tc.by)
@@ -86,6 +98,16 @@ func TestNobodyJoinsAsLegion(t *testing.T) {
 		refusal := opened(t).connect().refused(legionacp.MethodAttach, joiningAs(legionacp.ActorLegion))
 		if refusal.Code != -32602 {
 			t.Fatalf("a join in Legion's name got the error %v, want -32602", refusal)
+		}
+	})
+}
+
+func TestARequestWithoutACommandRunsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		refusal := r.joinAs(ana, "write").refused(legionacp.MethodShell, written("m-81", ""))
+		if refusal.Code != -32602 || len(r.agent.commands) != 0 {
+			t.Fatalf("a request without a command got the error %v and ran %+v, want -32602 and nothing", refusal, r.agent.commands)
 		}
 	})
 }
@@ -193,4 +215,64 @@ func TestAStopComesDuringTheTurnOfALargeMessage(t *testing.T) {
 			t.Fatalf("the message got the error %v", answer.Error)
 		}
 	})
+}
+
+func TestTheLinesOfAShellCommand(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := opened(t)
+		watcher, joined := r.join("watch")
+		command := acphub.Command{ID: "m-82", Actor: ana, Line: "false"}
+		r.hub.ShellStarted(command)
+		r.hub.ShellEnded(command, legionacp.ShellResult{ExitCode: new(1), Ended: legionacp.ShellExit})
+		r.hub.ShellEnded(acphub.Command{ID: "m-83", Line: "make"}, legionacp.ShellResult{Ended: legionacp.ShellUnknown})
+		for _, want := range []string{
+			`{"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"},"command":"false","messageId":"m-82","sessionUpdate":"_shell_started"}`,
+			`{"_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"},"command":"false","ended":"exit","exitCode":1,"messageId":"m-82","output":"","sessionUpdate":"_shell_ended"}`,
+			`{"command":"make","ended":"unknown","messageId":"m-83","output":"","sessionUpdate":"_shell_ended"}`,
+		} {
+			if got := updateOf(t, watcher.next().Params); got != want {
+				t.Errorf("the line is %s, want %s", got, want)
+			}
+		}
+		if _, now := r.join("watch"); len(now.Meta.State) != len(joined.Meta.State) {
+			t.Errorf("a join says that a command still holds: %s", now.Meta.State)
+		}
+	})
+}
+
+func TestWhoMayChangeASetting(t *testing.T) {
+	for name, tc := range map[string]struct {
+		person, access, writer string
+		code                   int
+	}{
+		"a person":                        {ana, "write", "", 0},
+		"a person in the name of another": {ana, "write", ben, -32602},
+		"a person who only watches":       {ana, "watch", "", legionacp.CodeNotAuthorized},
+		"a connection for many":           {"", "write", ben, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := opened(t)
+				c := r.joinAs(tc.person, tc.access)
+				meta := map[string]any{}
+				if tc.writer != "" {
+					meta[legionacp.KeyActingFor] = tc.writer
+				}
+				option := c.answer(c.ask(acp.AgentMethodSessionSetConfigOption, map[string]any{"sessionId": session, "configId": "model", "value": "opus", "_meta": meta}))
+				mode := c.answer(c.ask(acp.AgentMethodSessionSetMode, map[string]any{"sessionId": session, "modeId": "default", "_meta": meta}))
+				if tc.code != 0 {
+					if option.Error == nil || option.Error.Code != tc.code || mode.Error == nil || mode.Error.Code != tc.code || len(r.agent.changes) != 0 {
+						t.Fatalf("the errors are %v and %v and the changes %q, want the error %d", option.Error, mode.Error, r.agent.changes, tc.code)
+					}
+					return
+				}
+				if want := `{"configOptions":[{"currentValue":"opus","id":"model","name":"Model","options":[],"type":"select"}]}`; string(option.Result) != want || string(mode.Result) != "{}" {
+					t.Fatalf("the answers are %s (%v) and %s (%v), want %s and {}", option.Result, option.Error, mode.Result, mode.Error, want)
+				}
+				if want := []string{"model=opus", "mode default"}; !slices.Equal(r.agent.changes, want) {
+					t.Fatalf("the agent got the changes %q, want %q", r.agent.changes, want)
+				}
+			})
+		})
+	}
 }

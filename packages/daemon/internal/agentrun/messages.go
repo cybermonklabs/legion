@@ -52,7 +52,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			}
 			a.mu.Unlock()
 			return answer, nil
-		case t == nil || t.stopped || t.ending != nil || !t.sent && t.kind != journal.KindProgram:
+		case t == nil || a.rewinding || t.stopped || t.ending != nil || !t.sent && t.kind != journal.KindProgram:
 			a.mu.Unlock()
 			if refusal := await(ctx, changed); refusal != nil {
 				return answer, refusal
@@ -67,12 +67,14 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			return answer, internal(err)
 		}
 		a.messages[m.ID] = &message{actor: m.Actor, turn: t, going: true, steered: true}
+		a.steering++
 		session := a.session
 		a.mu.Unlock()
 
 		err := session.Steer(a.life, m.Blocks, nil)
 		took := err == nil || errors.Is(err, acpclient.ErrSteerStartedTurn)
 		a.mu.Lock()
+		a.steering--
 		if took {
 			a.messages[m.ID].going = false
 			a.released(t, m.ID)
@@ -170,6 +172,9 @@ func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.Request
 		case a.closing || a.session == nil:
 			a.mu.Unlock()
 			return false, acp.NewInternalError(map[string]string{"reason": legionacp.ErrSessionEnded})
+		case saved.TakenBack:
+			a.mu.Unlock()
+			return false, acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonTakenBack})
 		case saved.State == journal.MessageStarted:
 			if !looked {
 				a.hub.MessageState(m.ID, legionacp.MessageSaved)
@@ -203,7 +208,7 @@ func (r *runner) watchMessage(t *turn, m acphub.Message) {
 	sought := Sought{Blocks: m.Blocks, Since: r.journal.Message(m.ID).Window.Since}
 	late := 0
 	for wait := firstLook; ; {
-		over := !t.runs()
+		over := r.over(t)
 		shown, read := r.shows(t.conversation, sought)
 		if shown && r.prove(t.id, written{Conversation: t.conversation, Delivery: m.ID, Actor: m.Actor}, sought) {
 			return
@@ -251,8 +256,10 @@ func (r *runner) turnEnds(within time.Duration) bool {
 func (r *runner) settleMessage(t *turn, m acphub.Message, read bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	switch {
-	case r.journal.Message(m.ID).Dropped:
+	switch message := r.journal.Message(m.ID); {
+	case message.State == journal.MessageStarted:
+		return true
+	case message.Dropped:
 		r.forgetMessage(t, m.ID, read)
 		return true
 	case !read || !r.free() || r.owes():

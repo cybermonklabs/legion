@@ -233,7 +233,7 @@ func (r *runner) insert(ctx context.Context) {
 // nextItem moves each item as far as it goes under r.mu, and gives the first step that must be done
 // without r.mu, or nil when no item can move now.
 func (r *runner) nextItem() func() {
-	if r.session == nil || r.closing {
+	if r.session == nil || r.closing || r.rewinding {
 		return nil
 	}
 	items := slices.Clone(r.items)
@@ -259,6 +259,7 @@ func (r *runner) nextItem() func() {
 			return func() { r.startFor(it) }
 		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped:
 			session := r.session
+			r.steering++
 			return func() { r.steer(it, t, session) }
 		}
 	}
@@ -300,6 +301,8 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	err := session.Steer(r.life, it.blocks, nil)
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.steering--
+	r.notify()
 	inside := !errors.Is(err, acpclient.ErrSteerStartedTurn)
 	switch {
 	case errors.Is(err, acpclient.ErrIdle), errors.Is(err, acpclient.ErrNoSteering), errors.Is(err, acpclient.ErrSteerRefused):
@@ -316,6 +319,9 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
 	r.hub.Message(acphub.Message{ID: it.id, Actor: legionacp.ActorLegion, Blocks: it.blocks})
 	r.seek(it, func() bool {
+		if r.journal.Message(it.id).TakenBack {
+			return true
+		}
 		over := !t.runs()
 		shown, read := r.shows(t.conversation, sought)
 		if shown || over && it.quiet && t.answered() {

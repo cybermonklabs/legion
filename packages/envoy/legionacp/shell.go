@@ -15,18 +15,10 @@ const (
 	ShellLongest    = 120 * time.Second
 )
 
-// ShellEnded says how a person's shell command ended. The answer to _session/shell and the line
-// _shell_ended carry it. Ended is "exit", "limit", "closing" or "unknown".
-type ShellEnded struct {
-	Output   string `json:"output"`
-	ExitCode *int   `json:"exitCode"`
-	Ended    string `json:"ended"`
-}
-
 // Report is the text that answers the person who wrote line. Dispatch joins it to the command's line in
 // the conversation by isShellCommandReport of packages/contracts/src/agent-stream.ts, so its form is that
 // of SHELL_COMMAND_REPORT_TEXT there; fixtures/shell-command-reports.json keeps the two equal.
-func (e ShellEnded) Report(line string) string {
+func (e ShellResult) Report(line string) string {
 	parts := []string{line, "The command printed nothing."}
 	output := strings.TrimRightFunc(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {

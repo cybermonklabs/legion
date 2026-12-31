@@ -67,9 +67,9 @@ func (r *runner) prompt(t *turn) {
 	r.mu.Lock()
 	t.sent = !t.stopped
 	session := r.session
-	var note []acp.ContentBlock
+	var blocks []acp.ContentBlock
 	if t.sent {
-		note = r.before(t)
+		blocks = slices.Concat(r.before(t), t.blocks, r.shellReports(t))
 		r.hub.Message(acphub.Message{ID: t.messageID(), Actor: r.writer(t.message), Blocks: t.blocks})
 		r.watchForPrompt(t)
 	} else {
@@ -82,7 +82,7 @@ func (r *runner) prompt(t *turn) {
 	if !t.sent {
 		return
 	}
-	response, err := session.Prompt(r.life, acp.PromptRequest{SessionId: session.ID(), Prompt: append(note, t.blocks...)})
+	response, err := session.Prompt(r.life, acp.PromptRequest{SessionId: session.ID(), Prompt: blocks})
 	if errors.Is(err, acpclient.ErrLost) || err != nil && r.isClosing() {
 		return
 	}
@@ -261,7 +261,7 @@ func (r *runner) absent(q launcherwire.TurnRequest, message journal.Message, act
 		}
 	}
 	for _, sought := range []Sought{
-		{Blocks: r.taken(q.Blocks), Since: window.Since, Until: window.Until},
+		{Blocks: r.taken(q.Blocks), More: r.toldShells(message.Turn), Since: window.Since, Until: window.Until},
 		{Blocks: pointer(q.Message), More: true, Since: window.Since, Until: window.Until},
 	} {
 		shown, read := r.shows(window.Conversation, sought)
@@ -386,7 +386,7 @@ func (r *runner) lookForPrompt(t *turn) (shown, read bool) {
 		if message.Turn != t.id {
 			return false, true
 		}
-		sought := Sought{Blocks: t.blocks, Since: message.Window.Since, Until: message.Window.Until}
+		sought := Sought{Blocks: t.blocks, More: r.toldShells(t.id), Since: message.Window.Since, Until: message.Window.Until}
 		shown, read = r.shows(t.conversation, sought)
 		return shown && r.prove(t.id, written{Conversation: t.conversation, Delivery: t.message}, sought), read
 	}
@@ -444,7 +444,7 @@ func (r *runner) watchForPrompt(t *turn) {
 func (r *runner) watchPrompt(t *turn) {
 	missed := 0
 	for wait := firstLook; ; wait = min(2*wait, slowestLook) {
-		over := !t.runs()
+		over := r.over(t)
 		shown, read := r.lookForPrompt(t)
 		if shown {
 			return
@@ -474,6 +474,12 @@ func (r *runner) watchPrompt(t *turn) {
 	}
 }
 
+func (r *runner) over(t *turn) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !t.runs() && !r.rewinding
+}
+
 func (t *turn) runs() bool {
 	select {
 	case <-t.done:
@@ -499,8 +505,8 @@ func (t *turn) lasts(ctx context.Context, wait time.Duration) bool {
 type handler struct{ *runner }
 
 func (h handler) Update(update acpclient.Update) {
-	if !h.again(update) {
-		h.hub.Update(h.offered(update))
+	if !h.again(update) && !h.hub.Update(h.offered(update)) {
+		return
 	}
 	h.reading.Lock()
 	defer h.reading.Unlock()
