@@ -310,7 +310,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 	copiedPrs := false
 	pr := func(i int) *PullRequest {
 		if !copiedPrs {
-			v.prs, copiedPrs = slices.Clone(w.prs), true
+			copiedPrs = true
 		}
 		return &v.prs[i]
 	}
