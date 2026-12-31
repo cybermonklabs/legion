@@ -5,8 +5,9 @@
 //! the directory by its number and the name in it. Where one of them can be the file by another way than by the file's own path,
 //! nobody can tell whose it is. Then it stays, and a line says so. A number never makes a file go.
 //!
-//! Where a result had a whole directory, each file in it is one that it left. None of these goes, as nothing takes a directory
-//! away, but it counts as left, and so does each directory in which nothing else is ([`Left::take_dirs`]).
+//! Where a result had a whole directory, each file in it is one that it left. They go together with the directory, and only where all
+//! that is in it is as the result had it and nobody's ([`Left::add_whole`]). Else all of it stays. A directory in which nothing is but
+//! what was left counts as left too ([`Left::take_dirs`]).
 
 use crate::foreseen::Entry;
 use crate::message::Kept;
@@ -25,8 +26,9 @@ use std::rc::Rc;
 /// Device and inode.
 pub type Number = (u64, u64);
 
-/// Why a file stays that lies in a directory which a result had as a whole, where there is no other reason.
-pub const IN_A_WHOLE: &str = "it is a directory, and only files are taken away";
+/// Why a file stays that lies in a directory which a result had as a whole, where there is no other reason: something else in it is no
+/// leftover.
+pub const IN_A_WHOLE: &str = "a unit has something in it now";
 
 /// Whose a file is that a result left.
 enum Whose {
@@ -151,6 +153,8 @@ pub struct Left<'l> {
     dirs: Dirs,
     /// Which of the directories that were asked for are there, and whether one is there by itself and not by a link of its name.
     is_there: HashMap<PathBuf, Option<bool>>,
+    /// The directories that are as a result had them, each with the paths of all that is in it and the units whose results left it.
+    wholes: BTreeMap<PathBuf, (Whole, Vec<PathBuf>, Vec<String>)>,
     by_path: HashMap<PathBuf, usize>,
     /// The files by their places ([`alike`]).
     by_place: HashMap<(Number, String), Vec<usize>>,
@@ -266,6 +270,7 @@ impl<'l> Left<'l> {
             files: Vec::new(),
             dirs: HashMap::new(),
             is_there: HashMap::new(),
+            wholes: BTreeMap::new(),
             by_path: HashMap::new(),
             by_place: HashMap::new(),
             contents: HashSet::new(),
@@ -352,6 +357,15 @@ impl<'l> Left<'l> {
         };
         self.is_there.insert(dir.to_owned(), is);
         is
+    }
+
+    /// Adds this directory, which is as a result of this unit had it, with the paths of all that is in it. Each of these was added
+    /// by itself.
+    pub fn add_whole(&mut self, at: PathBuf, whole: &Whole, inside: Vec<PathBuf>, unit: &str) {
+        let (_, _, of) = self.wholes.entry(at).or_insert_with(|| (whole.clone(), inside, Vec::new()));
+        if !of.iter().any(|of| of == unit) {
+            of.push(unit.to_owned());
+        }
     }
 
     /// The directories in which results had something where the one of now has nothing. Each is one that they left if nothing is in it
@@ -505,6 +519,7 @@ impl<'l> Left<'l> {
             let content = match entry {
                 Entry::File(content) => content,
                 Entry::Link(to) => world::link_content(&to),
+                Entry::Tree(content, inside) if inside.is_empty() => content,
                 Entry::Tree(..) | Entry::Gone => continue,
             };
             let path = Below { path: format!("{}/{}", path.path, below.display()), ..path.clone() };
@@ -536,16 +551,40 @@ impl<'l> Left<'l> {
     /// of somebody went with one, though nothing here led to it. Without that, two units could take each other's away for ever.
     pub fn found(self, lost_an_output: bool) -> Leftovers {
         let (mut found, mounts) = (Leftovers::default(), LazyCell::new(mounts));
-        for file in &self.files {
-            let why = match &file.is {
-                Whose::Somebodys => continue,
-                Whose::Unsure(why) => Some(why.clone()),
-                Whose::Nobodys if lost_an_output => Some("an output went with such a file in this run".to_owned()),
-                Whose::Nobodys => {
-                    let in_a_whole = || file.whole.is_some().then(|| IN_A_WHOLE.to_owned());
-                    self.on_the_way(file, mounts.as_ref()).or_else(in_a_whole)
-                }
+        // Nothing where it is somebody's, and else why it stays, if it does.
+        let why_of = |file: &Old| match &file.is {
+            Whose::Somebodys => None,
+            Whose::Unsure(why) => Some(Some(why.clone())),
+            Whose::Nobodys if lost_an_output => Some(Some("an output went with such a file in this run".to_owned())),
+            Whose::Nobodys => Some(self.on_the_way(file, mounts.as_ref())),
+        };
+        let mut whys: Vec<Option<Option<String>>> = self.files.iter().map(why_of).collect();
+        for (at, (whole, inside, of)) in &self.wholes {
+            let inside: Option<Vec<usize>> = inside.iter().map(|at| self.by_path.get(at).copied()).collect();
+            let Some(inside) = inside.filter(|inside| inside.iter().all(|no| whys[*no] == Some(None))) else {
+                continue;
             };
+            found.takes_away(at);
+            let mut within: Vec<(String, PathBuf)> = Vec::new();
+            for no in inside {
+                // It goes with the directory, and not by itself.
+                whys[no] = None;
+                within.extend(self.files[no].within.iter().cloned());
+            }
+            within.sort_unstable();
+            within.dedup();
+            found.concerned.extend(within.iter().map(|(unit, _)| unit.clone()));
+            let (path, content) = (**whole).clone();
+            let one = Leftover { at: at.clone(), path, content, whole: Some(whole.clone()), within };
+            for unit in of {
+                found.concerned.insert(unit.clone());
+                found.goes.entry(unit.clone()).or_default().push(one.clone());
+            }
+        }
+        for (file, why) in self.files.iter().zip(whys) {
+            let Some(why) = why else { continue };
+            // What lies in a directory that was an output goes with that or not at all.
+            let why = why.or_else(|| file.whole.is_some().then(|| IN_A_WHOLE.to_owned()));
             if why.is_none() {
                 found.takes_away(&file.at);
             }

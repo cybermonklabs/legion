@@ -293,9 +293,10 @@ When a result of a unit comes back, a file goes that another result of the unit 
 Where a link or a mount is on the way to such a file, or an output of a unit can be the same file by another path, nobody can tell whose it is.
 Then it stays, and the engine says `<path>, which a result of <unit> left, stays: <reason>`; delete it if nobody needs it.
 Until then no result is kept of a unit that opened that file, looked for it or listed a directory above it, so that unit runs each time.
-A directory that was an output as a whole stays with all that is in it, and the engine says `<path>, which a result of <unit> left, stays: it is a directory, and only files are taken away`.
-A directory stays too in which nothing is any more once such a file went, and the engine says `... stays: it is empty, and nobody can tell who made it`.
-Both count as a file that stays: until somebody deletes the directory, no result is kept of a unit that looked at it, at what was left in it, or listed a directory above it.
+A directory that was an output as a whole goes in the same way, if that holds for each file in it.
+Else all of it stays with such a line, as with `stays: not all that is in it is as it was then` once you put something into it.
+A directory in which such a file was stays, also where nothing is in it any more, and then the engine says `... stays: it is empty, and nobody can tell who made it`.
+A directory that stays counts as a file that stays: until somebody deletes it, no result is kept of a unit that looked at it, at what was left in it, or listed a directory above it.
 So a unit that lists an empty directory of yours runs each time too, once a result had a file in it; with a file of yours in the directory it does not.
 What a unit left which is kept, and not put back, has no line.
 An output has to be below the project, and no two units can have the same one, or one inside the other.

@@ -3645,7 +3645,7 @@ impl<'a> Engine<'a> {
     /// What other results left of those of these units whose results are put back: files that are as such a result had them, at
     /// places where the one of now has nothing. Such a file goes only where it is certain that nobody has it, as an output that
     /// somebody has may be it by another path ([`Left`]). Else it stays, and a line says so ([`Engine::tell_what_stays`]). A
-    /// directory that was an output stays with all that is in it, and has a line too.
+    /// directory that was an output goes so with all that is in it, or stays with all of it.
     ///
     /// The other units of the round have the outputs with which they are given out, and one that is settled those of now: what older
     /// results of it had, it does not have any more. What results had of a unit to which the run still `comes` counts for nothing:
@@ -3782,8 +3782,9 @@ impl<'a> Engine<'a> {
             self.whose_is_left(left, &self.gone_units.iter().map(|unit| (unit.as_str(), None)).collect(), |_| false);
         let stays = left.stays.iter().flat_map(|(unit, all)| all.iter().map(move |(one, _)| (unit, one)));
         let may_have_stayed = self.may_have_stayed(left.goes.keys());
-        let nobodys = left.goes.iter().filter(|(unit, _)| may_have_stayed.contains(*unit));
-        let nobodys = nobodys.flat_map(|(unit, all)| all.iter().map(move |one| (unit, one)));
+        // A directory counts in any case: a unit that runs can take its own files away before that and leave it.
+        let nobodys = left.goes.iter().flat_map(|(unit, all)| all.iter().map(move |one| (unit, one)));
+        let nobodys = nobodys.filter(|(unit, one)| one.whole.is_some() || may_have_stayed.contains(*unit));
         let stays = stays.chain(nobodys);
         let mut stays: BTreeMap<_, _> = stays.filter_map(|(unit, one)| Some((at(&one.path)?, unit.clone()))).collect();
         self.without_outputs(&mut stays);
@@ -4152,14 +4153,21 @@ impl<'a> Engine<'a> {
             }
             return;
         };
+        // Then each thing in it is so too, and nothing else is there.
+        let is_whole = self.is_as_left(path, content);
+        let mut inside = Vec::new();
         for (below, entry) in entries {
             if let foreseen::Entry::Tree(..) = entry {
                 left.add_dir(place, &path.place, &in_dir(path, &below).path, now, unit);
-            } else if let Some((path, content)) = in_a_whole(path, &below, entry)
-                && self.is_as_left(&path, &content)
-            {
+            }
+            let Some((path, content)) = in_a_whole(path, &below, entry) else { continue };
+            if is_whole || self.is_as_left(&path, &content) {
+                inside.push(place.join(&path.path));
                 left.add(place, &path, unit, &content, Some(&whole));
             }
+        }
+        if is_whole {
+            left.add_whole(at, &whole, inside, unit);
         }
     }
 
@@ -4202,11 +4210,9 @@ impl<'a> Engine<'a> {
         for (unit, goes) in &left.goes {
             for one in goes {
                 self.note_put(unit, &one.at);
-                if let Err(error) = self.clear(one) {
-                    crate::aside::tell(&format!(
-                        "{}, which a result of {unit} left, stays: {error}",
-                        self.shown(&one.at)
-                    ));
+                let did = if one.whole.is_some() { self.clear_whole(one) } else { self.clear(one) };
+                if let Err(error) = did {
+                    self.tell_that_stays(unit, &one.at, &error.to_string());
                 }
             }
         }
@@ -4236,15 +4242,25 @@ impl<'a> Engine<'a> {
 
     /// Takes away the files of units that the project does not have any more, for a language whose tools find a file that no
     /// unit makes now. The language says which units these are: for others such a file is a person's result. Only a file goes
-    /// that is still as a run of such a unit left it, and that no result of another unit has as an output or in one. Gives how
-    /// many went. A line says of each other one that is still there why it stays.
+    /// that is still as a run of such a unit left it, and that no result of another unit has as an output or in one, and a whole
+    /// directory only if that holds for all that is in it. Gives how many of these outputs went. A line says of each other one that is
+    /// still there why it stays.
     pub fn clear_gone(&mut self, units: &BTreeSet<String>) -> Result<usize> {
         let mut left = Left::new(&self.world, &self.store);
         units.iter().for_each(|unit| self.add_left(&mut left, unit, &BTreeMap::new()));
         let left = self.whose_is_left(left, &units.iter().map(|unit| (unit.as_str(), None)).collect(), |_| false);
         let mut went = 0;
         for (unit, one) in left.goes.iter().flat_map(|(unit, all)| all.iter().map(move |one| (unit, one))) {
-            if self.clear(one).on(one.at.display())? {
+            let did = if one.whole.is_none() {
+                self.clear(one).on(one.at.display())?
+            } else {
+                // Somebody can put something into the directory while it goes.
+                self.clear_whole(one).unwrap_or_else(|error| {
+                    self.tell_that_stays(unit, &one.at, &error.to_string());
+                    false
+                })
+            };
+            if did {
                 went += 1;
                 self.cleared.insert(unit.clone());
             }
@@ -4265,13 +4281,7 @@ impl<'a> Engine<'a> {
     /// Takes this file away if it is still as the result left it, and says whether it did. Somebody can have changed it since the
     /// engine found whose it is, and then it is his. Each file that a result left goes through here, also one of a unit that is gone.
     fn clear(&mut self, one: &Leftover) -> std::io::Result<bool> {
-        // This forgets the looks at it from before, also by the path of an output that comes in its place, and once more the one
-        // from here.
-        let others = one.within.iter().map(|(_, at)| at).filter(|at| !one.at.starts_with(at));
-        for at in others.chain([&one.at]) {
-            let write = self.writes_at(at);
-            self.world.wrote(write);
-        }
+        self.forget_looks_at(one);
         if !self.is_as_left(&one.path, &one.content) {
             return Ok(false);
         }
@@ -4279,6 +4289,40 @@ impl<'a> Engine<'a> {
         fs::remove_file(&one.at)?;
         self.world.wrote(write);
         Ok(true)
+    }
+
+    /// Forgets the looks at it from before, also by the path of an output that comes in its place.
+    fn forget_looks_at(&mut self, one: &Leftover) {
+        let others = one.within.iter().map(|(_, at)| at).filter(|at| !one.at.starts_with(at));
+        for at in others.chain([&one.at]) {
+            let write = self.writes_at(at);
+            self.world.wrote(write);
+        }
+    }
+
+    /// Takes this directory away if it is still as the result left it, and says whether it did: each file in it as [`Engine::clear`]
+    /// does, with a look right before that, and then each directory, which the system refuses as soon as something else is in it. So
+    /// nothing goes that somebody puts there meanwhile. What went by then is in the store.
+    fn clear_whole(&mut self, one: &Leftover) -> std::io::Result<bool> {
+        self.forget_looks_at(one);
+        let entries = if self.is_as_left(&one.path, &one.content) { self.store.entries(&one.content)? } else { None };
+        let Some(entries) = entries else { return Ok(false) };
+        let mut dirs = Vec::new();
+        for (below, entry) in entries {
+            let at = if below.as_os_str().is_empty() { one.at.clone() } else { one.at.join(&below) };
+            if let foreseen::Entry::Tree(..) = entry {
+                dirs.push(at);
+            } else if let Some((path, content)) = in_a_whole(&one.path, &below, entry)
+                && !self.clear(&Leftover { at, path, content, whole: None, within: Vec::new() })?
+            {
+                return Err(std::io::Error::other("not all that is in it is as it was then"));
+            }
+        }
+        // Each comes before what is in it.
+        let write = self.writes_at(&one.at);
+        let did = dirs.iter().rev().try_for_each(fs::remove_dir);
+        self.world.wrote(write);
+        did.map(|()| true)
     }
 
     /// Whether the file or the directory at this path is as a result had it. A link where the result had one of these is
@@ -5565,11 +5609,12 @@ fn in_dir(path: &Below, below: &Path) -> Below {
     Below { path: below.components().collect::<PathBuf>().to_string_lossy().into_owned(), ..path.clone() }
 }
 
-/// The path and the content of this entry of a directory at this path, where it is a file or a link.
+/// The path and the content of this entry of a directory at this path, where it is a file, a link or a directory with nothing in it.
 fn in_a_whole(path: &Below, below: &Path, entry: foreseen::Entry) -> Option<(Below, String)> {
     let content = match entry {
         foreseen::Entry::File(content) => content,
         foreseen::Entry::Link(to) => world::link_content(&to),
+        foreseen::Entry::Tree(content, inside) if inside.is_empty() => content,
         foreseen::Entry::Tree(..) | foreseen::Entry::Gone => return None,
     };
     Some((in_dir(path, below), content))

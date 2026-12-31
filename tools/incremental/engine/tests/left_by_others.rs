@@ -89,7 +89,7 @@ fn used(store: &Path, ago: Duration) {
 
 /// Each case: the results in turn, the last of which lies in its place when the collection comes, how many newest ones that
 /// leaves, and which one is wanted then.
-const CASES: [(&[&str], usize, &str); 7] = [
+const CASES: [(&[&str], usize, &str); 8] = [
     // The only one with `b` would go.
     (&["b 1", "a 1", "b 1"], 1, "a 1"),
     // Another one with `b` stays, but it had another text, and only a file as a result had it is taken away.
@@ -98,6 +98,8 @@ const CASES: [(&[&str], usize, &str); 7] = [
     (&["b 1", "a 2", "a 1", "a 2"], 1, "b 1"),
     // One that may miss something goes always, and it wrote its file all the same.
     (&["a 1", "b 1 part"], 100, "a 1"),
+    // The only one with a directory where the other one has nothing would go.
+    (&["b/ 1", "a 1", "b/ 1"], 1, "a 1"),
     // The only one with a directory where the other one has a file. The engine takes only a directory away that the unit made.
     (&["a/ 1", "a 1", "a/ 1"], 1, "a 1"),
     // Another one with a directory there stays, but it had another text.
@@ -134,40 +136,6 @@ fn nothing_is_put_back_beside_a_file_of_a_result_that_just_went() {
             comes_alone(&scratch, state, wanted, &format!("{case}, after step {place} of {}", states.len()));
         }
         assert!(scratch.store().records("make").is_empty(), "{case}");
-    }
-}
-
-/// Such a directory is not taken away, so whoever lists the one above it finds it beside the file. He is not kept, however often
-/// it runs, until somebody deletes it. For that a collection has to leave the record that says that a result left it.
-#[test]
-fn a_collection_leaves_who_knows_of_a_directory_that_was_left() {
-    let scratch = after(&["b/ 1", "a 1", "b/ 1"], "a directory");
-    scratch.store().collect(30 * DAY, 1).unwrap();
-    let ends = [(); 3].map(|()| drive(&scratch, &scratch.store_dir(), "a 1"));
-    assert!(matches!(ends[0][0], End::Restored(_)), "{ends:?}");
-    assert!(ends.iter().all(|[_, count]| matches!(count, End::Ran(..))), "{ends:?}");
-    assert_eq!(scratch.read("said"), "a b");
-    fs::remove_dir_all(scratch.path("out/b")).unwrap();
-    let ends = [(); 2].map(|()| drive(&scratch, &scratch.store_dir(), "a 1"));
-    assert!(matches!(ends[1], [End::Kept(_), End::Kept(_)]), "{ends:?}");
-    assert_eq!(scratch.read("said"), "a");
-}
-
-/// The same while all of them go. At each step either `make` runs, after which nothing else is there, or the directory is known.
-#[cfg(target_os = "linux")]
-#[test]
-fn nothing_is_put_back_beside_a_directory_of_a_result_that_just_went() {
-    let scratch = after(&["b/ 1", "a 1", "b/ 1"], "a directory");
-    used(&scratch.store_dir(), 40 * DAY);
-    let (out, before) = (scratch.path("out"), scratch.path("before"));
-    copy(&out, &before);
-    let states = states_of_a_collection(&scratch.store_dir(), &scratch.path("states"));
-    assert!(states.len() >= 2, "{states:?}");
-    for (place, state) in states.iter().enumerate() {
-        copy(&before, &out);
-        let ends = [(); 3].map(|()| drive(&scratch, state, "a 1"));
-        let is_known = ends.iter().all(|[_, count]| matches!(count, End::Ran(..)));
-        assert!(there(&scratch) == ["a"] || is_known, "after step {place} of {}: {ends:?}", states.len());
     }
 }
 
