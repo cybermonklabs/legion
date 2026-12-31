@@ -1586,6 +1586,8 @@ _CORPUS_FIXTURE = dict(
     plain = ":dispatch_twobuild_plain",
     runner = "build-corpus-fixture.sh",
     stamped = ":dispatch_test_current",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
 )
 
 # keep
@@ -1616,7 +1618,6 @@ dispatch_build_test(
     declare = dict(
         _CURRENT_DECLARE,
         DISPATCH_TEST_CORPUS_FIXTURE = ":dispatch_previous_corpus",
-        DISPATCH_TEST_CORPUS_RESTORE = "@postgresql//:pg_restore",
     ),
     env = dict(
         _CURRENT_ENV,
@@ -1720,7 +1721,6 @@ dispatch_build_test(
     declare = dict(
         _CURRENT_DECLARE,
         DISPATCH_TEST_CORPUS_FIXTURE = ":dispatch_same_corpus",
-        DISPATCH_TEST_CORPUS_RESTORE = "@postgresql//:pg_restore",
     ),
     env = dict(
         _CURRENT_ENV,

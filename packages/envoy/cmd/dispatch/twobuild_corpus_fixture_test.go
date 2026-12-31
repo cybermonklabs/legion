@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,13 +19,17 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/procgroup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	corpusFixtureOutput = "DISPATCH_TEST_CORPUS_FIXTURE_OUT"
-	corpusFixtureInput  = "DISPATCH_TEST_CORPUS_FIXTURE"
+	corpusFixtureOutput   = "DISPATCH_TEST_CORPUS_FIXTURE_OUT"
+	corpusFixtureInput    = "DISPATCH_TEST_CORPUS_FIXTURE"
+	corpusFixtureDatabase = "dispatch_uploaded_corpus"
 )
 
 type corpusFixture struct {
@@ -32,6 +37,10 @@ type corpusFixture struct {
 	PreviousRecordsRoomState bool
 	Projects                 [2]string
 	Documents                [2][]corpusDocument
+	Launcher                 string
+	Postgres                 string
+	LocaleCType              string
+	Tar                      string
 	directory                string
 }
 
@@ -63,7 +72,11 @@ func openCorpusFixture(t *testing.T, build previousBuild) *corpusFixture {
 
 func buildCorpusFixture(t *testing.T, dir string, build previousBuild, builds *twoBuilds, sides []documentSide, directions, projects [2]string, previousRecordsRoomState bool) {
 	t.Helper()
-	fixture := corpusFixture{PreviousBuild: build.commit, PreviousRecordsRoomState: previousRecordsRoomState, Projects: projects}
+	fixture := corpusFixture{
+		PreviousBuild: build.commit, PreviousRecordsRoomState: previousRecordsRoomState, Projects: projects,
+		Launcher: os.Getenv("PG_SERVER"), Postgres: os.Getenv("POSTGRES"),
+		LocaleCType: os.Getenv("LOCALE_CTYPE"), Tar: os.Getenv("PG_SNAPSHOT_TAR_RUNFILE"),
+	}
 	var running sync.WaitGroup
 	for index, writer := range sides {
 		running.Go(func() {
@@ -76,27 +89,35 @@ func buildCorpusFixture(t *testing.T, dir string, build previousBuild, builds *t
 	if t.Failed() {
 		return
 	}
+	waitForEveryEventPublished(t, builds.database)
 	stop(t, builds.current())
 	stop(t, builds.previous())
 
-	dump := storetest.RequireClients(t, builds.database).Dump(t, builds.database)
-	input, err := os.Open(dump)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer input.Close()
-	writeCorpusFile(t, filepath.Join(dir, "database.dump"), func(out io.Writer) error {
-		_, err := io.Copy(out, input)
-		return err
-	})
 	writeCorpusFile(t, filepath.Join(dir, "rows.gz"), func(out io.Writer) error {
 		compressed := gzip.NewWriter(out)
 		writeCorpusRows(t, builds.database, compressed)
 		return compressed.Close()
 	})
+	keepCorpusDatabase(t, builds.database)
 	writeCorpusFile(t, filepath.Join(dir, "corpus.json"), func(out io.Writer) error {
 		return json.NewEncoder(out).Encode(fixture)
 	})
+}
+
+func keepCorpusDatabase(t *testing.T, database *store.Store) {
+	t.Helper()
+	name := database.Pool.Config().ConnConfig.Database
+	testwait.Returns(t, "close the uploaded corpus database", database.Pool.Close)
+	admin, err := pgx.Connect(t.Context(), os.Getenv(storetest.DatabaseURLEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(t.Context())
+	// The test harness drops its own database once the builder exits.
+	if _, err := admin.Exec(t.Context(), "create database "+pgx.Identifier{corpusFixtureDatabase}.Sanitize()+
+		" template "+pgx.Identifier{name}.Sanitize()+" strategy file_copy"); err != nil {
+		t.Fatalf("keep the database written by the upload API: %v", err)
+	}
 }
 
 func writeCorpusFile(t *testing.T, path string, write func(io.Writer) error) {
@@ -116,19 +137,8 @@ func writeCorpusFile(t *testing.T, path string, write func(io.Writer) error) {
 
 func restoreCorpusFixture(t *testing.T, fixture *corpusFixture) *store.Store {
 	t.Helper()
-	restore := os.Getenv("DISPATCH_TEST_CORPUS_RESTORE")
-	if !filepath.IsAbs(restore) {
-		t.Fatal("the Bazel corpus fixture needs its declared pg_restore")
-	}
 	start := time.Now()
-	dump := filepath.Join(fixture.directory, "database.dump")
-	database := storetest.OpenFrom(t, "uploaded document corpus "+dump, func(dsn string) error {
-		command := exec.CommandContext(t.Context(), restore, "--exit-on-error", "--no-owner", "--dbname="+dsn, dump)
-		if output, err := command.CombinedOutput(); err != nil {
-			return fmt.Errorf("restore uploaded documents: %w\n%s", err, output)
-		}
-		return nil
-	})
+	database := startCorpusPostgres(t, fixture)
 	t.Logf("restored the uploaded corpus in %s", time.Since(start))
 	start = time.Now()
 	file, err := os.Open(filepath.Join(fixture.directory, "rows.gz"))
@@ -150,6 +160,48 @@ func restoreCorpusFixture(t *testing.T, fixture *corpusFixture) *store.Store {
 		t.Fatalf("the uploaded corpus row witness has %d extra bytes after the restored rows", extra)
 	}
 	t.Logf("matched %d restored corpus rows to the upload witness in %s", count, time.Since(start))
+	return database
+}
+
+func startCorpusPostgres(t *testing.T, fixture *corpusFixture) *store.Store {
+	t.Helper()
+	root := os.Getenv("TEST_SRCDIR")
+	runfile := func(path string) string {
+		if root == "" || path == "" || !filepath.IsLocal(path) {
+			t.Fatalf("invalid PostgreSQL corpus runfile %q", path)
+		}
+		return filepath.Join(root, path)
+	}
+	// Use a short directory so PostgreSQL's Unix socket path fits even on long Bazel paths.
+	work, err := os.MkdirTemp("/tmp", "dispatch-corpus-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(work); err != nil {
+			t.Error(err)
+		}
+	})
+	command := exec.Command("bash", runfile(fixture.Launcher), "-c", "listen_addresses=", "-c", "unix_socket_directories="+work)
+	command.Env = append(os.Environ(),
+		"PORT=5432", "TEST_TMPDIR="+work, "TEST_UNDECLARED_OUTPUTS_DIR=", "RUNFILES_DIR=/",
+		"POSTGRES="+runfile(fixture.Postgres), "LOCALE_CTYPE="+runfile(fixture.LocaleCType),
+		"PG_SNAPSHOT_TAR="+runfile(fixture.Tar), "PG_SNAPSHOT_ARCHIVE="+filepath.Join(fixture.directory, "postgres.tar.zst"),
+	)
+	procgroup.Prepare(command)
+	command.WaitDelay = testwait.CleanupShare
+	postgres := cmdtest.Start(t, "the restored corpus PostgreSQL", command)
+	postgres.WaitForOutput(t, "database system is ready to accept connections")
+	dsn := url.URL{
+		Scheme: "postgres", User: url.User("postgres"), Host: "127.0.0.1:5432", Path: "/" + corpusFixtureDatabase,
+		RawQuery: url.Values{"host": {work}, "sslmode": {"disable"}}.Encode(),
+	}
+	database, err := store.Open(testwait.Context(t), dsn.String())
+	if err != nil {
+		t.Fatalf("open the restored corpus database: %v", err)
+	}
+	database.FileSearch = store.FileSearchAll
+	t.Cleanup(func() { testwait.Returns(t, "close the restored corpus pool", database.Pool.Close) })
 	return database
 }
 

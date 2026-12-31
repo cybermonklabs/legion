@@ -59,6 +59,7 @@ def _runfile_path(ctx, file):
     return path[3:] if path.startswith("../") else ctx.workspace_name + "/" + path
 
 def _postgres_test_fixture_impl(ctx):
+    tar = ctx.toolchains[_TAR]
     output = ctx.actions.declare_directory(ctx.label.name)
     args = ctx.actions.args()
     args.add("--fixture")
@@ -69,23 +70,32 @@ def _postgres_test_fixture_impl(ctx):
     args.add(ctx.executable.stamped)
     args.add(ctx.attr.commit)
     args.add(output.path)
+    args.add(tar.tarinfo.binary)
     ctx.actions.run(
         executable = ctx.attr._pg_schema[DefaultInfo].files_to_run,
         arguments = [args],
         tools = [ctx.attr.inner[DefaultInfo].files_to_run],
-        inputs = [ctx.file.runner, ctx.file.previous, ctx.executable.plain, ctx.executable.stamped],
+        inputs = depset(
+            [ctx.file.runner, ctx.file.previous, ctx.executable.plain, ctx.executable.stamped, ctx.file._host_libc],
+            transitive = [tar.default.files],
+        ),
         outputs = [output],
-        env = {
+        env = tar.tarinfo.default_env | {
             "PATH": "/usr/bin:/bin",
             "PG_SERVER": _runfile_path(ctx, ctx.file._launcher),
             "POSTGRES": _runfile_path(ctx, ctx.file._postgres),
             "LOCALE_CTYPE": _runfile_path(ctx, ctx.file._locale_ctype),
+            "PG_SNAPSHOT_TAR_RUNFILE": _runfile_path(ctx, ctx.file._restore_tar),
         },
         execution_requirements = {"block-network": "1"},
         mnemonic = "PostgresTestFixture",
         progress_message = "Building the uploaded two-build document corpus %{label}",
     )
-    return [DefaultInfo(files = depset([output]))]
+    runfiles = ctx.runfiles(files = [output, ctx.file._restore_tar]).merge_all([
+        ctx.attr._pg_schema[DefaultInfo].default_runfiles,
+        ctx.attr._restore_tar[DefaultInfo].default_runfiles,
+    ])
+    return [DefaultInfo(files = depset([output]), runfiles = runfiles)]
 
 postgres_test_fixture = rule(
     implementation = _postgres_test_fixture_impl,
@@ -100,5 +110,8 @@ postgres_test_fixture = rule(
         "_postgres": attr.label(default = Label(":bin_postgres"), allow_single_file = True),
         "_locale_ctype": attr.label(default = Label(":locale_ctype"), allow_single_file = True),
         "_pg_schema": attr.label(cfg = "target", default = Label(":pg_schema"), executable = True),
+        "_restore_tar": attr.label(default = Label("@bsd_tar_toolchains//:resolved_target_toolchain"), allow_single_file = True),
+        "_host_libc": attr.label(default = Label("@postgres_snapshot_host//:libc-version.txt"), allow_single_file = True),
     },
+    toolchains = [_TAR],
 )

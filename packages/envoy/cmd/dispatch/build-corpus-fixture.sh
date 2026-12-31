@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (($# != 7)); then
-  echo 'usage: build-corpus-fixture.sh SOCKET INNER PREVIOUS PLAIN STAMPED COMMIT OUTPUT' >&2
+if (($# != 8)); then
+  echo 'usage: build-corpus-fixture.sh SOCKET INNER PREVIOUS PLAIN STAMPED COMMIT OUTPUT TAR' >&2
   exit 2
 fi
-socket=$1 inner=$PWD/$2 previous=$PWD/$3 plain=$PWD/$4 stamped=$PWD/$5 commit=$6 output=$PWD/$7
+socket=$1 inner=$PWD/$2 previous=$PWD/$3 plain=$PWD/$4 stamped=$PWD/$5 commit=$6 output=$PWD/$7 tar=$PWD/$8
 pgbin=$(dirname "$RUNFILES_DIR/$POSTGRES")
 fixture_runfiles=$socket/corpus-runfiles
 mkdir -p "$fixture_runfiles" "$output"
@@ -24,9 +24,15 @@ export ENVOY_TEST_BINARIES
 
 cd "$fixture_runfiles/_main"
 "$inner" '-test.run=^TestTwoBuildsReadAndEditEachOthersDocuments$' -test.timeout=120s -test.v
-for file in corpus.json database.dump rows.gz; do
+for file in corpus.json rows.gz; do
   if [[ ! -s $output/$file ]]; then
     echo "the fixture action did not write $file" >&2
     exit 1
   fi
 done
+
+data=$socket/pg-5432
+"$pgbin/pg_ctl" -D "$data" -w -m fast stop
+(umask 077 && LC_ALL=C getconf GNU_LIBC_VERSION >"$data/made-with-libc")
+"$tar" --zstd -cf "$output/postgres.tar.zst" --exclude=postmaster.opts --exclude=pgstat.stat \
+  --exclude=pg_internal.init -C "$data" .
