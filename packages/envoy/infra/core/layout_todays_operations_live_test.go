@@ -620,6 +620,8 @@ func todayPushConsumers(kind string) []todayPush {
 		}
 	case natsgrant.KindListener:
 		return []todayPush{todayKeyWatch("watch-private-projects", natslayout.CIStateAccount, bus.PrivateProjectsBucket, "watch-listener-private-projects")}
+	case natsgrant.KindDispatchListener:
+		return []todayPush{todayKeyWatch("watch-private-projects", natslayout.CIStateAccount, bus.PrivateProjectsBucket, "watch-beside-private-projects")}
 	case natsgrant.KindWebhookListener:
 		return []todayPush{todayKeyWatch("watch-private-projects", natslayout.CIStateAccount, bus.PrivateProjectsBucket, "watch-webhook-private-projects")}
 	}
