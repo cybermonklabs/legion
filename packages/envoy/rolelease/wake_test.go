@@ -3,6 +3,7 @@ package rolelease_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -11,6 +12,10 @@ var secret = []byte("the service's own key")
 
 func unread(id string, projects ...string) rolelease.Unread {
 	return rolelease.Unread{ID: id, Mentions: rolelease.Mentions{Projects: projects, Placed: true}}
+}
+
+func gap(age time.Duration) func(*rolelease.Lease) {
+	return func(l *rolelease.Lease) { l.GapAt = ago(age) }
 }
 
 func unplaced(u rolelease.Unread) rolelease.Unread {
@@ -85,6 +90,11 @@ func TestWhichMessageWakes(t *testing.T) {
 		{"nobody can say whether the live holder sees it", facts(heldBy(), seen(0)), []rolelease.Unread{hidden}, nobodyKnows, rolelease.NudgePush, ""},
 		{"nobody knows what the live holder sees", facts(unknownSight, seen(0)), []rolelease.Unread{hidden}, private, rolelease.NudgePush, ""},
 		{"nobody knows the live holder's context", facts(heldBy(noContext), seen(0)), []rolelease.Unread{shown}, private, 0, ""},
+		{"a gap was just noted, and no mail is left", facts(heldBy(gap(5*minute-1)), seen(0)), nil, private, rolelease.NudgePush, ""},
+		{"a gap was just noted, and the live holder does not see the rest", facts(heldBy(gap(minute)), seen(0)), []rolelease.Unread{hidden}, private, rolelease.NudgePush, ""},
+		{"a gap was noted 5 minutes ago", facts(heldBy(gap(5*minute)), seen(0)), nil, private, 0, ""},
+		{"a gap was just noted, and the holder is gone", facts(heldBy(gap(minute))), nil, private, 0, ""},
+		{"a gap was just noted, and nobody holds the role", facts(onlyGap()), nil, private, 0, ""},
 		{"the holder that is gone does not see it", facts(heldBy()), []rolelease.Unread{hidden}, private, 0, ""},
 		{"the holder that is gone sees the second one", facts(heldBy()), []rolelease.Unread{hidden, shown}, private, rolelease.NudgeRole, "shown"},
 	} {
