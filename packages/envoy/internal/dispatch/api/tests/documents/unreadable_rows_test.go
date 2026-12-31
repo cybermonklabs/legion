@@ -30,7 +30,7 @@ func TestAProjectTokensWriteReadsTheProjectItNames(t *testing.T) {
 	issue := rig.Issue(t, apitest.PrivateTestProject, "An issue the token writes on", nil)
 	rig.MakePrivate(t)
 	token := rig.NamingTokenOf(apitest.UnlistedPerson)
-	path := "/api/v1/issues/" + issue
+	path := "/api/v2/issues/" + issue
 	invoked := rig.Send(t, token, http.MethodPost, path+"/lenses", map[string]any{
 		"on": "dispatch://" + issue, "kind": graphstore.LensKindPreMortem, "findings": []string{"The finding."},
 	})
@@ -52,7 +52,7 @@ func TestALensOnAHiddenResultIsNotPlacedOnItsIssue(t *testing.T) {
 	apitest.CreateTestProject(t, rig.Handler, "HIDE")
 	hidden := apitest.CreatedIssue(t, "file the hidden child", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "HIDE", "title": "A child in a hidden project", "parent": rig.Issue, "force": true}, "alice")).Key
-	recorded := apitest.WantStatus(t, "record the hidden issue's result", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+hidden+"/results",
+	recorded := apitest.WantStatus(t, "record the hidden issue's result", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+hidden+"/results",
 		map[string]any{"check": "k1", "verdict": "pass", "commit": strings.Repeat("a", 40), "negative_control": "Broke the write and the run failed."}, "alice"),
 		http.StatusCreated)
 	result := apitest.DecodeBody[struct {

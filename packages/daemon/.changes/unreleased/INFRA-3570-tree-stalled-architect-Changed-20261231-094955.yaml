@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The notice that a running tree has stopped (`tree-stalled`), sent after `stalled_tree_notice_hours`
+  without movement while no agent of the tree is at work, now goes to the root's architect and no
+  longer to the project controller. The architect is told whether or not a controller is registered.
+  A controller notice of the kind that an earlier release queued is settled unsent, with one log
+  line, and its root's quiet-tree marker is cleared in the same transaction, so the next admission
+  pass tells the root's architect if the tree is still quiet. The release before cannot decode the
+  architect's notice: before a rollback below this release, with every daemon of the database
+  stopped, run `packages/daemon/internal/store/tree_stalled_notice_way_back.sql` for each project
+  that rolls back. It deletes the queued architect notices of the kind and clears their roots'
+  markers.
+time: 2026-12-31T09:49:55Z
+custom:
+  Issue: INFRA-3570
