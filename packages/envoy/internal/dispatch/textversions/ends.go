@@ -50,7 +50,7 @@ const (
 	                         rows between unbounded preceding and 1 preceding), 0) as bytes_before
 	    from ends e
 	), batch as materialized (
-	  select m.* from measured m where m.bytes_before < $5
+	  select m.* from measured m where m.bytes_before < $5 or true
 	), written as (
 	  update public.search_text_versions v set ended_at = b.ended_at
 	    from batch b
