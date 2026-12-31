@@ -1,5 +1,5 @@
 // Package refstest holds test fixtures shared by refs and other packages, without importing refs.
-// BacklinkKinds copies the node kinds refs.BacklinkCounts answers for. ViewBacklinkCountSQL and
+// BacklinkKinds copies the node kinds refs.QueueBacklinkCounts answers for. ViewBacklinkCountSQL and
 // ViewBacklinkCounts provide the whole-view count the count's arms must add up to.
 //
 // The frozen statements at main 16d6d3e2 and 1c54deae cover the issue read's issue and ask
