@@ -85,7 +85,7 @@ const (
 	keptDelivers keptPublishMode = iota
 	keptNoHolder
 	keptRefuses
-	keptReceiptTimeout
+	keptEarlierTimeout
 	keptDenied
 	keptDeliveryFailed
 	keptStores
@@ -102,8 +102,8 @@ func (m keptPublishMode) String() string {
 		return "no-holder"
 	case keptRefuses:
 		return "refused"
-	case keptReceiptTimeout:
-		return "receipt-timeout"
+	case keptEarlierTimeout:
+		return "earlier-release-timeout"
 	case keptDenied:
 		return "denied"
 	case keptDeliveryFailed:
@@ -186,7 +186,7 @@ func (p *keptPublisher) publish(topic, message string, payload any, key string, 
 		p.answered[mode]++
 	}
 	if err != nil {
-		if catchUp && mode == keptReceiptTimeout {
+		if catchUp && mode == keptEarlierTimeout {
 			p.timesOut(sent)
 		}
 		return notify.Published{}, err
@@ -224,6 +224,15 @@ func (p *keptPublisher) generationAtPublish(key string) (uint64, bool, error) {
 	return generation, known, p.genErr
 }
 
+type keptEarlierSend struct {
+	topic, key string
+	notice     record.Notice
+}
+
+func (s keptEarlierSend) Error() string {
+	return "an earlier release met a receipt timeout on its publish to " + s.topic
+}
+
 func (p *keptPublisher) answer(topic string, payload any, key string, raced *keptRace) (keptPublishMode, error) {
 	mode := p.mode
 	if raced != nil {
@@ -244,10 +253,9 @@ func (p *keptPublisher) answer(topic string, payload any, key string, raced *kep
 			notify.ErrNotDelivered{Reason: notify.ReasonDeliveryFailed, EventID: key})
 	case keptStores, keptEnds, keptLosesAnswer:
 		return mode, nil
-	case keptReceiptTimeout:
-		if notice, ok := payload.(record.Notice); ok && (raced != nil || notice.Resends == 0) {
-			return mode, fmt.Errorf("publish notice to %s: listener returned 504 Gateway Timeout: %w", topic,
-				notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses-other"})
+	case keptEarlierTimeout:
+		if notice, ok := payload.(record.Notice); ok && notice.Resends < 3 && (raced != nil || notice.Resends == 0) {
+			return mode, keptEarlierSend{topic: topic, key: key, notice: notice}
 		}
 	}
 	return keptDelivers, nil
@@ -458,7 +466,6 @@ type keptCounts struct {
 	mergeReadyHandOvers  int
 	handedInPublish      int
 	handedBeforeConfirm  int
-	supersededTimeouts   int
 	refusedConfirmations int
 	lateRefusals         int
 	interruptedTasks     int
@@ -486,7 +493,6 @@ func (c *keptCounts) add(other keptCounts) {
 	c.mergeReadyHandOvers += other.mergeReadyHandOvers
 	c.handedInPublish += other.handedInPublish
 	c.handedBeforeConfirm += other.handedBeforeConfirm
-	c.supersededTimeouts += other.supersededTimeouts
 	c.refusedConfirmations += other.refusedConfirmations
 	c.lateRefusals += other.lateRefusals
 	c.interruptedTasks += other.interruptedTasks
@@ -503,19 +509,19 @@ func (c keptCounts) String() string {
 		"%d publishes held open for an interleaving, %d steps ran rows at once, %d members handed over (%d without their run), "+
 		"%d children orphaned by a person's todo, %d queued roots adopted, %d trees closed, "+
 		"%d parks left a merge-ready child behind a lingering root that is not done, of which %d members such a close handed over, "+
-		"%d restarts met a streaming agent, %d foreign turns, %d receipt timeouts the re-hold queued no copy for, "+
+		"%d restarts met a streaming agent, %d foreign turns, "+
 		"%d hand-overs inside a catch-up's publish, %d hand-overs between a held task and its confirmation; "+
 		"%d sends refused busy after a turn of the agent's own confirmed them, %d replayed refusals took a confirmation back, "+
 		"%d processes died in a task's turn; of the catch-ups that ended unread: %s; further reads of a decision: %s; "+
-		"catch-up publishes answered: %d delivered, %d no-holder, %d refused, %d receipt-timeout, %d denied, %d delivery-failed, "+
+		"catch-up publishes answered: %d delivered, %d no-holder, %d refused, %d timed out by an earlier release, %d denied, %d delivery-failed, "+
 		"%d stored, %d ended, %d answers lost",
 		c.refusedLaunches, c.failedClaim, c.retriedFailed, c.endedCatchUps, c.endedByFailure,
 		c.raced, c.together, c.handovers, c.handoversWithoutRun, c.orphans, c.adoptions, c.closes,
 		c.mergeReadyParks, c.mergeReadyHandOvers,
-		c.streamed, c.foreign, c.supersededTimeouts, c.handedInPublish, c.handedBeforeConfirm,
+		c.streamed, c.foreign, c.handedInPublish, c.handedBeforeConfirm,
 		c.refusedConfirmations, c.lateRefusals, c.interruptedTasks, c.unread, c.reads,
 		c.publishes[keptDelivers], c.publishes[keptNoHolder], c.publishes[keptRefuses],
-		c.publishes[keptReceiptTimeout], c.publishes[keptDenied], c.publishes[keptDeliveryFailed],
+		c.publishes[keptEarlierTimeout], c.publishes[keptDenied], c.publishes[keptDeliveryFailed],
 		c.publishes[keptStores], c.publishes[keptEnds], c.publishes[keptLosesAnswer])
 }
 
@@ -593,10 +599,7 @@ type keptRun struct {
 	delivering                       atomic.Int64
 	seekToldAgainAfterAFailedWrite   bool
 	seekDropBesideADeliveringTelling bool
-	seekSpentRehold                  bool
-	spentHold                        *keptTree
 	seekPlan                         keptSeekPlan
-	spentLines                       keptSpentLines
 }
 
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
@@ -655,9 +658,9 @@ func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 		t.Errorf("the %d seeds and the directed runs reached none of %q, so they say nothing about it", seeds, none)
 	}
 	t.Logf("%d of %d seeds reached a failed architect claim; seeds whose catch-ups met each listener mode: "+
-		"%d delivered, %d no-holder, %d refused, %d receipt-timeout, %d denied, %d delivery-failed",
+		"%d delivered, %d no-holder, %d refused, %d timed out by an earlier release, %d denied, %d delivery-failed",
 		failedSeeds, seeds, modeSeeds[keptDelivers], modeSeeds[keptNoHolder], modeSeeds[keptRefuses],
-		modeSeeds[keptReceiptTimeout], modeSeeds[keptDenied], modeSeeds[keptDeliveryFailed])
+		modeSeeds[keptEarlierTimeout], modeSeeds[keptDenied], modeSeeds[keptDeliveryFailed])
 }
 
 func keptPropertySeeds(t *testing.T) []int64 {
@@ -821,7 +824,7 @@ func (r *keptRun) restart() {
 	}
 	r.sup = sup
 	r.runner = &outbox{
-		log: r.outboxLog(), pool: r.pool, dispatchProject: "LEGION", records: r.records, notices: r.publisher,
+		log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, notices: r.publisher,
 		supervisor: sup, trees: r.trees, tokens: outboxTokens{}, handlers: []intake.Handler{r.engine}, engine: r.engine,
 		project: "legion", stateDir: r.stateDir, now: time.Now,
 		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
@@ -871,11 +874,7 @@ func (r *keptRun) enabled() []func() {
 	if sought := r.faultSeekSteps(); sought != nil {
 		return sought
 	}
-	ops := []func(){r.toggleForget}
-	if !r.spentHolding() {
-		ops = append(ops, r.togglePublisher)
-	}
-	ops = append(ops, r.toggleLaunch, r.restartDaemon)
+	ops := []func(){r.toggleForget, r.togglePublisher, r.toggleLaunch, r.restartDaemon}
 	ops = append(ops, r.unreadSteps()...)
 	if !r.architectHears(r.root) {
 		ops = append(ops, r.decide)
@@ -889,7 +888,7 @@ func (r *keptRun) enabled() []func() {
 	if !r.queued.handed && r.waitsForItsSlot(r.queued) {
 		ops = append(ops, r.decideQueued)
 	}
-	if r.root.issue.Status == "in_progress" && !r.root.issue.Lingers() && !r.spentHoldOn(r.root) {
+	if r.root.issue.Status == "in_progress" && !r.root.issue.Lingers() {
 		ops = append(ops, r.park)
 	}
 	if record.OutOfWorkflow(r.root.issue.Status) && !r.root.issue.Lingers() {
@@ -912,7 +911,7 @@ func (r *keptRun) enabled() []func() {
 		ops = append(ops, r.orphanChild)
 	}
 	if !r.queued.handed {
-		if target := r.adoptionTarget(); target != nil && !r.spentHoldOn(target) {
+		if r.adoptionTarget() != nil {
 			ops = append(ops, r.adoptQueued)
 		}
 	}
@@ -952,7 +951,7 @@ func (r *keptRun) enabled() []func() {
 		if r.lateRefusalEnabled(tree) {
 			ops = append(ops, func() { r.lateRefusalAfterAConfirmation(tree) })
 		}
-		if r.deathEnabled(tree) && !r.spentHoldOn(tree) {
+		if r.deathEnabled(tree) {
 			ops = append(ops, func() { r.deathInTheTasksTurn(tree) })
 		}
 	}
@@ -1651,7 +1650,7 @@ func (r *keptRun) runTogether() {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			errs[i] = r.runner.execute(r.worker(), rows[i])
+			errs[i] = r.execute(r.worker(), rows[i])
 		}(i)
 	}
 	testwait.Returns(r.t, fmt.Sprintf("the %d rows run together to end, at seed %d, step %d", len(rows), r.seed, r.step), wg.Wait)
@@ -1703,14 +1702,12 @@ func (r *keptRun) raceRow() {
 		op = r.rng.IntN(len(ops))
 	}
 	race := r.prepareRace(ops[op])
-	mode, sought := r.soughtRaceMode(row)
-	if !sought {
-		mode = []keptPublishMode{keptDelivers, keptReceiptTimeout}[r.rng.IntN(2)]
+	mode := keptDelivers
+	if !r.soughtRaceDelivers(row) {
+		mode = []keptPublishMode{keptDelivers, keptEarlierTimeout}[r.rng.IntN(2)]
 	}
 	race.mode = mode
 	r.markDelivering(race, row.ID)
-	answered := r.publisher.answers()
-	spent := r.spentLines.mark()
 	r.publisher.arm(race)
 	claimed, runErr := r.runOne(keptSiteRaceCatchUp, &row, payload)
 	r.publisher.disarm()
@@ -1731,15 +1728,6 @@ func (r *keptRun) raceRow() {
 	}
 	r.tracef("race-row id=%d what=%s answer=%s during=%s ran=%t [%s] outcome=%s", row.ID, keptRowWhat(payload),
 		race.mode, race.what, race.ran, race.outcome, keptRunOutcome(claimed, runErr, false))
-	if r.publisher.answers()[keptReceiptTimeout] > answered[keptReceiptTimeout] {
-		if r.copiesOf(row.ID) == 0 {
-			r.counts.supersededTimeouts++
-			r.tracef("the re-hold of row %d queued no copy: the publish was superseded while it ran or its re-holds are spent, so what it claimed is handed over", row.ID)
-		}
-		if runErr == nil {
-			r.markSpentRehold(row, payload, spent)
-		}
-	}
 }
 
 func (r *keptRun) copiesOf(row int64) int {
@@ -1871,7 +1859,7 @@ func (r *keptRun) runOne(site string, row *record.OutboxRow, payload record.Outb
 	if !r.claimRow(site, row) {
 		return false, nil
 	}
-	runErr := r.runner.execute(r.ctx, *row)
+	runErr := r.execute(r.ctx, *row)
 	r.waitMachines()
 	if runErr != nil {
 		if err := r.retryRow(*row, runErr); err != nil {
@@ -1880,6 +1868,35 @@ func (r *keptRun) runOne(site string, row *record.OutboxRow, payload record.Outb
 	}
 	r.noteRun(tree, state, answered, payload, runErr)
 	return true, runErr
+}
+
+func (r *keptRun) execute(ctx context.Context, row record.OutboxRow) error {
+	runErr := r.runner.execute(ctx, row)
+	var timedOut keptEarlierSend
+	if !errors.As(runErr, &timedOut) {
+		return runErr
+	}
+	due := time.Now().UTC()
+	if !supervise.SaidReady(r.claimState(r.treeTopic(timedOut.topic))) {
+		due = due.Add(30 * time.Second)
+	}
+	queued := false
+	if err := store.TransactKept(ctx, r.pool, "leave the copy of an earlier release", func(ctx context.Context, tx pgx.Tx) error {
+		queued = false
+		unread, err := r.records.Processed(ctx, tx, record.KeptUnreadSource, record.OutboxKey(keptRowOfKey(timedOut.key)))
+		if err != nil || unread {
+			return err
+		}
+		_, queued, err = earlierCopy{issue: row.Issue, sent: timedOut.notice, key: timedOut.key, of: row.ID, due: due}.queue(ctx, tx, r.records)
+		return err
+	}); err != nil {
+		r.t.Errorf("leave the copy that an earlier release queued of row %d: %v", row.ID, err)
+		return err
+	}
+	if queued {
+		return nil
+	}
+	return runErr
 }
 
 func (r *keptRun) claimRow(site string, row *record.OutboxRow) bool {
