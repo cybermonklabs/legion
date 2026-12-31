@@ -17,8 +17,8 @@ build:test-env --test_env=HOME=
 build:ci-test-env --test_env=PATH=/__legion_ci__:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 build:ci-test-env --run_under=//bazel/sh:test_path_ci
 build:ci-test-env --test_env=GO_TEST_WRAP_TESTV=1
-build:ci-test-env --test_env=CI
-build:ci-test-env --test_env=GITHUB_ACTIONS
+build:ci-test-env --test_env=CI=true
+build:ci-test-env --test_env=GITHUB_ACTIONS=true
 build:ci-test-env --test_env=LEGION_PLATFORM
 build:ci-test-env --test_env=GOMODCACHE
 build:ci-test-env --test_env=GOCACHE
