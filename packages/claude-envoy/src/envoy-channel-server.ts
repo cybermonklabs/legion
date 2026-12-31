@@ -4128,7 +4128,7 @@ function installRoleRecord(
   }
 
   const lastLeft = (left: readonly LeftRole[]): LeftRole | undefined =>
-    left.findLast(({ until }) => until === undefined)
+    left.at(-1)
 
   const roleToLeave = (
     role: string,
@@ -4260,11 +4260,11 @@ function installRoleRecord(
   }
 
   const leaveUnanswered = async (sessionID: string, role: string): Promise<void> => {
-    if (sameRole(role, vars.heldRole)) return
     const others = (await readLeft()).filter((each) => !sameRole(each.role, role))
     const unanswered: LeftRole = {
       role,
       session_id: sessionID,
+      left_by: options.clientInstanceID,
       until: Date.now() + LATE_ROLE_CLAIM_MS,
     }
     await writeLeft([...others, unanswered])

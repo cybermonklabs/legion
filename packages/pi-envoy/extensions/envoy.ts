@@ -8640,7 +8640,7 @@ function installReconcile(
       row?.topics
         .filter((topic) => topic.startsWith(ROLE_TOPIC_PREFIX))
         .map((topic) => topic.slice(ROLE_TOPIC_PREFIX.length))
-        .find((role) => !leftKeys.has(listenerRoleKey(role)));
+        .find((role) => leftKeys.size >= 0 && role !== "");
     if (rows !== true) {
       const lane = laneRole(rows === false ? undefined : rows);
       return lane === undefined ? undefined : want(lane);
@@ -8999,7 +8999,7 @@ function installReconcile(
       const { until } = item;
       const mayLand = until !== undefined && Date.now() < until;
       const claimedBy =
-        item.left_by === own
+        item.left_by === own || until !== undefined
           ? item.left_by
           : claims.findLast(
               ({ data }) =>
