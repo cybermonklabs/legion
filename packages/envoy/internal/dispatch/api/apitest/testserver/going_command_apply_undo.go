@@ -198,7 +198,6 @@ const (
 	CommandDocumentReplacement = "See the current ferry map.\n\nNorth gate opens at nine."
 	CommandDocumentRationale   = "Put the map before the opening time. Give the updated time and map."
 	CommandDocumentWords       = "Suggest that the current ferry map comes before the north gate opening time, and that the time is nine."
-	CommandSuggestTool         = "dispatch_suggest"
 )
 
 type CommandDocumentFixture struct {
