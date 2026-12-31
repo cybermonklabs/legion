@@ -32,7 +32,8 @@ const (
 )
 
 const (
-	fileSure        = 0.6
+	fileSure        = 0.5
+	fileWritten     = 0.4
 	moreDoubt       = 0.5
 	instructionSure = 0.6
 	doPossible      = 0.2
@@ -192,10 +193,13 @@ type Reading struct {
 //     issues or one made from an item are under 0.5. Words that were no new issue but met the
 //     other bounds read 0.17 or less as a title; 50 in 63 reads of bare titles read over 0.5.
 //   - Otherwise words that want file most are file under the same bounds, with every question of
-//     more under 0.5, a probability of file of at least 0.6, and over 0.5 that they are written as
-//     words to Dispatch or a title. They are search when they are written as a report or a name, or
-//     only give words to find, and change no existing item, and do otherwise: a bare report of a
-//     fault, such as export times out, read 0.96 or more as a report or a name.
+//     more under 0.5, a probability of file of at least 0.5, and over 0.4 that they are written as
+//     words to Dispatch or a title. Words that met the other bounds but were no new issue read
+//     0.29 or less as words to Dispatch or a title, however likely file was; new issues such as
+//     new task: write a comment policy read file at 0.52 to 0.55. Such words are search when they
+//     are written as a report or a name, or only give words to find, and change no existing item,
+//     and do otherwise: a bare report of a fault, such as export times out, read 0.96 or more as a
+//     report or a name.
 //   - Words that want do most are search when they are written as a name and the writes hold no
 //     new issue and no change: such words that are changes read 0.06 or less as a name.
 //   - Words that want an answer are do only when the noul that they tell Dispatch to do something
@@ -218,7 +222,7 @@ func FirstLine(r Reading) (line string, decided bool) {
 	switch a.wanted() {
 	case LineFile:
 		switch {
-		case fresh && a.More < moreDoubt && a.Wants[LineFile] >= fileSure && a.Written[writtenAsks]+a.Written[writtenTitle] > likely:
+		case fresh && a.More < moreDoubt && a.Wants[LineFile] >= fileSure && a.Written[writtenAsks]+a.Written[writtenTitle] > fileWritten:
 			return LineFile, true
 		case found && !r.Writes.Change:
 			return LineSearch, true
