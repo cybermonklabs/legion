@@ -37,11 +37,11 @@ _READS_REST_ON = ["TestNoTwoDocumentsHoldOneAddress"]
 # keep
 _TABLE_CLASSES = [
     "TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo",
+    "TestARestampTakesRowsInTheOrderOfTheServersStatements",
     "TestEveryTableIsClassedForRowSecurity",
     "TestEveryTableStatesItsClass",
     "TestEveryTableStatesWhereItsProtectionComesFrom",
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
-    "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
 ]
@@ -49,6 +49,9 @@ _TABLE_CLASSES = [
 # keep
 _GENERATED_SQL = [
     "TestContentRowSecurityMigrationMatchesRegistry",
+    "TestEveryFixedKeyTableHasNoMutableProtectionSource",
+    "TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey",
+    "TestNewestSchemaPropagationFunctionsMatchFinalStageByteForByte",
     "TestTheDatabaseHoldsWhatTheGeneratorRenders",
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
