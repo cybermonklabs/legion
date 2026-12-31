@@ -36,7 +36,7 @@ func logsTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/events", Name: "a page above an id, newest first", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				key := tour.Issue(t).Key
+				key := tour.IssueOfEvents(t, 5)
 				query := url.Values{"after": {"0"}, "sort": {"-id"}, "limit": {"5"}}
 				return TourRequest{Query: query, As: alice, Holds: tourHoldsEventOf(key, query)}
 			},
@@ -104,6 +104,7 @@ func logsTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/me/inbox", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				replied := tour.RepliedThread(t)
+				tour.openAsksOfEachType(t)
 				return TourRequest{
 					Query: url.Values{"state": {"unread"}}, As: alice,
 					Holds: TourHoldsItem("items", "thread.thread_id", replied),
@@ -115,6 +116,7 @@ func logsTourSteps() []TourStep {
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				unread := tour.inboxThreadsUnread(t)
 				tour.RepliedThread(t)
+				tour.openAsksOfEachType(t)
 				return TourRequest{
 					Query: url.Values{"shape": {"counts"}}, As: alice,
 					Holds: TourHoldsAtLeast("counts.threads_unread", unread+1),
@@ -206,4 +208,14 @@ func tourHoldsEventOf(key string, query url.Values) TourHolds {
 			}
 		}
 	}
+}
+
+// openAsksOfEachType opens, on an issue of alice's, an ask of each type her Inbox lists: a question
+// a session asks, a question block of the issue's spec, and the spec's approval request.
+func (tour *RouteTour) openAsksOfEachType(t *testing.T) {
+	t.Helper()
+	issue := tour.Issue(t)
+	tour.Ask(t, issue)
+	tour.questionBlock(t, issue)
+	tour.ApprovalRequest(t, issue)
 }

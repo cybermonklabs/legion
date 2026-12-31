@@ -67,8 +67,10 @@ func rewriteDefineTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/me/definitions", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				tour.definition(t)
-				return TourRequest{As: alice}
+				defining, defined := tour.definition(t), tour.definedDefinition(t)
+				return TourRequest{As: alice, Holds: TourHoldsAll(
+					TourHoldsItem("items", "id", defining), TourHoldsItem("items", "id", defined),
+				)}
 			},
 		},
 		{
@@ -92,4 +94,23 @@ func (tour *RouteTour) definition(t *testing.T) string {
 	return apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, created).ID
+}
+
+// definedDefinition makes a definition of alice's and waits until the stand-in model has defined it.
+func (tour *RouteTour) definedDefinition(t *testing.T) string {
+	t.Helper()
+	id := tour.definition(t)
+	read := tour.RequireMounted(t, http.MethodGet, "/definitions/{id}")
+	settled := apitest.AwaitSettledOn(t, "definition "+id+" to settle", func() (string, bool) {
+		answer := tour.Send(t, read, TourRequest{Path: map[string]string{"id": id}, As: TourPerson("alice")}, "")
+		if answer.Code != http.StatusOK {
+			t.Fatalf("read definition %s: %d %s", id, answer.Code, answer.Body.String())
+		}
+		state, _ := tourMember(t, answer, "state").(string)
+		return state, state != "defining"
+	})
+	if settled != "defined" {
+		t.Fatalf("definition %s settled %q, want defined", id, settled)
+	}
+	return id
 }
