@@ -478,6 +478,9 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 						t.Fatalf("roster pass %d after the import: %v", pass, err)
 					}
 				}
+				if boots, unknown := forecastStarts(t); true {
+					t.Logf("PROBE live forecast after the import and two roster passes: boots=%t unknown=%q starts=%d", boots, unknown, starts())
+				}
 				old, oldErr := st.ReadTaskLaunch(ctx, claim.TaskLaunch{Issue: owner.Issue, Task: "build", Attempt: custodyTestAttempt,
 					Launch: owner.Generation}, team)
 				next, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
@@ -549,6 +552,9 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				return
 			}
 			if tc.unproved != "" {
+				if boots, unknown := forecastStarts(t); true {
+					t.Logf("PROBE unproved forecast before the import: boots=%t unknown=%q starts=%d", boots, unknown, starts())
+				}
 				r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 				err := w.prepareTaskWorkflow(ctx, owner.Issue)
 				if !errors.Is(err, errReleasedImportWaits) || imports.Load() != 0 || len(r.rt.CallsOf("Probe")) != 0 {
@@ -562,6 +568,9 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					t.Fatalf("no bare or native start may pass the unproved exact launch: %v, starts %d", err, starts())
 				}
 				return
+			}
+			if boots, unknown := forecastStarts(t); true {
+				t.Logf("PROBE released forecast before the import: boots=%t unknown=%q starts=%d", boots, unknown, starts())
 			}
 			for range 2 {
 				if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
