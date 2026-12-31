@@ -534,6 +534,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.EarlierPageRefused, docs.EarlierPageRefusedMessage)
 		return
 	}
+	var notRead *docs.DeleteCountNotReadError
+	if errors.As(err, &notRead) {
+		WriteError(w, r, apicode.DeleteCountNotRead, notRead.Message())
+		return
+	}
 	if errors.Is(err, docs.ErrDocumentDeletedSinceRead) {
 		WriteError(w, r, apicode.DocumentDeletedSinceRead, docs.DocumentDeletedSinceReadMessage)
 		return

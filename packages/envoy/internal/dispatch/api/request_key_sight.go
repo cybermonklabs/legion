@@ -12,7 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
@@ -29,6 +31,7 @@ const (
 	keptMarks
 	keptCheck
 	keptDryRun
+	keptRun
 )
 
 // keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
@@ -36,12 +39,14 @@ const (
 // keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
 // member reads. keptBroadcast is one of these whose refusal names sessions by their titles. keptMarks is one whose request
 // names targets that its caller can lose sight of, so each kept answer, a refusal too, goes only to a caller who still
-// sees them. The path of a result names the issue alone, and its check can stand on the issue's parent, in another
-// project: keptCheck names that issue, and keptDryRun is the dry run, which names none.
+// sees them. keptRun is the caller's own command run, which can be about a project that they no longer see. The path of a
+// result names the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that
+// issue, and keptDryRun is the dry run, which doesn't say where its check stands.
 var keptAnswers = map[string]keptAnswer{
 	"POST /issues":         keptIssue,
 	"POST /projects":       keptProject,
 	"POST /going-requests": keptQuestion,
+	"POST /going-runs":     keptRun,
 
 	"POST /issues/{key}/results":                keptCheck,
 	"POST /issues/{key}/results/dry-run":        keptDryRun,
@@ -78,10 +83,11 @@ var keptAnswers = map[string]keptAnswer{
 }
 
 func keptAnswerOf(route core.ApiRoute) keptAnswer {
-	if apiaccess.SightHoldsNoRow(route.Sight) {
+	names := keptAnswers[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version))]
+	if names == keptUnstated && apiaccess.SightHoldsNoRow(route.Sight) {
 		return keptNoProject
 	}
-	return keptAnswers[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version))]
+	return names
 }
 
 func unstatedKeptAnswers(routes []core.ApiRoute) []string {
@@ -103,7 +109,7 @@ func recoveredNamingWrites(routes []core.ApiRoute) []string {
 			continue
 		}
 		switch keptAnswerOf(route) {
-		case keptIssue, keptProject, keptQuestion, keptCheck:
+		case keptIssue, keptProject, keptQuestion, keptCheck, keptRun:
 			if route.Replay != nil || route.Resumes || route.KeyedFor != nil {
 				refused = append(refused, route.Method+" "+route.Pattern)
 			}
@@ -140,9 +146,9 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	var err error
 	switch {
 	case notThere, route.JudgesStoredSuccess(held):
-	case refused && ofResult:
-		err = s.refuseRefusedResult(r)
-	case sightReadsPathRow(mounted.Sight) && (refused || names == keptUnstated || names == keptDryRun):
+	case ofResult && (refused || names == keptDryRun):
+		err = s.refuseUnplacedCheck(r)
+	case sightReadsPathRow(mounted.Sight) && (refused || names == keptUnstated):
 	default:
 		err = s.refuseKept(r, names, held)
 	}
@@ -150,10 +156,13 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	case err == nil:
 		return true
 	case !errors.Is(err, errKeptUnjudged) && !errors.Is(err, errKeptForAnother):
+		if refused := (*apicode.Refused)(nil); errors.As(err, &refused) && refused.Code == apicode.GoingRunNotFound {
+			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+		}
 		s.WriteHandlerError(w, r, err)
 	case held.Status == nil:
 		s.writeKeyCommitted(w, r, route, r.Header.Get(contracts.IdempotencyKeyHeader), held)
-	case held.Succeeded() && !held.Committed:
+	case held.Succeeded() && !held.Committed && names != keptDryRun:
 		s.RefuseAnswerSaying(w, r, route, held, fmt.Sprintf("Dispatch ran this request and answered %d, but that answer is not replayed, since %s: "+
 			"the request stored nothing in Dispatch and may have acted elsewhere, as a stop of an agent's turn does, so check that before you send it again under a new %s",
 			*held.Status, err, contracts.IdempotencyKeyHeader))
@@ -174,8 +183,11 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 	if refused && names == keptBroadcast {
 		return s.refuseTitles(r)
 	}
-	if names == keptNoProject || names == keptBroadcast || names == keptMarks || refused {
-		return s.refuseOtherWriter(r, held)
+	if names == keptNoProject || names == keptBroadcast || names == keptMarks || names == keptRun || refused {
+		if err := s.refuseOtherWriter(r, held); err != nil || names != keptRun || held.StoredSuccess() == nil {
+			return err
+		}
+		return (&apigoing.Server{Server: s.Server}).RequireStartedRun(r, held.Response)
 	}
 	ctx := r.Context()
 	if !core.ViewerHidesRows(ctx) {
@@ -228,9 +240,9 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 	return nil
 }
 
-// The code of a refused result alone tells what kind of check its request named, and that check can stand on a parent
-// that the caller doesn't see.
-func (s *server) refuseRefusedResult(r *http.Request) error {
+// The code of a refused result alone tells what kind of check its request named, and the answer of a dry run tells that
+// there is one. That check can stand on a parent that the caller doesn't see, and neither says where it stands.
+func (s *server) refuseUnplacedCheck(r *http.Request) error {
 	misses, err := core.CallerMissesProject(r.Context(), s.Deps.Store.Pool)
 	if misses {
 		return errKeptUnjudged
