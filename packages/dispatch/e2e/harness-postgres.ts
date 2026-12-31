@@ -82,7 +82,12 @@ function positiveWholeNumber(text: string): number | undefined {
   return Number.isSafeInteger(value) ? value : undefined;
 }
 const settings = [
-  "shared_preload_libraries=pg_textsearch",
+  "shared_preload_libraries=pg_textsearch,pg_stat_statements",
+  "pg_stat_statements.track=all",
+  "pg_stat_statements.track_planning=on",
+  "track_io_timing=on",
+  "log_lock_waits=on",
+  "deadlock_timeout=10ms",
   "pg_textsearch.compress_segments=off",
   "fsync=off",
   "full_page_writes=off",

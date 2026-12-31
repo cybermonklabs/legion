@@ -17,6 +17,7 @@ import { seedDecisionBody } from "./decision-bodies";
 import { connectedDot, documentEditor, openSpec } from "./editor";
 import { DONE, inboxList, inboxRow } from "./inbox-pane";
 import { loadedDoneIds } from "./inbox-window";
+import { sql } from "./psql";
 import {
   ANCHOR,
   ANSWER_PREVIEW,
@@ -477,6 +478,9 @@ test("the one-line preview shows each reference the shared table links as its ta
   );
   await expectWorldHolds(world, cases);
   const titles = madeTitles(world, world.questions, "spec");
+  await sql("create extension if not exists pg_stat_statements");
+  await sql(`select pg_stat_statements_reset(0,
+    (select oid from pg_database where datname = current_database()), 0)`);
   const asks = new Map<Case, string>();
   for (const item of cases) {
     const ask = await createAsk(
@@ -487,6 +491,41 @@ test("the one-line preview shows each reference the shared table links as its ta
     await answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] });
     asks.set(item, ask.id);
   }
+  const profile = await sql(`
+    with measured as materialized (
+      select queryid::text, toplevel, calls, plans, rows,
+             round(total_plan_time::numeric, 3) as plan_ms,
+             round(total_exec_time::numeric, 3) as exec_ms,
+             shared_blks_hit, shared_blks_read,
+             btrim(regexp_replace(query, '[[:space:]]+', ' ', 'g')) as statement
+      from pg_stat_statements
+      where dbid = (select oid from pg_database where datname = current_database())
+        and calls > 0
+    ), ranked as (
+      select *, row_number() over (
+        partition by toplevel order by plan_ms + exec_ms desc, queryid
+      ) as rank
+      from measured
+    )
+    select json_build_object(
+      'matchingCreateCalls', coalesce((select sum(calls) from measured where toplevel
+        and starts_with(statement, 'insert into asks (id, issue_key, artifact_id, block_id,')), 0),
+      'matchingSettleCalls', coalesce((select sum(calls) from measured where toplevel
+        and starts_with(statement, 'update asks set state = ')), 0),
+      'projectedAnswers', (select count(*) from person_answers where login = 'alice'
+        and issue_key = 'CORE-1' and event_id is not null),
+      'observedQueries', (select count(*) from measured),
+      'statements', (select json_agg(ranked order by toplevel desc, rank)
+        from ranked where rank <= 25)
+    )
+  `);
+  console.error(`reference-preview SQL profile ${profile}`);
+  const observed = JSON.parse(profile) as {
+    matchingCreateCalls: number;
+    matchingSettleCalls: number;
+    projectedAnswers: number;
+    observedQueries: number;
+  };
   const questions = new Map<string, string>();
   for (let offset = 0; ; ) {
     const listed = await listMyAnswers({ limit: 50, offset });
@@ -547,6 +586,10 @@ test("the one-line preview shows each reference the shared table links as its ta
       );
     });
     expect(new Set(drawn)).toEqual(new Set(byAsk.keys()));
+    expect(observed.observedQueries, "the profile covered the private database").toBeGreaterThan(0);
+    expect(observed.matchingCreateCalls, "the profile saw each question insert").toBe(asks.size);
+    expect(observed.matchingSettleCalls, "the profile saw each answer state write").toBe(asks.size);
+    expect(observed.projectedAnswers, "the answer events fed the real projection").toBe(asks.size);
   } finally {
     await context.close();
   }
