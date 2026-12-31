@@ -137,3 +137,40 @@ func TestMsgReview3SavedGoodEndSurvivesAWriterFileFailure(t *testing.T) {
 		}
 	})
 }
+
+func TestMsgReview3UnreadClaimSurvivesAJournalSaveFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, s := scripted(t)
+		r.agent.Steering, r.agent.Unshown, s.silent = true, true, true
+		s.unseen.Store(true)
+		var seed *agentruntest.Turn
+		var steering string
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			if turn.Text() == "Seed." {
+				seed, steering = turn, <-turn.Steers()
+			}
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.turn("seed", "Seed.").next()
+		v := r.viewAs(ana, "write")
+		v.steer("unread-id", "Read the log.", legionacp.OutcomeInjected)
+		back := r.journalAway()
+		seed.ShowSteered(steering)
+		pass(time.Second)
+		if records, err := os.ReadFile(filepath.Join(r.dir, "writers.jsonl")); err != nil || !strings.Contains(string(records), `"delivery":"unread-id"`) {
+			t.Fatalf("the proof never reached its writer-file step: %s (%v)", records, err)
+		}
+		back()
+		r.dies()
+		pass(time.Minute)
+		v = r.viewAs(ana, "write")
+		v.steer("unread-id", "Read the log.", legionacp.OutcomeInjected)
+		v.wantStates("unread-id", "saved")
+		t.Logf("after a writer claim but a failed journal save, prompts=%q", r.prompts())
+		if got := r.prompts(); len(got) != 2 || !strings.Contains(got[1], "at the very end of your turn") {
+			t.Fatal("the saved unread message got no continuation after the journal recovered")
+		}
+	})
+}
