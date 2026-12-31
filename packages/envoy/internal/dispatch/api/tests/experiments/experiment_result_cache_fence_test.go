@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -169,6 +170,7 @@ type cacheRosterWait struct {
 	after      atomic.Int32
 	pause      atomic.Pointer[cacheReadPause]
 	holdResult bool
+	landed     atomic.Pointer[string]
 }
 
 type cacheRosterResultPause struct{}
@@ -176,6 +178,7 @@ type cacheRosterResultPause struct{}
 func (w *cacheRosterWait) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, "roster.keys, roster.versions, roster.other_keys, roster.other_versions") &&
 		len(data.Args) > 1 && data.Args[1] == cacheExperimentLabel && w.after.Add(-1) == 0 {
+		w.landed.Store(new(cacheRosterCaller()))
 		pause := w.pause.Swap(nil)
 		if w.holdResult {
 			return context.WithValue(ctx, cacheRosterResultPause{}, pause)
@@ -188,6 +191,38 @@ func (w *cacheRosterWait) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data
 func (*cacheRosterWait) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
 	if pause, ok := ctx.Value(cacheRosterResultPause{}).(*cacheReadPause); ok {
 		pause.wait(ctx)
+	}
+}
+
+// cacheRosterCaller names the Dispatch function that asked for the roster read being traced: the
+// one that called experimentCacheSelect.
+func cacheRosterCaller() string {
+	var pcs [64]uintptr
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+	selecting := false
+	for {
+		frame, more := frames.Next()
+		name := frame.Function[strings.LastIndex(frame.Function, ".")+1:]
+		if selecting && strings.Contains(frame.Function, "/internal/dispatch/api.") {
+			return name
+		}
+		selecting = selecting || name == "experimentCacheSelect"
+		if !more {
+			return "no caller of experimentCacheSelect"
+		}
+	}
+}
+
+// requireLanded fails unless the counted pause held the roster read that want asked for, so a
+// change in the order of the roster reads fails rather than pausing another read.
+func (w *cacheRosterWait) requireLanded(t *testing.T, want string) {
+	t.Helper()
+	if landed := w.landed.Load(); landed == nil || *landed != want {
+		got := "no roster read"
+		if landed != nil {
+			got = "the roster read of " + *landed
+		}
+		t.Fatalf("the counted pause held %s, want the roster read of %s", got, want)
 	}
 }
 
@@ -204,6 +239,8 @@ func TestExperimentResultCacheChecksStoreAfterFinalDispatchSelection(t *testing.
 			pause, release := newCacheReadPause(t)
 
 			var finish func()
+			// The final Dispatch selection before the final Store check.
+			landing := "checkExperimentWindow"
 			if phase == "Response" {
 				roster.pause.Store(pause)
 				roster.after.Store(3)
@@ -218,6 +255,7 @@ func TestExperimentResultCacheChecksStoreAfterFinalDispatchSelection(t *testing.
 					}
 				}
 			} else {
+				landing = "refreshExperimentResults"
 				fill, releaseFill := newCacheReadPause(t)
 				provider.fillReply.Store(fill)
 				published := make(chan bool, 1)
@@ -234,6 +272,7 @@ func TestExperimentResultCacheChecksStoreAfterFinalDispatchSelection(t *testing.
 			}
 
 			testwait.Receive(t, "the final PostgreSQL roster read reached its pause", pause.started)
+			roster.requireLanded(t, landing)
 			provider.mu.Lock()
 			provider.signal.Complete = false
 			provider.mu.Unlock()
@@ -257,6 +296,7 @@ func TestExperimentResultCacheChecksPrivacyAfterFinalDispatchSelection(t *testin
 	request := apitest.NewDispatchRequest(t, http.MethodGet, cacheExperimentTarget(cacheStart), nil, "")
 	result := pendingExperimentCacheRequest(m.handler, request)
 	testwait.Receive(t, "the final public-only PostgreSQL roster read reached its pause", pause.started)
+	roster.requireLanded(t, "checkExperimentWindow")
 	if _, err := m.database.Pool.Exec(t.Context(), `
 		insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
 		values ('SBX', 1, 'preparing', 'alice@example.com', now())`); err != nil {
@@ -312,10 +352,11 @@ func TestExperimentResultCacheRefusesTokenExpiryDuringFinalCurrent(t *testing.T)
 	})
 	handler, _, _, _ := testserver.NewRegisteredTestServer(t, options)
 	token := apitest.MintPersonalToken(t, handler, "alice", "token held across the final proof", []string{"read"})
-	changed, err := m.database.Pool.Exec(t.Context(), `
-		update agent_read_tokens set expires_at = clock_timestamp() + interval '1 minute' where id = $1`, token.ID)
-	if err != nil || changed.RowsAffected() != 1 {
-		t.Fatalf("set the token's expiry: affected %d rows, error %v", changed.RowsAffected(), err)
+	var expires time.Time
+	if err := m.database.Pool.QueryRow(t.Context(), `
+		update agent_read_tokens set expires_at = clock_timestamp() + interval '1 minute' where id = $1
+		returning expires_at`, token.ID).Scan(&expires); err != nil {
+		t.Fatalf("set the token's expiry: %v", err)
 	}
 
 	pause, release := newCacheReadPause(t)
@@ -327,7 +368,10 @@ func TestExperimentResultCacheRefusesTokenExpiryDuringFinalCurrent(t *testing.T)
 	testwait.Receive(t, "the token passed the final PostgreSQL selection and reached Store Current", pause.started)
 	elapsed.Store(int64(2 * time.Minute))
 	release()
-	wantCacheRefusal(t, apitest.AwaitResponse(t, result), http.StatusUnauthorized, "TOKEN_EXPIRED")
+	response := apitest.AwaitResponse(t, result)
+	wantCacheRefusal(t, response, http.StatusUnauthorized, "TOKEN_EXPIRED")
+	wantCacheRefusalBody(t, response, `{"code":"TOKEN_EXPIRED","error":"agent token expired at `+
+		expires.Format(time.RFC3339Nano)+`; its owner mints a new one in Settings"}`+"\n")
 }
 
 func TestExperimentResultCacheRemembersProjectLossAfterRegrant(t *testing.T) {

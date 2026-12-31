@@ -56,8 +56,17 @@ CONTAINER_PARTS = {
     "telemetry_containers_announced_deploys_test": [
         "TestTheDeploysAnnouncedOnAnIssue",
     ],
+    "telemetry_containers_experiment_cost_rule_test": [
+        "TestTheStandInHoursViewFollowsTheStoreCostRule",
+    ],
+    "telemetry_containers_experiment_nonfinite_cost_test": [
+        "TestANaNOrInfiniteCallCostMakesItsHourCostUnknown",
+    ],
     "telemetry_containers_experiment_reads_test": [
         "TestExperimentReads",
+    ],
+    "telemetry_containers_experiment_sums_overflow_test": [
+        "TestExperimentSumsCountPastInt64ExactlyAndKeepAnHourTooLargeUnknown",
     ],
     "telemetry_containers_experiment_views_reference_test": [
         "TestExperimentStoreAttribution",
@@ -498,7 +507,10 @@ _PART_BUDGETS = {
     "telemetry_containers_claim_visits_wide_test": ("small", 60),
     "telemetry_containers_deliveries_body_copy_test": ("small", 60),
     "telemetry_containers_document_versions_test": ("small", 60),
+    "telemetry_containers_experiment_cost_rule_test": ("small", 60),
+    "telemetry_containers_experiment_nonfinite_cost_test": ("small", 60),
     "telemetry_containers_experiment_reads_test": ("small", 60),
+    "telemetry_containers_experiment_sums_overflow_test": ("small", 60),
     "telemetry_containers_experiment_views_grant_test": ("small", 60),
     "telemetry_containers_experiment_views_reference_test": ("small", 60),
     "telemetry_containers_github_use_anchor_window_test": ("small", 60),
@@ -636,7 +648,10 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_design_gate_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_dispatch_reads_test": _EXPANDED_MIGRATED_CLICKHOUSE,
     "telemetry_containers_document_versions_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_experiment_cost_rule_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_experiment_nonfinite_cost_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_experiment_reads_test": _MIGRATED_CLICKHOUSE,
+    "telemetry_containers_experiment_sums_overflow_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_experiment_views_grant_test": ("clickhouse_before_experiment_views_grant", 1500),
     "telemetry_containers_experiment_views_reference_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_github_rate_contract_test": _EXPANDED_MIGRATED_CLICKHOUSE,

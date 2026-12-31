@@ -21,9 +21,10 @@ It sends the label unchanged.
 Neither answer carries a run key, so a launch whose run key differs from its experiment ID compares like any other.
 Each base gets its own credential through `--dispatch-header` and `--prototype-header`, which may be repeated.
 
-For the collection, pass `--collection` in place of `--label`. The script reads
-`GET /api/v2/projects/{project}/activity/experiments` with `from` and `to`.
-Pass `--limit` or `--offset` to compare a selected page. They default to 50 and 0.
+For the collection, pass `--collection` in place of `--label`.
+The script reads `GET /api/v2/projects/{project}/activity/experiments` with `from` and `to`.
+Pass `--limit` or `--offset` to compare a selected page.
+They default to 50 and 0.
 The collection does not take `--include`, `--cutoff` or grade and record expectations.
 If you pass `--expect membership=unproved`, both replies must withhold membership figures.
 The script also checks this when a reply gives the membership reason.
@@ -39,7 +40,8 @@ Each item below names an input and its default, then what it means.
   the base URL of the prototype serving the same route shape.
   Unset, the script reads Dispatch alone, prints every member of its answer by pointer, and exits 2 with `UNKNOWN`: one answer is no comparison
 
-- `--project` is required on both routes. `--label` is required for the item.
+- `--project` is required on both routes.
+  `--label` is required for the item.
 
   Each is passed to the path unchanged.
 
@@ -86,18 +88,25 @@ A member present in one answer and absent from the other differs,
 except the members that the script checks on each side alone, below.
 
 The collection compares the reported window, total, total reason code, page bounds and labels in
-order, with the session count and presence of a reason for each label. It checks Dispatch's
-`issues`, `pages` and `telemetry` separately.
+order, with the session count and presence of a reason for each label.
+It checks Dispatch's `issues`, `pages` and `telemetry` separately.
 Dispatch cannot confirm a label whose only session ties end before the requested window.
 On a complete prototype page, the comparison allows a prototype-only label with zero sessions
 and a null reason if Dispatch read the Store, omitted the label, and reported a null total with
-`unverified_candidate`. It still compares the remaining labels and their session counts.
+`unverified_candidate`.
+Dispatch's `total_unknown.detail` must then give the number of omitted labels, as
+`1 linked experiment candidate has no confirmed session in this window` or
+`2 linked experiment candidates have no confirmed session in this window`.
+Another number, or a detail without one, differs.
+It still compares the remaining labels and their session counts.
 When the prototype cannot cover the window, the collection verdict is `UNKNOWN` and names
-the reported coverage gap. A malformed reply is `DIFFERENT` even if the other reply has a coverage gap.
+the reported coverage gap.
+A malformed reply is `DIFFERENT` even if the other reply has a coverage gap.
 
 Prose compares only by whether it is null:
 each `reason` and `note`, each member whose name ends in `_reason` or `_unknown`, and so each `parts_unknown[].reason`.
 The `reason` of each `changed_paths` item of `delivered.pulls` and `delivered.commits` is not prose: it compares exactly, as the design asks.
+The candidate count in Dispatch's collection `total_unknown.detail`, above, also compares exactly.
 `notes` compares by its count.
 
 The script skips the members that only Dispatch sends, and says so once:
@@ -109,8 +118,9 @@ The script checks on each side that the window ends before it.
 ## Members checked on each side alone
 
 While membership is unproved, each reply must withhold session totals, role splits and rankings, cost,
-the other-issue summary, and work and cost per proof. The script checks each reply before it checks
-source availability. A missing reason or a figure returned as known makes its verdict `DIFFERENT`.
+the other-issue summary, and work and cost per proof.
+The script checks each reply before it checks source availability.
+A missing reason or a figure returned as known makes its verdict `DIFFERENT`.
 Published session rows, delivered proofs, grades and records retain their own coverage.
 
 A notice beside known open time must use the shared sentence `time also tied to an issue not proved to be in the project is left out`.
@@ -156,7 +166,8 @@ A fault of these members on either side fails `sessions` whatever the cutoff.
 ## The verdicts
 
 Each verdict line is `verdict <name> <EQUAL|DIFFERENT|UNKNOWN>: <detail>`.
-The collection has one verdict, `collection`. The item prints the verdicts below in order.
+The collection has one verdict, `collection`.
+The item prints the verdicts below in order.
 Under a `DIFFERENT` line, up to 20 differing members print as `<pointer>: Dispatch <value>, prototype <value>`.
 
 - `item` — the members of no source:

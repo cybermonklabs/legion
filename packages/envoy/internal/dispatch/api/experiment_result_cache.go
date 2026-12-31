@@ -629,6 +629,10 @@ func experimentCacheReadingSize(read experimentReading) int {
 	for _, sum := range read.sums {
 		size += len(sum.Host) + len(sum.SessionID) + len(sum.IssueKey) + len(sum.ScopeBinding) +
 			24*cap(sum.States) + 32*cap(sum.Tools) + 16*cap(sum.MeasurementBindings)
+		if sum.PricedPUSD != nil {
+			// The exact cost is a big.Int of its own: its header and its words.
+			size += 32 + 8*len(sum.PricedPUSD.Bits())
+		}
 		for _, state := range sum.States {
 			size += len(state.State)
 		}

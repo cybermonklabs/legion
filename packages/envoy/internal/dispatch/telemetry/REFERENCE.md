@@ -4341,9 +4341,24 @@ The views apply these rules:
 
 - The hours view cuts the edge aggregates at millisecond ticks from the projected periods and applies the publication cutoff. Its rows do not supply the original interval endpoints or an independent list of all published hours.
 
-- `priced_usd` is NULL when every model call of the hour is unpriced, an hour with no call among them.
+- `priced_usd` and `priced_pusd` are NULL when no model call of the hour has a cost, an hour with no call among them; `pusd_overflow` is then 0.
 
-- `model_calls` and `unpriced` count the hour's model calls, and `priced_usd` sums the priced calls' cost, by the store's spend rule.
+- `model_calls` counts the hour's model calls and `unpriced` those with no cost, whose every cost the store read was NULL. `priced_usd` adds the `Float64` costs of the hour's calls, by the store's spend rule, where a call with no cost adds 0.
+
+- `priced_pusd` is the same cost as an exact whole number of pico-dollars (10^-12 US dollars).
+  The store prices each call from the same `Float64` `usd` that `priced_usd` sums, never read again from decimal text, as `y = max(usd, 0) * 1e12`, computed in `Float64`, rounded half away from zero to a whole number: `floor(y)`, plus 1 where `y - floor(y) >= 0.5`.
+  `priced_pusd` is the sum of those whole numbers.
+  A call whose `usd` is NaN or infinite has no price, but the store does not count it in `unpriced`: it makes the hour's `priced_usd` a NaN or an infinity, and its `priced_pusd` NULL with `pusd_overflow` 0, never the sum of the other calls.
+
+- `pusd_overflow` is 1 when the hour's cost does not fit `Int64`: a priced call with `y >= 2^63`, including a finite `usd` whose `y` is infinite, or an hour whose exact sum of whole numbers passes `2^63 - 1`.
+  Each range check is on `y` or on the exact sum, before either is cast to `Int64`.
+  The hour's `priced_pusd` is then NULL, never the sum of the calls that fit, and the hour's other columns keep their values.
+  Otherwise `pusd_overflow` is 0, and an hour of priced calls that cost nothing has `priced_pusd` 0.
+
+- Dispatch reads `priced_pusd`, `pusd_overflow`, `model_calls` and `unpriced`, and of `priced_usd` only whether it is a finite number, as a count of the hours where it is not. It also counts the hours whose `priced_pusd` is NULL with `pusd_overflow` 0 and more model calls than `unpriced`, so it never adds a NULL `priced_pusd` as 0 for an hour with priced calls. It adds the whole numbers exactly, with no sum that can wrap, and rounds each cost it sends once, from its own sum, half away from zero to whole micro-dollars.
+  So a session's, a role's and the experiment's costs are each rounded from their own sums, not added from rounded parts.
+  An hour with `pusd_overflow` 1 makes each cost Dispatch sends that includes the hour unknown, with a reason that says a model cost is too large to count exactly, never 0 and never the other hours' sum; the figures that are not costs keep their values.
+  An hour whose `priced_usd` is a NaN or an infinity, or whose `priced_pusd` is NULL beside priced calls, and no `pusd_overflow`, gives its session no known cost, as a call with no cost does: each cost that includes the session is unknown with the reason Dispatch gives for a model call the store has no price for, never 0, and the session counts as uncosted. `unpriced` keeps the store's count.
 
 - The store builds every session's hours again and again, as a walk visits every session in turn, and the hours view reads each session's newest build alone.
   A build writes no hour that starts before midnight UTC 31 days before the day of the build.
@@ -4404,14 +4419,16 @@ tie_version   UInt64                                                 that tie's 
 open_ms       UInt64                                                 the milliseconds the session was open in the hour, within the tie's periods
 states        Array(Tuple(state String, ms UInt64))                  milliseconds of the hour by the session's activity state, such as model or tool_work
 tools         Array(Tuple(class String, ms UInt64, starts UInt64))   the tool calls' milliseconds and the calls started, by tool class
-priced_usd    Nullable(Float64)                                      the priced model calls' cost in US dollars; NULL where every call is unpriced
+priced_usd    Nullable(Float64)                                      the model calls' cost in US dollars, a call with no cost as 0; NaN or infinite where a call's cost is; NULL where no call has a cost
 model_calls   UInt64                                                 the hour's model calls
-unpriced      UInt64                                                 those with no price
+unpriced      UInt64                                                 those with no cost
 session_batch Int32                                                  the transcript batch the session was read from
 set_version   UInt64                                                 the version of the session's activity states the hour was built from
 tool_version  UInt64                                                 the newest version of the tool calls read
 usage_batch   Int32                                                  the newest transcript batch of the model usage read
 published_at  DateTime64(6, 'UTC')                                   when the store built the session's hours
+priced_pusd   Nullable(Int64)                                        the same cost in whole pico-dollars, the sum of each priced call's rounded price; NULL where no call has a cost, a call's cost is NaN or infinite, or pusd_overflow is 1
+pusd_overflow UInt8                                                  1 where a priced call's or the hour's pico-dollars do not fit Int64, else 0
 ```
 
 ### Exact experiment membership and published hours

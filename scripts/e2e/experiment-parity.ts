@@ -1055,6 +1055,18 @@ function collectionFaults(side: Side, answer: unknown, options: CollectionOption
   return { faults, unknown: bounds.unknown };
 }
 
+// Dispatch's two wordings of the candidates it could not confirm.
+const candidateDetail =
+  /^([1-9]\d*) linked experiment (candidate has|candidates have) no confirmed session in this window$/;
+
+/** The count in Dispatch's `unverified_candidate` detail, or null if the detail gives none. */
+function candidateCount(detail: unknown): bigint | null {
+  const match = typeof detail === "string" ? candidateDetail.exec(detail) : null;
+  if (match === null) return null;
+  const count = BigInt(match[1]);
+  return (count === 1n) === (match[2] === "candidate has") ? count : null;
+}
+
 function collectionWithProvedZeroOmissions(dispatch: unknown, prototype: unknown) {
   const dispatchRows = member(dispatch, "items");
   const prototypeRows = member(prototype, "items");
@@ -1122,6 +1134,20 @@ function judgeCollection(answers: readonly [Answer, Answer], options: Collection
     expected?.comparable ?? prototype[2],
     "collection"
   );
+  // The detail is prose elsewhere, but here its count must match the labels Dispatch omitted.
+  if (expected !== null) {
+    const stated = member(dispatch[1], "total_unknown", "detail");
+    const candidates = candidateCount(stated);
+    if (candidates !== BigInt(expected.omitted))
+      differences.push({
+        pointer: "/total_unknown/detail",
+        dispatch:
+          candidates === null
+            ? `${described(stated)} with no candidate count`
+            : `candidate count ${candidates}`,
+        prototype: `${expected.omitted} omitted proved zero labels`,
+      });
+  }
   const detail =
     expected === null
       ? `${members} members`

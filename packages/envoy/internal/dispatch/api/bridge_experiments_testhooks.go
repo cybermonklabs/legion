@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"math/big"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -126,6 +127,8 @@ const ExperimentNoLeanOrRocqFileForTest = experimentNoLeanOrRocqFile
 var ExperimentNotesForTest = experimentNotes
 
 var ExperimentOfLabelForTest = experimentOfLabel
+
+var ExperimentOrderRolesForTest = experimentOrderRoles
 
 var ExperimentOthersOfForTest = experimentOthersOf
 
@@ -251,9 +254,13 @@ func ExperimentSumsTotalForTest(v *experimentSums) *experimentGroup { return &v.
 
 type ExperimentToolReadForTest = experimentToolRead
 
-var ExperimentTotalsOfForTest = experimentTotalsOf
+// ExperimentTotalsOfForTest is the window's totals and cost, as the item route sends them.
+func ExperimentTotalsOfForTest(group *experimentGroup, unavailable *string) (experimentTotalRead, experimentCostRead, *string) {
+	return experimentTotalsOf(group, unavailable, experimentWindowCostTooLarge)
+}
 
-var ExperimentUSDForTest = experimentUSD
+// ExperimentUSDForTest is a pico-dollar cost as Dispatch sends it, rounded once to micro-dollars.
+func ExperimentUSDForTest(pico *big.Int) *float64 { return experimentDollars(experimentMicroUSD(pico)) }
 
 type ExperimentWindowReadForTest = experimentWindowRead
 

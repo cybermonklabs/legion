@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -61,14 +62,19 @@ const experimentMeasurementBeforeTies = "credited measurements need credited ses
 const experimentScopedExactHours = "(SELECT " + experimentExactHourFields + experimentOptionalMeasurementMarker + ", " +
 	"splitByChar('-', issue_key)[1] AS project\nFROM " + experimentExactHoursView + experimentTieArguments + experimentScoped
 
-const experimentScopedHours = "(SELECT *, splitByChar('-', issue_key)[1] AS project\nFROM " + experimentHoursView + experimentHoursArguments + experimentScoped
+// experimentNullPUSDHour marks an hour whose priced_pusd is NULL with no pusd_overflow and more
+// model calls than unpriced. It is computed on the view's own columns, in the rows the sums read,
+// because the sums' aliases of the same names hide those columns there.
+const experimentNullPUSDHour = "toUInt8(pusd_overflow = 0 AND priced_pusd IS NULL AND model_calls > unpriced) AS null_pusd_hour"
+
+const experimentScopedHours = "(SELECT *, splitByChar('-', issue_key)[1] AS project, " + experimentNullPUSDHour + "\nFROM " + experimentHoursView + experimentHoursArguments + experimentScoped
 
 const experimentScopedCreditedExactHours = "(SELECT " + experimentExactHourFields + ", attributed_hour, measurement_binding, " +
 	"splitByChar('-', issue_key)[1] AS project\nFROM " + experimentExactHoursView + experimentTieArguments + experimentScoped
 
 const experimentScopedCreditedHeldHours = "(SELECT host, session_id, issue_key, tie_version, scope_binding, hour_utc, " +
-	"states, tools, open_ms, priced_usd, model_calls, unpriced, published_at, coverage, attributed_hour, measurement_binding, duration_precise, " +
-	"splitByChar('-', issue_key)[1] AS project\nFROM " + experimentHoursView + experimentTieArguments + ") AS held_rows\n" + experimentScopeFilter
+	"states, tools, open_ms, priced_usd, priced_pusd, pusd_overflow, model_calls, unpriced, published_at, coverage, attributed_hour, measurement_binding, duration_precise, " +
+	"splitByChar('-', issue_key)[1] AS project, " + experimentNullPUSDHour + "\nFROM " + experimentHoursView + experimentTieArguments + ") AS held_rows\n" + experimentScopeFilter
 
 const experimentDistinctIDs = "(SELECT DISTINCT session_id\nFROM " + experimentScopedTies + ")"
 const experimentDistinctExactIDs = "(SELECT DISTINCT session_id\nFROM " + experimentScopedExactTies + ")"
@@ -107,15 +113,26 @@ const experimentCreditedHoursStatement = "SELECT issue_key, host, session_id, sc
 const experimentSumsHeader = "SELECT host, session_id, issue_key, tie_version, hours, first_hour, last_hour, unmeasured, open_ms,\n" +
 	"tupleElement(state_sums, 1) AS state_names, tupleElement(state_sums, 2) AS state_ms,\n" +
 	"tupleElement(tool_sums, 1) AS tool_names, tupleElement(tool_sums, 2) AS tool_ms, tupleElement(tool_sums, 3) AS tool_starts,\n" +
-	"priced_usd, model_calls, unpriced, published_at"
+	"priced_pusd, pusd_overflow, nonfinite_hours, null_pusd_hours, model_calls, unpriced, published_at"
 
 const experimentSumsGroup = "\nFROM (SELECT host, session_id, issue_key, tie_version, " +
 	"min(hour_utc) AS first_hour, max(hour_utc) AS last_hour, "
 
+// experimentMetricSums sums priced_pusd as Int128, so no sum of Int64 subtotals can wrap, and
+// keeps whether any hour has pusd_overflow: that hour's priced_pusd is NULL, so the sum leaves it
+// out, and only the flag says the cost is not known. nonfinite_hours counts the hours whose
+// priced_usd is a NaN or an infinity: the store counts only a call with no cost in unpriced, and a
+// call whose cost is not a finite number shows only there. It is read as a count, so no NaN is
+// ever sent as JSON, where it would read as NULL. null_pusd_hours counts the hours whose
+// priced_pusd is NULL with no pusd_overflow and more model calls than unpriced: the store gives
+// that for a call whose cost is not a finite number, and the sum would otherwise add the hour as 0.
 const experimentMetricSums = "sum(open_ms) AS open_ms,\n" +
 	"sumMap(arrayMap(s -> tupleElement(s, 1), states), arrayMap(s -> tupleElement(s, 2), states)) AS state_sums,\n" +
 	"sumMap(arrayMap(c -> tupleElement(c, 1), tools), arrayMap(c -> tupleElement(c, 2), tools), arrayMap(c -> tupleElement(c, 3), tools)) AS tool_sums,\n" +
-	"sum(ifNull(priced_usd, 0)) AS priced_usd, sum(model_calls) AS model_calls, sum(unpriced) AS unpriced, max(published_at) AS published_at"
+	"sum(ifNull(toInt128(priced_pusd), 0)) AS priced_pusd, max(pusd_overflow) AS pusd_overflow,\n" +
+	"countIf(priced_usd IS NOT NULL AND NOT isFinite(priced_usd)) AS nonfinite_hours,\n" +
+	"sum(null_pusd_hour) AS null_pusd_hours,\n" +
+	"sum(model_calls) AS model_calls, sum(unpriced) AS unpriced, max(published_at) AS published_at"
 
 const experimentSumsOrder = "\nGROUP BY host, session_id, issue_key, tie_version)\nORDER BY session_id, host, issue_key, tie_version"
 
@@ -135,11 +152,11 @@ const experimentEdgeCounts = "uniqExact(hour_utc) AS hours, countIf(in_metrics A
 	"hours - countIf(in_metrics) AS edge_hours, "
 
 const experimentEdgeRows = "\nFROM (SELECT host, session_id, hour_utc, issue_key, tie_version, published_at,\n" +
-	"open_ms, states, tools, priced_usd, model_calls, unpriced, 1 AS in_metrics" + experimentOptionalMeasurementMarker + "\n" +
+	"open_ms, states, tools, priced_usd, priced_pusd, pusd_overflow, model_calls, unpriced, null_pusd_hour, 1 AS in_metrics" + experimentOptionalMeasurementMarker + "\n" +
 	"FROM " + experimentScopedHours + " AND " + experimentSince + " < " + experimentUntil + "\n" +
 	"UNION ALL\n" +
 	"SELECT host, session_id, hour_utc, issue_key, tie_version, published_at,\n" +
-	"0 AS open_ms, [] AS states, [] AS tools, NULL AS priced_usd, 0 AS model_calls, 0 AS unpriced, 0 AS in_metrics" +
+	"0 AS open_ms, [] AS states, [] AS tools, NULL AS priced_usd, NULL AS priced_pusd, toUInt8(0) AS pusd_overflow, 0 AS model_calls, 0 AS unpriced, toUInt8(0) AS null_pusd_hour, 0 AS in_metrics" +
 	experimentOptionalMeasurementMarker + "\nFROM (SELECT *, splitByChar('-', issue_key)[1] AS project\nFROM " +
 	experimentHoursView + experimentEdgeArguments + experimentScoped + ")"
 
@@ -206,7 +223,16 @@ type ExperimentSessionTie struct {
 // summed for its host, session, issue and tie version. FirstHour and LastHour are the earliest
 // and latest returned UTC hour identities, including EdgeHours from the legacy read. Unmeasured
 // counts metric rows with an empty state list. MeasuredPublishedAt gives the newest publication
-// among metric rows for exact and credited reads.
+// among metric rows for exact and credited reads. PricedPUSD is the exact sum of the hours'
+// priced_pusd, whole pico-dollars (10^-12 USD), where a null hour adds nothing; nil reads as 0. It
+// may be shared, so a reader adds it into a new value and never changes it in place. PUSDOverflow
+// is whether any of the hours has pusd_overflow: a model call, or the hour's sum, too large for a
+// signed 64-bit count of pico-dollars. Such an hour's priced_pusd is NULL, so PricedPUSD leaves it
+// out, and no cost that includes the hour is known. NonFiniteHours counts the hours whose
+// priced_usd is a NaN or an infinity: the hour has a model call whose cost is not a finite number,
+// which the store counts as priced, not in Unpriced, so no cost that includes the hour is known.
+// NullPUSDHours counts the hours whose priced_pusd is NULL with no pusd_overflow and more model
+// calls than unpriced: PricedPUSD leaves them out, so no cost that includes such an hour is known.
 type ExperimentSessionSum struct {
 	Host, SessionID, IssueKey string
 	TieVersion                uint64
@@ -216,7 +242,10 @@ type ExperimentSessionSum struct {
 	OpenMS                    uint64
 	States                    []ExperimentStateTime
 	Tools                     []ExperimentToolTime
-	PricedUSD                 float64
+	PricedPUSD                *big.Int
+	PUSDOverflow              bool
+	NonFiniteHours            uint64
+	NullPUSDHours             uint64
 	ModelCalls, Unpriced      uint64
 	PublishedAt               time.Time
 	MeasuredPublishedAt       time.Time
@@ -433,30 +462,33 @@ func (r *Reader) ExperimentCreditedSums(ctx context.Context, scope Scope, issues
 
 func (r *Reader) experimentSessionSums(ctx context.Context, statement string, params map[string]string, useLatestPublication bool) ([]ExperimentSessionSum, error) {
 	type row struct {
-		Host                string     `json:"host"`
-		SessionID           string     `json:"session_id"`
-		IssueKey            string     `json:"issue_key"`
-		TieVersion          uint64     `json:"tie_version"`
-		Hours               uint64     `json:"hours"`
-		EdgeHours           uint64     `json:"edge_hours"`
-		FirstHour           storedTime `json:"first_hour"`
-		LastHour            storedTime `json:"last_hour"`
-		Unmeasured          uint64     `json:"unmeasured"`
-		OpenMS              uint64     `json:"open_ms"`
-		StateNames          []string   `json:"state_names"`
-		StateMS             []uint64   `json:"state_ms"`
-		ToolNames           []string   `json:"tool_names"`
-		ToolMS              []uint64   `json:"tool_ms"`
-		ToolStarts          []uint64   `json:"tool_starts"`
-		PricedUSD           float64    `json:"priced_usd"`
-		ModelCalls          uint64     `json:"model_calls"`
-		Unpriced            uint64     `json:"unpriced"`
-		PublishedAt         storedTime `json:"published_at"`
-		MeasuredPublishedAt storedTime `json:"measured_published_at"`
-		ScopeBinding        string     `json:"scope_binding"`
-		MeasurementBindings []string   `json:"measurement_bindings"`
-		DurationPrecise     uint8      `json:"duration_precise"`
-		CreditedMarker      *string    `json:"max(measurement_binding)"`
+		Host                string      `json:"host"`
+		SessionID           string      `json:"session_id"`
+		IssueKey            string      `json:"issue_key"`
+		TieVersion          uint64      `json:"tie_version"`
+		Hours               uint64      `json:"hours"`
+		EdgeHours           uint64      `json:"edge_hours"`
+		FirstHour           storedTime  `json:"first_hour"`
+		LastHour            storedTime  `json:"last_hour"`
+		Unmeasured          uint64      `json:"unmeasured"`
+		OpenMS              uint64      `json:"open_ms"`
+		StateNames          []string    `json:"state_names"`
+		StateMS             []uint64    `json:"state_ms"`
+		ToolNames           []string    `json:"tool_names"`
+		ToolMS              []uint64    `json:"tool_ms"`
+		ToolStarts          []uint64    `json:"tool_starts"`
+		PricedPUSD          picoDollars `json:"priced_pusd"`
+		PUSDOverflow        *uint8      `json:"pusd_overflow"`
+		NonFiniteHours      *uint64     `json:"nonfinite_hours"`
+		NullPUSDHours       *uint64     `json:"null_pusd_hours"`
+		ModelCalls          uint64      `json:"model_calls"`
+		Unpriced            uint64      `json:"unpriced"`
+		PublishedAt         storedTime  `json:"published_at"`
+		MeasuredPublishedAt storedTime  `json:"measured_published_at"`
+		ScopeBinding        string      `json:"scope_binding"`
+		MeasurementBindings []string    `json:"measurement_bindings"`
+		DurationPrecise     uint8       `json:"duration_precise"`
+		CreditedMarker      *string     `json:"max(measurement_binding)"`
 	}
 	rows, err := queryWith[row](ctx, r, experimentHoursView, statement, params)
 	if err != nil {
@@ -470,12 +502,28 @@ func (r *Reader) experimentSessionSums(ctx context.Context, statement string, pa
 		if len(row.StateMS) != len(row.StateNames) || len(row.ToolMS) != len(row.ToolNames) || len(row.ToolStarts) != len(row.ToolNames) {
 			return nil, fmt.Errorf("read %s: the sums of session %s on %s answer lists of unequal lengths", experimentHoursView, row.SessionID, row.Host)
 		}
+		if row.PricedPUSD.value == nil {
+			return nil, fmt.Errorf("read %s: the sums of session %s on %s answer no priced_pusd", experimentHoursView, row.SessionID, row.Host)
+		}
+		// A missing flag or count must not read as 0, which would count an hour whose cost is not
+		// known as one that costs only what the other hours do.
+		if row.PUSDOverflow == nil || *row.PUSDOverflow > 1 {
+			return nil, fmt.Errorf("read %s: the sums of session %s on %s answer no pusd_overflow of 0 or 1", experimentHoursView, row.SessionID, row.Host)
+		}
+		if row.NonFiniteHours == nil {
+			return nil, fmt.Errorf("read %s: the sums of session %s on %s answer no nonfinite_hours", experimentHoursView, row.SessionID, row.Host)
+		}
+		if row.NullPUSDHours == nil {
+			return nil, fmt.Errorf("read %s: the sums of session %s on %s answer no null_pusd_hours", experimentHoursView, row.SessionID, row.Host)
+		}
 		sum := ExperimentSessionSum{
 			Host: row.Host, SessionID: row.SessionID, IssueKey: row.IssueKey, TieVersion: row.TieVersion,
 			Hours: row.Hours, EdgeHours: row.EdgeHours, FirstHour: row.FirstHour.value(), LastHour: row.LastHour.value(),
 			Unmeasured: row.Unmeasured, OpenMS: row.OpenMS,
 			States: make([]ExperimentStateTime, len(row.StateNames)), Tools: make([]ExperimentToolTime, len(row.ToolNames)),
-			PricedUSD: row.PricedUSD, ModelCalls: row.ModelCalls, Unpriced: row.Unpriced, PublishedAt: row.PublishedAt.value(),
+			PricedPUSD: row.PricedPUSD.value, PUSDOverflow: *row.PUSDOverflow == 1, NonFiniteHours: *row.NonFiniteHours,
+			NullPUSDHours: *row.NullPUSDHours,
+			ModelCalls:    row.ModelCalls, Unpriced: row.Unpriced, PublishedAt: row.PublishedAt.value(),
 			ScopeBinding: row.ScopeBinding, MeasurementBindings: row.MeasurementBindings, DurationPrecise: row.DurationPrecise,
 		}
 		if sum.Hours > sum.EdgeHours {
@@ -555,4 +603,37 @@ func unmarshalTuple(data []byte, into ...any) error {
 		}
 	}
 	return nil
+}
+
+// picoDollars is a sum of priced_pusd as the store writes it: a bare JSON integer, or one in
+// quotes where a setting quotes 64-bit integers. It is read straight from its digits, never
+// through a float64, which is exact only up to 2^53 pico-dollars (about 9,007 USD). A sign, a
+// fraction, an exponent or null is refused, since a cost is a non-negative whole number.
+type picoDollars struct{ value *big.Int }
+
+func (p *picoDollars) UnmarshalJSON(data []byte) error {
+	digits := string(data)
+	if strings.HasPrefix(digits, `"`) {
+		if err := json.Unmarshal(data, &digits); err != nil {
+			return err
+		}
+	}
+	if !wholeDecimal(digits) {
+		return fmt.Errorf("priced_pusd %s is not a non-negative whole number of pico-dollars", data)
+	}
+	p.value, _ = new(big.Int).SetString(digits, 10)
+	return nil
+}
+
+// wholeDecimal is whether text is a JSON integer of no sign: 0, or digits that do not start with 0.
+func wholeDecimal(text string) bool {
+	if text == "" || (text[0] == '0' && text != "0") {
+		return false
+	}
+	for _, digit := range []byte(text) {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	return true
 }

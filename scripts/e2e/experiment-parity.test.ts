@@ -885,6 +885,54 @@ test("parity distinguishes one nanosecond from two", async () => {
   expect(result.stdout).toContain("/total/open_ms:");
 });
 
+test("parity distinguishes a half micro-dollar rounded away from zero from one rounded down", async () => {
+  const base = answer(window);
+  const away = { ...base, cost: { ...base.cost, usd: 0.000003 } };
+  const down = { ...base, cost: { ...base.cost, usd: 0.000002 } };
+  const different = await compare(away, down);
+  expect(different.exitCode).toBe(1);
+  expect(different.stdout).toContain("verdict calls DIFFERENT:");
+  expect(different.stdout).toContain("/cost/usd: Dispatch 0.000003, prototype 0.000002");
+  const same = await compare(away, { ...base, cost: { ...base.cost, usd: 0.000003 } });
+  expect(same.exitCode).toBe(0);
+  expect(same.stdout).toContain("verdict calls EQUAL:");
+});
+
+/** A role of equal work as each side sends it: Dispatch's model parts are null beside their reason. */
+function roleOfWork(side: "dispatch" | "prototype", role: string) {
+  const reason = "session hours give no model time net of failed requests";
+  const modelParts = ["model_work", "failed_request_in_model"];
+  return side === "dispatch"
+    ? {
+        role,
+        parts: { work: 5, model_work: null, failed_request_in_model: null },
+        parts_unknown: modelParts.map((part) => ({ part, reason })),
+        parts_may_include: [],
+      }
+    : {
+        role,
+        parts: { work: 5, model_work: 5, failed_request_in_model: 0 },
+        parts_unknown: [],
+        parts_may_include: [],
+      };
+}
+
+test("parity keeps the order of roles with equal work significant", async () => {
+  const base = answer(window);
+  const byName = (side: "dispatch" | "prototype") => [
+    roleOfWork(side, "alpha"),
+    roleOfWork(side, "beta"),
+  ];
+  const dispatch = { ...base, roles: byName("dispatch") };
+  const same = await compare(dispatch, { ...base, roles: byName("prototype") });
+  expect(same.exitCode).toBe(0);
+  expect(same.stdout).toContain("verdict sessions EQUAL:");
+  const reversed = await compare(dispatch, { ...base, roles: byName("prototype").reverse() });
+  expect(reversed.exitCode).toBe(1);
+  expect(reversed.stdout).toContain("verdict sessions DIFFERENT:");
+  expect(reversed.stdout).toContain('/roles/0/role: Dispatch "alpha", prototype "beta"');
+});
+
 test.each([0, null])("parity checks a prototype tool work value of %j", async (workMS) => {
   const dispatch = answer(window);
   const prototype = answer(window);
@@ -1274,6 +1322,71 @@ test("parity allows only a prototype proved zero for a label Dispatch cannot con
     { limit: "3" }
   );
   expect(partial.exitCode).toBe(1);
+});
+
+const oneCandidate = "1 linked experiment candidate has no confirmed session in this window";
+const twoCandidates = "2 linked experiment candidates have no confirmed session in this window";
+
+function unconfirmed(detail: string) {
+  return {
+    ...collection([collectionItem("alpha"), collectionItem("gamma")]),
+    total: null,
+    total_unknown: { reason: "unverified_candidate", detail },
+    pages: { read: 1, session_ids: [""] },
+    telemetry: { state: "configured", note: null },
+  };
+}
+
+function provedZeros(...zeros: string[]) {
+  return collection([
+    collectionItem("alpha"),
+    ...zeros.map((id) => collectionItem(id, 0)),
+    collectionItem("gamma"),
+  ]);
+}
+
+test.each([
+  ["1", oneCandidate, ["beta"]],
+  ["2", twoCandidates, ["beta", "delta"]],
+] as const)(
+  "parity accepts a Dispatch candidate count of %s that equals the omitted labels",
+  async (count, detail, zeros) => {
+    const result = await compareCollection(unconfirmed(detail), provedZeros(...zeros));
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain(`${count} prototype-only proved zero session counts`);
+
+    const fewer = await compareCollection(unconfirmed(detail), provedZeros("beta", "delta", "eta"));
+    expect(fewer.exitCode).toBe(1);
+    expect(fewer.stdout).toContain(
+      `/total_unknown/detail: Dispatch candidate count ${count}, prototype 3 omitted proved zero labels`
+    );
+  }
+);
+
+test("parity rejects one Dispatch candidate beside two omitted proved zero labels", async () => {
+  const result = await compareCollection(unconfirmed(oneCandidate), provedZeros("beta", "delta"));
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("verdict collection DIFFERENT:");
+  expect(result.stdout).toContain(
+    "/total_unknown/detail: Dispatch candidate count 1, prototype 2 omitted proved zero labels"
+  );
+
+  const more = await compareCollection(unconfirmed(twoCandidates), provedZeros("beta"));
+  expect(more.exitCode).toBe(1);
+  expect(more.stdout).toContain("Dispatch candidate count 2, prototype 1 omitted");
+});
+
+test.each([
+  "the label has no confirmed session",
+  "1 linked experiment candidates have no confirmed session in this window",
+  "2 linked experiment candidate has no confirmed session in this window",
+  "0 linked experiment candidates have no confirmed session in this window",
+])("parity rejects an omitted label beside the detail %p", async (detail) => {
+  const result = await compareCollection(unconfirmed(detail), provedZeros("beta"));
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain(
+    `/total_unknown/detail: Dispatch ${JSON.stringify(detail)} with no candidate count`
+  );
 });
 
 test("parity rejects Dispatch's definite zero or total when the prototype cannot verify the label", async () => {

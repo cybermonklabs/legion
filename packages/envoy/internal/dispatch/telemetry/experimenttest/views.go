@@ -65,6 +65,8 @@ const hoursTable = "CREATE TABLE IF NOT EXISTS " + HoursTable + ` (
     states Array(Tuple(String, UInt64)),
     tools Array(Tuple(String, UInt64, UInt64)),
     priced_usd Nullable(Float64),
+    priced_pusd Nullable(Int64),
+    pusd_overflow UInt8,
     model_calls UInt64,
     unpriced UInt64,
     session_batch Int32,
@@ -107,6 +109,9 @@ var hourColumns = []viewColumn{
 	{"tool_version", "UInt64", "hours.tool_version"},
 	{"usage_batch", "Int32", "hours.usage_batch"},
 	{"published_at", "DateTime64(6, 'UTC')", "hours.published_at"},
+	// The store appends its two exact cost columns after the others, in this order.
+	{"priced_pusd", "Nullable(Int64)", "hours.priced_pusd"},
+	{"pusd_overflow", "UInt8", "hours.pusd_overflow"},
 }
 
 func tiesSource(hostPredicate string) string {
@@ -278,22 +283,47 @@ func UseLegacyViews(t testing.TB, store *telemetrytest.Store) {
 }
 
 // UseTimedCalls makes the hours view derive cost and tool time from synthetic calls in each
-// fixture hour. Each call belongs to one fixture hour and the model calls are all priced.
+// fixture hour. Each call belongs to one fixture hour. The view follows the store's rule
+// (HourPUSD's): a call marked NoCost is unpriced, counts in unpriced and adds 0 to priced_usd. A
+// call whose cost is NaN or infinite is priced but has no price: it does not count in unpriced,
+// it makes priced_usd, the Float64 sum of the calls' costs, a NaN or an infinity, and it makes
+// priced_pusd NULL, never the sum of the other calls. A priced call whose pico-dollars reach 2^63,
+// or an hour whose exact sum passes 2^63 - 1, gives priced_pusd NULL and pusd_overflow 1, never the
+// sum of the calls that fit. Each range check is on the Float64 y or the Int128 sum, before any
+// cast to Int64.
 func UseTimedCalls(t testing.TB, store *telemetrytest.Store) {
 	t.Helper()
 	exec(t, store, "ALTER TABLE "+HoursTable+`
-    ADD COLUMN model_facts Array(Tuple(DateTime64(3, 'UTC'), Float64)),
+    ADD COLUMN model_facts Array(Tuple(DateTime64(3, 'UTC'), Float64, UInt8)),
     ADD COLUMN tool_facts Array(Tuple(String, DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))`)
 	models := "arrayFilter(call -> call.1 >= " + hourSinceParameter + " AND call.1 < " + hourUntilParameter + ", hours.model_facts)"
 	tools := "arrayFilter(call -> call.2 < " + hourUntilParameter + " AND call.3 > " + hourSinceParameter + ", hours.tool_facts)"
 	duration := "dateDiff('millisecond', greatest(call.2, " + hourSinceParameter + "), least(call.3, " + hourUntilParameter + "))"
+	// greatest(nan, 0.) is 0, so a price is tested for isFinite before it is clamped.
+	priced := "arrayMap(call -> call.2, arrayFilter(call -> call.3 = 0 AND isFinite(call.2), " + models + "))"
+	nonFinite := "arrayExists(call -> call.3 = 0 AND NOT isFinite(call.2), " + models + ")"
+	ys := "arrayMap(usd -> greatest(usd, 0.) * 1e12, " + priced + ")"
+	// The store's per-call rule, PicoUSD's: ClickHouse's round is half to even, and floor(y + 0.5)
+	// is wrong near 0.5 and past 2^52, so the half is added from the fraction floor leaves. The
+	// picos are summed as Int128, so the sum cannot wrap before it is compared.
+	picos := "arrayMap(y -> toInt128(floor(y)) + toInt128((y - floor(y)) >= 0.5), arrayFilter(y -> y < exp2(63), " + ys + "))"
+	overflow := "(arrayExists(y -> y >= exp2(63), " + ys + ") OR arraySum(" + picos + ") > 9223372036854775807)"
+	unpriced := "arrayCount(call -> call.3 != 0, " + models + ")"
 	columns := slices.Clone(hourColumns)
 	for i := range columns {
 		switch columns[i].name {
 		case "priced_usd":
-			columns[i].value = "arraySum(call -> call.2, " + models + ")"
+			// The calls' costs added in order from 0, a call with no cost as 0.
+			columns[i].value = "if(" + unpriced + " = length(" + models + "), NULL, " +
+				"arrayFold((sum, call) -> sum + if(call.3 != 0, 0., call.2), " + models + ", toFloat64(0)))"
+		case "priced_pusd":
+			columns[i].value = "if(empty(" + priced + ") OR " + nonFinite + " OR " + overflow + ", NULL, toInt64(arraySum(" + picos + ")))"
+		case "pusd_overflow":
+			columns[i].value = "toUInt8(" + overflow + ")"
 		case "model_calls":
 			columns[i].value = "length(" + models + ")"
+		case "unpriced":
+			columns[i].value = "toUInt64(" + unpriced + ")"
 		case "tools":
 			columns[i].value = "arrayMap(call -> (call.1, toUInt64(" + duration + "), toUInt64(call.2 >= " + hourSinceParameter + ")), " + tools + ")"
 		}

@@ -78,7 +78,9 @@ WHERE has({issues:Array(String)}, issue_key)
     set_version UInt64,
     tool_version UInt64,
     usage_batch Int32,
-    published_at DateTime64(6, 'UTC')
+    published_at DateTime64(6, 'UTC'),
+    priced_pusd Nullable(Int64),
+    pusd_overflow UInt8
 )
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
@@ -97,7 +99,9 @@ SELECT
     toUInt64(2) AS set_version,
     toUInt64(3) AS tool_version,
     toInt32(4) AS usage_batch,
-    toDateTime64('2026-12-26 13:00:00', 6, 'UTC') AS published_at
+    toDateTime64('2026-12-26 13:00:00', 6, 'UTC') AS published_at,
+    CAST(NULL AS Nullable(Int64)) AS priced_pusd,
+    toUInt8(0) AS pusd_overflow
 FROM (SELECT arrayJoin(['EXP-1', 'PRIV-1']) AS issue_key)
 WHERE has({issues:Array(String)}, issue_key)
     AND extract(issue_key, '^[^-]+') IN (SELECT project_key FROM events.public_projects)
@@ -198,7 +202,7 @@ func TestLegionDispatchReaderReadsTheTwoExperimentViewsAloneOnceGranted(t *testi
 		{experimentTiesView, "SELECT * FROM " + experimentTiesView + experimentArguments,
 			"EXP-1\tbox-1\tses-a\tarchitect\tclaim\t2026-12-26 10:00:00.000\t\\N\t7\t[(1,2)]"},
 		{experimentHoursView, "SELECT * FROM " + experimentHoursView + experimentArguments,
-			"box-1\tses-a\t2026-12-26 10:00:00\tEXP-1\t7\t3600000\t[('model',3600000)]\t[('bash',60000,2)]\t\\N\t0\t0\t1\t2\t3\t4\t2026-12-26 13:00:00.000000"},
+			"box-1\tses-a\t2026-12-26 10:00:00\tEXP-1\t7\t3600000\t[('model',3600000)]\t[('bash',60000,2)]\t\\N\t0\t0\t1\t2\t3\t4\t2026-12-26 13:00:00.000000\t\\N\t0"},
 		{experimentCallsView, "SELECT * FROM " + experimentCallsView + experimentArguments, "ses-a\t5"},
 	}
 	granted, unnamed := reads[:2], reads[2]

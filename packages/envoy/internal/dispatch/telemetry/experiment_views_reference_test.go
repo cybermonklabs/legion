@@ -186,7 +186,7 @@ func TestExperimentStoreAttribution(t *testing.T) {
 							t.Errorf("upgraded held hours (%s mode, offset %s) = %+v, %v, want no rows and %q", mode.name, offset, sums, err, want)
 						}
 					} else if err != nil || len(sums) != 1 || sums[0].SessionID != "mixed" || sums[0].Hours != 1 ||
-						sums[0].OpenMS != 1300 || sums[0].PricedUSD != 0.5 || sums[0].ModelCalls != 2 {
+						sums[0].OpenMS != 1300 || !picoIs(sums[0].PricedPUSD, 500_000_000_000) || sums[0].ModelCalls != 2 {
 						t.Errorf("readable old held hours (%s mode, offset %s) = %+v, %v, want one hour with 1300 ms, $0.50 and two calls", mode.name, offset, sums, err)
 					}
 				}
@@ -272,7 +272,7 @@ func TestExperimentStoreAttribution(t *testing.T) {
 		wantStates := []telemetry.ExperimentStateTime{{State: "model", MS: 900}}
 		wantTools := []telemetry.ExperimentToolTime{{Class: "bash", MS: 240, Starts: 2}, {Class: "read", MS: 120, Starts: 1}}
 		if mixed.OpenMS != 1900 || !slices.Equal(mixed.States, wantStates) || !slices.Equal(mixed.Tools, wantTools) ||
-			mixed.PricedUSD != 0.75 || mixed.ModelCalls != 5 || mixed.Unpriced != 2 {
+			!picoIs(mixed.PricedPUSD, 750_000_000_000) || mixed.ModelCalls != 5 || mixed.Unpriced != 2 {
 			t.Errorf("held measurements of mixed session = %+v, want 1900 ms, states %v, tools %v, $0.75, five calls and two unpriced", mixed, wantStates, wantTools)
 		}
 	})

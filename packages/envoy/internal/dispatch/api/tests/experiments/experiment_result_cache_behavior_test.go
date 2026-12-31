@@ -92,9 +92,9 @@ func (s *cacheStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !s.hoursPause.Swap(nil).wait(r.Context()) || !s.measured.Load() {
 			return
 		}
-		usd, ms, tool, starts := 1.25, 600, "read", 1
+		pusd, ms, tool, starts := 1_250_000_000_000, 600, "read", 1
 		if params.Get("param_host_filter") == "fixture-host" {
-			usd, ms, tool, starts = 2.75, 300, "bash", 3
+			pusd, ms, tool, starts = 2_750_000_000_000, 300, "bash", 3
 		}
 		issues := strings.Trim(params.Get("param_issues"), "[]'")
 		for _, issue := range strings.Split(issues, "','") {
@@ -104,8 +104,8 @@ func (s *cacheStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintf(w, `{"issue_key":%q,"host":"fixture-host","session_id":%q,"tie_version":1,"hours":1,`+
 				`"first_hour":"2026-12-26 01:00:00","last_hour":"2026-12-26 01:00:00","unmeasured":0,`+
 				`"open_ms":%d,"state_names":["tool_work"],"state_ms":[%d],"tool_names":[%q],"tool_ms":[%d],"tool_starts":[%d],`+
-				`"priced_usd":%.2f,"model_calls":2,"unpriced":0,"published_at":"2026-12-26 02:00:00"}`+"\n",
-				issue, fmt.Sprintf("%s-session-%d", issue, s.version.Load()), ms, ms, tool, ms, starts, usd)
+				`"priced_pusd":%d,"pusd_overflow":0,"nonfinite_hours":0,"null_pusd_hours":0,"model_calls":2,"unpriced":0,"published_at":"2026-12-26 02:00:00"}`+"\n",
+				issue, fmt.Sprintf("%s-session-%d", issue, s.version.Load()), ms, ms, tool, ms, starts, pusd)
 		}
 	case strings.Contains(sql, telemetry.ExperimentMergeFactsRead):
 		s.merges.Add(1)
@@ -636,6 +636,20 @@ func TestExperimentResultCacheChecksProjectAccessAfterIndependentReads(t *testin
 			merges, grades := m.store.merges.Load(), m.store.grades.Load()
 			owner := apitest.DispatchRequest(t, m.handler, http.MethodGet, target, nil, "alice")
 			apitest.WantStatus(t, "the owner can still read the project", owner, http.StatusOK)
+			// Alice's own key holds no published read, so she reads live, or withheld while the Store
+			// proves nothing.
+			ownerFigures, ownerCache := apitest.DecodeBody[cacheFigures](t, owner), owner.Header().Get("Dispatch-Experiment-Cache")
+			if caseName == "withheld" {
+				if ownerCache != "withheld" || !slices.Equal(ownerFigures.Issues.Keys, []string{m.issue}) {
+					t.Fatalf("the owner's read = %q with issues %v, want withheld with %s", ownerCache, ownerFigures.Issues.Keys, m.issue)
+				}
+				wantCacheWithheldFigures(t, ownerFigures)
+			} else {
+				if ownerCache != "live" {
+					t.Fatalf("the owner's read = %q, want live", ownerCache)
+				}
+				compareCacheSession(t, ownerFigures, m.issue, m.issue+"-session-1")
+			}
 			if m.store.merges.Load()-merges < 2 || m.store.grades.Load()-grades < 2 {
 				t.Fatal("the authorized control did not reach later pieces of both independent Store reads")
 			}
@@ -895,7 +909,22 @@ func wantCacheRefusal(t *testing.T, response *httptest.ResponseRecorder, status 
 	if got := apitest.ResponseCode(t, response); got != code || strings.Contains(response.Body.String(), `"delivered"`) {
 		t.Fatalf("reply = %s, want %s without experiment figures", response.Body.String(), code)
 	}
-	if code == "PROJECT_NOT_FOUND" && response.Body.String() != experimentProjectRefusal {
-		t.Fatal("the response differs from the ordinary project denial body")
+	switch code {
+	case "PROJECT_NOT_FOUND":
+		if response.Body.String() != experimentProjectRefusal {
+			t.Fatal("the response differs from the ordinary project denial body")
+		}
+	case "TOKEN_REVOKED":
+		wantCacheRefusalBody(t, response, cacheTokenRevoked)
+	}
+}
+
+const cacheTokenRevoked = `{"code":"TOKEN_REVOKED","error":"agent token has been revoked"}` + "\n"
+
+// wantCacheRefusalBody compares a refusal's whole body, byte for byte.
+func wantCacheRefusalBody(t *testing.T, response *httptest.ResponseRecorder, body string) {
+	t.Helper()
+	if got := response.Body.String(); got != body {
+		t.Fatalf("refusal body = %q, want %q", got, body)
 	}
 }

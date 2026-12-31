@@ -5,6 +5,7 @@ package experiments_test
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"reflect"
 	"slices"
 	"strings"
@@ -162,20 +163,25 @@ func experimentDifference(of, without []string) []string {
 // TestPerProofDividesTheWorkAndTheCostByTheWindowsDeliveredProofs holds work_ms and usd per proof
 // to one divisor, the window's delivered proofs, on every window: work 10,001 ms and 2 USD over 4
 // proofs give 2,500 ms (rounded down) and 0.5 USD, and 1 USD over 3 proofs gives 0.333333, rounded
-// to six places. Each reason is null while its number is known. With no proof, both numbers are
-// null and each reason says there is no delivered proof; with unknown proofs, each reason is the
-// count's; with an unknown total, its number's reason is the total's and the other number stays
-// known. The control is the same totals over 5 proofs, which moves both numbers.
+// to six places. The cost divides the sent cost's whole micro-dollars in integers, half away from
+// zero: 249 micro-dollars over 2 proofs give 0.000125, where a float64 quotient, 124.49999999999999
+// millionths, would round down. Each reason is null while its number is known. With no proof, both
+// numbers are null and each reason says there is no delivered proof; with unknown proofs, each
+// reason is the count's; with an unknown total, its number's reason is the total's and the other
+// number stays known. The control is the same totals over 5 proofs, which moves both numbers.
 func TestPerProofDividesTheWorkAndTheCostByTheWindowsDeliveredProofs(t *testing.T) {
 	t.Parallel()
 	const countWhy, workWhy, usdWhy = "the merges are unknown", "the split is unknown", "the cost is unknown"
-	perProof := func(proofs *int, work *uint64, usd *float64) string {
+	perProof := func(proofs *int, work *uint64, usdMicros *int64) string {
 		var workUnknown, usdUnknown *string
 		if work == nil {
 			workUnknown = new(workWhy)
 		}
-		if usd == nil {
+		var usd *big.Int
+		if usdMicros == nil {
 			usdUnknown = new(usdWhy)
+		} else {
+			usd = big.NewInt(*usdMicros)
 		}
 		delivered := api.ExperimentDeliveredReadForTest{Proofs: proofs}
 		if proofs == nil {
@@ -191,21 +197,25 @@ func TestPerProofDividesTheWorkAndTheCostByTheWindowsDeliveredProofs(t *testing.
 		name   string
 		proofs *int
 		work   *uint64
-		usd    *float64
+		usd    *int64
 		want   string
 	}{
-		{"four proofs", new(4), new(uint64(10_001)), new(2.0),
+		{"four proofs", new(4), new(uint64(10_001)), new(int64(2_000_000)),
 			`{"work_ms":2500,"work_ms_reason":null,"usd":0.5,"usd_reason":null,"proofs":4}`},
-		{"control: five proofs", new(5), new(uint64(10_001)), new(2.0),
+		{"control: five proofs", new(5), new(uint64(10_001)), new(int64(2_000_000)),
 			`{"work_ms":2000,"work_ms_reason":null,"usd":0.4,"usd_reason":null,"proofs":5}`},
-		{"three proofs of one dollar", new(3), new(uint64(9)), new(1.0),
+		{"three proofs of one dollar", new(3), new(uint64(9)), new(int64(1_000_000)),
 			`{"work_ms":3,"work_ms_reason":null,"usd":0.333333,"usd_reason":null,"proofs":3}`},
-		{"no proof", new(0), new(uint64(10_001)), new(2.0),
+		{"a half micro-dollar per proof rounds away from zero", new(2), new(uint64(9)), new(int64(249)),
+			`{"work_ms":4,"work_ms_reason":null,"usd":0.000125,"usd_reason":null,"proofs":2}`},
+		{"five micro-dollars over two proofs", new(2), new(uint64(9)), new(int64(5)),
+			`{"work_ms":4,"work_ms_reason":null,"usd":0.000003,"usd_reason":null,"proofs":2}`},
+		{"no proof", new(0), new(uint64(10_001)), new(int64(2_000_000)),
 			`{"work_ms":null,"work_ms_reason":"no delivered proof in the window","usd":null,` +
 				`"usd_reason":"no delivered proof in the window","proofs":0}`},
-		{"unknown proofs", nil, new(uint64(10_001)), new(2.0),
+		{"unknown proofs", nil, new(uint64(10_001)), new(int64(2_000_000)),
 			`{"work_ms":null,"work_ms_reason":"the merges are unknown","usd":null,"usd_reason":"the merges are unknown","proofs":null}`},
-		{"unknown work", new(4), nil, new(2.0),
+		{"unknown work", new(4), nil, new(int64(2_000_000)),
 			`{"work_ms":null,"work_ms_reason":"the split is unknown","usd":0.5,"usd_reason":null,"proofs":4}`},
 		{"unknown cost", new(4), new(uint64(10_001)), nil,
 			`{"work_ms":2500,"work_ms_reason":null,"usd":null,"usd_reason":"the cost is unknown","proofs":4}`},
@@ -232,24 +242,28 @@ func TestPerProofDividesTheWorkAndTheCostByTheWindowsDeliveredProofs(t *testing.
 }
 
 // TestEveryExperimentDollarAmountIsRoundedToSixPlacesHalfAwayFromZero holds the one rounding of a
-// served USD value: six decimal places, half away from zero, so 0.0000015 gives 0.000002 and
-// -0.0000025 gives -0.000003, -2/3 gives -0.666667 as 2/3 gives 0.666667, and a value of six places
-// or fewer is unchanged. The control is 1/3, which rounds down.
+// served USD value: from whole pico-dollars to six decimal places, in integers, half away from
+// zero, so 1,500,000 pico-dollars give 0.000002 and -2,500,000 give -0.000003, -2/3 USD gives
+// -0.666667 as 2/3 gives 0.666667, and a value of six places or fewer is unchanged. The control is
+// 1/3 USD, which rounds down.
 func TestEveryExperimentDollarAmountIsRoundedToSixPlacesHalfAwayFromZero(t *testing.T) {
 	t.Parallel()
 	for _, check := range []struct {
-		value, want float64
+		pico int64
+		want float64
 	}{
-		{2.0 / 3, 0.666667},
-		{-2.0 / 3, -0.666667},
-		{1.0 / 3, 0.333333},
-		{0.4, 0.4},
-		{12.345678, 12.345678},
-		{0.0000015, 0.000002},
-		{-0.0000025, -0.000003},
+		{666_666_666_667, 0.666667},
+		{-666_666_666_667, -0.666667},
+		{333_333_333_333, 0.333333},
+		{400_000_000_000, 0.4},
+		{12_345_678_000_000, 12.345678},
+		{1_500_000, 0.000002},
+		{-2_500_000, -0.000003},
+		{124_500_000, 0.000125},
+		{124_499_999, 0.000124},
 	} {
-		if got := *api.ExperimentUSDForTest(new(check.value)); got != check.want {
-			t.Errorf("experimentUSD(%v) = %v, want %v", check.value, got, check.want)
+		if got := *api.ExperimentUSDForTest(big.NewInt(check.pico)); got != check.want {
+			t.Errorf("experimentUSD(%d pico-dollars) = %v, want %v", check.pico, got, check.want)
 		}
 	}
 	if api.ExperimentUSDForTest(nil) != nil {
@@ -308,7 +322,7 @@ func TestNoToolHasWorkByClassAndNoPartMayIncludeMore(t *testing.T) {
 			{IssueKey: "SBX-1", Host: "h1", SessionID: "s2", WorkerRole: "implementer"},
 		},
 		Sums: []telemetry.ExperimentSessionSum{{
-			Host: "h1", SessionID: "s1", IssueKey: "SBX-1", Hours: 1, OpenMS: 3_600_000, ModelCalls: 1, PricedUSD: 0.1,
+			Host: "h1", SessionID: "s1", IssueKey: "SBX-1", Hours: 1, OpenMS: 3_600_000, ModelCalls: 1, PricedPUSD: big.NewInt(100_000_000_000),
 			States: []telemetry.ExperimentStateTime{{State: "model", MS: 500}, {State: "tool_work", MS: 1000}},
 			Tools:  []telemetry.ExperimentToolTime{{Class: "bash", MS: 1000, Starts: 2}, {Class: "edit", MS: 1000, Starts: 1}},
 		}},
@@ -318,7 +332,7 @@ func TestNoToolHasWorkByClassAndNoPartMayIncludeMore(t *testing.T) {
 	others, _ := api.ExperimentOthersOfForTest([]string{"h1"}, read, nil)
 	var answer map[string]any
 	if err := json.Unmarshal([]byte(experimentJSON(t, map[string]any{
-		"sessions": sessions, "roles": api.ExperimentSumsRoleReadsForTest(sums, nil, nil, false), "others": others,
+		"sessions": sessions, "roles": api.ExperimentSumsRoleReadsForTest(sums, nil, nil), "others": others,
 	})), &answer); err != nil {
 		t.Fatal(err)
 	}

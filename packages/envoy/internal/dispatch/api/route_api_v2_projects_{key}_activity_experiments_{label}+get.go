@@ -171,8 +171,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"work, null in every item beside the list's tools_work_unknown (" + member("Total", "ToolsWorkUnknown") + ", " +
 			role("ToolsWorkUnknown") + ", each session's and " + member("Others", "ToolsWorkUnknown") + "), \"" +
 			experimentToolWorkUnknown + "\". " + member("Total", "PartsMayInclude") + ", each role's and each session's is " +
-			"an empty list: Dispatch runs no rule whose unread input could have taken a known part's seconds. Each role's " +
-			role("Top") + " is its " +
+			"an empty list: Dispatch runs no rule whose unread input could have taken a known part's seconds. " +
+			member("Roles") + " come by each role's " + experimentMember(experimentRoleRead{}, "Parts", "Work") + " as sent, in exact " +
+			"nanoseconds, the most first, a role whose work is null after every known one, and roles of equal or null work by " +
+			"name in UTF-8 byte order. Each role's " + role("Top") + " is its " +
 			core.CountInWords(experimentTopSessions, "session") + " with the most " + member("Total", "Parts", "Work") + ", the most " +
 			"first, a session whose work is unknown last, and the lower session id then host first between equals, each " +
 			"in the shape of a row of " + member("Sessions") + ". The total, role and session " + role("Hours") +
@@ -185,12 +187,20 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"When the measurement window cannot establish a duration, the field is null with source_precision. " +
 			"Independently known call counts and cost remain available. " +
 			"A session with no hour in the window, with a model call the store has no price " +
-			"for, or with tool calls and no model call in the window or the hour before it has no known cost, and makes its " +
+			"for (a call with no cost, which unpriced counts, or a call whose cost is not a finite number, which the store " +
+			"counts as priced and which makes its hour's priced_usd a NaN or an infinity and its priced_pusd null), or with tool calls and no model " +
+			"call in the window or the hour before it has no known cost, and makes its " +
 			"group's cost unknown, not lower: " + role("USD") + " is null, " + role("USDUnknown") + " says why, and " +
 			member("Cost", "Uncosted") + " counts those sessions. Missing measurements or uncertainty about uncosted sessions " +
 			"leaves all three aggregate counts null with calls_unknown. Role and session call counts have their own reasons. " +
 			"A published zero is a known count. Every amount in US dollars " +
-			"is rounded to six decimal places, half away from zero, before it is sent. " + member("Others") +
+			"is rounded to six decimal places, half away from zero, before it is sent. A session's, a role's, the window's and " +
+			"the other sessions' cost is each rounded once, from the exact sum of the whole pico-dollars of its hours, never " +
+			"from rounded parts. An hour the store marks with pusd_overflow, whose model cost " +
+			"is too large to count exactly, makes every amount that includes it unknown, never 0: its session's, its role's, " +
+			member("Cost", "USD") + " and " + member("PerProof", "USD") + ", or " + member("Others", "USD") + " for another " +
+			"issue's hour, are null, each beside a reason that says a model cost is too large to count exactly, and the " +
+			"hour's calls, time and other figures stay known. " + member("Others") +
 			" reads the project's other visible issues separately for each known experiment host and excludes sessions " +
 			"already counted in the experiment. A missing host or incomplete experiment read leaves the summary unknown. " +
 			"include=" + experimentIncludeSessions + " adds " + member("Sessions") + ", one row per tied session with its own split, " +

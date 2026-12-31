@@ -3,6 +3,8 @@ package experimenttest
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,10 +30,14 @@ type ToolTime struct {
 	Starts uint64
 }
 
-// ModelCall is a priced call with its timestamp within the fixture hour.
+// ModelCall is a call with its timestamp within the fixture hour. A call with NoCost is one whose
+// every cost the store read was NULL, whatever its USD: the store counts it in unpriced. A NaN or
+// infinite USD is a call the store counts as priced but cannot price: its hour's priced_pusd is
+// NULL and its priced_usd is not a finite number.
 type ModelCall struct {
-	At  time.Time
-	USD float64
+	At     time.Time
+	USD    float64
+	NoCost bool
 }
 
 // ToolCall is a tool invocation whose half-open interval falls within the fixture hour.
@@ -51,8 +57,13 @@ type Tie struct {
 }
 
 // Hour is one row of the hours table. With UseTimedCalls, the view takes its calls from ModelFacts
-// and ToolFacts. Otherwise a nil PricedUSD means every model call is unpriced. The issue key and
-// version come from the session's tie.
+// and ToolFacts. Otherwise a nil PricedUSD means every model call is unpriced, a NaN or infinite
+// one is an hour with a call whose cost is not a finite number, and PricedPUSD and PUSDOverflow
+// are the hour's priced_pusd and pusd_overflow: where both are unset, a non-nil PricedUSD gives
+// them as the price of one call (HourPUSD), exact for any whole number of pico-dollars. A test
+// that needs the sum of several calls states it with PricedPUSD, and an hour too large to count
+// with PUSDOverflow, whose priced_pusd is then NULL. The issue key and version come from the
+// session's tie.
 type Hour struct {
 	Host, SessionID         string
 	HourUTC                 time.Time
@@ -60,6 +71,8 @@ type Hour struct {
 	States                  []StateTime
 	Tools                   []ToolTime
 	PricedUSD               *float64
+	PricedPUSD              *int64
+	PUSDOverflow            bool
 	ModelCalls, Unpriced    uint64
 	SessionBatch            int32
 	SetVersion, ToolVersion uint64
@@ -67,6 +80,87 @@ type Hour struct {
 	PublishedAt             time.Time
 	ModelFacts              []ModelCall
 	ToolFacts               []ToolCall
+}
+
+// PicoUSD is the store's price of one model call in whole pico-dollars (10^-12 USD): y = max(usd,
+// 0) * 1e12 in float64, then floor(y), plus 1 where y - floor(y) >= 0.5, which is y rounded half
+// away from zero. A NaN or infinite usd is a call with no price, and answers priced false. A y of
+// 2^63 or more, a finite usd whose product is infinite among them, fits no Int64: the call is
+// priced but answers overflow and no pico-dollars. The range is checked on y, before any cast.
+func PicoUSD(usd float64) (pico int64, priced, overflow bool) {
+	if math.IsNaN(usd) || math.IsInf(usd, 0) {
+		return 0, false, false
+	}
+	y := math.Max(usd, 0) * 1e12
+	if y >= 0x1p63 {
+		return 0, true, true
+	}
+	floor := math.Floor(y)
+	pico = int64(floor)
+	if y-floor >= 0.5 {
+		pico++
+	}
+	return pico, true, false
+}
+
+// HourPUSD is an hour's priced_pusd and pusd_overflow for these model calls, by the store's rule:
+// the exact sum of each priced call's PicoUSD, or nil where no call has a price. A call whose cost
+// is a NaN or an infinity makes the sum nil with no overflow, never the sum of the other calls. An
+// hour with a priced call that overflows, or whose sum passes 2^63 - 1, answers a nil sum and
+// overflow, with or without such a call: never the sum of the calls that fit.
+func HourPUSD(calls ...ModelCall) (*int64, bool) {
+	var sum *big.Int
+	nonFinite, overflow := false, false
+	for _, call := range calls {
+		if call.NoCost {
+			continue
+		}
+		pico, priced, tooLarge := PicoUSD(call.USD)
+		switch {
+		case !priced:
+			nonFinite = true
+		case tooLarge:
+			overflow = true
+		default:
+			if sum == nil {
+				sum = new(big.Int)
+			}
+			sum.Add(sum, big.NewInt(pico))
+		}
+	}
+	if sum != nil && !sum.IsInt64() {
+		overflow = true
+	}
+	if overflow || nonFinite || sum == nil {
+		return nil, overflow
+	}
+	return new(sum.Int64()), false
+}
+
+// PricedPUSD is an hour's priced_pusd for model calls of these USD prices (HourPUSD). Calls too
+// large to count are a fixture error here: a test of them states PUSDOverflow or uses HourPUSD.
+func PricedPUSD(calls ...float64) *int64 {
+	modelCalls := make([]ModelCall, len(calls))
+	for i, usd := range calls {
+		modelCalls[i] = ModelCall{USD: usd}
+	}
+	sum, overflow := HourPUSD(modelCalls...)
+	if overflow {
+		panic(fmt.Sprintf("the calls %v are past the store's Int64 pico-dollars", calls))
+	}
+	return sum
+}
+
+func (hour Hour) pricedPUSD() (*int64, bool) {
+	switch {
+	case hour.PUSDOverflow && hour.PricedPUSD != nil:
+		panic(fmt.Sprintf("hour %s of %s states both a priced_pusd and pusd_overflow, which the store never writes", hour.HourUTC, hour.SessionID))
+	case hour.PUSDOverflow:
+		return nil, true
+	case hour.PricedPUSD == nil && hour.PricedUSD != nil:
+		return HourPUSD(ModelCall{USD: *hour.PricedUSD})
+	}
+	return hour.PricedPUSD, false
 }
 
 const (
@@ -95,7 +189,9 @@ type hourRow struct {
 	OpenMS       uint64   `json:"open_ms"`
 	States       [][]any  `json:"states"`
 	Tools        [][]any  `json:"tools"`
-	PricedUSD    *float64 `json:"priced_usd"`
+	PricedUSD    any      `json:"priced_usd"`
+	PricedPUSD   *int64   `json:"priced_pusd"`
+	PUSDOverflow uint8    `json:"pusd_overflow"`
 	ModelCalls   uint64   `json:"model_calls"`
 	Unpriced     uint64   `json:"unpriced"`
 	SessionBatch int32    `json:"session_batch"`
@@ -103,7 +199,7 @@ type hourRow struct {
 	ToolVersion  uint64   `json:"tool_version"`
 	UsageBatch   int32    `json:"usage_batch"`
 	PublishedAt  string   `json:"published_at"`
-	ModelFacts   [][2]any `json:"model_facts,omitempty"`
+	ModelFacts   [][3]any `json:"model_facts,omitempty"`
 	ToolFacts    [][3]any `json:"tool_facts,omitempty"`
 }
 
@@ -141,21 +237,45 @@ func WriteHours(t testing.TB, store *telemetrytest.Store, hours ...Hour) {
 		for c, tool := range hour.Tools {
 			tools[c] = []any{tool.Class, tool.MS, tool.Starts}
 		}
-		models := make([][2]any, len(hour.ModelFacts))
+		models := make([][3]any, len(hour.ModelFacts))
 		for n, call := range hour.ModelFacts {
-			models[n] = [2]any{call.At.UTC().Format(millisecondLayout), call.USD}
+			models[n] = [3]any{call.At.UTC().Format(millisecondLayout), jsonFloat(call.USD), flag(call.NoCost)}
 		}
 		timedTools := make([][3]any, len(hour.ToolFacts))
 		for n, call := range hour.ToolFacts {
 			timedTools[n] = [3]any{call.Class, call.From.UTC().Format(millisecondLayout), call.To.UTC().Format(millisecondLayout)}
 		}
+		pusd, overflow := hour.pricedPUSD()
+		var priced any
+		if hour.PricedUSD != nil {
+			priced = jsonFloat(*hour.PricedUSD)
+		}
 		rows[i] = hourRow{Host: hour.Host, SessionID: hour.SessionID, HourUTC: hour.HourUTC.UTC().Format(secondLayout),
-			OpenMS: hour.OpenMS, States: states, Tools: tools, PricedUSD: hour.PricedUSD, ModelCalls: hour.ModelCalls,
-			Unpriced: hour.Unpriced, SessionBatch: hour.SessionBatch, SetVersion: hour.SetVersion,
+			OpenMS: hour.OpenMS, States: states, Tools: tools, PricedUSD: priced, PricedPUSD: pusd, PUSDOverflow: flag(overflow),
+			ModelCalls: hour.ModelCalls, Unpriced: hour.Unpriced, SessionBatch: hour.SessionBatch, SetVersion: hour.SetVersion,
 			ToolVersion: hour.ToolVersion, UsageBatch: hour.UsageBatch,
 			PublishedAt: hour.PublishedAt.UTC().Format(microsecondLayout), ModelFacts: models, ToolFacts: timedTools}
 	}
-	insert(t, store, "INSERT INTO events.experiment_session_hours_fixture FORMAT JSONEachRow\n", rows)
+	// Each usd must reach the table with the bits the test states: without precise parsing,
+	// ClickHouse reads some shortest decimals one bit off, for example the usd just below a call of
+	// 1.5 pico-dollars, which would then round to 2.
+	insert(t, store, "INSERT INTO events.experiment_session_hours_fixture SETTINGS precise_float_parsing = 1 FORMAT JSONEachRow\n", rows)
+}
+
+// jsonFloat is a float64 as a JSON value ClickHouse reads as that Float64: JSON has no NaN or
+// infinity, and ClickHouse reads them from these strings.
+func jsonFloat(value float64) any {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return strconv.FormatFloat(value, 'g', -1, 64)
+	}
+	return value
+}
+
+func flag(set bool) uint8 {
+	if set {
+		return 1
+	}
+	return 0
 }
 
 func insert(t testing.TB, store *telemetrytest.Store, statement string, rows []any) {
@@ -226,9 +346,13 @@ func WriteSessions(t testing.TB, store *telemetrytest.Store, fill Fill) {
 	for i, tool := range hour.Tools {
 		tools[i] = "(" + quote(tool.Class) + ", " + strconv.FormatUint(tool.MS, 10) + ", " + strconv.FormatUint(tool.Starts, 10) + ")"
 	}
-	priced := "NULL"
+	priced, pricedPUSD := "NULL", "NULL"
 	if hour.PricedUSD != nil {
 		priced = strconv.FormatFloat(*hour.PricedUSD, 'f', -1, 64)
+	}
+	pusd, overflow := hour.pricedPUSD()
+	if pusd != nil {
+		pricedPUSD = strconv.FormatInt(*pusd, 10)
 	}
 	hours := max(fill.Hours, 1)
 	id = "concat(" + quote(fill.Prefix) + ", leftPad(toString(intDiv(number, " + strconv.Itoa(hours) + ")), " + strconv.Itoa(fill.Digits) + ", '0'))"
@@ -236,7 +360,7 @@ func WriteSessions(t testing.TB, store *telemetrytest.Store, fill Fill) {
 		strings.Join([]string{quote(hour.Host), id,
 			"toDateTime(" + quote(hour.HourUTC.UTC().Format(secondLayout)) + ", 'UTC') + toIntervalHour(number % " + strconv.Itoa(hours) + ")",
 			strconv.FormatUint(hour.OpenMS, 10), "[" + strings.Join(states, ", ") + "]", "[" + strings.Join(tools, ", ") + "]",
-			priced, strconv.FormatUint(hour.ModelCalls, 10), strconv.FormatUint(hour.Unpriced, 10),
+			priced, pricedPUSD, strconv.Itoa(int(flag(overflow))), strconv.FormatUint(hour.ModelCalls, 10), strconv.FormatUint(hour.Unpriced, 10),
 			strconv.FormatInt(int64(hour.SessionBatch), 10), strconv.FormatUint(hour.SetVersion, 10),
 			strconv.FormatUint(hour.ToolVersion, 10), strconv.FormatInt(int64(hour.UsageBatch), 10),
 			storeTime(hour.PublishedAt, 6, microsecondLayout)}, ", ")+"\nFROM numbers("+strconv.Itoa(fill.Count*hours)+")")

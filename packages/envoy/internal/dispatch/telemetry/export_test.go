@@ -1,6 +1,13 @@
 package telemetry
 
-import "testing"
+import (
+	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
+	"math/big"
+	"strings"
+	"testing"
+)
 
 // SchemaFiles is the embedded migration set, from which a control takes a view's statement as the
 // migration writes it, to make it again with one rule changed (timeline_test.go,
@@ -23,6 +30,17 @@ var ExperimentStatements = []string{
 // SnapshotOf is the Snapshot that Run answers once client's store holds the boot's rows
 // (store_schema_test.go).
 func SnapshotOf(client *Client) *Snapshot { return &Snapshot{client: client} }
+
+// DecodePricedPUSD reads one priced_pusd member as the experiment sums read does: with the
+// reader's JSON options, into its exact type (experiment_reads_test.go).
+func DecodePricedPUSD(member string) (*big.Int, error) {
+	var row struct {
+		PricedPUSD picoDollars `json:"priced_pusd"`
+	}
+	decoder := jsontext.NewDecoder(strings.NewReader(`{"priced_pusd":`+member+`}`), json.DefaultOptionsV1())
+	err := jsonv2.UnmarshalDecode(decoder, &row)
+	return row.PricedPUSD.value, err
+}
 
 // DropViewerFilter makes every statement of a Reader keep the rows of every viewer until t ends:
 // the control of the board's read as a limited member, which must then find a hidden project's

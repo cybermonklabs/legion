@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -107,12 +109,25 @@ func experimentSumLines(sums []telemetry.ExperimentSessionSum) string {
 		for c, tool := range sum.Tools {
 			tools[c] = fmt.Sprintf("%s=%d/%d", tool.Class, tool.MS, tool.Starts)
 		}
-		lines[i] = fmt.Sprintf("%s %s %s tie%d hours%d unmeasured%d open%d states[%s] tools[%s] usd%s calls%d unpriced%d published%s",
+		lines[i] = fmt.Sprintf("%s %s %s tie%d hours%d unmeasured%d open%d states[%s] tools[%s] pusd%s overflow%t nonfinite%d nullpusd%d calls%d unpriced%d published%s",
 			sum.SessionID, sum.Host, sum.IssueKey, sum.TieVersion, sum.Hours, sum.Unmeasured, sum.OpenMS,
-			strings.Join(states, " "), strings.Join(tools, " "), strconv.FormatFloat(sum.PricedUSD, 'f', -1, 64),
+			strings.Join(states, " "), strings.Join(tools, " "), picoText(sum.PricedPUSD), sum.PUSDOverflow, sum.NonFiniteHours, sum.NullPUSDHours,
 			sum.ModelCalls, sum.Unpriced, sum.PublishedAt.UTC().Format(time.RFC3339Nano))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// picoText writes a pico-dollar sum exactly, and nil as nil, never as 0.
+func picoText(pico *big.Int) string {
+	if pico == nil {
+		return "nil"
+	}
+	return pico.String()
+}
+
+// picoIs is whether a pico-dollar sum is known and exactly want.
+func picoIs(pico *big.Int, want int64) bool {
+	return pico != nil && pico.Cmp(big.NewInt(want)) == 0
 }
 
 func experimentIDs(ties []telemetry.ExperimentSessionTie) []string {
@@ -172,10 +187,12 @@ func experimentWholeSums(t *testing.T, store *telemetrytest.Store, login telemet
 	answer, err := store.Client(login).Query(t.Context(),
 		"SELECT host, session_id, issue_key, tie_version, count() AS hours,\n"+
 			"countIf(empty(states)) AS unmeasured, sum(open_ms) AS open_ms, groupArrayArray(states) AS all_states,\n"+
-			"groupArrayArray(tools) AS all_tools, sum(ifNull(priced_usd, 0)) AS priced_usd, sum(model_calls) AS model_calls,\n"+
-			"sum(unpriced) AS unpriced, toString(max(published_at)) AS published_at\nFROM "+experimenttest.HoursView+
+			"groupArrayArray(tools) AS all_tools, sum(ifNull(toInt128(priced_pusd), 0)) AS priced_pusd, max(pusd_overflow) AS pusd_overflow,\n"+
+			"countIf(isNaN(ifNull(priced_usd, 0)) OR isInfinite(ifNull(priced_usd, 0))) AS nonfinite_hours,\n"+
+			"sum(null_cost) AS null_pusd_hours, sum(model_calls) AS model_calls,\n"+
+			"sum(unpriced) AS unpriced, toString(max(published_at)) AS published_at\nFROM (SELECT *, toUInt8(isNull(priced_pusd) AND model_calls > unpriced AND pusd_overflow = 0) AS null_cost FROM "+experimenttest.HoursView+
 			"(issues = ['"+issue+"'], since = '"+since.UTC().Format(layout)+"', until = '"+until.UTC().Format(layout)+
-			"', first_id = '', end_id = '', host_filter = '')\nGROUP BY host, session_id, issue_key, tie_version\nORDER BY session_id, host, issue_key, tie_version\nFORMAT JSONEachRow")
+			"', first_id = '', end_id = '', host_filter = ''))\nGROUP BY host, session_id, issue_key, tie_version\nORDER BY session_id, host, issue_key, tie_version\nFORMAT JSONEachRow")
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +206,10 @@ func experimentWholeSums(t *testing.T, store *telemetrytest.Store, login telemet
 		OpenMS      uint64            `json:"open_ms"`
 		States      []json.RawMessage `json:"all_states"`
 		Tools       []json.RawMessage `json:"all_tools"`
-		PricedUSD   float64           `json:"priced_usd"`
+		PricedPUSD  json.Number       `json:"priced_pusd"`
+		Overflow    uint8             `json:"pusd_overflow"`
+		NonFinite   uint64            `json:"nonfinite_hours"`
+		NullPUSD    uint64            `json:"null_pusd_hours"`
 		ModelCalls  uint64            `json:"model_calls"`
 		Unpriced    uint64            `json:"unpriced"`
 		PublishedAt string            `json:"published_at"`
@@ -205,9 +225,14 @@ func experimentWholeSums(t *testing.T, store *telemetrytest.Store, login telemet
 		if err != nil {
 			t.Fatalf("a publication time of the hours view, %q, does not parse: %v", decoded.PublishedAt, err)
 		}
+		pusd, whole := new(big.Int).SetString(decoded.PricedPUSD.String(), 10)
+		if !whole {
+			t.Fatalf("a cost of the hours view, %q, is no whole number of pico-dollars", decoded.PricedPUSD)
+		}
 		sum := telemetry.ExperimentSessionSum{Host: decoded.Host, SessionID: decoded.SessionID, IssueKey: decoded.IssueKey,
 			TieVersion: decoded.TieVersion, Hours: decoded.Hours, Unmeasured: decoded.Unmeasured, OpenMS: decoded.OpenMS,
-			PricedUSD: decoded.PricedUSD, ModelCalls: decoded.ModelCalls, Unpriced: decoded.Unpriced, PublishedAt: published}
+			PricedPUSD: pusd, PUSDOverflow: decoded.Overflow == 1, NonFiniteHours: decoded.NonFinite, NullPUSDHours: decoded.NullPUSD, ModelCalls: decoded.ModelCalls,
+			Unpriced: decoded.Unpriced, PublishedAt: published}
 		states, tools := map[string]uint64{}, map[string][2]uint64{}
 		for _, raw := range decoded.States {
 			var state struct {
@@ -357,7 +382,7 @@ func TestExperimentAttributionReads(t *testing.T) {
 			response = `{"issue_key":"XA-1","host":"host","session_id":"one","scope_binding":"scope-1","hours":3,"observed_hours":2,"published_at":"2026-12-25 01:02:03.123456","measurement_bindings":["a","a","b"]}`
 		case 4:
 			view = experimenttest.HoursView
-			response = `{"issue_key":"XA-1","host":"host","session_id":"one","tie_version":7,"scope_binding":"scope-1","hours":3,"edge_hours":1,"first_hour":"2026-12-24 20:00:00","last_hour":"2026-12-24 22:00:00","unmeasured":1,"open_ms":1500,"state_names":["model"],"state_ms":[600],"tool_names":["bash"],"tool_ms":[300],"tool_starts":[1],"priced_usd":0.25,"model_calls":2,"unpriced":1,"published_at":"2026-12-25 01:02:03.123456","measured_published_at":"2026-12-25 00:02:03.123456","measurement_bindings":["a","a","b"],"duration_precise":1}`
+			response = `{"issue_key":"XA-1","host":"host","session_id":"one","tie_version":7,"scope_binding":"scope-1","hours":3,"edge_hours":1,"first_hour":"2026-12-24 20:00:00","last_hour":"2026-12-24 22:00:00","unmeasured":1,"open_ms":1500,"state_names":["model"],"state_ms":[600],"tool_names":["bash"],"tool_ms":[300],"tool_starts":[1],"priced_pusd":"9007199254740993","pusd_overflow":0,"nonfinite_hours":0,"null_pusd_hours":0,"model_calls":2,"unpriced":1,"published_at":"2026-12-25 01:02:03.123456","measured_published_at":"2026-12-25 00:02:03.123456","measurement_bindings":["a","a","b"],"duration_precise":1}`
 		default:
 			t.Errorf("unexpected Store projection: %s", statement)
 			http.Error(w, "unexpected projection", http.StatusBadRequest)
@@ -405,6 +430,10 @@ func TestExperimentAttributionReads(t *testing.T) {
 		!sums[0].PublishedAt.Equal(published) || !sums[0].MeasuredPublishedAt.Equal(time.Date(2026, 12, 25, 0, 2, 3, 123456000, time.UTC)) {
 		t.Fatalf("credited sums = %+v, %v", sums, err)
 	}
+	// A quoted Int64 above 2^53 reads exactly: a float step would answer 9007199254740992.
+	if !picoIs(sums[0].PricedPUSD, 9007199254740993) {
+		t.Errorf("credited sums read priced_pusd %s, want exactly 9007199254740993", picoText(sums[0].PricedPUSD))
+	}
 	foreignIssues := []string{"XB-1"}
 	if _, err := reader.ExperimentCreditedHours(t.Context(), experimentsScope, foreignIssues, from, to, page, "host"); err == nil {
 		t.Error("credited hours accepted an issue from another project")
@@ -415,6 +444,450 @@ func TestExperimentAttributionReads(t *testing.T) {
 	if requests.Load() != 4 {
 		t.Errorf("Store requests = %d, want one per read", requests.Load())
 	}
+}
+
+// TestPricedPUSDReadsABareOrAQuotedIntegerExactly holds the decoding of priced_pusd, the hours' sum
+// of whole pico-dollars: a bare JSON integer and one in quotes, as the store writes a 64-bit or
+// larger integer with output_format_json_quote_64bit_integers on, each read straight to the exact
+// value, with no float64 step. 9,007,199,254,740,993 is 2^53 + 1, which a float64 holds as
+// 9,007,199,254,740,992, and the Int128 maximum is past any 64-bit type. The controls are the texts
+// that are not a non-negative whole number, each refused.
+func TestPricedPUSDReadsABareOrAQuotedIntegerExactly(t *testing.T) {
+	t.Parallel()
+	for _, check := range []struct{ member, want string }{
+		{`0`, "0"},
+		{`"0"`, "0"},
+		{`124500000`, "124500000"},
+		{`"124500000"`, "124500000"},
+		{`9007199254740993`, "9007199254740993"},
+		{`"9007199254740993"`, "9007199254740993"},
+		{`170141183460469231731687303715884105727`, "170141183460469231731687303715884105727"},
+		{`"170141183460469231731687303715884105727"`, "170141183460469231731687303715884105727"},
+	} {
+		got, err := telemetry.DecodePricedPUSD(check.member)
+		if err != nil || got == nil || got.String() != check.want {
+			t.Errorf("priced_pusd %s reads %s (%v), want exactly %s", check.member, picoText(got), err, check.want)
+		}
+	}
+	for _, member := range []string{`-1`, `"-1"`, `1.5`, `"1.5"`, `1e3`, `"1e3"`, `01`, `"01"`, `""`, `"+1"`, `null`, `true`, `"x"`} {
+		if got, err := telemetry.DecodePricedPUSD(member); err == nil {
+			t.Errorf("priced_pusd %s reads %s, want it refused", member, picoText(got))
+		}
+	}
+}
+
+// TestTheSumsReadRefusesARowWithoutItsCostSignals holds the sums read to the two signals that a
+// cost is not known, which it must never read as 0: a row with no pusd_overflow, with one other
+// than 0 or 1, or with no nonfinite_hours or null_pusd_hours, is a read error. The control is the
+// same row with all three, which reads, with the flag and the counts as the store gave them.
+func TestTheSumsReadRefusesARowWithoutItsCostSignals(t *testing.T) {
+	t.Parallel()
+	const row = `{"issue_key":"XA-1","host":"host","session_id":"one","tie_version":7,"hours":2,"first_hour":"2026-12-24 20:00:00",` +
+		`"last_hour":"2026-12-24 21:00:00","unmeasured":0,"open_ms":1500,"state_names":["model"],"state_ms":[600],"tool_names":[],` +
+		`"tool_ms":[],"tool_starts":[],"priced_pusd":5%s,"model_calls":2,"unpriced":0,"published_at":"2026-12-25 01:02:03.123456"}`
+	read := func(signals string) ([]telemetry.ExperimentSessionSum, error) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, fmt.Sprintf(row, signals)+"\n")
+		}))
+		defer server.Close()
+		reader := telemetry.NewReader(telemetry.Config{URL: server.URL, Read: telemetry.Login{User: "fixture", Password: "fixture"}})
+		since := experimentTime(24, 20, 0)
+		return reader.ExperimentSessionSums(t.Context(), experimentsScope, []string{"XA-1"}, since, since.Add(2*time.Hour), telemetry.ExperimentPage{}, "")
+	}
+	sums, err := read(`,"pusd_overflow":1,"nonfinite_hours":2,"null_pusd_hours":3`)
+	if err != nil || len(sums) != 1 || !sums[0].PUSDOverflow || sums[0].NonFiniteHours != 2 || sums[0].NullPUSDHours != 3 || !picoIs(sums[0].PricedPUSD, 5) {
+		t.Fatalf("control: the row with all three signals reads %+v (%v), want overflow, 2 hours not finite and 3 with a NULL cost", sums, err)
+	}
+	for _, signals := range []string{`,"nonfinite_hours":0,"null_pusd_hours":0`, `,"pusd_overflow":null,"nonfinite_hours":0,"null_pusd_hours":0`,
+		`,"pusd_overflow":2,"nonfinite_hours":0,"null_pusd_hours":0`, `,"pusd_overflow":0,"null_pusd_hours":0`,
+		`,"pusd_overflow":0,"nonfinite_hours":null,"null_pusd_hours":0`, `,"pusd_overflow":0,"nonfinite_hours":0`,
+		`,"pusd_overflow":0,"nonfinite_hours":0,"null_pusd_hours":null`} {
+		if sums, err := read(signals); err == nil {
+			t.Errorf("a sums row with %s reads %+v, want a read error", signals, sums)
+		}
+	}
+}
+
+// TestANaNOrInfiniteCallCostMakesItsHourCostUnknown holds the stand-in hours view, over calls with
+// their own costs (experimenttest.UseTimedCalls), to the store's rule for a call whose cost is a
+// NaN or an infinity: the store counts it as priced, so not in unpriced, makes the hour's
+// priced_pusd NULL, never the sum of the other calls, and its priced_usd, the sum of the calls'
+// costs, a NaN or an infinity. The sums read counts such hours in NonFiniteHours, and again in
+// NullPUSDHours as hours of a NULL priced_pusd beside priced calls, so the layer
+// above knows the cost is not known, while unpriced counts only the call with no cost. The
+// controls are an hour of finite costs, 0.0001245 USD and a negative price that counts as 0, which
+// sums to 124,500,000 pico-dollars with no hour counted, and the same rule in Go,
+// experimenttest.HourPUSD, over the same calls.
+func TestANaNOrInfiniteCallCostMakesItsHourCostUnknown(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	store.MigrateSchema(t)
+	store.GrantReaders(t)
+	experimenttest.Public(t, store, experimentsProject)
+	experimenttest.Create(t, store)
+	experimenttest.UseTimedCalls(t, store)
+	hour := experimentTime(20, 1, 0)
+	sessions := []struct {
+		id                              string
+		calls                           []experimenttest.ModelCall
+		pusd, usd                       string
+		nonFinite, modelCalls, unpriced uint64
+	}{
+		{"infinite", []experimenttest.ModelCall{{USD: math.Inf(1)}, {USD: 0.25}}, "NULL", "+Inf", 1, 2, 0},
+		{"mixed", []experimenttest.ModelCall{{USD: 0.0001245}, {USD: math.NaN()}, {USD: math.Inf(1)}, {USD: math.Inf(-1)}, {USD: -1}}, "NULL", "NaN", 1, 5, 0},
+		{"nocost", []experimenttest.ModelCall{{NoCost: true}}, "NULL", "NULL", 0, 1, 1},
+		{"priced", []experimenttest.ModelCall{{USD: 0.0001245}, {USD: -1}}, "124500000", "finite", 0, 2, 0},
+	}
+	var want []string
+	for _, session := range sessions {
+		for index := range session.calls {
+			session.calls[index].At = hour.Add(time.Duration(index+1) * time.Minute)
+		}
+		experimenttest.WriteTies(t, store, experimenttest.Tie{IssueKey: "XA-8", Host: "h8", SessionID: session.id,
+			WorkerRole: "worker", FoundBy: "claim", StartedAt: hour, EndedAt: new(hour.Add(time.Hour)), Version: 1,
+			Periods: []experimenttest.Period{{FromMS: hour.UnixMilli(), ToMS: hour.Add(time.Hour).UnixMilli()}}})
+		experimenttest.WriteHours(t, store, experimenttest.Hour{Host: "h8", SessionID: session.id, HourUTC: hour,
+			OpenMS: 3600000, States: []experimenttest.StateTime{{State: "model", MS: 1000}}, SessionBatch: 1,
+			SetVersion: 1, ToolVersion: 1, UsageBatch: 1, PublishedAt: experimentsPublished, ModelFacts: session.calls})
+		if pusd, overflow := experimenttest.HourPUSD(session.calls...); pusdText(pusd) != session.pusd || overflow {
+			t.Errorf("UNKNOWN: Go's rule prices %s's calls at %s (overflow %v), want %s", session.id, pusdText(pusd), overflow, session.pusd)
+		}
+		want = append(want, fmt.Sprintf("%s\t%s\t%s\t0\t%d\t%d", session.id, session.pusd, session.usd, session.modelCalls, session.unpriced))
+	}
+
+	const layout = "2006-01-02 15:04:05.000"
+	rows := store.Query(t, telemetrytest.DispatchReader, "SELECT session_id, ifNull(toString(priced_pusd), 'NULL'), "+pricedUSDClass("'finite'")+", "+
+		"pusd_overflow, model_calls, unpriced\nFROM "+experimenttest.HoursView+"(issues = ['XA-8'], since = '"+hour.Format(layout)+
+		"', until = '"+hour.Add(time.Hour).Format(layout)+"', first_id = '', end_id = '', host_filter = '')\nORDER BY session_id")
+	if rows != strings.Join(want, "\n") {
+		t.Errorf("the hours view answers\n%s\nwant\n%s", rows, strings.Join(want, "\n"))
+	}
+	reader := telemetry.NewReader(telemetry.Config{URL: store.URL, Read: telemetrytest.DispatchReader})
+	sums, err := reader.ExperimentSessionSums(t.Context(), experimentsScope, []string{"XA-8"}, hour, hour.Add(time.Hour), telemetry.ExperimentPage{}, "")
+	if err != nil || len(sums) != len(sessions) {
+		t.Fatalf("UNKNOWN: the sums read answers %d sessions (%v), want %d", len(sums), err, len(sessions))
+	}
+	for index, session := range sessions {
+		sum, pusd := sums[index], strings.Replace(session.pusd, "NULL", "0", 1)
+		if sum.SessionID != session.id || picoText(sum.PricedPUSD) != pusd || sum.PUSDOverflow || sum.NonFiniteHours != session.nonFinite || sum.NullPUSDHours != session.nonFinite ||
+			sum.ModelCalls != session.modelCalls || sum.Unpriced != session.unpriced {
+			t.Errorf("the sums of %s are %s pico-dollars (overflow %v), %d hours not finite, %d with a NULL cost, over %d calls, %d unpriced; "+
+				"want %s with %s, %d hours not finite and with a NULL cost, over %d calls, %d unpriced", sum.SessionID, picoText(sum.PricedPUSD), sum.PUSDOverflow,
+				sum.NonFiniteHours, sum.NullPUSDHours, sum.ModelCalls, sum.Unpriced, session.id, pusd, session.nonFinite, session.modelCalls, session.unpriced)
+		}
+	}
+}
+
+// pricedUSDClass is a ClickHouse expression that writes an hour's priced_usd as NULL, NaN, +Inf or
+// -Inf, and a finite value as finite, which is a ClickHouse expression: a quoted word, or the
+// value's bits in hex.
+func pricedUSDClass(finite string) string {
+	return "multiIf(priced_usd IS NULL, 'NULL', isNaN(assumeNotNull(priced_usd)), 'NaN', isInfinite(assumeNotNull(priced_usd)), " +
+		"if(assumeNotNull(priced_usd) > 0, '+Inf', '-Inf'), " + finite + ")"
+}
+
+// pusdCall is one model call of a store case: its usd as IEEE-754 bits, and whether every cost the
+// store read for it was NULL.
+type pusdCall struct {
+	bits   uint64
+	noCost bool
+}
+
+// pusdCallCases are the store's cases for one model call's price: each usd as its IEEE-754 bits
+// (a NULL-cost call has noCost and the bits of 0.0), whether the call has a price, its whole
+// pico-dollars and whether they are too large to count (an Int64 holds no y of 2^63 or more). A
+// call with a NaN or infinite usd has no price, but the store counts it as priced, not unpriced.
+var pusdCallCases = []struct {
+	name           string
+	bits           uint64
+	noCost, priced bool
+	pico           int64
+	overflow       bool
+}{
+	{"zero", 0x0000000000000000, false, true, 0, false},
+	{"negative zero", 0x8000000000000000, false, true, 0, false},
+	{"negative", 0xbff4000000000000, false, true, 0, false},
+	{"smallest positive subnormal", 0x0000000000000001, false, true, 0, false},
+	{"NaN", 0x7ff8000000000000, false, false, 0, false},
+	{"negative NaN", 0xfff8000000000000, false, false, 0, false},
+	{"NaN with payload", 0x7ff0000000000001, false, false, 0, false},
+	{"+Inf", 0x7ff0000000000000, false, false, 0, false},
+	{"-Inf", 0xfff0000000000000, false, false, 0, false},
+	{"NULL cost", 0x0000000000000000, true, false, 0, false},
+	{"quarter dollar", 0x3fd0000000000000, false, true, 250000000000, false},
+	{"tenth of a dollar", 0x3fb999999999999a, false, true, 100000000000, false},
+	{"pi dollars", 0x400921f9f01b866e, false, true, 3141590000000, false},
+	{"tie y = 0.5", 0x3d619799812dea11, false, true, 1, false},
+	{"below tie y = 0.5", 0x3d619799812dea10, false, true, 0, false},
+	{"above tie y = 0.5", 0x3d619799812dea12, false, true, 1, false},
+	{"tie y = 1.5", 0x3d7a636641c4df1a, false, true, 2, false},
+	{"below tie y = 1.5", 0x3d7a636641c4df19, false, true, 1, false},
+	{"above tie y = 1.5", 0x3d7a636641c4df1b, false, true, 2, false},
+	{"tie y = 2.5", 0x3d85fd7fe1796495, false, true, 3, false},
+	{"below tie y = 2.5", 0x3d85fd7fe1796494, false, true, 2, false},
+	{"above tie y = 2.5", 0x3d85fd7fe1796496, false, true, 3, false},
+	{"tie y = 4.5", 0x3d93ca8cb153a753, false, true, 5, false},
+	{"below tie y = 4.5", 0x3d93ca8cb153a752, false, true, 4, false},
+	{"above tie y = 4.5", 0x3d93ca8cb153a754, false, true, 5, false},
+	{"tie y = 123456.5", 0x3e8091eedbb2bf63, false, true, 123457, false},
+	{"below tie y = 123456.5", 0x3e8091eedbb2bf62, false, true, 123456, false},
+	{"above tie y = 123456.5", 0x3e8091eedbb2bf64, false, true, 123457, false},
+	{"tie y = 999999.5", 0x3eb0c6f713f92184, false, true, 1000000, false},
+	{"below tie y = 999999.5", 0x3eb0c6f713f92183, false, true, 999999, false},
+	{"above tie y = 999999.5", 0x3eb0c6f713f92185, false, true, 1000000, false},
+	{"tie y = 4503599627370492.5", 0x40b19799812dea0d, false, true, 4503599627370493, false},
+	{"below tie y = 4503599627370492.5", 0x40b19799812dea0c, false, true, 4503599627370492, false},
+	{"above tie y = 4503599627370492.5", 0x40b19799812dea0e, false, true, 4503599627370493, false},
+	{"y = 2^52", 0x40b19799812dea11, false, true, 4503599627370496, false},
+	{"y = 2^52 + 1", 0x40b19799812dea12, false, true, 4503599627370497, false},
+	{"y = 2^53 + 2", 0x40c19799812dea12, false, true, 9007199254740994, false},
+	{"y = 2^53 + 4", 0x40c19799812dea13, false, true, 9007199254740996, false},
+	{"y above 2^60", 0x4132d687e4189375, false, true, 1234567891000000000, false},
+	{"largest usd with y < 2^63", 0x41619799812dea10, false, true, 9223372036854773760, false},
+	{"smallest usd with y >= 2^63", 0x41619799812dea11, false, true, 0, true},
+	{"finite usd, finite y far above 2^63", 0x7c2485ce9e7a065f, false, true, 0, true},
+	{"largest finite usd, y = +Inf", 0x7fefffffffffffff, false, true, 0, true},
+}
+
+// pusdHourCases are the store's cases for one hour: its calls, its priced_pusd (NULL or the exact
+// sum), whether the hour is too large to count, its model_calls and unpriced, and its priced_usd,
+// the calls' costs added in order from 0: NULL, NaN, +Inf, -Inf or the bits in hex. A call whose
+// cost is a NaN or an infinity makes priced_pusd NULL with no overflow and priced_usd not finite,
+// and counts in model_calls but not in unpriced.
+var pusdHourCases = []struct {
+	name                 string
+	calls                []pusdCall
+	pusd                 string
+	overflow             bool
+	modelCalls, unpriced uint64
+	usd                  string
+}{
+	{"mixed priced and unpriced", []pusdCall{{0x3fd0000000000000, false}, {0x0000000000000000, true}, {0x3d7a636641c4df1a, false}, {0xbfe0000000000000, false}}, "250000000002", false, 4, 1, "bfcfffffffff2ce4"},
+	{"priced with non-finite", []pusdCall{{0x3fd0000000000000, false}, {0x7ff0000000000000, false}, {0x0000000000000000, true}}, "NULL", false, 3, 1, "+Inf"},
+	{"all NULL", []pusdCall{{0x0000000000000000, true}, {0x0000000000000000, true}}, "NULL", false, 2, 2, "NULL"},
+	{"all non-finite", []pusdCall{{0x7ff8000000000000, false}, {0x7ff0000000000000, false}, {0xfff0000000000000, false}}, "NULL", false, 3, 0, "NaN"},
+	{"priced zero cost", []pusdCall{{0x0000000000000000, false}, {0x8000000000000000, false}, {0x0000000000000000, true}}, "0", false, 3, 1, "0000000000000000"},
+	{"negative only", []pusdCall{{0xc000000000000000, false}}, "0", false, 1, 0, "c000000000000000"},
+	{"no calls", []pusdCall{}, "NULL", false, 0, 0, "NULL"},
+	{"half micro-dollar", []pusdCall{{0x3f70624dd2f1a9fc, false}, {0x3ea0c6f7a0b5ed8d, false}}, "4000500000", false, 2, 0, "3f7062d40aaeafab"},
+	{"per-call rounding, not hour rounding", []pusdCall{{0x3d619799812dea11, false}, {0x3d619799812dea11, false}}, "2", false, 2, 0, "3d719799812dea11"},
+	{"sum above 2^53", []pusdCall{{0x40c19799812dea13, false}, {0x3d619799812dea11, false}}, "9007199254740997", false, 2, 0, "40c19799812dea13"},
+	{"largest hour", []pusdCall{{0x41619799812dea10, false}, {0x3e2195668dfdc454, false}}, "9223372036854775807", false, 2, 0, "41619799812dea11"},
+	{"overflow by one", []pusdCall{{0x41619799812dea10, false}, {0x3e219799812dea11, false}}, "NULL", true, 2, 0, "41619799812dea11"},
+	{"overflow that wraps Int64 to a positive", []pusdCall{{0x41619799812dea10, false}, {0x41619799812dea10, false}, {0x41619799812dea10, false}}, "NULL", true, 3, 0, "417a636641c4df18"},
+	{"priced with NaN", []pusdCall{{0x3fd0000000000000, false}, {0x7ff8000000000000, false}}, "NULL", false, 2, 0, "NaN"},
+	{"priced with +Inf", []pusdCall{{0x3fd0000000000000, false}, {0x7ff0000000000000, false}}, "NULL", false, 2, 0, "+Inf"},
+	{"priced with -Inf", []pusdCall{{0x3fd0000000000000, false}, {0xfff0000000000000, false}}, "NULL", false, 2, 0, "-Inf"},
+	{"NaN with NULL cost", []pusdCall{{0x7ff8000000000000, false}, {0x0000000000000000, true}}, "NULL", false, 2, 1, "NaN"},
+	{"NaN with overflow", []pusdCall{{0x7ff8000000000000, false}, {0x41619799812dea11, false}}, "NULL", true, 2, 0, "NaN"},
+}
+
+func (call pusdCall) model(at time.Time) experimenttest.ModelCall {
+	return experimenttest.ModelCall{At: at, USD: math.Float64frombits(call.bits), NoCost: call.noCost}
+}
+
+// pusdText is an hour's priced_pusd as the store writes it in text: NULL, or the whole number.
+func pusdText(pusd *int64) string {
+	if pusd == nil {
+		return "NULL"
+	}
+	return strconv.FormatInt(*pusd, 10)
+}
+
+// TestThePicoDollarRuleMatchesTheStoreCases holds the fixtures' price of a model call and of an
+// hour, experimenttest.PicoUSD and HourPUSD, to the store's own cases, shared with the store and
+// with Activity: the ties each side of y = n + 0.5, the largest usd whose y fits an Int64 and the
+// smallest that does not, a finite usd whose y is infinite, the hours whose exact sum passes
+// 2^63 - 1, by one or so far an Int64 sum would wrap to a positive, and the hours with a call whose
+// cost is a NaN or an infinity. An hour too large to count answers no sum and overflow, and an
+// hour with a cost that is not finite no sum, each never the sum of the other calls. The control
+// is that the cases are there to check: 43 calls and 18 hours.
+func TestThePicoDollarRuleMatchesTheStoreCases(t *testing.T) {
+	t.Parallel()
+	if len(pusdCallCases) != 43 || len(pusdHourCases) != 18 {
+		t.Fatalf("UNKNOWN: %d call cases and %d hour cases, want the store's 43 and 18", len(pusdCallCases), len(pusdHourCases))
+	}
+	for _, check := range pusdCallCases {
+		usd := math.Float64frombits(check.bits)
+		if !check.noCost {
+			pico, priced, overflow := experimenttest.PicoUSD(usd)
+			if pico != check.pico || priced != check.priced || overflow != check.overflow {
+				t.Errorf("call %q (%#016x): PicoUSD = %d priced %v overflow %v, want %d priced %v overflow %v",
+					check.name, check.bits, pico, priced, overflow, check.pico, check.priced, check.overflow)
+			}
+		}
+		want := "NULL"
+		if check.priced && !check.overflow {
+			want = strconv.FormatInt(check.pico, 10)
+		}
+		pusd, overflow := experimenttest.HourPUSD(experimenttest.ModelCall{USD: usd, NoCost: check.noCost})
+		if got := pusdText(pusd); got != want || overflow != check.overflow {
+			t.Errorf("an hour of call %q: HourPUSD = %s overflow %v, want %s overflow %v", check.name, got, overflow, want, check.overflow)
+		}
+	}
+	for _, check := range pusdHourCases {
+		calls := make([]experimenttest.ModelCall, len(check.calls))
+		for index, call := range check.calls {
+			calls[index] = call.model(time.Time{})
+		}
+		pusd, overflow := experimenttest.HourPUSD(calls...)
+		if got := pusdText(pusd); got != check.pusd || overflow != check.overflow {
+			t.Errorf("hour %q: HourPUSD = %s overflow %v, want %s overflow %v", check.name, got, overflow, check.pusd, check.overflow)
+		}
+	}
+}
+
+// TestTheStandInHoursViewFollowsTheStoreCostRule holds the stand-in hours view over calls with
+// their own costs (experimenttest.UseTimedCalls) to the store's cases, one hour for each: its
+// priced_pusd, NULL or the exact sum, its pusd_overflow, its model_calls and unpriced, and its
+// priced_usd, the costs added in order, of which Dispatch reads whether it is finite. A call or an
+// hour too large to count is NULL and 1, never 0 or the sum of the calls that fit, a call whose
+// cost is a NaN or an infinity is priced but makes priced_pusd NULL and priced_usd not finite, and
+// a NULL-cost call is unpriced whatever its usd. Each usd is written from its exact bits.
+func TestTheStandInHoursViewFollowsTheStoreCostRule(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	store.MigrateSchema(t)
+	store.GrantReaders(t)
+	experimenttest.Public(t, store, experimentsProject)
+	experimenttest.Create(t, store)
+	experimenttest.UseTimedCalls(t, store)
+	hour := experimentTime(20, 1, 0)
+	var ties []experimenttest.Tie
+	var hours []experimenttest.Hour
+	var want []string
+	add := func(session string, calls []pusdCall, pusd string, overflow bool, modelCalls, unpriced uint64, usd string) {
+		facts := make([]experimenttest.ModelCall, len(calls))
+		for index, call := range calls {
+			facts[index] = call.model(hour.Add(time.Duration(index+1) * time.Minute))
+		}
+		ties = append(ties, experimenttest.Tie{IssueKey: "XA-9", Host: "h9", SessionID: session, WorkerRole: "worker", FoundBy: "claim",
+			StartedAt: hour, EndedAt: new(hour.Add(time.Hour)), Version: 1,
+			Periods: []experimenttest.Period{{FromMS: hour.UnixMilli(), ToMS: hour.Add(time.Hour).UnixMilli()}}})
+		hours = append(hours, experimenttest.Hour{Host: "h9", SessionID: session, HourUTC: hour, OpenMS: 3600000,
+			States: []experimenttest.StateTime{{State: "model", MS: 1000}}, SessionBatch: 1, SetVersion: 1, ToolVersion: 1,
+			UsageBatch: 1, PublishedAt: experimentsPublished, ModelFacts: facts})
+		want = append(want, fmt.Sprintf("%s\t%s\t%d\t%d\t%d\t%s", session, pusd, map[bool]int{false: 0, true: 1}[overflow], modelCalls, unpriced, usd))
+	}
+	for index, check := range pusdCallCases {
+		pusd, unpriced, usd := "NULL", uint64(0), "NULL"
+		if check.priced && !check.overflow {
+			pusd = strconv.FormatInt(check.pico, 10)
+		}
+		if check.noCost {
+			unpriced = 1
+		} else {
+			// One call's priced_usd is its cost added to 0, so -0 reads as 0.
+			sum := 0 + math.Float64frombits(check.bits)
+			switch {
+			case math.IsNaN(sum):
+				usd = "NaN"
+			case math.IsInf(sum, 1):
+				usd = "+Inf"
+			case math.IsInf(sum, -1):
+				usd = "-Inf"
+			default:
+				usd = fmt.Sprintf("%016x", math.Float64bits(sum))
+			}
+		}
+		add(fmt.Sprintf("call-%02d", index), []pusdCall{{check.bits, check.noCost}}, pusd, check.overflow, 1, unpriced, usd)
+	}
+	for index, check := range pusdHourCases {
+		add(fmt.Sprintf("hour-%02d", index), check.calls, check.pusd, check.overflow, check.modelCalls, check.unpriced, check.usd)
+	}
+	experimenttest.WriteTies(t, store, ties...)
+	experimenttest.WriteHours(t, store, hours...)
+
+	const layout = "2006-01-02 15:04:05.000"
+	rows := store.Query(t, telemetrytest.DispatchReader, "SELECT session_id, ifNull(toString(priced_pusd), 'NULL'), pusd_overflow, "+
+		"model_calls, unpriced, "+pricedUSDClass("leftPad(lower(hex(reinterpretAsUInt64(assumeNotNull(priced_usd)))), 16, '0')")+
+		"\nFROM "+experimenttest.HoursView+"(issues = ['XA-9'], since = '"+hour.Format(layout)+
+		"', until = '"+hour.Add(time.Hour).Format(layout)+"', first_id = '', end_id = '', host_filter = '')\nORDER BY session_id")
+	if rows == "" {
+		t.Fatal("UNKNOWN: the hours view answers no hour")
+	}
+	got := strings.Split(rows, "\n")
+	if len(got) != len(want) {
+		t.Fatalf("the hours view answers %d hours, want %d:\n%s", len(got), len(want), rows)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Errorf("the hours view answers %q, want %q", got[index], want[index])
+		}
+	}
+}
+
+// TestExperimentSumsCountPastInt64ExactlyAndKeepAnHourTooLargeUnknown holds each read of a
+// session's sums to an exact pico-dollar sum across its hours, to the hours' pusd_overflow and to
+// the count of hours whose priced_usd is a NaN or an infinity: session wide has two hours of
+// 2^63 - 1 pico-dollars, each the largest an Int64 holds, which sum to 2^64 - 2, not the -2 an
+// Int64 sum wraps to; session over has an hour of 5 and an hour too large to count, whose
+// priced_pusd is NULL, so its sum is 5 with overflow, and the flag alone says the cost is not
+// known; session nan has an hour of 7 and an hour whose priced_usd is NaN, and session inf an hour
+// whose priced_usd is +Inf, each with priced_pusd NULL and no overflow, so the count alone says
+// the cost is not known; zero's hour costs 0 and none's has no price, each 0 with no overflow and
+// no such hour. The reads are the plain sums, the sums with a fractional start (the edge rows,
+// held and exact), and the credited sums. The control is each read's sessions: six, so each
+// comparison has rows to fail on.
+func TestExperimentSumsCountPastInt64ExactlyAndKeepAnHourTooLargeUnknown(t *testing.T) {
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	store.MigrateSchema(t)
+	store.GrantReaders(t)
+	experimenttest.Public(t, store, experimentsProject)
+	experimenttest.Create(t, store)
+	since, until := experimentTime(20, 0, 0), experimentTime(20, 4, 0)
+	hour := func(session string, at int, pusd *int64, overflow bool) experimenttest.Hour {
+		return experimenttest.Hour{Host: "h10", SessionID: session, HourUTC: experimentTime(20, at, 0), OpenMS: 3600000,
+			States: []experimenttest.StateTime{{State: "model", MS: 1000}}, PricedPUSD: pusd, PUSDOverflow: overflow, ModelCalls: 1,
+			SessionBatch: 1, SetVersion: 1, ToolVersion: 1, UsageBatch: 1, PublishedAt: experimentsPublished}
+	}
+	notFinite := func(session string, at int, usd float64) experimenttest.Hour {
+		row := hour(session, at, nil, false)
+		row.PricedUSD = &usd
+		return row
+	}
+	noPrice := func(session string, at int) experimenttest.Hour {
+		row := hour(session, at, nil, false)
+		row.Unpriced = 1
+		return row
+	}
+	pico := func(value int64) *int64 { return &value }
+	for _, session := range []string{"wide", "over", "nan", "inf", "zero", "none"} {
+		experimenttest.WriteTies(t, store, experimenttest.Tie{IssueKey: "XA-10", Host: "h10", SessionID: session, WorkerRole: "worker",
+			FoundBy: "claim", StartedAt: since, EndedAt: new(until), Version: 1,
+			Periods: []experimenttest.Period{{FromMS: since.UnixMilli(), ToMS: until.UnixMilli()}}})
+	}
+	experimenttest.WriteHours(t, store, hour("wide", 1, pico(math.MaxInt64), false), hour("wide", 2, pico(math.MaxInt64), false),
+		hour("over", 1, pico(5), false), hour("over", 2, nil, true), hour("nan", 1, pico(7), false), notFinite("nan", 2, math.NaN()),
+		notFinite("inf", 1, math.Inf(1)), hour("zero", 1, pico(0), false), noPrice("none", 1))
+	const want = "inf 0 false 1 1\nnan 7 false 1 1\nnone 0 false 0 0\nover 5 true 0 0\nwide 18446744073709551614 false 0 0\nzero 0 false 0 0"
+	check := func(read string, sums []telemetry.ExperimentSessionSum, err error) {
+		t.Helper()
+		if err != nil || len(sums) != 6 {
+			t.Fatalf("UNKNOWN: the %s read answers %d sessions (%v), want 6", read, len(sums), err)
+		}
+		lines := make([]string, len(sums))
+		for index, sum := range sums {
+			lines[index] = fmt.Sprintf("%s %s %t %d %d", sum.SessionID, picoText(sum.PricedPUSD), sum.PUSDOverflow, sum.NonFiniteHours, sum.NullPUSDHours)
+		}
+		if got := strings.Join(lines, "\n"); got != want {
+			t.Errorf("the %s read sums\n%s\nwant\n%s", read, got, want)
+		}
+	}
+	issues := []string{"XA-10"}
+	held := telemetry.NewReader(telemetry.Config{URL: store.URL, Read: telemetrytest.DispatchReader})
+	exact := telemetry.NewReader(telemetry.Config{URL: store.URL, Read: telemetrytest.DispatchReader, ExactExperimentHours: true})
+	sums, err := held.ExperimentSessionSums(t.Context(), experimentsScope, issues, since, until, telemetry.ExperimentPage{}, "")
+	check("plain", sums, err)
+	sums, err = exact.ExperimentSessionSums(t.Context(), experimentsScope, issues, since, until, telemetry.ExperimentPage{}, "")
+	check("plain exact", sums, err)
+	edge := since.Add(500 * time.Microsecond)
+	sums, err = held.ExperimentSessionSums(t.Context(), experimentsScope, issues, edge, until, telemetry.ExperimentPage{}, "")
+	check("edge", sums, err)
+	sums, err = exact.ExperimentSessionSums(t.Context(), experimentsScope, issues, edge, until, telemetry.ExperimentPage{}, "")
+	check("exact edge", sums, err)
+	experimenttest.UseExactViews(t, store, "", "", &experimenttest.CreditedHourFixture{
+		Unattributed: experimentTime(19, 1, 0), Imprecise: experimentTime(19, 2, 0)})
+	sums, err = held.ExperimentCreditedSums(t.Context(), experimentsScope, issues, since, until, telemetry.ExperimentPage{}, "")
+	check("credited", sums, err)
 }
 
 // The experiment reads, over a fixture of two projects marked public, XA, which the viewer sees,
@@ -454,8 +927,8 @@ func TestExperimentReads(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantSums := strings.Join([]string{
-			"s-aaa h1 XA-1 tie7 hours2 unmeasured1 open5400000 states[model=1200000 tool_work=600000] tools[bash=30000/3 read=5000/2] usd0.25 calls6 unpriced3 published2026-12-21T06:07:08.901234Z",
-			"s-bbb h2 XA-1 tie9 hours1 unmeasured0 open3600000 states[message_wait=3600000] tools[] usd1.5 calls1 unpriced0 published2026-12-21T06:07:08.901234Z",
+			"s-aaa h1 XA-1 tie7 hours2 unmeasured1 open5400000 states[model=1200000 tool_work=600000] tools[bash=30000/3 read=5000/2] pusd250000000000 overflowfalse nonfinite0 nullpusd0 calls6 unpriced3 published2026-12-21T06:07:08.901234Z",
+			"s-bbb h2 XA-1 tie9 hours1 unmeasured0 open3600000 states[message_wait=3600000] tools[] pusd1500000000000 overflowfalse nonfinite0 nullpusd0 calls1 unpriced0 published2026-12-21T06:07:08.901234Z",
 		}, "\n")
 		if got := experimentSumLines(sums); got != wantSums {
 			t.Errorf("the summed hours read answers\n%s\nwant\n%s", got, wantSums)

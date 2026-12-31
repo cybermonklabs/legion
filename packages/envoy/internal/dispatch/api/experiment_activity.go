@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
+	"math/big"
 	"net/http"
 	"reflect"
 	"slices"
@@ -385,11 +385,46 @@ var experimentPartNames = func() []string {
 	return names
 }()
 
-func experimentUSD(usd *float64) *float64 {
-	if usd == nil {
+// experimentMicroUSD rounds a cost of whole pico-dollars once, half away from zero, to whole
+// micro-dollars, the unit Dispatch sends. A nil cost stays unknown.
+func experimentMicroUSD(pico *big.Int) *big.Int {
+	if pico == nil {
 		return nil
 	}
-	return new(math.Round(*usd*1e6) / 1e6)
+	return experimentHalfAway(pico, 1_000_000)
+}
+
+// experimentDollars writes whole micro-dollars as the float64 nearest their value in dollars, so
+// the JSON number reads back as exactly that many millionths. A nil amount stays unknown.
+func experimentDollars(micros *big.Int) *float64 {
+	if micros == nil {
+		return nil
+	}
+	dollars, _ := new(big.Rat).SetFrac(micros, big.NewInt(1_000_000)).Float64()
+	return &dollars
+}
+
+// experimentHalfAway divides n by a positive divisor in integers, rounding half away from zero.
+func experimentHalfAway(n *big.Int, divisor int64) *big.Int {
+	d := big.NewInt(divisor)
+	quotient, remainder := new(big.Int).QuoRem(n, d, new(big.Int))
+	if remainder.Lsh(remainder.Abs(remainder), 1).Cmp(d) >= 0 {
+		quotient.Add(quotient, big.NewInt(int64(n.Sign())))
+	}
+	return quotient
+}
+
+// experimentPicoSum adds two pico-dollar sums, nil reading as 0, into a new value: splits are
+// copied, so a sum one of them holds is never changed in place.
+func experimentPicoSum(held, more *big.Int) *big.Int {
+	sum := new(big.Int)
+	if held != nil {
+		sum.Set(held)
+	}
+	if more != nil {
+		sum.Add(sum, more)
+	}
+	return sum
 }
 
 var experimentIncludeSessions = func() string {
@@ -605,17 +640,14 @@ func (read experimentReading) projectRevoked() bool {
 	return read.accessDenied || read.withheldPages > 0
 }
 
+// incompleteReason is why the read is not whole. Each route refuses a read the caller lost the
+// project during (projectRevoked) before it sends any of it, so that reason only keeps the read out
+// of the cache and of the counts.
 func (read experimentReading) incompleteReason() *string {
-	switch {
-	case read.withheldPages == 1:
-		return new("1 page was withheld because the caller could no longer read the project")
-	case read.withheldPages > 1:
-		return new(fmt.Sprintf("%d pages were withheld because the caller could no longer read the project", read.withheldPages))
-	case read.accessDenied:
+	if read.projectRevoked() {
 		return new("the caller could no longer read the project")
-	default:
-		return read.tieFailure
 	}
+	return read.tieFailure
 }
 
 type experimentSelection struct {
@@ -1216,9 +1248,12 @@ type experimentSplit struct {
 	parts                               map[string]uint64
 	states                              map[string]uint64
 	tools                               map[string]experimentToolSum
-	usd                                 float64
+	pusd                                *big.Int
+	pusdOverflow                        bool
 	modelCalls                          uint64
 	unpriced                            uint64
+	nonFiniteHours                      uint64
+	nullPUSDHours                       uint64
 	published                           time.Time
 	calledBefore                        bool
 	firstHour                           time.Time
@@ -1255,9 +1290,12 @@ func (split *experimentSplit) addSum(sum telemetry.ExperimentSessionSum) {
 	for _, tool := range sum.Tools {
 		split.addTool(tool.Class, tool.MS, tool.Starts)
 	}
-	split.usd += sum.PricedUSD
+	split.pusd = experimentPicoSum(split.pusd, sum.PricedPUSD)
+	split.pusdOverflow = split.pusdOverflow || sum.PUSDOverflow
 	split.modelCalls += sum.ModelCalls
 	split.unpriced += sum.Unpriced
+	split.nonFiniteHours += sum.NonFiniteHours
+	split.nullPUSDHours += sum.NullPUSDHours
 	if sum.PublishedAt.After(split.published) {
 		split.published = sum.PublishedAt
 	}
@@ -1307,9 +1345,12 @@ func (split *experimentSplit) merge(other *experimentSplit) {
 	for class, tool := range other.tools {
 		split.addTool(class, tool.ms, tool.starts)
 	}
-	split.usd += other.usd
+	split.pusd = experimentPicoSum(split.pusd, other.pusd)
+	split.pusdOverflow = split.pusdOverflow || other.pusdOverflow
 	split.modelCalls += other.modelCalls
 	split.unpriced += other.unpriced
+	split.nonFiniteHours += other.nonFiniteHours
+	split.nullPUSDHours += other.nullPUSDHours
 	if other.measurementError.hours == nil && other.published.After(split.published) {
 		split.published = other.published
 	}
@@ -1350,17 +1391,21 @@ func (group *experimentGroup) add(session *experimentSplit) {
 			group.unpublished++
 		}
 	}
+	// The store counts a call whose cost is a NaN or an infinity as priced, not in unpriced, and
+	// shows it in its hour's priced_usd, and in a NULL priced_pusd beside priced calls, which the
+	// sums would otherwise add as 0: the session has no known cost either way.
+	unpriced := session.unpriced > 0 || session.nonFiniteHours > 0 || session.nullPUSDHours > 0
 	switch {
 	case !hasMetrics && !hasPublishedHour:
 		group.withoutRow++
 	case !hasMetrics:
 		group.edgeOnly++
-	case session.unpriced > 0:
+	case unpriced:
 		group.unpriced++
 	case toolsOnly:
 		group.toolsOnly++
 	}
-	if !hasMetrics || session.unpriced > 0 || toolsOnly {
+	if !hasMetrics || unpriced || toolsOnly {
 		group.uncosted++
 	}
 	if !hasMetrics || session.unmeasured > 0 {
@@ -1487,7 +1532,26 @@ func experimentToolsUnknownOf(group *experimentGroup) *string {
 	}
 }
 
-func experimentUSDOf(group *experimentGroup) (*float64, *string) {
+// Why a cost is unknown when one of its hours has pusd_overflow: a model call, or the hour's sum,
+// of more pico-dollars than a signed 64-bit integer holds. Each cost that includes the hour gives
+// its own words, the window's, a role's, a session's or the other sessions'; a figure that is not a
+// cost keeps its value.
+const (
+	experimentWindowCostTooLarge  = "The window has an hour with a model cost too large to count exactly, so the model cost is unknown."
+	experimentRoleCostTooLarge    = "this role has an hour with a model cost too large to count exactly"
+	experimentSessionCostTooLarge = "this session has an hour with a model cost too large to count exactly"
+	experimentOthersCostTooLarge  = "the other sessions have an hour with a model cost too large to count exactly"
+)
+
+// experimentUSDOf is the group's cost as sent, rounded once from the group's own pico-dollar sum.
+// tooLarge is the group's reason when one of its hours has a cost too large to count.
+func experimentUSDOf(group *experimentGroup, tooLarge string) (*float64, *string) {
+	micros, unknown := experimentMicroUSDOf(group, tooLarge)
+	return experimentDollars(micros), unknown
+}
+
+// experimentMicroUSDOf is the group's cost in whole micro-dollars, or nil beside its reason.
+func experimentMicroUSDOf(group *experimentGroup, tooLarge string) (*big.Int, *string) {
 	if group.sessions == 0 {
 		return nil, new(experimentNoTiedSessions)
 	}
@@ -1500,8 +1564,12 @@ func experimentUSDOf(group *experimentGroup) (*float64, *string) {
 	if group.priorCallsError != nil {
 		return nil, group.priorCallsError
 	}
+	// The hour's cost is not in the sum, so the sum is too low: unknown, never the rest alone.
+	if group.split.pusdOverflow {
+		return nil, new(tooLarge)
+	}
 	if group.uncosted == 0 {
-		return experimentUSD(new(group.split.usd)), nil
+		return experimentMicroUSD(experimentPicoSum(group.split.pusd, nil)), nil
 	}
 	var causes []string
 	for _, cause := range []struct {
@@ -1676,7 +1744,7 @@ func (split *experimentSplit) checkPrecision(from, to time.Time, foundBy string)
 
 const experimentTopSessions = 8
 
-func (sums *experimentSums) roleReads(incomplete, membershipUnknown *string, withheld bool) []experimentRoleRead {
+func (sums *experimentSums) roleReads(incomplete, membershipUnknown *string) []experimentRoleRead {
 	keysByRole := make(map[string][]experimentSessionKey, len(sums.roles))
 	if membershipUnknown == nil {
 		for _, key := range sums.order {
@@ -1687,16 +1755,12 @@ func (sums *experimentSums) roleReads(incomplete, membershipUnknown *string, wit
 	roles := make([]experimentRoleRead, 0, len(sums.roles))
 	for _, name := range slices.Sorted(maps.Keys(sums.roles)) {
 		group := sums.roles[name]
-		total, cost, splitUnknown := experimentTotalsOf(group, nil)
+		total, cost, splitUnknown := experimentTotalsOf(group, nil, experimentRoleCostTooLarge)
 		total, cost, _ = experimentWithholdMembership(group, total, cost, splitUnknown, membershipUnknown)
 		var sessionsUnknown *experimentSessionCountUnknown
 		if incomplete != nil {
 			total.Sessions, total.Unmeasured = nil, nil
-			code := "membership_refused"
-			if withheld {
-				code = "page_withheld"
-			}
-			sessionsUnknown = &experimentSessionCountUnknown{Reason: code, Detail: *incomplete}
+			sessionsUnknown = &experimentSessionCountUnknown{Reason: "membership_refused", Detail: *incomplete}
 		} else if membershipUnknown != nil {
 			sessionsUnknown = &experimentSessionCountUnknown{Reason: experimentMembershipNotProved, Detail: *membershipUnknown}
 		}
@@ -1712,7 +1776,33 @@ func (sums *experimentSums) roleReads(incomplete, membershipUnknown *string, wit
 			CallsUnknown: cost.CallsUnknown, Unmeasured: total.Unmeasured, Top: top, TopUnknown: membershipUnknown,
 		})
 	}
+	experimentOrderRoles(roles)
 	return roles
+}
+
+// experimentOrderRoles orders roles by parts.work as sent, compared on exact nanoseconds, largest
+// first. A role whose work is null comes after every known one; equal work, and nulls, go by name.
+func experimentOrderRoles(roles []experimentRoleRead) {
+	work := make(map[string]*big.Int, len(roles))
+	for _, role := range roles {
+		if role.Parts.Work != nil {
+			work[role.Role] = role.Parts.Work.nanoseconds()
+		}
+	}
+	slices.SortFunc(roles, func(left, right experimentRoleRead) int {
+		l, r := work[left.Role], work[right.Role]
+		switch {
+		case l != nil && r != nil:
+			if order := r.Cmp(l); order != 0 {
+				return order
+			}
+		case l != nil:
+			return -1
+		case r != nil:
+			return 1
+		}
+		return strings.Compare(left.Role, right.Role)
+	})
 }
 
 func (sums *experimentSums) topSessions(keys []experimentSessionKey) []experimentSessionRead {
@@ -1749,7 +1839,7 @@ func (sums *experimentSums) sessionReads(keys []experimentSessionKey) []experime
 		parts, unknown := experimentPartsOf(one, experimentSplitUnknown(one))
 		hours, hoursUnknown := experimentHoursOf(one)
 		openMS, openMSUnknown := experimentOpenTimeOf(one)
-		usd, usdUnknown := experimentUSDOf(one)
+		usd, usdUnknown := experimentUSDOf(one, experimentSessionCostTooLarge)
 		modelCalls, unpriced, callsUnknown := experimentCallsOf(one)
 		reads = append(reads, experimentSessionRead{
 			Host: tie.Host, SessionID: tie.SessionID, IssueKey: tie.IssueKey, Role: tie.WorkerRole,
@@ -1963,7 +2053,7 @@ func (s *server) getProjectExperimentActivity(w http.ResponseWriter, r *http.Req
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		if cache := s.experimentResults; cache != nil && viewer.Reads(project) {
+		if cache := s.experimentResults; cache != nil {
 			cache.mu.Lock()
 			cache.forgetOtherRosters(project, label, experimentCacheScope{})
 			cache.mu.Unlock()
@@ -2059,7 +2149,7 @@ func (s *server) experimentActivityAnswer(r *http.Request, key experimentCacheKe
 	readStatus, incomplete := window.telemetryStatus(s.Telemetry, nil), read.incompleteReason()
 	sums := experimentSumsOf(read)
 	membershipUnknown := experimentMembershipReason(s.Deps.ExperimentMembership, key.to)
-	total, cost, splitUnknown := experimentTotalsOf(&sums.total, cmp.Or(readStatus.Note, incomplete))
+	total, cost, splitUnknown := experimentTotalsOf(&sums.total, cmp.Or(readStatus.Note, incomplete), experimentWindowCostTooLarge)
 	if cost.CallsUnknown == nil {
 		cost.CallsUnknown = sums.total.priorCallsError
 		if cost.CallsUnknown == nil && sums.total.costImprecise {
@@ -2084,7 +2174,11 @@ func (s *server) experimentActivityAnswer(r *http.Request, key experimentCacheKe
 	if total.Parts.Work != nil {
 		workMS = new(sums.total.split.parts["Work"])
 	}
-	perProof := experimentPerProofOf(answer.Delivered, workMS, splitUnknown, cost.USD, cost.USDUnknown)
+	var costMicros *big.Int
+	if cost.USD != nil {
+		costMicros, _ = experimentMicroUSDOf(&sums.total, experimentWindowCostTooLarge)
+	}
+	perProof := experimentPerProofOf(answer.Delivered, workMS, splitUnknown, costMicros, cost.USDUnknown)
 	if window.status == experimentCacheWithheld {
 		perProof.WorkMSReason, perProof.USDReason = readStatus.Note, readStatus.Note
 	}
@@ -2133,7 +2227,7 @@ func (s *server) experimentActivityAnswer(r *http.Request, key experimentCacheKe
 		}
 	}
 	answer.Telemetry, answer.Pages = status, read.pageSummary()
-	answer.Total, answer.Roles = total, sums.roleReads(incomplete, membershipUnknown, read.withheldPages > 0)
+	answer.Total, answer.Roles = total, sums.roleReads(incomplete, membershipUnknown)
 	answer.Cost, answer.PerProof, answer.Others = cost, perProof, othersRead
 	answer.Sources, answer.Notes = sources, notes
 	if includeSessions {
@@ -2194,7 +2288,9 @@ func (s *server) experimentActivityOthers(r *http.Request, key experimentCacheKe
 	return read, nil, true
 }
 
-func experimentTotalsOf(group *experimentGroup, unavailable *string) (experimentTotalRead, experimentCostRead, *string) {
+// experimentTotalsOf is the group's totals and cost. tooLarge is the cost's reason, in the group's
+// words, when one of its hours has a cost too large to count.
+func experimentTotalsOf(group *experimentGroup, unavailable *string, tooLarge string) (experimentTotalRead, experimentCostRead, *string) {
 	total := experimentTotalRead{
 		Tools: []experimentToolRead{}, ToolsWorkUnknown: new(experimentToolWorkUnknown),
 		PartsMayInclude: experimentNoPartMayInclude(),
@@ -2214,7 +2310,7 @@ func experimentTotalsOf(group *experimentGroup, unavailable *string) (experiment
 			total.Sessions, total.Unmeasured = new(group.sessions), experimentUnmeasured(group)
 		}
 		total.Hours, total.HoursUnknown = experimentHoursOf(group)
-		cost.USD, cost.USDUnknown = experimentUSDOf(group)
+		cost.USD, cost.USDUnknown = experimentUSDOf(group, tooLarge)
 		cost.ModelCalls, cost.Unpriced, cost.CallsUnknown = experimentCallsOf(group)
 	}
 	total.Parts, total.PartsUnknown = experimentPartsOf(group, splitUnknown)
@@ -2278,7 +2374,7 @@ func experimentOthersOf(hosts []string, others experimentReading, unknown *strin
 		read.USDUnknown, read.ToolsUnknown = others.pageError.hours, others.pageError.hours
 		return read, others.pageError.hours
 	}
-	read.USD, read.USDUnknown = experimentUSDOf(&sideways.total)
+	read.USD, read.USDUnknown = experimentUSDOf(&sideways.total, experimentOthersCostTooLarge)
 	read.Tools, read.ToolsUnknown = experimentToolsOf(&sideways.total.split), experimentToolsUnknownOf(&sideways.total)
 	if sideways.total.split.attribution.overlap {
 		notice := new("time the other sessions share with an issue that is not proved to be in this project is unattributed and not counted")
@@ -2323,8 +2419,10 @@ func experimentNotes(status core.TelemetryStatus, sums *experimentSums, incomple
 
 const experimentNoProof = "no delivered proof in the window"
 
+// experimentPerProofOf divides the sent work and cost by the delivered proofs. The cost is the
+// sent usd's whole micro-dollars, divided in integers and rounded half away from zero.
 func experimentPerProofOf(
-	delivered experimentDeliveredRead, work *uint64, workUnknown *string, usd *float64, usdUnknown *string,
+	delivered experimentDeliveredRead, work *uint64, workUnknown *string, usdMicros *big.Int, usdUnknown *string,
 ) experimentPerProofRead {
 	read := experimentPerProofRead{Proofs: delivered.Proofs}
 	switch {
@@ -2340,8 +2438,8 @@ func experimentPerProofOf(
 	} else {
 		read.WorkMSReason = workUnknown
 	}
-	if usd != nil {
-		read.USD = experimentUSD(new(*usd / float64(*delivered.Proofs)))
+	if usdMicros != nil {
+		read.USD = experimentDollars(experimentHalfAway(usdMicros, int64(*delivered.Proofs)))
 	} else {
 		read.USDReason = usdUnknown
 	}

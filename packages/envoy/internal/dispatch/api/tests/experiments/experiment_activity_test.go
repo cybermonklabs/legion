@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -620,7 +621,7 @@ func TestExperimentExactRecheckKeepsTheFirstMeasurementReason(t *testing.T) {
 {"issue_key":%q,"host":"fixture","session_id":"zero","version":2,"scope_binding":"zero-scope","unattributed_overlap":1,"fully_unattributed":1}`, issue, issue)
 	hours := fmt.Sprintf(`{"issue_key":%q,"host":"fixture","session_id":"measured","scope_binding":"measured-scope","hours":1,"observed_hours":1,"published_at":"2026-12-26 02:00:00","measurement_bindings":["hour-scope"]}`, issue)
 	sum := func(at, binding string, calls int, tools string) string {
-		return fmt.Sprintf(`{"issue_key":%q,"host":"fixture","session_id":"measured","tie_version":2,"scope_binding":"measured-scope","hours":1,"edge_hours":0,"first_hour":%q,"last_hour":%q,"open_ms":20,"state_names":["tool_work"],"state_ms":[20],"model_calls":%d,"unpriced":0,"priced_usd":0,"published_at":"2026-12-26 02:00:00","measured_published_at":"2026-12-26 02:00:00","measurement_bindings":[%q],"duration_precise":1,%s}`,
+		return fmt.Sprintf(`{"issue_key":%q,"host":"fixture","session_id":"measured","tie_version":2,"scope_binding":"measured-scope","hours":1,"edge_hours":0,"first_hour":%q,"last_hour":%q,"open_ms":20,"state_names":["tool_work"],"state_ms":[20],"model_calls":%d,"unpriced":0,"priced_pusd":0,"pusd_overflow":0,"nonfinite_hours":0,"null_pusd_hours":0,"published_at":"2026-12-26 02:00:00","measured_published_at":"2026-12-26 02:00:00","measurement_bindings":[%q],"duration_precise":1,%s}`,
 			issue, at, at, calls, binding, tools)
 	}
 	const currentHour, priorHour = "2026-12-26 01:00:00", "2026-12-26 00:00:00"
@@ -790,7 +791,7 @@ func TestExperimentRanksKnownZeroWorkAboveUnknownWork(t *testing.T) {
 			States: []telemetry.ExperimentStateTime{{State: "model", MS: 100}}})
 	}
 	sums := api.ExperimentSumsOfForTest(read)
-	roles := api.ExperimentSumsRoleReadsForTest(sums, nil, nil, false)
+	roles := api.ExperimentSumsRoleReadsForTest(sums, nil, nil)
 	if len(roles) != 1 || len(roles[0].Top) != 8 || roles[0].Top[7].SessionID != "z-zero" {
 		t.Fatalf("ranked sessions = %s, want the seven measured sessions and the proved zero", experimentJSON(t, roles))
 	}
@@ -806,7 +807,7 @@ func TestExperimentOtherSessionsKeepTheirUnattributedTie(t *testing.T) {
 	read := *api.NewExperimentReadingForTest(api.ExperimentReadingFieldsForTest{
 		Ties: []telemetry.ExperimentSessionTie{measured, shared},
 		Sums: []telemetry.ExperimentSessionSum{{Host: host, SessionID: measured.SessionID, IssueKey: measured.IssueKey,
-			Hours: 1, PricedUSD: 0.75, ModelCalls: 1}},
+			Hours: 1, PricedPUSD: big.NewInt(750_000_000_000), ModelCalls: 1}},
 	})
 	reply, _ := api.ExperimentOthersOfForTest([]string{host}, read, nil)
 	requireExperimentFields(t, "other sessions with an unattributed tie", experimentWireAs[experimentWire](t, []byte(experimentJSON(t, reply))),
@@ -1969,7 +1970,7 @@ func TestSessionAndCallSourcesExplainTheSamePublicationGaps(t *testing.T) {
 			}
 			if tc.roleHours != "" {
 				sessions := api.ExperimentSumsSessionReadsForTest(sums, api.ExperimentSumsOrderForTest(sums))
-				role := experimentWireAs[experimentWire](t, []byte(experimentJSON(t, api.ExperimentSumsRoleReadsForTest(sums, nil, nil, false)[0])))
+				role := experimentWireAs[experimentWire](t, []byte(experimentJSON(t, api.ExperimentSumsRoleReadsForTest(sums, nil, nil)[0])))
 				requireExperimentFields(t, "role", role, map[string]string{"hours": tc.roleHours, "hours_unknown": tc.roleReason})
 				for _, rows := range [][]experimentWire{
 					experimentWireAs[[]experimentWire](t, []byte(experimentJSON(t, sessions))),
@@ -2024,7 +2025,7 @@ func TestUnmeasuredClassificationHasItsSourceReason(t *testing.T) {
 				if id == "edge" {
 					row.EdgeHours = 1
 				} else {
-					row.OpenMS, row.ModelCalls, row.PricedUSD = 1, 1, 2
+					row.OpenMS, row.ModelCalls, row.PricedPUSD = 1, 1, big.NewInt(2_000_000_000_000)
 					if tc.lagging {
 						row.PublishedAt = from.Add(time.Nanosecond)
 					}
@@ -2383,7 +2384,7 @@ func storeUnknownsFixture(t *testing.T, rig *experimentRig) {
 // measured split. A state name the grouping does not know lands in unknown and in no other part, so
 // the architect's work is its 500 ms of model time and not 750. A session with a tie and no hour
 // reads its open time, its split and its cost unknown, with a note. An hour whose every model call
-// is unpriced, with priced_usd null, makes its session's cost and every total over it unknown, never
+// is unpriced, with priced_pusd null, makes its session's cost and every total over it unknown, never
 // a known 0 and never the priced sessions' cost alone. The parts no fact of the store measures are
 // named, never numbered.
 //
@@ -2464,7 +2465,7 @@ func TestAnExperimentNumberTheStoreCannotGiveIsNullAndNeverZero(t *testing.T) {
 			experimentN(partly.Cost.ModelCalls), experimentN(partly.Cost.Unpriced))
 	}
 	if partly.Cost.USD != nil || experimentN(partly.Cost.Uncosted) != 1 || partly.Cost.USDUnknown == nil || !strings.Contains(*partly.Cost.USDUnknown, "no price") {
-		t.Errorf("a priced session beside one whose hour has every call unpriced (priced_usd null) reads cost %s (%v), %d uncosted; "+
+		t.Errorf("a priced session beside one whose hour has every call unpriced (priced_pusd null) reads cost %s (%v), %d uncosted; "+
 			"want null beside a reason naming the unpriced call, one uncosted, and never the priced session's 0.4 or a known 0",
 			usdText(partly.Cost.USD), partly.Cost.USDUnknown, experimentN(partly.Cost.Uncosted))
 	}
@@ -3542,7 +3543,7 @@ func TestExperimentPointEvidenceAndIncompleteHours(t *testing.T) {
 	hour := telemetry.ExperimentSessionSum{
 		Host: tie.Host, SessionID: tie.SessionID, IssueKey: tie.IssueKey, TieVersion: 1,
 		Hours: 2, OpenMS: 7200000, FirstHour: claimStart, LastHour: claimEnd.Add(-time.Hour),
-		ModelCalls: 1, PricedUSD: 2, PublishedAt: stamp,
+		ModelCalls: 1, PricedPUSD: big.NewInt(2_000_000_000_000), PublishedAt: stamp,
 	}
 	reading := *api.NewExperimentReadingForTest(api.ExperimentReadingFieldsForTest{From: start, To: end, Ties: []telemetry.ExperimentSessionTie{tie},
 		Sums: []telemetry.ExperimentSessionSum{hour}, PagesRead: 1, HeldHoursAt: stamp.Add(time.Second)})
@@ -3563,15 +3564,16 @@ func TestExperimentPointEvidenceAndIncompleteHours(t *testing.T) {
 	}
 	(*api.ExperimentReadingTiesForTest(&reading))[0].FoundBy = "title"
 	complete := api.ExperimentSumsOfForTest(reading)
-	roles := api.ExperimentSumsRoleReadsForTest(complete, nil, nil, false)
+	roles := api.ExperimentSumsRoleReadsForTest(complete, nil, nil)
 	if len(roles) != 1 || roles[0].Unmeasured == nil || *roles[0].Unmeasured != 0 {
 		t.Fatalf("roles = %s, want one measurable role with known zero unmeasured", experimentJSON(t, roles))
 	}
-	incomplete := api.ExperimentSumsRoleReadsForTest(complete, new("1 page was withheld because the caller could no longer read the project"), nil, true)
+	const refused = "could not read the session ties: clickhouse answered 403 (exception 497)"
+	incomplete := api.ExperimentSumsRoleReadsForTest(complete, new(refused), nil)
 	if len(incomplete) != 1 || incomplete[0].Sessions != nil || incomplete[0].Unmeasured != nil ||
-		incomplete[0].SessionsUnknown == nil || incomplete[0].SessionsUnknown.Reason != "page_withheld" ||
-		incomplete[0].ModelCalls == nil || *incomplete[0].ModelCalls != 1 {
-		t.Errorf("withheld roles = %s, want unknown sessions and unmeasured with one known call", experimentJSON(t, incomplete))
+		incomplete[0].SessionsUnknown == nil || incomplete[0].SessionsUnknown.Reason != "membership_refused" ||
+		incomplete[0].SessionsUnknown.Detail != refused || incomplete[0].ModelCalls == nil || *incomplete[0].ModelCalls != 1 {
+		t.Errorf("roles of a refused tie read = %s, want unknown sessions and unmeasured with one known call", experimentJSON(t, incomplete))
 	}
 }
 
@@ -3613,7 +3615,7 @@ func TestAnExperimentCostKeepsTheKnownPointsWithAFractionalUpperBound(t *testing
 			}
 			sums := []telemetry.ExperimentSessionSum{
 				{Host: "h", SessionID: "priced", IssueKey: "SBX-1", TieVersion: 1, Hours: 1, FirstHour: first,
-					OpenMS: 1, States: []telemetry.ExperimentStateTime{{State: "model", MS: 1}}, ModelCalls: 1, PricedUSD: 2, PublishedAt: stamp},
+					OpenMS: 1, States: []telemetry.ExperimentStateTime{{State: "model", MS: 1}}, ModelCalls: 1, PricedPUSD: big.NewInt(2_000_000_000_000), PublishedAt: stamp},
 				{Host: "h", SessionID: "idle", IssueKey: "SBX-1", TieVersion: 1, Hours: 1, FirstHour: first,
 					OpenMS: 1, States: []telemetry.ExperimentStateTime{{State: "parked", MS: 1}}, PublishedAt: stamp},
 			}

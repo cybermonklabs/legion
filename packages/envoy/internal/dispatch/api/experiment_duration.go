@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 )
@@ -16,6 +17,18 @@ func experimentMilliseconds(milliseconds, remainingNanoseconds uint64) experimen
 		return experimentDuration(whole)
 	}
 	return experimentDuration(whole + strings.TrimRight(fmt.Sprintf(".%06d", remainingNanoseconds), "0"))
+}
+
+// nanoseconds is the duration's exact whole nanoseconds, read from its decimal text with no float
+// step, or nil where the text is not experimentMilliseconds's form: whole milliseconds and at most
+// six decimals.
+func (duration experimentDuration) nanoseconds() *big.Int {
+	whole, fraction, _ := strings.Cut(string(duration), ".")
+	if whole == "" || len(fraction) > 6 || strings.Trim(whole+fraction, "0123456789") != "" {
+		return nil
+	}
+	nanoseconds, _ := new(big.Int).SetString(whole+fraction+strings.Repeat("0", 6-len(fraction)), 10)
+	return nanoseconds
 }
 
 func (duration experimentDuration) MarshalJSON() ([]byte, error) {
