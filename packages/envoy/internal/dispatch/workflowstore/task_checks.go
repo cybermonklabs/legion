@@ -282,16 +282,15 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		if !w.Open || !a.Current || latest.Retired || !PlanTask(a.Definition).Testing() || w.testingDecisionFinal(a) {
 			continue
 		}
-		decision, serial, notPassed := w.TestingDecision(a, placement, head, false)
+		decision, serial, tested := w.TestingDecision(a, placement, head, false)
 		if decision == report.TaskWaiting || serial < a.CheckSerial || !w.testingInputsMatchPlan(a) {
 			continue
 		}
-		outcome, err := w.taskOutcome(a, a.Report.Facts, decision, serial)
+		outcome, err := w.taskOutcome(a, a.Report.Facts, decision, serial, tested)
 		if err != nil || saved == outcome.decision && serial == a.CheckSerial {
 			continue
 		}
-		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, outcome.decision, outcome.serial, outcome.failed,
-			TestingResult{Head: head, NotPassed: notPassed}); err != nil {
+		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, outcome.decision, outcome.serial, outcome.failed, tested); err != nil {
 			return nil, err
 		}
 	}

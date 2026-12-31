@@ -190,7 +190,7 @@ type taskOutcome struct {
 	failed   []string
 }
 
-func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision report.TaskDecision, serial int64) (taskOutcome, error) {
+func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision report.TaskDecision, serial int64, tested TestingResult) (taskOutcome, error) {
 	outcome := taskOutcome{decision: decision, serial: serial}
 	switch decision {
 	case report.TaskPass:
@@ -201,7 +201,7 @@ func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision 
 		}
 	case report.TaskFail:
 		var valid bool
-		outcome.failed, valid = TaskFailureTargets(w, a, facts.FailedTasks)
+		outcome.failed, valid = TestingFailureTargets(w, a, facts.FailedTasks, tested)
 		if !valid {
 			return taskOutcome{}, refusal(ErrTaskReportInput, "the failing task must name the attested tasks it failed")
 		}

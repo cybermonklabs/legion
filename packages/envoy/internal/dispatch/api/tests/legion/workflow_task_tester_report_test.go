@@ -421,6 +421,97 @@ func TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure(t *testing.T) {
 	}
 }
 
+// R24: a test of several inputs whose report names no failed task fails the input whose own pull
+// request holds the failed check, also when the checks fail after the report. Control: require
+// failed_tasks at every failure of several targets, and the report stays undecided.
+func TestTaskTesterFailureReturnsTheInputWhosePullHoldsTheFailedCheck(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "left", "role": "implementer", "merges": false},
+		map[string]any{"id": "right", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}})
+	const leftPull, rightPull = apitest.SettlementPull, apitest.SettlementPull + 1
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, rightPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	apitest.SeedExec(t, f.Database, "give each input's pull its own branch", `
+		update pull_request_heads set head_ref = case when number = $3 then 'left' else 'right' end
+		where repo = $1 and issue_key = $2`, apitest.SettlementRepo, f.Issue.Key, leftPull)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, leftPull)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, rightPull)
+	document := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
+		apitest.CheckStatesBlock("left-proof", apitest.CiCheckOrdinary+` branches="left"`, "Exercise the left work.")+"\n"+
+			apitest.CheckStatesBlock("right-proof", apitest.CiCheckOrdinary+` branches="right"`, "Exercise the right work."))
+	producer := f.Worker(t, "session-implementer")
+	inputs := map[string]string{}
+	for task, pull := range map[string]int{"left": leftPull, "right": rightPull} {
+		input := f.Take(t, task, f.Team)
+		binding := uuid.NewString()
+		apitest.WantStatus(t, "confirm the "+task+" input on its own pull request", f.Call(t, http.MethodPut, "/runs/"+input+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
+			"team_run": f.Team, "session": producer.Token, "binding_id": binding, "agent_key": producer.Token,
+			"repository": apitest.SettlementRepo, "pull_request": pull, "revision": apitest.TaskWorkflowHead, "readiness_revision": f.LaunchRevision(t, input),
+		}), http.StatusOK)
+		f.ReportFor(t, input, binding, producer, report.Facts{Summary: "Produced the " + task + " work", Commit: apitest.TaskWorkflowHead, Body: "{}",
+			PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: pull}})
+		inputs[task] = input
+	}
+	test := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	binding := f.ConfirmRevision(t, test, tester, apitest.TaskWorkflowHead)
+	publish := func(left, right api.CheckStateAtForTest) {
+		t.Helper()
+		set := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
+			PullRequests: []int{leftPull, rightPull}, Checks: []string{"left-proof", "right-proof"}, States: []api.CheckStateAtForTest{left, right},
+			PullChecks: []workflowstore.PullCheckScope{
+				{Repository: apitest.SettlementRepo, Number: leftPull, Branch: "left", Checks: []string{"left-proof"}},
+				{Repository: apitest.SettlementRepo, Number: rightPull, Branch: "right", Checks: []string{"right-proof"}},
+			}})
+		if _, err := api.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+			*api.NewCheckStatesComputedForTest(api.CheckStatesComputedFieldsForTest{Artifact: &document.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []api.HeadStatesForTest{set}})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "left-proof", Version: 1, State: "no", Reason: "no_result"})
+	right := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "right-proof", Version: 1, State: "yes"})
+	publish(left, right)
+	receipt := f.ReportFor(t, test, binding, tester, report.Facts{Summary: "Ran both inputs", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "waiting")
+	(*api.CheckStateAtReasonForTest(&left)) = "fail"
+	publish(left, right)
+	f.RequireStoredDecision(t, receipt.ID, "fail")
+	after := f.Workflow(t)
+	next := apitest.TaskSlotIn(t, after, "left").Attempt
+	if next == inputs["left"] || apitest.TaskAttemptIn(t, after, next).Previous != inputs["left"] ||
+		apitest.TaskSlotIn(t, after, "right").Attempt != inputs["right"] {
+		t.Fatalf("the left check's failure did not return only the left input %s: %+v", inputs["left"], after.Tasks)
+	}
+}
+
+// R24: when the checks of a test of several inputs cannot show which input a failure belongs to,
+// Dispatch refuses a report that names no failed task and asks for failed_tasks, also while the
+// checks wait. Control: accept the waiting report, and its later failure is never decided.
+func TestTaskTesterReportWithUntracedChecksMustNameItsFailedTasks(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "left", "role": "implementer", "merges": false},
+		map[string]any{"id": "right", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"left", "right"}})
+	producer := f.Worker(t, "session-implementer")
+	for _, task := range []string{"left", "right"} {
+		input := f.Take(t, task, f.Team)
+		f.ReportFor(t, input, f.ConfirmAt(t, input, producer, apitest.TaskWorkflowHead), producer,
+			report.Facts{Summary: "Input " + task, Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	}
+	attempt := f.Take(t, "test", f.Team)
+	tester := f.Worker(t, "session-tester")
+	binding := f.ConfirmAt(t, attempt, tester, apitest.TaskWorkflowHead)
+	facts := report.Facts{Summary: "Ran the shared pull request", Commit: apitest.TaskWorkflowHead, Body: "{}"}
+	for _, reason := range []string{"no_result", "fail"} {
+		f.PublishAt(t, apitest.TaskWorkflowHead, nil, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{
+			Check: "proof", State: "no", Reason: reason, Version: 1}))
+		apitest.RequireRefusedNaming(t, "a report with the check "+reason+" and no failed_tasks", f.Submit(t, attempt, binding, tester, facts),
+			http.StatusBadRequest, "RUN_REPORT_INPUT", "failed_tasks")
+	}
+	facts.FailedTasks = []string{"right"}
+	f.RequireStoredDecision(t, f.ReportFor(t, attempt, binding, tester, facts).ID, "fail")
+}
+
 // R7 and v-testing-no-single-verdict: the recorded checks decide a tester's report whatever verdict it
 // states, and the answer to a report that states one tells the tester that Dispatch did not use it.
 // Control: obey a tester's fail without reading the checks, and the fail against passing checks fails

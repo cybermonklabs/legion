@@ -1310,13 +1310,18 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		if _, valid := workflowstore.TaskFailureTargets(workflow, a, facts.FailedTasks); len(facts.FailedTasks) != 0 && !valid {
 			return taskDecision{}, core.Errorf(apicode.RunReportInput, "failed_tasks names a task that this test does not attest")
 		}
-		result.tested.Head = workflowstore.TestedHead(placement, facts.Commit)
+		head := workflowstore.TestedHead(placement, facts.Commit)
 		if liveSubmission && !historical {
-			result.tested.Head = workflow.CompletionHead(placement, facts.Commit)
+			head = workflow.CompletionHead(placement, facts.Commit)
 		}
-		result.decision, result.serial, result.tested.NotPassed = workflow.TestingDecision(a, placement, result.tested.Head, historical)
+		result.decision, result.serial, result.tested = workflow.TestingDecision(a, placement, head, historical)
 		if facts.Verdict != "" {
 			result.notice = testerVerdictNotice
+		}
+		// A report that a later failure could not trace to its inputs would never be decided.
+		if _, single := workflowstore.TaskFailureTargets(workflow, a, nil); liveSubmission && !historical && !single &&
+			len(facts.FailedTasks) == 0 && !result.tested.Traced && result.decision != report.TaskPass {
+			return taskDecision{}, core.Errorf(apicode.RunReportInput, "this test attests several tasks, and its checks do not show which of them a failure belongs to: name each failed task in failed_tasks, or report again once the checks pass")
 		}
 	} else if facts.Verdict == "fail" {
 		result.decision = report.TaskFail
@@ -1330,6 +1335,9 @@ func taskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		return result, nil
 	}
 	failed, valid := workflowstore.TaskFailureTargets(workflow, a, facts.FailedTasks)
+	if task.Testing() {
+		failed, valid = workflowstore.TestingFailureTargets(workflow, a, facts.FailedTasks, result.tested)
+	}
 	if !valid {
 		return taskDecision{}, core.Errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed")
 	}

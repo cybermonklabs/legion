@@ -55,9 +55,22 @@ func taskIDOverlap(a, b []string) bool {
 
 // TestingResult is what a testing task's decision read: the commit whose checks decide it and, at a
 // failure, each applicable check, other than CI, that did not pass there. Other tasks give none.
+// Failed holds the attested inputs whose own pull requests hold a failed check. Traced is false when
+// a pull request the test reads is not the own pull request of exactly one attested input.
 type TestingResult struct {
 	Head      string
 	NotPassed []string
+	Failed    []string
+	Traced    bool
+}
+
+// TestingFailureTargets names the attested inputs a failed test fails: those its report names, or
+// else those whose own pull requests hold the failed checks.
+func TestingFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string, tested TestingResult) ([]string, bool) {
+	if len(named) == 0 && tested.Traced && len(tested.Failed) != 0 {
+		return tested.Failed, true
+	}
+	return TaskFailureTargets(w, a, named)
 }
 
 // RecordTaskDecision records a report's decision and the failure round it opens.

@@ -1316,12 +1316,16 @@ func (w *TaskWorkflow) ReviewLaunchPullIdentity(ctx context.Context, q store.Que
 
 // TestingDecision judges a tester's launch from the checks published at its tested head.
 // A historical report with checks still pending waits rather than fails. At a failure it also
-// names each applicable check, other than CI, that did not pass, in order.
-func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placement, head string, historical bool) (report.TaskDecision, int64, []string) {
+// names each applicable check, other than CI, that did not pass, in order, and the attested
+// inputs whose own pull requests hold a failed check.
+func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placement, head string, historical bool) (report.TaskDecision, int64, TestingResult) {
 	var serial int64
-	var notPassed []string
+	result := TestingResult{Head: head, Traced: true}
+	var notPassed, failedInputs []string
 	waiting, failed, scopeKnown := false, false, true
 	bound := w.visitTestingCheckTargets(a, placement, head, func(repo string, pull *TaskPull, number int) {
+		owner := w.attestedPullOwner(a, pull)
+		result.Traced = result.Traced && owner != ""
 		set := w.checkSet(repo, head)
 		if set != nil {
 			serial = max(serial, set.Serial)
@@ -1343,18 +1347,45 @@ func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placeme
 		pending, failure, names := testingCheckVerdicts(set, ids)
 		waiting, failed = waiting || pending, failed || failure
 		notPassed = unionTaskIDs(notPassed, names)
+		if failure && owner != "" {
+			failedInputs = unionTaskIDs(failedInputs, []string{owner})
+		}
 	})
 	if !bound || !scopeKnown {
-		return report.TaskWaiting, serial, nil
+		return report.TaskWaiting, serial, result
 	}
 	if failed && !(historical && waiting) {
 		slices.Sort(notPassed)
-		return report.TaskFail, serial, notPassed
+		result.NotPassed, result.Failed = notPassed, failedInputs
+		return report.TaskFail, serial, result
 	}
 	if waiting {
-		return report.TaskWaiting, serial, nil
+		return report.TaskWaiting, serial, result
 	}
-	return report.TaskPass, serial, nil
+	return report.TaskPass, serial, result
+}
+
+// attestedPullOwner names the one attested input whose reported pull request is pull, if one is.
+func (w *TaskWorkflow) attestedPullOwner(a *TaskAttempt, pull *TaskPull) string {
+	if pull == nil {
+		return ""
+	}
+	owner := ""
+	for _, edge := range a.Inputs {
+		input := w.Attempt(edge.Attempt)
+		if !edge.Attests || input == nil {
+			continue
+		}
+		reported := w.ReportedPull(input)
+		if reported == nil || reported.Number != pull.Number || !strings.EqualFold(reported.Repository, pull.Repository) {
+			continue
+		}
+		if owner != "" {
+			return ""
+		}
+		owner = input.ID
+	}
+	return owner
 }
 
 func testingCheckVerdicts(set *TaskCheckSet, ids []string) (waiting, failed bool, notPassed []string) {
