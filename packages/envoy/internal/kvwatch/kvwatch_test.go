@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -848,7 +849,7 @@ func TestARewatchOntoARecreatedBucketKeepsTheCopyUntilTheReadCompletes(t *testin
 	into := newSeen()
 	now := newClock()
 	logger, records := jsonLogger(t)
-	w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatch.WithLogger(logger), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatch.WithLogger(logger), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -910,7 +911,7 @@ func TestCheckReportsABucketRecreatedUnderALiveWatcher(t *testing.T) {
 	}
 	into := newSeen()
 	now := newClock()
-	w := kvwatch.New("test cache", kv, into, answeredRewatch(t), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, into, answeredRewatch(t), kvwatch.WithNow(now.Now), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -1039,7 +1040,7 @@ func TestAHeldReadReleasedTooLateNeitherCompletesNorRestoresServing(t *testing.T
 			}
 			into := newSeen()
 			now := newClock()
-			w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
+			w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatchtest.WithoutStreamProbe(),
 				kvwatch.WithScanIdleTimeout(time.Hour))
 			t.Cleanup(w.Stop)
 			w.Start()
@@ -1075,6 +1076,59 @@ func TestAHeldReadReleasedTooLateNeitherCompletesNorRestoresServing(t *testing.T
 	}
 }
 
+func TestAStaleEpisodeOutlastsFailedReadsUntilOneCompletes(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	conn, kv := bucket(t, uri)
+	if _, err := kv.Put("kept", []byte("1")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	into := newSeen()
+	now := newClock()
+	arm := &armed{}
+	w := kvwatch.New("test cache", kv, into, answeredRewatch(t), kvwatch.WithNow(now.Now), kvwatch.WithAfterFunc(arm.afterFunc()),
+		kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatchtest.WithoutStreamProbe())
+	t.Cleanup(w.Stop)
+	w.Start()
+	eventually(t, "the first read's completion", w.Following)
+
+	if err := kvwatch.WatchOn(w, scripted(kv, stallsAfter(0)).handle()); err != nil {
+		t.Fatalf("the read that times out: %v", err)
+	}
+	now.advance(kvwatch.ScanIdleTimeout)
+	arm.fireIdle(t)
+	testwait.Until(t, "the timed-out read's re-read to be armed", func() (int, bool) {
+		waits := arm.waits()
+		return waits, waits == 1
+	})
+	now.advance(staleBound - 30*time.Second - kvwatch.ScanIdleTimeout)
+	serves(t, w, "within the bound of the first failed read")
+
+	if err := kvwatch.WatchOn(w, scripted(kv, endsEarly(0)).handle()); err != nil {
+		t.Fatalf("the read that ends early: %v", err)
+	}
+	eventually(t, "the early end's error", func() bool { return w.Err() != nil })
+	closed := testnats.Connect(t, uri)
+	closed.Close()
+	if err := w.Rewatch(context.Background(), closed); err == nil {
+		t.Fatal("a Rewatch on a closed connection succeeded")
+	}
+	now.advance(31 * time.Second)
+	refuses(t, w, "past the bound of the first failed read")
+	if !w.NeedsRead() {
+		t.Fatal("NeedsRead = false for a copy no read is under way to repair")
+	}
+
+	if err := w.Rewatch(context.Background(), conn); err != nil {
+		t.Fatalf("rewatch: %v", err)
+	}
+	eventually(t, "the complete read", w.Following)
+	serves(t, w, "after one complete read")
+	if done := len(into.completions()); done != 2 || !into.has("kept") {
+		t.Fatalf("%d reads completed, kept %v; want the first and the last only, kept", done, into.has("kept"))
+	}
+}
+
 func TestAFailedRewatchLeavesAFollowingWatcherServing(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -1100,6 +1154,98 @@ func TestAFailedRewatchLeavesAFollowingWatcherServing(t *testing.T) {
 	if reads := len(into.reads()); reads != 1 {
 		t.Fatalf("%d reads began, want only the first", reads)
 	}
+}
+
+func TestATimedOutReadIsReadAgainByTheWatcher(t *testing.T) {
+	t.Parallel()
+	timedOut := func(t *testing.T, steps ...watchStep) (*kvwatch.Watcher, *seen, *armed, *scriptedKV, *natsgo.Conn) {
+		t.Helper()
+		uri := testnats.URL(t)
+		conn, kv := bucket(t, uri)
+		for _, key := range []string{"one", "two", "three"} {
+			if _, err := kv.Put(key, []byte("1")); err != nil {
+				t.Fatalf("put %s: %v", key, err)
+			}
+		}
+		into := newSeen()
+		into.hold("gone-from-the-bucket")
+		arm := &armed{}
+		now := newClock()
+		handle := scripted(kv, append([]watchStep{stallsAfter(1)}, steps...)...)
+		w := kvwatch.New("test cache", handle.handle(), into, answeredRewatch(t), kvwatch.WithAfterFunc(arm.afterFunc()),
+			kvwatch.WithScanIdleAfterFunc(arm.idleFunc()), kvwatch.WithNow(now.Now), kvwatchtest.WithoutStreamProbe())
+		t.Cleanup(w.Stop)
+		w.Start()
+		eventually(t, "the scan's one record", func() bool { return into.has("one") })
+		now.advance(kvwatch.ScanIdleTimeout)
+		arm.fireIdle(t)
+		testwait.Until(t, "the re-read to be armed", func() (int, bool) {
+			waits := arm.waits()
+			return waits, waits == 1
+		})
+		if got := arm.asked(); got != 5*time.Second {
+			t.Fatalf("the re-read waits %v, want 5s", got)
+		}
+		if len(into.completions()) != 0 || !into.has("gone-from-the-bucket") || w.Err() != nil || w.NeedsRead() {
+			t.Fatalf("after the timed-out read: %d completed, kept %v, Err %v, NeedsRead %v; want none completed, the copy kept, no error, a re-read armed",
+				len(into.completions()), into.has("gone-from-the-bucket"), w.Err(), w.NeedsRead())
+		}
+		refuses(t, w, "before any read completed")
+		return w, into, arm, handle, conn
+	}
+	completed := func(t *testing.T, w *kvwatch.Watcher, into *seen) {
+		t.Helper()
+		eventually(t, "the re-read's completion", w.Following)
+		serves(t, w, "after the re-read")
+		if into.has("gone-from-the-bucket") || !into.has("one") || !into.has("three") || len(into.completions()) != 1 {
+			t.Fatalf("after the re-read: gone %v, one %v, three %v, %d completed; want the bucket's keys only, one read completed",
+				into.has("gone-from-the-bucket"), into.has("one"), into.has("three"), len(into.completions()))
+		}
+	}
+
+	t.Run("it reads again", func(t *testing.T) {
+		t.Parallel()
+		w, into, arm, handle, _ := timedOut(t)
+		arm.fireIt(t)
+		completed(t, w, into)
+		if got := handle.watches(); got != 2 {
+			t.Fatalf("the handle was watched %d times, want the first read and the re-read", got)
+		}
+	})
+
+	t.Run("a re-read whose setup fails is armed again", func(t *testing.T) {
+		t.Parallel()
+		w, into, arm, _, _ := timedOut(t, fails(errors.New("the watch was refused")))
+		arm.fireIt(t)
+		if got := arm.waits(); got != 2 || w.NeedsRead() {
+			t.Fatalf("after the failed re-read: %d waits armed, NeedsRead %v; want the re-read armed again", got, w.NeedsRead())
+		}
+		arm.fireIt(t)
+		completed(t, w, into)
+	})
+
+	t.Run("Stop disarms it", func(t *testing.T) {
+		t.Parallel()
+		w, _, arm, handle, _ := timedOut(t)
+		w.Stop()
+		arm.fireIt(t)
+		if got := handle.watches(); got != 1 || w.NeedsRead() {
+			t.Fatalf("after Stop: the handle was watched %d times, NeedsRead %v; want no re-read", got, w.NeedsRead())
+		}
+	})
+
+	t.Run("a newer read disarms it", func(t *testing.T) {
+		t.Parallel()
+		w, into, arm, _, conn := timedOut(t)
+		if err := w.Rewatch(context.Background(), conn); err != nil {
+			t.Fatalf("rewatch: %v", err)
+		}
+		completed(t, w, into)
+		arm.fireIt(t)
+		if reads := len(into.reads()); reads != 2 {
+			t.Fatalf("%d reads began, want the timed-out one and the Rewatch's only", reads)
+		}
+	})
 }
 
 func TestAReadThatEndsEarlyCompletesNothing(t *testing.T) {
@@ -1140,7 +1286,7 @@ func TestABucketRecreatedWithAShorterTTLShortensTheStaleBound(t *testing.T) {
 	conn, kv := bucket(t, uri)
 	into := newSeen()
 	now := newClock()
-	w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
+	w := kvwatch.New("test cache", kv, into, kvwatch.WithNow(now.Now), kvwatchtest.WithoutStreamProbe(),
 		kvwatch.WithScanIdleTimeout(time.Hour))
 	t.Cleanup(w.Stop)
 	w.Start()
@@ -1358,7 +1504,7 @@ func TestConcurrentRewatchesOntoARecreatedBucketKeepTheNewKeys(t *testing.T) {
 	release := func() { releaseOnce.Do(func() { close(slow.release) }) }
 	t.Cleanup(release)
 	into := newSeen()
-	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), slow, kv.Streams()), into, answeredRewatch(t), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), slow, kv.Streams()), into, answeredRewatch(t), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -1665,7 +1811,7 @@ func TestARewatchOntoABucketRestoredWithAnOlderStreamRefillsTheCache(t *testing.
 		t.Fatalf("put live-key: %v", err)
 	}
 	into := newSeen()
-	w := kvwatch.New("probe cache", live, into, kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("probe cache", live, into, kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	type watchState struct {

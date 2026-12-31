@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -106,7 +107,7 @@ func TestTheMergeGateRefusesTheUnapprovedHeadAConvertedMergerLaunchesAgainAt(t *
 		t.Fatal(err)
 	}
 	transport.ContentsToken = token
-	gate := api.NewGateReader(deps, h.Evaluator.Worker)
+	gate := delivery.NewGateReader(deps, h.Evaluator.Worker)
 	read := func(stage, head string) (mergebot.IssueResults, mergebot.Readiness) {
 		t.Helper()
 		results, err := gate.ResultsAt(t.Context(), issue, head, repo, base, pull)

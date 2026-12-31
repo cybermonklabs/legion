@@ -54,7 +54,6 @@ go_test(
         "newest_record_branches_test.go",
         "pending_count_test.go",
         "previous_stop_test.go",
-        "probe_off_hooks_test.go",
         "probe_test.go",
         "read_err_paths_test.go",
         "read_err_wait_test.go",
