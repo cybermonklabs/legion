@@ -72,6 +72,7 @@ A text is an sf-string (`"…"`), or a Display String (`%"…"`) where it is not
 `scopes` is an Inner List of sf-strings, `()` for none, and `sign_in_required` a Boolean, which RFC 9651 writes as the key alone where it is true and `sign_in_required=?0` where it is false.
 A personal token of `alice@example.com` holding `person` is answered `Dispatch-Caller: kind="agent", person="alice@example.com", scopes=("person"), sign_in_required=?0`.
 A request that presents no credential, or whose credential is refused, gets no `Dispatch-Caller`, and neither does an answer of the sign-in routes (`/auth/start`, `/auth/callback`, `/auth/_dev/signin`), the GitHub link's callback and relay and the CSP reports, which read no credential the request presents, of the dashboard's files, or of an unknown path.
+A request whose credential ends while it runs gets no `Dispatch-Caller` on its 401 either; where the later check of the credential fails without an answer, the refusal still names the caller.
 A route whose handler reads no caller carries it where the request's credential resolved all the same: a personal token and a broker-issued token resolve on every route of the table, before its handler.
 The header is set on each request's own answer and never kept with one, so a comment list answered from what the server kept and a keyed write's replay each name the caller of the request they answer.
 Background socket credential checks cannot replace the caller admitted by the foreground upgrade.
