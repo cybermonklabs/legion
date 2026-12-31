@@ -268,6 +268,10 @@ PostgreSQL sets no page all-visible while it holds a dead item, so until that va
 The runner's vacuum also leaves dead rows, without an error, while a snapshot that reaches back before the baseline's commit is open in the database, such as one of an automatic `ANALYZE`: at most the 1,017 rows that the newest baseline rewrites in those five tables.
 No answer changes by it, and a later autovacuum or the `VACUUM` above removes them.
 
+The runner makes `dispatch_reader`, where the role is absent, on a database that records `20261224052013`, before it applies a later migration, so a database restored into a server without the role migrates; a login that may not make roles stops there, before any migration.
+The runner does not make the role on a database that has not run `20261224052013`: that migration makes the role when it runs, and so does a baseline that covers it.
+[Running Dispatch](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) says what a restore needs.
+
 The files the baseline names stay in the set, and neither their statements nor the baseline's are edited (above, "Migration guardrails").
 `cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove` compares a database built from each baseline with one its source commit's whole set built.
 The proof compares each database's schema after a `pg_dump` and one load of its own, because PostgreSQL parses some dumped expressions back into another form of the same meaning.
@@ -415,6 +419,9 @@ In the release of that code, do not drop or rename a table or column, change a c
 
 - To make a nullable column `NOT NULL` or add a check, first release code that writes only values that the narrower shape allows.
   Fill the stored rows and apply the narrowing in a later release.
+
+- Raise the block schema's `version` alone, and move no `creatable_since` or `issue_tree_creatable_since` of a stored element.
+  The previous build serves those numbers and closes every open document connection where they change, so whoever types is cut off while the migration runs; the new build holds a creation back by its own `pmdoc/schema/blocks.json` ([Stored documents](../../../../../docs/site/src/content/docs/dispatch/server/processes.md)).
 
 - Drop an index the release before reads no earlier than the release after the one that stops reading it, in the store, in a process whose roles include `worker` once it serves, rather than in a migration ([Retired indexes](#retired-indexes)).
 
