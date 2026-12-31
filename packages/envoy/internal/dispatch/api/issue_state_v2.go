@@ -212,10 +212,10 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 			}
 			continue
 		case errors.Is(err, core.ErrStaleCloseChecks):
+			core.ForgetCloseLookups(ctx)
 			if err := docs.CheckTransactionSchema(ctx); err != nil {
 				return core.StatusChangeAnswer{}, err
 			}
-			core.ForgetCloseLookups(ctx)
 			preparation.checks, preparation.reading, stale = make(map[string]issueStateCheck), true, err
 		case err != nil && preparation.reading:
 			preparation.reading = false

@@ -289,6 +289,36 @@ func TestACloseThatInstallsMeetAtItsConfirmationsCloses(t *testing.T) {
 	}
 }
 
+// A stale attempt of a state write ends the answers that GitHub gave it, also where a schema install
+// comes before the next attempt.
+//
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAStateWriteAnInstallMeetsAfterAStaleAttemptReadsItsCIAgain(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	rig := newExactCloseRigOf(t, false, apitest.NewCheckRunsFake())
+	confirmations := closeRequestStaleOnce(t, rig.served, rig.database, rig.issue, 31)
+	confirming := (*api.ServerCloseConfirmingForTest(rig.served))
+	(*api.ServerCloseConfirmingForTest(rig.served)) = func(ctx context.Context, key string) func() {
+		stale := confirming(ctx, key)
+		if stale == nil {
+			return nil
+		}
+		return func() {
+			stale()
+			rig.runs.Set(apitest.HeadCommit, apitest.CompletedRun(21, apitest.CiCheckRun, "failure"))
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+				t.Errorf("install a schema after the stale attempt: %v", err)
+			}
+		}
+	}
+	answer := apitest.DispatchRequest(t, rig.handler, http.MethodPut, apitest.IssueStatePath(rig.issue), map[string]any{"state": "done"}, "alice")
+	apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k3 (no, fail)")
+	if got := confirmations.Load(); got < 2 {
+		t.Errorf("the close confirmed %d reads, want one more after its stale attempt", got)
+	}
+	apitest.CloseCheckStatus(t, rig.database, rig.issue, "triage", false)
+}
+
 func TestAGroupCloseAsksForTheExactBranchOfEachMember(t *testing.T) {
 	t.Parallel()
 	for _, path := range closeRequestPaths[1:] {
