@@ -45,8 +45,11 @@ func protectedTestNames() []protectedTestName {
 		protectedTestName{name: "clickhouse-notifications", family: "clickhouse"},
 		protectedTestName{name: "ossv-find-builder", family: "ossv-find"},
 		protectedTestName{name: "catchup-retirements", family: "catchup"},
-		protectedTestName{name: "envoy-catchup", family: "catchup", stream: "ENVOY_CATCHUP_REQUESTS"},
 	)
+	for topic := 1; topic <= 12; topic++ {
+		names = append(names, protectedTestName{name: fmt.Sprintf("catchup-topic-%d", topic), family: "catchup-topic"})
+	}
+	names = append(names, protectedTestName{name: "envoy-catchup", family: "catchup", stream: "ENVOY_CATCHUP_REQUESTS"})
 	for generation := 1; generation <= 32; generation++ {
 		names = append(names, protectedTestName{name: fmt.Sprintf("keep-to-max-age-g%d", generation), family: "retention", generation: generation})
 	}
@@ -135,6 +138,8 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 		return name.family == "ossv-find" && call == "create"
 	case "topology":
 		return name.family == "provisioned" && call == "create"
+	case "catchup-store":
+		return name.family == "catchup-topic" && (call == "create" || call == "pull" || call == "delete")
 	}
 	return false
 }
@@ -232,6 +237,8 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 				owner, kind = natsgrant.OSSVFindConsumersOwner(), "ossv-find-consumers"
 			case "Topology()":
 				owner, kind = natsgrant.TopologyOwner(), "topology"
+			case "CatchupStore()":
+				owner, kind = natsgrant.CatchupStoreOwner(), "catchup-store"
 			case "ProofFrontier(AB2, INFRA)":
 				owner, kind, key = natsgrant.ProofFrontierOwner([]string{"AB2", "INFRA"}), "proof-frontier", "AB2,INFRA"
 			case "Operator(held)", "OperatorHeldIn(ENVOY_NOTIFICATIONS)":
@@ -323,6 +330,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 		{"ossv-find", "", natsgrant.OSSVFindOwner()},
 		{"ossv-find-consumers", "", natsgrant.OSSVFindConsumersOwner()},
 		{"topology", "", natsgrant.TopologyOwner()},
+		{"catchup-store", "", natsgrant.CatchupStoreOwner()},
 	} {
 		require.Equal(t, protectedTestExpected(all, row.kind, row.key, current), pc.Deny(all, row.owner).PublishDeny, "%s %s", row.kind, row.key)
 	}

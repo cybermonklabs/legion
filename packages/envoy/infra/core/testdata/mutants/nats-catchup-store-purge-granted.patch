@@ -4,9 +4,9 @@
 # must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/catchup_store/beyond/KV_envoy_transfers/purge
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -34,6 +34,7 @@
- 	for _, stream := range []string{bus.Stream, native.MailboxStream, kvStream + topology.SessionRecordsBucket, kvStream + native.FanoutBucket, kvStream + bus.PrivateProjectsBucket, kvStream + native.MarksBucket, kvStream + native.TransfersBucket, kvStream + native.PresenceBucket} {
- 		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.MSG.GET."+stream)
+@@ -47,6 +47,7 @@
+ 			publish = append(publish, jsAPI+"CONSUMER."+call+bus.Stream+"."+name)
+ 		}
  	}
 +	publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+native.TransfersBucket)
  	return built(Permissions{
@@ -14,12 +14,12 @@
  		PublishDeny: []string{kvSubjects + native.PresenceBucket + ".hold.barrier", kvSubjects + topology.SessionRecordsBucket + ".hold.barrier"},
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -55,6 +55,8 @@
+@@ -54,6 +54,8 @@
  		return topology.ResponseSingleton, nil
  	case strings.HasPrefix(operation, "CONSUMER.MSG.NEXT."):
  		return topology.ResponseStream, nil
 +	case strings.HasPrefix(operation, "STREAM.PURGE."):
 +		return topology.ResponseSingleton, nil
- 	case strings.HasPrefix(operation, "STREAM.INFO."), strings.HasPrefix(operation, "STREAM.MSG.GET."):
+ 	case strings.HasPrefix(operation, "STREAM.INFO."), strings.HasPrefix(operation, "STREAM.MSG.GET."),
+ 		strings.HasPrefix(operation, "CONSUMER.CREATE."), strings.HasPrefix(operation, "CONSUMER.DELETE."):
  		return topology.ResponseSingleton, nil
- 	case strings.HasPrefix(operation, "DIRECT.GET.") && strings.Count(operation, ".") > 2:

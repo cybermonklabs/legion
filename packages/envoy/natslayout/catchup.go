@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	intakestores "github.com/sjawhar/envoy/internal/intake/stores"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -53,7 +54,8 @@ func catchupResponseType(call string) (topology.ResponseType, error) {
 		return topology.ResponseSingleton, nil
 	case strings.HasPrefix(operation, "CONSUMER.MSG.NEXT."):
 		return topology.ResponseStream, nil
-	case strings.HasPrefix(operation, "STREAM.INFO."), strings.HasPrefix(operation, "STREAM.MSG.GET."):
+	case strings.HasPrefix(operation, "STREAM.INFO."), strings.HasPrefix(operation, "STREAM.MSG.GET."),
+		strings.HasPrefix(operation, "CONSUMER.CREATE."), strings.HasPrefix(operation, "CONSUMER.DELETE."):
 		return topology.ResponseSingleton, nil
 	case strings.HasPrefix(operation, "DIRECT.GET.") && strings.Count(operation, ".") > 2:
 		// With no subject after its stream, a direct get can be a batch, which answers more than once.
@@ -80,7 +82,7 @@ func capturingStream(captures map[string][]string, subject string) (string, erro
 func catchupTargets() map[string]string {
 	targets := map[string]string{}
 	for _, stream := range []string{
-		native.MailboxStream, bus.Stream, kvStream + native.ContextRecordsBucket,
+		native.MailboxStream, bus.Stream, cievidence.CopiesStream, kvStream + native.ContextRecordsBucket,
 		kvStream + native.TransfersBucket, kvStream + topology.SessionRecordsBucket,
 		kvStream + native.FanoutBucket, kvStream + native.MarksBucket,
 		kvStream + bus.PrivateProjectsBucket, kvStream + native.PresenceBucket,

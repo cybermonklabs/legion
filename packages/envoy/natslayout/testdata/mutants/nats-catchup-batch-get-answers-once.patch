@@ -4,8 +4,8 @@
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
 @@ -57,7 +57,7 @@
- 		return topology.ResponseStream, nil
- 	case strings.HasPrefix(operation, "STREAM.INFO."), strings.HasPrefix(operation, "STREAM.MSG.GET."):
+ 	case strings.HasPrefix(operation, "STREAM.INFO."), strings.HasPrefix(operation, "STREAM.MSG.GET."),
+ 		strings.HasPrefix(operation, "CONSUMER.CREATE."), strings.HasPrefix(operation, "CONSUMER.DELETE."):
  		return topology.ResponseSingleton, nil
 -	case strings.HasPrefix(operation, "DIRECT.GET.") && strings.Count(operation, ".") > 2:
 +	case strings.HasPrefix(operation, "DIRECT.GET."):
