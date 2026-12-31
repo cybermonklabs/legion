@@ -11,7 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { primarySpec } from "../../api/issue-cache";
-import { issueQuery } from "../../api/queries";
+import { heldIssueQuery, issueQueryToFetch } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { floatLayer } from "../../components/float-layer";
@@ -371,11 +371,18 @@ const SPEC_PREVIEW_BOUND = { maxNodes: 384, wholeWords: true };
 
 function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const key = "key" in route ? route.key : undefined;
-  const { data: issue } = useQuery({
-    ...issueQuery(key),
+  const queryClient = useQueryClient();
+  const read = useMemo(() => issueQueryToFetch(queryClient, key), [queryClient, key]);
+  const { data: received } = useQuery({
+    ...read,
     ...REFERENCE_READ,
     enabled: key !== undefined,
   });
+  const { data: held } = useQuery({
+    ...heldIssueQuery(queryClient, key),
+    enabled: false,
+  });
+  const issue = held ?? received;
   const spec = primarySpec(issue);
   const specText = useReferenceQuery(
     spec?.kind === "doc" ? artifactTextQuery(spec.id, undefined) : undefined
