@@ -3617,6 +3617,7 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 	shared.SignInDomain = cfg.SignIn.Domain
+	cfg.AccessTokenSeconds = 900
 	cfg.Identity = cfg.Identity.WithShared(shared)
 	if cfg.TestSecond == 0 {
 		lease, sweep := time.Duration(cfg.LeaseSeconds)*time.Second, time.Duration(cfg.SweepSeconds)*time.Second
