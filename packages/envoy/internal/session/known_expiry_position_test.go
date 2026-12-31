@@ -42,6 +42,27 @@ func lossesOf(e *KnownExpiry) []uint64 {
 	return sequences
 }
 
+func TestTheKeyOfARelaysOwnStartIsExactInJavaScriptAndMovesNoFront(t *testing.T) {
+	t.Parallel()
+	const maxSafeInteger = 1<<53 - 1
+	key := StartKey(positionStream, time.Date(2026, 12, 31, 6, 0, 0, 123456789, time.UTC))
+	want := ExpiryKey{StreamID: "front:start:" + positionStream, Sequence: 1798696800123456}
+	if key == nil || *key != want || key.Sequence > maxSafeInteger {
+		t.Fatalf("the key is %+v; want %+v, a sequence that a client reads exactly", key, want)
+	}
+	if key := StartKey(positionStream, time.Time{}); key != nil {
+		t.Fatalf("a start whose consumer has no known creation has the key %+v; want none", key)
+	}
+	expiry := &KnownExpiry{StreamID: positionStream}
+	expiry.Confirm(ExpiryKey{StreamID: FrontKeyStream(positionStream), Sequence: 4})
+	expiry.Notice(*key)
+	expiry.Confirm(*key)
+	if !expiry.HasConfirmed(*key) || expiry.ConfirmedPosition(positionStream) != 4 || expiry.EffectivePosition(positionStream, 2, key) != 4 {
+		t.Fatalf("after the confirmation the record holds %+v, with the front at %d and the position at %d; want the key kept and both at 4",
+			expiry.Confirmed, expiry.ConfirmedPosition(positionStream), expiry.EffectivePosition(positionStream, 2, key))
+	}
+}
+
 func TestAnOpenSetClosesOnlyOnceItsSessionHasCaughtUp(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
