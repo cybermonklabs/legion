@@ -114,7 +114,9 @@ A restart while the release still runs ends it the same way.
 The restarted daemon waits up to about 90 seconds for the stopping daemon's hold on the project, before it reads or writes the database ([One daemon of a project on a database](one-daemon-of-a-project-on-a-database.md#one-daemon-of-a-project-on-a-database)).
 It stops if that daemon still holds the project at the end of the wait (`takeProjectHold` and `projectLockWait`, `packages/daemon/internal/daemon/project_lock.go`).
 So the release stays unended while the restarted daemon waits, and its boot ends the release only once it holds the project.
-The boot then starts each claim the release stopped, once, at the daemon's wake pace, each on the session it kept, with the daemon's spawn: an owner of an open step through the boot's start of each queued owner (`startQueuedOwners`, `packages/daemon/internal/workflow/resume.go`), and every other claim through `startReleaseStopped` (`packages/daemon/internal/workflow/resume_release.go`):
+The boot then starts each claim the release stopped, once, at the daemon's wake pace, each on the session it kept, with the daemon's spawn.
+A claim whose start the outbox already holds starts from that row.
+On an issue of the workflow whose tree runs, the boot queues the start of each other claim (`resumeReleasedInWorkflow`, `packages/daemon/internal/workflow/resume_release.go`): a claim that owns its issue's phase gets the boot's start of a queued owner (`startQueuedOwner`, `packages/daemon/internal/workflow/resume.go`), the architect of an issue at its acceptance gets its own start (`resumeReleasedAcceptanceArchitects`), and every other claim gets the release's start with no task:
 
 - a phase owner that stands behind the entry its phases row names is sent that entry's work;
 
@@ -136,7 +138,7 @@ The boot then starts each claim the release stopped, once, at the daemon's wake 
 
 Those starts go through each new issue pod's start gate as starts no request raised ([One session load at a time in an issue pod](one-session-load-at-a-time-in-an-issue-pod.md#one-session-load-at-a-time-in-an-issue-pod)): the first to reach the pod starts at once, whatever its role, and of those that wait behind a load the role working the issue's phase goes first.
 A claim that admission's pass starts at the same boot gets no second start.
-Any other claim of an issue that left the workflow is left to the close that stops it, and a claim of a tree that lingers or waits in the line to the re-admission or the promotion that starts it, as the boot's start of queued owners leaves it.
+Any other claim of an issue that left the workflow is left to the close that stops it, and a claim of a tree that lingers or waits in the line to the re-admission or the promotion that starts it, as `resumeReleasedInWorkflow` leaves it.
 At the boot, a task can stand stopped at a step: its architect stopped it with `stop_task`, before the boot or during the release, or the boot stopped it because it still has a step to run of a role that the issue's plan defines on a model the deployment no longer lists (`stopLostRoles`, which runs before the boot's starts).
 While that stop holds the issue, the boot does not start the claim of the role whose step that task stands at, and that claim gets its work when the task, started again, reaches that step (`LeftToTaskRestart`, `packages/daemon/internal/workflow/resume_release.go`).
 A task stopped at the architect's acceptance stands at no role's step, so the boot starts the architect's claim as it starts any other.
