@@ -64,10 +64,16 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.free() && len(r.journal.Unconfirmed()) == 0 {
+	if !r.free() || len(r.journal.Unconfirmed()) > 0 {
+		return all
+	}
+	r.mu.Unlock()
+	passed := r.passRefusalsOn(ctx)
+	r.mu.Lock()
+	if r.free() && passed {
 		r.dropSaved()
 	}
-	return all
+	return all && passed
 }
 
 func (r *runner) sendSaved(ctx context.Context) (left bool) {
