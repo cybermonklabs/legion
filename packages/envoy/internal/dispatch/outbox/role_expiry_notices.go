@@ -38,7 +38,6 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 	if !proceed {
 		return false, failed
 	}
-	ctx = store.WithBackgroundPass(ctx)
 	for range batchSize {
 		stored, searched, err := deps.KeptLanes.NextKeptMessage(ctx, keptExpiryNotices, after, stream.searched)
 		further := searched.Through != stream.searched.Through

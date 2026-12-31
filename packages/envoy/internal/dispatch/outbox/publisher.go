@@ -487,6 +487,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	settled := map[string]struct{}{}
 	var recordErr error
 	lostHold := false
+	ctx = store.WithBackgroundPass(ctx)
 	// releasedEarly is a release an owner's own settle wrote (settleOwner), which blocks the
 	// batch as one the batch's final settle wrote does. A batch a send of which met the hold's
 	// deadline (result.fenced before the final settle) returns before the blocked flag is set;
@@ -511,7 +512,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		// have one time together, since each keeps the publisher's lane lock while it waits. The
 		// record has a time of its own, so that a busy issue never leaves the batch unrecorded.
 		written := context.WithoutCancel(ctx)
-		ends, endsOver := context.WithTimeout(store.WithBackgroundPass(written), deps.endSendsWithin(recordTimeout))
+		ends, endsOver := context.WithTimeout(written, deps.endSendsWithin(recordTimeout))
 		defer endsOver()
 		var outcomes []outcome
 		var settled []*batchEvent

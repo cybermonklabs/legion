@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -51,7 +50,6 @@ func (s *Server) fillMergeTimes(ctx context.Context, fills *mergeTimeFills, rows
 	if len(rows) < 2 {
 		return true
 	}
-	ctx = store.WithBackgroundPass(ctx)
 	for index := range rows {
 		row := &rows[index]
 		if row.MergedAt == nil {
