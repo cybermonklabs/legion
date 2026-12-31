@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -68,25 +69,64 @@ func (startup *startupState) startHistoricalMailCustody(urls []string) (func(), 
 	if startup.natsClient == nil {
 		return func() {}, nil
 	}
-	ctx, cancel := context.WithCancel(startup.ctx)
-	gate := store.NewControllerDeliveryGate(startup.database.Pool)
-	conn, err := bus.Dial("dispatch-historical-mail-custody", urls, startup.env.lookup, serverBus()...)
+	credential, err := busCredential(startup.boot.NATSCredential)
 	if err != nil {
-		cancel()
 		return nil, fmt.Errorf("connect the historical mail custody service: %w", err)
 	}
-	closeService := func() {
-		cancel()
-		conn.Close()
-	}
+	options := append(serverBus(), credential)
+	ctx, cancel := context.WithCancel(startup.ctx)
+	gate := store.NewControllerDeliveryGate(startup.database.Pool)
 	handle := func(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
 		return handleControllerDelivery(ctx, startup.natsClient, gate, operation, data)
 	}
-	if err := subscribeControllerDeliveryOperations(ctx, conn, historicalMailOperations, handle); err != nil {
-		closeService()
-		return nil, fmt.Errorf("subscribe the historical mail custody service: %w", err)
+	dial := func() (*nats.Conn, error) {
+		return bus.DialContext(ctx, "dispatch-historical-mail-custody", urls, startup.env.lookup, options...)
 	}
-	return closeService, nil
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		keepHistoricalMailCustody(ctx, dial, handle)
+	}()
+	return func() {
+		cancel()
+		<-served
+	}, nil
+}
+
+const historicalMailCustodyRetry = 5 * time.Second
+
+func keepHistoricalMailCustody(ctx context.Context, dial func() (*nats.Conn, error),
+	handle func(context.Context, string, []byte) bus.ControllerDeliveryAnswer,
+) {
+	for {
+		conn, err := dial()
+		if err == nil {
+			if err = subscribeHistoricalMailCustody(ctx, conn, handle); err == nil {
+				<-ctx.Done()
+			}
+			conn.Close()
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		slog.Warn("dispatch: start the historical mail custody service; trying again", "error", err, "wait", historicalMailCustodyRetry)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(historicalMailCustodyRetry):
+		}
+	}
+}
+
+func subscribeHistoricalMailCustody(ctx context.Context, conn *nats.Conn,
+	handle func(context.Context, string, []byte) bus.ControllerDeliveryAnswer,
+) error {
+	for _, operation := range historicalMailOperations {
+		if _, err := bus.SubscribeControllerDeliveryOperation(ctx, conn, operation, handle); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type workerOutboxReleaseInput struct {
