@@ -606,7 +606,7 @@ func recordedPriorities(t *testing.T, rig *issueReconcileRig, key, after string,
 func takePriorityEvent(t *testing.T, rig *issueReconcileRig, key string, seq int64) {
 	t.Helper()
 	hint := intake.IssueHint{Issue: key, Revision: seq, Event: 1000 + seq, Kind: "issue.updated", Priority: true}
-	if err := rig.w.recordEventPriorities(t.Context(), dispatch.WorkflowSnapshot{Issue: key, Revision: seq}, hint); err != nil {
+	if err := rig.w.recordEventPriorities(t.Context(), dispatch.WorkflowSnapshot{Issue: key, Revision: seq}, hint, rig.w.dispatch.IssueEvent); err != nil {
 		t.Fatalf("record the priorities of the event of %s at %d: %v", key, seq, err)
 	}
 }

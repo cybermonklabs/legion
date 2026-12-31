@@ -98,7 +98,7 @@ func priorityEntries() map[string]priorityEntry {
 		"its event": func(ctx context.Context, w *workflowRuntime, client *droppingDispatch, key string) error {
 			seq := client.showPriority(key, 1)
 			return w.recordEventPriorities(ctx, dispatch.WorkflowSnapshot{Issue: key, Revision: seq},
-				intake.IssueHint{Issue: key, Revision: seq, Event: 1000 + seq, Kind: "issue.updated", Priority: true})
+				intake.IssueHint{Issue: key, Revision: seq, Event: 1000 + seq, Kind: "issue.updated", Priority: true}, w.dispatch.IssueEvent)
 		},
 		"a listing": func(ctx context.Context, w *workflowRuntime, client *droppingDispatch, key string) error {
 			client.showPriority(key, 1)
