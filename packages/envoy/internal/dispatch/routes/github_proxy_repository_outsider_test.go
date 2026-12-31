@@ -86,7 +86,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	proxyExec(t, database, "name VAULT-1 in two branches", `update pull_request_heads set head_ref = 'vault-1-gharial' where number in (816, 905)`)
 	proxyExec(t, database, "name VAULT-1 in the branch of a delivery", `insert into delivery_pull_requests (repo, number, title, url, author, created_at, issue_key,
 		attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys)
-		values ('acme/web', 814, $1, 'https://github.com/acme/web/pull/814', 'octocat', now(), 'HUB-1', '{}', '{}', '{VAULT-1}', '{}')`, proxyPullTitles[814])
+		values ('acme/web', 814, $1, 'https://github.com/acme/web/pull/814', 'octocat', now(), 'HUB-1', '{}', '{}', '{VAULT-1}', '{}')`, proxyTitles[814])
 	hiddenHead, sharedHead, visibleHead, linkedHead := "abcdef"+strings.Repeat("1", 34), "abcdee"+strings.Repeat("2", 34), strings.Repeat("4", 40), strings.Repeat("5", 40)
 	hiddenFormer, sharedFormer, noHead, looseHead := strings.Repeat("6", 40), strings.Repeat("7", 40), strings.Repeat("3", 40), strings.Repeat("8", 40)
 	proxyExec(t, database, "give #812 and #815, which no issue holds, one head", `update pull_request_heads set head_sha = $1 where number in (812, 815)`, looseHead)

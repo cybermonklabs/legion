@@ -32,7 +32,7 @@ const (
 	proxyNoCommit = "9999999999999999999999999999999999999999"
 )
 
-var proxyPullTitles = map[int]string{
+var proxyTitles = map[int]string{
 	801: "narwhal export", 802: "plum jam", 803: "wombat import", 804: "fig repair", 805: "cherry index", 806: "ocelot sweep",
 	807: "tapir report", 808: "tapir branch", 809: "quince report", 810: "serval audit", 811: "dingo audit",
 	812: "UTF-8 and HUB-99 in medlar names", 813: "VAULT-99: civet draft", 814: "gharial delivery", 815: "VAULT-1: civet patch", 816: "gharial branch",
@@ -70,7 +70,7 @@ func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
 				number = 807
 			}
 		}
-		title, ok := proxyPullTitles[number]
+		title, ok := proxyTitles[number]
 		asPull := strings.Contains(r.URL.Path, "/pulls/")
 		if asPull && number == proxyUnreadPull {
 			answer(w, http.StatusBadGateway, `{"message":"Server Error"}`)
@@ -139,7 +139,7 @@ func seedProxyHead(t *testing.T, database *store.Store, number int, issue string
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, title, url, event_at,
 			checked_at, facts_at, pull_repository_id, pull_request_id)
 		values ('acme/web', $1::integer, $2, 'feature', 'main', 'open', nullif($3, ''), $4, $5, now(), now(), case when $6 then now() end, 8, $1::integer)`,
-		number, fmt.Sprintf("%040d", number), issue, proxyPullTitles[number], fmt.Sprintf("https://github.com/acme/web/pull/%d", number), asFacts)
+		number, fmt.Sprintf("%040d", number), issue, proxyTitles[number], fmt.Sprintf("https://github.com/acme/web/pull/%d", number), asFacts)
 }
 
 func setProxyVisibility(t *testing.T, database *store.Store, project, visibility string) {
@@ -219,7 +219,7 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 	seedProxyHead(t, database, 811, "VAULT-1", true)
 	merged := time.Now().UTC()
 	for number, issue := range map[int]string{806: "VAULT-1", 810: "VAULT-1", 811: "HUB-1"} {
-		if err := delivery.UpsertPullRequest(t.Context(), database.Pool, delivery.DeliveryPullRequest{Repo: "acme/web", Number: number, Title: proxyPullTitles[number],
+		if err := delivery.UpsertPullRequest(t.Context(), database.Pool, delivery.DeliveryPullRequest{Repo: "acme/web", Number: number, Title: proxyTitles[number],
 			URL: fmt.Sprintf("https://github.com/acme/web/pull/%d", number), Author: "octocat", CreatedAt: &merged, MergedAt: &merged, IssueKey: &issue}); err != nil {
 			t.Fatalf("store the delivery of acme/web#%d: %v", number, err)
 		}

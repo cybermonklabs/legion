@@ -3,7 +3,6 @@
 package access_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -67,15 +66,6 @@ func seedHiddenPriorities(t *testing.T, tour *testserver.RouteTour, f *testserve
 	f.WalkValues["GET /api/v2/priorities/{id}/acts {id}"] = outsiderPriority
 }
 
-func decodePriorities[T any](t *testing.T, body string) T {
-	t.Helper()
-	var decoded T
-	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
-		t.Fatalf("read the priorities' answer: %v: %s", err, body)
-	}
-	return decoded
-}
-
 // While a project is private, a full member who is not on its list reads the priorities as if its
 // issues were not there: no key, title or act of theirs, and none of them in a count. So does an agent
 // of a member of the project whose token lists another project alone. What they read is what that
@@ -134,6 +124,7 @@ func TestPrioritiesHoldNothingOfAProjectTheCallerDoesNotSee(t *testing.T) {
 		}
 	}
 
+	actPaths := []string{"/api/v1/priorities/" + outsiderPriority + "/history", "/api/v2/priorities/" + outsiderPriority + "/acts?limit=200"}
 	acts := func(as string) (v1, v2 []string, v1Total, v2Total int) {
 		t.Helper()
 		issues := func(acts []displaymodel.PriorityAct) []string {
@@ -146,8 +137,8 @@ func TestPrioritiesHoldNothingOfAProjectTheCallerDoesNotSee(t *testing.T) {
 			slices.Sort(named)
 			return named
 		}
-		history := decodePriorities[[]displaymodel.PriorityAct](t, read("/api/v1/priorities/"+outsiderPriority+"/history", as))
-		page := decodePriorities[core.Page[displaymodel.PriorityAct]](t, read("/api/v2/priorities/"+outsiderPriority+"/acts?limit=200", as))
+		history := apitest.DecodeAnswer[[]displaymodel.PriorityAct](t, []byte(read(actPaths[0], as)))
+		page := apitest.DecodeAnswer[core.Page[displaymodel.PriorityAct]](t, []byte(read(actPaths[1], as)))
 		return issues(history), issues(page.Items), len(history), page.Total
 	}
 	slices.Sort(seen)
@@ -157,6 +148,11 @@ func TestPrioritiesHoldNothingOfAProjectTheCallerDoesNotSee(t *testing.T) {
 		t.Fatalf("the acts name %v and %v to a member of %s, want %v", memberV1, memberV2, apitest.SightHidden, all)
 	}
 	for _, outsider := range outsiders {
+		for _, path := range actPaths {
+			if outside := read(path, outsider); strings.Contains(outside, apitest.SightHidden) {
+				t.Errorf("GET %s as %s names %s: %s", path, outsider, apitest.SightHidden, outside)
+			}
+		}
 		outsideV1, outsideV2, outsideV1Total, outsideV2Total := acts(outsider)
 		if !slices.Equal(outsideV1, seen) || !slices.Equal(outsideV2, seen) || outsideV1Total != memberV1Total-len(hidden) || outsideV2Total != memberV2Total-len(hidden) {
 			t.Errorf("the acts name %v and %v to %s, %d and %d of a member's %d and %d, want %v and %d fewer", outsideV1, outsideV2, outsider,
@@ -165,7 +161,7 @@ func TestPrioritiesHoldNothingOfAProjectTheCallerDoesNotSee(t *testing.T) {
 	}
 
 	f.HiddenNoLonger(t)
-	for _, path := range append(forms, "/api/v1/priorities/"+outsiderPriority+"/history", "/api/v2/priorities/"+outsiderPriority+"/acts") {
+	for _, path := range append(forms, actPaths...) {
 		for _, outsider := range outsiders {
 			if outside, member := read(path, outsider), read(path, apitest.SightControl); outside != member {
 				t.Errorf("GET %s with no project private answered %s\n%s\nand a member\n%s", path, outsider, outside, member)
