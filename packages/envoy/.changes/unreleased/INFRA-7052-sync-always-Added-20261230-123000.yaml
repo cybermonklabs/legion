@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `gcp:ClusteredNatsHub` takes `syncAlways`, off by default. On, every hub server runs JetStream with
+  `sync_interval: always`, so an acknowledged write to a store of three copies is on disk on two of
+  the three servers and survives the failure of one server's machine. Every write is slower. A change
+  of the input restarts the hub's pods one at a time, since nats-server refuses to reload the setting.
+  On a hub with more than one server, no nats-server build released so far may have it on: neither
+  the official 2.15.4 nor a release of `sjawhar/nats-server` up to `release-v2.15-2026-12-30.1`
+  (commit `79eeb311ff14`). There a new message can read as deleted after a server was killed and
+  started again. Off, the hub renders as before.
+time: 2026-12-30T12:30:00Z
+custom:
+    Issue: INFRA-7052

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -38,6 +39,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			TaggedAtV1: "Every page polls the states of the sessions and roles it draws, and most polls find them as " +
 				"they were: a poll that names the tag of the answer it holds is answered 304 with no body.",
 		},
-		Refusals: core.ListRefusals(core.EnvoyListenerRefusals()...),
+		Refusals: core.ListRefusals(core.EnvoyListenerRefusals(
+			apicode.Refusal{Condition: apicode.AgentStatesNamesInvalid, Code: apicode.InvalidQuery},
+		)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

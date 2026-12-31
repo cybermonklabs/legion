@@ -12,7 +12,6 @@ func TestABuildTakesTheProgramThatTheCallerBuiltFromTheSameSettings(t *testing.T
 	// Not parallel: t.Setenv, t.Chdir.
 	useBuildDir(t)
 	dir, path := t.TempDir(), filepath.Join(t.TempDir(), "one")
-	t.Chdir(filepath.Dir(path))
 	if err := os.WriteFile(path, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -41,9 +40,19 @@ func TestABuildTakesTheProgramThatTheCallerBuiltFromTheSameSettings(t *testing.T
 	}
 
 	list(named)
+	if got, _ := runBuild(command(), "", false); got == path {
+		t.Error("a build took a program that the caller built without the server's stamp")
+	}
+	stamped := named
+	var err error
+	if stamped.Flags, err = stampedFlags(named.Flags); err != nil {
+		t.Fatal(err)
+	}
+	list(stamped)
 	if got, failure := runBuild(command(), "", false); got != path {
 		t.Fatalf("the build is %q (%s), want the program that the caller built, %s", got, failure, path)
 	}
+	list(named)
 	for what, change := range map[string]func(*Command){
 		"another name":      func(c *Command) { c.Name = "two" },
 		"another directory": func(c *Command) { c.Dir = filepath.Dir(dir) },
@@ -68,6 +77,7 @@ func TestABuildTakesTheProgramThatTheCallerBuiltFromTheSameSettings(t *testing.T
 		t.Error("a build took the program although the entry does not say that TMPDIR may differ")
 	}
 
+	t.Chdir(filepath.Dir(path))
 	for what, spoil := range map[string]func(*sharedBinary){
 		"no flag list":    func(b *sharedBinary) { b.Flags = nil },
 		"no environment":  func(b *sharedBinary) { b.Env = nil },

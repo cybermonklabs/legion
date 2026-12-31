@@ -64,6 +64,7 @@ _HOST_RECORDS = [
 _OMP = glob(["extensions/*-omp.test.ts"])
 
 _OMP_NATS = [
+    "extensions/ask-form-packed-omp.test.ts",
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
     "extensions/card-subagent-replies-omp.test.ts",
@@ -109,6 +110,8 @@ _OMP_PARTS = {
 }
 
 _LONG_SESSION_TEST = "extensions/live-stop-long-session-omp.test.ts"
+
+_PACKED_OMP_TEST = "extensions/ask-form-packed-omp.test.ts"
 
 bun_output(
     name = "omp_test_cache",
@@ -283,7 +286,7 @@ bun_test(
     size = "small",
     srcs = [src],
     bun_args = _TIMEOUT + rows,
-    data = _TEST_DATA + [":omp_test_cache"],
+    data = _TEST_DATA + [":omp_test_cache"] + (_PACKS + ["//scripts/e2e/lib:pack-plugin.sh"] if src == _PACKED_OMP_TEST else []),
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
         "LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
@@ -295,7 +298,7 @@ bun_test(
         "cpu:2",
         "x86_64",
     ] + (["resources:memory:1300"] if src == _LONG_SESSION_TEST else []),
-    tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
+    tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []) + (["tar"] if src == _PACKED_OMP_TEST else []),
 ) for src in _OMP for part, rows in ([
     (
         "_" + name,
