@@ -425,9 +425,9 @@ var holdCensusGrant = natsgrant.Permissions{
 // read, the census user is refused operator_user_not_held, and no answer to the operator entry
 // holds the census's KICK (kick-outside-hold). On a server, the census user so admitted sits in
 // $SYS, asks CONNZ and is answered, asks JSZ with stream detail and is answered by every server, the
-// one this test runs, may send a KICK, is refused an LDM, which its grant does not name, and once
-// the row reads released its connect gets an authorization violation that the auth service counts
-// as operator_user_not_held (live).
+// one this test runs, may send a KICK, is refused an LDM, the purge of an account and the move of a
+// stream, which its grant does not name, and once the row reads released its connect gets an
+// authorization violation that the auth service counts as operator_user_not_held (live).
 func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 	t.Parallel()
 	tagged := [][]string{nil, {firstHoldTag}, {containmentTag}, {natsgrant.PrivateProjectsServerTag}}
@@ -500,9 +500,11 @@ func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 		require.NoError(t, err, "the census user's KICK was not answered")
 		ldm := strings.Replace(natsgrant.HoldCensusKick, "KICK", "LDM", 1)
 		ldm = strings.Replace(ldm, "*", census.ConnectedServerId(), 1)
-		require.NoError(t, census.Publish(ldm, nil))
-		require.NoError(t, census.FlushWithContext(ctx))
-		require.ErrorContains(t, testwait.Receive(t, "the census user's publish of "+ldm+" to be refused", errs), fmt.Sprintf("Permissions Violation for Publish to %q", ldm))
+		for _, subject := range []string{ldm, accountPurge, streamMove} {
+			require.NoError(t, census.Publish(subject, nil))
+			require.NoError(t, census.FlushWithContext(ctx))
+			require.ErrorContains(t, testwait.Receive(t, "the census user's publish of "+subject+" to be refused", errs), fmt.Sprintf("Permissions Violation for Publish to %q", subject))
+		}
 		r.setPhase(t, natsgrant.OperatorPhaseReleased)
 		again, err := nats.Connect(url, nats.UserInfo(natscred.HoldCensusUser, token), nats.Timeout(testwait.UntilGiveUp(t)), nats.NoReconnect())
 		if err == nil {

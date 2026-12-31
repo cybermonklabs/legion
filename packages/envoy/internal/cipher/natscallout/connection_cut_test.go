@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -28,6 +29,11 @@ var connectionCutGrant = natsgrant.Permissions{
 	Publish:   []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.*.KICK"},
 	Subscribe: []string{"_INBOX_envoy._connection_cut.>"},
 }
+
+const (
+	accountPurge = "$JS.API.ACCOUNT.PURGE.CLIENTS"
+	streamMove   = "$JS.API.ACCOUNT.STREAM.MOVE.CLIENTS." + bus.Stream
+)
 
 type tokenReader string
 
@@ -109,7 +115,8 @@ func TestTheConnectionCutLoginListsAndEndsConnectionsOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	testwait.Receive(t, "the connection that was ended to close", ended)
 
-	for _, subject := range []string{"$SYS.REQ.SERVER." + list.Server.ID + ".LDM", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "notifications.example"} {
+	for _, subject := range []string{"$SYS.REQ.SERVER." + list.Server.ID + ".LDM", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ",
+		accountPurge, streamMove, "notifications.example"} {
 		require.NoError(t, cut.Publish(subject, nil))
 		cut.errs.await(t, fmt.Sprintf("Permissions Violation for Publish to %q", subject))
 	}
