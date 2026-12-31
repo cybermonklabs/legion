@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Legion claim token of an agent of the issue it holds the role by (named at most once, left out for a "+
 			"holder with none) and works_step whether that claim works the role's step, or [] for an issue where no "+
 			"session holds a role. This is the whole set with each holder's claim; the one-session-per-role "+
-			"/api/v2/issues/{key}/role-holder-set and /api/v1/issues/{key}/role-holders answer the fold of it, the "+
+			"/api/v2/issues/{key}/role-holder-set answers the fold of it, the "+
 			"holder whose claim works the role's step, else the newest, with no claim. legion-daemon:<project> is "+
 			"the session the Legion daemon of the issue's project writes as, <project> the key up to its first -. "+
 			"Only a Legion daemon publishes: the actor must be session legion-daemon:<project>, or session "+

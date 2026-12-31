@@ -570,8 +570,8 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 	})
 }
 
-// TestTheServedRoleHolderSetIsRevised checks role-holder revisions on the served binary, at
-// /api/v1 and at /api/v2,
+// TestTheServedRoleHolderSetIsRevised checks role-holder revisions on the served binary, with the
+// set written at /api/v1 and at /api/v2 and read at /api/v2,
 // each on an issue of its own, written by FENCEA's daemon on its own broker token: a set never
 // written reads revision 0; a PUT of new pairs that names no revision is stored with a higher one,
 // and the revision it answers is the one a read gives; a PUT of the stored pairs leaves it; a PUT
@@ -619,7 +619,7 @@ func TestTheServedRoleHolderSetIsRevised(t *testing.T) {
 			}
 			read := func(t *testing.T) (int64, []map[string]string) {
 				t.Helper()
-				return decode(t, "the read of "+issue+"'s set", served.process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin)))
+				return decode(t, "the read of "+issue+"'s set", served.process.send(t, http.MethodGet, "/api/v2/issues/"+issue+"/role-holder-set", "", asUser(dispatchTestLogin)))
 			}
 			put := func(t *testing.T, holders []map[string]string, expected ...int64) httpAnswer {
 				t.Helper()

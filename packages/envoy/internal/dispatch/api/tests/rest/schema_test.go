@@ -8,19 +8,15 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The schema route answers the block schema this process installed, member for member, so a
-// reader of the block schema alone reads what it always read; and beside it the store's types
-// that declare no block type, with their attributes in order, and the lens catalogue, read from
-// the store.
-func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing.T) {
+// The schema route answers the block schema this process installed, member for member, and the lens
+// kinds route the lens catalogue, read from the store.
+func TestTheSchemaRoutesServeTheInstalledSchemaAndTheLensCatalogue(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	read, body := testserver.ReadBlockSchemaRoute(t, handler)
+	body := testserver.ReadBlockSchemaRoute(t, handler)
 
 	var served, installed pmdoc.BlockSchema
 	if err := json.Unmarshal(body, &served); err != nil {
@@ -79,21 +75,11 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 			t.Errorf("%s.%s = %+v, want %s %v, readable from %d and creatable from %d", row.block, row.name, attr, row.kind, row.choices, row.reads, row.creates)
 		}
 	}
-	types := map[string][]documents.StoreAttributeReadForTest{}
-	for _, typ := range read.StoreTypes {
-		types[typ.Name] = typ.Attributes
-		if slices.Contains(names, typ.Name) {
-			t.Errorf("store_types lists %s, which is a block type of the schema", typ.Name)
-		}
+	kinds := testserver.ReadLensKindsRoute(t, handler)
+	if len(kinds) < 10 {
+		t.Fatalf("the route answers %d lens kinds, want the catalogue's", len(kinds))
 	}
-	want := []documents.StoreAttributeReadForTest{{Name: "verdict", Kind: "string"}, {Name: "artifact_id", Kind: "string"}}
-	if held, listed := types[graphstore.KindLens]; !listed || !slices.Equal(held, want) {
-		t.Errorf("store_types lists %s with %v (listed %t), want %v", graphstore.KindLens, held, listed, want)
-	}
-	if len(read.LensKinds) < 10 {
-		t.Fatalf("the route answers %d lens kinds, want the catalogue's", len(read.LensKinds))
-	}
-	for _, kind := range read.LensKinds {
+	for _, kind := range kinds {
 		if kind.Ref != "dispatch://lens_kind/"+kind.ID || kind.Words == "" || len(kind.Sources) != 1 {
 			t.Errorf("lens kind %+v, want its address, its words and one source", kind)
 			continue

@@ -137,12 +137,10 @@ func TestALegionCardThatAHiddenIssueBlocksSaysThatItIsBlocked(t *testing.T) {
 					if hides {
 						want = unnamed
 					}
-					for _, version := range []string{"v1", "v2"} {
-						path := "/api/" + version + "/projects/SEEN/legion/board"
-						response := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, path, nil, login)
-						apitest.RequireTaken(t, login+" reads "+path, response, http.StatusOK)
-						requireBoard(when+", GET "+path+" as "+login, response.Body.Bytes(), want, hides)
-					}
+					path := "/api/v2/projects/SEEN/legion/board"
+					response := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, path, nil, login)
+					apitest.RequireTaken(t, login+" reads "+path, response, http.StatusOK)
+					requireBoard(when+", GET "+path+" as "+login, response.Body.Bytes(), want, hides)
 					live := world.liveBoard(t, login)
 					requireBoard(when+", the live view of "+login, live, want, hides)
 				}
@@ -173,12 +171,10 @@ func TestALegionBoardCountsNoHiddenIssue(t *testing.T) {
 	outside := fmt.Sprintf(`1 of 3 slots, 1 P0, 0 trees; priority 0 from "" in tree %s`, world.held)
 	for login, want := range map[string]string{"alice": inside, "full@example.com": outside, "limited@example.com": outside} {
 		bodies := map[string][]byte{"the live view": world.liveBoard(t, login)}
-		for _, version := range []string{"v1", "v2"} {
-			path := "/api/" + version + "/projects/SEEN/legion/board"
-			response := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, path, nil, login)
-			apitest.RequireTaken(t, login+" reads "+path, response, http.StatusOK)
-			bodies["GET "+path] = response.Body.Bytes()
-		}
+		path := "/api/v2/projects/SEEN/legion/board"
+		response := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, path, nil, login)
+		apitest.RequireTaken(t, login+" reads "+path, response, http.StatusOK)
+		bodies["GET "+path] = response.Body.Bytes()
 		for what, body := range bodies {
 			var board core.LegionBoardResponseForTest
 			if err := json.Unmarshal(body, &board); err != nil {
@@ -226,12 +222,10 @@ func TestTheDaemonsSettingsReachOnlyAReaderOfEveryProject(t *testing.T) {
 	boards := func(login string) map[string]string {
 		t.Helper()
 		bodies := map[string][]byte{"the live view": world.liveBoard(t, login)}
-		for _, version := range []string{"v1", "v2"} {
-			path := "/api/" + version + "/projects/SEEN/legion/board"
-			response := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, path, nil, login)
-			apitest.RequireTaken(t, login+" reads "+path, response, http.StatusOK)
-			bodies["GET "+path] = response.Body.Bytes()
-		}
+		path := "/api/v2/projects/SEEN/legion/board"
+		response := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, path, nil, login)
+		apitest.RequireTaken(t, login+" reads "+path, response, http.StatusOK)
+		bodies["GET "+path] = response.Body.Bytes()
 		kept := map[string]string{}
 		for what, body := range bodies {
 			var board core.LegionBoardResponseForTest

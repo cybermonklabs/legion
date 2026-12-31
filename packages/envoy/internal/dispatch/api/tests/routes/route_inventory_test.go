@@ -79,9 +79,9 @@ func TestTheStoreAddsNoReachAndNoReadChangesShape(t *testing.T) {
 	TheStoreAddsNoReachAndNoReadChangesShape(t, composed(t, apptest.WithoutTestHooks()))
 }
 
-// TestTheV2GoingTableIsTheSuccessorsOfTheV1Table builds the /api/v2 going catalogue on the composed
-// routes (theV2GoingTableIsTheSuccessorsOfTheV1Table).
-func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
+// TestTheGoingTableHoldsOnlyRowsItCanCall builds the /api/v2 going catalogue on the composed
+// routes (theGoingTableHoldsOnlyRowsItCanCall).
+func TestTheGoingTableHoldsOnlyRowsItCanCall(t *testing.T) {
 	t.Parallel()
-	TheV2GoingTableIsTheSuccessorsOfTheV1Table(t, composed(t, apptest.WithoutTestHooks()))
+	TheGoingTableHoldsOnlyRowsItCanCall(t, composed(t, apptest.WithoutTestHooks()))
 }

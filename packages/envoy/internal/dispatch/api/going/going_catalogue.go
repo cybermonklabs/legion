@@ -64,10 +64,10 @@ func goingToolsLeftOutReasons() string {
 	return strings.Join(reasons, ", ") + ", and the loop that proposes operations must never propose any of them"
 }
 
-func mutatingRoutes(routes []core.ApiRoute, version core.ApiVersion) map[string]bool {
+func mutatingRoutes(routes []core.ApiRoute) map[string]bool {
 	mutating := make(map[string]bool, len(routes))
 	for _, route := range routes {
-		if route.Method == http.MethodGet || route.Version != version {
+		if route.Method == http.MethodGet || route.Version != core.ApiV2 {
 			continue
 		}
 		mutating[route.Method+" "+route.Pattern] = true
@@ -96,11 +96,11 @@ func goingPlaceholders(pattern string) []string {
 	}
 }
 
-func BuildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, table map[string][]goingtools.Route, refusals []string) (core.GoingCatalogue, error) {
-	mutating := mutatingRoutes(routes, version)
+func BuildGoingCatalogueWith(routes []core.ApiRoute, table map[string][]goingtools.Route) (core.GoingCatalogue, error) {
+	mutating := mutatingRoutes(routes)
 	served := make(map[string]bool, len(routes))
 	for _, route := range routes {
-		if route.Version == version {
+		if route.Version == core.ApiV2 {
 			served[route.Method+" "+route.Pattern] = true
 		}
 	}
@@ -110,6 +110,7 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 		ByAction:      make(map[string]int, len(table)),
 	}
 	awaiting := map[string]bool{}
+	var refusals []string
 	for _, tool := range toolspec.DispatchTools {
 		rows, writes := table[tool.Name]
 		if !writes {
@@ -197,20 +198,8 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 		sort.Strings(refusals)
 		return core.GoingCatalogue{}, fmt.Errorf("%d catalogue entry problem(s):\n%s", len(refusals), strings.Join(refusals, "\n"))
 	}
-	if version == core.ApiV2 {
-		catalogue.ActionsV2 = goingActionsV2(catalogue)
-	}
+	catalogue.ActionsV2 = goingActionsV2(catalogue)
 	return catalogue, nil
-}
-
-type goingCatalogueBody struct {
-	Total   int                `json:"total"`
-	Actions []core.GoingAction `json:"actions"`
-}
-
-func (s *Server) getGoingCatalogue(w http.ResponseWriter, r *http.Request) {
-	actions := s.Going.Actions()
-	core.WriteJSON(w, http.StatusOK, goingCatalogueBody{Total: len(actions), Actions: actions})
 }
 
 func goingActionsV2(catalogue core.GoingCatalogue) []core.GoingActionV2 {

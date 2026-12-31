@@ -181,7 +181,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{"a project repositories' reader's rule naming a code", "GET " + core.ProjectRepositoriesPatternForTest, []string{"/api/v2"}, func(row *core.RouteRowForTest) {
 			row.Caller.Refusal = apicode.ProjectRepositoryReaderRequired
 		}},
-		{"a service caller's rule naming a code", "GET /covered-repositories", []string{"/api/v1", "/api/v2"}, func(row *core.RouteRowForTest) {
+		{"a service caller's rule naming a code", "GET /covered-repositories", []string{"/api/v2"}, func(row *core.RouteRowForTest) {
 			row.Caller.Refusal = apicode.ServiceCallerRequired
 		}},
 		{"an unscoped rule naming a code", "GET /legion/admission-blocks", []string{"/api/v2"}, func(row *core.RouteRowForTest) {

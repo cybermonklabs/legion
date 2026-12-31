@@ -2650,14 +2650,14 @@ func TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce(t *testing.T) {
 }
 
 // TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt: a view of a project
-// that does not exist is told what GET /api/v1/projects/{key}/legion/board answers it,
+// that does not exist is told what GET /api/v2/projects/{key}/legion/board answers it,
 // loadProject's PROJECT_NOT_FOUND with its words, once, rather than LEGION_NOT_CONFIGURED: what is
 // missing is the project, not its daemon. The refusal ends the subscription, so a timeline on another
 // connection keeps the hub running while the test looks for a second frame.
 func TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
-	routed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/projects/NOPE/legion/board", nil, "alice")
+	routed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/projects/NOPE/legion/board", nil, "alice")
 	answer := apitest.DecodeBody[apitest.RefusalAnswer](t, routed)
 	if routed.Code != http.StatusNotFound || answer.Code != "PROJECT_NOT_FOUND" {
 		t.Fatalf("GET the board of NOPE: status=%d body=%s, want 404 PROJECT_NOT_FOUND", routed.Code, routed.Body.String())
@@ -2673,7 +2673,7 @@ func TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt(t *t
 
 // TestALegionViewNamesItsProjectAndNothingElse: the kind's shape is held where every other kind's
 // is, so a frame of another kind's shape is refused before anything is subscribed. A badly spelled
-// project is refused as GET /api/v1/projects/{key}/legion/board refuses it, INVALID_PROJECT and its
+// project is refused as GET /api/v2/projects/{key}/legion/board refuses it, INVALID_PROJECT and its
 // words alike, so the two doors to one board name one refusal.
 func TestALegionViewNamesItsProjectAndNothingElse(t *testing.T) {
 	t.Parallel()
@@ -2692,7 +2692,7 @@ func TestALegionViewNamesItsProjectAndNothingElse(t *testing.T) {
 		}
 	}
 	notAKey := "infra"
-	routed := apitest.DispatchRequest(t, testserver.NewTestHandler(t), http.MethodGet, "/api/v1/projects/"+notAKey+"/legion/board", nil, "alice")
+	routed := apitest.DispatchRequest(t, testserver.NewTestHandler(t), http.MethodGet, "/api/v2/projects/"+notAKey+"/legion/board", nil, "alice")
 	answer := apitest.DecodeBody[apitest.RefusalAnswer](t, routed)
 	if routed.Code != http.StatusBadRequest || answer.Code != "INVALID_PROJECT" {
 		t.Fatalf("GET the board of %q: status=%d body=%s, want 400 INVALID_PROJECT", notAKey, routed.Code, routed.Body.String())

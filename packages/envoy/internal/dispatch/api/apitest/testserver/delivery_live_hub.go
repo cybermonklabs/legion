@@ -574,7 +574,7 @@ func FreshViewBody(t *testing.T, handler http.Handler, database *store.Store, ki
 		if query != "" {
 			t.Fatalf("the board's route reads its path alone, so query %q would be read by nothing", query)
 		}
-		return apitest.GetBody(t, handler, "/api/v1/projects/"+apitest.LegionBodyProject(t, body)+"/legion/board")
+		return apitest.GetBody(t, handler, "/api/v2/projects/"+apitest.LegionBodyProject(t, body)+"/legion/board")
 	case core.LegionIssueViewForTest:
 		if query != "" {
 			t.Fatalf("one issue's Legion route reads its path alone, so query %q would be read by nothing", query)

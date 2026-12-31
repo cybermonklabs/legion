@@ -8,7 +8,6 @@ go_test(
     size = "medium",  # keep
     # keep
     srcs = [
-        "export_test.go",
         "going_agent_socket_proof_test.go",
         "going_agent_test.go",
         "going_answer_test.go",

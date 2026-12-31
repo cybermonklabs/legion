@@ -538,7 +538,6 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/issues/resolve":               url.Values{"ref": {owned.issue}}.Encode(),
 		"GET /api/v1/asks/open":                    url.Values{"project": {"TEST"}}.Encode(),
 		"GET /api/v1/credential-requests":          url.Values{"approver": {"me"}}.Encode(),
-		"GET /api/v1/near-copy-checks":             url.Values{"project": {"TEST"}}.Encode(),
 		"GET /api/v1/deploys":                      url.Values{"repo": {owned.deployRepo}}.Encode(),
 		"GET /api/v1/ci-verification":              stampQuery,
 		"GET /api/v1/artifacts/{id}/changes":       url.Values{"from": {"1"}, "to": {"2"}}.Encode(),
@@ -875,12 +874,12 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 		t.Fatalf("stop the seeded command-bar run: status=%d body=%s", stopped.Code, stopped.Body.String())
 	}
 	seedGoingPlan(t, database, owned.goingRun, owned.issue)
-	checks := apitest.DecodeBody[model.NearCopyChecksPage](t, apitest.DispatchRequest(t, handler, http.MethodGet,
-		"/api/v1/near-copy-checks?project=TEST", nil, "alice"))
-	if len(checks.Checks) == 0 {
+	checks := apitest.DecodeBody[core.PageForTest[model.NearCopyCheck]](t, apitest.DispatchRequest(t, handler, http.MethodGet,
+		"/api/v2/projects/TEST/near-copy-checks", nil, "alice"))
+	if len(checks.Items) == 0 {
 		t.Fatalf("the project's creates left no near-copy check record, so its read by id has no row to answer")
 	}
-	owned.nearCopyCheck = checks.Checks[0].ID
+	owned.nearCopyCheck = checks.Items[0].ID
 	reasoned := func(path string, body map[string]any) lensOrConstraint {
 		t.Helper()
 		written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+path, body, "alice")

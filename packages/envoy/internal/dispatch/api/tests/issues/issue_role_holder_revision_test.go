@@ -140,8 +140,8 @@ func inRoleOrder(holders []issues.IssueRoleHolderForTest) []issues.IssueRoleHold
 	return slices.SortedFunc(slices.Values(holders), func(a, b issues.IssueRoleHolderForTest) int { return strings.Compare(a.Role, b.Role) })
 }
 
-// TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet: the read and the PUT of an issue's
-// role-holder set answer the set's revision, at /api/v1 and at /api/v2 (issue_role_holder_revisions).
+// TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet: the /api/v2 read of an issue's role-holder
+// set and its PUT, at /api/v1 and at /api/v2, answer the set's revision (issue_role_holder_revisions).
 // This release's write raises it by one where it changes a pair of the fold it answers, and
 // nothing else; the triggers on issue_role_holders and issue_role_session_holders raise it by one
 // for every other transaction that changes a pair of either table. A set that no write changed
@@ -203,7 +203,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 			}
 			read := func(t *testing.T, issue string) (int64, []issues.IssueRoleHolderForTest) {
 				t.Helper()
-				response := rig.AsPerson(t, http.MethodGet, route.path(issue), nil)
+				response := rig.AsPerson(t, http.MethodGet, "/api/v2/issues/"+issue+"/role-holder-set", nil)
 				revision := answeredRevision(t, "the read of "+issue, response)
 				return revision, sortedPairs(apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, response).Holders)
 			}

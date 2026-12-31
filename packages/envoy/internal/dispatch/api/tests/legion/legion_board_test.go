@@ -457,7 +457,7 @@ func TestTheLegionBoardHeaderGivesTheDaemonsP0Holders(t *testing.T) {
 				daemon.Read(t, database, tc.state)
 			}
 
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/ACME/legion/board", nil, "alice")
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/ACME/legion/board", nil, "alice")
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET the board of ACME: status=%d body=%s", response.Code, response.Body.String())
 			}
@@ -753,7 +753,7 @@ func TestTheLegionBoardOfAProjectWithNoDaemonIsRefused(t *testing.T) {
 	apitest.SeedLegionProjects(t, handler, "INFRA", "LINUX")
 	apitest.NameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LINUX/legion/board", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/LINUX/legion/board", nil, "alice")
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("the board of a project with no daemon: status=%d body=%s", response.Code, response.Body.String())
 	}

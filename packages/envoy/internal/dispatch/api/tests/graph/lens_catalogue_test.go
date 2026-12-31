@@ -3,6 +3,7 @@
 package graph_test
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"reflect"
@@ -29,8 +30,9 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	ctx := context.Background()
 	versionBefore := storeSchemaVersion(t, ctx, database)
 
-	read, _ := testserver.ReadBlockSchemaRoute(t, handler)
-	for _, kind := range read.LensKinds {
+	schemaBefore := testserver.ReadBlockSchemaRoute(t, handler)
+	read := testserver.ReadLensKindsRoute(t, handler)
+	for _, kind := range read {
 		if len(kind.Sources) != 1 {
 			t.Errorf("the lens kind %s carries %d constrained_by tuples to a constraint node, want one: its source is missing", kind.ID, len(kind.Sources))
 		}
@@ -53,9 +55,9 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 		t.Fatalf("commit the add: %v", err)
 	}
 
-	again, _ := testserver.ReadBlockSchemaRoute(t, handler)
+	again := testserver.ReadLensKindsRoute(t, handler)
 	found := false
-	for _, kind := range again.LensKinds {
+	for _, kind := range again {
 		if kind.ID != added.ID {
 			continue
 		}
@@ -68,8 +70,8 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	if !found {
 		t.Fatalf("the catalogue read after the add answers no %s: the read holds a copy of the catalogue", added.ID)
 	}
-	if len(again.LensKinds) != len(read.LensKinds)+1 {
-		t.Errorf("the catalogue holds %d kinds after one add, want %d", len(again.LensKinds), len(read.LensKinds)+1)
+	if len(again) != len(read)+1 {
+		t.Errorf("the catalogue holds %d kinds after one add, want %d", len(again), len(read)+1)
 	}
 
 	lens := uuid.NewString()
@@ -141,8 +143,8 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	if versionAfter := storeSchemaVersion(t, ctx, database); versionAfter != versionBefore {
 		t.Errorf("the store's block schema version is %d after the add, want %d as before it", versionAfter, versionBefore)
 	}
-	if again.Version != read.Version {
-		t.Errorf("the route answers block schema version %d after the add, want %d as before it", again.Version, read.Version)
+	if schemaAfter := testserver.ReadBlockSchemaRoute(t, handler); !bytes.Equal(schemaAfter, schemaBefore) {
+		t.Errorf("the block schema route answers another schema after the add:\n%s\nwant it as before the add:\n%s", schemaAfter, schemaBefore)
 	}
 }
 

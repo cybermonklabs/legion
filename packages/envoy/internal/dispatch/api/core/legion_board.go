@@ -39,9 +39,7 @@ var legionBoardColumnLabels = map[string]string{
 	legion.ColumnHeld:             "Held",
 }
 
-func LegionNotConfigured(version ApiVersion) string {
-	return "this project has no Legion daemon; set one through PUT " + VersionPrefix(version) + "/projects/{key}/legion/daemon"
-}
+const LegionNotConfigured = "this project has no Legion daemon; set one through PUT /api/v2/projects/{key}/legion/daemon"
 
 type LegionBoardResponse struct {
 	Project    string                     `json:"project"`

@@ -115,111 +115,101 @@ func TestALegionIssueReadHoldsItsStateToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 
 func TestALegionBoardReadHoldsItsRecordedStateToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			t.Parallel()
-			hook := &apitest.AfterTheViewerRead{}
-			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
-			apitest.SeedSnapshotReader(t, rig.Database)
-			apitest.RequireTaken(t, "name the board's daemon", rig.AsPerson(t, http.MethodPut,
-				"/api/v1/projects/"+apitest.BrokerTestProject+"/legion/daemon",
-				map[string]any{"state_url": "http://legion-board.internal:13370"}), http.StatusOK)
-			const title = "Snapshot board authorized card marker"
-			const failure = "Snapshot board daemon failure marker"
-			const setting = "Snapshot board settings marker"
-			key := rig.Issue(t, apitest.BrokerTestProject, title, nil)
-			at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-			apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, key, legion.FieldPhase, `"implementing"`, at)
-			apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, legion.AdmissionKey, legion.FieldSettings,
-				fmt.Sprintf(`{"marker":%q}`, setting), at)
-			apitest.SeedLegionRead(t, rig.Database, apitest.BrokerTestProject, at, failure)
-			path := "/api/" + version + "/projects/" + apitest.BrokerTestProject + "/legion/board"
-			control := func() int {
-				response := rig.AsPerson(t, http.MethodGet, path, nil)
-				apitest.RequireTaken(t, "read the authorized board", response, http.StatusOK)
-				for _, marker := range []string{key, title, failure, setting} {
-					if !strings.Contains(response.Body.String(), marker) {
-						t.Errorf("authorized board lacks %q: %s", marker, response.Body)
-					}
-				}
-				return response.Code
+	hook := &apitest.AfterTheViewerRead{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	apitest.RequireTaken(t, "name the board's daemon", rig.AsPerson(t, http.MethodPut,
+		"/api/v1/projects/"+apitest.BrokerTestProject+"/legion/daemon",
+		map[string]any{"state_url": "http://legion-board.internal:13370"}), http.StatusOK)
+	const title = "Snapshot board authorized card marker"
+	const failure = "Snapshot board daemon failure marker"
+	const setting = "Snapshot board settings marker"
+	key := rig.Issue(t, apitest.BrokerTestProject, title, nil)
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, key, legion.FieldPhase, `"implementing"`, at)
+	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, legion.AdmissionKey, legion.FieldSettings,
+		fmt.Sprintf(`{"marker":%q}`, setting), at)
+	apitest.SeedLegionRead(t, rig.Database, apitest.BrokerTestProject, at, failure)
+	path := "/api/v2/projects/" + apitest.BrokerTestProject + "/legion/board"
+	control := func() int {
+		response := rig.AsPerson(t, http.MethodGet, path, nil)
+		apitest.RequireTaken(t, "read the authorized board", response, http.StatusOK)
+		for _, marker := range []string{key, title, failure, setting} {
+			if !strings.Contains(response.Body.String(), marker) {
+				t.Errorf("authorized board lacks %q: %s", marker, response.Body)
 			}
-			requireTwoViewerReads(t, rig.Served, hook, "ordinary authorized board", control)
-			hook.Act = func() {
-				apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
-			}
-			testserver.AwaitBackgroundWrites(t, rig.Served)
-			hook.Armed.Store(true)
-			response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
-			if !hook.Ran.Load() {
-				t.Fatal("the board did not run the grant-revocation boundary")
-			}
-			if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "PROJECT_NOT_FOUND") {
-				t.Errorf("board after revoke: %d %s, want 404 PROJECT_NOT_FOUND", response.Code, response.Body)
-			}
-			for _, marker := range []string{key, title, failure, setting} {
-				if strings.Contains(response.Body.String(), marker) {
-					t.Errorf("board after revoke exposes %q: %s", marker, response.Body)
-				}
-			}
-			requireTwoViewerReads(t, rig.Served, hook, "owner's board after revoke", control)
-			missing := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet,
-				"/api/"+version+"/projects/"+apitest.MissingProject+"/legion/board", nil, "", ""), apitest.SnapshotReader))
-			if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), "PROJECT_NOT_FOUND") {
-				t.Errorf("missing board: %d %s, want 404 PROJECT_NOT_FOUND", missing.Code, missing.Body)
-			}
-		})
+		}
+		return response.Code
+	}
+	requireTwoViewerReads(t, rig.Served, hook, "ordinary authorized board", control)
+	hook.Act = func() {
+		apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.BrokerTestProject)
+	}
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	hook.Armed.Store(true)
+	response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+	if !hook.Ran.Load() {
+		t.Fatal("the board did not run the grant-revocation boundary")
+	}
+	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "PROJECT_NOT_FOUND") {
+		t.Errorf("board after revoke: %d %s, want 404 PROJECT_NOT_FOUND", response.Code, response.Body)
+	}
+	for _, marker := range []string{key, title, failure, setting} {
+		if strings.Contains(response.Body.String(), marker) {
+			t.Errorf("board after revoke exposes %q: %s", marker, response.Body)
+		}
+	}
+	requireTwoViewerReads(t, rig.Served, hook, "owner's board after revoke", control)
+	missing := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet,
+		"/api/v2/projects/"+apitest.MissingProject+"/legion/board", nil, "", ""), apitest.SnapshotReader))
+	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), "PROJECT_NOT_FOUND") {
+		t.Errorf("missing board: %d %s, want 404 PROJECT_NOT_FOUND", missing.Code, missing.Body)
 	}
 }
 
 func TestALegionBoardProjectsHiddenIssueReferencesInItsOwnSnapshot(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			t.Parallel()
-			hook := &apitest.AfterTheViewerRead{}
-			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
-			apitest.SeedSnapshotReader(t, rig.Database)
-			apitest.RequireTaken(t, "name the board's daemon", rig.AsPerson(t, http.MethodPut,
-				"/api/v1/projects/"+apitest.BrokerTestProject+"/legion/daemon",
-				map[string]any{"state_url": "http://legion-board.internal:13370"}), http.StatusOK)
-			visible := rig.Issue(t, apitest.BrokerTestProject, "Visible board card marker", nil)
-			hidden := rig.Issue(t, apitest.PrivateTestProject, "Hidden board card marker", nil)
-			at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-			for _, key := range []string{visible, hidden} {
-				apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, key, legion.FieldPhase, `"admitted"`, at)
-			}
-			apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, visible, legion.FieldTree, fmt.Sprintf("%q", hidden), at)
-			apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, legion.AdmissionKey, legion.FieldAdmission,
-				fmt.Sprintf(`{"cap":2,"active":[%[1]q],"trees":[%[1]q],"waiting":[%[1]q,%[2]q],"blocked":[{"issue":%[2]q,"blockedBy":[%[1]q]}]}`, hidden, visible), at)
-			hook.Act = func() {
-				apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
-			}
-			testserver.AwaitBackgroundWrites(t, rig.Served)
-			hook.Armed.Store(true)
-			path := "/api/" + version + "/projects/" + apitest.BrokerTestProject + "/legion/board"
-			response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
-			apitest.RequireTaken(t, "read the visible board", response, http.StatusOK)
-			if !hook.Ran.Load() {
-				t.Fatal("the board did not run the grant-revocation boundary")
-			}
-			if strings.Contains(response.Body.String(), hidden) || !strings.Contains(response.Body.String(), visible) {
-				t.Errorf("board must retain %s and omit %s: %s", visible, hidden, response.Body)
-			}
-			board := apitest.DecodeBody[core.LegionBoardResponseForTest](t, response)
-			if board.Header.SlotsInUse != 0 || board.Header.Trees != 0 || board.Header.QueueLength != 1 {
-				t.Errorf("visible board header = %+v, want no hidden slots or trees and one queued card", board.Header)
-			}
-			card := testserver.LegionCard(t, board, visible)
-			if card.Tree != visible || len(card.BlockedBy) != 0 {
-				t.Errorf("visible card = %+v, want its own tree and no hidden blocker", card)
-			}
-			owner := rig.AsPerson(t, http.MethodGet, path, nil)
-			apitest.RequireTaken(t, "owner reads the whole board", owner, http.StatusOK)
-			if !strings.Contains(owner.Body.String(), hidden) {
-				t.Errorf("owner's board lacks hidden-reference control %s: %s", hidden, owner.Body)
-			}
-		})
+	hook := &apitest.AfterTheViewerRead{}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook})
+	apitest.SeedSnapshotReader(t, rig.Database)
+	apitest.RequireTaken(t, "name the board's daemon", rig.AsPerson(t, http.MethodPut,
+		"/api/v1/projects/"+apitest.BrokerTestProject+"/legion/daemon",
+		map[string]any{"state_url": "http://legion-board.internal:13370"}), http.StatusOK)
+	visible := rig.Issue(t, apitest.BrokerTestProject, "Visible board card marker", nil)
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Hidden board card marker", nil)
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	for _, key := range []string{visible, hidden} {
+		apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, key, legion.FieldPhase, `"admitted"`, at)
+	}
+	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, visible, legion.FieldTree, fmt.Sprintf("%q", hidden), at)
+	apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, legion.AdmissionKey, legion.FieldAdmission,
+		fmt.Sprintf(`{"cap":2,"active":[%[1]q],"trees":[%[1]q],"waiting":[%[1]q,%[2]q],"blocked":[{"issue":%[2]q,"blockedBy":[%[1]q]}]}`, hidden, visible), at)
+	hook.Act = func() {
+		apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject)
+	}
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	hook.Armed.Store(true)
+	path := "/api/v2/projects/" + apitest.BrokerTestProject + "/legion/board"
+	response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+	apitest.RequireTaken(t, "read the visible board", response, http.StatusOK)
+	if !hook.Ran.Load() {
+		t.Fatal("the board did not run the grant-revocation boundary")
+	}
+	if strings.Contains(response.Body.String(), hidden) || !strings.Contains(response.Body.String(), visible) {
+		t.Errorf("board must retain %s and omit %s: %s", visible, hidden, response.Body)
+	}
+	board := apitest.DecodeBody[core.LegionBoardResponseForTest](t, response)
+	if board.Header.SlotsInUse != 0 || board.Header.Trees != 0 || board.Header.QueueLength != 1 {
+		t.Errorf("visible board header = %+v, want no hidden slots or trees and one queued card", board.Header)
+	}
+	card := testserver.LegionCard(t, board, visible)
+	if card.Tree != visible || len(card.BlockedBy) != 0 {
+		t.Errorf("visible card = %+v, want its own tree and no hidden blocker", card)
+	}
+	owner := rig.AsPerson(t, http.MethodGet, path, nil)
+	apitest.RequireTaken(t, "owner reads the whole board", owner, http.StatusOK)
+	if !strings.Contains(owner.Body.String(), hidden) {
+		t.Errorf("owner's board lacks hidden-reference control %s: %s", hidden, owner.Body)
 	}
 }
 

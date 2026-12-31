@@ -143,7 +143,6 @@ go_library(
         "route_api_v1_issues_{key}_results+post.go",
         "route_api_v1_issues_{key}_results_dry-run+post.go",
         "route_api_v1_issues_{key}_risks+post.go",
-        "route_api_v1_issues_{key}_role-holders+get.go",
         "route_api_v1_issues_{key}_role-holders+put.go",
         "route_api_v1_issues_{key}_status-change+post.go",
         "route_api_v1_issues_{key}_steps+get.go",
