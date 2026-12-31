@@ -34,9 +34,9 @@ export type Reader = (typeof READERS)[number];
 
 export const PAGE_ROWS = 20;
 
-export const PAGE_ROUTE = "/api/v1/reference-rows";
+export const PAGE_ROUTE = "/api/v2/reference-rows";
 
-export const COUNT_ROUTE = "/api/v1/reference-row-count";
+export const COUNT_ROUTE = "/api/v2/reference-row-count";
 
 const PRIVATE_PROJECT = "PRIV";
 

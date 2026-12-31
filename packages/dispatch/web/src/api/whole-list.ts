@@ -7,7 +7,7 @@ export interface ListPage<Row> {
   readonly total: number;
 }
 
-export async function everyRow<Row>(
+export async function wholeList<Row>(
   readPage: (page: { limit: number; offset: number }) => Promise<ListPage<Row>>,
   keyOf: (row: Row) => string | number
 ): Promise<Row[]> {
