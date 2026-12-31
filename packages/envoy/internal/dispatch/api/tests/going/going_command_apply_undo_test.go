@@ -22,32 +22,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func newHeaderCommandWitness(t *testing.T) testserver.CommandWitness {
 	t.Helper()
-	return newHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{})
-}
-
-func newHeaderCommandWitnessWithOptions(t *testing.T, options testserver.TestServerOptions) testserver.CommandWitness {
-	t.Helper()
-	mux, db, _, served := testserver.NewRegisteredTestServer(t, options)
-	return headerCommandWitness(mux, db, served, t.Context())
-}
-
-func headerCommandWitness(mux http.Handler, db *store.Store, served *api.ServerForTest, ctx context.Context) testserver.CommandWitness {
-	asPerson := func(login string) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r.Header.Set(identity.UserHeader, login)
-			mux.ServeHTTP(w, r.WithContext(ctx))
-		})
-	}
-	return testserver.CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served}
+	return testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{})
 }
 
 func TestSignedInCommandApprovalAndUndo(t *testing.T) {
@@ -403,7 +387,7 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	t.Parallel()
 	const rows, runsPerPerson = api.GoingCallSlotsForTest + 4, 3
 	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.MaxConns = 3 * api.GoingCallSlotsForTest })
-	w := newHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Store: database})
+	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Store: database})
 	registry := metrics.New()
 	w.Db.Pool.RegisterTurnMetrics(registry)
 	first := testserver.SeedCommandDocument(t, w)
@@ -514,20 +498,77 @@ func TestTheNextRowWaitsForARowThatABusyIssueRefuses(t *testing.T) {
 	}
 }
 
-// The undo of a row is refused by a busy issue as the row is, and is sent again the same way for as
-// long as its caller waits.
-func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
-	t.Parallel()
+type busyUndo struct {
+	testserver.CommandDocumentFixture
+	pauses   *clocktest.Fake
+	registry *metrics.Registry
+	hold     *lockstep.Hold
+	run      string
+}
+
+func undoBehindABusyIssue(t *testing.T) busyUndo {
+	t.Helper()
 	pauses := clocktest.New(time.Now())
-	f := testserver.SeedCommandDocument(t, newHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Clock: pauses}))
+	f := testserver.SeedCommandDocument(t, testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Clock: pauses}))
 	registry := metrics.New()
 	f.Db.Pool.RegisterTurnMetrics(registry)
 	plan := f.ApproveDocument(t, testserver.CommandDocumentWords, f.SuggestChange(t), 0)
 	*api.ServerGoingTurnLimitForTest(f.Server) = 200 * time.Millisecond
 	testserver.AwaitSettled(t, f.Db, f.Artifact)
-	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, f.Db), f.Issue)
+	return busyUndo{
+		CommandDocumentFixture: f, pauses: pauses, registry: registry, run: apitest.CommandBarRuns + "/" + plan.Run,
+		hold: apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, f.Db), f.Issue),
+	}
+}
+
+func (f busyUndo) pausing() []time.Time {
+	now := f.pauses.Now()
+	return slices.DeleteFunc(f.pauses.Armed(), func(at time.Time) bool { return !at.After(now) || at.After(now.Add(3*time.Second)) })
+}
+
+func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
+	t.Parallel()
+	f := undoBehindABusyIssue(t)
+	caller, leave := context.WithCancel(t.Context())
+	defer leave()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		f.Alice.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, f.run+"/reversal", nil).WithContext(caller))
+	}()
+	testwait.Until(t, "the undo to pause after the busy issue refused a try", func() (int, bool) {
+		select {
+		case <-ended:
+			t.Fatal("the undo ended while its issue was busy and its caller waited")
+		default:
+		}
+		refused := refusedTurns(t, f.registry, "expired")
+		return refused, refused >= 1 && len(f.pausing()) > 0
+	})
+	leave()
+	testwait.Receive(t, "the undo to end once its caller left", ended)
+	testwait.Until(t, "the undo whose caller left to hold no connection", func() (int32, bool) {
+		acquired := f.Db.Pool.Stat().AcquiredConns()
+		return acquired, acquired == 0
+	})
+	if left := f.pausing(); len(left) > 0 {
+		t.Errorf("the undo whose caller left tries again at %v", left)
+	}
+	f.hold.Release()
+	f.pauses.Advance(core.GoingCallTimeForTest)
+	f.RequireSuggestions(t, 1, 1)
+	apitest.RequireCommandStatus(t, "undo the run for a caller who stays", apitest.ReverseCommand(f.Alice, f.run), http.StatusOK)
+	f.RequireSuggestions(t, 1, 0)
+}
+
+// The undo of a row is refused by a busy issue as the row is, and is sent again the same way for as
+// long as its caller waits.
+func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
+	t.Parallel()
+	f := undoBehindABusyIssue(t)
+	pauses, registry := f.pauses, f.registry
 	undone := make(chan *httptest.ResponseRecorder, 1)
-	go func() { undone <- apitest.ReverseCommand(f.Alice, apitest.CommandBarRuns+"/"+plan.Run) }()
+	go func() { undone <- apitest.ReverseCommand(f.Alice, f.run) }()
 	still := func() {
 		select {
 		case early := <-undone:
@@ -541,18 +582,17 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 			refused := refusedTurns(t, registry, "expired")
 			return refused, refused >= try
 		})
-		now := pauses.Now()
 		testwait.Until(t, "the undo to pause before its next try", func() ([]time.Time, bool) {
 			still()
-			armed := pauses.Armed()
-			return armed, slices.ContainsFunc(armed, func(at time.Time) bool { return at.After(now) && !at.After(now.Add(3*time.Second)) })
+			pausing := f.pausing()
+			return pausing, len(pausing) > 0
 		})
 		testwait.Until(t, "the undo to hold no connection between two tries", func() (int32, bool) {
 			acquired := f.Db.Pool.Stat().AcquiredConns()
 			return acquired, acquired == 0
 		})
 		if try == 3 {
-			hold.Release()
+			f.hold.Release()
 		}
 		pauses.Advance(core.GoingCallTimeForTest)
 	}

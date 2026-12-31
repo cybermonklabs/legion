@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "conversations_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "acting_agent_test.go",
         "agent_activity_test.go",
@@ -47,6 +48,7 @@ go_test(
         "comment_delivery_silent_listener_test.go",
         "comment_document_authors_test.go",
         "comment_follow_node_order_test.go",
+        "comment_list_error_author_test.go",
         "comment_list_rows_test.go",
         "comment_list_scope_test.go",
         "comment_list_warm_test.go",
@@ -77,6 +79,7 @@ go_test(
         "live_agent_replay_test.go",
         "live_agent_test.go",
         "live_events_horizon_test.go",
+        "live_events_lost_project_test.go",
         "live_events_test.go",
         "live_socket_build_test.go",
         "live_socket_cutover_test.go",
@@ -99,6 +102,7 @@ go_test(
         "message_command_outcome_test.go",
         "message_command_outcome_tokenless_test.go",
         "message_corrections_test.go",
+        "message_delete_deadlock_test.go",
         "message_publish_cutoff_test.go",
         "message_queue_publish_test.go",
         "message_replay_release1_test.go",
@@ -147,6 +151,7 @@ go_test(
         "server_test.go",
         "session_copy_project_test.go",
         "subscribers_forms_test.go",
+        "subscribers_golden_test.go",
         "subscribers_subject_test.go",
         "subscribers_test.go",
         "unsubscribe_requests_test.go",
@@ -160,6 +165,7 @@ go_test(
     ) + API_DATA + ["//packages/contracts:fixtures/agent-stream-stop.json"],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 2,  # keep
@@ -223,6 +229,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/subjectnames",
+        "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/webcaps",

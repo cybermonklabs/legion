@@ -422,6 +422,30 @@ func TestParseNATSServicesReadsTheAuditKinds(t *testing.T) {
 	}
 }
 
+func TestParseNATSServicesReadsTheConnectionCutKind(t *testing.T) {
+	const first, second = "system:serviceaccount:example-ns:example-broker", "system:serviceaccount:example-ns:example-public-broker"
+	services, err := ParseNATSServices("connection-cut/-/*="+first+" jsread/-/*="+first+" connection-cut/-/*="+second, noIssuers)
+	require.NoError(t, err)
+	var named []string
+	for _, service := range services {
+		named = append(named, service.Name()+" as "+service.User())
+	}
+	require.Equal(t, []string{
+		"connection-cut/" + first + " as connection-cut",
+		"jsread/" + first + " as service",
+		"connection-cut/" + second + " as connection-cut",
+	}, named)
+	for entry, why := range map[string]string{
+		"/host-a/*=" + first:            "names a machine id",
+		"/-/-=" + first:                 "write *",
+		"/-/EXAMPLE=" + first:           "scope * or - where allowed",
+		"/-/*=google:" + measureAccount: "must name a Kubernetes ServiceAccount",
+	} {
+		_, err := ParseNATSServices("connection-cut"+entry, noIssuers)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", "connection-cut"+entry)
+	}
+}
+
 func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-proof-frontier"
 	const raw = "proof-frontier/-/SECOND,EXAMPLE=" + account

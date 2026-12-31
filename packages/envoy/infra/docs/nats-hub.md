@@ -76,7 +76,7 @@ and `instanceGroup`, the group's name.
 | `listener` | unset | The hub's own Envoy listener: `image`, the listener's image pinned as the images above are; `seedSecret`, the id of a Secret Manager secret in the hub's project holding its NATS user's seed; `nkey`, that seed's public key; `allowedHosts`, any further address a client dials this hub by, beyond the hub's own `<h>.<tailnetDnsName>`, which it always serves; and the listener's broker check, `agentSecretsUrl`, `agentSecretsAudience` and `publicUrl`, set together or not at all. Each `allowedHosts` entry is a plain host name or IP address, rendered as written into the listener's `ENVOY_ALLOWED_HOSTS`. Two more inputs are optional: `senderMessagesPerMinute`, from 1 to 60000, and `senderMessageBurst`, at least 1 and only with a rate, the listener's limit on the messages each agent session sends. See [The hub's listener](#the-hubs-listener), [The listener's broker check](#the-listeners-broker-check) and [The listener's sender limit](#the-listeners-sender-limit). |
 | `sessionUser` | unset | `name` and `nkey`, the NATS user a client presenting no credential becomes, granted `SessionPermissions`. See [The hub's users](#the-hubs-users). |
 | `authCallout` | unset | The auth service's callout, a `nats:AuthCallout`, each of whose fields is required: `issuer`, the account public key whose seed signs the service's answers; `xkey`, the curve public key the server seals each request to, without which nats-server sends each connecting client's token to the service unsealed; and `serviceUser`, the `name` of the entry of `users` the service connects as. See [The auth service](#the-auth-service). Unset, the hub renders exactly what it rendered before callouts existed. |
-| `privateProjects` | `false` | The deployment may make a Dispatch project private, as its own requirement for private projects asks. Refused without `authCallout`, beside a `sessionUser`, beside any entry of `users` but `authCallout.serviceUser`, beside the hub's own `listener`, whose user connects by a stored seed, and when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant. See [The auth service](#the-auth-service). |
+| `privateProjects` | `false` | The deployment may make a Dispatch project private, as its own requirement for private projects asks. Refused without `authCallout`, beside a `sessionUser`, beside any entry of `users` but `authCallout.serviceUser`, beside the hub's own `listener`, whose user connects by a stored seed, and when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant. `gcp:ClusteredNatsHub` takes one user more, the one that its `privateProjectsDaemon` names. See [The auth service](#the-auth-service) and [The daemons' shared login](#the-daemons-shared-login). |
 
 Only `tailnetAuthKey`, `network` and `subnetwork` may come from another resource's output. Every
 other input takes a value the program knows when it runs, and the plugin refuses an output there,
@@ -406,7 +406,8 @@ A hub with `authCallout` keeps its own session listener (`listener`, or `gcp:Clu
 key is in `auth_users` beside every other static user's, and it is admitted by its nkey with its
 listener grant and never reaches the auth service (`gcp/clusteredhub_callout_live_test.go`,
 `TestAClusteredHubsSeededListenerSkipsTheCallout`). `privateProjects` refuses that seeded
-listener, as it refuses every user but the service's (below). `gcp:ClusteredNatsHub`'s listener
+listener, as it refuses every user but the service's and one that `privateProjectsDaemon` names
+(below). `gcp:ClusteredNatsHub`'s listener
 may connect through the auth service by its service identity instead: given `natsAudience`, it
 presents a projected token of its own ServiceAccount, `<n>-listener`, for that audience, the hub
 renders no user for it and `auth_users` holds no key of it, and the auth service admits it by the
@@ -522,13 +523,15 @@ server refuses the anonymous fallback and every static NKey user on that listene
 WebSocket clients go through the same callout as other clients.
 
 `privateProjects` says the deployment may make a Dispatch project private, which the deployment's
-requirement for private projects allows only while every client connects through the auth service. So it is
+requirement for private projects allows only while every client connects through the auth service, but
+for the daemons' shared login that `privateProjectsDaemon` names. So it is
 refused, as a `core.InputError` naming `privateProjects`, without `authCallout`
 (`privateProjects: a project can be private only while the server admits each client through the
 auth service, and the authorization has no callout`); beside a `sessionUser`
 (`privateProjects: sessionUser "<name>" is noAuthUser: a client presenting no credential would
 become it while a project is private`); beside any entry of `users` but the service's
-(`privateProjects: users[<i>] "<name>": a stored client seed while a project is private`); beside
+(`privateProjects: users[<i>] "<name>": a stored client seed while a project is private`), but for
+the one that `privateProjectsDaemon` names ([The daemons' shared login](#the-daemons-shared-login)); beside
 the hub's own session listener with a seed (`listener`, or `gcp:ClusteredNatsHub`'s
 `tailnet.listener`), whose user connects by a stored seed (`privateProjects: listener "<machine id>": a stored client
 seed while a project is private; …`, the machine id being `gcp:NatsHub`'s `hostname`); beside a
@@ -575,13 +578,13 @@ authorization request. The auth service does not read it yet: its private-hub ad
 work, is to admit Dispatch's hub-admission proof only on a request that carries it, and there to
 admit a listener only in required privacy mode. A change that brings
 the hub to what `privateProjects` demands (the callout, no session user, no client user beside the
-auth service's) reaches a running server only when that server restarts: it changes `auth_callout`,
+auth service's but the one that `privateProjectsDaemon` names) reaches a running server only when that server restarts: it changes `auth_callout`,
 its `auth_users` or `no_auth_user`, and nats-server 2.15.4 refuses that whole reload, the tag that
 comes with it included (`server/reload.go:2639-2650`, `:2680-2689`). On `gcp:ClusteredNatsHub`
 each pod takes such a change as the pod roll restarts that pod (below), and until then it keeps
 its old `no_auth_user`, seeded users and tags.
 The tag alone arrives sooner. When it is the only change in `auth.conf`, as when `privateProjects`
-is set or removed on a hub that already has the callout and the auth service's user alone, the
+is set or removed on a hub that already has the callout and no user that `privateProjects` refuses, the
 reloader's reload adds it to (or removes it from) a pod before the roll restarts that pod, and that
 reload closes each client the auth service admitted to that pod, since nats-server 2.15.4 closes
 every callout connection on a reload that changes the server tags, and each reconnects through the
@@ -605,11 +608,70 @@ untagged lines (each pod's `envoy-infra.sjawhar.dev/auth-callout` annotation is 
 hash), so that no pod carries the tag while 8222 is open, the order the chart keeps when the tag
 comes.
 
+#### The daemons' shared login
+
+Legion daemons that still share one login connect with one key of the hub's file, past the auth service.
+So that a project can turn private before that key is gone, `gcp:ClusteredNatsHub` takes the optional input `privateProjectsDaemon`: the `name` of one entry of `users`, which may then stand beside the auth service's user while `privateProjects` is on.
+`gcp:NatsHub` and the `aws:` components have no such input.
+
+**This user reads every message of the hub's log and every answer that the server sends to a client on `_INBOX.>`, those of private projects too.**
+Whoever holds its seed can do this, so set the input only where the person who answers for the private projects accepts it.
+
+The input is an exception for one login and one time: take the user out of `users` and the input out in the same apply, once no daemon signs in with that key.
+The preview refuses the input when no user with a key has that name, so the exception cannot outlive the login.
+
+The other conditions of `privateProjects` stay.
+The preview also refuses these, as a `core.InputError`:
+
+- Each further user, naming `privateProjects`: also an older key of the same daemons.
+  So a new key replaces the old one in one apply, and does not stand beside it.
+
+- The auth service's own user as the named one, naming `privateProjectsDaemon`.
+
+- `privateProjectsDaemon` without `privateProjects`.
+
+- A named user with a right that a daemon does not have, naming the entry (`privateProjectsDaemon "<name>": <publish|subscribe>.allow[<i>] "<entry>" is no right of a daemon: …`).
+  Each entry of `publish.allow` has to be one that `DaemonPermissions()` may publish ([Permission sets](../README.md#permission-sets)), or the delete of one project's earlier reader by its full name, `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server`.
+  Each entry of `subscribe.allow` has to be one that `DaemonPermissions()` may hear, or `notifications.dispatch.engine.>`.
+  The comparison takes the rights of the release that renders, so a release that takes a right from `DaemonPermissions()` refuses a login that still holds it.
+
+The user may be one of `daemon: true` or one of `permissions`.
+The component adds no deny to a `permissions` user and does not judge here which ones it lacks: a missing one lets this login pull another program's messages.
+
+The input changes no byte of `auth.conf` by itself: the file is that of the same hub without `privateProjects`, with the server tag added.
+On a hub with a `loginLevel` or an account layout, the entry `envoy-file` changes with the tag, since it holds a digest of the file.
+
+### The cut of a connection
+
+The hub closes a connection when its login ends, 10 to 15 minutes after it began.
+A login of the operator or of the broker's own `connection-cut` entry lasts one minute at most where the broker could not read whether its pod or account has ended.
+To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account (`natsgrant.ConnectionCut`).
+A right ends when a session's mail path changes or gets a new link, and when the operator ends a pod of a service or a Google service account's tokens with `POST /v1/nats/ends`.
+The broker's guide says how to send that, what stays stored, and what to alert on: "The cut of a connection whose right has ended" in `docs/site/src/content/docs/broker/operate.md`.
+It needs two settings of the broker, and the broker refuses to start with one of them alone:
+
+- A `connection-cut` entry in `BROKER_NATS_SERVICES` for each service account that the broker runs under.
+
+- `BROKER_NATS_SERVER_NAMES`, the name of every server of this one hub, parted by commas, each as the server reports its `server_name`.
+  On `gcp:ClusteredNatsHub` these are the pods' names, `<n>-0,<n>-1,<n>-2`, and on `gcp:NatsHub` the hub's `hostname`.
+  Change the names in the same step as the servers: while the setting lacks a server that answers, or names one that is gone, no end counts as done, and `broker_nats_cut_overdue_total` rises once at each.
+
+The broker also needs its own pod's token for the audience of `BROKER_NATS_K8S_AUDIENCE` in the file that `NATS_SERVICE_TOKEN_FILE` names.
+
+While the writer hold is held the auth service refuses each new login of this kind.
+A connection that a broker already has goes on cutting until its login ends, 15 minutes later at most.
+After that nothing is cut, and an end stays open: `broker_nats_cut_overdue_total` counts it as `server_silent`.
+The brokers sign in again within a few seconds after the release, also where they had no connection left.
+
+The hub's `authorization` timeout has to stay at 2 seconds or less, the server's default and what the render leaves.
+A sign-in can take twice that time, and the cut waits 5 seconds after it finds an end for a sign-in that was judged just before it.
+
 ### The login's own database
 
 The auth service decides a login at the hub by tables of its own: the row of the writer hold with
 its log, records and cutovers, the mail path of each session with its changes and kept refusals, the
-list of projects of each session on `native`, and the key of the connections' labels.
+list of projects of each session on `native`, the key of the connections' labels, and the ended pods,
+accounts and paths whose connections are cut.
 `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that they stand in. Unset, they stand
 in the broker's own database, and rows that are there stay.
 
@@ -618,7 +680,16 @@ in the broker's own database, and rows that are there stay.
   that name with the letters `a` to `z`, digits and `_` alone: a start refuses each other name,
   since Postgres reads `Login` as `login`. The broker makes the tables at its start, so its user
   needs the right to create tables there. The startup message of each connection names
-  `search_path` and `default_transaction_isolation`. A pooler on the way has to pass both.
+  `search_path` and `default_transaction_isolation`. The pools that serve logins also name
+  `enable_seqscan`, with `off`. A pooler on the way has to pass all three.
+- **A pooler that refuses `enable_seqscan`** lets no session in at the hub, and with
+  `BROKER_NATS_HOLD_READ=true` nobody but the operator. The start still logs `the NATS login's database`
+  with `state` `ready`, but not where the address is unset. Before that line stands the warning
+  `the NATS login's database: connections without the statements of a login`, with the pooler's own
+  error. PgBouncer's is `unsupported startup parameter: enable_seqscan`. Name the setting in its
+  `ignore_startup_parameters`.
+  PgBouncer then drops it and sessions get in, but a sign-in can read whole tables by a plan from the
+  time when they were nearly empty.
 - **A dead connection** gives up its place in the broker when a login on it gets no answer: within 2
   seconds where nobody answers at the database's address, and else within 15, as behind a proxy to
   the database that runs beside the broker. One that nobody
@@ -633,7 +704,8 @@ in the broker's own database, and rows that are there stay.
   up a connection that does not answer for 5 seconds, and the next one takes a new connection. A copy
   that starts in that time waits first, as the next points say.
 - **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
-  `path`, `project_list` or `label_key` is the login's own database, and under `token` the broker's.
+  `path`, `project_list`, `label_key` or `end` is the login's own database, and under `token` the
+  broker's.
 - **Where a release changes these tables**, or makes them at the first start with a database, the
   copies that serve go on letting everybody in. The new copy sends each change to the server as one
   query, with its record and its commit, so no table stays locked while the server waits for a
@@ -761,7 +833,7 @@ Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` 
 | Request | What it does |
 | --- | --- |
 | `PUT /v1/nats/sessions/{session}/path` with `{"transfer": "<id>", "from": "legacy", "to": "native", "after": "<link>"}`, or the other way round | Moves the session. `transfer` is the move's id, 32 lower-case hex characters. `after` is the `link` of the stored path, 64 lower-case hex characters, as the move read it at its start. The same request again gets the first change again and changes nothing |
-| The same with `{"from": "any", "to": "<the present path>", "after": "<the present link>"}` | Gives the path a new `link` and changes nothing else. The operator's alone, and not with `restore`. A session without a path gets `no_path` |
+| The same with `{"from": "any", "to": "<the present path>", "after": "<the present link>"}` | Gives the path a new `link`. Where [the cut](#the-cut-of-a-connection) is on, the connections by the old one end within 10 seconds. The operator's alone, and not with `restore`. A session without a path gets `no_path` |
 | The same with `{"from": "none", "to": "legacy"}` | Stores `legacy` for a session that has no path. A session with one keeps it |
 | The same with `{"from": "any", "to": "<path>", "transfer": "<id>", "place": <number>}`, or without the last two | Sets the path whatever is stored. The operator's alone, and only with `restore` |
 | `GET /v1/nats/sessions/{session}/path` | The path, its `link`, what the program can run (`program_paths`, which holds both for an actor, a session that acts for others), whether the stack offers `native` to this session (`offered`), and each change |
@@ -769,7 +841,9 @@ Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` 
 
 The answer to a move names `from_path_ends`: 12 minutes after the change, no login from before it is
 left. Do not compare that time with another clock. Send the same request again until
-`from_path_ended` is `true`.
+`from_path_ended` is `true`. Where [the cut](#the-cut-of-a-connection) is on, that comes as soon as each
+server of the hub has said that it holds no connection from before the change, about 5 to 10 seconds
+after it. While a server gives no answer, it comes at `from_path_ends` and no later.
 
 Some refusals end a move: `no_path` and `other_path`, and, while the move has made no change yet,
 `program_too_old` and `not_offered`. The broker keeps them, so each later request of the session with
@@ -787,7 +861,8 @@ request shows the `link` of the change that it repeats, never the present one.
 
 **Give a session's path a new link** when the record of its move is lost and a new record is to be
 written. From then on each older request for the session is late, also one whose `transfer` nobody knows
-any more. A signed-in session notices nothing, and its token stays good.
+any more. The session's token stays good. Where the cut is on, a connection that is signed in ends within
+10 seconds, and the session signs in again with the same token. Elsewhere it notices nothing.
 
 1. Read `path` and `link` with `GET /v1/nats/sessions/{session}/path`. A session whose `path` is `none`
    has no link, and each request to move it is refused with `no_path`.
@@ -805,7 +880,18 @@ list. A sign-in at the hub stores it, and the same list always gets in again. A 
 that brings another list is refused with `path_another_list` in
 `broker_nats_callout_decisions_total`, and the connection that runs goes on. The other list gets in
 once the last login with the first one is over, at most 12 minutes after that login began, with the
-token that the program holds. Until then the token's answer says `another_list` and which of
+token that the program holds.
+
+Where the cut is on (`BROKER_NATS_SERVER_NAMES`), it gets in sooner when no connection of the session is
+left, so an agent that is started again with another list is back within 20 seconds. The refused sign-in
+asks the auth service to look. That asks each server two times for the session's connections, at once
+and at least 5 seconds later, and ends none of them. The next try is let in if every server has said
+both times that it holds none, and if no sign-in took the first list meanwhile. A server that shows a
+connection, or such a sign-in, ends the look, and the next refused try starts a new one. A server that
+gives no answer is asked again, and until it answers the 12 minutes stay. Once the other list is in, a
+sign-in with the first one is refused.
+
+While a list is refused, the token's answer says `another_list` and which of
 `projects`, `access` and `identity` differ, and names no project. The token still works for Dispatch
 and for secrets.
 
@@ -891,9 +977,11 @@ labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record b
 are a keyed hash of the record's id, for a `person` the address in lower case. The key belongs to
 the login's database (`connection_label_key`), so a label tells an outsider nothing and differs from
 stack to stack. An operator that signs in before the broker has read that key carries no label.
+A connection of the operator, a session or a service without a label is cut with the first right that ends, whoever's it is, since nothing tells whose the connection is.
+Its program signs in again at once, but a running `envoy-infra` command stops with an error: start it again.
 
 The `path` label is made from the path's `link`. So after a new link a connection from before carries the
-old label until its login ends, 10 minutes at most. Find the connections of a session after a move by the
+old label until it ends: within 10 seconds where the cut is on, and else with its login, 10 minutes at most. Find the connections of a session after a move by the
 session's name, `session/<session>` as `authorized_user` in the hub's list, and not by that label.
 
 ## The hub's listener
@@ -1476,6 +1564,14 @@ publish `private.*.notifications.dispatch.record.>` to `DispatchPermissions` alo
 rendered user of every hub with a `dispatchMachineId` user and replaces such a hub's VM once, with
 the outage below, and a hub without one keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)).
+
+The release that grants the listeners their account replies adds the subscribe
+`_INBOX_envoy.listener.<machine id>.<word>.>` (`natsgrant.ListenerAccountReplyPrefix`) for each
+store account's word to `ListenerPermissions`, and so to `ListenerHostPermissions` and
+`WebhookListenerHostPermissions`, and to `DispatchPermissions`; it changes the rendered users of
+every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user and replaces such a
+hub's VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub
+reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -1606,7 +1702,7 @@ The upgrade:
 
 Take the auth service's release first, then the hub's pin: the hub's roll then restarts every pod after the auth service answers with the denies.
 Where the hub's pin moved first, run a rollout restart of the hub's pods once the auth service's rollout has ended, `kubectl -n <namespace> rollout restart statefulset/<n>`.
-`envoy-infra barrier-read` requires a fresh census showing every declared server at the needed login level, no old client outside a held hold, and the hub's deny-render revision (`envoy-infra barrier-read` and `step-read`).
+`envoy-infra barrier-read` requires a fresh census showing every declared server at the needed login level, that level or a higher one in the hub's own `auth.conf`, no old client outside a held hold, and the hub's deny-render revision (`envoy-infra barrier-read` and `step-read`).
 
 The same release adds Dispatch's two reads of the control store, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, to `natsgrant.Dispatch`, and so to `DispatchPermissions` and the auth service's `dispatch` kind.
 They are allows with no deny beside them, so they change no deny digest: a clustered hub takes them for a `dispatchMachineId` user by a reload, and they add no roll to the one above.
@@ -2110,8 +2206,8 @@ that render, its callout clients reconnecting through the auth service; a change
 account, no step and no held marker: the step rides the callout annotation (above) and the held
 marker its own (below), so a step's render, which moves the users into accounts, or the held marker
 alone leaves it unchanged. `envoy-infra barrier-read` holds every pod to the template
-of the StatefulSet's update revision, and that template to this digest of the `auth.conf` the
-ConfigMap holds (`envoy-infra barrier-read` and `step-read`).
+of the StatefulSet's update revision, and that template to this digest of the `auth.conf` that the
+StatefulSet mounts (`envoy-infra barrier-read` and `step-read`).
 
 The held render is the fifth exception. The hub writes the annotation
 `envoy-infra.sjawhar.dev/held-render` only on a render whose `auth.conf` holds the held render's
@@ -2151,7 +2247,7 @@ A change of the input restarts the hub's pods one at a time ([A reload, not a re
 ### The account layout
 
 `accountLayout` names the layout step the hub's `auth.conf` declares.
-Unset, the hub renders one account's users with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names; only the hold census's user sits apart, in `$SYS`, and only while the writer hold is held.
+Unset, the hub renders one account's users with no step tag, and the auth service places every client in the account `BROKER_NATS_ACCOUNT` names; only two users sit apart, in `$SYS`: the hold census's, only while the writer hold is held, and `connection-cut`, only while it is not.
 `first-hold` and `containment` each render that step's accounts block, in place of the users' block, from the step's declaration in `packages/envoy/natslayout`: each account under a comment saying why it stands apart, with its JetStream, its exports and its imports, the hub's static users in the callout's account `CLIENTS`, the `auth_callout` block naming `account: "CLIENTS"`, and after the ping lines the server tag `envoy-layout-<step>`, in one `server_tags` line beside `envoy-private-projects` with `privateProjects`.
 nats-server copies the tag into each authorization request, and the auth service places each client where that server's step places it, so while a hub rolls from one step to the next, each server's connections follow its own step (the broker's settings, "The Envoy hub's NATS auth service").
 A step needs `authCallout`, since it places every client the callout admits.
@@ -2176,7 +2272,7 @@ The deliveries cross through the inbox prefixes that the account holding the con
 At the first hold `JETSTREAM` exports each inbox root whole: `_INBOX.>`, the reply root's `_INBOX_envoy.>`, and `_INBOX_envoy_edge_<machine id>.>` for each edge listener.
 At the containment cut each inbox export carries the exporting account's word: `notifications` for `JETSTREAM`, and the account's name in lower case for every other.
 `JETSTREAM` exports `_INBOX.notifications.>`, `_INBOX_envoy.notifications.>` and `_INBOX_envoy_edge_<machine id>.notifications.>`.
-Every store account exports the listeners' prefix under its word, `_INBOX_envoy.listener.<listener id>.<word>.>`.
+Every store account exports the listeners' prefix under its word, `_INBOX_envoy.listener.<listener id>.<word>.>`, which a listener's, the webhook listener's and Dispatch's own user each subscribe for their own machine id alone.
 Each store account that holds a stream an edge listener creates consumers on exports that listener's inbox prefix under its word, `_INBOX_envoy_edge_<machine id>.<word>.>`: `JETSTREAM` for the notification stream, and `LEGACY`, `ROLECLAIMS` and `CISTATE` for the buckets the edge listener watches.
 `CISTATE` and `REDELIVERY` also export nats.go's root under their word, `_INBOX.<word>.>`, for the clients of that root that watch their buckets, each through an ordered push consumer: envoy-dispatch's watches of the CI state, merge-state and webhook redelivery buckets, and the watch of `envoy_private_projects` that a listing of Dispatch's writer or of a listener other than an edge listener makes where the stream's leader cannot read a key.
 `LEGACY` and `ROLECLAIMS` export no default-root prefix: their buckets' only watchers are the listeners and edge listeners, which at the cut watch under their own prefixes.

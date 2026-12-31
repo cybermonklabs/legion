@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
@@ -91,7 +92,7 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 
 	for table, want := range map[string]int{
 		"nats_hold": 1, "nats_hold_log": 3, "connection_label_key": 1,
-		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_login_schema_migrations": 3,
+		"session_paths": 1, "session_path_changes": 1, "session_path_refusals": 1, "session_lists": 1, "nats_cuts": 1, "nats_login_schema_migrations": 5,
 	} {
 		if got := rowsOf(t, login, table); got != want {
 			t.Errorf("the login's database holds %d rows of %s, want %d", got, table, want)
@@ -259,7 +260,7 @@ func TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong(t *testing.T) {
 			testwait.Receive(t, "the first connection to the login's database to go silent", first.process)
 			if row.poolsOpenBeforeThem {
 				testwait.Until(t, "the paths' pool to be refused the statements on its 8 connections, since no table is made", func() (refused int, all bool) {
-					refused = countRows(t, watch, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and query ~ 'session_(paths|lists)'`)
+					refused = countRows(t, watch, `select count(*) from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and query ~ 'session_(paths|lists)|nats_cuts'`)
 					return refused, refused == 8
 				})
 				if _, err := watch.Exec(t.Context(), `select pg_advisory_unlock($1)`, migrationsLock); err != nil {
@@ -435,7 +436,7 @@ func slowAtASignInsTables(wait time.Duration) func(ctx context.Context, client, 
 			if err != nil {
 				return
 			}
-			if !slowed && (bytes.Contains(sent[:n], []byte("session_paths")) || bytes.Contains(sent[:n], []byte("nats_hold"))) {
+			if !slowed && (bytes.Contains(sent[:n], []byte("session_paths")) || bytes.Contains(sent[:n], []byte("nats_hold")) || bytes.Contains(sent[:n], []byte("nats_ended"))) {
 				slowed = true
 				if clock.Real().Sleep(ctx, wait) != nil {
 					return
@@ -541,9 +542,12 @@ func preparedBy(t *testing.T, databaseURL string, ready func(schema string) func
 
 func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 	t.Parallel()
-	type opened struct{ paths, holds int }
+	type opened struct{ paths, holds, ends int }
 	readsTheHold := func(schema string) func(context.Context, *pgx.Conn) error {
 		return natshold.Store{Schema: schema}.PrepareRead
+	}
+	readsTheEnds := func(schema string) func(context.Context, *pgx.Conn) error {
+		return ends.Store{Schema: schema}.PrepareIsEnded
 	}
 	_, holdPublic := holdKeyText(t)
 	sizes := []string{"BROKER_NATS_PATH_POOL_SIZE=3", "BROKER_NATS_HOLD_POOL_SIZE=4"}
@@ -553,10 +557,10 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 		s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
 		s.start(t, slices.Concat(sizes, []string{offersNative, config.NATSLoginDatabaseVariable + "=" + prepared.relay(t, loginURL),
 			"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic}))
-		ofASignIn, ofTheHold := preparedBy(t, loginURL, preparesASignIn), preparedBy(t, loginURL, readsTheHold)
-		testwait.Until(t, "the pools to have the 3 and 4 connections of their settings before a sign-in", func() (opened, bool) {
-			now := opened{prepared.connections(hasEach(ofASignIn)), prepared.connections(hasEach(ofTheHold))}
-			return now, now == opened{3, 4}
+		ofASignIn, ofTheHold, ofTheEnds := preparedBy(t, loginURL, preparesASignIn), preparedBy(t, loginURL, readsTheHold), preparedBy(t, loginURL, readsTheEnds)
+		testwait.Until(t, "the pools to have the 3 and 4 connections of their settings before a sign-in, and none for the ended pods where no connection is cut", func() (opened, bool) {
+			now := opened{prepared.connections(hasEach(ofASignIn)), prepared.connections(hasEach(ofTheHold)), prepared.connections(hasEach(ofTheEnds))}
+			return now, now == opened{3, 4, 0}
 		})
 	})
 	const opening = 2 * time.Second
@@ -573,19 +577,23 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			tablesURL := storetest.DatabaseURL(t)
-			slowToOpen, _ := storetest.Relay(t, tablesURL, "disable", tables.slow)
+			tablesURL, prepared := storetest.DatabaseURL(t), &preparedStatements{}
+			slowToOpen, _ := storetest.Relay(t, prepared.relay(t, tablesURL), "disable", tables.slow)
 			holdKey, holdPublic := holdKeyText(t)
-			settings := func(tablesURL string) []string {
-				return []string{offersNative, startsOnNative, tables.setting + "=" + tablesURL,
-					"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic}
-			}
 			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+			cuts := s.cuts(t)
+			settings := func(tablesURL string) []string {
+				return slices.Concat(cuts, []string{offersNative, startsOnNative, tables.setting + "=" + tablesURL,
+					"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic})
+			}
 			s.start(t, settings(tablesURL))
 			s.holdWriters(t, holdKey)
 			p := s.session(t, "ses_first")
 
 			s.start(t, settings(slowToOpen))
+			if readEnds := prepared.connections(hasEach(preparedBy(t, tablesURL, readsTheEnds))); readEnds != endsPoolSize {
+				t.Errorf("a copy that serves has %d open connections for the read of the ended pods and accounts, want all %d, on a database that opens a connection in %s", readEnds, endsPoolSize, opening)
+			}
 			if !s.operatorMayWrite(t) {
 				t.Errorf("the operator who signs in first after a start has no right to write at the hub during a stop, on a database that opens a connection in %s", opening)
 			}
@@ -607,12 +615,20 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 				return deleting, deleting > 0
 			})
 			testwait.Pause(time.Second)
-			pools := opened{prepared.connections(hasEach(preparedBy(t, s.databaseURL, preparesASignIn))), prepared.connections(hasEach(preparedBy(t, s.databaseURL, readsTheHold)))}
+			pools := opened{prepared.connections(hasEach(preparedBy(t, s.databaseURL, preparesASignIn))), prepared.connections(hasEach(preparedBy(t, s.databaseURL, readsTheHold))),
+				prepared.connections(hasEach(preparedBy(t, s.databaseURL, readsTheEnds)))}
 			if deleting := prepared.connections(deletesPathsOrLists); pools != (opened{}) || deleting > 2 {
-				t.Errorf("a copy that serves no hub keeps %d connections for a sign-in and %d for the hold, and deletes old paths and lists on %d, want none, none and at most two", pools.paths, pools.holds, deleting)
+				t.Errorf("a copy that serves no hub keeps %d connections for a sign-in, %d for the hold and %d for the ended pods, and deletes old paths and lists on %d, want none, none, none and at most two", pools.paths, pools.holds, pools.ends, deleting)
 			}
 		})
 	}
+}
+
+// cuts is the settings of a copy that also ends connections at the hub, for which it opens a pool of its own.
+func (s *pathStand) cuts(t *testing.T) []string {
+	t.Helper()
+	return []string{operatorAndDaemon + " connection-cut/-/*=" + cutBroker, "BROKER_NATS_SERVER_NAMES=example-hub-0",
+		natscred.ServiceTokenFileEnvVar + "=" + writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n"))}
 }
 
 const namesPrograms = "BROKER_NATS_NATIVE_INSTALL=" + pathInstall

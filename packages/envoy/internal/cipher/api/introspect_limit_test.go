@@ -56,6 +56,7 @@ func bucketIsolationRows() []bucketIsolationRow {
 		{method: "DELETE", pattern: "/v1/nats-hold/records"},
 		{method: "PUT", pattern: "/v1/nats-hold/cutover", body: `{}`},
 		{method: "GET", pattern: "/v1/nats-hold/cutover"},
+		{method: "POST", pattern: "/v1/nats/ends", body: `{}`},
 		{method: "GET", pattern: "/v1/nats/sessions/{session}/path"},
 		{method: "PUT", pattern: "/v1/nats/sessions/{session}/path", body: `{}`},
 		{method: "GET", pattern: "/v1/nats/sessions"},
