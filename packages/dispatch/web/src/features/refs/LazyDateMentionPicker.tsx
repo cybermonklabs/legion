@@ -36,7 +36,6 @@ export function LazyDateMentionPicker({
       abort.abort();
       closePending(restore);
     };
-    focus?.addEventListener("blur", () => dismiss(false), { signal: abort.signal });
     ownerDocument.addEventListener(
       "keydown",
       (event) => {
@@ -55,8 +54,7 @@ export function LazyDateMentionPicker({
       ({ DateMentionPicker }) => {
         loadedPicker = DateMentionPicker;
         if (abort.signal.aborted) return;
-        if (keepFocus || ownsFocus()) setPicker(() => DateMentionPicker);
-        else dismiss(false);
+        setPicker(() => DateMentionPicker);
       },
       () => {
         if (!abort.signal.aborted) dismiss(ownsFocus());
@@ -64,5 +62,5 @@ export function LazyDateMentionPicker({
     );
     return () => abort.abort();
   }, [Picker, request]);
-  return Picker === undefined ? null : <Picker request={request} onClose={onClose} />;
+  return Picker === undefined ? null : <Picker request={{ ...request, keepFocus: true }} onClose={onClose} />;
 }
