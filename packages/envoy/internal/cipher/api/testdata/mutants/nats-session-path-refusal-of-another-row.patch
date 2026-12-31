@@ -3,9 +3,9 @@
 # must fail: TestEachRefusalOfASessionsPathHasItsStatusAndError/change_open
 --- a/packages/envoy/internal/cipher/api/handlers_session_path.go
 +++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
-@@ -344,7 +344,7 @@
+@@ -315,7 +315,7 @@
  	case sessionpath.RefusedOtherPath:
- 		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedOtherPath, why(`the session is on another path than "from"`), refused.Changed)
+ 		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedOtherPath, why(refused.Why), refused.Changed)
  	case sessionpath.RefusedChangeOpen:
 -		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedChangeOpen, "another move changed the session's path, and from_path_ended is still false: send the request again later", refused.Changed)
 +		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedOtherPath, "another move changed the session's path, and from_path_ended is still false: send the request again later", refused.Changed)

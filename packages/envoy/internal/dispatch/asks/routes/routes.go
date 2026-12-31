@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/draftstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -38,8 +39,16 @@ type Kit interface {
 	Caller(r *http.Request) (Caller, error)
 	// Person is the person whom the caller acts for, with their credential.
 	Person(r *http.Request) (model.Actor, error)
-	// Writer is who writes. supplied is whom the body names.
-	Writer(r *http.Request, supplied *model.Actor) (model.Actor, error)
+	// Writer is who writes, and the session to charge where the route goes on as them. It charges and
+	// records nothing, since a route may act as the caller's person instead. supplied is whom the body names.
+	Writer(r *http.Request, supplied *model.Actor) (writer model.Actor, session string, err error)
+	// ChargeWriter charges the request's database time to the session that Writer returned for supplied,
+	// and records that this session is in use.
+	ChargeWriter(r *http.Request, session string, supplied *model.Actor) error
+	// ChargeActing does both for a session that the caller's person acts through, once MayNameSession
+	// has let them name it.
+	ChargeActing(r *http.Request, session string) error
+	UnderReader(r *http.Request) (model.Actor, error)
 	// MayNameSession refuses a session that person names and that acts for somebody else.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 	// Viewer is what the caller may see.
@@ -71,6 +80,10 @@ type Kit interface {
 	// RunRewrite records that a person asked for a rewording on a route, and starts the model where
 	// a run began.
 	RunRewrite(ctx context.Context, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model)
+
+	// Stream is the request and the source that answer r with a stream of what read finds. The time
+	// that r spent on who its caller is ends there, and the source fails once r's credential has ended.
+	Stream(r *http.Request, read draftstream.Source) (*http.Request, draftstream.Source)
 }
 
 // Caller is who sent a request. Credential is not nil: a caller without one holds nothing.
@@ -78,6 +91,9 @@ type Caller struct {
 	Actor      model.Actor
 	Human      bool
 	Credential *model.Credential
+	// SessionParameter is the session that the request's session parameter names, or "". Nothing
+	// proves it.
+	SessionParameter string
 }
 
 func (h *Routes) refuse(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
@@ -107,11 +123,32 @@ func (h *Routes) person(w http.ResponseWriter, r *http.Request) (model.Actor, bo
 }
 
 func (h *Routes) actingSession(w http.ResponseWriter, r *http.Request, person model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, err := apiform.ActingSession(r.Context(), person, supplied, h.Kit.MayNameSession)
+	acting, session, err := apiform.ActingSession(r.Context(), person, supplied, h.Kit.MayNameSession)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, false
 	}
-	return acting, err == nil
+	if session != "" {
+		if err := h.Kit.ChargeActing(r, session); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return model.Actor{}, false
+		}
+	}
+	return acting, true
+}
+
+// chargeUnchanged charges a write that changes nothing to the session that its body names, or refuses it
+// where person may not name that session.
+func (h *Routes) chargeUnchanged(w http.ResponseWriter, r *http.Request, person model.Actor, supplied *model.Actor) bool {
+	named, err := apiform.UnchangedActingSession(r.Context(), person, supplied, h.Kit.MayNameSession)
+	if err == nil && named != "" {
+		err = h.Kit.ChargeActing(r, named)
+	}
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return false
+	}
+	return true
 }
 
 func (h *Routes) personWithAgent(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
@@ -122,12 +159,33 @@ func (h *Routes) personWithAgent(w http.ResponseWriter, r *http.Request, supplie
 	return h.actingSession(w, r, person, supplied)
 }
 
-func (h *Routes) writer(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
-	writer, err := h.Kit.Writer(r, supplied)
+// writerOrPerson is who writes, for a route that can go on as the caller's person instead. It charges the
+// writer's session, except where the caller is a person whose session parameter names another one: a
+// route that goes on as the writer then charges session itself. A second charge of the same session
+// changes nothing, so such a route need not know whether the first was made.
+func (h *Routes) writerOrPerson(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (writer model.Actor, session string, ok bool) {
+	writer, session, err := h.Kit.Writer(r, supplied)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, "", false
 	}
-	return writer, err == nil
+	caller, ok := h.caller(w, r)
+	if !ok {
+		return model.Actor{}, "", false
+	}
+	switch {
+	case !caller.Credential.IsPerson() || caller.SessionParameter == "":
+		err = h.Kit.ChargeWriter(r, session, supplied)
+	case caller.SessionParameter == session:
+		if err = h.Kit.ChargeWriter(r, session, supplied); err == nil {
+			err = h.Kit.ChargeActing(r, caller.SessionParameter)
+		}
+	}
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, "", false
+	}
+	return writer, session, true
 }
 
 func (h *Routes) refusePersonPod(w http.ResponseWriter, r *http.Request, decision string) bool {
@@ -141,6 +199,13 @@ func (h *Routes) refusePersonPod(w http.ResponseWriter, r *http.Request, decisio
 	}
 	return false
 }
+
+// The decisions that RefusePersonPod names.
+const (
+	ToAnswer  = "an answer"
+	ToDecline = "a decline"
+	ToHandOn  = "handing the ask to another person"
+)
 
 // RefusePersonPod refuses a person's own decision, which decision names, to the credential of a person's
 // pod. credential may be nil.
@@ -175,7 +240,7 @@ func (h *Routes) decode(w http.ResponseWriter, r *http.Request, input any) bool 
 }
 
 func (h *Routes) shaped(r *http.Request, ask asks.Ask) displaymodel.ShapedAsk {
-	return texttrees.NewShapedAsk(ask, texttrees.Wanted(r))
+	return texttrees.NewShapedAsk(ask.Wire(), texttrees.Wanted(r))
 }
 
 func textOf(text *string) string {

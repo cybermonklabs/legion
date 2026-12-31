@@ -55,7 +55,8 @@ const (
 	// webhook's failed deliveries (internal/dispatch/redeliver), for GitHub's three-day horizon.
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
 	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
-	// at the one-hour gone horizon by the bucket's age. No program of this module opens it.
+	// at the one-hour gone horizon by the bucket's age. The listener and the read service of session
+	// heartbeats (cmd/catchup) write it.
 	PresenceBucket = "envoy_presence"
 )
 
@@ -271,6 +272,11 @@ func Declared() []Store {
 			Stream: presenceStream(),
 			Owner:  "dispatch://INFRA-7053",
 			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
+		},
+		{
+			Stream: waitingItemsStream(),
+			Owner:  "dispatch://INFRA-10021",
+			Source: "WaitingItemsBucket's comment; the byte limit is about three days of everything that the notification stream takes, at the 16,823 bytes a second of deploy/README.md, Waiting-items store",
 		},
 		{
 			Stream: &nats.StreamConfig{

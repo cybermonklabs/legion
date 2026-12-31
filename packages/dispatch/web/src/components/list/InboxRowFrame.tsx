@@ -59,8 +59,7 @@ export function InboxRowShell({
       aria-current={selected ? "true" : undefined}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className={`group rounded-xl ${listFocusRing} ${selected ? surfaceMutedBg : ""}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
+      className={`group rounded-lg ${listFocusRing} ${selected ? surfaceMutedBg : ""}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}
@@ -148,8 +147,7 @@ export function ShortRowFrame({
       section={section}
       selected={selected}
     >
-      {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently */}
-      <div className={`flex flex-col py-1.5 ${text == null ? "gap-0.5" : "gap-1"}`}>
+      <div className="flex flex-col gap-1 py-1">
         <div className="flex items-center gap-2" data-inbox-row-head="">
           {children("check")}
           {children("kind")}

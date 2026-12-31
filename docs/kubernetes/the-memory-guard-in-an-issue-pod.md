@@ -29,7 +29,8 @@ Where `session_database.writer_audience` is set, the controller's launcher runs 
 A microVM issue pod's launcher runs no guard: the pod's own kernel stops one process rather than the whole pod, and the launcher runs the guest watch in the guard's place ([Memory in a microVM pod](memory-in-a-microvm-pod.md#memory-in-a-microvm-pod)).
 
 **What it reads.**
-Each interval, `interval_milliseconds` (100 ms by default), the guard reads two files: `AnonPages` of `/proc/meminfo`, the pod's anonymous memory, which is its reading, and the cgroup's `memory.limit_in_bytes`, the container's limit.
+At each reading the guard reads two files: `AnonPages` of `/proc/meminfo`, the pod's anonymous memory, which is its reading, and the cgroup's `memory.limit_in_bytes`, the container's limit.
+It takes a reading each interval, `interval_milliseconds` (100 ms by default), and less often far below the mark ("The wait between two readings", below).
 Each of the two reads took 0.025 to 0.044 ms at the median in the read-cost Job of dispatch://INFRA-3557/artifact/wc-gvisor-jobs-md (`infra-3557-19g-readcost-fbf6z`, 2026-11-14).
 A read of `AnonPages` can take longer than the interval where processes allocate memory:
 in INFRA's controller pod, a gVisor pod of 8 GiB, on 2026-12-27 with `AnonPages` of 2.3 to 2.4 GB, 60 reads of `/proc/meminfo` took 117 to 169 ms at the median and 497 ms at the most, while a read of the limit took 0.10 ms.
@@ -43,6 +44,55 @@ At or above the urgent share after a kill, once the processes it killed have exi
 At a reading where an issue pod's guard would give a rise up, it reads the `smaps` of every process the pod shows, on its loop, to size the agents ("What it ends where it would give a rise up", below).
 Each scan of every process for a `processes` line runs on a goroutine of its own, which no reading and no kill waits for ("The lines", below).
 Where `AnonPages` or the limit cannot be read, where the limit reads as no limit (2^62 bytes or more), where the system has no `pidfd_open`, through which the guard ends a process, or where the guard cannot list the processes of `/proc`, the guard writes one `off` line and does nothing more while the launcher runs.
+
+**The wait between two readings.**
+After each reading the guard waits one interval, `interval_milliseconds`, before the next (`nextWait`, `memoryguard.go`).
+It waits longer only while all of these hold: it is on, it waits on no kill, it has not given the rise up, and its last reading is below the band's start, 65% of the limit at an issue pod's default ("What it ends", below).
+The wait is then the time in which a rise of 11 GiB a second goes from that reading to the band's start, less one interval, but never less than the interval and never more than 1 second.
+An interval above 1 second is the wait at every reading.
+
+In a pod of 16 GiB at the defaults the band starts at 10.4 GiB, and the guard waits 755 ms after a reading of 1 GiB, 664 ms after 2 GiB, 300 ms after 6 GiB, and its interval from 8.2 GiB up.
+In the guard's test a quiet minute at 1 GiB of 16 GiB has 81 readings, where a wait of one interval gives 601.
+In a pod of 4 GiB the band starts at 2.6 GiB, and the guard waits at most 136 ms, and its interval from 0.4 GiB up, so a small pod saves little.
+It waits the whole second only after a reading 12.1 GiB or more below the band's start, so never in a pod of 16 GiB at the defaults.
+
+It waits longer there because the read of `/proc/meminfo` is nearly all that a reading below the band costs:
+one read took 12 ms in a gVisor pod that was nearly empty and about 52 ms in one with 4 GB in use, so at one read each 100 ms the launcher is in that read for a tenth to a third of the time.
+At one read a second, a read of 52 ms is 5% of the time, and a longer wait could save no more than that.
+The most it waits is 1 second also because the guard takes new settings at its next reading.
+
+The rise it reckons with is 11 GiB a second because the guard must come to the band as if it had read each interval:
+the first reading in the band comes at most one interval after the memory passes the band's start, and the readings in the band then come each interval and find what grew.
+The 1.5 GiB a second of the tester's six growers ("What it ends", below) is the pace those growers set themselves, 64 MiB each and then a sleep of a quarter of a second, and not the most a pod can do.
+The table is the record of 23 runs in one gVisor pod of 16 GiB, whose processes see 2 CPUs, on 2026-12-30.
+In each run every process mapped new anonymous memory and wrote all of it with one `memset`.
+The rate of one process is its bytes over the time of its write, and the rate of several is the bytes of all over the time from the first one's start to the last one's exit.
+
+| Processes at once | Each wrote | GiB a second, run by run |
+|---|---|---|
+| 1 | 1 GiB | 6.40, 6.77, 6.48, 6.79, 6.54, 6.35 |
+| 1 | 2 GiB | 6.41, 6.23, 6.45, 6.31, 6.64 |
+| 2 | 1 GiB | 9.66, 9.61, 9.39, 9.73, 9.99, 10.66 |
+| 4 | 512 MiB | 9.53, 10.00, 9.60, 7.60, 9.54, 10.86 |
+
+So 11 GiB a second is above each of these runs, the fastest of which rose by 10.86 GiB a second.
+They do not say how fast a pod with more CPUs can rise.
+The interval it takes off is for the time the reading itself takes and for a wait that ends late:
+where the wait is longer than the interval, it ends 1.3 seconds or more before a rise of 1.5 GiB a second comes to the band, and 0.1 seconds or more before a rise of 10.9 GiB a second does.
+A read of `/proc/meminfo` that takes longer than that ("What it reads", above) can end after the rise has passed the band's start, as it can at a wait of one interval.
+At the lowest `interval_milliseconds`, 50, the interval it takes off just does not cover a read of 52 ms.
+A rise faster than 11 GiB a second, which no run above reached, can pass the band's start before the wait ends.
+From 14 GiB a second in a pod of 16 GiB, and from 13.4 GiB a second at the least in a larger one, the first reading in the band can then come later than at a wait of one interval:
+in a pod of 16 GiB with reads of 52 ms, a rise of 15 GiB a second can be read there first at 13.5 GiB rather than at 12.7 GiB at the latest, so past the mark of 12 GiB.
+From 16.1 GiB a second in that pod the latest kill comes later too: at 17 GiB a second, at a reading of 15.3 GiB rather than 14.6 GiB.
+
+Nothing changes in the band and above it.
+A longer wait comes only after a reading below the band, where the guard keeps no size, so it puts no gap in the 300 ms window and makes no first reading at the mark late ("What it ends", below).
+
+Below the band each of these waits for the next reading, so it can come up to 1 second after it is due, or one interval where that is longer:
+new settings, the `hour` line after the hour's end, the line of a scan that ended, the start of a `kill` or `stopped` scan that waited for a running one, and the read of the counter once 5 seconds have passed since its last ("The lines", below).
+The highest and the lowest reading of an `hour` line are of the readings the guard took, so a rise and fall that fits between two of them is not in the line.
+Such a peak stayed below the band unless the memory rose by more than 11 GiB a second.
 
 **What it ends.**
 The mark is `act_percent` of the limit, 75 by default in an issue pod and 85 in the controller's pod ("The settings", below), and the band is the 10% of the limit below the mark, from 65% to 75% of the limit at an issue pod's default.
@@ -148,6 +198,7 @@ INFRA-3531's tester measured that on 2026-11-17 in gVisor pods of 4 GiB and 8 Gi
 a Python parent wrote a block of 3/8 of the limit and forked three children that only sleep, and a separate Python process then grew beside them.
 Each sleeper read larger than the grower, so the guard, which then ended the largest first, ended one sleeper at 4 GiB and two at 8 GiB, freed almost nothing and never ended the grower, and both pods ended `OOMKilled`.
 The guard reads the sizes in the band so that it knows what grew when the reading reaches the mark: the fastest rise the tester measured, six growers at once at about 1.5 GiB a second, crosses the band of a 4 GiB limit, about 410 MiB, in about 267 ms, which is two readings or more at the default interval.
+The longer wait below the band ends before that rise comes to the band ("The wait between two readings", above).
 At the first reading at or above the mark, the guard chooses by the band's sizes and the few reads below.
 It sends the selected warm-up batch or ordinary first kill before reading every size.
 After reading `/proc/meminfo`, it puts the processes in order and signals through pidfds with start-time checks.
@@ -232,7 +283,7 @@ A fork that ranks at nothing, whose parent's size covers its own, is not ended f
 Only when the decision has a process not new to the stay does the urgent sweep end members of the three sets.
 This condition uses the candidates left after unread or already-ended processes are excluded.
 Where the stay has fewer than two preceding readings, every process is new to it.
-This includes the guard's first reading and a reading that crosses the band within one interval.
+This includes the guard's first reading and a reading that crosses the band within one wait.
 There the urgent sweep adds only processes that grew over the window, none of the three sets, including processes started during the stay.
 The selected warm-up batch still ends together, but an ordinary burst without prior band readings costs one kill a reading beyond the growers.
 That holds at every reading it kills at, the first reading at or above the mark, a reading after a kill and a reading it decides on by its own sizes, but one: at the urgent reading of the wait where its reads again before the full read end a process, they take it before they read, from a process they are to read again that is not new to the stay and still runs by its `stat`, so a process whose `smaps` then cannot be read still gives it, for their kills and the full read's ("After a kill: the rise rule", below).
@@ -450,6 +501,7 @@ The ranges are 50 to 90 for `act_percent`, 1 to 50 for `floor_percent`, 1 to 60 
 `act_percent` also sets the urgent share, halfway from the mark to the limit (87.5% of the limit at 75, 92.5% at 85), at or above which a kill ends every process that grew over the window and, where the decision also holds a process it may end that is not new to the stay, every process of the three sets of the stay: grown since the stay's first kill, started during the stay and no fork with memory of its own, or new to the stay with memory of its own ("What it ends", above); the urgent share has no setting of its own, and no line prints it.
 The mapping is keyed by the kind of pod: `controller_pod` beside `issue_pods` is the block of the controller's pod ([The memory guard in the controller's pod](the-memory-guard-in-the-controllers-pod.md#the-memory-guard-in-the-controllers-pod)), and the loader refuses any other member as it refuses any other unknown key.
 Each block is settled from its own members and its own defaults, so a value under one never moves the other.
+`interval_milliseconds` is the wait between two readings in the band and above it, after a kill, after a give-up and while the guard is off, and the shortest wait below the band ("The wait between two readings", above).
 The launcher checks the settings against the same ranges on its own side but `act_percent`'s, which goes up to 95 there, so it still takes the settings a daemon of an earlier release sends; settings outside them change nothing and write one `settings refused` line.
 
 The daemon hands the settings to the guard on its answer to each role's hello (`memoryGuard` in `launcher_hello_ack`), so a change reaches a running pod at its next connection, which every daemon restart gives it, and replaces no pod.
@@ -457,7 +509,7 @@ The guard takes the settings of the newest answer of any role, and writes one `s
 It takes `agentKills` from each role's own newest answer, for that role alone ("The report and the note", below).
 Before the first answer it runs at the defaults, an act share of 75, so the pod is guarded while the daemon is away.
 Under `enabled: false` the daemon's answer carries no settings, the same answer a daemon built before the guard gives: the guard turns off with one line, and a later answer that carries settings turns it on again.
-Off, the guard still takes its readings and writes its hourly lines, and it ends nothing.
+Off, the guard still takes a reading each interval and writes its hourly lines, and it ends nothing.
 A dropped connection leaves the settings in force.
 
 **The lines.**
@@ -731,6 +783,7 @@ Read them with `kubectl logs <pod> -c roles | grep '^launcher: memory guard: cen
   The study on dispatch://INFRA-9324 infers that each of the guard's passes over every process's `smaps` took tens of seconds at that count.
 
 - It does not stop a fill faster than its margin.
+  A rise faster than 11 GiB a second can also pass the band in one wait below it, and then the guard chooses with no size from the band ("The wait between two readings", above).
   Between the mark and the point where the kernel stops the sandbox, measured at 95.5% to 99.4% of the limit in the tester's result at `bebc420b` and as low as 95.4% in an earlier run (above), the guard must take a reading at or above the mark and end the process.
   A process that crosses that margin before the guard's kill is not stopped in time: the container ends `OOMKilled` and every role's turn ends with it, as before the guard.
   Where several processes cross it together, the guard ends one of them a reading below the urgent share, and at or above it every one that grew over the window, or, after a kill, grew since that kill, or is of the three sets of the stay at that reading on the condition "What it ends" above states for them ("After a kill: the rise rule", above), so near the limit a burst of growers costs one reading and not one each.

@@ -59,6 +59,8 @@ func (s *steps) String() string { return strings.Join(s.order(), " -> ") }
 
 func orderingLog() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
+func noLateWrites(context.Context) error { return nil }
+
 const bootListenWait = 30 * time.Second
 
 const listenHangGuard = 5 * time.Minute
@@ -231,6 +233,7 @@ func TestStopDrainsBeforeShutdown(t *testing.T) {
 			shutdownRan, shutdownAfter = true, time.Since(began)
 			return nil
 		},
+		WaitKept:   noLateWrites,
 		EndServing: func() {},
 		CloseStore: func() {},
 		Log:        orderingLog(),
@@ -259,6 +262,7 @@ func TestStopEndsServingOnlyAfterShutdownReturns(t *testing.T) {
 			ran.record(theShutdownReturned)
 			return nil
 		},
+		WaitKept:   noLateWrites,
 		EndServing: func() { ran.record(theServingEnded) },
 		CloseStore: func() {},
 		Log:        orderingLog(),
@@ -279,6 +283,7 @@ func TestStopClosesTheStoreOnlyAfterServingEnds(t *testing.T) {
 		DrainNow: make(chan struct{}),
 		Draining: func(bool) {},
 		Shutdown: func(context.Context) error { return nil },
+		WaitKept: noLateWrites,
 		EndServing: func() {
 			ran.record(theServingEnded)
 			endServing()
@@ -315,6 +320,7 @@ func TestStopDrainsTheAirlockBesideTheAPI(t *testing.T) {
 			ran.record(theAirlockShutdownReturned)
 			return nil
 		},
+		WaitKept:   noLateWrites,
 		EndServing: func() { ran.record(theServingEnded) },
 		CloseStore: func() {},
 		Log:        orderingLog(),
@@ -382,6 +388,7 @@ func TestStopDrainsTheMetricsPortBesideTheAPI(t *testing.T) {
 			ran.record(theMetricsShutdownReturned)
 			return nil
 		},
+		WaitKept:   noLateWrites,
 		EndServing: func() { ran.record(theServingEnded) },
 		CloseStore: func() {},
 		Log:        orderingLog(),

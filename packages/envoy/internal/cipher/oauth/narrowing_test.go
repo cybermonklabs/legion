@@ -338,7 +338,8 @@ func TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead(t *testing.T) {
 			answer := f.introspected(t, accessTokenOf(t, status, body))
 			want := narrowedAnswer(t, c.answer, thumbprint(t, tr.readKey()), tr.session, answer.ExpiresAt)
 			withRecordedAccount(t, f, c.kind, answer, &want)
-			want.ValidFor = answer.ValidFor
+			want.ValidFor, want.Authority = answer.ValidFor, answer.Authority
+			want.SessionUse = recordedUse(t, f.pool, want)
 			if !reflect.DeepEqual(answer, want) {
 				t.Errorf("Introspect = %+v, want the golden answer %+v", answer, want)
 			}

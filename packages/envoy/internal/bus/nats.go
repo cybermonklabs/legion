@@ -31,11 +31,12 @@ import (
 
 type ConnectOption interface{ apply(*connectOpts) }
 
-// DialOption is a ConnectOption Dial honours too: WithCredential, WithConnectInBackground,
-// WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline,
-// WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait,
-// WithRedialWait, WithRefusedSubscriptions and WithConnectionChanges. Dial's name and environment are its
-// parameters, so WithName and WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// DialOption is a ConnectOption Dial honours too: WithProcessCredential, WithCredential,
+// WithConnectInBackground, WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect,
+// WithWriteDeadline, WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock,
+// WithReconnectWait, WithRedialWait, WithRefusedSubscriptions, WithConnectionChanges, and First and
+// After of a StartTries. Dial's name and environment are its parameters, so WithName and
+// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
 // (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
@@ -66,7 +67,7 @@ type connectOpts struct {
 	environment                 func(string) (string, bool)
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
-	lifeEndGate                 func()
+	testHooks                   clientTestHooks
 	jetStreamWatchTaken         func()
 	watchRead                   func(read func() connWatch) connWatch
 	beforeStoredSend            func(resend bool)
@@ -79,6 +80,7 @@ type connectOpts struct {
 	afterPublishTransport       func(topic string, jetStream bool)
 	requestExpiry               func(deadline time.Time) (expired <-chan time.Time, flushSettled func())
 	background                  bool
+	firstRound                  firstRound
 	silentCutDetection          bool
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
@@ -124,7 +126,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 		settings = append(settings, detectSilentCuts(o.silentCutPingInterval))
 	}
 	if o.promptReconnect {
-		settings = append(settings, natsconn.PromptReconnect(o.redialWait), nats.IgnoreAuthErrorAbort())
+		settings = append(settings, natsconn.PromptReconnect(o.redialWait))
 	}
 	if o.refusedSubscriptions {
 		settings = append(settings, refusedSubscriptions())
@@ -246,6 +248,7 @@ func WithName(name string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.name = name })
 }
 
+// WithConsumerNames selects how session consumers are named, including session-consumer reads on a service connection.
 func WithConsumerNames(mode consumernames.Mode) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.consumerNames = mode })
 }
@@ -286,8 +289,9 @@ func WithRefusedSubscriptions() DialOption {
 // WithConnectionChanges calls changed each time that the connection is up, and with the error of each
 // try that failed and of each connection that ended. nats.go's first round reports the error of its last
 // address alone, once it has tried them all. So a Dial under WithConnectInBackground gives nats.go its
-// first address as the last one and dials no other in that round: changed hears each address's own error,
-// in the order of the list. It then also leaves out each address that a server advertises.
+// first address as the last one and dials at most that one in that round, as PrepareDial says: changed
+// hears each address's own error, in the order of the list. It then also leaves out each address that a
+// server advertises.
 func WithConnectionChanges(changed func(up bool, err error)) DialOption {
 	return func(o *connectOpts) { o.connectionChanged = changed }
 }
@@ -393,18 +397,17 @@ type Client struct {
 	windowClock                 clock.Clock
 	ciDeliveries                sync.Map
 	reconnectWaitTick           func()
-	lifeEndGate                 func()
+	testHooks                   clientTestHooks
 	jetStreamWatchTaken         func()
 	watchRead                   func(read func() connWatch) connWatch
 	beforeStoredSend            func(resend bool)
-	afterInstall                func(*nats.Conn)
-	beforeFailedRelease         func()
 	beforeRequestSend           func()
 	beforeRequestFlush          func()
 	consumerNames               consumernames.Mode
 	consumerAnswered            atomic.Bool
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
+	sessionConsumers            atomic.Pointer[SessionConsumers]
 	deleteFinished              atomic.Pointer[func(sessionID string)]
 	beforeRequestWait           func(loss <-chan struct{})
 	replyWaitBegins             atomic.Pointer[func()]
@@ -520,20 +523,22 @@ type Client struct {
 
 // Dial opens a tuned core NATS connection using envoy's standard options (5s connect timeout,
 // infinite reconnect every second, retry-loop for the initial 10 attempts), as the NATS user
-// environment names (credential), or as WithCredential's credential, through the SOCKS5 proxy
-// environment names (socks5Proxy). A caller
+// environment names (credential), or as the credential WithProcessCredential or WithCredential
+// gives, through the SOCKS5 proxy environment names (socks5Proxy). A caller
 // that needs core pub/sub on a connection of its own uses it: nats.go re-subscribes core
 // subscriptions on reconnect by itself, so it needs none of Client's recovery, and it touches no
 // stream. It refuses a NATS server that is not this machine's on the same terms as Connect,
 // reading ENVOY_ALLOW_REMOTE_NATS from environment too, which answers as os.LookupEnv does
 // (WithEnvironment), and a server URL nats.go would read other than as written (checkedNATSURLs).
 //
-// It takes the DialOptions: WithCredential, which presents a credential the caller holds in place
-// of the one environment names and reads no credential variable, WithConnectInBackground, which
+// It takes the DialOptions: WithProcessCredential, which presents the process's credential as its
+// settings gave it, and WithCredential, which presents one the caller holds, such as a broker
+// session's, each in place of the one environment names, so that neither reads a credential
+// variable, WithConnectInBackground, which
 // returns the connection before it has connected (a core subscription made on it before then is
 // sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
 // WithRedialWait, WithInboxPrefix, WithLogger, WithReconnectErrClock, WithRefusedSubscriptions,
-// WithConnectionChanges, and, for a test, WithClock, WithDialClock and WithReconnectWait.
+// WithConnectionChanges, First and After of a StartTries, and, for a test, WithClock, WithDialClock and WithReconnectWait.
 // WithConnectInBackground implies WithPromptReconnect, whose connection stays open
 // however often a server refuses it.
 //
@@ -561,8 +566,10 @@ func DialContext(ctx context.Context, name string, urls []string, environment fu
 // PrepareDial makes each of Dial's refusals of its arguments and its environment, and returns the
 // dial that is left, which opens no connection before the caller runs it. Under
 // WithConnectInBackground that dial still tries each server once before it returns, or the first alone
-// under WithConnectionChanges, and a server that takes the connection and says nothing holds it for the
-// connect timeout. A caller that cannot wait for that runs it in a goroutine of its own.
+// under WithConnectionChanges, and a server that takes the connection and says nothing holds it for
+// the connect timeout. Each server whose try has not begun once firstRoundBound has passed is left to
+// the background. StartTries says how the connections of one start share that bound. A caller that
+// cannot wait for that runs it in a goroutine of its own.
 func PrepareDial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (func() (*nats.Conn, error), error) {
 	return prepareDial(context.Background(), name, urls, environment, options...)
 }
@@ -594,7 +601,7 @@ func prepareDial(ctx context.Context, name string, urls []string, environment fu
 	}
 	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
-	callbacks := connectCallbacks{notConnected: opts.notConnected, eachAddress: opts.background && opts.connectionChanged != nil}
+	callbacks := connectCallbacks{notConnected: opts.notConnected, eachAddress: opts.background && opts.connectionChanged != nil, firstRound: opts.firstRound}
 	dial := func(first nats.Option) (*nats.Conn, error) {
 		conn, err := connectWithContext(ctx, lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, callbacks, opts.reconnectErrClock)
 		if err == nil && operatorMade {
@@ -719,7 +726,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		reconnectErrClock:           opts.reconnectErrClock,
 		windowClock:                 opts.windowClock,
 		reconnectWaitTick:           opts.reconnectWaitTick,
-		lifeEndGate:                 opts.lifeEndGate,
+		testHooks:                   opts.testHooks,
 		jetStreamWatchTaken:         opts.jetStreamWatchTaken,
 		watchRead:                   opts.watchRead,
 		beforeStoredSend:            opts.beforeStoredSend,
@@ -770,8 +777,10 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.retention.interest = opts.interestRetention
 	}
 	lines := newCallbackLines(c.log(), c.name)
+	callbacks := c.callbacks()
+	callbacks.firstRound = opts.firstRound
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, c.callbacks(), c.reconnectErrClock)
+		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, callbacks, c.reconnectErrClock)
 	}
 	if opts.background {
 		c.awaitingConnection = true
@@ -1144,12 +1153,6 @@ func (c *Client) markConnected(nc *nats.Conn, dialedUp bool, maxPayload int64) {
 	c.connectedConn.Store(nil)
 }
 
-func (c *Client) afterInstallForTest(nc *nats.Conn) {
-	if c.afterInstall != nil {
-		c.afterInstall(nc)
-	}
-}
-
 func (c *Client) log() *slog.Logger {
 	if c == nil {
 		return followsDefault
@@ -1435,9 +1438,7 @@ func (c *Client) watchDrain(active *nats.Subscription, conn *nats.Conn, reconnec
 func (c *Client) ReleaseFailed(subject string) { c.releaseFailed(jetStreamSubscription, subject) }
 
 func (c *Client) releaseFailed(transport subscriptionTransport, subject string) {
-	if c.beforeFailedRelease != nil {
-		c.beforeFailedRelease()
-	}
+	c.beforeFailedReleaseForTest()
 	c.subscriptionsMu.Lock()
 	subscription := &c.subscriptions[transport]
 	c.awaitBindLocked(subscription)
@@ -2241,13 +2242,23 @@ func (c *Client) PublishStoredAck(ctx context.Context, subject string, item cont
 	return c.publishStoredAck(ctx, subject, item, msgID, nil, nil)
 }
 
+// PublishSessionCopy stores item on subject, a subject of one session's own, under msgID, and reports
+// whether the stream already held it. It refuses a copy that SessionCopyTooLarge would.
+func (c *Client) PublishSessionCopy(ctx context.Context, subject string, item contracts.Envelope, msgID string) (duplicate bool, err error) {
+	if err := c.SessionCopyTooLarge(item, msgID); err != nil {
+		return false, err
+	}
+	ack, err := c.PublishStoredAck(ctx, subject, item, msgID)
+	return ack.Duplicate, err
+}
+
 func (c *Client) PublishStoredAckKeptFor(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (StoredAck, error) {
 	return c.publishStoredAck(ctx, subject, item, msgID, keep.header(), keep.OriginDropped)
 }
 
 func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, privateKey string, published func(string, bool, bool, int)) (uint64, error) {
 	header := nats.Header{nats.ExpectedStreamHdr: {stream}}
-	ack, err := c.publishAckOnAs(ctx, item, true, header, ForwardMsgID(privateKey, item.Topic))
+	ack, err := c.publishAckOnAs(ctx, item.Topic, item, true, header, ForwardMsgID(privateKey, item.Topic))
 	if err != nil {
 		return 0, err
 	}
@@ -2287,7 +2298,7 @@ func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contr
 	return err
 }
 
-func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, header nats.Header, msgID string) (StoredAck, error) {
+func (c *Client) publishJetStream(ctx context.Context, subject string, item contracts.Envelope, header nats.Header, msgID string) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
@@ -2295,11 +2306,11 @@ func (c *Client) publishJetStream(ctx context.Context, item contracts.Envelope, 
 	if msgID == "" {
 		msgID = StoredMsgID(item)
 	}
-	msg := &nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(header, msgID)}
-	if err := ownTopicTooLarge(int64(len(data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
+	msg := &nats.Msg{Subject: subject, Data: data, Header: withMsgID(header, msgID)}
+	if err := ownTopicTooLarge(int64(len(data)), msg.Header, subject, c.payloadLimit()); err != nil {
 		return StoredAck{}, err
 	}
-	if err := checkSubject(item.Topic); err != nil {
+	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
 	if err := c.lineFits(msg, muxReply); err != nil {
@@ -2566,9 +2577,14 @@ func (k MsgKey) String() string { return k.key }
 
 // MsgIDKey is the base of an envelope's key-derived Nats-Msg-Ids and of the listener's delivery
 // records: the dedupe key itself for a publisher-owned key and for the Legion daemon's legion-
-// family, followed by '#' and a digest of the summary and payload for a daemon outbox key, and
-// CallerKeyPrefix followed by the dedupe key for every other key.
+// family, followed by '#' and a digest of the summary and payload for a daemon outbox key,
+// ProgramKeyPrefix followed by the topic, a space, which no subject holds, and the dedupe key for a
+// program's message, whatever form its key has, and CallerKeyPrefix followed by the dedupe key for
+// every other key.
 func MsgIDKey(item contracts.Envelope) MsgKey {
+	if item.Source == contracts.ProgramSource {
+		return MsgKey{key: contracts.ProgramKeyPrefix + item.Topic + " " + item.DedupeKey}
+	}
 	if contracts.IsLegionOutboxKey(item.DedupeKey) {
 		content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
 		content = append(content, ':')

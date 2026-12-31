@@ -53,6 +53,7 @@ func (s *server) checkDefinitionAccess(ctx context.Context, id, person string, c
 	if err != nil {
 		return err
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	var visible bool
 	if err := s.Deps.Store.Pool.QueryRow(ctx, `select exists (select 1 `+visibleDefinitionByID+`)`,
 		id, person, access.VisibilityArgument(viewer)).Scan(&visible); err != nil {
@@ -150,6 +151,10 @@ func (s *server) recoverDefinitionRecord(ctx context.Context, run definitionRun)
 		return nil, errors.New("the definition's subject moved to another project")
 	}
 	where.subject.At = run.started
+	projectToken := model.Actor{Kind: "session", Owner: &run.person, Credential: &model.Credential{Projects: []string{run.project}}}
+	if where.subject.Viewer, err = access.Resolve(ctx, s.Deps.Store.Pool, projectToken); err != nil {
+		return nil, err
+	}
 	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, where.subject)
 	return &record, err
 }
@@ -254,11 +259,12 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	r = core.ObserveAndClearAuthTime(r)
 	options := draftstream.Options{Poll: draftstream.Poll, Bound: s.defineBound(), Clock: s.Clock()}
 	statement := `
 		select draft, ` + pendingDefinition + `, (` + pendingDefinition + ` and ` + core.StoppedRun("d", options.Bound) + `)
 		from definitions d where id = $1 and person = $2 and ` + core.DefinitionVisible("d", "$3")
-	draftstream.Serve(w, r, options, func(ctx context.Context) (json.RawMessage, bool, error) {
+	draftstream.Serve(w, r, options, s.WhileCallerStands(r, func(ctx context.Context) (json.RawMessage, bool, error) {
 		var draft json.RawMessage
 		var pending, stopped bool
 		viewer, err := s.ViewerOf(ctx, caller)
@@ -274,7 +280,7 @@ func (s *server) streamDefinition(w http.ResponseWriter, r *http.Request) {
 			return nil, false, s.resumeDefinition(ctx, id, person.ID)
 		}
 		return draft, false, nil
-	})
+	}))
 }
 
 func (s *server) resumeStoppedDefinitions(ctx context.Context) {

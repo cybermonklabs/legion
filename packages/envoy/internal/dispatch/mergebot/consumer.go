@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7180
 package mergebot
 
 import (
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
@@ -22,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsconn"
@@ -79,6 +79,8 @@ const (
 	pullRetryFirst = 100 * time.Millisecond
 	pullRetryMax   = 5 * time.Second
 )
+
+var pullBackoff = retry.Backoff{Base: pullRetryFirst, Cap: pullRetryMax}
 
 // RunnerConsumerEvent is one of the runner's run events: started, finished or unavailable. Test
 // output reaches its readers through Bazel's Build Event Protocol upload, so the durable reads no
@@ -383,21 +385,14 @@ func (c *RunnerConsumer) handle(kind string, handlers []RunnerEventHandler, even
 }
 
 // storeFailure reports whether a handler's error is the database's rather than the event's: its
-// connection is gone, or Postgres refused the statement for a reason of its own (connection
-// exception 08, transaction rollback 40, insufficient resources 53, operator intervention 57,
-// system error 58).
+// connection is gone, or Postgres refused the statement for a reason of its own.
 func storeFailure(tx pgx.Tx, err error) bool {
 	if conn := tx.Conn(); conn != nil && conn.IsClosed() {
 		return true
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && len(pgErr.Code) == 5 {
-		switch pgErr.Code[:2] {
-		case "08", "40", "53", "57", "58":
-			return true
-		}
-	}
-	return false
+	state := store.ReadSQLState(err)
+	return state.ConnectionException() || state.TransactionRollback() || state.InsufficientResources() ||
+		state.OperatorIntervention() || state.SystemError()
 }
 
 // Run binds and reads until ctx ends, and answers ctx's error. A failed apply is retried and parked
@@ -441,12 +436,10 @@ func (c *RunnerConsumer) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 		c.logger.Warn("merge bot runner events: the durable cannot be read; it is bound again after a wait", "error", err, "wait", wait)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(wait):
+		if err := clock.Real().Sleep(ctx, wait); err != nil {
+			return err
 		}
-		wait, bound = min(2*wait, pullRetryMax), false
+		wait, bound = pullBackoff.Next(wait), false
 	}
 }
 

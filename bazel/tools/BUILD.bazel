@@ -462,6 +462,20 @@ linux_tool(
     target = "yq",
 )
 
+# codegraph on a test's PATH (the codegraph tool of defs.bzl): codegraph-cli.sh with this launcher's
+# own runfiles path and the runfiles path of the CodeGraph CLI's declared install written in.
+genrule(
+    name = "codegraph",
+    srcs = [
+        "codegraph-cli.sh",
+        "@codegraph_cli_checkout//:members.txt",
+    ],
+    outs = ["codegraph-cli/codegraph"],
+    cmd = "sed -e 's|@SELF@|_main/bazel/tools/codegraph-cli/codegraph|' -e 's|@MEMBERS@|$(rlocationpath @codegraph_cli_checkout//:members.txt)|' $(execpath codegraph-cli.sh) >$@",
+    executable = True,
+    visibility = ["//visibility:public"],
+)
+
 all_files()
 
 tool_harness_test(

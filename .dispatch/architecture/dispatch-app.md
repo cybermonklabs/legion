@@ -8,6 +8,7 @@ depends_on:
   dispatch-api: build
   dispatch-architecture: build
   dispatch-asks: build
+  dispatch-asks-rows: build
   dispatch-auth: build
   dispatch-checks: build
   dispatch-delivery: build
@@ -41,6 +42,7 @@ depends_on:
   dispatch-telemetry: build
   dispatch-text: build
   dispatch-textversions: build
+  dispatch-upkeep: build
   dispatch-usecases: build
   dispatch-versions: build
   dispatch-web: runtime
@@ -52,7 +54,6 @@ depends_on:
   weborigin: build
 paths:
   - packages/envoy/cmd/dispatch
-  - packages/envoy/cmd/dispatch-migrate
   - packages/envoy/cmd/dispatch-seed
   - packages/envoy/cmd/dispatch-write-counts-test
   - packages/envoy/cmd/merge-bot-check

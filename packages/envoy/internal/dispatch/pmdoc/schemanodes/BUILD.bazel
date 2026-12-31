@@ -6,8 +6,10 @@ go_library(
     name = "schemanodes",
     srcs = [
         "install.go",
+        "nohooks.go",
         "schemanodes.go",
         "store_types.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes",
     visibility = ["//packages/envoy:__subpackages__"],

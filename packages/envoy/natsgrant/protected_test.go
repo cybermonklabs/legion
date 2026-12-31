@@ -212,7 +212,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 	projects, machines := []string{"INFRA", "AB2"}, []string{"hub-a", "host.example"}
 	pc, err := natsgrant.NewProtectedConsumers(projects, machines)
 	require.NoError(t, err)
-	grants, err := natsgrant.Grants("ses_a", machines, []string{"AB2", "INFRA"}, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", machines, []string{"AB2", "INFRA"}, storeWords, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	current := protectedTestGeneration(t, bus.RetentionDurable)
 	for label, grant := range grants {
@@ -338,7 +338,7 @@ func TestProtectedConsumerGrantsCoverTheNextRetentionGeneration(t *testing.T) {
 func TestProtectedConsumerGrantsCheckNamesEachDroppedDeny(t *testing.T) {
 	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a", "host.example"})
 	require.NoError(t, err)
-	grant := natsgrant.Listener("hub-a")
+	grant := natsgrant.Listener("hub-a", storeWords)
 	got := pc.Deny(grant, natsgrant.SessionListenerOwner("hub-a"))
 	added := got.PublishDeny[len(grant.PublishDeny):]
 	want := protectedTestExpected(grant, "session-listener", "hub-a", protectedTestGeneration(t, bus.RetentionDurable))
@@ -443,13 +443,12 @@ func TestProtectedConsumerGrantsRefuseAListTheyCannotName(t *testing.T) {
 func TestHostWakeLaneGrantDeniesEachProjectsLane(t *testing.T) {
 	grant := natsgrant.Host("hub-a")
 	require.Contains(t, grant.PublishDeny, "notifications.legion.*.wake")
-	require.Contains(t, grant.PublishDeny, "private.*.notifications.legion.*.wake")
-	for _, project := range []string{"INFRA", "AB2"} {
-		for _, private := range []bool{false, true} {
-			subject, err := listenerwire.ProjectWakeSubject(project, private)
-			require.NoError(t, err)
-			require.True(t, slices.ContainsFunc(grant.PublishDeny, func(deny string) bool { return natsserver.SubjectMatchesFilter(subject, deny) }), "%s", subject)
-		}
+	require.Contains(t, grant.PublishDeny, bus.PrivateLegionWakeSubjects())
+	for _, private := range []bool{false, true} {
+		subject, err := listenerwire.ProjectWakeSubject("INFRA", private)
+		require.NoError(t, err)
+		every := strings.NewReplacer("INFRA", "*", "infra", "*").Replace(subject)
+		require.True(t, natsgrant.PassesFamily(grant, every), "Host publishes a subject of %s", every)
 	}
 	for _, deny := range grant.PublishDeny {
 		require.False(t, natsserver.SubjectMatchesFilter("notifications.legion.wake", deny), "%s", deny)

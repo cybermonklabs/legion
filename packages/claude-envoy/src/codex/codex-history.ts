@@ -7,8 +7,9 @@ import {
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
 import type { CodexAgentStream } from "./codex-agent-stream"
-import { type CodexDeliveries, inboxDeliveries } from "./codex-inbox"
+import { type CodexDeliveries, viewDeliveries } from "./codex-inbox"
 import {
+  type CodexItemRowEvent,
   type CodexRow,
   type CodexRowContext,
   type CodexRowEvent,
@@ -78,6 +79,7 @@ const DRAWS_ROWS: Readonly<Record<CodexTranscriptEvent["kind"], boolean>> = {
   subagent: false,
   "tool-call": true,
   "tool-failed": false,
+  "tool-item": false,
   "tool-result": true,
   "turn-ended": false,
   "turn-started": false,
@@ -108,8 +110,13 @@ async function lineAt(file: FileHandle, line: RolloutLine): Promise<string> {
 function picked(
   events: readonly CodexTranscriptEvent[],
   pick: RowPick,
-): CodexRowTranscriptEvent | CodexNoteCandidate | undefined {
+): CodexRowTranscriptEvent | CodexItemRowEvent | CodexNoteCandidate | undefined {
   for (const event of events) {
+    if (pick.kind === "item-call" || pick.kind === "item-result") {
+      const { call } = event.kind === "tool-item" && event.callId === pick.id ? event : {}
+      if (call !== undefined) return { call, callId: pick.id, kind: pick.kind }
+      continue
+    }
     for (const item of event.kind === "attachment-notes" ? event.items : [event]) {
       if (item.kind !== pick.kind) continue
       switch (item.kind) {
@@ -167,7 +174,9 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     }
     if (this.#changed !== undefined) return undefined
     this.#end = at.start + at.body.length + 1
-    if (!events.some((event) => DRAWS_ROWS[event.kind])) return undefined
+    const draws = (event: CodexTranscriptEvent): boolean =>
+      DRAWS_ROWS[event.kind] || (event.kind === "tool-item" && event.call !== undefined)
+    if (!events.some(draws)) return undefined
     return { line: { bytes: at.body.length, digest: digestOf(at.body), start: at.start } }
   }
 
@@ -321,7 +330,7 @@ export interface RolloutFollowing {
 
 export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
-  const deliveries = inboxDeliveries(options.inboxDirectory)
+  const deliveries = viewDeliveries(options.inboxDirectory)
   const read = transcriptReader(deliveries)
   let rollout: CodexRollout | undefined
   let caughtUp: (() => void) | undefined

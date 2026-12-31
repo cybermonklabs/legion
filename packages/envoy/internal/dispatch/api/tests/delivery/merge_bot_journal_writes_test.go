@@ -156,51 +156,62 @@ func TestMergeBotJournalAnswersWhenARowsFailureWentOut(t *testing.T) {
 
 func TestMergeBotJournalAnswersEachDrainedRowsDrainID(t *testing.T) {
 	t.Parallel()
-	handler, db := testserver.NewTestHandlerWithStore(t)
-	apitest.SeedPeople(t, db, "alice")
-	bot := mergebotstore.New(db.Pool)
-	staging := landingStaging(t, db)
-	before := apitest.DatabaseClock(t, db)
-	intendMerge(t, bot, staging, 5)
-	if err := bot.JournalDrained(t.Context(), journalRepo, "rollback-1"); err != nil {
-		t.Fatalf("journal the first drain: %v", err)
-	}
-	reapplied := apitest.DatabaseClock(t, db)
-	for _, drain := range []string{"rollback-1", "rollback-2"} {
-		if err := bot.JournalDrained(t.Context(), journalRepo, drain); err != nil {
-			t.Fatalf("journal the drained row of %s: %v", drain, err)
-		}
-	}
-	if err := bot.JournalDrained(t.Context(), journalRepo, "rollback-1"); err == nil {
-		t.Error("the journal accepted a completed drain's id after a different drain")
-	}
-	after := apitest.DatabaseClock(t, db)
-	days := []string{before.UTC().Format(time.DateOnly)}
-	if last := after.UTC().Format(time.DateOnly); last != days[0] {
-		days = append(days, last)
-	}
-	var drains []any
-	for _, day := range days {
-		for _, entry := range dayEntries(t, handler, day) {
-			if id, carried := entry["drain_id"]; carried {
-				t.Errorf("the journal answers drain_id %#v to a caller that did not ask for it: %v", id, entry)
+	for _, row := range []struct {
+		name string
+		owed bool
+	}{{name: "with the drain id index built"}, {name: "while the drain id index is owed", owed: true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			handler, db := testserver.NewTestHandlerWithStore(t)
+			if row.owed {
+				apitest.SeedExec(t, db, "drop the drain id index", `drop index if exists merge_bot_merges_drain_id`)
 			}
-		}
-		for _, entry := range dayEntriesWith(t, handler, day, "&drain_ids=true") {
-			id, carried := entry["drain_id"]
-			if entry["action"] != mergebot.MergeDrained {
-				if carried {
-					t.Errorf("the journal answers drain_id %#v on a row that is not drained: %v", id, entry)
+			apitest.SeedPeople(t, db, "alice")
+			bot := mergebotstore.New(db.Pool)
+			staging := landingStaging(t, db)
+			before := apitest.DatabaseClock(t, db)
+			intendMerge(t, bot, staging, 5)
+			if err := bot.JournalDrained(t.Context(), journalRepo, "rollback-1"); err != nil {
+				t.Fatalf("journal the first drain: %v", err)
+			}
+			reapplied := apitest.DatabaseClock(t, db)
+			for _, drain := range []string{"rollback-1", "rollback-2"} {
+				if err := bot.JournalDrained(t.Context(), journalRepo, drain); err != nil {
+					t.Fatalf("journal the drained row of %s: %v", drain, err)
 				}
-				continue
 			}
-			if id == "rollback-1" {
-				entryTime(t, entry, "intended_at", before, reapplied)
+			if err := bot.JournalDrained(t.Context(), journalRepo, "rollback-1"); err == nil {
+				t.Error("the journal accepted a completed drain's id after a different drain")
 			}
-			drains = append(drains, id)
-		}
-	}
-	if len(drains) != 2 || drains[0] != "rollback-1" || drains[1] != "rollback-2" {
-		t.Fatalf("the journal answers the drained rows' drain ids %v, want [rollback-1 rollback-2]", drains)
+			after := apitest.DatabaseClock(t, db)
+			days := []string{before.UTC().Format(time.DateOnly)}
+			if last := after.UTC().Format(time.DateOnly); last != days[0] {
+				days = append(days, last)
+			}
+			var drains []any
+			for _, day := range days {
+				for _, entry := range dayEntries(t, handler, day) {
+					if id, carried := entry["drain_id"]; carried {
+						t.Errorf("the journal answers drain_id %#v to a caller that did not ask for it: %v", id, entry)
+					}
+				}
+				for _, entry := range dayEntriesWith(t, handler, day, "&drain_ids=true") {
+					id, carried := entry["drain_id"]
+					if entry["action"] != mergebot.MergeDrained {
+						if carried {
+							t.Errorf("the journal answers drain_id %#v on a row that is not drained: %v", id, entry)
+						}
+						continue
+					}
+					if id == "rollback-1" {
+						entryTime(t, entry, "intended_at", before, reapplied)
+					}
+					drains = append(drains, id)
+				}
+			}
+			if len(drains) != 2 || drains[0] != "rollback-1" || drains[1] != "rollback-2" {
+				t.Fatalf("the journal answers the drained rows' drain ids %v, want [rollback-1 rollback-2]", drains)
+			}
+		})
 	}
 }
