@@ -437,6 +437,86 @@ func TestARelayThatFindsItsConsumerGoneCountsTheSessionWhileItsCreateFromAMarkFa
 	}
 }
 
+func TestARelayThatFindsItsConsumerGoneAgainFromAMarkLooksForItForTheWholeBoundOfThatLoss(t *testing.T) {
+	t.Parallel()
+	var gate *loopGate
+	m := startMissingConsumer(t, func(relays *sessionRelays) { gate = newLoopGate(t, relays) })
+	for index := range 3 {
+		lookForConsumer(t, m.fake, m.missed, index)
+	}
+	m.fake.AwaitArmedAt(t, "the relay's fourth look for its missing consumer", m.missed.Add(missingConsumerLooks[3]))
+	gate.holdLoop(t, m.relays)
+	m.registerAgain(t)
+	awaitCounts(t, m.met, outcomeCounts{consumerMissingMetric: 1, sessionsWithoutConsumerMetric: 0})
+	awaitSessionConsumerStored(t, m.harness.client.Conn, m.sessionID)
+	failed := failCreates(t, m.relayRig, m.sessionID, 1)
+	record := func(restart string) {
+		t.Helper()
+		if _, err := m.harness.client.JS().Publish(bus.SessionResumeSubject(m.sessionID), mustJSON(t, bus.SessionResumeRecord{Floor: m.floor, StreamID: m.streamID(t), Restart: restart})); err != nil {
+			t.Fatalf("store the resume record of %s: %v", m.sessionID, err)
+		}
+	}
+	record("the mark of a restart that another listener cut before its create")
+	if err := m.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, m.sessionID)); err != nil {
+		t.Fatalf("delete the consumer the registration made for %s, as the cut restart did: %v", m.sessionID, err)
+	}
+	found := m.fake.Now()
+	gate.release()
+	awaitCreateFailure(t, failed)
+	retry := found.Add(2 * relayRetryFirst)
+	m.fake.AwaitArmedAt(t, "the relay's retry after its create from the mark failed", retry)
+	requireCounts(t, m.met, outcomeCounts{consumerMissingMetric: 2, sessionsWithoutConsumerMetric: 1})
+	record("")
+	m.fake.Set(retry)
+	for _, look := range []time.Duration{4 * relayRetryFirst, 8 * relayRetryFirst, 16 * relayRetryFirst, relayMissingBound} {
+		at := found.Add(look)
+		m.fake.AwaitArmedAt(t, fmt.Sprintf("the relay's look %s after the restart that found the consumer gone again", look), at)
+		m.fake.Set(at)
+	}
+	m.awaitRelayEnded(t)
+	m.requirePauses(t, 1)
+}
+
+func TestARestartThatMakesTheConsumerItFoundGoneCountsTheSessionWithOneWhileItsFilterIsHeld(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	rig := newRelayRigUnownedOn(t, relayRigClient(t, url), url, relayPauseFirst, relayPauseMax)
+	met := metrics.New()
+	rig.relays.delivery.consumerCounts = newSessionConsumerCounts(met)
+	sessionID := "ses_found_gone_filter_held_" + id.New()
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	ctx := testwait.Context(t)
+	streamID, err := rig.consumers.StreamID(ctx)
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	if _, err := rig.harness.client.JS().Publish(bus.SessionResumeSubject(sessionID), mustJSON(t, bus.SessionResumeRecord{StreamID: streamID, Restart: "the mark of a cut restart"})); err != nil {
+		t.Fatalf("store the mark of a restart that another listener cut before its create: %v", err)
+	}
+	if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, sessionID)); err != nil {
+		t.Fatalf("delete the consumer of %s, as the cut restart did: %v", sessionID, err)
+	}
+	var once sync.Once
+	rig.deps.consumers.consumers.SetInfoFault(func(string) error {
+		once.Do(func() {
+			if err := interestBucket(t, rig.sessionConsumerRig).Delete(sessionID); err != nil {
+				t.Errorf("lose %s's interest row under the restart: %v", sessionID, err)
+			}
+		})
+		return nil
+	})
+	t.Cleanup(func() { rig.deps.consumers.consumers.SetInfoFault(nil) })
+	_, pull, outcome := rig.relays.restart(ctx, &relayRun{sessionID: sessionID, resume: make(chan uint64, 1)})
+	if pull != nil || outcome != relayRetry {
+		t.Fatalf("control: the restart = pull %v, outcome %v; want no pull and a retry, its filter held for the missing interest row", pull, outcome)
+	}
+	if _, err := rig.consumers.Info(ctx, sessionID); err != nil {
+		t.Fatalf("control: the consumer the restart made from the mark: %v", err)
+	}
+	requireCounts(t, met, outcomeCounts{consumerMissingMetric: 1, sessionsWithoutConsumerMetric: 0})
+}
+
 func requireNoConsumer(t *testing.T, consumers *bus.SessionConsumers, sessionID string) {
 	t.Helper()
 	if info, err := consumers.Info(context.Background(), sessionID); !errors.Is(err, bus.ErrSessionConsumerNotFound) {

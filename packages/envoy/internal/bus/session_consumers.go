@@ -418,7 +418,7 @@ func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, wasStopp
 
 func (s *SessionConsumers) updateFound(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (SessionConsumerStart, error) {
 	s.setPendingStart(name, 0)
-	s.takeBackRestartRecord(ctx, sessionID, name, 0)
+	s.takeBackRestartRecord(ctx, sessionID, name, 0, info.Created)
 	changed, err := s.update(ctx, sessionID, name, info, filters)
 	return SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}.withPrior(info), err
 }
@@ -480,10 +480,12 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // because its put-back failed, names a floor of the same session, so a create from it can repeat
 // messages the session already holds and loses none. A create from a mark that lands takes the
 // record back empty, unless a later record was written, and so does this listener's next keep or
-// create of the session's consumer after such a create failed. The listener that wrote the mark
-// puts the record back as it found it on its next keep or create of the session's consumer;
-// another listener's next restart that makes the consumer again writes its own mark over it and
-// then takes the record back empty; a deregistration's delete writes its own record over it. A
+// create of the session's consumer after such a create failed, where that consumer was made after
+// the mark was stored: an older one can be the consumer the marking restart has yet to delete, so
+// the mark is left to that restart. The listener that wrote the mark puts the record back as it
+// found it on its next keep or create of the session's consumer; another listener's next restart
+// that makes the consumer again writes its own mark over it and then takes the record back empty;
+// a deregistration's delete writes its own record over it, if no later record was written. A
 // record that a delete wrote, or none, leaves the consumer to the session's next
 // registration, and the restart answers ErrSessionConsumerNotFound. A read of the record that
 // fails fails the restart, which creates nothing. A restart that found the consumer gone says
@@ -783,7 +785,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		}
 	}
 	s.setPendingStart(name, 0)
-	s.takeBackRestartRecord(ctx, sessionID, name, 0)
+	s.takeBackRestartRecord(ctx, sessionID, name, 0, info.Created)
 	start := SessionConsumerStart{Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: redeliver, Requeued: info.NumAckPending}.withPrior(info)
 	start.Position = position
 	return start, "", nil, nil
@@ -860,23 +862,24 @@ type SessionConsumerDelete struct {
 // floor anyone holds for the session from here on: the consumer it was read from is gone, so
 // nothing moves it again, and the caller that gives the consumer back to a session that registered
 // meanwhile creates it at the sequence after this floor (cmd/listener repairRegistered). It is the
-// consumer's ack floor (ackFloor) for a consumer this call deleted, the sequence before the
-// pending start for a missing consumer whose start this call dropped (recordDroppedStart), and the
-// floor of a record that a restart marked for this stream for a missing consumer with no pending
-// start, which this call writes again as its own, so a restart that reads the record after that
-// write makes no consumer from the mark (RestartAtFloor); and where that floor is past the
-// stream's end, which a consumer an earlier build created there holds and one a one-copy stream's
-// whole loss left unreconciled holds too, it is recorded and answered as the sequence before the
-// stream's first instead (recordResumeFloorAt), which is the stream's first sequence minus one: 0
-// for a stream that has stored nothing or whose first sequence is still 1, and the stream's last
-// sequence for a stream that age or a purge has emptied, whose first sequence is then its last
-// plus one. The messages the stream holds at the sequences up to its last were stored after that
-// consumer's start was fixed and were never handed to it, so the next create of the session starts
-// at the stream's first sequence, as create's reset of a start past the end and the relay's
-// restart do, and skips none of them. The session is then handed again what it was handed before
-// at those sequences, which its plugin drops by identity: Oh My Pi's by the host records of its
-// conversation, at any age, and Claude Code's and Codex's by their delivery ledger, within 72
-// hours (DELIVERY_DUPLICATE_WINDOW_MS) and 20,000 frames (DELIVERY_LEDGER_LIMIT,
+// consumer's ack floor (ackFloor) for a consumer this call deleted, the sequence before the pending
+// start for a missing consumer whose start this call dropped (recordDroppedStart), and the floor of
+// a record that a restart marked for this stream for a missing consumer with no pending start,
+// which this call writes again as its own over that mark alone, reading the record again once where
+// a later one came first, so a restart that reads the record after that write makes no consumer
+// from the mark (RestartAtFloor); and where that floor is past the stream's end, which a consumer
+// an earlier build created there holds and one a one-copy stream's whole loss left unreconciled
+// holds too, it is recorded and answered as the sequence before the stream's first instead
+// (recordResumeFloorAt), which is the stream's first sequence minus one: 0 for a stream that has
+// stored nothing or whose first sequence is still 1, and the stream's last sequence for a stream
+// that age or a purge has emptied, whose first sequence is then its last plus one. The messages the
+// stream holds at the sequences up to its last were stored after that consumer's start was fixed
+// and were never handed to it, so the next create of the session starts at the stream's first
+// sequence, as create's reset of a start past the end and the relay's restart do, and skips none of
+// them. The session is then handed again what it was handed before at those sequences, which its
+// plugin drops by identity: Oh My Pi's by the host records of its conversation, at any age, and
+// Claude Code's and Codex's by their delivery ledger, within 72 hours
+// (DELIVERY_DUPLICATE_WINDOW_MS) and 20,000 frames (DELIVERY_LEDGER_LIMIT,
 // packages/envoy-client/src/delivery-ledger.ts).
 //
 // The floor is 0 where this call recorded nothing, which is each of: a session id that names no
@@ -942,7 +945,7 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 		}
 		info = read
 	}
-	floor, err := s.recordDeregisteredFloor(ctx, sessionID, ackFloor(info), s.isPendingPastEnd(name))
+	floor, err := s.recordDeregisteredFloor(ctx, sessionID, ackFloor(info), s.isPendingPastEnd(name), 0)
 	if err != nil {
 		return SessionConsumerDelete{}, err
 	}
@@ -961,7 +964,7 @@ func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, na
 	if !ok {
 		return s.recordOverRestartMark(ctx, sessionID, name)
 	}
-	floor, err := s.recordDeregisteredFloor(ctx, sessionID, pending-1, s.isPendingPastEnd(name))
+	floor, err := s.recordDeregisteredFloor(ctx, sessionID, pending-1, s.isPendingPastEnd(name), 0)
 	if err != nil {
 		return 0, err
 	}
@@ -971,16 +974,20 @@ func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, na
 }
 
 func (s *SessionConsumers) recordOverRestartMark(ctx context.Context, sessionID, name string) (uint64, error) {
-	floor, _, marked, err := s.restartMarkedFloor(ctx, sessionID, s.streamState)
-	if err != nil || !marked {
-		return 0, err
+	for attempt := 0; ; attempt++ {
+		floor, mark, marked, err := s.restartMarkedFloor(ctx, sessionID, s.streamState)
+		if err != nil || !marked {
+			return 0, err
+		}
+		recorded, err := s.recordDeregisteredFloor(ctx, sessionID, floor, false, mark.at)
+		if err == nil {
+			s.forgetRestartRecord(name)
+			return recorded, nil
+		}
+		if attempt > 0 || !preconditionLost(err) {
+			return 0, err
+		}
 	}
-	recorded, err := s.recordDeregisteredFloor(ctx, sessionID, floor, false)
-	if err != nil {
-		return 0, err
-	}
-	s.forgetRestartRecord(name)
-	return recorded, nil
 }
 
 func (s *SessionConsumers) pendingStart(name string) (uint64, bool) {
@@ -1121,14 +1128,14 @@ func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*je
 
 // KeepListed is RestartAtFloor of sessionID's consumer, as info (ListSessionConsumers) listed it,
 // when that restart would send nothing: nothing it delivered awaits an ack, its filters and
-// settings are already what subjects reduce to, no restart left it a pending start, and its next
-// sequence (ackFloor plus one) is not past the sequence after the stream's last. It then returns
-// the start RestartAtFloor's keep returns (the sequence after the floor, that floor as the
-// start's AckFloor, the stream's identity, gap and last sequence, from a stream read shared as
-// streamState shares it, and info as the prior consumer) and true, with no API call of its own.
-// Otherwise it returns false and the caller restarts the consumer (RestartAtFloor), which creates
-// a consumer past the stream's end again at that next sequence, and create clamps that start to
-// the stream's first sequence.
+// settings are already what subjects reduce to, no restart left it a pending start or a mark it
+// holds, and its next sequence (ackFloor plus one) is not past the sequence after the stream's
+// last. It then returns the start RestartAtFloor's keep returns (the sequence after the floor, that
+// floor as the start's AckFloor, the stream's identity, gap and last sequence, from a stream read
+// shared as streamState shares it, and info as the prior consumer) and true, with no API call of
+// its own. Otherwise it returns false and the caller restarts the consumer (RestartAtFloor), which
+// creates a consumer past the stream's end again at that next sequence, and create clamps that
+// start to the stream's first sequence.
 //
 // The stream read begins after this call, and so after the list that read info, so it cannot trail
 // the consumer as listed the way keepAtFloor's joined read can. It can still come from a server
@@ -1157,7 +1164,7 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 	if _, changed := s.updated(info.Config, filters); changed || s.filterUnanswered(name).filters != nil {
 		return SessionConsumerStart{}, false, nil
 	}
-	if _, pending := s.pendingStart(name); pending {
+	if _, pending := s.pendingStart(name); pending || s.holdsRestartRecord(name) {
 		return SessionConsumerStart{}, false, nil
 	}
 	state, err := s.streamState(ctx)
@@ -1673,7 +1680,7 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
-	lastSeq := s.takeBackRestartRecord(ctx, c.sessionID, name, c.Start.LastSeq)
+	lastSeq := s.takeBackRestartRecord(ctx, c.sessionID, name, c.Start.LastSeq, info.Created)
 	if c.lowered {
 		s.logger.Info("session consumer created at its resume record's floor, below the start the caller asked",
 			slog.String("session_id", c.sessionID),

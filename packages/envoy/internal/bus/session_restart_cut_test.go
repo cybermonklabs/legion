@@ -565,9 +565,8 @@ func TestARestartOfAnotherListenerMakesTheGoneConsumerFromACutRestartsRecordAlon
 	}
 }
 
-func TestARestartThatLosesItsCreateFromAMarkToARegistrationKeepsTheRegistrationsConsumerOnItsRetry(t *testing.T) {
-	t.Parallel()
-	const session = "ses_mark_create_lost_to_a_registration"
+func markCreateLostToARegistration(t *testing.T, session string) (*Client, *SessionConsumers, []string, uint64) {
+	t.Helper()
 	owner, consumers, filters, held := heldRestartSession(t, session)
 	restartWhoseCreateFails(t, consumers, session, filters)
 	ctx := testwait.Context(t)
@@ -586,6 +585,14 @@ func TestARestartThatLosesItsCreateFromAMarkToARegistrationKeepsTheRegistrations
 	if !errors.Is(restarted, jetstream.ErrConsumerExists) || !start.FoundGone {
 		t.Fatalf("the restart whose create met the registration's consumer = %+v, %v; want %v, which its relay retries, with the consumer found gone", start, restarted, jetstream.ErrConsumerExists)
 	}
+	return owner, next, filters, held
+}
+
+func TestARestartThatLosesItsCreateFromAMarkToARegistrationKeepsTheRegistrationsConsumerOnItsRetry(t *testing.T) {
+	t.Parallel()
+	const session = "ses_mark_create_lost_to_a_registration"
+	owner, next, filters, held := markCreateLostToARegistration(t, session)
+	ctx := testwait.Context(t)
 	retried, err := next.RestartAtFloor(ctx, session, filters)
 	if err != nil || retried.Created {
 		t.Fatalf("the retry = %+v, %v; want the registration's consumer kept", retried, err)
@@ -632,6 +639,108 @@ func TestARestartThatMakesTheConsumerFromAnotherListenersMarkTakesTheMarkBack(t 
 		t.Fatalf("the later create: %v", err)
 	}
 	requireNext(t, pullSession(t, next, session), later, "the later create, which hands no message the session finished after the take-over")
+}
+
+func TestKeepListedLeavesTheConsumerOfAListenerThatHoldsAnotherListenersMark(t *testing.T) {
+	t.Parallel()
+	const session = "ses_mark_held_under_a_listed_keep"
+	_, next, filters, _ := markCreateLostToARegistration(t, session)
+	ctx := testwait.Context(t)
+	info, err := next.Info(ctx, session)
+	if err != nil {
+		t.Fatalf("read the registration's consumer: %v", err)
+	}
+	if start, kept, err := next.KeepListed(ctx, session, filters, info); err != nil || kept {
+		t.Fatalf("KeepListed while the listener holds the mark its failed create read = %+v, kept %t, %v; want not kept, so that the restart's keep decides on the mark", start, kept, err)
+	}
+}
+
+func TestAKeepLeavesTheMarkOfARestartThatHasNotDeletedTheConsumerItKeeps(t *testing.T) {
+	t.Parallel()
+	const session = "ses_mark_before_its_restarts_delete"
+	owner, marking, filters, held := heldRestartSession(t, session)
+	restartWhoseCreateFails(t, marking, session, filters)
+	ctx := testwait.Context(t)
+	reached, release := make(chan struct{}), make(chan struct{})
+	reach, free := sync.OnceFunc(func() { close(reached) }), sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	marked := make(chan error, 1)
+	next := anotherListener(t)
+	var once sync.Once
+	next.pendingMu.Lock()
+	next.recordReadFault = func(string) error {
+		once.Do(func() {
+			if _, err := marking.Ensure(ctx, session, filters, 0); err != nil {
+				t.Fatalf("control: the marking listener's create of the consumer again: %v", err)
+			}
+			pull := pullSession(t, marking, session)
+			if err := requireNext(t, pull, held, "the message the cut restart left unconfirmed").Ack(); err != nil {
+				t.Fatalf("ack: %v", err)
+			}
+			unconfirmed := publishStored(t, owner, filters[0], "delivered and not yet confirmed")
+			requireNext(t, pull, unconfirmed, "a message that awaits its ack, so that a change of filter makes the consumer again")
+			pull.Stop()
+			waitForAckFloor(t, marking, session, held)
+			waitForAckPending(t, marking, session, 1)
+			waitUntil(t, "no pull request to wait, so that the other listener keeps the consumer", func() (bool, string) {
+				info := consumerInfo(t, marking, session)
+				return info.NumWaiting == 0, fmt.Sprintf("%d waiting", info.NumWaiting)
+			})
+			marking.SetDeleteSendFault(func(string) error { reach(); <-release; return nil })
+			marking.SetCreateFault(func(string) error { return errors.New("the listener stopped before its create") })
+			go func() {
+				_, err := marking.RestartAtFloor(ctx, session, append(filters, "notifications.github.o.r.push"))
+				marked <- err
+			}()
+			testwait.Receive(t, "the marking listener's next restart to write its mark and reach its delete", reached)
+		})
+		return nil
+	}
+	next.pendingMu.Unlock()
+	start, restarted := next.RestartAtFloor(ctx, session, filters)
+	if !errors.Is(restarted, jetstream.ErrConsumerExists) || !start.FoundGone {
+		t.Fatalf("control: the restart that read the new mark = %+v, %v; want %v: the marking listener's consumer stands", start, restarted, jetstream.ErrConsumerExists)
+	}
+	if kept, err := next.RestartAtFloor(ctx, session, filters); err != nil || kept.Created {
+		t.Fatalf("control: the retry = %+v, %v; want the marking listener's consumer kept", kept, err)
+	}
+	if record := lastResumeRecord(t, owner, session); record.Restart == "" {
+		t.Fatalf("the record after the keep = %+v; want the mark of the restart that has not deleted the kept consumer yet", record)
+	}
+	free()
+	if err := testwait.Receive(t, "the marking listener's restart to end", marked); err == nil {
+		t.Fatal("control: the marking listener's restart ended with no error; want its create stopped")
+	}
+	if made, err := anotherListener(t).RestartAtFloor(ctx, session, filters); err != nil || !made.Created || made.StartSeq != held+1 {
+		t.Fatalf("the restart after the marking listener stopped = %+v, %v; want the consumer made at the mark's floor %d plus 1", made, err, held)
+	}
+}
+
+func TestADeregistrationWritesOverACutRestartsMarkOnlyWhileTheMarkStands(t *testing.T) {
+	t.Parallel()
+	const session = "ses_deregistered_beside_a_mark_taken_back"
+	owner, cut, filters, _ := heldRestartSession(t, session)
+	restartWhoseCreateFails(t, cut, session, filters)
+	ctx := testwait.Context(t)
+	mark := lastResumeRecord(t, owner, session)
+	next := anotherListener(t)
+	var once sync.Once
+	var takenBack error
+	next.pendingMu.Lock()
+	next.recordFault = func(string) error {
+		once.Do(func() { _, takenBack = cut.putBackResumeRecord(ctx, session, restartRecord{mark: mark.Restart}) })
+		return nil
+	}
+	next.pendingMu.Unlock()
+	if _, err := next.Delete(ctx, session, nil); err != nil {
+		t.Fatalf("the deregistration: %v", err)
+	}
+	if takenBack != nil {
+		t.Fatalf("control: the cut restart's listener takes its mark back: %v", takenBack)
+	}
+	if record := lastResumeRecord(t, owner, session); record.StreamID != "" {
+		t.Fatalf("the record after the deregistration = %+v; want the record the cut restart's listener put back after the deregistration read the mark %+v", record, mark)
+	}
 }
 
 func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {

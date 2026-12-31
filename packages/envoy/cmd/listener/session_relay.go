@@ -1795,11 +1795,12 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
-	if start.FoundGone {
-		m.consumerCounts().foundNone(ctx, sessionID)
+	if start.FoundGone && m.consumerCounts().foundNone(ctx, sessionID) && !run.missingUntil.IsZero() {
+		run.missingUntil, run.missingWait = m.clk().Now().Add(relayMissingBound), relayRetryFirst
 	}
 	if err == nil {
 		run.missingUntil = time.Time{}
+		m.consumerCounts().clear(sessionID)
 	}
 	if start.Created || err != nil && !consumerCallAnswered(err) {
 		m.delivery.registrations.mark(sessionID)
@@ -2031,9 +2032,11 @@ const (
 // and could not read the session's resume record or found a restart's mark there
 // (bus.SessionConsumerStart.FoundGone), until something gives it one again or its relay leaves
 // this listener: its next registration's consumer call (registered), a repair (repaired), a later
-// restart of its relay that finds or makes one (started), or the relay's end here (left). A start
-// that keeps its consumer (the keep of RestartAtFloor, KeepListed) counts no restart. A nil
-// sessionConsumerCounts counts nothing: a test's delivery that reads no count.
+// restart of its relay whose consumer call finds or makes one (clear, then started once its
+// filter settles), or the relay's end here (left). A restart's find that is a new loss while the
+// relay still looks for the consumer of an earlier one gives that loss a bound of its own, as
+// lookAgain does. A start that keeps its consumer (the keep of RestartAtFloor, KeepListed) counts
+// no restart. A nil sessionConsumerCounts counts nothing: a test's delivery that reads no count.
 type sessionConsumerCounts struct {
 	without  *metrics.FixedGauge
 	missing  *metrics.FixedCounter
