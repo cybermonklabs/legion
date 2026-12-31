@@ -1679,7 +1679,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     },
     stop() {
       const all = [...open].flatMap((entry) =>
-        entry.person === undefined || entry.mail.givenAt !== undefined
+        entry.person === undefined ||
+        entry.rendered.dispatchActor?.kind !== "user" ||
+        entry.mail.givenAt !== undefined
           ? []
           : [{ entry, person: entry.person }]
       );

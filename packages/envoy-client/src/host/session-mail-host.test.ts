@@ -2172,6 +2172,39 @@ describe("a person's message", () => {
     expect(world.read).toEqual(["from a session"]);
   });
 
+  test("a Stop leaves the side question of another session, and it gets its answer", async () => {
+    const world = new World();
+    const process = await world.start();
+    world.isBusy = true;
+    process.give(message("m-1", "first"));
+    const by = { kind: "session", id: "sender-b" } as const;
+    const question = process.give(personsMessage("m-2", "why?", {}, { by, mode: "btw" }));
+    await world.settle();
+    const stopping = process.mail.stop();
+    await world.settle();
+    const stopped = (await stopping).map(({ delivery, end }) => ({ id: delivery.id, end }));
+    await world.becomeFree();
+    expect({ stopped, answer: process.answerTo(question), posts: world.posts }).toEqual({
+      stopped: [],
+      answer: "handled",
+      posts: [{ id: POST, result: { body: "answer to why?" } }],
+    });
+  });
+
+  test("a Stop takes back a person's side question that waits", async () => {
+    const world = new World();
+    const process = await world.start();
+    world.isBusy = true;
+    process.give(message("m-1", "first"));
+    process.give(personsMessage("m-2", "why?", {}, { mode: "btw" }));
+    await world.settle();
+    const stopping = process.mail.stop();
+    await world.settle();
+    expect((await stopping).map(({ end }) => end)).toEqual(["not-run"]);
+    await world.becomeFree();
+    expect(world.asked).toEqual([]);
+  });
+
   test("a Stop says nothing of a message whose row a kill left without its end, and the message counts as shown", async () => {
     for (const isCommand of [false, true]) {
       const world = new World();
