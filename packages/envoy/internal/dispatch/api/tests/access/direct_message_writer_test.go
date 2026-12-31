@@ -4,6 +4,7 @@ package access_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -130,6 +131,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		}
 	}
 
+	before := apitest.EventHead(t, f.Rig.Database)
 	begun := post(hidden, visibleAgent, "The start: hiddenwordone.", "")
 	begunByHidden := messageConversation{name: "the hidden agent writes to the visible one, which answers", word: "hiddenwordone",
 		ids: []string{begun, answer(visible, begun, "Heard.")}, answers: map[string][]string{
@@ -249,6 +251,53 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 			}
 		}
 	}
+	eventsOf := func(reader messageCaller, path string) map[string]bool {
+		t.Helper()
+		response := serve(reader.request(t, http.MethodGet, fmt.Sprintf("%s?after=%d&limit=200", path, before), nil))
+		apitest.RequireTaken(t, path+" as "+reader.who, response, http.StatusOK)
+		shown := map[string]bool{}
+		for _, row := range eventItems(t, path, response) {
+			var event struct {
+				Type    string `json:"type"`
+				Payload struct {
+					ID string `json:"id"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(row, &event); err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(event.Type, "message.") {
+				shown[event.Payload.ID] = true
+			}
+		}
+		return shown
+	}
+	readEvents := func(when string, want func(messageConversation, messageCaller) []string) {
+		t.Helper()
+		for _, path := range []string{"/api/v1/events/log", "/api/v2/events"} {
+			logged := eventsOf(member, path)
+			for _, reader := range readers {
+				if reader.who == limited.who {
+					continue
+				}
+				shown := eventsOf(reader, path)
+				for _, conversation := range conversations {
+					expected := want(conversation, reader)
+					for at, id := range []string{conversation.ids[0], conversation.ids[conversation.hidden], conversation.ids[len(conversation.ids)-1]} {
+						if id == own {
+							continue
+						}
+						if !logged[id] {
+							t.Errorf("%s, %s: %s gives the member no event of message %d", when, conversation.name, path, at)
+						}
+						if reads := expected[at] != none; shown[id] != reads {
+							t.Errorf("%s, %s: %s gives %s the event of message %d: %t, want %t", when, conversation.name, path, reader.who, at, shown[id], reads)
+						}
+					}
+				}
+			}
+		}
+	}
 	expected := func(conversation messageConversation, reader messageCaller) []string {
 		if answers, held := conversation.answers[reader.who]; held {
 			return answers
@@ -259,6 +308,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		return []string{none, none, none}
 	}
 	read("while HIDDEN is private", expected)
+	readEvents("while HIDDEN is private", expected)
 	readBroadcasts("while HIDDEN is private", false)
 	below := map[string][]string{"v1": {"/blocks", "/history"}, "v2": {"?include=blocks", "/corrections"}}
 	for version, routes := range below {
@@ -330,12 +380,14 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		}
 	}
 	setVisibility(model.ProjectPublic)
-	read("control: once HIDDEN is public", func(conversation messageConversation, reader messageCaller) []string {
+	everybody := func(conversation messageConversation, reader messageCaller) []string {
 		if reader.who == limited.who && conversation.word != joinedForLimited.word {
 			return []string{none, none, none}
 		}
 		return []string{whole, whole, whole}
-	})
+	}
+	read("control: once HIDDEN is public", everybody)
+	readEvents("control: once HIDDEN is public", everybody)
 	readBroadcasts("control: once HIDDEN is public", true)
 	if response := withSharedToken(asked); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), joinedByHidden.word) {
 		t.Errorf("control: once HIDDEN is public, the shared token's read of the conversation answers %d %s, want it whole", response.Code, response.Body.String())

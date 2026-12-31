@@ -382,14 +382,16 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - The reads of the reference graph rest on rules that Dispatch's writes hold.
   A comment or an ask names a document, an ask and a comment of its own issue or project document alone, and a lens or a risk stands on a node of its own issue.
+  A constraint, a lens, a finding and a risk get the project of the issue they stand under when they are written.
   A document of an issue is made in the issue's project, so whoever may read the issue may read its documents and their blocks.
   A document never changes its issue, its project or its slug, so its address and its blocks' addresses name it alone.
   Only a lens, a finding, a risk, a constraint and an interaction can be reserved for their author.
   Nothing that every reader may see stands under a node its author reserved.
   A file of an agent's conversation takes no comment and no ask.
   A read that loads a node tests a reservation on it, whatever its kind, and holds a comment or an ask on a conversation's file to that conversation's parties.
-  The reads guard one other state alone that breaks one of these rules: a comment with no issue and no document, which a later build writes.
-  Such a comment resolves to no node, block, block text or short id (`ItemKind.andOwned`).
+  The reads guard two other states alone that break one of these rules.
+  A comment with no issue and no document, which a later build writes, resolves to no node, block, block text or short id (`ItemKind.andOwned`).
+  A constraint, a lens, a finding or a risk that names no project and no parties and still stands on a node is shown only to a reader who sees every project (`storeSourceReadable`).
   A change that breaks one first gives each read of `internal/dispatch/refs` a rule for the state it adds.
   The first write of a document's block leaves out the block's `project` row and its `visibility` row in `graph_tuples` where the document's node already holds the same value.
   The document's rows then give the value, and the block's row of `graph_nodes` always holds both.
@@ -568,7 +570,7 @@ The four share one module, which pins their dependency versions, and one image; 
   An event with no reason names none, because the event store's public view leaves out each event whose cause is a status write on a private issue.
   The view decides by the cause and not by the reason, since the outbox sends a copy without a long reason when an event is too large.
   Each path that knows its reader applies that rule.
-  The API's event reads take `contracts.DispatchEventRelationships`, the listener and `envoy-dispatch issue-records` take `contracts.DispatchEventProjection`, and both redactors apply it in one function (`redactDispatchIssueEvent`).
+  The API's event lists, the listener and `envoy-dispatch issue-records` take `contracts.DispatchEventProjection`, the live socket takes `contracts.DispatchEventRelationships`, and both redactors apply it in one function (`redactDispatchIssueEvent`).
   Neither reaches the event store's public view, which applies the rule in its own SQL.
   A login that reads the event stream itself gets the payload whole, since a cut before the publish would take the reason from a session that may see both issues.
 
@@ -926,6 +928,15 @@ The four share one module, which pins their dependency versions, and one image; 
   The listener client asks each relay whether its send limit has passed after authorization before every HTTP try; the relay judges the limit on the clock that set it.
   A try stopped there follows the unsent-delivery cleanup; a request already started keeps its answer window, since ending it early would leave delivery uncertain.
   Calls that carry no send limit keep the client's ordinary request window.
+
+- Each Dispatch event type has one Go payload type, which its writers and its readers share.
+  An append takes a value of a payload type that is declared for the event's type, so no writer stores a member that the type does not name.
+  Go code that uses a member of a payload reads it from that type, both for an event it has just written and for one it reads back from the database.
+  Only the code that adds, replaces or withholds members of what a reader gets, or decides who may get an event, works on the stored JSON, which stays the form that is published: a member that this build does not know still reaches its readers.
+  A payload that does not decode into its type is logged with the event's id and type and is published to those who follow its owner, with the same members withheld as from any other.
+  A notifying event of a type that this build does not declare, as a newer build writes during a deploy, also goes to its owner's route.
+  It is never read as an event with empty members, because a missing recipient or author would then look like an event that names none.
+  It is quiet only where each event of its type is, since a session that should have woken would otherwise hear nothing of it.
 
 - The outbox sends one owner's consecutive plain publishes to one destination (its topic family, a session, or an issue that a change of the owner wakes) as one JetStream fast batch with gaps refused, up to `DISPATCH_OUTBOX_LANE_WINDOW` sends (200 by default), so a commit of many events costs a few round trips for each destination, not one per event.
   A role forward, a delivery intent and a session's copy of a comment that is decided behind a mention go one at a time.
@@ -1490,7 +1501,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A `step.recorded` and a `plan.recorded` need one, also while everything is public, because they go by the record that they name.
   An event of a direct message goes by all parties of the message, as the stored message does (`access.PartyClause`), so a message whose parties are not stored reaches nobody while a project is private.
   Any other event of an agent's conversation goes by whether the reader may read that conversation (`access.SessionContentClause`), and a person's mark on an agent by whether the reader sees the agent (`access.SessionClause`).
-  The person who made a mark always gets it, in the browser or with a credential that holds the person scope, also for an agent that is hidden from them or does not exist, so that their own pages agree and the two cases look the same.
+  The person who made a mark always gets it at their own sign-in, also for an agent that is hidden from them or does not exist, so that their own pages agree and the two cases look the same.
+  An agent of that person gets the mark as every other reader does, whatever scope its credential holds.
   A limited member gets a person's mark on an issue or a thread (`user_state.updated`, `user_thread_state.updated`) only if it is their own, because it tells what that person reads.
   An event that names neither a project nor an agent goes only to a full member who sees every project, as `references.published` and `access_group.changed` do.
   Two such events name nothing of a project: `priority.updated` goes to every full member, and `github_repository.invalidated` to everybody.
@@ -1512,6 +1524,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only the first restriction has no such bound: if its notice is lost while each check fails, no earlier answer says that anything is restricted, and the view waits for the next check that gets an answer.
   A view that has ended asks nothing more, so however it ends, it first keeps back its frames that still wait for the socket's writer, and the page's next view gives the new answer.
 
+- Dispatch's event lists cut an event for their reader by the listener's projection (`cutEventPayloads`, `internal/dispatch/api/core/event_names.go`), agents included, and keep each event's authors.
+  Legion's daemon starts or ends a child only where the event and the workflow answer give the same actor, so a list that hides an actor alone starts no child.
+  The daemon also reads every revision of an issue's history, and refuses a gap and a retraction that names no result.
+  So an issue's list keeps the event of a check result that a hidden issue recorded, with the results' ids and without the rest of it, and gives the row `event.withheld` in place of an event of a hidden child.
+  `exclude_types` judges that row by this type alone, since a filter on the type behind it would tell the reader what happened.
+
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`).
   What the event holds for the servers alone (`contracts.WithoutReferenceProjects`) goes in the last step before the session (`lastFrameStep`, `cmd/listener/edge_frames.go`), after every verdict: at the relay inside the network, and at an edge listener at the socket, because the socket judges the event again by its own token, which can name fewer projects than the registration's.
   Dispatch's event lists and its live socket, a replay among them, take the same out of the copy that they encode (`EventAnswerPayload`, `internal/dispatch/api/core/events.go`), and the stored event keeps it for the reads that decide who may see the event.
@@ -1531,7 +1549,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While the list of private projects cannot be read, either event waits, unless a check that still counts already settles it.
   Of a `check.state_changed` that does not say where its results were recorded (`result_sources`) it then keeps no result, and a `role.undelivered` without `event_projects` is withheld; an edge listener passes both whole.
   A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
-  The event routes of Dispatch hide less (`contracts.DispatchEventRelationships`): the issues of other projects that the event of an issue, a check result or a comment names.
+  The live socket of Dispatch hides less (`contracts.DispatchEventRelationships`): the issues of other projects that the event of an issue, a check result or a comment names.
 
 - An edge relay builds the notice that replaces a Dispatch event too large to relay from the event as it has cut it for the session's registration, and names the registration's projects in `Envoy-Projects` on the notice's frame (`publishTooLargeNotice`, `cmd/listener/relay_too_large.go`), because the socket's token can name other projects, and the session may get neither what its registration hides nor what the token hides.
   The relay names the projects also where it cut nothing, so the header does not tell whether something was taken out.

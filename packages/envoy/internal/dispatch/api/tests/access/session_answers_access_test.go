@@ -99,9 +99,7 @@ func TestSessionAnswersKeepDirectMessageHistoryForPersonalTokens(t *testing.T) {
 	testserver.SeedMember(t, f.Database, f.Deps, "alice", "full", "")
 	testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "")
 	apitest.CreateInteractionIssue(t, f.Handler, "OPEN", "Public work", "The issue's spec.")
-	apitest.SeedExec(t, f.Database, "place the agent in OPEN", `
-		with filled as (insert into session_projects_filled default values)
-		insert into session_projects (session_id, project_key) values ($1, 'OPEN')`, apitest.AnswersSession)
+	apitest.SeedExec(t, f.Database, "place the agent in OPEN", `insert into session_projects (session_id, project_key) values ($1, 'OPEN')`, apitest.AnswersSession)
 	if err := access.TieSession(t.Context(), f.Database.Pool, apitest.AnswersSession, "bob"); err != nil {
 		t.Fatal(err)
 	}
