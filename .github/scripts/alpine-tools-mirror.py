@@ -16,6 +16,16 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 LOCK = SCRIPT_DIR.parent.parent / 'bazel/tools/alpine-tools.lock.json'
+MIRROR_INPUTS = (
+    'bazel/tools/alpine-tools.lock.json',
+    'bazel/tools/alpine_tools.bzl',
+    'bazel/tools/prepush_strace.bzl',
+    '.github/ci-tools.yaml',
+    '.github/scripts/ci-tools.sh',
+    'bazel/ci_tools.bzl',
+    '.github/scripts/alpine-tools-mirror.py',
+    '.github/workflows/alpine-tools-mirror.yaml',
+)
 MANIFEST = 'application/vnd.oci.image.manifest.v1+json'
 CONFIG = 'application/vnd.oci.image.config.v1+json'
 LAYER = 'application/vnd.oci.image.layer.v1.tar+gzip'
@@ -235,16 +245,24 @@ def check_sources(root, base):
 
 def main():
     parser = argparse.ArgumentParser(description='Publish or verify the digest-addressed Alpine APK mirror.')
-    parser.add_argument('action', choices=('publish', 'check', 'check-sources'))
+    parser.add_argument('action', choices=('publish', 'check', 'check-sources', 'check-ci'))
     parser.add_argument('--lock', type=Path, default=LOCK)
     parser.add_argument('--archive', type=Path, help='Fallback tar.gz with raw APKs at files/<sha256>.')
-    parser.add_argument('--base', help='Comparison commit for check-sources.')
+    parser.add_argument('--base', help='Comparison commit for check-sources or check-ci.')
     args = parser.parse_args()
     try:
-        if args.action == 'check-sources':
+        if args.action in ('check-sources', 'check-ci'):
             if not args.base or not re.fullmatch('[0-9a-f]{40}', args.base):
-                parser.error('check-sources requires the full --base commit SHA')
-            return check_sources(LOCK.parent.parent.parent, args.base)
+                parser.error(f'{args.action} requires the full --base commit SHA')
+            root = LOCK.parent.parent.parent
+            result = check_sources(root, args.base)
+            if result or args.action == 'check-sources':
+                return result
+            changed = subprocess.check_output(
+                ['git', 'diff', '--name-only', args.base, 'HEAD', '--', *MIRROR_INPUTS], cwd=root,
+            )
+            if not changed:
+                return 0
         tag, pins = read_lock(args.lock)
         registry = registry_helper('ci_tools_registry_url')
         token = registry_helper('ci_tools_ghcr_token 20')

@@ -218,7 +218,7 @@ jobs:
 
       - name: Verify the Alpine tools mirror
         if: github.job == 'select' || (github.job == 'ci' && github.workflow == 'CI')
-        run: source .github/scripts/ci-tools.sh && ci_tools_check_alpine_mirror "$LEGION_BASE_SHA"
+        run: python3 -I .github/scripts/alpine-tools-mirror.py check-ci --base "$LEGION_BASE_SHA"
 
       - uses: ./.github/actions/setup-bazel
         with:
