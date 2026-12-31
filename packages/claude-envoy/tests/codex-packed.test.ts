@@ -6,7 +6,7 @@ import {
   stubDeviceLoginBroker,
   writeDeviceLoginFile,
 } from "@legion/cipher-client/test/device-logins"
-import type { OpenAsk, OpenAsksResponse } from "@legion/contracts"
+import { type AskMembers, askListResponse } from "@legion/envoy-client/test/ask-answers"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { settled } from "@legion/test-fixtures/wait"
@@ -118,43 +118,29 @@ test("the packed bin/dispatch runs the bundled CLI, as the installed plugin's an
   expect(await dispatchProblems(tarball, "installed")).toEqual([])
 }, 60_000)
 
-function openAsk(id: string, ageSeconds: number, asOf: string): OpenAsk {
+function openAsk(id: string, ageSeconds: number, asOf: string): AskMembers {
   return {
     id,
-    ref: `/issues/LEGION-42#ask-${id}`,
+    issue_key: "LEGION-42",
+    issue: { key: "LEGION-42", title: "Turn-end stale-ask check", assignee: null },
     question: "Should the stop check keep the 24-hour default?",
-    kind: "decision",
+    kind: "question",
     urgency: "med",
     created_at: new Date(Date.parse(asOf) - ageSeconds * 1000).toISOString(),
-    age_seconds: ageSeconds,
     priority: 1,
-    priority_from: null,
     resolved_priority: 1,
-    owner: { issue: { key: "LEGION-42", title: "Turn-end stale-ask check", assignee: null } },
-    human_replied: false,
-    last_reply: null,
     waiting_on: "human",
     waiting_on_person: "alex@example.com",
   }
 }
 
-function snapshotOf(sessionId: string, asOf: string, asks: readonly OpenAsk[]): OpenAsksResponse {
-  return {
-    session_id: sessionId,
-    as_of: asOf,
-    opened_since: false,
-    count: asks.length,
-    waiting_on_human: asks.filter((ask) => ask.waiting_on === "human").length,
-    waiting_on_agent: asks.filter((ask) => ask.waiting_on === "agent").length,
-    asks: [...asks],
-  }
+interface Snapshot {
+  readonly session: string
+  readonly asOf: string
+  readonly asks: readonly AskMembers[]
 }
 
-function serveDispatch(
-  snapshot: OpenAsksResponse,
-  token: string,
-  deviceTokens: readonly string[] = [],
-) {
+function serveDispatch(snapshot: Snapshot, token: string, deviceTokens: readonly string[] = []) {
   const requests: {
     readonly path: string
     readonly search: string
@@ -175,12 +161,12 @@ function serveDispatch(
           deviceTokens.some((value) => authorization === `DPoP ${value}`),
         userAgent: request.headers.get("user-agent"),
       })
-      if (url.pathname === "/api/v1/asks/open") {
-        return Response.json(snapshot)
+      if (url.pathname === "/api/v2/asks") {
+        return askListResponse(snapshot.asks, url, snapshot.asOf)
       }
-      if (url.pathname === `/api/v1/agents/${snapshot.session_id}/answers`) {
+      if (url.pathname === `/api/v1/agents/${snapshot.session}/answers`) {
         return Response.json({
-          session_id: snapshot.session_id,
+          session_id: snapshot.session,
           since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
           total: 0,
           items: [],
@@ -270,12 +256,12 @@ test("the packed Codex Stop hook command queries Codex's envoy.json and prints M
   const claudeToken = fixtureSecret("claude")
   const codexToken = fixtureSecret("codex")
   const claudeStandin = serveDispatch(
-    snapshotOf(codexSession, now, [openAsk("ask-wrong-host", 25 * 3600, now)]),
+    { session: codexSession, asOf: now, asks: [openAsk("ask-wrong-host", 25 * 3600, now)] },
     claudeToken,
   )
   const broker = stubDeviceLoginBroker()
   const codexStandin = serveDispatch(
-    snapshotOf(codexSession, now, [openAsk("ask-codex-1", 25 * 3600, now)]),
+    { session: codexSession, asOf: now, asks: [openAsk("ask-codex-1", 25 * 3600, now)] },
     codexToken,
     broker.tradeTokens,
   )
@@ -339,8 +325,8 @@ appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(1)) 
     expect(claudeStandin.requests).toEqual([])
     expect(codexStandin.requests).toEqual([
       {
-        path: "/api/v1/asks/open",
-        search: `?author_session=${codexSession}`,
+        path: "/api/v2/asks",
+        search: `?author_session=${codexSession}&sort=created_at&limit=200&offset=0`,
         authorized: true,
         userAgent: `claude-envoy-hooks/${version}`,
       },

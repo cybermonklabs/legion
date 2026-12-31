@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import { issueAsksAnswer } from "@legion/envoy-client/test/ask-answers";
 import { ompNatsGuard } from "@legion/pi-shared/test/omp-harness";
 import { restartRowGuard, useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -192,7 +193,9 @@ test.skipIf(skip)(
             url.searchParams.has("as_of") || url.searchParams.has("closed_since") ? [] : [record]
           );
         }
-        if (url.pathname === `/api/v1/issues/${record.key}/asks`) return Response.json([]);
+        if (url.pathname === `/api/v2/issues/${record.key}/asks`) {
+          return Response.json(issueAsksAnswer([], url));
+        }
         return new Response(null, { status: 404 });
       },
     });

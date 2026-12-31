@@ -1,14 +1,7 @@
-import type {
-  AskRead,
-  AskUrgency,
-  AskWithTrees,
-  CreateAskInput,
-  EditAskInput,
-  OpenAsk,
-  Suggestions,
-} from "@legion/contracts";
+import type { AskUrgency, CreateAskInput, EditAskInput, Suggestions } from "@legion/contracts";
 import { ASK_URGENCIES, isIdPrefix } from "@legion/contracts";
 import { textHead } from "../ask-answer";
+import type { AskReadV2, AskRow, OpenAsk } from "../ask-reads";
 import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
 import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
@@ -57,20 +50,19 @@ function askUrgency(args: ToolArguments): AskUrgency | undefined {
 }
 const askHintLimit = 8;
 
-function openAskChoices(
-  asks: readonly Pick<AskWithTrees, "id" | "question">[],
-  owner: string
-): string {
+const questionHead = ({ question }: Pick<AskRow, "question">): string =>
+  question === undefined ? leftOutWords(undefined) : textHead(question);
+
+function openAskChoices(asks: readonly Pick<AskRow, "id" | "question">[], owner: string): string {
   if (asks.length === 0) return `${owner} holds no open ask.`;
   const hints = asks.slice(0, askHintLimit).map((ask) => {
-    const question: string | undefined = ask.question;
-    return `${ask.id.slice(0, 8)}… ${question === undefined ? leftOutWords(undefined) : textHead(question)}`;
+    return `${ask.id.slice(0, 8)}… ${questionHead(ask)}`;
   });
   return `The open asks of ${owner} are: ${hints.join(", ")}.`;
 }
 
 function askIDInputProblem(
-  asks: readonly Pick<AskWithTrees, "id" | "question">[],
+  asks: readonly Pick<AskRow, "id" | "question">[],
   owner: string
 ): string {
   return `ask ids are uuids. Write the whole id, or at least its first 8 characters. ${openAskChoices(asks, owner)}`;
@@ -120,7 +112,7 @@ async function replyToAskCandidates(
   owner: Owner,
   resolved: ResolvedArtifact | undefined
 ): Promise<{
-  readonly asks: readonly Pick<AskWithTrees, "id" | "question">[];
+  readonly asks: readonly Pick<AskRow, "id" | "question">[];
   readonly owner: string;
 }> {
   if (owner.kind === "issue") {
@@ -161,9 +153,9 @@ export async function readAskRef(
   id: string,
   ownerName: string,
   client: DispatchClient,
-  list: () => Promise<readonly Pick<AskWithTrees, "id" | "block_id">[]>,
+  list: () => Promise<readonly Pick<AskRow, "id" | "block_id">[]>,
   read: AsOfRead = {}
-): Promise<AskRead> {
+): Promise<AskReadV2> {
   const fullID = normalizeUUID(id);
   if (fullID !== undefined) {
     try {
@@ -205,14 +197,14 @@ async function sessionOpenAsks(
   sessionId: string | undefined
 ): Promise<readonly Pick<OpenAsk, "id" | "question">[]> {
   if (!sessionId) throw new Error("host session id is required to read this session's open asks");
-  return (await client.openAsks(sessionId)).asks ?? [];
+  return (await client.openAsks(sessionId)).asks;
 }
 
 function openAskHints(asks: readonly Pick<OpenAsk, "id" | "question">[]): string {
   if (asks.length === 0) return "you have no open asks";
   const hints = asks
     .slice(0, askHintLimit)
-    .map((ask) => `${ask.id.slice(0, 8)} — ${textHead(ask.question)}`);
+    .map((ask) => `${ask.id.slice(0, 8)} — ${questionHead(ask)}`);
   return `your open asks: ${hints.join("; ")}`;
 }
 
@@ -220,7 +212,7 @@ export async function refuseAskOffRef(
   tool: string,
   client: DispatchClient,
   reference: string,
-  ask: AskWithTrees
+  ask: AskRow
 ): Promise<void> {
   const ref = reference.startsWith("dispatch://") ? parseDispatchRef(reference) : null;
   if (ref === null) return;
@@ -235,7 +227,7 @@ async function resolveAskArgument(
   args: ToolArguments,
   client: DispatchClient,
   sessionId: string | undefined
-): Promise<{ readonly id: string; readonly read?: AskRead }> {
+): Promise<{ readonly id: string; readonly read?: AskReadV2 }> {
   const id = askId(args);
   if (normalizeUUID(id) === undefined && !isIdPrefix(id)) {
     const asks = await sessionOpenAsks(client, sessionId).catch(() => undefined);
@@ -274,7 +266,7 @@ export async function openAsksCommand(
     };
   }
   if (!sessionId) throw new Error("host session id is required for dispatch open-asks");
-  const response = await client.openAsks(sessionId, undefined, reading.cut);
+  const response = await client.openAsks(sessionId, reading.cut);
   return {
     text: formatOpenAsksSummary(response, linkBase, { asOf }),
     details: { ...response },

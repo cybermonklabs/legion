@@ -1,5 +1,5 @@
-import type { AskWithTrees } from "@legion/contracts";
 import { askAnswerText } from "../ask-answer";
+import type { AskRow } from "../ask-reads";
 import type { IssueReadOptions } from "../dispatch-http";
 import {
   dispatchChildRef,
@@ -320,6 +320,14 @@ export async function readCommand(
           () => client.getIssue(messageIssue, cut)
         );
       });
+    await refuseItemOffRef(
+      input.tool,
+      "message",
+      named,
+      stringArg(args, "ref"),
+      messageRead.message,
+      async () => ""
+    );
     const messageRef = dispatchChildRef(
       dispatchIssueRef(ownerArguments.ref.owner.issue),
       "message",
@@ -552,7 +560,7 @@ async function blockAtCut(
   return { text: [...lines, ...graph].join("\n"), details };
 }
 
-function askPartText(ask: AskWithTrees, blockID: string, noun: string): string | undefined {
+function askPartText(ask: AskRow, blockID: string, noun: string): string | undefined {
   const option = (ask.options ?? []).find((candidate) => candidate.id === blockID);
   if (option !== undefined) return optionText(option);
   if (noun === "Answer") return askAnswerText(ask.answer);

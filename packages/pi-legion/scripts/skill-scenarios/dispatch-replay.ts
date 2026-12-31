@@ -20,6 +20,7 @@ import {
   jsonPage,
   jsonRead,
   notCapturedAnswer,
+  pageOf,
   recordedWriteRefusal,
   type ServedRead,
 } from "./stand-in-answers";
@@ -145,28 +146,26 @@ function ownSessionRead(
   now: bigint
 ): ServedRead | undefined {
   const answersPath = `/api/v1/agents/${encodeURIComponent(session)}/answers`;
-  if (pathname !== "/api/v1/asks/open" && pathname !== answersPath) return undefined;
+  if (pathname !== "/api/v2/asks" && pathname !== answersPath) return undefined;
   const keys = [...query.keys()];
   const sinces = query.getAll("since");
   const since = sinces[0] === undefined ? undefined : parseInstant(sinces[0]);
   if (sinces.length > 1 || (sinces.length === 1 && since === undefined)) return undefined;
   let body: object;
-  if (pathname === "/api/v1/asks/open") {
+  if (pathname === "/api/v2/asks") {
     const authors = query.getAll("author_session");
     if (
-      keys.some((key) => key !== "author_session" && key !== "since") ||
+      keys.some((key) => !["author_session", "sort", "limit", "offset"].includes(key)) ||
       authors.length !== 1 ||
       authors[0]?.trim() !== session
     )
       return undefined;
     body = {
-      session_id: session,
-      as_of: goTime(now),
-      opened_since: false,
+      ...pageOf([], query),
       count: 0,
       waiting_on_human: 0,
       waiting_on_agent: 0,
-      asks: [],
+      as_of: goTime(now),
     };
   } else {
     const maxChars = query.getAll("max_chars");
@@ -305,9 +304,12 @@ function issueReadForm(
   };
 }
 
-function includedBlocks(
-  route: string
-): { readonly route: string; readonly id: string } | undefined {
+interface OlderRead {
+  readonly route: string;
+  readonly as: (body: string) => string;
+}
+
+function includedBlocks(route: string): OlderRead | undefined {
   const { pathname, search } = new URL(route, "http://localhost");
   const [api, v2, kind, id, ...rest] = goPathSegments(pathname) ?? [];
   const sent = pathname.split("/")[4];
@@ -317,17 +319,47 @@ function includedBlocks(
     id !== undefined &&
     rest.length === 0 &&
     search === "?include=blocks"
-    ? { route: `/api/v1/artifacts/${sent}/blocks`, id }
+    ? {
+        route: `/api/v1/artifacts/${sent}/blocks`,
+        as: (body) => JSON.stringify({ id, blocks: parsedJson(body) }),
+      }
     : undefined;
 }
 
-function documentOfBlocks(id: string, body: string | Uint8Array): string {
-  const blocks = parsedJson(typeof body === "string" ? body : Buffer.from(body).toString("utf8"));
-  return JSON.stringify({ id, blocks });
+const AskRead = z.looseObject({ ask: z.looseObject({}) });
+const AskRows = z.array(z.unknown()).nullable();
+
+function askRead(route: string): OlderRead | undefined {
+  const { pathname, searchParams: query } = new URL(route, "http://localhost");
+  const [api, v2, kind, id, sub, ...rest] = goPathSegments(pathname) ?? [];
+  if (api !== "api" || v2 !== "v2" || id === undefined || rest.length > 0) return undefined;
+  const sent = pathname.split("/")[4];
+  if (kind === "asks" && sub === undefined && String(query) === "include=thread") {
+    return {
+      route: `/api/v1/asks/${sent}`,
+      as: (body) => {
+        const { ask, ...thread } = AskRead.parse(parsedJson(body));
+        return JSON.stringify({ ...ask, thread });
+      },
+    };
+  }
+  if (kind !== "issues" || sub !== "asks") return undefined;
+  if ([...query.keys()].some((name) => !["state", "limit", "offset"].includes(name))) {
+    return undefined;
+  }
+  const state = query.get("state");
+  return {
+    route: `/api/v1/issues/${sent}/asks${state === null ? "" : `?state=${encodeURIComponent(state)}`}`,
+    as: (body) => JSON.stringify(pageOf(AskRows.parse(parsedJson(body)) ?? [], query)),
+  };
+}
+
+function textOf(body: string | Uint8Array): string {
+  return typeof body === "string" ? body : Buffer.from(body).toString("utf8");
 }
 
 function uncountedIssue(route: string, body: string | Uint8Array): string {
-  const issue = parsedJson(typeof body === "string" ? body : Buffer.from(body).toString("utf8"));
+  const issue = parsedJson(textOf(body));
   if (!isJson(issue))
     throw new Error(`the answer of GET ${route} holds no issue to answer without its count`);
   return JSON.stringify({ ...issue, [REFERENCED_BY_COUNT]: null });
@@ -371,8 +403,8 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       const [named] = asOf.values;
       const atCut = asOf.values.length === 1 && named !== undefined && parseInstant(named) === cut;
       const readRoute = atCut ? asOf.route : route;
-      const document = includedBlocks(readRoute);
-      const form = issueReadForm(document?.route ?? readRoute, replay.issueReadCounts);
+      const older = includedBlocks(readRoute) ?? askRead(readRoute);
+      const form = issueReadForm(older?.route ?? readRoute, replay.issueReadCounts);
       if ("refusal" in form) {
         await recordRead(form.refusal.status, true);
         return new Response(request.method === "HEAD" ? null : form.refusal.body, {
@@ -383,7 +415,7 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       const capturedRoute = form.route;
       const asAsked = (status: number, body: string | Uint8Array) => {
         if (status < 200 || status >= 300) return body;
-        if (document !== undefined) return documentOfBlocks(document.id, body);
+        if (older !== undefined) return older.as(textOf(body));
         return form.uncounted ? uncountedIssue(capturedRoute, body) : body;
       };
       const asked = new URL(capturedRoute, request.url);

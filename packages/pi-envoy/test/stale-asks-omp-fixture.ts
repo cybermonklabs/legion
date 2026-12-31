@@ -1,6 +1,7 @@
 import { afterEach, expect } from "bun:test";
 import { link, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import { askListResponse } from "@legion/envoy-client/test/ask-answers";
 import {
   type Block,
   type Cleanup,
@@ -47,45 +48,31 @@ export function at(seconds: number): string {
   return new Date(T_MS + seconds * 1000).toISOString();
 }
 
-function openAsks(session: string, asOf: string | undefined): Record<string, unknown> {
+function openAsks(url: URL, asOf: string | undefined): Response {
   const asks =
     asOf === undefined
       ? []
       : [
           {
             id: ASK_ID,
-            ref: `/issues/ACME-1/asks/${ASK_ID}`,
+            issue_key: "ACME-1",
+            issue: { key: "ACME-1", title: "The deploy", assignee: null },
             question: QUESTION,
             kind: "question",
             urgency: "med",
             created_at: new Date(OPENED_MS).toISOString(),
-            age_seconds: Math.floor((Date.parse(asOf) - OPENED_MS) / 1000),
-            priority: null,
-            priority_from: null,
-            resolved_priority: null,
-            owner: { issue: { key: "ACME-1", title: "The deploy", assignee: null } },
-            human_replied: false,
-            last_reply: null,
             waiting_on: "human",
             waiting_on_person: "person@example.org",
           },
         ];
-  return {
-    session_id: session,
-    as_of: asOf ?? T,
-    opened_since: false,
-    count: asks.length,
-    waiting_on_human: asks.length,
-    waiting_on_agent: 0,
-    asks,
-  };
+  return askListResponse(asks, url, asOf ?? T);
 }
 
 interface Read {
   readonly index: number;
   readonly step: number;
   readonly session: string;
-  readonly kind: "arming" | "stop" | "self-check";
+  readonly kind: "arming" | "stop";
   aborted: boolean;
 }
 
@@ -169,26 +156,20 @@ function standIn(
       });
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
-    if (url.pathname === "/api/v1/asks/open") {
+    if (url.pathname === "/api/v2/asks") {
       const session = url.searchParams.get("author_session") ?? "";
       const read: Read = {
         index,
         step: state.step,
         session,
-        kind: url.searchParams.has("since")
-          ? "self-check"
-          : state.turnsInStep === 0
-            ? "arming"
-            : "stop",
+        kind: state.turnsInStep === 0 ? "arming" : "stop",
         aborted: false,
       };
       reads.push(read);
       const snapshot = () =>
-        Response.json(
-          openAsks(
-            session,
-            state.owner === undefined || state.owner === session ? state.asOf : undefined
-          )
+        openAsks(
+          url,
+          state.owner === undefined || state.owner === session ? state.asOf : undefined
         );
       if (read.kind === "arming" && options.arm !== true) {
         return new Response("unavailable", { status: 503 });
@@ -359,7 +340,7 @@ async function staleSession(
     end: () => rpc.end(),
     stepOf: (step: number) => {
       const turns = stand.turns.filter((turn) => turn.step === step);
-      const reads = stand.reads.filter((read) => read.step === step && read.kind !== "self-check");
+      const reads = stand.reads.filter((read) => read.step === step);
       const first = turns[0]?.index ?? Number.POSITIVE_INFINITY;
       const last = turns.at(-1)?.index ?? Number.NEGATIVE_INFINITY;
       return {

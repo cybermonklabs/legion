@@ -468,6 +468,62 @@ test.each([
   }
 );
 
+test("the replay answers the /api/v2 reads of asks from the captured /api/v1 reads, and no query it did not capture", async () => {
+  const asks = ["ask-1", "ask-2", "ask-3"].map((id) => ({ id, state: "open" }));
+  const thread = { replies: [{ id: "reply-1", body: "Yes." }], edits: [], followers: [] };
+  const refusal = { error: "no such issue", code: "NOT_FOUND" };
+  const directory = fresh();
+  const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
+    reads: [
+      capturedAnswer("/api/v1/issues/DEMO-21/asks", asks),
+      capturedAnswer("/api/v1/issues/DEMO-21/asks?state=open", asks.slice(1)),
+      capturedAnswer("/api/v1/issues/DEMO-22/asks", null),
+      { ...capturedAnswer("/api/v1/issues/DEMO-23/asks", refusal), status: 404 },
+      capturedAnswer("/api/v1/asks/ask-1", { ask: asks[0], ...thread }),
+    ],
+    withheld: ["/api/v1/issues/DEMO-24/asks"],
+    at,
+    session: "ses-owner",
+    onFault: unexpectedFault,
+  });
+  const read = async (path: string) => {
+    const answer = await fetch(new URL(path, server.url));
+    return [answer.status, await answer.json()];
+  };
+  try {
+    expect(await read("/api/v2/issues/DEMO-21/asks?limit=2&offset=1")).toEqual([
+      200,
+      { items: asks.slice(1), total: 3, limit: 2, offset: 1 },
+    ]);
+    expect(await read("/api/v2/issues/DEMO-21/asks?state=open&limit=200&offset=0")).toEqual([
+      200,
+      { items: asks.slice(1), total: 2, limit: 200, offset: 0 },
+    ]);
+    expect(await read("/api/v2/issues/DEMO-22/asks")).toEqual([
+      200,
+      { items: [], total: 0, limit: 50, offset: 0 },
+    ]);
+    expect(await read("/api/v2/issues/DEMO-23/asks")).toEqual([404, refusal]);
+    expect(await read("/api/v2/asks/ask-1?include=thread")).toEqual([200, { ...asks[0], thread }]);
+    for (const path of [
+      "/api/v2/issues/DEMO-24/asks",
+      "/api/v2/issues/DEMO-21/asks?state=answered",
+      "/api/v2/issues/DEMO-21/asks?include=thread",
+      "/api/v2/asks/ask-1",
+      "/api/v2/asks/ask-9?include=thread",
+    ]) {
+      expect(await read(path)).toMatchObject([404, { code: "REBUILD_NOT_CAPTURED" }]);
+    }
+  } finally {
+    await server.stop(true);
+  }
+  const lines = readFileSync(join(directory, "dispatch-reads.jsonl"), "utf8").trim().split("\n");
+  expect(lines.map((line) => JSON.parse(line)).filter((line) => line.withheld)).toMatchObject([
+    { path: "/api/v2/issues/DEMO-24/asks", captured: false },
+  ]);
+});
+
 test("the stand-in answers a Markdown round trip, an upload and a document's blocks under /api/v2 as under /api/v1", async () => {
   const repliesTo = async (paths: { trip: string; upload: string; blocks: string }) => {
     const directory = fresh();

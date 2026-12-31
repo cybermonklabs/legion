@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The `dispatch` command and the session hooks read asks through `/api/v2`, in pages. Open asks that
+  change in each of three readings are refused with "The list kept changing while it was read. Run the
+  command again.": a hook says so in place of the list or sends no reminder, and `next-issue` names no
+  issue. A refusal names `ASK_NOT_FOUND` or `ISSUE_NOT_FOUND` where it printed `NOT_FOUND`, and the asks
+  of an issue at a time before the issue was made are refused with `ISSUE_NOT_FOUND`: before, the list
+  was empty.
+time: 2026-12-31T19:00:00Z
+custom:
+  Issue: INFRA-10469

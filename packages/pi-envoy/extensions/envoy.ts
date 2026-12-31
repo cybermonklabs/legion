@@ -33,8 +33,6 @@ import {
   legacyAgentSubject,
   legacyTwin,
   normalizeSubscriptionTopic,
-  type OpenAsk,
-  type OpenAsksResponse,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
   publicForm,
@@ -208,7 +206,12 @@ import {
   sessionSettings,
 } from "@legion/envoy-client/session-settings";
 import { postSlackReply } from "@legion/envoy-client/slack-post";
-import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
+import {
+  type OpenAsk,
+  type OpenAsks,
+  openAskAge,
+  sanitizeAskQuestionHead,
+} from "@legion/envoy-client/stale-asks";
 import {
   namedShortRegistryRemovals,
   reachesPrivateStreamSubject,
@@ -1672,13 +1675,10 @@ function installDispatchTurnsAndAsks(scope: EnvoyExtensionSetup, vars: EnvoyExte
     });
   };
 
-  const queryOpenAsks = async (
-    requestedSessionID: string,
-    since?: string
-  ): Promise<OpenAsksResponse | null> => {
+  const queryOpenAsks = async (requestedSessionID: string): Promise<OpenAsks | null> => {
     const dispatch = await timedDispatchClient(OPEN_ASKS_TIMEOUT_MS);
     if (dispatch === undefined) return null;
-    const snapshot = await dispatch.openAsks(requestedSessionID, since);
+    const snapshot = await dispatch.openAsks(requestedSessionID);
     availabilityWarningSessionIDs.delete(requestedSessionID);
     return snapshot;
   };
@@ -10768,7 +10768,6 @@ function installRunHooks(
   async function checkAtSettle(id: string, settle: AskSettle): Promise<void> {
     const { context, ask, seenRun, generation } = settle;
     const period = vars.askAwareness.period;
-    const baseline = vars.askAwareness.baseline_as_of;
     const stale = (): boolean =>
       vars.shuttingDown ||
       generation !== vars.awarenessGeneration ||
@@ -10777,10 +10776,10 @@ function installRunHooks(
       vars.askAwareness.session_id !== id ||
       vars.askAwareness.period !== period ||
       !vars.askAwareness.check_due;
-    if (baseline === null || !checkOwed(id) || stale() || runSeq !== seenRun) return;
-    let open: OpenAsksResponse | null;
+    if (!checkOwed(id) || stale() || runSeq !== seenRun) return;
+    let open: OpenAsks | null;
     try {
-      open = await queryOpenAsks(id, baseline);
+      open = await queryOpenAsks(id);
     } catch (error) {
       if (generation === vars.awarenessGeneration) warnAskAvailability(context, error);
       return;
@@ -10790,7 +10789,7 @@ function installRunHooks(
     const abort = new AbortController();
     vars.askCheckAbort = abort;
     const answered = ask({
-      prompt: ASK_SELF_CHECK_PROMPT(open.asks ?? []),
+      prompt: ASK_SELF_CHECK_PROMPT(open.asks),
       signal: abort.signal,
     }).then(
       (reply): string | undefined => reply.replyText,

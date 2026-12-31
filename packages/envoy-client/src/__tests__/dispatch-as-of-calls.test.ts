@@ -10,6 +10,7 @@ import {
 } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { askListAnswer, askReadAnswer, issueAsksAnswer } from "../../test/ask-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { forgetShownPictures } from "../dispatch-picture-tools";
@@ -263,16 +264,6 @@ function blocksAtTheCut(blocks: readonly ArtifactBlock[]): {
   return { blocks: kept, absent: [...absent] };
 }
 
-const OPEN_ASKS = {
-  session_id: SESSION,
-  as_of: AT,
-  opened_since: false,
-  count: 0,
-  waiting_on_human: 0,
-  waiting_on_agent: 0,
-  asks: [],
-};
-
 type Kind = "answers" | "no history" | "caller now";
 
 interface TableRow {
@@ -398,7 +389,7 @@ const TABLE: readonly TableRow[] = [
     ],
   },
   {
-    routes: ["GET /api/v1/issues/{key}/asks"],
+    routes: ["GET /api/v2/issues/{key}/asks"],
     kind: "answers",
     calledBy: ["read: an issue's ask by an id prefix", "read: an issue's ask by its block id"],
   },
@@ -408,7 +399,7 @@ const TABLE: readonly TableRow[] = [
     calledBy: ["read: a project document's ask by an id prefix", "doc-read: a project document"],
   },
   {
-    routes: ["GET /api/v1/asks/{id}"],
+    routes: ["GET /api/v2/asks/{id}"],
     kind: "answers",
     calledBy: [
       "read: an issue's ask by its whole id",
@@ -512,7 +503,7 @@ const TABLE: readonly TableRow[] = [
     calledBy: ["answers: this session's answers"],
   },
   {
-    routes: ["GET /api/v1/asks/open"],
+    routes: ["GET /api/v2/asks"],
     kind: "answers",
     calledBy: ["open-asks: this session's asks", "open-asks: --project"],
   },
@@ -779,13 +770,15 @@ function answerFor(
       return answer(id === MESSAGE ? MESSAGE_READ : undefined);
     case "GET /api/v1/messages/{id}/history":
       return answer(id === MESSAGE ? HISTORY : undefined);
-    case "GET /api/v1/issues/{key}/asks":
-      return Response.json([ISSUE_ASK]);
+    case "GET /api/v2/issues/{key}/asks":
+      return Response.json(issueAsksAnswer([ISSUE_ASK], { searchParams: query }));
     case "GET /api/v1/artifacts/{id}/asks":
       return Response.json(id === RUNBOOK ? [PROJECT_ASK] : []);
-    case "GET /api/v1/asks/{id}": {
+    case "GET /api/v2/asks/{id}": {
       const found = ASKS.find((candidate) => candidate.id === id);
-      return answer(found === undefined ? undefined : { ...askReadBody(), ask: found });
+      return answer(
+        found === undefined ? undefined : askReadAnswer({ ...askReadBody(), ask: found })
+      );
     }
     case "GET /api/v1/issues/{key}/artifacts/{slug}":
       return answer(ISSUE_ARTIFACTS.find((candidate) => candidate.slug === params.slug));
@@ -865,8 +858,8 @@ function answerFor(
       return Response.json(fakeSearchResponse([]));
     case "GET /api/v1/agents/{session_id}/answers":
       return Response.json({ session_id: params.session_id, since: AT, total: 0, items: [] });
-    case "GET /api/v1/asks/open":
-      return Response.json(OPEN_ASKS);
+    case "GET /api/v2/asks":
+      return Response.json(askListAnswer([], { searchParams: query }, AT));
     case "GET /api/v2/me/inbox":
       return Response.json({
         items: [],

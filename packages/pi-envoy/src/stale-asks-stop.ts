@@ -1,7 +1,7 @@
-import type { OpenAsksResponse } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   evaluateStaleAsks,
+  type OpenAsks,
   type StaleAskLedger,
   staleAskLedgerOf,
   staleAskThresholdSeconds,
@@ -13,7 +13,7 @@ import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update
 export const STALE_ASKS_PROMPTED_ENTRY = "envoy-stale-asks-prompted";
 
 export interface StaleAsksRead {
-  readonly snapshot: OpenAsksResponse;
+  readonly snapshot: OpenAsks;
   readonly linkBase: string | undefined;
 }
 
@@ -115,7 +115,7 @@ export function registerStaleAsksStop(pi: PiApi, deps: StaleAsksStopDeps): void 
       return undefined;
     }
     warnedSessionIDs.delete(sessionID);
-    if (!(read.snapshot.asks ?? []).some((ask) => ask.age_seconds >= thresholdSeconds)) {
+    if (!read.snapshot.asks.some((ask) => ask.age_seconds >= thresholdSeconds)) {
       return undefined;
     }
     const evaluation = evaluateStaleAsks(

@@ -17,6 +17,7 @@ import {
   DispatchClient,
   RUN_REPORT_PULL_IDENTITY_UNAVAILABLE,
 } from "@legion/envoy-client/dispatch-http";
+import { askReadAnswer, issueAsksAnswer } from "@legion/envoy-client/test/ask-answers";
 import { fakeDispatchFetch } from "@legion/envoy-client/test/fake-dispatch";
 import {
   createLegionDaemonClient,
@@ -1055,7 +1056,10 @@ function treeDispatch(block?: AskBlock) {
       ...(block === undefined
         ? {}
         : {
-            "/api/v1/issues/LEGION-208/asks": block.asks,
+            "/api/v2/issues/LEGION-208/asks": issueAsksAnswer(
+              block.asks,
+              new URL("http://dispatch.test?limit=200")
+            ),
             [`/api/v1/artifacts/${ROOT_SPEC}/versions/4`]: {
               number: 4,
               markdown: `## Export\n\n${block.versionOpener}\n${OPEN_QUESTION}\n:::`,
@@ -1362,7 +1366,7 @@ test("register_gate refuses a basis while the root's document holds an open ask 
     [
       ROOT_READ,
       `/api/v2/artifacts/${ROOT_SPEC}?include=blocks`,
-      "/api/v1/issues/LEGION-208/asks",
+      "/api/v2/issues/LEGION-208/asks?limit=200&offset=0",
       `/api/v1/artifacts/${ROOT_SPEC}/versions/4`,
     ].sort()
   );
@@ -1436,7 +1440,7 @@ test("register_gate on a basis waits for the saved version to record an answered
   const copyOpener = (recorded = "") =>
     `:::ask{#b-1 urgency="med" multiple="false"${recorded} copied_from="${copySource.copied_from}" copied_from_document="${copySource.copied_from_document}"}`;
   const sourceAnswered = (at: string) => ({
-    "/api/v1/asks/ask-source": {
+    "/api/v2/asks/ask-source": askReadAnswer({
       ask: {
         id: "ask-source",
         kind: "question",
@@ -1446,7 +1450,7 @@ test("register_gate on a basis waits for the saved version to record an answered
         question: OPEN_QUESTION,
         answer: { user: answer.user, at, selected: [], text: null },
       },
-    },
+    }),
   });
 
   const unansweredOwn = await runWith({
@@ -1589,7 +1593,7 @@ test("register_gate on a basis waits for the saved version to record an answered
   });
   expect(changedSettledCopy.isError).toBe(false);
   expect(registrations(changedSettledCopy.calls)).toHaveLength(1);
-  expect(changedSettledCopy.paths).not.toContain("/api/v1/asks/ask-source");
+  expect(changedSettledCopy.paths).not.toContain("/api/v2/asks/ask-source?include=thread");
 
   const unsettledCopyBefore = await runWith({
     asks: [],
@@ -1612,9 +1616,9 @@ test("register_gate on a basis waits for the saved version to record an answered
   });
   expect(settledCopyBefore.isError).toBe(false);
   expect(registrations(settledCopyBefore.calls)).toHaveLength(1);
-  expect(settledCopyBefore.paths.filter((path) => path === "/api/v1/asks/ask-source")).toHaveLength(
-    1
-  );
+  expect(
+    settledCopyBefore.paths.filter((path) => path === "/api/v2/asks/ask-source?include=thread")
+  ).toHaveLength(1);
 });
 
 test("register_gate on a basis waits for a copy whose source's answer changed on a Dispatch of the release before", async () => {
@@ -1624,7 +1628,7 @@ test("register_gate on a basis waits for a copy whose source's answer changed on
   const copyOpener = (at: string) =>
     `:::ask{#b-1 urgency="med" multiple="false"${recorded(at)} copied_from="ask-source" copied_from_document="dispatch://LEGION-100/spec"}`;
   const source = (answer: { readonly user: string; readonly at: string }) => ({
-    "/api/v1/asks/ask-source": {
+    "/api/v2/asks/ask-source": askReadAnswer({
       ask: {
         id: "ask-source",
         kind: "question",
@@ -1634,7 +1638,7 @@ test("register_gate on a basis waits for a copy whose source's answer changed on
         question: OPEN_QUESTION,
         answer: { ...answer, selected: [], text: null },
       },
-    },
+    }),
     [`/api/v1/artifacts/${ANCESTOR_SPEC}/text`]: {
       markdown: `## Source\n\n:::ask{#b-src urgency="med" multiple="false"${recorded(answer.at)}}\n${OPEN_QUESTION}\n:::`,
       token: "sha256:source",

@@ -18,10 +18,14 @@ export function jsonRead(body: unknown, status = 200): ServedRead {
   return { status, contentType: "application/json", body: JSON.stringify(body) };
 }
 
-export function jsonPage(rows: readonly unknown[], query: URLSearchParams): ServedRead {
+export function pageOf(rows: readonly unknown[], query: URLSearchParams) {
   const limit = Number(query.get("limit") ?? 50);
   const offset = Number(query.get("offset") ?? 0);
-  return jsonRead({ items: rows.slice(offset, offset + limit), total: rows.length, limit, offset });
+  return { items: rows.slice(offset, offset + limit), total: rows.length, limit, offset };
+}
+
+export function jsonPage(rows: readonly unknown[], query: URLSearchParams): ServedRead {
+  return jsonRead(pageOf(rows, query));
 }
 
 export function recordedWriteRefusal(

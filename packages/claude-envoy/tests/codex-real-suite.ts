@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers"
+import { askListResponse } from "@legion/envoy-client/test/ask-answers"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -369,38 +370,27 @@ function codexTests(group: "exec" | "terminal"): void {
         hostname: loopbackHost(),
         fetch(request) {
           const url = new URL(request.url)
-          if (url.pathname === "/api/v1/asks/open") {
+          if (url.pathname === "/api/v2/asks") {
             openAsksRequests.push(`${url.pathname}${url.search}`)
             const sessionId = url.searchParams.get("author_session") ?? ""
-            return Response.json({
-              session_id: sessionId,
-              as_of: t0,
-              opened_since: false,
-              count: 1,
-              waiting_on_human: 1,
-              waiting_on_agent: 0,
-              asks: [
+            return askListResponse(
+              [
                 {
                   id: "ask-codex-old",
-                  ref: "/issues/LEGION-42#ask-codex-old",
                   question: "Should the Codex stop hook remind on this ask?",
                   kind: "question",
                   urgency: "med",
                   created_at: new Date(Date.parse(t0) - 25 * hour * 1000).toISOString(),
-                  age_seconds: 25 * hour,
                   priority: 1,
-                  priority_from: null,
                   resolved_priority: 1,
-                  owner: {
-                    issue: { key: "LEGION-42", title: "Turn-end stale-ask check", assignee: null },
-                  },
-                  human_replied: false,
-                  last_reply: null,
+                  issue: { key: "LEGION-42", title: "Turn-end stale-ask check", assignee: null },
                   waiting_on: "human",
                   waiting_on_person: "alex@example.com",
                 },
               ],
-            })
+              url,
+              t0,
+            )
           }
           if (url.pathname.endsWith("/answers")) {
             return Response.json({

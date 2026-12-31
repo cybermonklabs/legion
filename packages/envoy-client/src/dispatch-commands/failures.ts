@@ -189,7 +189,7 @@ export function refuseMissingPost(
   post: { readonly kind: "comment" | "message"; readonly id: string }
 ): unknown {
   return dispatchNotFound(error, post.kind)
-    ? refusalWithCode(error, `this Dispatch holds no ${post.kind} ${post.id}`)
+    ? refusalWithCode(error, `this Dispatch holds no ${post.kind} ${post.id} that you can read`)
     : error;
 }
 
@@ -263,17 +263,17 @@ export async function refuseMissingOfRef(
   ownerName: string,
   readOwner: () => Promise<unknown>
 ): Promise<unknown> {
-  if (
-    !dispatchNotFound(error, kind) &&
-    !(owner.kind === "issue" && dispatchNotFound(error, "issue"))
-  ) {
-    return error;
-  }
+  const issueMissing = (failure: unknown): boolean =>
+    owner.kind === "issue" && dispatchNotFound(failure, "issue");
+  if (!dispatchNotFound(error, kind) && !issueMissing(error)) return error;
   const missingOwner = await readOwner().then(
     () => undefined,
     (caught: unknown) => {
-      if (owner.kind === "issue" && dispatchNotFound(caught, "issue")) {
-        return refusalWithCode(error, `this Dispatch holds no issue ${owner.issue}`);
+      if (issueMissing(caught)) {
+        return refusalWithCode(
+          error,
+          `this Dispatch holds no issue ${ownerName} that you can read`
+        );
       }
       if (caught instanceof DocumentNotFoundError) return caught;
       return refusalWithCode(
@@ -283,5 +283,7 @@ export async function refuseMissingOfRef(
       );
     }
   );
-  return missingOwner ?? refusalWithCode(error, `${ownerName} holds no ${kind} ${id}`);
+  return (
+    missingOwner ?? refusalWithCode(error, `${ownerName} holds no ${kind} ${id} that you can read`)
+  );
 }

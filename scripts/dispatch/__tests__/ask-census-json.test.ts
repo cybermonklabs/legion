@@ -6,6 +6,7 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import type { Actor } from "../../../packages/contracts/src/dispatch-api";
+import { issueAsksAnswer } from "../../../packages/envoy-client/test/ask-answers.ts";
 import type { CensusAsk, CensusReport } from "../ask-census.ts";
 import {
   approvalAsk,
@@ -69,8 +70,12 @@ function stubDispatch(): string {
       if (url.pathname === "/api/v1/issues") {
         return Response.json([{ key: "TEST-1" }, { key: "TEST-2" }]);
       }
-      if (url.pathname === "/api/v1/issues/TEST-1/asks") return Response.json(issueOneAsks);
-      if (url.pathname === "/api/v1/issues/TEST-2/asks") return Response.json(issueTwoAsks);
+      if (url.pathname === "/api/v2/issues/TEST-1/asks") {
+        return Response.json(issueAsksAnswer(issueOneAsks, url));
+      }
+      if (url.pathname === "/api/v2/issues/TEST-2/asks") {
+        return Response.json(issueAsksAnswer(issueTwoAsks, url));
+      }
       if (url.pathname === "/api/v1/issues/TEST-1/events") {
         return Response.json(url.searchParams.get("after") === "0" ? issueOneEvents : []);
       }

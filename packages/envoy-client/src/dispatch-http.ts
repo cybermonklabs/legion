@@ -14,7 +14,6 @@ import type {
   ArtifactText,
   ArtifactVersionText,
   AskMentionResponse,
-  AskRead,
   AskWithTrees,
   CarryCheckResultInput,
   CheckResultDryRun,
@@ -86,7 +85,6 @@ import type {
   NodeLenses,
   NodeStateInput,
   NodeStateWritten,
-  OpenAsksResponse,
   PointerInput,
   PointerWritten,
   PostHistoryRead,
@@ -159,6 +157,7 @@ import {
   type ArtifactV2,
   type AskCreatedV2,
   type AskFollower,
+  type AskV2,
   type AskWriteV2,
   type CredentialPendingRow,
   type FinishedIssue,
@@ -196,6 +195,7 @@ import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import { type ZodType, z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
+import { type AskReadV2, askReadOf, type OpenAsks, wholeOpenAsks } from "./ask-reads";
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
 import { fetchFailed, LoggableError, messageFor, reachedNothing } from "./errors";
@@ -2067,20 +2067,21 @@ export class DispatchClient {
     );
   }
 
-  async openAsks(
-    sessionID: string,
-    since?: string,
-    read: AsOfRead = {}
-  ): Promise<OpenAsksResponse> {
-    return this.#read(
-      ["api", "v1", "asks", "open"],
-      { author_session: sessionID, ...(since === undefined ? {} : { since }) },
+  async openAsks(sessionID: string, read: AsOfRead = {}): Promise<OpenAsks> {
+    return wholeOpenAsks(
+      (page, pageRead) =>
+        this.#read(["api", "v2", "asks"], { author_session: sessionID, ...page }, pageRead),
+      LIST_KEPT_CHANGING,
       read
     );
   }
 
-  async openAsksForProject(project: string, read: AsOfRead = {}): Promise<OpenAsksResponse> {
-    return this.#read(["api", "v1", "asks", "open"], { project }, read);
+  async openAsksForProject(project: string, read: AsOfRead = {}): Promise<OpenAsks> {
+    return wholeOpenAsks(
+      (page, pageRead) => this.#read(["api", "v2", "asks"], { project, ...page }, pageRead),
+      LIST_KEPT_CHANGING,
+      read
+    );
   }
 
   async priorities(projects: readonly string[] = []): Promise<Priorities> {
@@ -2383,11 +2384,12 @@ export class DispatchClient {
     issue: string,
     state?: "all" | "open" | "answered",
     read: AsOfRead = {}
-  ): Promise<AskWithTrees[]> {
-    return this.#read(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "asks"],
-      state === undefined ? undefined : { state },
-      read
+  ): Promise<AskV2[]> {
+    const path = ["api", "v2", "issues", await this.#resolveIssue(issue, read), "asks"];
+    return everyRow<AskV2>(
+      (page) => this.#read(path, { ...(state === undefined ? {} : { state }), ...page }, read),
+      (row) => row.id,
+      LIST_KEPT_CHANGING
     );
   }
 
@@ -2862,8 +2864,8 @@ export class DispatchClient {
     }
   }
 
-  async getAsk(id: string, read: AsOfRead = {}): Promise<AskRead> {
-    return this.#read(["api", "v1", "asks", id], undefined, read);
+  async getAsk(id: string, read: AsOfRead = {}): Promise<AskReadV2> {
+    return askReadOf(await this.#read(["api", "v2", "asks", id], { include: "thread" }, read));
   }
 
   async followAsk(id: string, sessionId: string, actor: Actor): Promise<AskFollower> {

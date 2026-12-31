@@ -10,6 +10,7 @@ import {
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { askListResponse } from "@legion/envoy-client/test/ask-answers"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { cipherTokenResponse, unregisteredPodResponse } from "@legion/test-fixtures/cipher-exchange"
@@ -252,13 +253,16 @@ async function startSharedAppServer(
       }
       if (podSession !== undefined && proved && request.method === "GET") {
         const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname)
-        if (
-          answers?.[1] === podSession ||
-          (url.pathname === "/api/v1/asks/open" &&
-            url.searchParams.get("author_session") === podSession)
-        ) {
+        if (answers?.[1] === podSession) {
           lookups.push(url.pathname)
           return Response.json({ items: [], total: 0 })
+        }
+        if (
+          url.pathname === "/api/v2/asks" &&
+          url.searchParams.get("author_session") === podSession
+        ) {
+          lookups.push(url.pathname)
+          return askListResponse([], url, new Date().toISOString())
         }
       }
       if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {

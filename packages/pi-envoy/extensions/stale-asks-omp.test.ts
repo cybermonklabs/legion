@@ -39,7 +39,7 @@ test.skipIf(skipped)(
     const step = session.stepOf(1);
     expect(step.turns.map(isReminder)).toEqual([false]);
     expect(step.before).toHaveLength(1);
-    expect(step.after).toHaveLength(1);
+    expect(step.after).toHaveLength(2);
     expect(newestMessage(check.body)).toContain(`- 2h 15m · ${QUESTION}`);
   }
 );

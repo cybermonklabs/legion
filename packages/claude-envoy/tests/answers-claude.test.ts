@@ -6,6 +6,7 @@ import type { SessionAnswer } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { PersonRowAttribution } from "@legion/envoy-client/host/records"
 import { renderSessionAnswers } from "@legion/envoy-client/session-answers"
+import { askListResponse } from "@legion/envoy-client/test/ask-answers"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -327,16 +328,8 @@ function serveStandin(session: string): Standin {
           items,
         })
       }
-      if (url.pathname === "/api/v1/asks/open") {
-        return Response.json({
-          session_id: session,
-          as_of: new Date().toISOString(),
-          opened_since: false,
-          count: 0,
-          waiting_on_human: 0,
-          waiting_on_agent: 0,
-          asks: [],
-        })
+      if (url.pathname === "/api/v2/asks") {
+        return askListResponse([], url, new Date().toISOString())
       }
       return new Response("not found", { status: 404 })
     },

@@ -1,5 +1,6 @@
-import type { ArtifactBlock, AskWithTrees, EditOp, TextAsk } from "@legion/contracts";
+import type { ArtifactBlock, EditOp, TextAsk } from "@legion/contracts";
 import { askOpenerAttributes, askOpenerLines, askOpeners } from "@legion/contracts";
+import type { AskRow } from "../ask-reads";
 import { commandName } from "../dispatch-command";
 import type { DispatchClient } from "../dispatch-http";
 import {
@@ -15,12 +16,12 @@ async function blockAsks(
   client: DispatchClient,
   resolved: ResolvedArtifact,
   state?: "all" | "open" | "answered"
-): Promise<Array<AskWithTrees & { readonly block_id: string }>> {
-  const asks = await (resolved.issue === undefined
+): Promise<Array<AskRow & { readonly block_id: string }>> {
+  const asks: readonly AskRow[] = await (resolved.issue === undefined
     ? client.getArtifactAsks(resolved.artifact.id, state)
     : client.listIssueAsks(resolved.issue.key, state));
   return asks.filter(
-    (ask): ask is AskWithTrees & { readonly block_id: string } =>
+    (ask): ask is AskRow & { readonly block_id: string } =>
       typeof ask.block_id === "string" && ask.block_artifact?.id === resolved.artifact.id
   );
 }
@@ -100,7 +101,7 @@ export async function refuseOpenDecisionBlocks(
   };
   // kept for one release: release-before-text
   // kept for one release: stored-ask-state
-  const sources = new Map<string, Promise<AskWithTrees>>();
+  const sources = new Map<string, Promise<AskRow>>();
   // kept for one release: release-before-text
   // kept for one release: stored-ask-state
   const withSourceAnswer = async (copy: TextAsk): Promise<TextAsk> => {

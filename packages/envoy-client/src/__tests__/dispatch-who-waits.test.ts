@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { askListResponse } from "../../test/ask-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
@@ -132,32 +133,24 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/asks/open" && request.method === "GET") {
-      return Response.json({
-        session_id: "ses-1",
-        as_of: "2026-11-12T00:00:00Z",
-        opened_since: false,
-        count: 1,
-        waiting_on_human: 1,
-        waiting_on_agent: 0,
-        asks: [
+    if (pathname === "/api/v2/asks" && request.method === "GET") {
+      return askListResponse(
+        [
           {
             id: "ask-7",
             issue_key: "DSP-1",
-            ref: "/issues/DSP-1/asks/ask-7",
+            issue: { key: "DSP-1", title: "Native workspace", assignee: null },
             kind: "question",
             urgency: "med",
             question: QUESTION,
-            created_at: "2026-11-12T00:00:00Z",
-            age_seconds: 3600,
+            created_at: "2026-11-11T23:00:00Z",
             priority: 1,
-            owner: { issue: { key: "DSP-1", title: "Native workspace" } },
-            human_replied: false,
-            last_reply: null,
             waiting_on: "human",
           },
         ],
-      });
+        new URL(request.url),
+        "2026-11-12T00:00:00Z"
+      );
     }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   }),

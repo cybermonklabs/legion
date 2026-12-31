@@ -9,7 +9,13 @@ import {
 } from "@legion/cipher-client/test/device-logins"
 import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { TRADE_ATTEMPT_MS } from "@legion/cipher-client/token-client"
+import { LIST_KEPT_CHANGING } from "@legion/envoy-client/dispatch-http"
 import { shellQuote as shellWord } from "@legion/envoy-client/shell-quote"
+import {
+  askListResponse,
+  askListThatKeepsMoving,
+  askListThatStopsAfterAPage,
+} from "@legion/envoy-client/test/ask-answers"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -124,30 +130,22 @@ test("summarises the session's open asks into context and records the session id
       requests.push(
         `${request.headers.get("authorization")} ${new URL(request.url).pathname}?${new URL(request.url).searchParams}`,
       )
-      return Response.json({
-        session_id: "s-1",
-        as_of: "2026-09-14T00:00:00Z",
-        opened_since: false,
-        count: 1,
-        waiting_on_human: 1,
-        waiting_on_agent: 0,
-        asks: [
+      return askListResponse(
+        [
           {
             id: "ask-9",
-            ref: "/issues/LEGION-9#ask-9",
             question: "Ship the bundle?",
-            kind: "decision",
+            kind: "question",
             urgency: "med",
             created_at: "2026-09-14T00:00:00Z",
-            age_seconds: 90,
             priority: 1,
-            owner: { issue: { key: "LEGION-9", title: "Bundle" } },
-            human_replied: false,
-            last_reply: null,
+            issue: { key: "LEGION-9", title: "Bundle", assignee: null },
             waiting_on: "human",
           },
         ],
-      })
+        new URL(request.url),
+        "2026-09-14T00:00:00Z",
+      )
     },
   })
   try {
@@ -163,7 +161,9 @@ test("summarises the session's open asks into context and records the session id
       "Dispatch authored-ask summary:\n1 unanswered ask you authored",
     )
     expect(result.stdout).toContain("Ship the bundle?")
-    expect(requests).toEqual([`Bearer ${DISPATCH_TOKEN} /api/v1/asks/open?author_session=s-1`])
+    expect(requests).toEqual([
+      `Bearer ${DISPATCH_TOKEN} /api/v2/asks?author_session=s-1&sort=created_at&limit=200&offset=0`,
+    ])
     expect(
       await readFile(
         join(scratch, "plugin-data", "sessions", String(process.pid), "session-id"),
@@ -210,15 +210,7 @@ test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
           path: new URL(request.url).pathname,
           userAgent: request.headers.get("user-agent"),
         })
-        return Response.json({
-          session_id: "s-1",
-          as_of: "2026-09-14T00:00:00Z",
-          opened_since: false,
-          count: 0,
-          waiting_on_human: 0,
-          waiting_on_agent: 0,
-          asks: [],
-        })
+        return askListResponse([], new URL(request.url), "2026-09-14T00:00:00Z")
       },
     })
     try {
@@ -240,11 +232,92 @@ test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
       )
 
       expect(result.exitCode).toBe(0)
-      expect(sent).toEqual([{ path: "/api/v1/asks/open", userAgent: `${program}/${version}` }])
+      expect(sent).toEqual([{ path: "/api/v2/asks", userAgent: `${program}/${version}` }])
     } finally {
       server.stop(true)
       await rm(scratch, { recursive: true, force: true })
     }
+  },
+)
+
+async function startWith(
+  { name, args, input }: (typeof SESSION_START_HOOKS)[number],
+  list: (url: URL) => Response | Promise<Response>,
+): Promise<{
+  readonly exitCode: number
+  readonly stdout: string
+  readonly offsets: readonly (string | null)[]
+  readonly census: Census
+}> {
+  const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-pages-"))
+  const record = join(scratch, "timed-waits.json")
+  const offsets: (string | null)[] = []
+  const server = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    fetch: (request) => {
+      const url = new URL(request.url)
+      if (url.pathname !== "/api/v2/asks") return new Response("not found", { status: 404 })
+      offsets.push(url.searchParams.get("offset"))
+      return list(url)
+    },
+  })
+  try {
+    const { exitCode, stdout } = await hookOutcome(
+      Bun.spawn([process.execPath, "--preload", timedWaitsPreload, ...args], {
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          ...NO_TRANSPILER_CACHE,
+          HOME: scratch,
+          CLAUDE_PLUGIN_DATA: join(scratch, "plugin-data"),
+          DISPATCH_URL: server.url.origin,
+          DISPATCH_TOKEN,
+          HOOK_TIMED_WAITS: record,
+        },
+        stdin: new TextEncoder().encode(JSON.stringify(input(scratch))),
+        stdout: "pipe",
+        stderr: "pipe",
+      }),
+      name,
+    )
+    return { exitCode, stdout, offsets, census: JSON.parse(await readFile(record, "utf8")) }
+  } finally {
+    await server.stop(true)
+    await rm(scratch, { recursive: true, force: true })
+  }
+}
+
+test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
+  "%s starts the session, and says why it has no summary, when the open asks move in each of three readings",
+  async (_name, hook) => {
+    const started = await startWith(hook, askListThatKeepsMoving("2026-09-14T00:00:00Z"))
+
+    expect(started.exitCode).toBe(0)
+    expect(started.offsets).toEqual(["0", "199", "0", "199", "0", "199"])
+    expect(started.stdout).toContain(
+      `Dispatch authored-ask summary unavailable: ${LIST_KEPT_CHANGING}\n`,
+    )
+    expect(started.stdout).not.toContain("unanswered ask")
+  },
+)
+
+test.each(SESSION_START_HOOKS.map((hook) => [hook.name, hook] as const))(
+  "%s holds all the pages of the open asks to one limit",
+  async (_name, hook) => {
+    const started = await startWith(hook, askListThatStopsAfterAPage("2026-09-14T00:00:00Z"))
+
+    expect(started.exitCode).toBe(0)
+    expect(started.offsets).toEqual(["0", "199"])
+    expect(started.stdout).toContain("Dispatch authored-ask summary unavailable: ")
+    expect(started.stdout).not.toContain("unanswered ask")
+    const [limit, ...within] = started.census.waits.filter(
+      (wait) => wait.kind === "AbortSignal.timeout",
+    )
+    if (limit === undefined) throw new Error("the hook set no limit on its reads")
+    expect(limit.outcome).toBe("fired")
+    expect(limit.ms).toBeLessThanOrEqual(OPEN_ASKS_TIMEOUT_MS)
+    const end = limit.armedAt + limit.ms
+    expect(within.filter((wait) => wait.armedAt + wait.ms > end)).toEqual([])
   },
 )
 
@@ -323,37 +396,27 @@ test("the open-asks hook reports when its detached read reaches the deadline", a
 test("the open-asks hook takes no open asks a reader read before the hook started", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-reader-stale-"))
   const state = join(scratch, "state")
-  const openAsksOf = (question: string) => ({
-    session_id: "s-1",
-    as_of: new Date().toISOString(),
-    opened_since: false,
-    count: 1,
-    waiting_on_human: 1,
-    waiting_on_agent: 0,
-    asks: [
-      {
-        id: "ask-9",
-        ref: "/issues/LEGION-9#ask-9",
-        question,
-        kind: "decision",
-        urgency: "med",
-        created_at: "2026-09-12T00:00:00Z",
-        age_seconds: 86_400,
-        priority: 1,
-        owner: { issue: { key: "LEGION-9", title: "Bundle" } },
-        human_replied: false,
-        last_reply: null,
-        waiting_on: "human",
-      },
-    ],
+  const askOf = (question: string) => ({
+    id: "ask-9",
+    issue: { key: "LEGION-9", title: "Bundle", assignee: null },
+    question,
+    kind: "question",
+    urgency: "med",
+    created_at: "2026-09-12T00:00:00Z",
+    priority: 1,
+    waiting_on: "human",
   })
   const dispatch = Bun.serve({
     port: 0,
     hostname: loopbackHost(),
     fetch: (request) => {
       const { pathname } = new URL(request.url)
-      if (pathname === "/api/v1/asks/open") {
-        return Response.json(openAsksOf("Asked after the hook started?"))
+      if (pathname === "/api/v2/asks") {
+        return askListResponse(
+          [askOf("Asked after the hook started?")],
+          new URL(request.url),
+          new Date().toISOString(),
+        )
       }
       if (pathname === "/api/v1/agents/s-1/answers") {
         return Response.json({
@@ -381,7 +444,18 @@ test("the open-asks hook takes no open asks a reader read before the hook starte
         dispatch_url: dispatchUrl,
         text: null,
         open_asks: {
-          snapshot: openAsksOf("Asked before the hook started?"),
+          snapshot: {
+            as_of: new Date(planted).toISOString(),
+            count: 1,
+            asks: [
+              {
+                ...askOf("Asked before the hook started?"),
+                ref: "/issues/LEGION-9/asks/ask-9",
+                age_seconds: 86_400,
+                owner: { issue: { key: "LEGION-9", title: "Bundle", assignee: null } },
+              },
+            ],
+          },
           as_of: null,
           started_at: planted - 60_000,
         },
@@ -420,33 +494,23 @@ test("under a token that carries a cut, an ask whose person the answer left out 
     hostname: loopbackHost(),
     fetch: (request) => {
       requests.push(`${new URL(request.url).pathname}?${new URL(request.url).searchParams}`)
-      const answer = Response.json({
-        session_id: "s-1",
-        as_of: cut,
-        opened_since: false,
-        count: 1,
-        waiting_on_human: 1,
-        waiting_on_agent: 0,
-        asks: [
+      return askListResponse(
+        [
           {
             id: "ask-9",
-            ref: "/issues/LEGION-9#ask-9",
             question: "Ship the bundle?",
-            kind: "decision",
+            kind: "question",
             urgency: "med",
             created_at: "2026-09-12T00:00:00Z",
-            age_seconds: 86_400,
             priority: 1,
-            owner: { issue: { key: "LEGION-9", title: "Bundle" } },
-            human_replied: false,
-            last_reply: null,
+            issue: { key: "LEGION-9", title: "Bundle", assignee: null },
             waiting_on: "human",
           },
         ],
-      })
-      answer.headers.set("Dispatch-As-Of", cut)
-      answer.headers.set("Dispatch-As-Of-Absent", "/asks/0/waiting_on_person")
-      return answer
+        new URL(request.url),
+        cut,
+        ["/items/*/waiting_on_person"],
+      )
     },
   })
   try {
@@ -463,7 +527,7 @@ test("under a token that carries a cut, an ask whose person the answer left out 
     )
     expect(result.stdout).toContain(`· asked of (left out at ${cut}) · Ship the bundle? ·`)
     expect(result.stdout).not.toContain("asked of nobody")
-    expect(requests).toEqual(["/api/v1/asks/open?author_session=s-1"])
+    expect(requests).toEqual(["/api/v2/asks?author_session=s-1&sort=created_at&limit=200&offset=0"])
   } finally {
     server.stop(true)
     await rm(scratch, { recursive: true, force: true })
@@ -474,31 +538,18 @@ test("a summary larger than a pipe holds arrives whole before the hook ends its 
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-large-"))
   const asks = Array.from({ length: 2_000 }, (_, index) => ({
     id: `ask-${index}`,
-    ref: `/issues/LEGION-9#ask-${index}`,
     question: `Ship part ${index} of the large summary, ${"long ".repeat(200)}?`,
-    kind: "decision",
+    kind: "question",
     urgency: "med",
     created_at: "2026-09-14T00:00:00Z",
-    age_seconds: 90,
     priority: 1,
-    owner: { issue: { key: "LEGION-9", title: "Bundle" } },
-    human_replied: false,
-    last_reply: null,
+    issue: { key: "LEGION-9", title: "Bundle", assignee: null },
     waiting_on: "human",
   }))
   const server = Bun.serve({
     port: 0,
     hostname: loopbackHost(),
-    fetch: () =>
-      Response.json({
-        session_id: "s-1",
-        as_of: "2026-09-14T00:00:00Z",
-        opened_since: false,
-        count: asks.length,
-        waiting_on_human: asks.length,
-        waiting_on_agent: 0,
-        asks,
-      }),
+    fetch: (request) => askListResponse(asks, new URL(request.url), "2026-09-14T00:00:00Z"),
   })
   try {
     const run = Bun.spawn([process.execPath, hookEntry, "open-asks"], {
@@ -762,15 +813,7 @@ test("names a checkout's unread .opencode/envoy.json and still summarises the as
     hostname: loopbackHost(),
     fetch: (request) => {
       requests.push(`${request.headers.get("authorization")} ${new URL(request.url).pathname}`)
-      return Response.json({
-        session_id: "s-1",
-        as_of: "2026-09-14T00:00:00Z",
-        opened_since: false,
-        count: 0,
-        waiting_on_human: 0,
-        waiting_on_agent: 0,
-        asks: [],
-      })
+      return askListResponse([], new URL(request.url), "2026-09-14T00:00:00Z")
     },
   })
   await mkdir(join(scratch, ".config", "legion"), { recursive: true })
@@ -801,7 +844,7 @@ test("names a checkout's unread .opencode/envoy.json and still summarises the as
     expect(result.exitCode).toBe(0)
     expect(result.stdout).toStartWith(`${rename}Dispatch authored-ask summary:\n`)
     expect(result.stdout.split(rename)).toHaveLength(2)
-    expect(requests).toEqual([`Bearer ${DISPATCH_TOKEN} /api/v1/asks/open`])
+    expect(requests).toEqual([`Bearer ${DISPATCH_TOKEN} /api/v2/asks`])
 
     await rm(join(scratch, ".config", "legion", "envoy.json"))
     const off = await runHook(
@@ -882,15 +925,7 @@ test("reads and hands on Claude Code's own envoy.json, never the ENVOY_CONFIG_FI
     fetch: (request) => {
       const url = new URL(request.url)
       requests.push(`${request.headers.get("authorization")} ${url.pathname}?${url.searchParams}`)
-      return Response.json({
-        session_id: "s-1",
-        as_of: "2026-09-14T00:00:00Z",
-        opened_since: false,
-        count: 0,
-        waiting_on_human: 0,
-        waiting_on_agent: 0,
-        asks: [],
-      })
+      return askListResponse([], new URL(request.url), "2026-09-14T00:00:00Z")
     },
   })
   const configDirectory = join(scratch, "claude-config")
@@ -921,7 +956,9 @@ test("reads and hands on Claude Code's own envoy.json, never the ENVOY_CONFIG_FI
     })
 
     expect(result.exitCode).toBe(0)
-    expect(requests).toEqual([`Bearer ${DISPATCH_TOKEN} /api/v1/asks/open?author_session=s-1`])
+    expect(requests).toEqual([
+      `Bearer ${DISPATCH_TOKEN} /api/v2/asks?author_session=s-1&sort=created_at&limit=200&offset=0`,
+    ])
     expect(await readFile(envFile, "utf8")).toContain(
       `export ENVOY_CONFIG_FILE=${shellQuote(join(configDirectory, "envoy.json"))}`,
     )
@@ -1018,16 +1055,7 @@ function openAsksServer() {
   return Bun.serve({
     port: 0,
     hostname: loopbackHost(),
-    fetch: () =>
-      Response.json({
-        session_id: "s-1",
-        as_of: "2026-09-14T00:00:00Z",
-        opened_since: false,
-        count: 0,
-        waiting_on_human: 0,
-        waiting_on_agent: 0,
-        asks: [],
-      }),
+    fetch: (request) => askListResponse([], new URL(request.url), "2026-09-14T00:00:00Z"),
   })
 }
 
@@ -1710,30 +1738,22 @@ test("a hook whose jj and Dispatch answer at once writes its summary with no sta
     hostname: loopbackHost(),
     fetch: (request) => {
       reads.push(request.headers.get("authorization") ?? "")
-      return Response.json({
-        session_id: "s-1",
-        as_of: "2026-09-14T00:00:00Z",
-        opened_since: false,
-        count: 1,
-        waiting_on_human: 1,
-        waiting_on_agent: 0,
-        asks: [
+      return askListResponse(
+        [
           {
             id: "ask-9",
-            ref: "/issues/LEGION-9#ask-9",
             question: "Ship the bundle?",
-            kind: "decision",
+            kind: "question",
             urgency: "med",
             created_at: "2026-09-14T00:00:00Z",
-            age_seconds: 90,
             priority: 1,
-            owner: { issue: { key: "LEGION-9", title: "Bundle" } },
-            human_replied: false,
-            last_reply: null,
+            issue: { key: "LEGION-9", title: "Bundle", assignee: null },
             waiting_on: "human",
           },
         ],
-      })
+        new URL(request.url),
+        "2026-09-14T00:00:00Z",
+      )
     },
   })
   const envFile = join(scratch, "session-env.sh")

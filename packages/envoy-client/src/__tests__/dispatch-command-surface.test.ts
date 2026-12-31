@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
+import { askListResponse, askReadAnswer } from "../../test/ask-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
@@ -196,16 +197,8 @@ function answerFor(
       });
     case "GET /api/v2/credential-requests":
       return page();
-    case "GET /api/v1/asks/open":
-      return response({
-        session_id: SESSION,
-        as_of: AT,
-        opened_since: false,
-        count: 0,
-        waiting_on_human: 0,
-        waiting_on_agent: 0,
-        asks: [],
-      });
+    case "GET /api/v2/asks":
+      return askListResponse([], { searchParams: query }, AT);
   }
   if (segments[2] === "results" && rest === "state") {
     return response({ id: UUID, retracted: { reason: "Superseded.", created_at: AT, actor } });
@@ -282,7 +275,6 @@ function answerFor(
     }
     if (rest === "events") return response([]);
     if (rest === "asks" && method === "POST") return response(askBody(), 201);
-    if (rest === "asks") return response([]);
     if (rest === "comments" && method === "POST") return response(commentBody(), 201);
     if (rest === "comments") return response([]);
     if (rest === "messages" && method === "POST") return response(messageBody(), 201);
@@ -392,7 +384,7 @@ function answerFor(
     if (rest === "comments" || rest === "asks" || rest === "events") return response([]);
   }
   if (segments[2] === "asks" && segments.length >= 4) {
-    if (rest === "") return response(method === "GET" ? askReadBody() : askBody());
+    if (rest === "") return response(method === "GET" ? askReadAnswer(askReadBody()) : askBody());
     if (rest === "state") {
       const { state } = JSON.parse(String(body)) as { state: string };
       return response(

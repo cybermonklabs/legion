@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { getEventListeners } from "node:events";
-import type { OpenAsk, OpenAsksResponse } from "@legion/contracts";
+import type { OpenAsk, OpenAsks } from "@legion/envoy-client/stale-asks";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import {
   clearUpdateAnswered,
@@ -29,14 +29,11 @@ function ask(ageSeconds: number): OpenAsk {
     ref: `/issues/ACME-1/asks/${ASK_ID}`,
     question: "Which window should the deploy use?",
     kind: "question",
-    urgency: "med",
-    created_at: new Date(T_MS - ageSeconds * 1000).toISOString(),
     age_seconds: ageSeconds,
     priority: null,
     priority_from: null,
     resolved_priority: null,
     owner: { issue: { key: "ACME-1", title: "The deploy", assignee: null } },
-    human_replied: false,
     last_reply: null,
     waiting_on: "human",
     waiting_on_person: "person@example.org",
@@ -44,15 +41,7 @@ function ask(ageSeconds: number): OpenAsk {
 }
 
 function snapshot(asOf: string, ageSeconds: number): StaleAsksRead {
-  const answer: OpenAsksResponse = {
-    as_of: asOf,
-    asks: [ask(ageSeconds)],
-    count: 1,
-    opened_since: false,
-    session_id: "",
-    waiting_on_agent: 0,
-    waiting_on_human: 1,
-  };
+  const answer: OpenAsks = { as_of: asOf, asks: [ask(ageSeconds)], count: 1 };
   return { snapshot: answer, linkBase: "https://dispatch.example.org" };
 }
 

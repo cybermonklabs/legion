@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A command that finds no issue, ask, comment or message says that Dispatch holds none "that you can
+  read", which is true of a missing record and of a hidden one. `dispatch open-asks --as-of` prints
+  "left out at" and the time for a question that Dispatch cannot show as of that time.
+time: 2026-12-31T19:01:00Z
+custom:
+  Issue: INFRA-10469

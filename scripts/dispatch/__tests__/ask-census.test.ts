@@ -6,6 +6,7 @@ import {
   DISPATCH_TOOL_DEADLINE_MS,
   DispatchClient,
 } from "../../../packages/envoy-client/src/dispatch-http.ts";
+import { issueAsksAnswer } from "../../../packages/envoy-client/test/ask-answers.ts";
 import {
   applyCodes,
   censusIssues,
@@ -390,9 +391,12 @@ describe("ask census", () => {
         const answer = Promise.withResolvers<void>();
         pending.push(answer.resolve);
         await answer.promise;
-        const { pathname } = new URL(request.url);
+        const url = new URL(request.url);
+        const { pathname } = url;
         read.push(pathname);
-        if (pathname.endsWith("/asks")) return Response.json([approvalAsk(1, 1)]);
+        if (pathname.startsWith("/api/v2/") && pathname.endsWith("/asks")) {
+          return Response.json(issueAsksAnswer([approvalAsk(1, 1)], url));
+        }
         if (pathname.endsWith("/events")) return Response.json([]);
         return new Response("not found", { status: 404 });
       },

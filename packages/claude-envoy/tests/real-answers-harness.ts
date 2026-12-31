@@ -7,6 +7,7 @@ import type { SessionAnswer } from "@legion/contracts"
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { renderSessionAnswers, SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers"
+import { askListResponse } from "@legion/envoy-client/test/ask-answers"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import {
   NATS_START_HOOK_MS,
@@ -387,16 +388,7 @@ export function referenceRoutes(
           headers: state.asOf === undefined ? {} : { "Dispatch-As-Of": state.asOf },
         })
       }
-      if (url.pathname === "/api/v1/asks/open")
-        return Response.json({
-          session_id: session(),
-          as_of: new Date().toISOString(),
-          opened_since: false,
-          count: 0,
-          waiting_on_human: 0,
-          waiting_on_agent: 0,
-          asks: [],
-        })
+      if (url.pathname === "/api/v2/asks") return askListResponse([], url, new Date().toISOString())
       const accept = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/.exec(url.pathname)
       if (accept !== null) {
         const id = accept[1] ?? ""

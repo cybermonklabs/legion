@@ -11,6 +11,7 @@ import type {
 } from "@legion/contracts";
 import { actorText, deletedMark, editedMark, withEditedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
+import type { AskRow } from "../ask-reads";
 import type { DispatchClient, GraphReferencesQuery } from "../dispatch-http";
 import { ITEM_KINDS, type ItemKind, type ParsedDispatchRef } from "../dispatch-owner";
 import { messageFor } from "../errors";
@@ -219,11 +220,7 @@ export async function typedBlockOf(
   }
 }
 
-export function askPartNoun(
-  ask: AskWithTrees,
-  node: Pick<GraphNode, "pin">,
-  blockID: string
-): string {
+export function askPartNoun(ask: AskRow, node: Pick<GraphNode, "pin">, blockID: string): string {
   if (ask.answer?.id === blockID) return "Answer";
   if ((ask.options ?? []).some((option) => option.id === blockID)) return "Option";
   const placed =

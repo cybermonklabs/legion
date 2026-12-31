@@ -4877,8 +4877,8 @@ const goTimeForm = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d*[1-9])?Z$/;
 test("rebuild answers the run's own session's reads of itself as Dispatch answers a session with no ask and no answer, and leaves another session's uncaptured", async () => {
   const since = "2026-01-01T00:00:00.120+01:00";
   const reads = (who: string) => [
-    `/api/v1/asks/open?author_session=${who}`,
-    `/api/v1/asks/open?author_session=${who}&${atTheCut}`,
+    `/api/v2/asks?author_session=${who}`,
+    `/api/v2/asks?author_session=${who}&${atTheCut}`,
     `/api/v1/agents/${who}/answers?since=${encodeURIComponent(since)}&max_chars=8000`,
     `/api/v1/agents/${who}/answers?since=${encodeURIComponent(since)}&max_chars=8000&command_outcomes=true&targeted_comments=true`,
     `/api/v1/agents/${who}/answers?max_chars=8000&${atTheCut}`,
@@ -4909,8 +4909,8 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
     }
   });
   expect(session).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  const noAsk = { session_id: session, opened_since: false, count: 0 };
-  const none = { waiting_on_human: 0, waiting_on_agent: 0, asks: [] };
+  const page = { items: [], total: 0, limit: 50, offset: 0 };
+  const noAsk = { ...page, count: 0, waiting_on_human: 0, waiting_on_agent: 0 };
   const notCaptured = {
     status: 404,
     asOf: null,
@@ -4920,9 +4920,9 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
     {
       status: 200,
       asOf: null,
-      body: { ...noAsk, as_of: expect.stringMatching(goTimeForm), ...none },
+      body: { ...noAsk, as_of: expect.stringMatching(goTimeForm) },
     },
-    { status: 200, asOf: planningKase.at, body: { ...noAsk, as_of: planningKase.at, ...none } },
+    { status: 200, asOf: planningKase.at, body: { ...noAsk, as_of: planningKase.at } },
     ...[0, 1].map(() => ({
       status: 200,
       asOf: null,
@@ -4941,13 +4941,14 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
   }
   expect(Date.parse(String(first.as_of))).toBeGreaterThanOrEqual(Date.parse(planningKase.at));
   expect(Object.keys(first)).toEqual([
-    "session_id",
-    "as_of",
-    "opened_since",
+    "items",
+    "total",
+    "limit",
+    "offset",
     "count",
     "waiting_on_human",
     "waiting_on_agent",
-    "asks",
+    "as_of",
   ]);
   expect(runs[0], JSON.stringify(diagnostics[0])).toEqual([0, 0]);
   const rows = (await readRows(run)).map((row) => DispatchReadLine.parse(row));
@@ -4956,7 +4957,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
       .filter(({ path: read }) => read.includes(who))
       .map(({ path: read, status, captured, from }) => ({ read, status, captured, from }));
   const cliReads = (who: string) => [
-    `/api/v1/asks/open?author_session=${who}&${atTheCut}`,
+    `/api/v2/asks?author_session=${who}&sort=created_at&limit=200&offset=0&${atTheCut}`,
     `/api/v1/agents/${who}/answers?command_outcomes=true&${atTheCut}`,
   ];
   expect(of(session)).toEqual(
@@ -4978,7 +4979,7 @@ test("rebuild answers the run's own session's reads of itself as Dispatch answer
 });
 
 test("rebuild answers each later session the launcher makes as it answers the run's own", async () => {
-  const route = (who: string) => `/api/v1/asks/open?author_session=${who}`;
+  const route = (who: string) => `/api/v2/asks?author_session=${who}`;
   const statuses: number[] = [];
   let first = "";
   let later: string[] = [];

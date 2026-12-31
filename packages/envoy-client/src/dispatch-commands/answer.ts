@@ -1,6 +1,7 @@
 import type { AskWithTrees } from "@legion/contracts";
 import { actorActText } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import type { AskRow } from "../ask-reads";
 import { commandLine } from "../dispatch-command";
 import type { DispatchClient } from "../dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "../dispatch-owner";
@@ -19,7 +20,7 @@ import { askOwnerDetails, withWriteRecipients } from "./results";
 
 async function askOwner(
   client: DispatchClient,
-  ask: AskWithTrees
+  ask: AskRow
 ): Promise<{ readonly details: Record<string, unknown>; readonly ref: string }> {
   if (ask.issue_key !== null) {
     return { details: await askOwnerDetails(client, ask), ref: dispatchIssueRef(ask.issue_key) };
@@ -34,7 +35,7 @@ async function askOwner(
   };
 }
 
-function approvalRefusal(ask: AskWithTrees): string {
+function approvalRefusal(ask: AskRow): string {
   const what =
     ask.approval === undefined
       ? "a document"

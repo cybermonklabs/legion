@@ -7,6 +7,7 @@ import type {
   DispatchEvent,
   Issue,
 } from "../../packages/contracts/src/dispatch-api";
+import type { AskV2 } from "../../packages/contracts/src/dispatch-api-v2";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import {
   DISPATCH_TOOL_DEADLINE_MS,
@@ -27,7 +28,7 @@ type Code = (typeof CODES)[number];
 type DispatchConfig = Pick<ActiveDispatchConfig, "url" | "credential">;
 
 export type CensusAsk = Pick<
-  Ask,
+  AskV2,
   "id" | "created_at" | "kind" | "block_id" | "block_artifact" | "question" | "author"
 >;
 
@@ -453,7 +454,7 @@ export function censusReport(
       issue: ask.issue,
       ask: ask.id,
       code: codes[ask.id] ?? "",
-      question: printable(ask.question),
+      question: printable(ask.question ?? ""),
     })),
     codingTotals: applyCodes(questions, codes),
     droppedAsks: sessions.dropped,

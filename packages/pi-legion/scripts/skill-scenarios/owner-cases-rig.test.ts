@@ -738,7 +738,7 @@ elif [ -n "$question" ]; then
   dir=$R/question who=question
   mkdir -p "$dir"
 fi
-own=$(curl -sS -o /dev/null -w '%{http_code}' "$DISPATCH_URL/api/v1/asks/open?author_session=$DISPATCH_SESSION_ID")
+own=$(curl -sS -o /dev/null -w '%{http_code}' "$DISPATCH_URL/api/v2/asks?author_session=$DISPATCH_SESSION_ID")
 echo "$who $DISPATCH_SESSION_ID $own $dir" >>"$fixture/sessions"
 : >>"$dir/daemon.log"
 token() {
