@@ -520,6 +520,8 @@ func (s *UnreadableRowSeeds) Sessions() {
 		apitest.UnreadableRowSesPub, apitest.UnreadableRowSesPubOwner, apitest.BrokerTestProject)
 	apitest.SeedExec(s.T, s.Rig.Database, "the sessions' ties", `insert into session_owners (session_id, login) values ($1, $3), ($2, $4)`,
 		apitest.UnreadableRowSesPub, apitest.UnreadableRowSesPubOwner, apitest.UnlistedPerson, apitest.BrokerTestPerson)
+	apitest.SeedExec(s.T, s.Rig.Database, "the projects that the owner's session was let into", `insert into agent_sessions (id, project_key, target_project_keys) values ($1, $2, array[$2::text, $3::text])`,
+		apitest.UnreadableRowSesPubOwner, apitest.BrokerTestProject, apitest.PrivateTestProject)
 	SeedMember(s.T, s.Rig.Database, s.Rig.Deps, apitest.ListedPerson, "full", "")
 }
 

@@ -397,6 +397,14 @@ func refusedTurns(t *testing.T, registry *metrics.Registry, outcome string) int 
 	return 0
 }
 
+func awaitConnections(t *testing.T, database *store.Store, what string, want int32) {
+	t.Helper()
+	testwait.Until(t, what, func() (int32, bool) {
+		acquired := database.Pool.Stat().AcquiredConns()
+		return acquired, acquired == want
+	})
+}
+
 // A busy issue refuses the write of an approved row by either limit, with nothing stored. The row
 // stays approved, tries again without a connection of its own in between, and is carried out once
 // when the issue is free.
@@ -533,10 +541,7 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 		refused := refusedTurns(t, registry, "expired")
 		return refused, refused >= apiMoveGoing.GoingCallSlotsForTest
 	})
-	testwait.Until(t, "no row to hold a connection between two tries", func() (int32, bool) {
-		acquired := w.Db.Pool.Stat().AcquiredConns()
-		return acquired, acquired == 0
-	})
+	awaitConnections(t, w.Db, "no row to hold a connection between two tries", 0)
 	hold.Release()
 	for range rows {
 		testwait.Receive(t, "an approved row to end", ended).requireCarriedOut(t)
@@ -636,21 +641,18 @@ func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
 		defer close(ended)
 		f.Alice.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, f.run+"/reversal", nil).WithContext(caller))
 	}()
-	testwait.Until(t, "the undo to pause after the busy issue refused a try", func() (int, bool) {
+	testwait.Until(t, "the undo to pause after the busy issue refused a try (the tries refused, and the clock's timers)", func() (string, bool) {
 		select {
 		case <-ended:
 			t.Fatal("the undo ended while its issue was busy and its caller waited")
 		default:
 		}
 		refused := refusedTurns(t, f.registry, "expired")
-		return refused, refused >= 1 && len(f.pausing()) > 0
+		return fmt.Sprintf("%d refused, timers %v", refused, f.pauses.Armed()), refused >= 1 && len(f.pausing()) > 0
 	})
 	leave()
 	testwait.Receive(t, "the undo to end once its caller left", ended)
-	testwait.Until(t, "the undo whose caller left to hold no connection", func() (int32, bool) {
-		acquired := f.Db.Pool.Stat().AcquiredConns()
-		return acquired, acquired == 0
-	})
+	awaitConnections(t, f.Db, "the undo whose caller left to hold no connection", 0)
 	if left := f.pausing(); len(left) > 0 {
 		t.Errorf("the undo whose caller left tries again at %v", left)
 	}
@@ -682,15 +684,11 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 			refused := refusedTurns(t, registry, "expired")
 			return refused, refused >= try
 		})
-		testwait.Until(t, "the undo to pause before its next try", func() ([]time.Time, bool) {
+		testwait.Until(t, "the undo to pause before its next try (the clock's timers)", func() ([]time.Time, bool) {
 			still()
-			pausing := f.pausing()
-			return pausing, len(pausing) > 0
+			return f.pauses.Armed(), len(f.pausing()) > 0
 		})
-		testwait.Until(t, "the undo to hold no connection between two tries", func() (int32, bool) {
-			acquired := f.Db.Pool.Stat().AcquiredConns()
-			return acquired, acquired == 0
-		})
+		awaitConnections(t, f.Db, "the undo to hold no connection between two tries", 0)
 		if try == 3 {
 			f.hold.Release()
 		}
