@@ -414,6 +414,48 @@ func TestAMergeOfMainReusesTheEarlierPassWhileTheSettingIsOff(t *testing.T) {
 	}
 }
 
+// TestAMergeOfMainHoldsTheMergerOnceTheSettingIsOff is the case of
+// TestAMergeOfMainLeavesAManualCheckOpenUntilTheMergerRecordsItsCarry with
+// DISPATCH_FORWARD_MERGE_MANUAL_RESULTS switched off after the gate kept the carry. The merger
+// launches at H and merges main, so the pull request's head moves to F. With the setting on, the
+// gate fails proof at F and keeps the carry of the delivery's receipt, so the merger can launch to
+// record proof's decision. Then Dispatch runs with the setting off, and the kept carry stays
+// stored. The merger must be held as in TestAMergeOfMainReusesTheEarlierPassWhileTheSettingIsOff,
+// before and after the gate reuses proof's pass at H for F by itself: with the setting off, a kept
+// carry does not let the merger launch, and proof holds no published result at F.
+func TestAMergeOfMainHoldsTheMergerOnceTheSettingIsOff(t *testing.T) {
+	t.Parallel()
+	r := newApprovalCommitRigWith(t, true)
+	f := r.f
+	_, _, launchReady := r.mergerMergesMain(t)
+	if _, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull); err != nil {
+		t.Fatalf("the gate at the merge of main %s with the setting on: %v", r.forward, err)
+	}
+	r.Settle(t)
+	if carries, kept := r.sourceCarries(t, r.forward); carries != 1 || kept != 1 {
+		t.Fatalf("with the setting on, at the merge of main %s the gate recorded %d carries of the delivery's receipt %s, %d of them kept; want one, kept while proof waits", r.forward, carries, r.receipt, kept)
+	}
+	if !launchReady() {
+		t.Fatalf("with the setting on, the merger cannot launch at the merge of main %s to record proof's decision", r.forward)
+	}
+
+	r.setManualResults(false)
+	if launchReady() {
+		t.Fatalf("the merger can launch at the merge of main %s once the setting is off, before the gate reads it again; want it held, as with the setting never on: a kept carry counts only while the setting is on", r.forward)
+	}
+	passed, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull)
+	if err != nil || !passed.Read || !passed.AcceptancePassed || len(passed.Failing) != 0 {
+		t.Fatalf("with the setting off, the gate at the merge of main %s = %+v, %v; want it passed on proof's pass at %s, which still stands", r.forward, passed, err, r.reported)
+	}
+	r.Settle(t)
+	if carries, kept := r.sourceCarries(t, r.forward); carries != 1 || kept != 1 {
+		t.Fatalf("with the setting off, at %s the store holds %d carries of %s, %d of them kept; want the kept carry still stored, so only the setting decides", r.forward, carries, r.receipt, kept)
+	}
+	if launchReady() {
+		t.Fatalf("the merger can launch at the merge of main %s after the gate passed there with the setting off; want it held, as with the setting never on: proof holds no published result there and no joined approval stands", r.forward)
+	}
+}
+
 func (r *approvalCommitRig) sourceCarries(t *testing.T, head string) (int64, int64) {
 	t.Helper()
 	carries := apitest.CountRows(t, r.f.Database, `select count(*) from workflow_task_carried_heads
@@ -544,6 +586,7 @@ type approvalCommitRig struct {
 	worktree, base, reported            string
 	forward, tip                        string
 	gate                                *delivery.GateReader
+	deps                                core.Deps
 	settler, publisher                  *delivery.CheckStatesSettlerForTest
 	join, review, test, accept          string
 	receipt, reviewReceipt, testReceipt string
@@ -585,20 +628,17 @@ func newApprovalCommitRigWith(t *testing.T, manualResults bool) *approvalCommitR
 	}}
 	deps.GitHub = r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: branches}))
 	deps.ConflictWorker = r.h.Evaluator.Worker
-	deps.ForwardMergeManualResults = manualResults
 	owner, name, _ := strings.Cut(repo, "/")
 	token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), owner, name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	transport.ContentsToken = token
-	r.gate = delivery.NewGateReader(deps, r.h.Evaluator.Worker)
-	r.settler = delivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	r.deps = deps
+	r.setManualResults(manualResults)
 	if (*delivery.CheckStatesSettlerTaskGateForTest(r.settler)) == nil {
 		t.Fatal("the settler has no task gate")
 	}
-	r.publisher = delivery.NewCheckStatesSettlerForTest(deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
-	(*delivery.CheckStatesSettlerTaskGateForTest(r.publisher)) = nil
 
 	// The tester's check set: one ordinary Verification check, which the settler publishes from
 	// the results recorded through the results route.
@@ -634,6 +674,17 @@ func newApprovalCommitRigWith(t *testing.T, manualResults bool) *approvalCommitR
 		}
 	}
 	return r
+}
+
+// setManualResults sets DISPATCH_FORWARD_MERGE_MANUAL_RESULTS for the served routes, and builds the
+// rig's gate and settlers again with it, as Dispatch starts again with the new setting.
+func (r *approvalCommitRig) setManualResults(on bool) {
+	api.ServerDepsForTest(r.f.Served).ForwardMergeManualResults = on
+	r.deps.ForwardMergeManualResults = on
+	r.gate = delivery.NewGateReader(r.deps, r.h.Evaluator.Worker)
+	r.settler = delivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	r.publisher = delivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	(*delivery.CheckStatesSettlerTaskGateForTest(r.publisher)) = nil
 }
 
 // approvalBranchTransport answers GitHub's exact branch read of main with the rig's tip (the
