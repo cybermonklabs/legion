@@ -740,12 +740,19 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 	return "", nil
 }
 
+func (l launch) nativeRetirement() bool {
+	if l.kept != nil {
+		return l.kept.nativeRetirement
+	}
+	return l.microVM != nil && l.virtual == nil
+}
+
 func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	dir := generationDir(l.spec.Generation)
 	shim := []string{r.tools.Legion, "worker-shim", connectFlag, r.streamURL, "--boot-token-file", dir + "/" + bootTokenKey, "--pod-safety", "--stop-grace", r.terminationGrace.String()}
 	if l.spec.Role != claim.RoleController {
 		shim = append(shim, "--warm-codegraph")
-		if l.microVM != nil && l.virtual == nil {
+		if l.nativeRetirement() {
 			shim = append(shim, "--"+workspace.NativeCodegraphRetirementFlag)
 		}
 	}

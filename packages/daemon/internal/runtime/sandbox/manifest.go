@@ -291,16 +291,17 @@ func (l *launch) keepWorkspace(repo ghrepo.Repository) error {
 }
 
 type keptPod struct {
-	enrolled       bool
-	trades         bool
-	told           []string
-	carried        []runtime.Variant
-	leftOut        []string
-	notCarried     []string
-	overlaysRecord overlayRecordState
-	checker        string
-	recorded       bool
-	virtual        bool
+	enrolled         bool
+	trades           bool
+	told             []string
+	carried          []runtime.Variant
+	leftOut          []string
+	notCarried       []string
+	overlaysRecord   overlayRecordState
+	checker          string
+	recorded         bool
+	virtual          bool
+	nativeRetirement bool
 }
 
 const leakCheckerAnnotation = "legion.dev/leak-checker-manifest-sha256"

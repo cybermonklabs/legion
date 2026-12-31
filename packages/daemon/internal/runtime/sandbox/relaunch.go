@@ -797,8 +797,11 @@ func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 		return keptPod{}, false
 	}
 	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
+	labels := s.Spec.PodTemplate.Metadata.Labels
+	virtual := labels[labelWorkspace] == workspaceVirtual
 	kept := keptPod{enrolled: r.enrollsIn(&spec, slot), trades: r.tradesIn(&spec, slot),
-		checker: checker, recorded: recorded, virtual: s.Spec.PodTemplate.Metadata.Labels[labelWorkspace] == workspaceVirtual}
+		checker: checker, recorded: recorded, virtual: virtual,
+		nativeRetirement: labels[labelSandbox] == string(SandboxMicroVM) && !virtual}
 	if !l.runsCodex() {
 		r.keptOverlays(&kept, s, podUID, seen, l)
 	}
