@@ -7,9 +7,8 @@ import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
-type SmallVariant = "secondary-compact" | "secondary-small";
 type LinkVariant = "link" | "link-danger";
-type OwnLookVariant = SmallVariant | LinkVariant;
+type OwnLookVariant = "secondary-compact" | "secondary-small" | LinkVariant;
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant | "inline";
 export type TextVariant = "text" | "text-muted" | "text-inherit";
 export type TextCorner = "lg" | "full";
@@ -195,15 +194,14 @@ export type ButtonProps = PressProps &
       }
     | {
         readonly children: string;
-        readonly variant: LinkVariant;
+        readonly variant: Exclude<OwnLookVariant, LinkVariant>;
         readonly icon?: never;
-        readonly wrap?: boolean;
       }
     | {
         readonly children: string;
-        readonly variant: SmallVariant;
+        readonly variant: LinkVariant;
         readonly icon?: never;
-        readonly wrap?: never;
+        readonly wrap?: boolean;
       }
     | {
         readonly "aria-label": string;

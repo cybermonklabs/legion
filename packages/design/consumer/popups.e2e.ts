@@ -86,8 +86,13 @@ test("the row of a menu with the focus is the highlighted row after the rows cha
 }) => {
   await open(page, 1440);
   const menu = page.getByRole("menu", { name: "Rows" });
-  const change = (...rows: string[]) =>
-    page.evaluate((detail) => window.dispatchEvent(new CustomEvent("menu-rows", { detail })), rows);
+  const change = async (...rows: string[]) => {
+    await page.evaluate(
+      (detail) => window.dispatchEvent(new CustomEvent("menu-rows", { detail })),
+      rows
+    );
+    await nextFrames(page);
+  };
   const expectRow = async (name: string) => {
     await expect(menu.getByRole("menuitem", { exact: true, name })).toBeFocused();
     await expect(menu.locator("[data-highlighted]")).toHaveText([name]);

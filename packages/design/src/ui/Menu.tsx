@@ -18,7 +18,7 @@ import {
   usePopupFinalFocus,
   usePopupLayer,
 } from "./layers";
-import { CHECK_PATH, LIST_MARK, LIST_ROW, MENU_POPUP, MENU_ROW } from "./list-row";
+import { CHECK_PATH, LIST_MARK, MENU_POPUP, MENU_ROW } from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
 import { useAnchorWatch } from "./popup-rules";
 
@@ -222,7 +222,7 @@ export function MenuCheckboxItem({ children, className, ...props }: MenuCheckbox
       label={nameOf(props.label, children)}
       {...usePaletteMark()}
       data-design-focus=""
-      className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
+      className={`${MENU_ROW} ${className ?? ""}`}
     >
       <span className={LIST_MARK}>
         <BaseMenu.CheckboxItemIndicator>
@@ -249,7 +249,7 @@ export function MenuRadioItem({ children, className, ...props }: MenuRadioItemPr
       label={nameOf(props.label, children)}
       {...usePaletteMark()}
       data-design-focus=""
-      className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
+      className={`${MENU_ROW} ${className ?? ""}`}
     >
       <span className={LIST_MARK}>
         <BaseMenu.RadioItemIndicator>
@@ -311,7 +311,7 @@ export function MenuSubTrigger({ className, ...props }: MenuSubTriggerProps) {
       label={nameOf(props.label, props.children)}
       {...usePaletteMark()}
       data-design-focus=""
-      className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
+      className={`${MENU_ROW} ${className ?? ""}`}
     />
   );
 }
