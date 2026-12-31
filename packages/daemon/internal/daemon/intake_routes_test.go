@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -48,7 +49,13 @@ func TestTheBootedDaemonsIntakeRoutesReachItsGiveUps(t *testing.T) {
 		}
 		return failure
 	}
-	discarded := given(1, cfg.Project+"-1")
+	key := cfg.Project + "-1"
+	seedTickIssue(t, pool, record.Issue{
+		Key: key, Tree: key, Project: cfg.Project, Title: "owner of the give-up", Phase: phase.Implementing,
+		Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+	})
+	discarded := given(1, key)
 	replayed := given(2, "OTHER-1")
 
 	status, body := d.request(http.MethodPost, "/legion/v1/operator/intake/discard",
