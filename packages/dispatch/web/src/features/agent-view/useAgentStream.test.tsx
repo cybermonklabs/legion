@@ -693,7 +693,7 @@ test.each([undefined, true])(
 
 test.each([
   [undefined, undefined],
-  [false, { kind: "unavailable" }],
+  [false, { kind: "unavailable" as const }],
 ])("a last page with supported %p leaves %p at the top", async (supported, control) => {
   const read = spyOn(api, "getAgentStreamHistory").mockResolvedValue({
     frames: [turn("oldest held", 2, 1)],
