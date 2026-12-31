@@ -183,8 +183,19 @@ case "$*" in
                 ;;
         esac
         case "$*" in
+            *'//:gazelle_test)'*|*'//:gazelle_test '*)
+                if [ -f missing-gazelle ]; then
+                    echo "no such target '//:gazelle_test'" >&2
+                    exit 1
+                fi
+                case "$*" in
+                    *'attr(size, "^small$"'*)
+                        if [ -f gazelle ]; then printf '\n%s\n' "$(cat gazelle)"; fi
+                        ;;
+                esac
+                ;;
             *'kind("^workspace_gazelle_test rule$", //:*)'*'attr(size, "^small$"'*)
-                if [ -f gazelle ]; then printf '\n%s\n' "$(cat gazelle)"; fi
+                if [ -f legacy-gazelle ]; then printf '\n%s\n' "$(cat legacy-gazelle)"; fi
                 ;;
         esac
         case "$*" in
@@ -659,19 +670,48 @@ sh_test rule //pkg/nested:unit
         self.assertNotIn('Omitted from required check', result.stderr)
 
     def test_package_build_file_selects_gazelle(self):
-        gazelle_labels = ['//:gazelle_test', '//:renamed_gazelle_check']
-        self.write('gazelle', '\n'.join(json.dumps({
-            'type': 'RULE',
-            'rule': {'name': label, 'ruleClass': 'workspace_gazelle_test'},
-        }) for label in gazelle_labels))
+        self.results('sh_test rule //:gazelle_test', path='gazelle')
+        self.results('workspace_gazelle_test rule //:renamed_gazelle_check', path='legacy-gazelle')
         self.base = self.commit()
         self.write('pkg/BUILD.bazel', '# changed\n')
         head = self.commit()
         rows = 'source file //pkg:BUILD.bazel\n'
         self.comparison(rows)
-        self.assertEqual(gazelle_labels, self.select(head, rows).stdout.splitlines())
+        self.assertEqual(['//:gazelle_test'], self.select(head, rows).stdout.splitlines())
         self.assertEqual([], self.select(head, rows, mode=('larger',)).stdout.splitlines())
-        self.assertNotIn('workspace_gazelle_test', (self.root / 'query').read_text())
+        self.assertNotIn('//:gazelle_test', (self.root / 'query').read_text())
+
+    def test_missing_gazelle_label_fails_selection(self):
+        rule = 'workspace_gazelle_test rule //:gazelle_test'
+        self.results(rule, path='gazelle')
+        self.results(rule, path='legacy-gazelle')
+        self.base = self.commit()
+        self.write('BUILD.bazel', '# renamed the Gazelle target\n')
+        self.write('missing-gazelle')
+        self.results('workspace_gazelle_test rule //:gazelle_renamed', path='legacy-gazelle')
+        head = self.commit()
+        # A changed root BUILD file also selects //scripts:broker_role_inputs_test.
+        rows = 'source file //:BUILD.bazel\nsource file //scripts:BUILD\n'
+        self.comparison(rows)
+        self.results(rows + 'workspace_gazelle_test rule //:gazelle_renamed\n', path='present')
+        self.assertIn("no such target '//:gazelle_test'", self.select(head, rows, fails=True).stderr)
+
+    def test_gazelle_made_manual_fails_selection(self):
+        rule = 'sh_test rule //:gazelle_test'
+        self.results(rule, path='gazelle')
+        self.base = self.commit()
+        self.write('pkg/BUILD.bazel', '# changed\n')
+        self.write('pkg/gazelle.bzl', '# changes the test tags\n')
+        self.git('add', '--', 'pkg/BUILD.bazel', 'pkg/gazelle.bzl')
+        self.git('commit', '-qm', 'fixture')
+        head = self.git('rev-parse', 'HEAD')
+        tags = {'//:gazelle_test': ['manual']}
+        self.results(rule, tags, path='gazelle')
+        rows = 'source file //pkg:BUILD.bazel\n'
+        self.comparison(rows)
+        self.results('source file //:BUILD.bazel\n' + rule, tags, path='present')
+        self.assertIn('Required test is no longer small and nonmanual: //:gazelle_test',
+                      self.select(head, rows, fails=True).stderr)
 
     def test_a_change_gazelle_reads_beyond_build_files_selects_gazelle(self):
         self.write('gazelle', json.dumps({'type': 'RULE', 'rule': {'name': '//:gazelle_test', 'ruleClass': 'workspace_gazelle_test'}}))
@@ -716,7 +756,7 @@ sh_test rule //pkg/nested:unit
                 larger = self.select(head, f'source file {build}\n', mode=('larger',))
                 self.git('worktree', 'remove', '--force', str(workspace))
                 self.assertEqual(['//:gazelle_test'] * selected + [f'{package}:unit'], result.stdout.splitlines())
-                self.assertEqual(selected, 'workspace_gazelle_test' in query)
+                self.assertEqual(selected, '//:gazelle_test' in query)
                 self.assertEqual('', larger.stdout)
 
     def test_fence_inputs_select_only_the_model_from_its_package(self):
@@ -1563,7 +1603,7 @@ sh_test rule //pkg/new:moved
         self.assertEqual(['//pkg/new:moved', '//pkg:new_name'], result.stdout.splitlines())
         for label in ('//pkg:deleted', '//pkg:old_name', '//pkg/nested:moved'):
             self.assertIn(f'Removed or renamed required test: {label}\n', result.stderr)
-        self.assertIn('set(//pkg:* //pkg/nested:*)', (workspace / 'query').read_text())
+        self.assertIn('set(//pkg:* //pkg/nested:* //:gazelle_test)', (workspace / 'query').read_text())
         self.assertIn('set(//pkg:*)', (self.root / 'query').read_text())
 
     def test_known_failure_and_previously_manual_tests_are_not_protected(self):

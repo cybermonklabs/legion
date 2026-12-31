@@ -36,6 +36,7 @@ CHANGELOG_LIST = Path(__file__).absolute().parents[1] / 'changelog-packages'
 CHANGELOG_PACKAGES = CHANGELOG_LIST.read_text().split() if CHANGELOG_LIST.is_file() else []
 CHANGELOG_ENTRY = re.compile(r'(.+)/\.changes/unreleased/[^/]+\.yaml')
 CHANGELOG_TEST = '//:changelog_fragments_test'
+GAZELLE_TEST = '//:gazelle_test'
 
 GUIDES = {
     'AGENTS.md', 'CONTRIBUTING.md', 'docs/kubernetes.md', 'docs/testing.md', 'scripts/e2e/README.md',
@@ -90,7 +91,6 @@ FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
 ))}
 
 KNOWN_FAILURES = {
-    '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_13',
 }
 
 
@@ -306,17 +306,14 @@ def vet_native_modules(modules, paths, status_pipe):
                 sys.exit(f'go list found no packages in {module}')
 
 
-def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), gazelle=False):
+def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
     patterns = [f'//{package}:*' for package in sorted(packages)]
-    patterns.extend(extra_tests)
-    if not patterns and not gazelle:
+    patterns.extend(sorted(extra_tests))
+    if not patterns:
         return set()
     pool = f'set({" ".join(patterns)})'
-    gazelle_rule = 'workspace_gazelle_test'
-    if gazelle:
-        pool += f' union kind("^{gazelle_rule} rule$", //:*)'
     if mode == 'rules':
         rules = 'kind(".* rule$", $pool)'
     else:
@@ -335,9 +332,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), gazell
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
         package, _, target = label.removeprefix('//').partition(':')
-        extra = label in extra_tests or (
-            gazelle and package == '' and rule is not None and rule['ruleClass'] == gazelle_rule
-        )
+        extra = label in extra_tests
         if (not label.startswith('//') or (package not in packages and not extra)
                 or not re.fullmatch(r'[^\s:*]+', target)):
             sys.exit(f'Unexpected Bazel result: {row!r}')
@@ -358,11 +353,11 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), gazell
     return labels
 
 
-def base_tests(base, packages, related, gazelle):
+def base_tests(base, packages, related, extra_tests):
     workspace = os.environ.get('GITHUB_WORKSPACE')
     if not workspace or git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
         sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-    labels = query_labels(packages, 'required', cwd=workspace, related=related, gazelle=gazelle)
+    labels = query_labels(packages, 'required', cwd=workspace, related=related, extra_tests=extra_tests)
     return labels.difference(KNOWN_FAILURES)
 
 
@@ -424,6 +419,7 @@ def select(base, head, mode='required'):
      script_tests) = changed_inputs(base, head)
     related, previous = set(), set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
+    extra_tests = {GAZELLE_TEST} if gazelle else set()
     if mode == 'required':
         changed = before | packages
         census = census_wanted(changed, census_inputs(base))
@@ -434,11 +430,10 @@ def select(base, head, mode='required'):
         if census and CENSUS not in new_tree:
             sys.exit(f'No BUILD file for test package {CENSUS!r}')
         related = related_targets(changed, new_tree, script_tests, census)
-        previous = base_tests(base, before, old_related, gazelle)
-    guards = ()
+        previous = base_tests(base, before, old_related, extra_tests)
     if workspace_changed(base, head):
-        guards = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
-    labels = query_labels(packages, mode, related=related, extra_tests=guards, gazelle=gazelle)
+        extra_tests.update(('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS)
+    labels = query_labels(packages, mode, related=related, extra_tests=extra_tests)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':

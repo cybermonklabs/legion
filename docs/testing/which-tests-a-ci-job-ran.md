@@ -5,9 +5,9 @@ A build or test failure stops that job's remaining tests.
 On a split pull request, the other groups continue.
 Only tests that finish have results.
 The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
-Changing either BUILD filename, or another file Gazelle reads, also selects the root Gazelle test.
 A changed changelog entry (`.changes/unreleased/<entry>.yaml`) is the exception if the comparison base's `.github/changelog-packages` names its package and the entry is a regular file before and after the change, where it exists.
 For that path the check runs `//:changelog_fragments_test`, and neither the package's tests nor its module's vets; each other changed path still selects its own package.
+Changing either BUILD filename, or another file Gazelle reads, also selects the root Gazelle test.
 The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
 For `tools`, `scripts/nats-census`, `scripts/red-at-base`, `packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, look for `go list` and `go vet` in the selection step rather than in Bazel's test reports.
 The commands run in the changed module with the workspace disabled, even when there are no Bazel test labels.
@@ -20,6 +20,7 @@ When a change selects the write-fence model, the issue key census part, the guid
 It also fails if a change to the package of one of these tests drops that test, or if a change selects the census part and the census package does not exist.
 Bazel need not list a label that `DEMOTION_EXCEPTIONS` names.
 The census part's own check fails unless the part ran `TestTheIssueKeyCensusPartsHoldEveryRow` by that name.
+When the change selects `//:gazelle_test`, the check fails if that label is missing.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
 The first `package-part` job of the required check, or `ci` when the plan has no parts, checks the test inventory against the comparison base.
