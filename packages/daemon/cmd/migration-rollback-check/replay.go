@@ -537,7 +537,7 @@ var (
 	replayTemplate     = regexp.MustCompile(`^testdb: migrated template legion_(?:store|record)_test in (?:(?:[0-9]+h)?(?:[0-9]+m)?[0-9]+(?:\.[0-9]{1,3})?s|[0-9]+ms)$`)
 	replayStoreLog     = regexp.MustCompile(`^([0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}) (?:` + strings.Join(replayQuoted(replayStoreRecords), "|") + `)((?:` + replayStoreField.String() + `)*)$`)
 	replayStoreField   = regexp.MustCompile(` [A-Za-z_][A-Za-z0-9_]*=(` + replayFieldValue + `)`)
-	replayRetry        = replayKeyed("WARN tree lock: retrying transaction", "operation", "reason")
+	replayRetry        = regexp.MustCompile("^" + regexp.QuoteMeta("WARN tree lock: retrying transaction") + " operation=" + replayFieldValue + " reason=" + replayFieldValue + "(?: cause=" + replayFieldValue + ")?$")
 	replayIdentifier   = regexp.MustCompile(`[A-Za-z0-9_$]+`)
 	replayTraceSummary = regexp.MustCompile(`^sqlcheck: (?:no statement was sent under a tree scope, so this binary's tests checked none` +
 		`|[0-9]+ statements sent under a tree scope; [0-9]+ of them the daemon's reads of tree state across the project, or not classed)$`)
