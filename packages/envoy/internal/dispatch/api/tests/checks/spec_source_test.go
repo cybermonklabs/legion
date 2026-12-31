@@ -237,8 +237,10 @@ func aSpecSourceIsReadFromABranchTheAppReads(t *testing.T, version string) {
 // shared token, which holds no scope, is refused 403 OAUTH_SCOPE_REQUIRED naming settings for a
 // new source, for a move and for a removal, each leaving the sources as they stood and appending
 // no event. A token holding settings alone names a source, saves it again, moves it to another
-// branch and removes it, naming its session in the body or in the session query parameter. The
-// save that changes nothing appends its event on /api/v1 alone.
+// branch and removes it, naming its session in the body or in the session query parameter. Its
+// removal is refused 400 ACTOR_KIND where it names no session, and 403 ACTOR_SESSION_MISMATCH
+// where it names one that another person's credential proved. The save that changes nothing
+// appends its event on /api/v1 alone.
 func TestEverySpecSourceWriteNeedsTheSettingsScope(t *testing.T) {
 	t.Parallel()
 	for _, version := range specSourceVersions {
@@ -271,18 +273,24 @@ func everySpecSourceWriteNeedsTheSettingsScope(t *testing.T, version string) {
 		}
 	}
 	token := testserver.PersonalTokenHolding(t, database, model.ScopeSettings)
+	const another = "ses-of-another-person"
+	apitest.SeedExec(t, database, "tie a session to bob", `insert into session_owners (session_id, login) values ($1, 'bob')`, another)
 	for _, write := range []struct {
 		what, method, path string
 		body               any
 		status             int
+		code               string
 	}{
-		{"names acme/app a spec source on main", http.MethodPut, path, map[string]any{"branch": "main", "actor": session}, http.StatusOK},
-		{"saves acme/app on main again", http.MethodPut, path, map[string]any{"branch": "main", "actor": session}, http.StatusOK},
-		{"moves acme/app to release", http.MethodPut, path, map[string]any{"branch": "release", "actor": session}, http.StatusOK},
-		{"removes acme/app", http.MethodDelete, path + "?session=" + writer, nil, http.StatusNoContent},
+		{"names acme/app a spec source on main", http.MethodPut, path, map[string]any{"branch": "main", "actor": session}, http.StatusOK, ""},
+		{"saves acme/app on main again", http.MethodPut, path, map[string]any{"branch": "main", "actor": session}, http.StatusOK, ""},
+		{"moves acme/app to release", http.MethodPut, path, map[string]any{"branch": "release", "actor": session}, http.StatusOK, ""},
+		{"removes acme/app and names no session", http.MethodDelete, path, nil, http.StatusBadRequest, apicode.ActorKind.V1Name()},
+		{"removes acme/app as another person's session", http.MethodDelete, path + "?session=" + another, nil, http.StatusForbidden, apicode.ActorSessionMismatch.V1Name()},
+		{"removes acme/app", http.MethodDelete, path + "?session=" + writer, nil, http.StatusNoContent, ""},
 	} {
-		if response := apitest.AgentRequest(t, handler, write.method, write.path, write.body, token); response.Code != write.status {
-			t.Fatalf("the settings-scoped token %s: status=%d body=%s", write.what, response.Code, response.Body.String())
+		response := apitest.AgentRequest(t, handler, write.method, write.path, write.body, token)
+		if response.Code != write.status || write.code != "" && apitest.ResponseCode(t, response) != write.code {
+			t.Fatalf("the settings-scoped token %s: status=%d body=%s, want %d %s", write.what, response.Code, response.Body.String(), write.status, write.code)
 		}
 	}
 	want := []string{

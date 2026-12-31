@@ -183,7 +183,7 @@ func BrokerMessageOnWire(status int, name string) (string, bool) {
 type credentialRequestApproveV2Input struct {
 	State  string    `json:"state" enum:"approved"`
 	Code   *string   `json:"code"`
-	Scopes *[]string `json:"scopes" description:"The scopes a Dispatch sign-in's approval grants, of those the sign-in asked for; [] grants none. A machine login takes none."`
+	Scopes *[]string `json:"scopes" description:"The scopes a Dispatch sign-in's approval grants, of those the sign-in asked for; [] grants none. The approval of a box-approve request names approve alone. A machine login takes none."`
 }
 
 type credentialRequestDenyV2Input struct {
@@ -239,19 +239,25 @@ func (s *Server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	id, login := r.PathValue("id"), model.CanonicalLogin(actor.ID)
-	body := core.V2BodyArm(r)
-	approval, approves := body.(credentialRequestApproveV2Input)
-	if !approves && namesMember(r, "scopes") {
+	decision, state, decide := cipher.Decision{Approver: login}, "", client.Deny
+	switch body := core.V2BodyArm(r).(type) {
+	case credentialRequestApproveV2Input:
+		decision.Code, decision.Scopes, state, decide = body.Code, body.Scopes, body.State, client.Approve
+	case credentialRequestDenyV2Input:
+		decision.Code, state = body.Code, body.State
+	case credentialRequestDismissV2Input:
+		state = body.State
+	default:
+		s.WriteHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a credential request is", r.URL.Path, body))
+		return
+	}
+	if state != "approved" && namesMember(r, "scopes") {
 		core.WriteError(w, r, apicode.InvalidBody, "scopes are what an approval grants: send them with state approved alone")
 		return
 	}
-	if _, dismisses := body.(credentialRequestDismissV2Input); dismisses {
+	if state == "dismissed" {
 		s.dismissCredentialRequestV2(w, r, client, login)
 		return
-	}
-	decision, state, decide := cipher.Decision{Approver: login, Code: approval.Code, Scopes: approval.Scopes}, "approved", client.Approve
-	if denial, denies := body.(credentialRequestDenyV2Input); denies {
-		decision.Code, state, decide = denial.Code, "denied", client.Deny
 	}
 	browser := core.BrokerApproverAtBrowser(r)
 	var standing json.RawMessage
@@ -263,7 +269,7 @@ func (s *Server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 		}
 		switch {
 		case raw == nil || record.RecordID != id:
-		case !approves && record.Service != nil && *record.Service != "":
+		case state == "denied" && record.Service != nil && *record.Service != "":
 			if record.State == state {
 				standing = raw
 			}

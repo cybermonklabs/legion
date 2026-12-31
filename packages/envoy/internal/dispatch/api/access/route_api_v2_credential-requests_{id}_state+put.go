@@ -17,7 +17,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"request. state approved or denied decides a machine login, and code is the login's " +
 			"confirmation code as the person typed it, which the secrets broker checks on both. scopes goes with " +
 			"state approved alone: the scopes a Dispatch sign-in's approval grants, [] for none. The broker " +
-			"refuses a sign-in's approval that names no scopes 400 SCOPES_REQUIRED, one with a scope the sign-in " +
+			"refuses a sign-in's approval that names no scopes, and a box-approve request's that does not name " +
+			"approve alone, 400 SCOPES_REQUIRED, one with a scope the sign-in " +
 			"did not ask for, and any with a machine login, 400 SCOPE_NOT_ASKED, and one with a scope no sign-in " +
 			"may hold 400 SCOPE_NOT_CONSENTABLE; Dispatch refuses scopes with state denied or dismissed 400 " +
 			"INVALID_BODY and asks the broker nothing. The broker " +
