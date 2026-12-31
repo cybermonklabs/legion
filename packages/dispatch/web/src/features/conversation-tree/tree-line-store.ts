@@ -277,10 +277,16 @@ function createStore(login: string, issueKey: string): HeldStore {
     const kept = linesOfKept(raw);
     const own = lines().filter(
       (line) =>
-        (isAtRest(line) || flying.has(line.key)) && kept.every((each) => each.key !== line.key)
+        (isAtRest(line) || flying.has(line.key) || isLive(line.key)) &&
+        kept.every((each) => each.key !== line.key)
     );
     putAway.clear();
     for (const line of own) if (!isAtRest(line)) putAway.add(line.key);
+    for (const [key, { timer }] of retries) {
+      if (kept.some((line) => line.key === key)) continue;
+      window.clearTimeout(timer);
+      retries.delete(key);
+    }
     if (raw === null && own.length === 0) {
       emptied();
       return;
@@ -561,7 +567,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (ended || holdsDatePicker(key)) return;
     sync();
     const line = lineOf(key);
-    if (line === undefined || line.text.trim() === "") return;
+    if (line === undefined || putAway.has(key) || line.text.trim() === "") return;
     if (onlyAKind(line.text) && line.stored === undefined) return;
     if (needsFailsWhen(line)) {
       if (line.tried !== true) patch(key, { tried: true });
@@ -714,9 +720,10 @@ function createStore(login: string, issueKey: string): HeldStore {
     const line = lineOf(key);
     const isLost = "error" in answer && !landedBefore(answer.error);
     if (putAway.has(key) && line !== undefined && (isLost || !sameWords(line, frozen))) {
-      remove(key);
+      if (!isLive(key)) remove(key);
       return;
     }
+    putAway.delete(key);
     const edit = creating ? undefined : line?.edit;
     const held = creating ? (line?.stored === undefined ? line?.create : undefined) : edit;
     const isPutBack = !creating && line?.putBack === frozen.key;
@@ -944,6 +951,10 @@ function createStore(login: string, issueKey: string): HeldStore {
     leave: (key) => {
       window.clearTimeout(pauses.get(key));
       sync();
+      if (putAway.has(key) && !flying.has(key)) {
+        remove(key);
+        return;
+      }
       const clash = clashOnLeave.delete(key);
       putBack(key);
       if (clash && lineOf(key)?.failed === TREE_WORDS.notes.textChanged) {

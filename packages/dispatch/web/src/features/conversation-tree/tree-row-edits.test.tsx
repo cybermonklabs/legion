@@ -1033,6 +1033,53 @@ test("a second tab of the same browser follows an edit of a saved row: it shows 
     expect(server.sent).toHaveLength(1);
   }));
 
+test("letters typed in a new row under a proposal, while a second tab stores that row, stay in the row: none of them accepts or deletes the proposal", () =>
+  withServer(async (server) => {
+    const lost = () => Promise.reject(new SendStoppedError());
+    server.reply = lost;
+    const tree = await openTree();
+    act(() => tree.row(C1).focus());
+    await waitFor(() => expect(tree.row(C1).getAttribute("aria-selected")).toBe("true"));
+    await tree.user.keyboard("{Enter}");
+    const newRow = () =>
+      tree.view.container.querySelector<HTMLTextAreaElement>("[data-tree-line] textarea");
+    const field = await waitFor(() => {
+      const found = newRow();
+      if (found === null) throw new Error("Enter opened no row to write in");
+      return found;
+    });
+    await tree.user.type(field, "Begun.");
+    await tree.user.keyboard("{Escape}");
+    await waitFor(() => expect(server.sent).toHaveLength(1));
+    await rest(5);
+    await tree.user.keyboard("{Enter}");
+    await waitFor(() => expect(newRow()?.value).toBe("Begun."));
+
+    server.nodes = [
+      ...server.nodes,
+      treeNode({ author: [READER], id: "stored", kind: "comment", text: "Begun." }),
+    ];
+    const entry = keptLinesEntry(READER.id, KEY);
+    act(() => {
+      window.localStorage.removeItem(entry);
+      window.dispatchEvent(new StorageEvent("storage", { key: entry }));
+    });
+    await tree.user.keyboard(" a r");
+    await rest(20);
+    expect(server.sent.slice(1).map(({ request }) => request)).toEqual([]);
+    expect(newRow()?.value).toBe("Begun. a r");
+    expect(document.activeElement).toBe(newRow());
+
+    server.reply = () => Promise.resolve({ id: "stored" });
+    await tree.user.keyboard("{Escape}");
+    await waitFor(() => expect(server.sent).toHaveLength(3));
+    expect(server.sent[1]?.key).toBe(server.sent[0]?.key as string);
+    expect(server.sent[2]?.request).toMatchObject({
+      body: { body: "Begun. a r" },
+      method: "PATCH",
+    });
+  }));
+
 for (const { kind, row: id } of EDITS) {
   for (const way of ["closed", "open"] as const) {
     test(`words typed into a saved ${kind}, whose row somebody else changed while ${way === "closed" ? "the tab was closed" : "it was open"}, are not sent over the newer words when the row is left; they stay with the note and go out once their person changes them`, () =>
