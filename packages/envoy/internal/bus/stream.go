@@ -703,10 +703,10 @@ func KeptRoleForSubjects(role string) string {
 	return KeptRoleForPrefix + "*.role." + role
 }
 
-// KeptDaemonPrefix begins the stored notices to each project's daemon (KeptDaemonSubject), which
-// the role service's storage identity alone writes, never a listener. It lies under
-// KeptTopicPrefix, so the stream carries it as one of the listener's own lanes
-// (listenerOwnStreamLanes): no consumer filter this package computes takes it, no session may
+// KeptDaemonPrefix begins the stored notices to each project's daemon (KeptDaemonSubject). The role
+// service's storage identity writes them, and so does the tool that moves role groups, but never a
+// listener. It lies under KeptTopicPrefix, so the stream carries it as one of the listener's own
+// lanes (listenerOwnStreamLanes): no consumer filter this package computes takes it, no session may
 // register an interest reaching it, the publish route refuses a topic under it, and the kept-role
 // sweep, which reads the whole kept prefix, passes over it: ParseKeptRoleSubject names no role copy
 // in it. The daemon of project <P> reads its own notices through a durable consumer it creates on
@@ -792,12 +792,6 @@ func ListenerOwnLanes() []string {
 // asked, and no caller lists a lane of its own.
 func ListenerOwnLaneOf(topic string) string {
 	return laneOf(listenerOwnStreamLanes, topic)
-}
-
-// StreamFilterLaneOf is the lane of streamFilterLanes that topic lies under, spelled as
-// ListenerOwnLanes spells a lane, and "" for a topic under neither.
-func StreamFilterLaneOf(topic string) string {
-	return laneOf(streamFilterLanes, topic)
 }
 
 func lanePrefixes(lanes []string) []string {

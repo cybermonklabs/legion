@@ -160,34 +160,48 @@ func TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry(t *testing.T) 
 func TestAPublishToALaneTheListenerOwnsIsRefused(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
-	const lane = "notifications.envoy."
-	refusals := map[string]string{lane + "example.new": lane}
+	const (
+		lane       = "notifications.envoy."
+		cannot     = "cannot publish to "
+		directSend = "envoy.private.direct_send."
+	)
+	refusals := map[string]string{
+		lane + "example.new": cannot + lane,
+		bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "slack.example": cannot + lane,
+		contracts.GithubRateTopicPrefix + "example":                              cannot + lane,
+	}
+	for _, own := range bus.ListenerOwnLanes() {
+		refusals[own+"example.more"] = cannot + lane
+	}
+	refusals[directSend+"example.more"] = "topic must begin with notifications."
 	sample := strings.NewReplacer("*", "example", ">", "example.more")
 	for _, family := range natsgrant.ProtectedFamilies() {
 		if !strings.HasPrefix(family.Capture, bus.NotificationTopicPrefix) {
 			continue
 		}
 		subject := sample.Replace(family.Capture)
-		refusals[subject] = subject
+		refusals[subject] = cannot + subject
 		if strings.HasPrefix(subject, lane) {
-			refusals[subject] = lane
+			refusals[subject] = cannot + lane
 		}
 	}
 	heard := make(chan *natsgo.Msg, 16)
-	subscription, err := client.Conn.ChanSubscribe(bus.NotificationTopicPrefix+">", heard)
-	if err != nil {
-		t.Fatal(err)
+	for _, subject := range []string{bus.NotificationTopicPrefix + ">", directSend + ">"} {
+		subscription, err := client.Conn.ChanSubscribe(subject, heard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	}
-	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	for subject, named := range refusals {
+	for subject, refused := range refusals {
 		t.Run(subject, func(t *testing.T) {
 			recorder, _ := publishThrough(d, `{"topic":"`+subject+`","source":"agent","message":"a lane message"}`)
 			var refusal listenerwire.APIError
 			if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
 				t.Fatalf("decode the answer to %s %s: %v", subject, recorder.Body.String(), err)
 			}
-			if recorder.Code != http.StatusBadRequest || !strings.HasPrefix(refusal.Error, "cannot publish to "+named) || !slices.Equal(refusal.Expected, []string{"topic"}) {
-				t.Fatalf("publish to %s: status %d, refusal %+v; want 400 that names %s and the topic field", subject, recorder.Code, refusal, named)
+			if recorder.Code != http.StatusBadRequest || !strings.HasPrefix(refusal.Error, refused) || !slices.Equal(refusal.Expected, []string{"topic"}) {
+				t.Fatalf("publish to %s: status %d, refusal %+v; want 400 that begins with %q and names the topic field", subject, recorder.Code, refusal, refused)
 			}
 			marker := bus.NotificationTopicPrefix + "team.marker." + id.New()
 			if err := client.Conn.Publish(marker, []byte("marker")); err != nil {
