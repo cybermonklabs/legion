@@ -257,6 +257,33 @@ func TestTokenStartedGoingPriorityClearReviewChecksInheritedPriority(t *testing.
 	testGoingPriorityReview(t, "clear")
 }
 
+// TestAWorkersProposalNamesNoHiddenPrioritySource: a worker proposes changes on a context that carries no viewer. The
+// refusal of a clear that would take P0 names the issue it comes from only where the run sees that issue.
+func TestAWorkersProposalNamesNoHiddenPrioritySource(t *testing.T) {
+	t.Parallel()
+	for name, listed := range map[string][]string{"visible_source": {"VAULT"}, "hidden_source": nil} {
+		t.Run(name, func(t *testing.T) {
+			w := testserver.NewCommandWitness(t)
+			hidden := listed == nil
+			f := newGoingPriorityFixture(t, w, hidden)
+			apitest.SeedExec(t, w.Db, "make the inherited source P0", `update issues set priority = 0 where key = $1`, f.source)
+			token := apitest.MintPersonalToken(t, w.Alice, "", "no-P0 priority planner", []string{model.ScopePerson}, listed...)
+			created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "Organize the ferry work"}, token.Token)
+			apitest.RequireCommandStatus(t, "start the priority run", created, http.StatusCreated)
+			client, proposal := testserver.E4Lease(t, w.Server, apitest.DecodeBody[struct{ ID string }](t, created).ID)
+			proposal.Proposal = &agentwire.PlanProposal{Summary: "Organize the ferry work", Changes: []agentwire.PlanChange{f.change(t, "clear")}}
+			_, err := client.Call(t.Context(), proposal)
+			var refusal *agentwire.Error
+			if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeCallRefused || !strings.Contains(refusal.Message, "would take priority 0 from") {
+				t.Fatalf("propose the clear: %v, want it refused for the P0 that it would inherit", err)
+			}
+			if named := strings.Contains(refusal.Message, f.source); named == hidden {
+				t.Errorf("the refusal names the source %s: %t, want %t: %s", f.source, named, !hidden, refusal.Message)
+			}
+		})
+	}
+}
+
 func reviewGoingPlanKeyed(t *testing.T, w testserver.CommandWitness, path string, plan goingplan.Plan, key string, tick map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	request := apitest.NewDispatchRequest(t, http.MethodPut, path+"/plan-review", map[string]any{

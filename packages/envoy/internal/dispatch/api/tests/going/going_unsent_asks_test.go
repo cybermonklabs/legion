@@ -45,7 +45,7 @@ func TestAnAnswersLinkAndAPlanReadTheAsksTheyName(t *testing.T) {
 			t.Fatalf("read what %s may see: %v", reader, err)
 		}
 		items := core.NewGoingAnswerItemsForTest(core.GoingAnswerItemsFieldsForTest{Ctx: core.WithHeldViewerForTest(t.Context(), viewer), Q: rig.Database.Pool,
-			Reader: refs.VisibilityArg(actor), Sees: access.VisibilityArgument(viewer)})
+			Run: e4StartRun(t, rig.Handler, rig.Database, reader), Reader: refs.VisibilityArg(actor), Sees: access.VisibilityArgument(viewer)})
 		public := asks[apitest.BrokerTestProject]
 		if written, found := items.ItemText("ask", public.IssueKey, public.ID); core.GoingAnswerItemsErrForTest(items) != nil || !found || written != public.Question {
 			t.Errorf("a link of %s to the ask on %s reads %q, %t, %v, want its question", reader, public.IssueKey, written, found, core.GoingAnswerItemsErrForTest(items))

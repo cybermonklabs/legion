@@ -284,6 +284,7 @@ type RowSecurityTable struct {
 	ParentGuard                     bool
 	sessionTuplesBefore             bool
 	stampedLater                    bool
+	holderUnnamedLater              bool
 	FixedKeys                       string
 	StoredAgain                     bool
 	ConversationFileLock            bool

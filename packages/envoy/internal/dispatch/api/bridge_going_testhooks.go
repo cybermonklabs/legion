@@ -3,9 +3,14 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"time"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
@@ -26,6 +31,8 @@ var EdgeFamiliesForTest = edgeFamilies
 
 var ErrGoingRunGoneForTest = errGoingRunGone
 
+var GoingAgentReadRouteForTest = goingAgentReadRoute
+
 type GoingCancellationForTest = goingCancellation
 
 type GoingCatalogueBodyForTest = goingCatalogueBody
@@ -36,7 +43,11 @@ const GoingEventsAfterForTest = goingEventsAfter
 
 var GoingHitOfForTest = goingHitOf
 
-var GoingNamedIssuesForTest = goingNamedIssues
+func GoingIssueSourceForTest(key string, holderUnnamed bool) goingSource {
+	return goingSource{kind: "issue", id: key, holderUnnamed: holderUnnamed}
+}
+
+var GoingItemTextProtectedForTest = goingItemTextProtected
 
 var GoingRowlessRunsForTest = goingRowlessRuns
 
@@ -50,6 +61,8 @@ type GoingRunRefusedFieldsForTest struct {
 type GoingRunRefusedKeyForTest = goingRunRefusedKey
 
 var GoingRunStateOfForTest = goingRunStateOf
+
+type GoingSourceForTest = goingSource
 
 type GoingRunWithPlanForTest = goingRunWithPlan
 
@@ -85,20 +98,33 @@ var ServerGoingGrantCallerForTest = (*server).GoingGrantCaller
 
 var ServerGoingGrantCallerOnForTest = (*server).GoingGrantCallerOn
 
+var ServerGoingNamedForTest = (*server).goingNamed
+
 var ServerGoingPeopleCandidatesForTest = (*server).goingPeopleCandidates
 
 var ServerGoingPlanReaderForTest = (*server).GoingPlanReader
 
 var ServerGoingReadCandidatesForTest = (*server).goingReadCandidates
 
+var ServerGoingSearchForRequestForTest = (*server).goingSearchForRequest
+
 func ServerGoingV2ForTest(v *server) core.GoingCatalogue { return v.GoingV2 }
 
 func ServerGoingWritesForTest(v *server) **http.ServeMux { return &v.GoingWrites }
 
-var ServerReadGoingRequestForTest = (*server).readGoingRequest
+var ServerReadAdmittedShortCardStreamForTest = (*server).readAdmittedShortCardStream
 
-var ServerReadGoingStreamAtForTest = (*server).readGoingStreamAt
+var ServerReadGoingRequestForTest = (*server).readGoingRequest
 
 var ServerRecordGoingSourcesForTest = (*server).recordGoingSources
 
 var V2DecoderArmOfForTest = (*v2Decoder).armOf
+
+func ServerReadGoingStreamAtForTest(s *server, ctx context.Context, requestID string, after int, cut *time.Time) ([]core.GoingEvent, goingRunState, error) {
+	return readGoingStreamIn(ctx, s.Deps.Store.Pool, requestID, after, cut)
+}
+
+func GoingNamedIssuesForTest(ctx context.Context, pool *store.Pool, keys []string, project string, viewer model.Viewer) ([]going.Hit, error) {
+	hits, _, err := goingNamedProtected(ctx, pool, keys, project, viewer)
+	return hits, err
+}

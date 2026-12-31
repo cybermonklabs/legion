@@ -35,7 +35,7 @@ func TestSignedCookieCommandUndoRechecksAfterTheIssueLock(t *testing.T) {
 			name:       "issue_hidden",
 			change:     `update projects set visibility = 'private', owner = $1 where key = $2`,
 			args:       []any{apitest.CommandWitnessBob, apitest.CommandWitnessProject},
-			wantStatus: http.StatusOK,
+			wantStatus: http.StatusConflict,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -87,12 +87,7 @@ func TestSignedCookieCommandUndoRechecksAfterTheIssueLock(t *testing.T) {
 			}
 
 			w.Unchanged(t, before)
-			if tc.wantStatus == http.StatusOK {
-				undo := apitest.DecodeBody[goingplan.Undo](t, res)
-				if undo.Run != plan.Run || len(undo.Lines) != 0 {
-					t.Fatalf("Undo exposed a now-hidden issue's row: %s", res.Body)
-				}
-			} else if refusal := apitest.DecodeBody[struct{ Code string }](t, res); refusal.Code != apicode.GoingPlanChanged.Name() {
+			if refusal := apitest.DecodeBody[struct{ Code string }](t, res); refusal.Code != apicode.GoingPlanChanged.Name() {
 				t.Fatalf("Undo after revocation returned the wrong refusal: %s", res.Body)
 			}
 		})

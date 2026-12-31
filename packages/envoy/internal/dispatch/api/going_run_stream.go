@@ -4,15 +4,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -142,6 +143,16 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		follow := id.String()
 		run.Continues = &follow
 	}
+	if chip != nil && chip.Project != "" {
+		viewer, err := s.RequestViewer(r.Context())
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if access.SeesEveryRow(viewer) || slices.Contains(viewer.Sees, chip.Project) {
+			run.InteractionProject = chip.Project
+		}
+	}
 	ctx := r.Context()
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -152,7 +163,7 @@ func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 	started, err := goingrun.Create(ctx, tx, run, goingrun.Grant{Kind: grant.Kind, Login: grant.Login,
 		Generation: grant.Generation, Expires: grant.Expires, Token: grant.Token})
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case goingRowMissing(err):
 		writeGoingRunNotFound(w, r)
 	case errors.Is(err, goingrun.ErrQueueFull):
 		core.WriteError(w, r, apicode.GoingRunQueueFull, "too many runs are queued; wait for one to start or stop one")
@@ -221,7 +232,7 @@ func (s *server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.Deps.BuildCommit)
 	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, model.CanonicalLogin(caller.ID), goingStoppedByPerson); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if goingRowMissing(err) {
 			writeGoingRunNotFound(w, r)
 		} else {
 			s.WriteHandlerError(w, r, err)
@@ -239,7 +250,7 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	login := model.CanonicalLogin(caller.ID)
 	if _, err := goingrun.Read(r.Context(), s.Deps.Store.Pool, id, login); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if goingRowMissing(err) {
 			writeGoingRunNotFound(w, r)
 		} else {
 			s.WriteHandlerError(w, r, err)

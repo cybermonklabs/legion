@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -33,7 +34,7 @@ func (s *server) listenAgentAtItsDirectory(runtime string) (*core.AgentListener,
 	}
 	secret := make([]byte, agentwire.SecretSize)
 	_, _ = rand.Read(secret)
-	ctx, cancel := context.WithCancel(context.WithoutCancel(s.Lifetime))
+	ctx, cancel := context.WithCancel(store.WithSystemWork(context.WithoutCancel(s.Lifetime)))
 	a := &core.AgentListener{S: s.Server, Dir: dir, Listener: listener, SecretForAPI: secret, Ctx: ctx,
 		Cancel: cancel, Closed: make(chan struct{}), Slots: make(chan struct{}, goingCallSlots)}
 	go a.Accept()

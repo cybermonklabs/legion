@@ -2,15 +2,80 @@ package api
 
 import (
 	"context"
+	"errors"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *server) canReplayShortCard(ctx context.Context, id string, reader model.Actor) (bool, error) {
-	viewer, err := s.ViewerOf(ctx, reader)
-	if err != nil {
-		return false, err
+func (s *server) inShortCardRead(ctx context.Context, q store.Queryer, reader model.Actor, read func(context.Context, pgx.Tx, model.Actor) error) error {
+	ctx = core.WithRequestViewer(ctx, reader)
+	if tx, ok := q.(pgx.Tx); ok {
+		ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
+		}
+		reader.Viewer = &viewer
+		return read(ctx, tx, reader)
 	}
-	return refs.ShortCardSourcesReadable(ctx, s.Deps.Store.Pool, viewer, id)
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	ctx, viewer, err := core.SnapshotViewerOf(ctx, tx)
+	if err != nil {
+		return err
+	}
+	reader.Viewer = &viewer
+	if err := read(ctx, tx, reader); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *server) readAdmittedShortCardStream(ctx context.Context, request goingRequest, after int, reader model.Actor) ([]core.GoingEvent, goingRunState, error) {
+	if !goingRunIsTheCallers(request.Author, reader) {
+		return nil, goingRunState{}, pgx.ErrNoRows
+	}
+	var frames []core.GoingEvent
+	var state goingRunState
+	err := s.inShortCardRead(ctx, s.Deps.Store.Pool, reader, func(ctx context.Context, tx pgx.Tx, reader model.Actor) error {
+		var err error
+		frames, state, err = readGoingStreamIn(ctx, tx, request.ID, after, nil)
+		if errors.Is(err, pgx.ErrNoRows) {
+			var terminal int
+			if err := store.AsOwnerIn(ctx, tx, store.OwnerReadsGoingReplayEvidence, func(owner store.Queryer) error {
+				return owner.QueryRow(ctx, `select coalesce(`+graphstore.RunEndingSQL("r.id")+`, 0)
+					from going_requests r where r.id = $1::uuid and `+
+					graphstore.RunAuthorIsSQL("r.author", "$2"), request.ID, refs.VisibilityArg(reader)).Scan(&terminal)
+			}); err != nil {
+				return err
+			}
+			frames, state = nil, goingRunState{Terminal: terminal, Withdrawn: true}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !state.Withdrawn && len(frames) != 0 {
+			readable, err := refs.ShortCardSourcesReadable(ctx, tx, reader, request.ID)
+			if err != nil {
+				return err
+			}
+			if !readable {
+				frames, state.Withdrawn = nil, true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, goingRunState{}, err
+	}
+	return frames, state, nil
 }

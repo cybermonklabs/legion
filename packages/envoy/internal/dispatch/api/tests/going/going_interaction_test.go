@@ -14,10 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func runWritesSeen(t *testing.T, database *store.Store) {
@@ -218,7 +220,9 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the token's run: %v", err)
 	}
-	node, found, err := refs.Node(ctx, pool, apitest.RecordedReader(t, pool, aliceToken), graphstore.KindInteraction, asked.ID, true)
+	requests := storetest.Request(t, rig.Database)
+	readCtx, aliceToken := goingReplayReaderForTest(t, rig.Database.Pool, aliceToken)
+	node, found, err := refs.Node(readCtx, requests.Pool, aliceToken, graphstore.KindInteraction, asked.ID, true)
 	if err != nil || !found {
 		t.Fatalf("the token that asked reads its run: found %t, %v", found, err)
 	}
@@ -319,7 +323,10 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 		t.Fatalf("the asker's person node: held %t, %v", held, err)
 	}
 	apitest.RequireFramesHeldAsValues(t, rig.Database, id, 2)
-	if _, found, err := refs.Node(ctx, pool, apitest.RecordedReader(t, pool, model.Actor{Kind: "user", ID: "older-pod-asker@example.com"}), graphstore.KindInteraction, id, true); err != nil || !found {
+	testserver.SeedMember(t, rig.Database, rig.Server.Deps, "older-pod-asker@example.com", "full", "")
+	requests := storetest.Request(t, rig.Database)
+	readCtx, reader := goingReplayReaderForTest(t, pool, model.BrowserActor("older-pod-asker@example.com"))
+	if _, found, err := refs.Node(readCtx, requests.Pool, reader, graphstore.KindInteraction, id, true); err != nil || !found {
 		t.Fatalf("the asker reads the run the older pod recorded: found %t, %v", found, err)
 	}
 }

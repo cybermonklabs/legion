@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -106,6 +107,7 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 		notArchitectural[index].ArchitectureTreeNone = row
 		reader.Text(&notArchitectural[index].ReasonTree, row.Reason)
 	}
+	collectArchitectureTree(r.Context(), project, &tree, shaped)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, core.ArchitectureTreeRead{
 		ArchitectureTree: tree,
@@ -113,6 +115,33 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 		RetiredLinks:     tree.RetiredLinks,
 		Components:       shaped,
 	})
+}
+
+func collectArchitectureTree(ctx context.Context, project string, tree *model.ArchitectureTree, components []core.ArchitectureComponentRead) {
+	if !core.CopiesContent(ctx) {
+		return
+	}
+	if len(tree.Sources)+len(components) != 0 {
+		core.CollectContentProtection(ctx, displaymodel.SearchProtection{Project: &project})
+	}
+	var named []string
+	for _, component := range components {
+		for _, issue := range component.Issues {
+			named = append(named, issue.Key)
+			for _, above := range []*string{issue.Parent, issue.PriorityFrom} {
+				if above != nil {
+					named = append(named, *above)
+				}
+			}
+		}
+	}
+	for _, issue := range tree.Unassigned {
+		named = append(named, issue.Key)
+	}
+	for _, issue := range tree.NotArchitectural {
+		named = append(named, issue.Key)
+	}
+	core.CollectIssueKeys(ctx, named...)
 }
 
 func loadTreeComponents(ctx context.Context, q core.Queryer, project string) ([]*model.ArchitectureTreeComponent, map[string]*model.ArchitectureTreeComponent, error) {

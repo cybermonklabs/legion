@@ -6,19 +6,24 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) goingPageArguments(ctx context.Context, run, tool string, args *goingrun.Context) error {
@@ -96,7 +101,8 @@ func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 	if err := json.Unmarshal(answer.Body, &listed); err != nil {
 		return agentwire.CallAnswer{}, fmt.Errorf("decode the agent roster: %w", err)
 	}
-	viewer, err := s.ViewerOf(ctx, reader)
+	ctx = store.WithViewerSource(WithRequestViewer(ctx, reader), s.storeViewer)
+	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
 	}
@@ -106,7 +112,7 @@ func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 	}
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		with claims as (
-			select i.claimed_by->>'id' as holder, i.key, i.claimed_at from issues i
+			select i.claimed_by->>'id' as holder, i.claimed_by, i.key, i.project_key, i.claimed_at from issues i
 			where i.closed_at is null and i.claimed_at is not null and i.claimed_by->>'kind' = 'session'
 			  and coalesce(i.claimed_by->>'id', '') <> ''
 			  and `+refs.VisibleKind("issue", "i.key", "$1")+`
@@ -115,34 +121,53 @@ func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 			select unnest($3::text[]) as id
 			union select holder from claims
 		)
-		select s.id, c.key, c.claimed_at from sessions s left join claims c on c.holder = s.id
+		select s.id, c.claimed_by, c.key, c.project_key, c.claimed_at from sessions s left join claims c on c.holder = s.id
 		where `+access.SessionClause("s.id", "$2")+`
 		order by c.claimed_at desc nulls last, c.key`, refs.VisibilityArg(reader), access.VisibilityArgument(viewer), ids)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
 	}
-	defer rows.Close()
+	type rosterClaim struct {
+		session        string
+		claimedBy      *model.Actor
+		issue, project *string
+		at             *time.Time
+	}
+	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (rosterClaim, error) {
+		var claim rosterClaim
+		err := row.Scan(&claim.session, &claim.claimedBy, &claim.issue, &claim.project, &claim.at)
+		return claim, err
+	})
+	if err != nil {
+		return agentwire.CallAnswer{}, err
+	}
+	var claimants []model.Actor
+	for _, claim := range read {
+		if claim.claimedBy != nil {
+			claimants = append(claimants, *claim.claimedBy)
+		}
+	}
+	hides, err := HiddenActorsOf(ctx, s.Deps.Store.Pool, claimants...)
+	if err != nil {
+		return agentwire.CallAnswer{}, err
+	}
 	claims := make(map[string][]goingRosterClaim)
 	visible := make(map[string]bool, len(listed))
 	var holders []string
-	for rows.Next() {
-		var id string
-		var issue *string
-		var at *time.Time
-		if err := rows.Scan(&id, &issue, &at); err != nil {
-			return agentwire.CallAnswer{}, err
-		}
+	claimProjects := make(map[string][]string)
+	for _, claim := range read {
+		id := claim.session
 		visible[id] = true
-		if issue == nil {
+		if claim.claimedBy == nil || hides(*claim.claimedBy) {
 			continue
+		}
+		if claim.project != nil && *claim.project != "" {
+			claimProjects[id] = append(claimProjects[id], *claim.project)
 		}
 		if _, found := claims[id]; !found {
 			holders = append(holders, id)
 		}
-		claims[id] = append(claims[id], goingRosterClaim{Issue: *issue, At: *at})
-	}
-	if err := rows.Err(); err != nil {
-		return agentwire.CallAnswer{}, err
+		claims[id] = append(claims[id], goingRosterClaim{Issue: *claim.issue, At: *claim.at})
 	}
 	listed = slices.DeleteFunc(listed, func(row AgentResponse) bool { return !visible[row.SessionID] })
 	known := make(map[string]bool, len(listed))
@@ -157,10 +182,15 @@ func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 	}
 	const maxSessions = 50
 	kept := gone[:min(len(gone), maxSessions)]
-	titles, err := delivery.ResolveSessionTitles(ctx, s.Deps.Store.Pool, kept)
+	titles, titleProtection, err := delivery.ResolveSessionTitlesWithProtection(ctx, s.Deps.Store.Pool, kept)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
 	}
+	untitled, err := UntitledAgents(ctx, s.Deps.Store.Pool, viewer, kept)
+	if err != nil {
+		return agentwire.CallAnswer{}, err
+	}
+	maps.DeleteFunc(titles, func(id, _ string) bool { return untitled(id) })
 	result := goingRoster{Total: len(listed) + len(gone), Sessions: make([]goingRosterRow, 0, min(maxSessions, len(listed)+len(gone)))}
 	slots := maxSessions - len(kept)
 	if slots > 0 && len(listed) > slots {
@@ -177,7 +207,16 @@ func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 		result.Sessions = append(result.Sessions, goingRosterRow{AgentResponse: agent, Claims: claims[agent.SessionID]})
 	}
 	for _, id := range kept {
+		if _, titled := titles[id]; titled {
+			CollectContentProtection(ctx, titleProtection[id])
+		}
 		result.Sessions = append(result.Sessions, goingRosterRow{AgentResponse: AgentResponse{Session: envoy.Session{SessionID: id, Title: titles[id], State: envoy.StateGone}}, Claims: claims[id]})
+	}
+	for _, row := range result.Sessions {
+		showSession(ctx, row.SessionID)
+		for _, project := range claimProjects[row.SessionID] {
+			CollectContentProtection(ctx, displaymodel.SearchProtection{Project: &project})
+		}
 	}
 	answer.Body, err = json.Marshal(result)
 	if len(answer.Body) > agentwire.CallBodyLimit {

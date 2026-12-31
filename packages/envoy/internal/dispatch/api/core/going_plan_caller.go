@@ -234,15 +234,18 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		}
 		mutation.Sequence = &issue.LastSeq
 	}
+	workerCtx := ctx
 	mutation.Keep = func(ctx context.Context, tx pgx.Tx, effect *goingplan.Effect, status int) error {
 		if err := goingrun.LockLease(ctx, tx, request.Run, request.LeaseToken); err != nil {
 			return err
 		}
-		current, refused := a.authorizeCallOn(ctx, tx, request, true)
+		current, refused := a.authorizeCallOn(workerCtx, tx, request, true)
 		if refused != nil {
 			return refused
 		}
-		if err := a.S.confirmGoingApproval(ctx, tx, request.Run, plan.Number, current.Actor.ID); err != nil {
+		if err := store.AsOwner(workerCtx, tx, store.OwnerKeepsOwnRun, func(tx pgx.Tx) error {
+			return a.S.confirmGoingApproval(workerCtx, tx, request.Run, plan.Number, current.Actor.ID)
+		}); err != nil {
 			return err
 		}
 		reader, err := a.S.GoingPlanReader(ctx, tx, current.Actor)
@@ -260,7 +263,9 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			landing.Answer.Body = mutation.answerBody
 		}
 		landing.Effect = effect
-		return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
+		return store.AsOwner(workerCtx, tx, store.OwnerKeepsOwnRun, func(tx pgx.Tx) error {
+			return goingplan.KeepLanding(ctx, tx, request.Run, landing, "done")
+		})
 	}
 	answer := a.S.ServeGoingWrite(ctx, caller, calls[0], mutation)
 	landings, err = goingplan.Landings(ctx, guard, request.Run)
@@ -436,7 +441,7 @@ func (s *Server) ServeGoingWrite(ctx context.Context, caller ResolvedCaller, cal
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	s.GoingWrites.ServeHTTP(out, r)
-	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}
+	return out.answer()
 }
 
 func (a *AgentListener) savedGoingWrite(ctx context.Context, run string, step int) (bool, error) {

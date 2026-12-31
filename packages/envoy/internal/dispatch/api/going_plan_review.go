@@ -112,6 +112,15 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			return false
 		}
 	}
+	hid, err := reader.HideHolders(r.Context(), plan.Rows)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	if hid {
+		core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+		return false
+	}
 	return true
 }
 
@@ -181,7 +190,7 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err != nil {
 		return nil, err
 	}
-	plan, err := goingplan.PlanOf(ctx, tx, id, login)
+	plan, err := core.OwnPlan(ctx, tx, id, person)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +211,7 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err != nil {
 		return nil, err
 	}
-	if err := reader.ReleaseForAPI(ctx, plan); err != nil {
+	if err := reader.Admit(ctx, plan); err != nil {
 		return nil, err
 	}
 	next, refreshed := *plan, false
@@ -220,35 +229,9 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 	if err != nil {
 		return nil, err
 	}
-	if err := goingplan.UpdateReview(ctx, tx, next); err != nil {
-		return nil, err
-	}
-	if next.State == "approved" {
-		if _, err := tx.Exec(ctx, `update going_plans set approver_kind = $3,
-			approver_generation = $4, approver_expires_at = $5
-			where run_id = $1::uuid and plan = $2`, id, next.Number, signIn.Kind, signIn.Generation, signIn.Expires); err != nil {
-			return nil, err
-		}
-	}
-	if !refreshed {
-		if err := goingrun.RecordPlanReview(ctx, tx, id, next.Number, input.Decision); err != nil {
-			return nil, err
-		}
-	}
-	if err := goingrun.PlanFrame(ctx, tx, id, next.Number, next.State); err != nil {
-		return nil, err
-	}
-	switch {
-	case input.Decision == "reject":
-		err = goingrun.FinishPlanReview(ctx, tx, id, true)
-	case refreshed:
-		err = goingrun.ResumePlan(ctx, tx, id, "waiting")
-	case next.State == "done":
-		err = goingrun.FinishPlanReview(ctx, tx, id, false)
-	default:
-		err = goingrun.ResumePlan(ctx, tx, id, "queued")
-	}
-	if err != nil {
+	if err := store.AsOwner(ctx, tx, store.OwnerKeepsOwnRun, func(tx pgx.Tx) error {
+		return storeGoingReview(ctx, tx, next, signIn, input.Decision, refreshed)
+	}); err != nil {
 		return nil, err
 	}
 	if _, err := s.GoingGrantCallerOn(ctx, tx, id, until, true); err != nil {
@@ -268,4 +251,35 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 		return nil, err
 	}
 	return &next, nil
+}
+
+func storeGoingReview(ctx context.Context, tx pgx.Tx, plan goingplan.Plan, signIn core.GoingGrant, decision string, refreshed bool) error {
+	if err := goingplan.UpdateReview(ctx, tx, plan); err != nil {
+		return err
+	}
+	if plan.State == "approved" {
+		if _, err := tx.Exec(ctx, `update going_plans set approver_kind = $3,
+			approver_generation = $4, approver_expires_at = $5
+			where run_id = $1::uuid and plan = $2`, plan.Run, plan.Number, signIn.Kind, signIn.Generation, signIn.Expires); err != nil {
+			return err
+		}
+	}
+	if !refreshed {
+		if err := goingrun.RecordPlanReview(ctx, tx, plan.Run, plan.Number, decision); err != nil {
+			return err
+		}
+	}
+	if err := goingrun.PlanFrame(ctx, tx, plan.Run, plan.Number, plan.State); err != nil {
+		return err
+	}
+	switch {
+	case decision == "reject":
+		return goingrun.FinishPlanReview(ctx, tx, plan.Run, true)
+	case refreshed:
+		return goingrun.ResumePlan(ctx, tx, plan.Run, "waiting")
+	case plan.State == "done":
+		return goingrun.FinishPlanReview(ctx, tx, plan.Run, false)
+	default:
+		return goingrun.ResumePlan(ctx, tx, plan.Run, "queued")
+	}
 }

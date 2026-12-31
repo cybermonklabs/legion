@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/poolguard"
@@ -208,13 +209,13 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 		}
 		return err
 	}
-	search := s.goingSeed(request.ID, request.Project, request.Words, s.goingSearch(origin, request.Project, request.Author, caller))
+	search := s.goingSeed(request.ID, request.Project, request.Words, s.goingSearchForRequest(origin, request.Project, request.Author, caller, request.ID))
 	err := s.Deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
 		Page:   page,
 		Search: search,
 		Bodies: s.goingBodies(request.ID, caller),
-		Named:  s.goingNamed(request.Project, caller),
+		Named:  s.goingNamed(request.ID, request.Project, caller),
 		OnOutcome: func(outcome going.Outcome) error {
 			record.Card = &modelrun.CardRun{ModelCalls: outcome.ModelCalls, Searches: outcome.Searches, SeedBodyChars: outcome.SeedBodyChars}
 			if first := outcome.FirstCall; first.Metered {
@@ -238,6 +239,10 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 	}
 }
 
+var goingSourceTables = map[string]string{
+	"document": "artifacts", "comment": "comments", "ask": "asks", "message": "messages",
+}
+
 func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) (going.Found, error) {
 	return func(ctx context.Context, q string) (going.Found, error) {
 		ctx = core.WithRequestViewer(ctx, caller)
@@ -254,14 +259,52 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 	}
 }
 
-func (s *server) goingNamed(project string, caller model.Actor) func(context.Context, []string) ([]going.Hit, error) {
+func (s *server) goingSearchForRequest(origin searchorigin.Origin, project string, author, caller model.Actor, requestID string) func(context.Context, string) (going.Found, error) {
+	search := s.goingSearch(origin, project, author, caller)
+	return func(ctx context.Context, q string) (going.Found, error) {
+		found, err := search(ctx, q)
+		if err != nil {
+			return going.Found{}, err
+		}
+		var protection core.GoingCopyProtection
+		for _, hit := range found.Hits {
+			if hit.Kind == "issue" {
+				protection.Projects = append(protection.Projects, core.LegionProjectOf(hit.ID))
+				continue
+			}
+			protection.Add(store.SourceOf(goingSourceTables[hit.Kind], hit.ID, displaymodel.SearchProtection{}))
+		}
+		if err := s.keepGoingRequestSources(core.WithRequestViewer(ctx, caller), requestID, protection); err != nil {
+			return going.Found{}, err
+		}
+		return found, nil
+	}
+}
+
+func (s *server) goingNamed(requestID, project string, caller model.Actor) func(context.Context, []string) ([]going.Hit, error) {
 	return func(ctx context.Context, keys []string) ([]going.Hit, error) {
-		viewer, err := s.ViewerOf(ctx, caller)
+		ctx = core.WithRequestViewer(ctx, caller)
+		viewer, err := s.RequestViewer(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return goingNamedIssues(ctx, s.Deps.Store.Pool, keys, project, viewer)
+		hits, protection, err := goingNamedProtected(ctx, s.Deps.Store.Pool, keys, project, viewer)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.keepGoingRequestSources(ctx, requestID, protection); err != nil {
+			return nil, err
+		}
+		return hits, nil
 	}
+}
+
+func (s *server) keepGoingRequestSources(ctx context.Context, requestID string, protection core.GoingCopyProtection) error {
+	ctx, err := s.FillGoingSources(ctx, &protection)
+	if err != nil {
+		return err
+	}
+	return core.KeepGoingCopyProtection(ctx, s.Deps.Store.Pool, core.KeepGoingRequestProtection, requestID, protection)
 }
 
 func goingHits(found displaymodel.SearchResponse) []going.Hit {
@@ -281,15 +324,19 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 
 func (s *server) goingBodies(requestID string, caller model.Actor) func(context.Context, []going.Hit) (map[string]going.Body, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
-		viewer, err := s.ViewerOf(ctx, caller)
+		ctx = core.WithRequestViewer(ctx, caller)
+		viewer, err := s.RequestViewer(ctx)
 		if err != nil {
 			return nil, err
 		}
-		texts, counted, err := goingItemText(ctx, s.Deps.Store.Pool, viewer, hits, contracts.GoingHitRuneMax)
+		texts, read, protection, err := goingItemTextProtected(ctx, s.Deps.Store.Pool, viewer, hits, contracts.GoingHitRuneMax)
 		if err != nil {
 			return nil, err
 		}
-		if err := s.recordGoingSources(ctx, requestID, hits, texts, counted); err != nil {
+		if err := s.keepGoingRequestSources(ctx, requestID, protection); err != nil {
+			return nil, err
+		}
+		if err := s.recordGoingSources(ctx, requestID, hits, texts, read); err != nil {
 			return nil, err
 		}
 		return texts, nil
@@ -307,7 +354,7 @@ func (s *server) readCallersGoingRequest(w http.ResponseWriter, r *http.Request)
 		return goingRequest{}, model.Actor{}, false
 	}
 	request, err := s.readGoingRequest(r.Context(), id.String())
-	if errors.Is(err, pgx.ErrNoRows) {
+	if goingRowMissing(err) {
 		writeGoingRequestNotFound(w, r)
 		return goingRequest{}, model.Actor{}, false
 	}
@@ -354,7 +401,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	if soonest := s.Clock().Now().Add(goingStreamGrace); until.Before(soonest) {
 		until = soonest
 	}
-	reading, cancel := context.WithCancel(r.Context())
+	reading, cancel := context.WithCancel(core.WithoutReadAttempt(r.Context()))
 	defer cancel()
 	stopShutdown := context.AfterFunc(s.Lifetime, cancel)
 	defer stopShutdown()
@@ -362,7 +409,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	polls := cmp.Or[clock.Clock](s.Deps.GoingStreamPollClock, clock.Real())
 	for {
-		frames, state, err := s.readGoingStream(ctx, id, read)
+		frames, state, err := s.readAdmittedShortCardStream(ctx, request, read, actor)
 		if err != nil || ctx.Err() != nil {
 			return
 		}
@@ -374,13 +421,6 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		frames = slices.DeleteFunc(frames, func(frame core.GoingEvent) bool { return frame.Sequence <= after })
-		if !state.Withdrawn && len(frames) != 0 {
-			visible, err := s.canReplayShortCard(ctx, id, actor)
-			if err != nil {
-				return
-			}
-			state.Withdrawn = !visible
-		}
 		if state.Withdrawn {
 			ending, err := s.goingWithdrawal(ctx, id, state)
 			if err != nil {

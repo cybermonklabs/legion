@@ -109,14 +109,18 @@ func claimantOf() from {
 const unnamedHolderStep = `if new.kind = 'issue' and (was_unfilled or copy_replacing or copy_pending) and new.target_project_keys is not null
   and (exists (select from public.issues held where held.key = new.item_id and held.claimed_by ->> 'kind' = 'session')
     or tg_op = 'UPDATE' and not copy_replacing and old.target_project_keys is null and old.copied_project_keys is not null)
-  and not exists (select from public.going_request_sources agent where agent.request_id = new.request_id and agent.kind = 'session') then
+  and not exists (select from public.going_request_sources agent where agent.request_id = new.request_id and agent.kind = 'session')` + holderNotUnnamed + ` then
   new.target_project_keys := null;
 end if;
 `
 
+const holderNotUnnamed = `
+  and new.holder_unnamed is not true`
+
 const unnamedHolderWaits = `t.kind = 'issue' and t.target_project_keys is null and t.copied_project_keys is not null
   and (t.project_key is not null or t.owner is not null)
-  and not exists (select from public.going_request_sources agent where agent.request_id = t.request_id and agent.kind = 'session')`
+  and not exists (select from public.going_request_sources agent where agent.request_id = t.request_id and agent.kind = 'session')
+  and t.holder_unnamed is not true`
 
 // GoingRunShapeWithSources is the first shape of a stored run (goingrun.Shape) whose run row names the projects of
 // everything that the run has read, before the run stores what it made from it. Nothing says where the steps, frames and
@@ -288,7 +292,7 @@ func init() {
 	event.EveryProjectWhen = "t.type = 'role.undelivered' or t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "]) or t.type <> all (array[" + QuoteLiterals(judgedEventTypes) + "])"
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = beforeJoinedStage(beforeIssueNames(RowSecurityClasses))
+	contentMigrationRegistry = beforeHolderUnnamed(beforeJoinedStage(beforeIssueNames(RowSecurityClasses)))
 	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
 	documentRevisionSources(RowSecurityClasses)

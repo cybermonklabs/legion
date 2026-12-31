@@ -41,6 +41,8 @@ In a table with `Writer`, an entry that names no project takes the project of a 
 The key fill makes the rows of the sessions and gives them their projects before it begins the entry's table. From that beginning on (`key_fills.started_at` of the table) a session without a project is known to have none, and the entry belongs to its writer alone.
 A function that reads `agent_sessions` needs an entry in `sessionEntries` (`row_security_awaited_session_test.go`), or a reason why the lack of a row decides nothing.
 The source of an issue that an agent holds has no target projects while its request stores no source of the kind `session` (`unnamedHolderStep`): the answer can name that agent, and once the agent lets the issue go, no row says who held it.
+The mark `holder_unnamed` on that source ends the wait too: the server that wrote it read who holds the issue and gave the model no agent's name, because the asker may not see the agent, because Dispatch stores no project for the agent, or because no agent held the issue then.
+It holds nothing of the agent. A server that writes it takes it from the read that gave the model its text (`recordGoingSources` in `api/going.go`), and an earlier server leaves it empty.
 A source that names an agent has to be written before the one of the issue, and a source that is finished stays finished when an agent takes the issue later.
 
 **A transaction that deletes a row after the rows below it takes that row for itself first.**
@@ -996,7 +998,7 @@ A full member who sees every project reads and writes a row without keys as befo
 It says that the walks have ended, not that every row has its keys: a row that names a source which nothing knows yet stays without keys, and `key_fills.unsourced` counts it. The checks of the stored keys that a later release adds are the proof, once they are validated.
 Where two tables take keys from each other, a row of the one that is filled first can wait for the other, so its number is counted once the other one's step has ended (`countAfterTheLastSource`).
 That count is a statement of its own, because the check of a batch lets the batch write one row of `key_fills`.
-An answer of the command bar about an issue that an agent held waits for good where no source names that agent, and the expected keys of its row do not know that rule.
+An answer of the command bar about an issue that an agent held waits for good where no source names that agent and `holder_unnamed` is not set, and the expected keys of its row do not know that rule.
 So the fill, which walks a table until no row differs from its expected keys, gives the row its project, then passes over it and counts it (`unnamedHolderWaits`).
 If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
 The pause, the watch and the pace also hold the worker of the session tuple marks, below, while everything is public; a direct call of `Store.FillKeys` reads none of them.

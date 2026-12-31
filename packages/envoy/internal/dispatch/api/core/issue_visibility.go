@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -40,6 +41,11 @@ func (p IssueKeyProjection) Keys() []string {
 		}
 	}
 	return keys
+}
+
+func collectIssueSummary(ctx context.Context, issue *displaymodel.IssueSummary) {
+	named := IssueKeyProjection{Fields: []**string{&issue.Parent, &issue.PriorityFrom, &issue.Components.InheritedFrom}, Lists: []*[]string{&issue.BlockedBy, &issue.Needs}}
+	CollectIssueKeys(ctx, append(named.Keys(), issue.Key)...)
 }
 
 func (p IssueKeyProjection) Apply(ctx context.Context, q store.Queryer, committed bool) error {

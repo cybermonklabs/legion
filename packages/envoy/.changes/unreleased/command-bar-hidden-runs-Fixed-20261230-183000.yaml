@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  A command-bar run in a project that its person can no longer see still counts for that person. It takes its place in their queue, and a conversation that it continued cannot be continued a second time from the run before it.
+time: 2026-12-30T18:30:00Z

@@ -190,25 +190,33 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 
 // TestTheKeyFillEndsBesideAnAnswerWhoseAgentIsNotNamed: the answer of the command bar about an issue that an agent holds
 // waits for good where no source names that agent. The fill ends all the same, leaves the answer without second projects
-// and counts it in each table that waits. In the control nobody holds the issue, and the same rows are complete and not
-// counted, although going_requests is filled before the sources for which its row waits. A second walk is tried on its own
-// first, because a fill that finds a row to fill in each walk never ends.
+// and counts it in each table that waits. In the control nobody holds the issue, or the server named no holder, and the
+// same rows are complete and not counted, although going_requests is filled before the sources for which its row waits. A
+// second walk is tried on its own first, because a fill that finds a row to fill in each walk never ends.
 func TestTheKeyFillEndsBesideAnAnswerWhoseAgentIsNotNamed(t *testing.T) {
 	t.Parallel()
 	const request = "9e000000-0000-4000-8000-000000000001"
 	tables := map[string]string{"going_events": "request_id", "going_request_sources": "request_id", "going_requests": "id"}
-	for _, held := range []bool{true, false} {
-		t.Run(map[bool]string{true: "an agent holds the issue", false: "control: nobody holds the issue"}[held], func(t *testing.T) {
+	for _, answer := range []struct {
+		name          string
+		held, unnamed bool
+	}{
+		{name: "an agent holds the issue", held: true},
+		{name: "control: nobody holds the issue"},
+		{name: "control: the server named no holder", held: true, unnamed: true},
+	} {
+		waits := answer.held && !answer.unnamed
+		t.Run(answer.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
 			plant(t, database, "projects", map[string]any{"key": "HOME"})
 			issue := map[string]any{"key": "HOME-1", "project_key": "HOME", "number": 1}
-			if held {
+			if answer.held {
 				issue["claimed_by"], issue["claimed_at"] = map[string]any{"kind": "session", "id": "holder"}, "2001-01-01T00:00:00Z"
 			}
 			plant(t, database, "issues", issue)
 			plant(t, database, "going_requests", map[string]any{"id": request, "author": map[string]any{"kind": "user", "id": "carol"}, "project": "HOME", "words": "who holds it?"})
-			plant(t, database, "going_request_sources", map[string]any{"request_id": request, "kind": "issue", "item_id": "HOME-1"})
+			plant(t, database, "going_request_sources", map[string]any{"request_id": request, "kind": "issue", "item_id": "HOME-1", "holder_unnamed": answer.unnamed})
 			plant(t, database, "going_events", map[string]any{"request_id": request, "sequence": 1, "name": "text", "data": map[string]any{"text": "the holder"}})
 
 			tx, err := database.Pool.Begin(t.Context())
@@ -245,10 +253,10 @@ func TestTheKeyFillEndsBesideAnAnswerWhoseAgentIsNotNamed(t *testing.T) {
 				if err := database.Pool.QueryRow(t.Context(), `select project_key, target_project_keys from `+table+` where `+tables[table]+` = $1`, request).Scan(&home, &targets); err != nil {
 					t.Fatal(err)
 				}
-				if home != "HOME" || held != (targets == nil) || !held && !slices.Equal(targets, []string{"HOME"}) {
-					t.Errorf("%s belongs to %q and to %v too, want HOME, and as second project nothing yet: %t", table, home, targets, held)
+				if home != "HOME" || waits != (targets == nil) || !waits && !slices.Equal(targets, []string{"HOME"}) {
+					t.Errorf("%s belongs to %q and to %v too, want HOME, and as second project nothing yet: %t", table, home, targets, waits)
 				}
-				if held {
+				if waits {
 					want = append(want, "1 rows of "+table)
 				}
 			}

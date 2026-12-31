@@ -231,6 +231,27 @@ var prioritySummaryQuery = `with ` + priorityStoredFaultTerms + `
 	select (select count(*) from unplaced),
 	       (select count(distinct key) from backlog_origins)`
 
+var priorityWorkedProjectsQuery = `select coalesce(array_agg(distinct m.project_key), '{}') from priority_members m
+	where m.priority_id = any($1::text[]) and (m.closed_at is null or m.closed_at >= now() - interval '` + priorityClosedWindow + `')
+		and ` + priorityProjectFilterOn("m")
+
+func (s *server) collectPriorityProjects(ctx context.Context, ids, projects []string, answer *priorityReadAnswer) error {
+	if !core.CopiesContent(ctx) {
+		return nil
+	}
+	var worked []string
+	if err := s.Deps.Store.Pool.QueryRow(ctx, priorityWorkedProjectsQuery, ids, projects).Scan(&worked); err != nil {
+		return fmt.Errorf("read the projects of the work under the priorities: %w", err)
+	}
+	for project := range answer.unplaced.Counts {
+		worked = append(worked, project)
+	}
+	for _, project := range worked {
+		core.CollectContentProtection(ctx, displaymodel.SearchProtection{Project: &project})
+	}
+	return nil
+}
+
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
 	read := priorityReadQuery
 	if core.ViewerHidesRows(ctx) {
@@ -263,6 +284,9 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	var answer priorityReadAnswer
 	if err := s.Deps.Store.Pool.SendBatch(ctx, priorityReadBatch(read, ids, projects, &answer)).Close(); err != nil {
 		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
+	}
+	if err := s.collectPriorityProjects(ctx, ids, projects, &answer); err != nil {
+		return displaymodel.Priorities{}, 0, err
 	}
 	at := make(map[string]int, len(nodes))
 	for _, node := range nodes {

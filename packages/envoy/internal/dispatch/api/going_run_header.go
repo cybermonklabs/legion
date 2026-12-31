@@ -2,11 +2,9 @@ package api
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -76,7 +74,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 			return
 		}
 		author, live, err := s.readLiveGoingRun(ctx, run)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if goingRowMissing(err) {
 			refuse()
 			return
 		}

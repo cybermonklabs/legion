@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -16,7 +18,7 @@ import (
 
 const (
 	// Shape is the highest persisted run shape this package can claim.
-	Shape         = 1
+	Shape         = store.GoingRunShapeWithSources
 	RunsChannel   = "dispatch_going_runs"
 	EventsChannel = "dispatch_going_run_events"
 	FrameBatch    = 256
@@ -37,6 +39,22 @@ var (
 	ErrNotLatest = errors.New("continue the conversation from its newest run")
 	ErrNotEnded  = errors.New("the run has not ended")
 )
+
+// HiddenRow reports whether err is row security's refusal of a row the caller may not reach.
+// The reads and writes here answer such a row as one the record does not hold, so a reader
+// cannot tell a run hidden from it apart from a run that was never recorded.
+func HiddenRow(err error) bool {
+	refused := store.ReadSQLState(err).PgError()
+	return refused != nil && refused.Code == pgerrcode.InsufficientPrivilege &&
+		strings.Contains(refused.Message, "row-level security policy")
+}
+
+func hiddenAsMissing(err error) error {
+	if HiddenRow(err) {
+		return pgx.ErrNoRows
+	}
+	return err
+}
 
 func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
 	return store.ExecLockWait(ctx, tx, personLock, login)
@@ -81,9 +99,11 @@ type Run struct {
 }
 
 // NewRun names the validated request. Create derives its conversation from Continues.
+// InteractionProject is the authorized graph placement, independent of the retained Context hint.
 type NewRun struct {
 	ID, Login, Words        string
 	Context                 *Context
+	InteractionProject      string
 	Kind, Level, Mode, Line string
 	Origin                  searchorigin.Origin
 	Continues               *string
@@ -107,7 +127,15 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		return Run{}, fmt.Errorf("lock the person's runs: %w", err)
 	}
 	var queued int
-	if err := tx.QueryRow(ctx, `select count(*) from going_runs where author_login = $1 and state = 'queued'`, run.Login).Scan(&queued); err != nil {
+	var continued bool
+	// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
+	// this also holds if two start transactions began in a different order than they locked.
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerCountsOwnRuns, func(runs store.Queryer) error {
+		return runs.QueryRow(ctx, `
+			select (select count(*) from going_runs where author_login = $1 and state = 'queued'),
+			  exists (select 1 from going_runs n where n.continues = $2::uuid and n.author_login = $1)`,
+			run.Login, run.Continues).Scan(&queued, &continued)
+	}); err != nil {
 		return Run{}, fmt.Errorf("count the person's queued runs: %w", err)
 	}
 	if queued >= queuedPerPerson {
@@ -117,18 +145,12 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	conversation := run.ID
 	if run.Continues != nil {
 		var state string
-		var latest bool
-		// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
-		// this also holds if two start transactions began in a different order than they locked.
-		err := tx.QueryRow(ctx, `
-			select coalesce(r.conversation_id, r.id)::text, r.state,
-			  not exists (select 1 from going_runs n where n.continues = r.id)
-			from going_runs r where `+visibleRun,
-			*run.Continues, run.Login, kept.Seconds()).Scan(&conversation, &state, &latest)
+		err := tx.QueryRow(ctx, `select coalesce(r.conversation_id, r.id)::text, r.state from going_runs r where `+visibleRun,
+			*run.Continues, run.Login, kept.Seconds()).Scan(&conversation, &state)
 		if err != nil {
 			return Run{}, err
 		}
-		if !latest {
+		if continued {
 			return Run{}, ErrNotLatest
 		}
 		if !Ended(state) {
@@ -137,14 +159,12 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	}
 
 	var chip any
-	project := ""
 	if run.Context != nil {
 		encoded, err := json.Marshal(run.Context)
 		if err != nil {
 			return Run{}, err
 		}
 		chip = encoded
-		project = run.Context.Project
 	}
 	written, err := scanRun(tx.QueryRow(ctx, `
 		insert into going_runs as r (id, author_login, words, context, conversation_id, continues, kind, level, mode,
@@ -157,31 +177,35 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if err != nil {
 		return Run{}, fmt.Errorf("record the run: %w", err)
 	}
-	if err := writeGoingRunInteraction(ctx, tx, written.ID, run.Login, project, written.Conversation, written.CreatedAt); err != nil {
+	if err := writeGoingRunInteraction(ctx, tx, written.ID, run.Login, run.InteractionProject, written.Conversation, written.CreatedAt); err != nil {
 		return Run{}, err
 	}
-	if _, err := tx.Exec(ctx, `
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		store.QueueAsOwner(b, store.OwnerRecordsGoingRunGrant, func(b *store.WriteBatch) {
+			b.Queue("record the run's grant", `
 		insert into going_run_grants (run_id, kind, login, generation, expires_at, token_id)
 		values ($1::uuid, $2, $3, $4, $5, $6::uuid)
-	`, written.ID, grant.Kind, grant.Login, grant.Generation, grant.Expires, grant.Token); err != nil {
-		return Run{}, fmt.Errorf("record the run's grant: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, RunsChannel, written.ID); err != nil {
-		return Run{}, fmt.Errorf("announce queued run: %w", err)
+			`, written.ID, grant.Kind, grant.Login, grant.Generation, grant.Expires, grant.Token)
+		})
+		b.Queue("announce queued run", `select pg_notify($1, $2)`, RunsChannel, written.ID)
+		return nil
+	}); err != nil {
+		return Run{}, err
 	}
 	return written, nil
 }
 
 // Read returns a run only to its owner, while its conversation is still in the retention window.
 func Read(ctx context.Context, q store.Queryer, id, login string) (Run, error) {
-	return scanRun(q.QueryRow(ctx, `select `+runColumns+` from going_runs r where `+visibleRun, id, login, kept.Seconds()))
+	run, err := scanRun(q.QueryRow(ctx, `select `+runColumns+` from going_runs r where `+visibleRun, id, login, kept.Seconds()))
+	return run, hiddenAsMissing(err)
 }
 
 // ReadContext returns saved hints for the model-input resolver, not for a run response.
 func ReadContext(ctx context.Context, q store.Queryer, id, login string) (*Context, error) {
 	var chip []byte
 	if err := q.QueryRow(ctx, `select r.context from going_runs r where `+visibleRun, id, login, kept.Seconds()).Scan(&chip); err != nil {
-		return nil, err
+		return nil, hiddenAsMissing(err)
 	}
 	var hints *Context
 	if chip != nil {

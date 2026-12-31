@@ -165,7 +165,7 @@ func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
 		doer := candidateTestDoer(func(r *http.Request) (*http.Response, error) {
 			return apitest.DispatchRequest(t, handler, r.Method, r.URL.RequestURI(), nil, login).Result(), nil
 		})
-		ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(server, t.Context()), caller)
+		ctx := api.ServerRequestContextForTest(server, core.WithRequestViewerForTest(t.Context(), caller))
 		got, err := api.ServerGoingCandidateReadForTest(server, ctx, doer, caller, tool, raw)
 		if err != nil {
 			t.Fatalf("read as %s: %v", login, err)

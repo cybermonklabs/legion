@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -248,8 +249,6 @@ func GateReaderSForTest(v *GateReader) *server { return v.s }
 var GoRunGoneForTest = goRunGone
 
 const GoingGoneBatchForTest = goingGoneBatch
-
-var GoingItemTextForTest = goingItemText
 
 var GoingNextFrameForTest = goingNextFrame
 
@@ -883,8 +882,6 @@ var ServerReadDecisionNodeForTest = (*server).ReadDecisionNode
 
 var ServerReadDisplayTreesForTest = (*server).ReadDisplayTrees
 
-var ServerReadGoingStreamForTest = (*server).readGoingStream
-
 var ServerReadIssueChecksForTest = (*server).readIssueChecks
 
 var ServerReadIssueWorkflowForTest = (*server).readIssueWorkflow
@@ -1072,3 +1069,12 @@ var WithStepActorForTest = withStepActor
 var WriteNodeStateForTest = writeNodeState
 
 var WriteRequestFieldsForTest = writeRequestFields
+
+func GoingItemTextForTest(ctx context.Context, pool *store.Pool, viewer model.Viewer, hits []going.Hit, runes int) (map[string]going.Body, []goingSource, error) {
+	texts, read, _, err := goingItemTextProtected(core.WithHeldViewer(ctx, viewer), pool, viewer, hits, runes)
+	return texts, read, err
+}
+
+func ServerReadGoingStreamForTest(s *server, ctx context.Context, requestID string, after int) ([]core.GoingEvent, goingRunState, error) {
+	return readGoingStreamIn(ctx, s.Deps.Store.Pool, requestID, after, nil)
+}

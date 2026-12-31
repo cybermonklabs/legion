@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type runReads struct {
@@ -96,6 +97,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		t.Fatalf("write the second comment with no run header: status=%d body=%s", remark.Code, remark.Body.String())
 	}
 	second := apitest.DecodeBody[apitest.WrittenRecord](t, remark).ID
+	apitest.SeedExec(t, database, "the stored session of a follower", `insert into agent_sessions (id) values ('run-follower') on conflict (id) do nothing`)
 
 	before := map[string]runReads{alice: read(alice), bob: read(bob)}
 
@@ -413,6 +415,34 @@ func TestAWriteNamingARunItMayNotWriteForStoresNothing(t *testing.T) {
 	}
 	if written := keyed(""); written.Code != http.StatusCreated {
 		t.Fatalf("the same keyed comment written for no run answers %d %s, want 201: the refusal claims no key", written.Code, written.Body.String())
+	}
+}
+
+// TestARunThatItsPersonNoLongerSeesIsUnknownToAWrite: bob asks about a project and loses it. While he still sees it, a
+// write that names the run is admitted.
+func TestARunThatItsPersonNoLongerSeesIsUnknownToAWrite(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
+	issue := rig.Issue(t, apitest.BrokerTestProject, "An issue that bob sees", nil)
+	question, err := api.ServerRecordGoingRequestForTest(rig.Served, store.WithSystemWork(t.Context()), model.BrowserActor("bob").Recorded(), apitest.PrivateTestProject, "Where is the launch?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment := func(run string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "It is on the pad."}, "", ""), "bob")
+		request.Header.Set(contracts.GoingRunHeader, run)
+		return rig.Serve(request)
+	}
+	apitest.RequireTaken(t, "control: comment for a run that bob sees", comment(question.ID), http.StatusCreated)
+	rig.MakePrivate(t)
+	hidden, unknown := comment(question.ID), comment(apitest.MissingResult)
+	if unknown.Code != http.StatusNotFound || hidden.Code != unknown.Code || hidden.Body.String() != unknown.Body.String() {
+		t.Errorf("a comment for the hidden run answers %d %s; for a run that nobody has %d %s", hidden.Code, hidden.Body, unknown.Code, unknown.Body)
+	}
+	if stored := apitest.CountRows(t, rig.Database, `select count(*) from comments where issue_key = $1`, issue); stored != 1 {
+		t.Errorf("the issue holds %d comments, want the control's alone", stored)
 	}
 }
 

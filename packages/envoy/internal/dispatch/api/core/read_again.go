@@ -74,3 +74,8 @@ func sameViewer(a, b model.Viewer) bool {
 		a.Restricted == b.Restricted && a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate &&
 		slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists)
 }
+
+// WithoutReadAttempt is ctx for the parts of a stream, each of which decides by itself what its reader sees.
+func WithoutReadAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ReadAttemptKey{}, (*ReadAttempt)(nil))
+}

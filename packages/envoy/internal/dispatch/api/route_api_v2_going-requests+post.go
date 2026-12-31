@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"credential may read when the search runs. With no model configured the run is recorded all the same and its "+
 			"stream carries the error frame %s.", contracts.GoingRunWindow, contracts.GoingWordsMax,
 			apicode.GoingAskerNamesNobody.Name(), contracts.GoingErrorNoModelConfigured),
-		OwnerRules: []store.OwnerRule{store.OwnerFillsCopiedSources, store.OwnerReadsSearchCandidates, store.OwnerStatesDerivedGraph},
+		OwnerRules: []store.OwnerRule{store.OwnerFillsCopiedSources, store.OwnerReadsSearchCandidates, store.OwnerStatesDerivedGraph, store.OwnerFindsCopiedProjects},
 		Handler:    (&server{Server: s}).createGoingRequestV2,
 		Resource:   "going-requests", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createGoingRequestInput{}},

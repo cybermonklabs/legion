@@ -21,6 +21,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -320,6 +324,54 @@ func TestShortCardRunsAreOnlyServedOnV2(t *testing.T) {
 	v1Stream := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/going/requests/"+id+"/stream", nil, "alice")
 	if v1Stream.Code != http.StatusNotFound {
 		t.Errorf("v1 stream: status=%d, want 404", v1Stream.Code)
+	}
+}
+
+// TestAMistypedLinkFailsNoAnswer: an answer of the command bar is kept where a link's id is cut short, malformed or in
+// capitals. An id that no item has gets the reference beside its words, as each link does whose words say more than
+// Dispatch holds.
+func TestAMistypedLinkFailsNoAnswer(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := testserver.CreateTestIssue(t, handler, "LINKS", "Links of an answer")
+	run := e4StartRun(t, handler, database, "alice")
+	reader := model.BrowserActor("alice")
+	viewer, err := served.ViewerOf(store.WithSystemWork(t.Context()), reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const words = "Which day do we ship"
+	for _, item := range []struct{ kind, path, field string }{
+		{"ask", "asks", "question"}, {"comment", "comments", "body"}, {"message", "messages", "body"},
+	} {
+		id := testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/"+item.path, map[string]any{item.field: words + "?"}, "alice"))
+		for _, link := range []struct {
+			name, id string
+			found    bool
+		}{
+			{"its id", id, true},
+			{"its id in capitals", strings.ToUpper(id), true},
+			{"its id cut short", id[:8], false},
+			{"a malformed id", "not-an-id", false},
+		} {
+			written := fmt.Sprintf("See [%s](dispatch://%s/%s/%s).", words, issue, item.kind, link.id)
+			data, err := json.Marshal(map[string]string{"text": written})
+			if err != nil {
+				t.Fatal(err)
+			}
+			frames := []goingrun.Frame{{Name: core.GoingReplyFrameForTest, Data: data}}
+			if err := core.GoingKeepLinkWordsForTest(store.WithSystemWork(t.Context()), database.Pool, run, reader, viewer, frames); err != nil {
+				t.Errorf("keep an answer that links the %s by %s: %v", item.kind, link.name, err)
+				continue
+			}
+			var kept struct{ Text string }
+			if err := json.Unmarshal(frames[0].Data, &kept); err != nil {
+				t.Fatal(err)
+			}
+			if found := kept.Text == written; found != link.found || !strings.Contains(kept.Text, link.id) {
+				t.Errorf("a link to the %s by %s is kept as %q, found %t, want %t", item.kind, link.name, kept.Text, found, link.found)
+			}
+		}
 	}
 }
 

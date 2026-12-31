@@ -350,7 +350,7 @@ func TestTheRegistryRefusesAResolvedKindWithNoAccessRule(t *testing.T) {
 }
 
 func readsANode(statement string) bool {
-	return (strings.Contains(statement, VisibilityMarker) || strings.Contains(statement, "going_request_sources")) &&
+	return strings.Contains(statement, VisibilityMarker) &&
 		!strings.Contains(statement, EdgesTag) && statement != ClosureTag+linksOutQuery() && statement != ClosureTag+linksInQuery()
 }
 
@@ -359,14 +359,15 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedNodeAccess(t, ctx, database.Pool)
+	outsider := replayReader(t, ctx, database.Pool, model.BrowserActor("bob"))
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	run, _ := seedShortCardReplayRun(t, ctx, tx, accessOutsider)
-	if _, err := tx.Exec(ctx, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', $2)`, run, accessIssue); err != nil {
-		t.Fatal(err)
+	run := seedReplayRun(t, ctx, tx, outsider)
+	if written, err := graphstore.WriteRun(ctx, tx, run); err != nil || !written.Held {
+		t.Fatalf("write the saved run's node: %+v, error %v", written, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -386,18 +387,16 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 				_, err := Closure(ctx, q, who, accessIssue, text.Origins{})
 				return err
 			},
-			"ShortCardSourcesReadable": func(q *recordingQueryer) error {
-				_, err := ShortCardSourcesReadable(ctx, q, *who.Viewer, run)
-				return err
-			},
-			"interactionFrames": func(q *recordingQueryer) error {
-				_, err := interactionFrames(ctx, q, who, run)
-				return err
-			},
 			"Node of saved interaction": func(q *recordingQueryer) error {
 				_, _, err := Node(ctx, q, who, graphstore.KindInteraction, run, false)
 				return err
 			},
+		}
+		if access.SeesEveryRow(*who.Viewer) {
+			reads["interactionFrames"] = func(q *recordingQueryer) error {
+				_, err := interactionFrames(ctx, q, who, run)
+				return err
+			}
 		}
 		statements := map[string][]string{}
 		for name, read := range reads {
@@ -421,7 +420,7 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 			}
 		}
 	}
-	for read, statements := range record(accessOutsider) {
+	for read, statements := range record(outsider) {
 		nodeReads := 0
 		for index, statement := range statements {
 			if !readsANode(statement) {

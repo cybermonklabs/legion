@@ -195,6 +195,7 @@ go_test(
         "scope_evidence_test.go",
         "scope_sources_seed_test.go",
         "scope_test.go",
+        "short_card_credentials_test.go",
         "short_card_sources_test.go",
         "statement_access_test.go",
         "statement_bounds_test.go",

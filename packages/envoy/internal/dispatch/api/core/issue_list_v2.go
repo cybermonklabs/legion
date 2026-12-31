@@ -74,6 +74,11 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 	if link != "" {
 		w.Header().Add("Link", link)
 	}
+	if CopiesContent(r.Context()) {
+		for index := range page.Items {
+			collectIssueSummary(r.Context(), &page.Items[index].IssueSummary)
+		}
+	}
 	if reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r)); reader != nil {
 		for index := range page.Items {
 			ComponentsReasonOf(reader, &page.Items[index].IssueSummary)

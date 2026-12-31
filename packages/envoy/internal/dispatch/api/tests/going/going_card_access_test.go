@@ -59,7 +59,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	}
 	graph := func(id, login string) []model.GraphFrame {
 		t.Helper()
-		reader := apitest.RecordedReader(t, f.Database.Pool, model.Actor{Kind: "user", ID: login})
+		_, reader := goingReplayReaderForTest(t, f.Database.Pool, model.BrowserActor(login))
 		node, found, err := refs.Node(ctx, f.Database.Pool, reader, "interaction", id, false)
 		if err != nil || !found {
 			t.Fatalf("interaction %s for %s: found %t, error %v", id, login, found, err)

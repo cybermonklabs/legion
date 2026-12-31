@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -185,6 +187,69 @@ func TestKeyedReversalChecksTheArtifactOfItsHeldSuggestion(t *testing.T) {
 	if undo := apitest.DecodeBody[goingplan.Undo](t, fresh); undo.Run != plan.Run || len(undo.Lines) != 0 {
 		t.Fatalf("fresh Undo returned an effect for the retired document: %s", fresh.Body)
 	}
+}
+
+// TestAnUndoAnswersARemovedDocumentAsAHiddenOne: an author who does not see every row gets one answer for a run whose
+// document was removed and for a run whose document is hidden, with nothing left to reverse and beside a visible change.
+// An author who sees every row is told nothing of a removed document.
+func TestAnUndoAnswersARemovedDocumentAsAHiddenOne(t *testing.T) {
+	t.Parallel()
+	removed := func(t *testing.T, f testserver.CommandDocumentFixture) {
+		apitest.RetireTestDocument(t, f.Db, f.Artifact)
+	}
+	hidden := func(t *testing.T, f testserver.CommandDocumentFixture) {
+		apitest.SeedExec(t, f.Db, "hide the document's project", `update projects set owner=$1, visibility='private' where key=$2`,
+			apitest.CommandWitnessBob, apitest.CommandWitnessProject)
+	}
+	undo := func(t *testing.T, beside, private bool, take func(*testing.T, testserver.CommandDocumentFixture)) *httptest.ResponseRecorder {
+		t.Helper()
+		f := newCommandDocument(t)
+		changes, rows, ticks := []agentwire.PlanChange{f.SuggestChange(t)}, []int{0}, []apitest.CommandTick{{Row: 0, Tick: true}}
+		if beside {
+			dock := testserver.CreateTestIssue(t, f.Alice, "DOCKS", "Dock work")
+			changes = append(changes, apitest.E4Rename(t, dock, "Renamed dock work"))
+			rows, ticks = append(rows, 1), append(ticks, apitest.CommandTick{Row: 1, Tick: true})
+		}
+		path, client := f.Propose(t, testserver.CommandDocumentWords, changes...)
+		plan := f.ReadPlan(t, path)
+		apitest.RequireCommandStatus(t, "approve the changes", f.Review(t, path, plan, ticks...), http.StatusOK)
+		apitest.ApplyCommandRows(t, client, plan.Run, rows)
+		if private {
+			testserver.CreateTestIssue(t, f.Bob, "VAULT", "Private work")
+			apitest.SeedExec(t, f.Db, "make another project private", `update projects set owner=$1, visibility='private' where key='VAULT'`,
+				apitest.CommandWitnessBob)
+		}
+		take(t, f)
+		return apitest.ReverseCommand(f.Alice, path)
+	}
+	requireVisibleChangeAlone := func(t *testing.T, res *httptest.ResponseRecorder, unavailable int) goingplan.Undo {
+		t.Helper()
+		apitest.RequireCommandStatus(t, "Undo beside a visible change", res, http.StatusOK)
+		answer := apitest.DecodeBody[goingplan.Undo](t, res)
+		if answer.Unavailable != unavailable || len(answer.Lines) != 1 || answer.Lines[0].Row != 1 {
+			t.Fatalf("Undo did not answer the visible change and %d unavailable: %s", unavailable, res.Body)
+		}
+		answer.Run = ""
+		return answer
+	}
+	t.Run("nothing_left_to_reverse", func(t *testing.T) {
+		gone, unseen := undo(t, false, true, removed), undo(t, false, true, hidden)
+		apitest.RequireCommandStatus(t, "Undo of a removed document", gone, http.StatusConflict)
+		apitest.RequireCommandStatus(t, "Undo of a hidden document", unseen, http.StatusConflict)
+		if code, _ := testserver.RefusalOf(t, gone); code != apicode.GoingPlanChanged.Name() || gone.Body.String() != unseen.Body.String() {
+			t.Errorf("Undo tells a removed document from a hidden one: %s and %s", gone.Body, unseen.Body)
+		}
+	})
+	t.Run("beside_a_visible_change", func(t *testing.T) {
+		gone := requireVisibleChangeAlone(t, undo(t, true, true, removed), 1)
+		unseen := requireVisibleChangeAlone(t, undo(t, true, true, hidden), 1)
+		if !reflect.DeepEqual(gone, unseen) {
+			t.Errorf("Undo tells a removed document from a hidden one: %+v and %+v", gone, unseen)
+		}
+	})
+	t.Run("an_author_who_sees_every_row", func(t *testing.T) {
+		requireVisibleChangeAlone(t, undo(t, true, false, removed), 0)
+	})
 }
 
 func TestCommandDocumentChangedAfterApprovalDoesNotPost(t *testing.T) {

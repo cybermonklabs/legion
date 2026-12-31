@@ -172,7 +172,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	case "definitions":
 		body.WriteString(l.awaitedTextAuthorStep(name, "answer_awaited"))
 	case "going_request_sources":
-		body.WriteString(unnamedHolderStep)
+		step := unnamedHolderStep
+		if table.holderUnnamedLater {
+			step = strings.Replace(step, holderNotUnnamed, "", 1)
+		}
+		body.WriteString(step)
 	}
 	body.WriteString("return new;\n")
 	reads, err := cache.readSQL(guardParent)

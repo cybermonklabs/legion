@@ -7,10 +7,10 @@ import (
 )
 
 // The keys of what a run stores rest on its shape: from store.GoingRunShapeWithSources on, the database takes a run's row
-// to name every project that the run has read. The change that notes them raises Shape and turns this test around.
-func TestNoRunSaysThatItsSourcesAreNoted(t *testing.T) {
-	if Shape >= store.GoingRunShapeWithSources {
-		t.Errorf("a new run has shape %d, which says that its sources are noted, and no server notes them yet: "+
-			"note them, or raise store.GoingRunShapeWithSources with a migration that renders its stamps again", Shape)
+// to name every project that the run has read. A lower shape leaves the steps, the frames and the plans of a run without
+// keys, so nobody but its person's own server reads them.
+func TestANewRunSaysThatItsSourcesAreNoted(t *testing.T) {
+	if Shape < store.GoingRunShapeWithSources {
+		t.Errorf("a new run has shape %d, want at least %d, the first whose sources are noted", Shape, store.GoingRunShapeWithSources)
 	}
 }

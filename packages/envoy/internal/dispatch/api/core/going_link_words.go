@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/going/chips"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -30,6 +31,7 @@ func goingKeepLinkWords(ctx context.Context, q Queryer, run string, caller model
 	results := &goingRunResults{ctx: ctx, q: q, run: run}
 	items := &goingAnswerItems{ctx: WithHeldViewer(ctx, viewer), q: q, run: run,
 		reader: refs.VisibilityArg(caller), sees: access.VisibilityArgument(viewer)}
+	stored := map[int][]byte{}
 	for at, frame := range frames {
 		var reply struct {
 			Text  string   `json:"text"`
@@ -50,7 +52,13 @@ func goingKeepLinkWords(ctx context.Context, q Queryer, run string, caller model
 			return fmt.Errorf("read the reply frame of run %s: %w", run, err)
 		}
 		fields["text"], _ = json.Marshal(kept)
-		frames[at].Data, _ = json.Marshal(fields)
+		stored[at], _ = json.Marshal(fields)
+	}
+	if len(items.unfilled) != 0 {
+		return &goingUnfilledSources{sources: items.unfilled}
+	}
+	for at, data := range stored {
+		frames[at].Data = data
 	}
 	return nil
 }
@@ -145,28 +153,29 @@ func (r *goingRunResults) drawnFence(info, body string) bool {
 }
 
 var (
-	goingAnswerIssueQuery = `select i.status, i.title from issues i where i.key = $1 and ` +
+	goingAnswerIssueQuery = `select i.status, i.title, i.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], i.key from issues i where i.key = $1 and ` +
 		refs.VisibleKind("issue", "i.key", "$2") + ` and ` + access.ProjectClause("i.project_key", "$3")
-	goingAnswerDocumentQuery = `select a.name from artifacts a where a.ref_key = $1 and ` +
+	goingAnswerDocumentQuery = `select a.name, a.subject_project, a.owner, a.parties, '{}'::text[], false, '{}'::text[], a.id::text from artifacts a where a.ref_key = $1 and ` +
 		refs.VisibleKind("artifact", "a.ref_key", "$2") + ` and ` + access.DocumentClause("a", "$3")
-	goingAnswerAskQuery = `select k.question from ` + askrows.Seen("$3", askrows.ID, askrows.Question) + ` k where k.id = ` + store.CastableUUID("$1::text") + ` and ` +
+	goingAnswerAskQuery = `select k.question, k.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], k.id::text from ` + askrows.Seen("$3", askrows.ID, askrows.Question, askrows.ProjectKey) + ` k where k.id = ` + store.BoundUUID("$1") + ` and ` +
 		refs.VisibleKind("ask", "k.id::text", "$2")
-	goingAnswerCommentQuery = `select c.body, coalesce(c.author->>'kind', ''), coalesce(c.author->>'id', '') from comments c
-		where c.id = ` + store.CastableUUID("$1::text") + ` and ` +
+	goingAnswerCommentQuery = `select c.body, coalesce(c.author->>'kind', ''), coalesce(c.author->>'id', ''), c.project_key, null::text, null::text[], '{}'::text[], false, '{}'::text[], c.id::text from comments c
+		where c.id = ` + store.BoundUUID("$1") + ` and ` +
 		refs.VisibleKind("comment", "c.id::text", "$2") + ` and ` + access.StoredProjectClause("c.project_key", "$3")
-	goingAnswerMessageQuery = `select m.body from messages m where m.id = ` + store.CastableUUID("$1::text") +
+	goingAnswerMessageQuery = `select m.body, m.project_key, m.owner, m.parties, m.target_project_keys, coalesce(m.target_owner_required, false), m.target_parties, m.id::text from messages m where m.id = ` + store.BoundUUID("$1") +
 		` and coalesce(m.issue_key, '') = $2 and ` + refs.VisibleKind("message", "m.id::text", "$3") +
 		` and ` + access.MessageClause("m", "$4")
 )
 
 type goingAnswerItems struct {
-	ctx    context.Context
-	q      Queryer
-	run    string
-	reader any
-	sees   []byte
-	rows   map[goingItemRead][]string
-	err    error
+	ctx      context.Context
+	q        Queryer
+	run      string
+	reader   any
+	sees     []byte
+	rows     map[goingItemRead][]string
+	unfilled []displaymodel.SearchProtection
+	err      error
 }
 
 type goingItemRead struct {
@@ -175,13 +184,13 @@ type goingItemRead struct {
 
 func (r *goingAnswerItems) IssueChip(key string) (string, string, bool) {
 	var status, title string
-	found := r.read(goingAnswerIssueQuery, []*string{&status, &title}, key)
+	found := r.read("issues", goingAnswerIssueQuery, []*string{&status, &title}, key)
 	return status, title, found
 }
 
 func (r *goingAnswerItems) DocumentName(owner, slug string) (string, bool) {
 	var name string
-	found := r.read(goingAnswerDocumentQuery, []*string{&name}, owner+"/"+slug)
+	found := r.read("artifacts", goingAnswerDocumentQuery, []*string{&name}, owner+"/"+slug)
 	return name, found
 }
 
@@ -190,20 +199,20 @@ func (r *goingAnswerItems) ItemText(kind, issue, id string) (string, bool) {
 	var found bool
 	switch kind {
 	case "ask":
-		found = r.read(goingAnswerAskQuery, []*string{&written}, id)
+		found = r.read("asks", goingAnswerAskQuery, []*string{&written}, id)
 	case "comment":
 		var author model.Actor
-		found = r.read(goingAnswerCommentQuery, []*string{&written, &author.Kind, &author.ID}, id)
+		found = r.read("comments", goingAnswerCommentQuery, []*string{&written, &author.Kind, &author.ID}, id)
 		shown := []model.Comment{{Body: written, Author: author}}
 		projectStatusComments(r.ctx, shown)
 		written = shown[0].Body
 	case "message":
-		found = r.read(goingAnswerMessageQuery, []*string{&written}, id, issue)
+		found = r.read("messages", goingAnswerMessageQuery, []*string{&written}, id, issue)
 	}
 	return written, found
 }
 
-func (r *goingAnswerItems) read(query string, into []*string, args ...any) bool {
+func (r *goingAnswerItems) read(table, query string, into []*string, args ...any) bool {
 	if r.err != nil {
 		return false
 	}
@@ -214,10 +223,13 @@ func (r *goingAnswerItems) read(query string, into []*string, args ...any) bool 
 		}
 		return row != nil
 	}
-	scanned := make([]any, len(into))
+	scanned := make([]any, len(into), len(into)+7)
 	for at, value := range into {
 		scanned[at] = value
 	}
+	var source displaymodel.SearchProtection
+	scanned = append(scanned, &source.Project, &source.Owner, &source.Parties,
+		&source.TargetProjectKeys, &source.TargetOwnerRequired, &source.TargetParties, &source.ID)
 	err := r.q.QueryRow(r.ctx, query, append(args, r.reader, r.sees)...).Scan(scanned...)
 	var row []string
 	switch {
@@ -226,6 +238,16 @@ func (r *goingAnswerItems) read(query string, into []*string, args ...any) bool 
 		r.err = fmt.Errorf("read an item the answer of run %s links: %w", r.run, err)
 		return false
 	default:
+		var protection GoingCopyProtection
+		protection.Add(store.SourceOf(table, source.ID, source))
+		if !goingSourcesFilled(r.ctx) {
+			r.unfilled = append(r.unfilled, protection.unfilled...)
+			protection.unfilled = nil
+		}
+		if err := KeepGoingCopyProtection(r.ctx, r.q, keepGoingRunProtection, r.run, protection); err != nil {
+			r.err = err
+			return false
+		}
 		row = make([]string, len(into))
 		for at, value := range into {
 			row[at] = *value

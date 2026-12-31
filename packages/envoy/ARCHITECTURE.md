@@ -443,6 +443,24 @@ The three share one module, which pins their dependency versions, and one image;
   `core.ViewerFrom` answers a context with no resolved reader as one who sees nothing, and the server logs which function asked; the run of the API package's tests fails where one did.
   A write refuses a hidden target where and in the order it refuses a missing one, for each kind of caller, so neither the text nor the order of a refusal tells that something is hidden.
 
+- A run of the command bar keeps the projects of every source whose words it copies, so the run is hidden with any one of them.
+  `store.FillSources` first gives a source without keys its keys, after the rows it takes them from, each in a transaction of its own before the copy's.
+  Where a source still has none, the copy is marked for readers of every project for good while nothing is hidden, and refused with an error that can be tried again once something is.
+  A session that has no row even then is named by its id alone.
+  A run also keeps the projects of each agent that it names, the stored one and the one on the actor, by which Dispatch's answers hide that agent.
+  An agent that the person may not see is not named to the model, and its project is not kept.
+  The number and the state of a pull request beside an issue are a source of their own: they belong to the project of its repository, or to the deployment where the repository has none, and to the project of its issue.
+
+- A replay shows a short answer only while its caller may read every source that the answer was given.
+  `ShortCardSourcesReadable` decides it for the stream and for the run's node: it lists the stored sources as the tables' owner, so that row security cannot drop a hidden one from the decision, and judges each as the caller, in one snapshot.
+  A short answer whose `going_requests` row is gone is read only by a reader from whom nothing is hidden, because the sources went with that row.
+  An agent whose name the model read as the holder of an issue is such a source, also where the agent lets the issue go before the sources are saved.
+  Once anything can be hidden from the asker, the model reads no name of a holder that they may not see, or for which Dispatch stores no project: nobody could read an answer that names the latter.
+  Where the model read no agent's name, the source of the issue says so (`holder_unnamed`), and the asker keeps the answer.
+  A reversal finds a later write that its caller may not see, without showing who made it or what it says.
+  A plan, a step or an event of a run can be hidden from the person whose run it is: those of an earlier build name no projects, and a plan can change an item of a project that the person has lost.
+  So once a run is known to be the caller's own, its plan is read and written as the tables' owner (`store.OwnerKeepsOwnRun`), and a new event gets the number after a hidden one. `core.OwnPlan` shows no plan that names a project hidden from the caller, nor, to a limited member, one that can still name its projects and does not yet.
+
 - An answer names an agent only where neither the project that Dispatch stores for the agent nor the one on the actor is hidden from the reader.
   Where neither is known, a full member reads the name, and a limited member, or an agent that acts for one, reads it only of an agent that works for that member.
   Row security hides the row of a hidden agent, so the table cannot tell that agent from one without a row.

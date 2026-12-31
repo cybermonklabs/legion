@@ -581,7 +581,7 @@ func TestAPlanReviewWhoseCommitLostItsConnectionIsUnknownOnlyPastItsLimit(t *tes
 	plan := w.ReadPlan(t, path)
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPut, path+"/plan-review", nil)
 	request.AddCookie(w.AliceCookie)
-	person := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice}
+	person := model.BrowserActor(apitest.CommandWitnessAlice)
 	signIn, ok := api.ServerGoingGrantOfForTest(w.Server, request, person, true)
 	if !ok {
 		t.Fatal("the reviewer's cookie gives no sign-in")

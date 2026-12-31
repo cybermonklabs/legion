@@ -18,10 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -145,6 +147,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]core.Agent
 
 	rows := make([]core.AgentResponse, 0, len(sessions))
 	for _, session := range sessions {
+		core.CollectContentProtection(r.Context(), store.SourceOf("agent_sessions", session.SessionID, displaymodel.SearchProtection{}))
 		var lastActivity *string
 		if createdAt, ok := activity[session.SessionID]; ok {
 			lastActivity = apiform.TimestampPtr(&createdAt)

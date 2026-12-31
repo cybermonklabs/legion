@@ -17,10 +17,12 @@ import (
 
 const maxRows = 50
 
-// Holder identifies the holder of the issue's claim as shown to the person.
+// Holder identifies the holder of the issue's claim. No answer shows its Project: the server reads it to decide who may
+// see the holder.
 type Holder struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
+	Kind    string `json:"kind"`
+	ID      string `json:"id"`
+	Project string `json:"-"`
 }
 
 // Observation is the person-visible result of inspecting a proposed change.

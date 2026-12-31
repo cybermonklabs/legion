@@ -25,48 +25,53 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		plan *goingplan.Plan
 	)
 	defer store.ReportDeadline(ctx, a.S.Log(), GoingCallTime, "the plan of a command run")
-	err := goingrun.WithLeasedPlan(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
-		if err := store.AllowIdle(ctx, tx, GoingCallTime); err != nil {
-			return 0, err
-		}
-		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
-		if refused != nil {
-			return 0, refused
-		}
-		login := model.CanonicalLogin(caller.Actor.ID)
-		run, err := goingrun.Read(ctx, tx, request.Run, login)
-		if err != nil {
-			return 0, err
-		}
-		backend, err := a.S.GoingPlanBackend(ctx, tx, caller.Actor)
-		if err != nil {
-			return 0, err
-		}
-		var inserted bool
-		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, *request.Proposal, func() (goingplan.Plan, error) {
-			return goingplan.Build(ctx, run, *request.Proposal, backend)
+	err := a.S.withGoingSources(ctx, func(ctx context.Context) error {
+		return goingrun.WithLeasedPlan(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, func(tx pgx.Tx) (int, error) {
+			if err := store.AllowIdle(ctx, tx, GoingCallTime); err != nil {
+				return 0, err
+			}
+			caller, refused := a.authorizeCallOn(ctx, tx, request, true)
+			if refused != nil {
+				return 0, refused
+			}
+			login := model.CanonicalLogin(caller.Actor.ID)
+			run, err := goingrun.Read(ctx, tx, request.Run, login)
+			if err != nil {
+				return 0, err
+			}
+			backend, err := a.S.GoingPlanBackend(ctx, tx, caller.Actor)
+			if err != nil {
+				return 0, err
+			}
+			var inserted bool
+			plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, *request.Proposal, func() (goingplan.Plan, error) {
+				return goingplan.Build(ctx, run, *request.Proposal, backend)
+			})
+			if err != nil {
+				return 0, err
+			}
+			if inserted {
+				if err := keepGoingPlanProtection(ctx, tx, plan.Run, plan.Number, backend.protection); err != nil {
+					return 0, err
+				}
+				return plan.Number, nil
+			}
+			return 0, nil
+		}, func(tx pgx.Tx) error {
+			caller, refused := a.authorizeCallOn(ctx, tx, request, true)
+			if refused != nil {
+				return refused
+			}
+			reader, err := a.S.GoingPlanReader(ctx, tx, caller.Actor)
+			if err != nil {
+				return err
+			}
+			if err := reader.ReleaseForAPI(ctx, plan); err != nil {
+				return err
+			}
+			body, err = json.Marshal(goingPlanCallAnswer(plan))
+			return err
 		})
-		if err != nil {
-			return 0, err
-		}
-		if inserted {
-			return plan.Number, nil
-		}
-		return 0, nil
-	}, func(tx pgx.Tx) error {
-		caller, refused := a.authorizeCallOn(ctx, tx, request, true)
-		if refused != nil {
-			return refused
-		}
-		reader, err := a.S.GoingPlanReader(ctx, tx, caller.Actor)
-		if err != nil {
-			return err
-		}
-		if err := reader.ReleaseForAPI(ctx, plan); err != nil {
-			return err
-		}
-		body, err = json.Marshal(goingPlanCallAnswer(plan))
-		return err
 	})
 	if err != nil {
 		var refused *agentwire.Error

@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -45,6 +46,32 @@ func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []str
 	}
 	defer rows.Close()
 	return scanSessionTitles(rows, titles)
+}
+
+// ResolveSessionTitlesWithProtection reads each visible title and its stored protection in the
+// same statement, so a consumer can preserve that protection when it copies the title. The
+// protection says whether the title's row has its keys; this read fills none.
+func ResolveSessionTitlesWithProtection(ctx context.Context, q store.Queryer, sessionIDs []string) (map[string]string, map[string]displaymodel.SearchProtection, error) {
+	titles := make(map[string]string, len(sessionIDs))
+	protection := make(map[string]displaymodel.SearchProtection, len(sessionIDs))
+	if len(sessionIDs) == 0 {
+		return titles, protection, nil
+	}
+	rows, err := q.Query(ctx, `select session_id, title, project_key, owner, parties
+		from session_titles where session_id = any($1)`, sessionIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, title string
+		var source displaymodel.SearchProtection
+		if err := rows.Scan(&id, &title, &source.Project, &source.Owner, &source.Parties); err != nil {
+			return nil, nil, err
+		}
+		titles[id], protection[id] = title, store.SourceOf("session_titles", id, source)
+	}
+	return titles, protection, rows.Err()
 }
 
 // QueueSessionTitles reads the same stored titles as ResolveSessionTitles in a caller's batch.

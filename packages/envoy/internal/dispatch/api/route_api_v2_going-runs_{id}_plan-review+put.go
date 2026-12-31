@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules:             []store.OwnerRule{store.OwnerReadsIssueEligibility, store.OwnerReadsIssueInheritance, store.OwnerWalksIssueTree, store.OwnerReadsGoingRunGrant},
+		OwnerRules:             []store.OwnerRule{store.OwnerReadsIssueEligibility, store.OwnerReadsIssueInheritance, store.OwnerWalksIssueTree, store.OwnerReadsGoingRunGrant, store.OwnerKeepsOwnRun},
 		Method:                 http.MethodPut,
 		Pattern:                "/going-runs/{id}/plan-review",
 		Caller:                 core.CallerRule{Kind: core.CallerSignInApproveForAPI},

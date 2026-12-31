@@ -100,7 +100,7 @@ func TestTheCommandBarsAnswerBelongsToEachOfItsSources(t *testing.T) {
 
 // TestAnAnswerAboutAHeldIssueWaitsWithoutItsAgent: a server that stores no source for the agent that holds an issue leaves
 // the answer unfinished, also once the agent has let the issue go. An answer that is finished stays so when an agent takes
-// its issue later.
+// its issue later. An answer is finished too where the server says that it read the holder and named none.
 func TestAnAnswerAboutAHeldIssueWaitsWithoutItsAgent(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -116,14 +116,14 @@ func TestAnAnswerAboutAHeldIssueWaitsWithoutItsAgent(t *testing.T) {
 	hold("HOME-2", agent)
 	hold("HOME-3", `{"kind":"user","id":"holder"}`)
 	beginFillsOf(t, database, "going_requests", "going_request_sources", "going_events")
-	ask := func(issue string) string {
+	ask := func(issue string, unnamed *bool) string {
 		t.Helper()
 		var request string
 		if err := database.Pool.QueryRow(t.Context(), `insert into going_requests (author, project, words, ends_at)
 			values ('{"kind":"user","id":"carol"}', 'HOME', 'who holds it?', now() + interval '1 hour') returning id::text`).Scan(&request); err != nil {
 			t.Fatal(err)
 		}
-		changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id) values ($1, 'issue', $2)`, request, issue)
+		changeRow(t, database, `insert into going_request_sources (request_id, kind, item_id, holder_unnamed) values ($1, 'issue', $2, $3)`, request, issue, unnamed)
 		changeRow(t, database, `insert into going_events (request_id, sequence, name, data) values ($1, 1, 'text', '{"text":"the holder"}')`, request)
 		return request
 	}
@@ -139,15 +139,20 @@ func TestAnAnswerAboutAHeldIssueWaitsWithoutItsAgent(t *testing.T) {
 			}
 		}
 	}
-	free, held, person := ask("HOME-1"), ask("HOME-2"), ask("HOME-3")
+	yes, no := true, false
+	free, held, person := ask("HOME-1", nil), ask("HOME-2", nil), ask("HOME-3", nil)
+	unnamed, denied := ask("HOME-2", &yes), ask("HOME-2", &no)
 	require("an issue that nobody holds", free, []string{"HOME"})
 	require("an issue that an agent holds", held, nil)
 	require("an issue that a person holds", person, []string{"HOME"})
+	require("an issue whose holder the server read and did not name", unnamed, []string{"HOME"})
+	require("an issue that an agent holds, without the mark", denied, nil)
 
 	changeRow(t, database, `update issues set claimed_by = null, claimed_at = null where key = 'HOME-2'`)
 	hold("HOME-1", agent)
 	changeRow(t, database, `update going_request_sources set kind = kind`)
 	changeRow(t, database, `update going_requests set project_key = project_key`)
+	require("an issue that the unnamed agent let go after the answer", unnamed, []string{"HOME"})
 	require("an issue that an agent took after the answer", free, []string{"HOME"})
 	require("an issue that the agent let go after the answer", held, nil)
 
@@ -159,7 +164,12 @@ func TestAnAnswerAboutAHeldIssueWaitsWithoutItsAgent(t *testing.T) {
 		t.Fatal("the stamp of going_request_sources does not ask who holds the issue")
 	}
 	changeRow(t, database, strings.ReplaceAll(stamp, unnamedHolderStep, ""))
-	require("control: a stamp that does not ask who holds the issue", ask("HOME-1"), []string{"HOME"})
+	require("control: a stamp that does not ask who holds the issue", ask("HOME-1", nil), []string{"HOME"})
+	if !strings.Contains(stamp, holderNotUnnamed) {
+		t.Fatal("the stamp of going_request_sources does not ask whether the server named the holder")
+	}
+	changeRow(t, database, strings.ReplaceAll(stamp, holderNotUnnamed, ""))
+	require("control: a stamp that does not know the mark", ask("HOME-1", &yes), nil)
 }
 
 func beginFillsOf(t *testing.T, database *Store, tables ...string) {

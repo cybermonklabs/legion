@@ -4,8 +4,6 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -40,20 +38,21 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 	login := model.CanonicalLogin(caller.ID)
 	run, err := goingrun.Read(ctx, pool, id, login)
 	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	case goingRowMissing(err):
 		writeGoingRunNotFound(w, r)
 		return goingRunWithPlan{}, false
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 		return goingRunWithPlan{}, false
 	}
-	plan, err := goingplan.PlanOf(ctx, pool, id, login)
+	plan, err := core.OwnPlan(ctx, pool, id, caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return goingRunWithPlan{}, false
 	}
+	var reader *core.PlanBackend
 	if plan != nil {
-		reader, err := s.GoingPlanReader(ctx, pool, caller)
+		reader, err = s.GoingPlanReader(ctx, pool, caller)
 		if err == nil {
 			err = reader.ReleaseForAPI(ctx, plan)
 		}
@@ -68,7 +67,7 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 	}
 	undoable := false
 	if plan != nil && goingrun.Ended(run.State) {
-		undoable, err = goingplan.UndoOf(ctx, pool, id)
+		undoable, err = reader.Undoable(ctx, id)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return goingRunWithPlan{}, false
