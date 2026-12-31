@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -849,4 +851,38 @@ func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 	testcleanup.Add(t, database.Pool.Close)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	return database
+}
+
+func TestR3ProofAStoppableServerWhoseSetupFailsHalfwayStops(t *testing.T) {
+	failing := &r3ProofHalfwayTB{TB: t}
+	var lifetime context.Context
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		testserver.NewStoppableTestServer(failing, testserver.TestServerOptions{
+			Register: func(_ api.RouteMux, live context.Context, _ core.Deps) *api.ServerForTest {
+				lifetime = live
+				failing.Fatalf("the setup fails halfway, after the document service started")
+				return nil
+			},
+		})
+	}()
+	<-done
+	if failing.message == "" || lifetime == nil {
+		t.Fatalf("the setup did not reach Register and fail there: %q", failing.message)
+	}
+	if lifetime.Err() == nil {
+		t.Errorf("the half-built server's lifetime is still live after its setup failed: its stop did not run")
+	}
+	t.Logf("the setup failed with %q; the server's lifetime: %v", failing.message, lifetime.Err())
+}
+
+type r3ProofHalfwayTB struct {
+	testing.TB
+	message string
+}
+
+func (h *r3ProofHalfwayTB) Fatalf(format string, args ...any) {
+	h.message = fmt.Sprintf(format, args...)
+	runtime.Goexit()
 }
