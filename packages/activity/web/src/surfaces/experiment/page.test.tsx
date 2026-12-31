@@ -2116,11 +2116,19 @@ test("each table on the page scrolls sideways in its own box, under a line that 
         const head = [...table.querySelectorAll("thead tr")].at(-1);
         const cells = [...(head?.querySelectorAll("th, td") ?? [])] as HTMLTableCellElement[];
         const box = table.parentElement;
+        const name = box?.getAttribute("aria-label") ?? null;
         return {
           heading: cells[0]?.textContent ?? "",
           columns: cells.reduce((sum, cell) => sum + cell.colSpan, 0),
           boxClasses: box?.className.split(" ") ?? [],
           lineAbove: box?.previousElementSibling?.textContent ?? null,
+          // A section is a region only when it has a name.
+          region: [
+            box?.getAttribute("role") ??
+              (box?.tagName === "SECTION" && name !== null ? "region" : null),
+            name,
+            box?.getAttribute("tabindex") ?? null,
+          ],
         };
       });
       const scrolling = view.container.querySelectorAll(".overflow-x-auto").length;
@@ -2139,6 +2147,15 @@ test("each table on the page scrolls sideways in its own box, under a line that 
     "Time (UTC)",
     "Commit",
   ]);
+  // While it scrolls, each box is a region named for its table that the keyboard reaches.
+  const recorded = experiment.record.runs.find((run) => run.readings.length > 0)?.experiment;
+  expect(narrow.tables.map((table) => table.region)).toEqual([
+    ["region", "Agents' time by role", "0"],
+    ["region", "Tool time by kind of call", "0"],
+    ["region", "Merges by day", "0"],
+    ["region", `Readings of ${recorded}`, "0"],
+    ["region", "Graded output of acme/oak-three", "0"],
+  ]);
   for (const table of narrow.tables) {
     expect(table.boxClasses).toContain("overflow-x-auto");
     expect(table.lineAbove).toBe(scrollLine(table.columns));
@@ -2146,7 +2163,9 @@ test("each table on the page scrolls sideways in its own box, under a line that 
   // Only the tables' own boxes scroll sideways; each has one line.
   expect(narrow.scrolling).toBe(narrow.tables.length);
   expect(narrow.lines).toBe(narrow.tables.length);
-  expect(shownAt(4000).lines).toBe(0);
+  const wide = shownAt(4000);
+  expect(wide.lines).toBe(0);
+  for (const table of wide.tables) expect(table.region).toEqual([null, null, null]);
 });
 
 test("a record and a selected experiment that keeps none, under one name, each show as their own entry", () => {

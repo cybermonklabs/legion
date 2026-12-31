@@ -1,23 +1,37 @@
 import { act } from "react";
 
-type Observer = { fire(): void };
+type Observer = { fire(): void; watches(element: Element): boolean };
 
 /**
  * Lays out each table's box for `run`, as happy-dom computes no layout: a box that holds a table
  * is `width` pixels wide and the table 100 pixels per header cell. Resize observers are kept, so
- * `resize` changes the width and tells them, as a browser does when the screen changes.
+ * `resize` changes the box's width and tells them all, as a browser does when the screen changes,
+ * and `resizeTables` changes each header cell's width and tells only the observers that watch a
+ * table, as a browser does when a table's content grows inside a box of the same width.
  */
-export function withBoxWidth<T>(width: number, run: (resize: (width: number) => void) => T): T {
+export function withBoxWidth<T>(
+  width: number,
+  run: (resize: (width: number) => void, resizeTables: (cellWidth: number) => void) => T
+): T {
   let boxWidth = width;
+  let cellWidth = 100;
   const observers = new Set<Observer>();
   class FakeResizeObserver {
+    private readonly targets = new Set<Element>();
     constructor(private readonly callback: ResizeObserverCallback) {}
-    observe() {
+    observe(target: Element) {
+      this.targets.add(target);
       observers.add(this);
     }
-    unobserve() {}
+    unobserve(target: Element) {
+      this.targets.delete(target);
+    }
     disconnect() {
+      this.targets.clear();
       observers.delete(this);
+    }
+    watches(element: Element) {
+      return this.targets.has(element);
     }
     fire() {
       this.callback([], this as unknown as ResizeObserver);
@@ -33,7 +47,7 @@ export function withBoxWidth<T>(width: number, run: (resize: (width: number) => 
     configurable: true,
     get(this: HTMLElement) {
       const held = this.querySelector(":scope > table");
-      return held ? Math.max(boxWidth, 100 * held.querySelectorAll("th").length) : 0;
+      return held ? Math.max(boxWidth, cellWidth * held.querySelectorAll("th").length) : 0;
     },
   });
   Object.defineProperty(prototype, "clientWidth", {
@@ -49,8 +63,17 @@ export function withBoxWidth<T>(width: number, run: (resize: (width: number) => 
       for (const observer of [...observers]) observer.fire();
     });
   };
+  const resizeTables = (next: number) => {
+    cellWidth = next;
+    const tables = [...document.querySelectorAll("table")];
+    act(() => {
+      for (const observer of [...observers]) {
+        if (tables.some((table) => observer.watches(table))) observer.fire();
+      }
+    });
+  };
   try {
-    return run(resize);
+    return run(resize, resizeTables);
   } finally {
     globalThis.ResizeObserver = saved.observer;
     for (const name of ["scrollWidth", "clientWidth"] as const) {

@@ -381,7 +381,7 @@ function ToolTable({
         };
   const cell = "px-2 py-1 text-end tabular-nums";
   return (
-    <TableScroll>
+    <TableScroll label="Tool time by kind of call">
       <table className="w-full min-w-[40rem] text-sm">
         <thead>
           <tr className={`text-xs ${textMutedOnSurface}`}>
@@ -428,9 +428,12 @@ function gradeRepository(grade: LegacyGrade | GradeRun) {
 function GradeTable({
   grades,
   repo,
+  label,
 }: {
   grades: readonly (LegacyGrade | GradeRun)[];
   repo?: string;
+  /** The name of the table's box while it scrolls sideways. */
+  label: string;
 }) {
   const first = grades[0];
   if (first === undefined) return null;
@@ -439,7 +442,7 @@ function GradeTable({
     repo ??
     (grades.every((grade) => gradeRepository(grade) === firstRepository) ? firstRepository : null);
   return (
-    <TableScroll className="mt-3">
+    <TableScroll label={label} className="mt-3">
       <table className="w-full min-w-[32rem] text-sm tabular-nums">
         {caption !== null && <caption className="mb-1 text-start font-medium">{caption}</caption>}
         <thead>
@@ -666,7 +669,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
             </span>
           ))}
         </div>
-        <TableScroll>
+        <TableScroll label="Agents' time by role">
           <table className="w-full min-w-[48rem] text-sm">
             <thead>
               {sessionNotes.length + callNotes.length > 0 && (
@@ -785,7 +788,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
           (delivered.days.length === 0 ? (
             <p className={textSecondaryOnSurface}>{mergeCount(delivered.merges)} in the window.</p>
           ) : (
-            <TableScroll>
+            <TableScroll label={mergesHeading}>
               <table className="w-full text-sm tabular-nums">
                 <thead>
                   <tr className={`text-xs ${textMutedOnSurface}`}>
@@ -908,7 +911,12 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
             )}
             {scopedGrades &&
               graded.repositories.map(({ repo, grades }) => (
-                <GradeTable key={repo} repo={repo} grades={grades} />
+                <GradeTable
+                  key={repo}
+                  repo={repo}
+                  grades={grades}
+                  label={`Graded output of ${repo}`}
+                />
               ))}
             {scopedGrades &&
               !gradeUnavailable &&
@@ -937,10 +945,12 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                 {before !== null && (
                   <>
                     <p className={textSecondaryOnSurface}>Baseline</p>
-                    <GradeTable grades={[before]} />
+                    <GradeTable grades={[before]} label={`${measure}: baseline`} />
                   </>
                 )}
-                {scopedGrades && runs !== null && <GradeTable grades={runs} />}
+                {scopedGrades && runs !== null && (
+                  <GradeTable grades={runs} label={`${measure}: graded runs`} />
+                )}
               </div>
             );
           })

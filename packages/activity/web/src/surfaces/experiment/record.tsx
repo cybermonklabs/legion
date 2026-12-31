@@ -82,7 +82,7 @@ function RecordRun({
               {sentence("Not complete", run.reason)}
             </p>
           )}
-          <TableScroll>
+          <TableScroll label={`Readings of ${run.experiment}`}>
             <table className="w-full text-sm tabular-nums">
               <thead>
                 <tr className={`text-xs ${textMutedOnSurface}`}>
