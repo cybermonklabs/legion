@@ -45,7 +45,7 @@ func answerVerifies(ctx context.Context, writer *cistore.Writer, lg *log.Logger)
 				defer func() { <-slots }()
 				_, err := writer.MarkVerified(ctx, request.Head, request.Revision, request.Stream)
 				if err == nil {
-					err = writer.DoneVerifying(ctx, request.Head, request.Revision)
+					err = writer.DoneVerifying(ctx, request)
 				}
 				if err != nil {
 					fail("answer for pull request "+request.Head.Number, err)
