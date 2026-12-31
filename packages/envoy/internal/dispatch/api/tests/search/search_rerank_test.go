@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
@@ -588,7 +589,7 @@ func TestAFailedRerankLogsItsReasonAndNoText(t *testing.T) {
 func TestTheRerankStatementReadsEachHitsTextOnce(t *testing.T) {
 	t.Parallel()
 	const read, once = "    end as text\n  offset 0) txt on true", "    end || '' as text\n  offset 0) txt on true"
-	documents, held := api.ParseSearchKindsForTest([]string{"document"})
+	documents, held := search.ParseSearchKindsForTest([]string{"document"})
 	if !held {
 		t.Fatal("no kind document")
 	}

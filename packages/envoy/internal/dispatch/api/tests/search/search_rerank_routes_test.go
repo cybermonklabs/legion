@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -381,7 +382,7 @@ func TestSearchReranksEveryCallerAndPage(t *testing.T) {
 	}
 	related := func() []string {
 		result := api.ServerRelatedCheckForTest(world.served, core.WithHeldViewerForTest(t.Context(), apitest.EveryProjectViewer), *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{
-			Project: "WING", Text: "ringed", Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
+			Project: "WING", Text: "ringed", Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
 		}))
 		if result == nil || result.Outcome != "found" {
 			t.Fatalf("no related-item control: %+v", result)
