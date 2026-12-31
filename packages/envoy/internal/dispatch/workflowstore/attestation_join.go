@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -23,14 +24,14 @@ func attestationProducer(task PlanTask) bool {
 	return task.ChildIssue == "" && task.ProducesWork()
 }
 
-// UnjoinedAttestation returns the first check whose same-repository producers have no join in the plan.
-func (g *DependencyGraph) UnjoinedAttestation(ctx context.Context, plan *Plan) (string, []string, error) {
+// AttestationPlanProblem describes the first check whose joined revision cannot be selected.
+func (g *DependencyGraph) AttestationPlanProblem(ctx context.Context, plan *Plan) (string, error) {
 	if !slices.ContainsFunc(plan.Tasks, needsAttestationJoin) {
-		return "", nil, nil
+		return "", nil
 	}
 	inherited, err := refs.IssueRepository(ctx, g.q, plan.Issue)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	var inheritedRepo string
 	if inherited != nil {
@@ -51,6 +52,15 @@ func (g *DependencyGraph) UnjoinedAttestation(ctx context.Context, plan *Plan) (
 			if repo, local := repositories[id]; local {
 				groups[repo] = append(groups[repo], id)
 			}
+		}
+		var joining []string
+		for repo, inputs := range groups {
+			if repo != "" && len(inputs) >= 2 {
+				joining = append(joining, repo)
+			}
+		}
+		if _, problem := selectAttestationRepository(check, inheritedRepo, joining); problem != "" {
+			return problem, nil
 		}
 		for _, repo := range slices.Sorted(maps.Keys(groups)) {
 			inputs := groups[repo]
@@ -74,14 +84,15 @@ func (g *DependencyGraph) UnjoinedAttestation(ctx context.Context, plan *Plan) (
 			slices.Sort(candidates)
 			joined, err := g.joinedAttestationTask(ctx, plan, inputs, candidates)
 			if err != nil {
-				return "", nil, err
+				return "", err
 			}
 			if joined == "" {
-				return check.ID, inputs, nil
+				return fmt.Sprintf("task %s attests %s without a joined revision. Add a join that needs these tasks and include it in attests",
+					check.ID, strings.Join(inputs, ", ")), nil
 			}
 		}
 	}
-	return "", nil, nil
+	return "", nil
 }
 
 func (g *DependencyGraph) joinedAttestationTask(ctx context.Context, plan *Plan, attested, needed []string) (string, error) {
@@ -203,17 +214,32 @@ func (w *TaskWorkflow) RecordJoinedLaunchBasis(ctx context.Context, tx pgx.Tx, a
 	return err
 }
 
-// JoinedCheckRepository uses the repository where the check's captured producers report
-// distinct revisions. An explicitly scoped check must cover a group in that repository.
-func (w *TaskWorkflow) JoinedCheckRepository(check *TaskAttempt, requested string) (string, bool) {
-	task := PlanTask(check.Definition)
-	source := strings.ToLower(w.TaskSourceRepository(task))
-	requested = strings.ToLower(requested)
-	if !needsAttestationJoin(task) {
-		return cmp.Or(requested, source), true
+func selectAttestationRepository(check PlanTask, inherited string, joining []string) (repository, problem string) {
+	if len(joining) == 0 {
+		return "", ""
 	}
-	if task.Repository != "" {
-		requested = cmp.Or(requested, source)
+	source := strings.ToLower(cmp.Or(check.Repository, inherited))
+	if slices.Contains(joining, source) {
+		return source, ""
+	}
+	if check.Repository == "" && len(joining) == 1 {
+		return joining[0], ""
+	}
+	slices.Sort(joining)
+	choices := strings.Join(joining, ", ")
+	if check.Repository != "" {
+		return "", fmt.Sprintf("task %s selects repository %s, but its attested inputs need a join in %s. Choose a repository that holds those inputs or assign a pull request that joins the work",
+			check.ID, source, choices)
+	}
+	return "", fmt.Sprintf("task %s has attested inputs that need joins in %s. Choose one of those repositories in the task or assign a pull request that joins the work",
+		check.ID, choices)
+}
+
+// JoinedCheckRepository selects the repository of a captured join or reports why the plan cannot select one.
+func (w *TaskWorkflow) JoinedCheckRepository(check *TaskAttempt) (repository, problem string) {
+	task := PlanTask(check.Definition)
+	if !needsAttestationJoin(task) {
+		return "", ""
 	}
 	commits := make(map[string]map[string]bool)
 	for _, edge := range check.Inputs {
@@ -234,23 +260,13 @@ func (w *TaskWorkflow) JoinedCheckRepository(check *TaskAttempt, requested strin
 		}
 		commits[repo][strings.ToLower(input.Report.Commit)] = true
 	}
-	if len(commits[source]) >= 2 {
-		return source, requested == "" || requested == source
-	}
-	if len(commits[requested]) >= 2 {
-		return requested, true
-	}
-	var required string
-	for repository, heads := range commits {
-		if len(heads) < 2 {
-			continue
+	var joining []string
+	for repo, heads := range commits {
+		if len(heads) >= 2 {
+			joining = append(joining, repo)
 		}
-		if requested != "" || required != "" {
-			return "", false
-		}
-		required = repository
 	}
-	return cmp.Or(required, requested, source), true
+	return selectAttestationRepository(task, w.TaskSourceRepository(task), joining)
 }
 
 // JoinedReportPull keeps the joining report's own pull, including IDs proved for its report or launch.
@@ -314,8 +330,8 @@ func (w *TaskWorkflow) ResolveAttestationJoins(ctx context.Context, q store.Quer
 				continue
 			}
 		}
-		repo, ok := w.JoinedCheckRepository(check, "")
-		if !ok {
+		repo, problem := w.JoinedCheckRepository(check)
+		if repo == "" || problem != "" {
 			continue
 		}
 		input, _, err := w.joinedAttestationInput(ctx, &reader, check, repo)

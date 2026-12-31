@@ -95,6 +95,20 @@ type PullCheckScope struct {
 	Checks     []string `json:"checks"`
 }
 
+// IncludesPull reports whether the publication includes the exact pull.
+// Number-only publications predate the repository-specific scopes.
+func (scope *PublishedPullChecks) IncludesPull(numbers []int, repository string, number int) bool {
+	if !slices.Contains(numbers, number) {
+		return false
+	}
+	if scope == nil || scope.Pulls == nil {
+		return true
+	}
+	return slices.ContainsFunc(scope.Pulls, func(pull PullCheckScope) bool {
+		return pull.Number == number && strings.EqualFold(pull.Repository, repository)
+	})
+}
+
 type MergeInclusion struct {
 	Repository      string `json:"repo"`
 	Reported        string `json:"reported_sha"`
@@ -1167,8 +1181,7 @@ func (w *TaskWorkflow) taskPullChecks(set *TaskCheckSet, facts taskCheckState, p
 	return w.scopedPullChecks(set, facts, pull)
 }
 
-// A revision-only launch can name a pull through the work it was taken to
-// attest, or use the repository and head of a producer that reported without one.
+// A revision-only launch uses its saved join or the common revision of its attested producers.
 func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *report.Placement, head string, visit func(string, *TaskPull, int)) bool {
 	if head == "" {
 		return false
@@ -1194,76 +1207,38 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		visit(repo, pull, number)
 		return true
 	}
-	visitPull := func(named *report.ResultPullRequest) bool {
-		pull := w.Pull(named.Repository, named.Number)
-		if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
-			return false
-		}
-		visit(w.pullCheckRepository(pull), pull, pull.Number)
-		return true
-	}
-	hasProducer, matchedPull, matchedHead, known := false, false, false, true
+	var pulls []*TaskPull
 	for _, edge := range a.Inputs {
 		if !edge.Attests {
 			continue
 		}
 		input := w.Attempt(edge.Attempt)
 		if input == nil {
-			known = false
-			continue
+			return false
 		}
 		if !PlanTask(input.Definition).ProducesWork() {
 			continue
 		}
-		hasProducer = true
-		if input.Report == nil {
-			known = false
-			continue
-		}
-		if input.Report.Commit != head {
-			continue
+		if input.Report == nil || input.Report.Commit != head {
+			return false
 		}
 		if named := ResultPullRequest(input); named != nil {
-			matchedPull = true
-			known = visitPull(named) && known
+			pull := w.Pull(named.Repository, named.Number)
+			if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
+				return false
+			}
+			pulls = append(pulls, pull)
 		} else if reportLaunch(input, repo) == nil {
-			known = false
-		} else {
-			matchedHead = true
+			return false
 		}
 	}
-	if !known {
-		return false
-	}
-	if matchedPull {
-		return true
-	}
-	if matchedHead || !hasProducer {
-		visit(repo, nil, 0)
-		return true
-	}
-	if head != placement.Revision {
-		return false
-	}
-	for _, edge := range a.Inputs {
-		if edge.Attests {
-			continue
-		}
-		input := w.Attempt(edge.Attempt)
-		if reportLaunch(input, repo) == nil || !PlanTask(input.Definition).ProducesWork() || input.Report.Commit != head {
-			continue
-		}
-		if named := ResultPullRequest(input); named != nil {
-			matchedPull = true
-			known = visitPull(named) && known
-		} else {
-			matchedHead = true
-		}
-	}
-	if known && !matchedPull && matchedHead {
+	if len(pulls) == 0 {
 		visit(repo, nil, 0)
 	}
-	return known && (matchedPull || matchedHead)
+	for _, pull := range pulls {
+		visit(w.pullCheckRepository(pull), pull, pull.Number)
+	}
+	return true
 }
 
 // ReviewInputPull finds the current pull named by the review's attested producer results.

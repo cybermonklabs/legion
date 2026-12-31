@@ -23,14 +23,21 @@ func TestedHead(placement *report.Placement, commit string) string {
 	return placement.Revision
 }
 
-// PullFreeTestingPlacements reads the selected testers that use revision checks.
-func PullFreeTestingPlacements(ctx context.Context, q store.Queryer, issue string) ([]report.Placement, error) {
+// PullFreeTestingPlacements reads the selected testers and their inputs in one snapshot.
+func PullFreeTestingPlacements(ctx context.Context, db interface {
+	BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+}, issue string) ([]report.Placement, error) {
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	type candidate struct {
 		attempt string
 		launch  int64
 	}
 	var candidates []candidate
-	err := readTaskRows(ctx, q, issue, `
+	err = readTaskRows(ctx, tx, issue, `
 		select a.id::text, a.task, launch.launch
 		from issues i
 		join workflow_task_slots s on s.issue_key = i.key and not s.cancelled
@@ -61,7 +68,7 @@ func PullFreeTestingPlacements(ctx context.Context, q store.Queryer, issue strin
 	if err != nil || len(candidates) == 0 {
 		return nil, err
 	}
-	w, err := readTaskWorkflowFacts(ctx, q, issue)
+	w, err := readTaskWorkflowFacts(ctx, tx, issue)
 	if err != nil || !w.Open {
 		return nil, err
 	}
@@ -208,7 +215,11 @@ func (w *TaskWorkflow) protectedTestPassStands(a *TaskAttempt) bool {
 		// is pending. Only a previously settled pass on that delivery can stand.
 		return set != nil && w.checkFacts(set).scopePending && w.protectedTestChecksStand(basis, delivered, set)
 	}
-	return set == nil && saved.Finalization != "" && basis.CheckRepository == saved.checkRepository() &&
+	facts := w.checkFacts(set)
+	if facts.pullChecks.IncludesPull(facts.pullRequests, basis.Delivery.Repository, basis.Delivery.Number) {
+		return false
+	}
+	return saved.Finalization != "" && basis.CheckRepository == saved.checkRepository() &&
 		basis.Delivery == saved.Delivery && basis.Serial == saved.Serial &&
 		basis.Agent == saved.Agent && basis.Session == saved.Session && slices.Equal(basis.Inputs, saved.Inputs)
 }
@@ -241,17 +252,16 @@ func (w *TaskWorkflow) protectedTestChecksStand(basis protectedTestEvidence, del
 	return !waiting && !failed
 }
 
-// RetainProtectedTestEvidence keeps a standing test only when settlement removes
-// the exact check set of a protected delivery. A newly published set supersedes
-// that evidence, even if it names the same head.
-func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.Tx, keepsSet func(repo, head string) bool) error {
+// RetainProtectedTestEvidence keeps a standing test when settlement removes its
+// protected pull's check scope. A new publication for that pull supersedes it.
+func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.Tx, keepsPull func(repo, head, pullRepo string, number int) bool) error {
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		if !PlanTask(a.Definition).Testing() || a.Report == nil {
 			continue
 		}
 		if saved := w.byAttempt[a.ID].protectedTestEvidence; saved != nil {
-			if keepsSet(saved.checkRepository(), saved.Delivery.Head) {
+			if keepsPull(saved.checkRepository(), saved.Delivery.Head, saved.Delivery.Repository, saved.Delivery.Number) {
 				if _, err := tx.Exec(ctx, `update workflow_run_reports set protected_test_evidence = null
 					where issue_key = $1 and id = $2`, w.Issue, a.Report.ID); err != nil {
 					return err
@@ -263,7 +273,7 @@ func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.T
 			continue
 		}
 		basis, delivered := w.protectedTestBasis(a)
-		if delivered == nil || keepsSet(basis.CheckRepository, basis.Delivery.Head) {
+		if delivered == nil || keepsPull(basis.CheckRepository, basis.Delivery.Head, basis.Delivery.Repository, basis.Delivery.Number) {
 			continue
 		}
 		set := w.checkSet(basis.CheckRepository, basis.Delivery.Head)

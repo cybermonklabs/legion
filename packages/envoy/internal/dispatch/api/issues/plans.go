@@ -587,12 +587,11 @@ func requireJoinedAttestationInputs(ctx context.Context, tx pgx.Tx, trees *treel
 	if trees != nil {
 		holder = trees
 	}
-	check, inputs, err := workflowstore.NewDependencyGraph(tx, holder).UnjoinedAttestation(ctx, plan)
-	if err != nil || check == "" {
+	problem, err := workflowstore.NewDependencyGraph(tx, holder).AttestationPlanProblem(ctx, plan)
+	if err != nil || problem == "" {
 		return err
 	}
-	return core.Errorf(apicode.PlanInput, "task %s attests %s without a joined revision. Add a join that needs these tasks and include it in attests",
-		check, strings.Join(inputs, ", "))
+	return core.Errorf(apicode.PlanInput, "%s", problem)
 }
 
 func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor,

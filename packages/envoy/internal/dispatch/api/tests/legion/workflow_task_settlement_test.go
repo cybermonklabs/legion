@@ -127,13 +127,14 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []string{"exact delivery", "exact delivery revision only", "changed head", "changed branch", "different input", "replaced checks", "revoked tester", "unrelated merge", "unprotected merge",
 		"after prune/changed head", "after prune/different input", "after prune/replaced checks", "after prune/revoked tester", "after prune/replaced launch",
-		"after prune/attestation becomes a need", "after prune/a recorded defect loses its attestation"} {
+		"after prune/attestation becomes a need", "after prune/a recorded defect loses its attestation", "after prune/unrelated revision tester"} {
 		t.Run(tc, func(t *testing.T) {
 			t.Parallel()
 			buildTask := map[string]any{"id": "build", "role": "implementer", "merges": true}
 			testerTask := map[string]any{"id": "test", "role": "tester", "attests": []string{"build"}}
 			revisionOnly := tc == "exact delivery revision only"
 			exactDelivery := tc == "exact delivery" || revisionOnly
+			unrelatedRevision := tc == "after prune/unrelated revision tester"
 			var f testserver.TaskSettlementFixture
 			var amendPlan func()
 			defectCase := tc == "after prune/a recorded defect loses its attestation"
@@ -144,6 +145,9 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				tasks := []map[string]any{buildTask, testerTask, {"id": "other", "role": "implementer", "merges": false}}
 				if revisionOnly {
 					tasks = append(tasks, map[string]any{"id": "consume", "role": "implementer", "merges": false, "needs": []string{"test"}})
+				}
+				if unrelatedRevision {
+					tasks = append(tasks, map[string]any{"id": "revision-test", "role": "tester"})
 				}
 				f = testserver.NewTaskSettlementFixture(t, tasks...)
 			}
@@ -190,9 +194,12 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				binding = f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
 			}
 			branch := "legion/" + f.Issue.Key
-			if exactDelivery || tc == "changed branch" {
-				document := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
-					apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary+` branches="`+branch+`"`, "Exercise the tested change."))
+			if exactDelivery || tc == "changed branch" || unrelatedRevision {
+				checks := apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary+` branches="`+branch+`"`, "Exercise the tested change.")
+				if unrelatedRevision {
+					checks += "\n" + apitest.CheckStatesBlock("revision-only-proof", apitest.CiCheckOrdinary, "Exercise the unrelated revision.")
+				}
+				document := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md", checks)
 				set := *apiMoveDelivery.NewHeadStatesForTest(apiMoveDelivery.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
 					PullRequests: []int{apitest.SettlementPull}, Checks: []string{"proof"},
 					States: []apiMoveDelivery.CheckStateAtForTest{*apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "proof", Version: 1, State: "yes"})},
@@ -343,6 +350,29 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				}
 			}
 			switch tc {
+			case "after prune/unrelated revision tester":
+				second := f.Take(t, "revision-test", f.Team)
+				secondTester := f.Worker(t, "session-unrelated-revision-tester")
+				f.ConfirmRevision(t, second, secondTester, apitest.TaskWorkflowHead)
+				revision, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(f.Settler, ctx, f.Issue.Key)
+				if err != nil || len(apiMoveDelivery.CheckStatesComputedHeadsForTest(&revision)) != 1 {
+					t.Fatalf("the other tester did not publish a subject at the same head: %v", err)
+				}
+				if _, err := apiMoveDelivery.CheckStatesSettlerPublishForTest(f.Settler, ctx, f.Issue.Key, nil, 0, revision); err != nil {
+					t.Fatal(err)
+				}
+				var scope *workflowstore.PublishedPullChecks
+				if err := f.Database.Pool.QueryRow(ctx, `select pull_checks from check_state_sets
+					where issue_key = $1 and repo = $2 and head_sha = $3`, f.Issue.Key, apitest.SettlementRepo, apitest.TaskWorkflowHead).
+					Scan(&scope); err != nil || scope == nil || len(scope.Pulls) != 0 || !slices.Equal(scope.RevisionChecks, []string{"revision-only-proof"}) {
+					t.Fatalf("the new result is not the unrelated revision-only scope: %+v, %v", scope, err)
+				}
+				kept := apitest.TaskAttemptIn(t, f.Workflow(t), test)
+				if kept.Report == nil || kept.Report.ID != receipt.ID || !kept.PassStands ||
+					kept.Decision != report.TaskPass || kept.CheckSerial != result.CheckSerial {
+					t.Fatalf("the revision-only set erased the protected pull's saved pass: %+v", kept)
+				}
+				return
 			case "after prune/changed head":
 				finalize(apitest.SettlementPull, apitest.LifecycleNextHead, "main", "merged")
 			case "after prune/different input":

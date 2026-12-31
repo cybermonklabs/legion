@@ -1226,7 +1226,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		noticeBasis = beforeTasks.TaskNoticeBasis()
 	}
 	artifact := computed.artifact
-	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]bool{}
+	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]publishedCheckSet{}
 	var stampLegacy bool
 	var scopeCleared bool
 	if taskWorkflow && len(computed.pullScopeOwed) != 0 {
@@ -1244,14 +1244,22 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		var deferred bool
 		set := checkSetKey{head.repo, head.head}
 		setRow, setHeld := sets[set]
+		keptSets[set] = setRow
 		sameSet := setHeld && sameStringSet(setRow.checks, head.checks)
 		listTold := sameSet && setRow.eventSeq != 0
 		wakeForRemoval := setHeld && !sameSet && removalWakesFollowers(head, setRow.checks, published)
+		storeSet := func(seq int64, stamp *int64) error {
+			if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, seq, stamp); err != nil {
+				return err
+			}
+			keptSets[set] = publishedCheckSet{pullRequests: head.pullRequests, pullChecks: &workflowstore.PublishedPullChecks{Pulls: head.pullChecks}}
+			return nil
+		}
 		storeNamedSet := func() error {
 			if listTold || setEventSeq == 0 {
 				return nil
 			}
-			return upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setEventSeq, nil)
+			return storeSet(setEventSeq, nil)
 		}
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
@@ -1296,7 +1304,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				return settled, err
 			}
 		}
-		keptSets[set] = true
 		if listTold {
 			stampLegacy = stampLegacy || setRow.unstamped
 			if scopeCleared || setRow.artifact != core.DerefString(artifact) || !setRow.sameCheckScopes(head) ||
@@ -1312,7 +1319,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 						return settled, err
 					}
 				}
-				if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, seq, &serial); err != nil {
+				if err := storeSet(seq, &serial); err != nil {
 					return settled, err
 				}
 			}
@@ -1332,13 +1339,14 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				return settled, err
 			}
 		}
-		if err := upsertCheckStateSet(ctx, tx, issue, set, artifact, head, setEventSeq, &serial); err != nil {
+		if err := storeSet(setEventSeq, &serial); err != nil {
 			return settled, err
 		}
 	}
 	if beforeTasks != nil && beforeTasks.Plan.TaskForm() {
-		if err := beforeTasks.RetainProtectedTestEvidence(ctx, tx, func(repo, head string) bool {
-			return keptSets[checkSetKey{strings.ToLower(repo), head}]
+		if err := beforeTasks.RetainProtectedTestEvidence(ctx, tx, func(repo, head, pullRepo string, number int) bool {
+			set := keptSets[checkSetKey{strings.ToLower(repo), head}]
+			return set.pullChecks.IncludesPull(set.pullRequests, pullRepo, number)
 		}); err != nil {
 			return settled, fmt.Errorf("retain the evidence of a protected test of %s: %w", issue, err)
 		}
@@ -1354,7 +1362,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	}
 	var goneSets []checkSetKey
 	for set := range sets {
-		if !keptSets[set] {
+		if _, kept := keptSets[set]; !kept {
 			goneSets = append(goneSets, set)
 			if taskWorkflow {
 				taskHeads[checkSetKey{strings.ToLower(set.repo), set.head}] = true

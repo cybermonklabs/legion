@@ -322,6 +322,86 @@ func TestTaskTestersSeparateRevisionAndPullChecksAtTheSameHead(t *testing.T) {
 	f.RequireStoredDecision(t, revisionReceipt.ID, "pass")
 }
 
+func TestPullFreeTesterCannotSettleOnAnUnattestedPrerequisite(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": false},
+		map[string]any{"id": "other", "role": "implementer", "merges": false},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}, "needs": []string{"other"}},
+		map[string]any{"id": "control", "role": "tester", "attests": []string{"work"}, "needs": []string{"other"}})
+	const checked, prerequisite = apitest.TaskWorkflowHead, apitest.LifecycleNextHead
+	captured := make(map[string]string)
+	var sets []delivery.HeadStatesForTest
+	for _, input := range []struct{ task, head string }{{"work", checked}, {"other", prerequisite}} {
+		attempt := f.Take(t, input.task, f.Team)
+		worker := f.Worker(t, "session-scope-"+input.task)
+		f.ReportFor(t, attempt, f.ConfirmRevision(t, attempt, worker, input.head), worker,
+			report.Facts{Summary: "Produced " + input.task, Commit: input.head, Body: "{}"})
+		captured[input.task] = attempt
+		state := *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+		sets = append(sets, *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{
+			Repo: apitest.SettlementRepo, Head: input.head, Checks: []string{"proof"}, States: []delivery.CheckStateAtForTest{state},
+		}))
+	}
+	if _, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+		*delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{
+			Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t), Heads: sets,
+		})); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []struct{ task, head, decision string }{
+		{"control", checked, "pass"}, {"test", prerequisite, "waiting"},
+	} {
+		attempt := f.Take(t, check.task, f.Team)
+		view := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+		if len(view.Inputs) != 2 || !slices.Contains(view.Inputs, report.AttemptInput{Attempt: captured["work"], Attests: true}) ||
+			!slices.Contains(view.Inputs, report.AttemptInput{Attempt: captured["other"]}) {
+			t.Fatalf("the tester did not capture one attested task and one prerequisite: %+v", view.Inputs)
+		}
+		worker := f.Worker(t, "session-scope-"+check.task)
+		receipt := f.ReportFor(t, attempt, f.ConfirmRevision(t, attempt, worker, check.head), worker,
+			report.Facts{Summary: "Measured the supplied revision", Commit: check.head, Verdict: "pass", Body: "{}"})
+		got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+		if got.Report == nil || got.Report.ID != receipt.ID || string(got.Decision) != check.decision {
+			t.Errorf("tester %s has decision %q, want %q for receipt %s", check.task, got.Decision, check.decision, receipt.ID)
+		}
+	}
+}
+
+func TestLegacyTesterWithoutARecordedJoinCannotPassBothProducers(t *testing.T) {
+	f, _ := pullFreeJoin(t, false)
+	const head = apitest.LifecycleNextHead
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-legacy-without-join")
+	binding := f.ConfirmRevision(t, attempt, worker, apitest.TaskWorkflowHead)
+	apitest.SeedExec(t, f.Database, "restore the pre-deploy tester placement without a recorded join", `
+		update workflow_run_launches set placement = jsonb_set(placement, '{revision}', to_jsonb($3::text))
+		where issue_key = $1 and run_id = $2 and launch = 1`, f.Issue.Key, attempt, head)
+	apitest.SeedExec(t, f.Database, "remove metadata the earlier launcher did not save", `
+		update workflow_task_attempts set task = task - 'joined_launches'
+		where issue_key = $1 and id = $2`, f.Issue.Key, attempt)
+	held := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	if launch := held.LatestLaunch(); launch == nil || launch.Placement == nil || launch.Placement.Revision != head ||
+		launch.Placement.PullRequest != 0 || len(held.Inputs) != 3 {
+		t.Fatalf("the old launch did not hold the first revision and both captured producers: %+v", held)
+	}
+	state := *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+	set := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{
+		Repo: apitest.SettlementRepo, Head: head, Checks: []string{"proof"}, States: []delivery.CheckStateAtForTest{state},
+	})
+	if _, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+		*delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{
+			Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t), Heads: []delivery.HeadStatesForTest{set},
+		})); err != nil {
+		t.Fatal(err)
+	}
+	receipt := f.ReportFor(t, attempt, binding, worker,
+		report.Facts{Summary: "Checked only the first input", Commit: head, Body: "{}", Verdict: "pass"})
+	got := apitest.TaskAttemptIn(t, f.Workflow(t), attempt)
+	if got.Report == nil || got.Report.ID != receipt.ID || got.Decision != report.TaskWaiting || got.PassStands {
+		t.Fatalf("the original receipt must wait for a recorded join of both inputs: %+v", got)
+	}
+}
+
 func TestTaskTesterWithoutPullUsesTheAttestedProducersChecks(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer"},
