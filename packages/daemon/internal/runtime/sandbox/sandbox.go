@@ -1420,6 +1420,8 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 	if !claim.IsIssueKey(issue) || !claim.IsIssueKey(tree) {
 		return fmt.Errorf("reconcile orphans: Sandbox %s names no issue and tree (labels %s=%q, %s=%q); kept", name, labelIssue, issue, labelTree, tree)
 	}
+	// A Sandbox of a live tree is kept without its turn; the act on any other is decided under the turn on one read
+	// of the store, which also says whether the tree on its label is live.
 	if live, err := r.store.TreeLive(ctx, r.project, tree); err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)
 	} else if live {
@@ -1430,17 +1432,14 @@ func (r *Runtime) sweep(ctx context.Context, u *unstructured.Unstructured, contr
 		return err
 	}
 	defer release()
-	live, err := r.store.TreeLive(ctx, r.project, tree)
+	read, err := r.store.ReadIssueHome(ctx, r.project, issue, tree, "")
 	if err != nil {
 		return fmt.Errorf("reconcile orphans: %w", err)
 	}
-	if live {
+	if read.LabelLive {
 		return nil
 	}
-	home, held, _, err := r.sandboxHome(ctx, issue, tree)
-	if err != nil {
-		return fmt.Errorf("reconcile orphans: %w", err)
-	}
+	home, held, _ := homeFrom(read, issue, tree)
 	if home != "" && (labelValue(home) == tree || held != "") {
 		return nil
 	}

@@ -381,12 +381,14 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 	return home, nil
 }
 
-// ReadIssueHome answers what IssueSandboxHome, TreeLive of that home and of the issue's own key, whether that home's
-// root waits for its slot, and IssueRunsElsewhere outside that home answer, read in one snapshot: a move of the issue
-// and the end of a tree that commit between two of those reads cannot both show in one answer.
-func (s *Store) ReadIssueHome(ctx context.Context, project, issue string) (runtime.IssueHome, error) {
+// ReadIssueHome answers what IssueSandboxHome, TreeLive of that home, of tree label and of the issue's own key, whether
+// that home's root waits for its slot, and IssueRunsElsewhere outside tree outside answer, read in one snapshot: a move
+// of the issue and the end of a tree that commit between two of those reads cannot both show in one answer. A label of
+// "" reads no tree's lifecycle (LabelLive is false), and an outside of "" reads the claims outside the home.
+func (s *Store) ReadIssueHome(ctx context.Context, project, issue, label, outside string) (runtime.IssueHome, error) {
 	var home runtime.IssueHome
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		home = runtime.IssueHome{}
 		if err := tx.QueryRow(ctx, issueSandboxHome, project, issue).Scan(&home.Tree); err != nil {
 			return err
 		}
@@ -399,7 +401,16 @@ func (s *Store) ReadIssueHome(ctx context.Context, project, issue string) (runti
 		if err := tx.QueryRow(ctx, treeLive, project, issue).Scan(&home.OwnTreeLive); err != nil {
 			return err
 		}
-		err := tx.QueryRow(ctx, issueRunsElsewhere, project, issue, home.Tree).Scan(&home.RunsElsewhere)
+		if label != "" {
+			if err := tx.QueryRow(ctx, treeLive, project, label).Scan(&home.LabelLive); err != nil {
+				return err
+			}
+		}
+		runsOutside := outside
+		if runsOutside == "" {
+			runsOutside = home.Tree
+		}
+		err := tx.QueryRow(ctx, issueRunsElsewhere, project, issue, runsOutside).Scan(&home.RunsElsewhere)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
