@@ -83,7 +83,7 @@ func (d Deps) checkActive(ctx context.Context) error {
 }
 
 func (d Deps) forHold() Deps {
-	d.proven, d.unrecorded = newProof(), newUnrecordedFailures()
+	d.proven = newProof()
 	if d.enqueued == nil {
 		d.enqueued = make(chan struct{}, 1)
 	}
