@@ -310,8 +310,8 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 		t.Helper()
 		lap("before lengthen (reads)")
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			apitest.SeedExec(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
-			apitest.SeedExec(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
+			explainSeedForTiming(t, w.database, "asks", apitest.AskedQuestions, other, added, from, "another-agent", false)
+			explainSeedForTiming(t, w.database, "messages", apitest.DeliveredPosts, other, added, from, "another-agent", true)
 		}
 		lap("seed asks and messages")
 		if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
@@ -371,7 +371,7 @@ func TestASearchAtACutBuildsNoIssueOfAChangedDocumentWithoutItsWords(t *testing.
 	}, func() {
 		t.Helper()
 		lap("before lengthen (reads)")
-		apitest.SeedExec(t, w.database, "changed documents", changedDocuments, "ASCD", added, cut.Time().Add(-10*time.Minute), cut.Time().Add(time.Millisecond))
+		explainSeedForTiming(t, w.database, "changed documents", changedDocuments, "ASCD", added, cut.Time().Add(-10*time.Minute), cut.Time().Add(time.Millisecond))
 		lap("seed changed documents")
 		if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
@@ -1091,4 +1091,29 @@ func cutReadsByScan(tree apitest.SearchPlanTree, nodes []int) string {
 		}
 	}
 	return lines.String()
+}
+
+func explainSeedForTiming(t *testing.T, database *store.Store, what, query string, args ...any) {
+	t.Helper()
+	began := time.Now()
+	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(t.Context(), "explain (analyze, buffers) "+query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				return err
+			}
+			if strings.Contains(line, "Trigger") || strings.Contains(line, "Execution Time") || strings.Contains(line, "Planning Time") || strings.Contains(line, "Insert on") {
+				t.Logf("TIMING seed %s: %s", what, strings.TrimSpace(line))
+			}
+		}
+		return rows.Err()
+	}); err != nil {
+		t.Fatalf("seed %s: %v", what, err)
+	}
+	t.Logf("TIMING seed %s: whole, with its commit, %s", what, time.Since(began))
 }
