@@ -523,9 +523,6 @@ func (q *taskIssueQueue) stopNoticeWaits(recipient record.Issue, by string, seq,
 		if err != nil || current == nil || !current.Behind(through) {
 			return err
 		}
-		if _, raises := stopNoticeRaisesHold(*current, by); raises {
-			return nil
-		}
 		if done, err := q.stopShownDone(ctx, tx, *current); err != nil || !done {
 			return err
 		}
