@@ -3,17 +3,18 @@
 # must fail: TestOfTwoFirstLoginsAtOnceOneListIsHeld/another
 --- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
 +++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
-@@ -67,7 +67,6 @@
+@@ -77,8 +77,6 @@
  			id = case when ` + same + ` then held.id else excluded.id end,
  			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
  			ends_at = case when ` + same + ` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
 -		where ` + same + ` or held.ends_at <= clock_timestamp()
+-			or exists (select from ` + s.looks() + ` look where look.session = held.session and look.stamp = held.stamp and look.finished_at is not null)
  		returning id`
  }
  
-@@ -92,6 +91,9 @@
- // parts that differ. It answers an id, or the parts, or an error, and never none of them: where the
- // other list goes between the two statements it starts again, until ctx ends.
+@@ -105,6 +103,9 @@
+ // that this statement has locked. Hold answers an id, or the parts, or an error, and never none of them:
+ // where the other list goes between the two statements it starts again, until ctx ends.
  func (s Store) Hold(ctx context.Context, session string, l List, lasts time.Duration) (id string, differs []string, err error) {
 +	if differs, err := s.Differs(ctx, session, l); err != nil || differs != nil {
 +		return "", differs, err

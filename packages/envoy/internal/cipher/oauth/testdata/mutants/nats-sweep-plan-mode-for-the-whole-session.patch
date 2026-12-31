@@ -1,0 +1,15 @@
+# nats-sweep-plan-mode-for-the-whole-session: a sweep leaves its connection planning every later statement anew.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestASweepIsPlannedForTheRowsThatAreThereNow/device_codes/1
+# must fail: TestASweepIsPlannedForTheRowsThatAreThereNow/access_tokens/1
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -94,7 +94,7 @@
+ 
+ // sweepPlans has PostgreSQL plan a sweep's delete, and the deletes that a foreign key adds to it, for the tables as they are now.
+ // A plan that was kept while a table was nearly empty compares each row with the whole batch once the table is full.
+-const sweepPlans = `select set_config('plan_cache_mode', 'force_custom_plan', true)`
++const sweepPlans = `select set_config('plan_cache_mode', 'force_custom_plan', false)`
+ 
+ // deleteSpent sends the setting and the delete together, in one transaction and one trip to the database.
+ func (s *Store) deleteSpent(ctx context.Context, sql string, batch int) (int64, error) {

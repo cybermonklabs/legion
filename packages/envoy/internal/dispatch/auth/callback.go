@@ -13,6 +13,7 @@ import (
 type CallbackError struct {
 	Code        string
 	Description string
+	URI         string
 }
 
 func (e *CallbackError) Error() string {
@@ -26,10 +27,35 @@ func (e *CallbackError) Error() string {
 	return fmt.Sprintf("sign-in callback %s: %s", code, redact.Description(e.Description))
 }
 
+// IssuerRefusalFields is the sign-in issuer's own refusal that err wraps, of a callback
+// (CallbackError) or of the code exchange, as the fields oauth_error and oauth_description of a
+// sign-in log line. An error that wraps neither has no field, nor has a refusal whose code
+// redact.Code does not print. The fields of the code exchange hold what redact.Refusal says its
+// text prints, so a refusal that the text withholds has none. The description is left out where
+// the refusal names an error_uri.
+func IssuerRefusalFields(err error) []any {
+	code, description := redact.Refusal(err)
+	var callback *CallbackError
+	if errors.As(err, &callback) {
+		code, description = redact.Code(callback.Code), ""
+		if callback.URI == "" {
+			description = redact.Description(callback.Description)
+		}
+	}
+	if code == "" {
+		return nil
+	}
+	fields := []any{"oauth_error", code}
+	if description != "" {
+		fields = append(fields, "oauth_description", description)
+	}
+	return fields
+}
+
 func ParseCallback(req *http.Request) (code, state string, err error) {
 	q := req.URL.Query()
 	if errCode := q.Get("error"); errCode != "" {
-		return "", "", &CallbackError{Code: errCode, Description: q.Get("error_description")}
+		return "", "", &CallbackError{Code: errCode, Description: q.Get("error_description"), URI: q.Get("error_uri")}
 	}
 	code = strings.TrimSpace(q.Get("code"))
 	state = strings.TrimSpace(q.Get("state"))

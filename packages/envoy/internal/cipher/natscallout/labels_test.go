@@ -252,6 +252,7 @@ func TestEachConnectionIsFoundByTheRecordsBehindItsRight(t *testing.T) {
 		cid, err := nc.GetClientID()
 		require.NoError(t, err)
 		for _, record := range right.records {
+			require.True(t, IsLabelKind(record[0]), "a connection of %s carries a label of the kind %q, which IsLabelKind does not know", right.name, record[0])
 			want := label(record[0], record[1])
 			holders[want] = append(holders[want], cid)
 			carried[cid] = append(carried[cid], want)
@@ -335,7 +336,7 @@ func TestAUserCarriesTheLoginLevelAloneWithoutALabel(t *testing.T) {
 	decision, err := Decide(t.Context(), Deps{Introspect: introspector(s)}, nil, req)
 	require.NoError(t, err)
 	require.Nil(t, decision.Labels)
-	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, decision, nil, now)
+	user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), req, decision, nil, now, nil)
 	require.Nil(t, refused)
 	require.Equal(t, jwt.TagList{natslevel.Tag(natslevel.Newest())}, user.Tags)
 }

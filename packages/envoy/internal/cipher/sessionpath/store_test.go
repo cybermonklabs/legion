@@ -10,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -22,9 +25,9 @@ var (
 	offered = Rules{Offer: Offered}
 )
 
-func fixture(t *testing.T) Store {
+func fixture(t *testing.T, params ...string) Store {
 	t.Helper()
-	dsn := storetest.URL(t)
+	dsn := storetest.URL(t, params...)
 	parsed, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("the test database's URL does not parse")
@@ -62,8 +65,8 @@ func logWrites(t *testing.T, s Store) (writes int) {
 	return writes
 }
 
+//nolint:paralleltest // it counts the writes of the log by its own connection, and the commit of another test can write the log for it.
 func TestTheReadOfASignInWaitsForNoDiskAndEachWriteAfterItDoes(t *testing.T) {
-	t.Parallel()
 	const times = 50
 	beside := fixture(t)
 	s := oneConnectionThatWaitsForTheDisk(t, beside)
@@ -194,6 +197,7 @@ func checkLink(t *testing.T, link string) {
 }
 
 func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	type program struct {
 		runs  []Path
@@ -267,6 +271,7 @@ func TestANewSessionKeepsThePathThatItsFirstTokenTold(t *testing.T) {
 }
 
 func TestATokenFromBeforeTheOfferStoresThePathThatItSays(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	request := TokenRequest{Session: "Example-Session", Holder: owner, Programs: both}
 	told := tell(t, s, Rules{}, request)
@@ -279,6 +284,7 @@ func TestATokenFromBeforeTheOfferStoresThePathThatItSays(t *testing.T) {
 }
 
 func TestATokenFromWhileTheOfferStoodStoresThePathThatItSays(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	request := TokenRequest{Session: "example-session", Holder: owner, Programs: both}
 	told := tell(t, s, Rules{Offer: Offered, NewSessions: Native}, request)
@@ -291,6 +297,7 @@ func TestATokenFromWhileTheOfferStoodStoresThePathThatItSays(t *testing.T) {
 // TestWhatIsToldOfALoginIsWhatTheLoginGets holds the two readers of a login's judgement together: the
 // hub's own (Store.Admit) and the one that tells the others beside the stored path (Store.Stored).
 func TestWhatIsToldOfALoginIsWhatTheLoginGets(t *testing.T) {
+	t.Parallel()
 	const none = Path("")
 	program := func(path Path, problem Problem, programs ...Path) Login {
 		return Login{Holder: owner, Told: Told{Path: path, Problem: problem}, Programs: programs}
@@ -350,6 +357,7 @@ func TestWhatIsToldOfALoginIsWhatTheLoginGets(t *testing.T) {
 }
 
 func TestOnlyARequestThatNamesProgramsChangesThem(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	admit(t, s, offered, Login{Session: "example-session", Holder: owner})
 	if got := read(t, s, "example-session").Programs; !reflect.DeepEqual(got, []Path{Legacy}) {
@@ -364,6 +372,7 @@ func TestOnlyARequestThatNamesProgramsChangesThem(t *testing.T) {
 }
 
 func TestAPathThatCannotBeToldRefusesUntilItCanBeRead(t *testing.T) {
+	t.Parallel()
 	for name, row := range map[string]struct{ spoil, mend string }{
 		"no-table":        {`alter table session_paths rename to session_paths_away`, `alter table session_paths_away rename to session_paths`},
 		"no-change-table": {`alter table session_path_changes rename to session_path_changes_away`, `alter table session_path_changes_away rename to session_path_changes`},
@@ -424,6 +433,7 @@ func TestAPathThatCannotBeToldRefusesUntilItCanBeRead(t *testing.T) {
 }
 
 func TestATokenThatSaysTryAgainIsNeverAdmitted(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	login := Login{Session: "example-session", Holder: owner, Told: Told{Problem: TryAgain}, Programs: both}
 	refuseLogin(t, s, offered, login, RefusedGetNewToken)
@@ -434,6 +444,7 @@ func TestATokenThatSaysTryAgainIsNeverAdmitted(t *testing.T) {
 }
 
 func TestAProgramThatCannotRunNativeGetsTheTwoSubscribesThere(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	native := connect(t, s, "example-session", Native)
 	request := TokenRequest{Session: "example-session", Holder: owner, Programs: []Path{Legacy}}
@@ -458,6 +469,7 @@ func TestAProgramThatCannotRunNativeGetsTheTwoSubscribesThere(t *testing.T) {
 }
 
 func TestALoginIsAdmittedOnlyOnThePathThatItWasTold(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	refuseLogin(t, s, offered, Login{Session: "example-session", Holder: owner, Told: Told{Path: Native}, Programs: both}, RefusedGetNewToken)
@@ -470,6 +482,7 @@ func TestALoginIsAdmittedOnlyOnThePathThatItWasTold(t *testing.T) {
 }
 
 func TestAnActorIsRefusedOnLegacyWhereNativeIsOffered(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	request := TokenRequest{Session: "example-actor", Holder: "service:example-actor", Actor: true}
 	login := func(told Told) Login {
@@ -502,6 +515,7 @@ func TestAnActorIsRefusedOnLegacyWhereNativeIsOffered(t *testing.T) {
 }
 
 func TestANewActorsTokenFromBeforeTheOfferStoresNoPath(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	for _, told := range []Told{{Path: Legacy}, {}} {
 		refuseLogin(t, s, offered, Login{Session: "example-actor", Told: told, Actor: true}, RefusedGetNewToken)
@@ -510,6 +524,7 @@ func TestANewActorsTokenFromBeforeTheOfferStoresNoPath(t *testing.T) {
 }
 
 func TestAnActorIsMovedWhateverItsProgramSaid(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	for i, row := range []struct {
 		name string
@@ -539,6 +554,7 @@ func TestAnActorIsMovedWhateverItsProgramSaid(t *testing.T) {
 }
 
 func TestALegacyPathLapsesAfter33DaysAndANativeOneNever(t *testing.T) {
+	t.Parallel()
 	opened := Rules{Offer: Offered, NewSessions: Native}
 	t.Run("legacy-away-34-days", func(t *testing.T) {
 		s := fixture(t)
@@ -612,6 +628,7 @@ func TestALegacyPathLapsesAfter33DaysAndANativeOneNever(t *testing.T) {
 }
 
 func TestWhoeverIsToldThePathIsToldThePlaceOfTheNewestChange(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	there, back := change(session, 1, Legacy, Native), change(session, 1, Native, Legacy)
 	asks, actor := TokenRequest{Session: session, Holder: owner, Programs: both}, TokenRequest{Session: session, Holder: owner, Actor: true}
@@ -668,7 +685,49 @@ func shownPlace(place *int64) string {
 	return strconv.FormatInt(*place, 10)
 }
 
+func inAZoneWhoseSummerTimeEndedTenDaysAgo(t *testing.T, s Store) Store {
+	t.Helper()
+	dayWithoutLeapDay := func(ago time.Duration) int {
+		at := time.Now().Add(-ago)
+		return time.Date(2001, at.Month(), min(at.Day(), 28), 0, 0, 0, 0, time.UTC).YearDay()
+	}
+	config := s.Pool.Config()
+	config.ConnConfig.RuntimeParams["timezone"] = fmt.Sprintf("WWW0SSS,J%d,J%d", dayWithoutLeapDay(120*24*time.Hour), dayWithoutLeapDay(10*24*time.Hour))
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	there := Store{Pool: pool, Schema: s.Schema}
+	var longer bool
+	scan(t, there, &longer, `select now() - interval '33 days' = now() - interval '793 hours'`)
+	if !longer {
+		t.Fatal("33 days are 792 hours in this zone, so this run shows nothing")
+	}
+	return there
+}
+
+func TestAnOldPathLapsesAfterTheSameTimeInEachTimeZone(t *testing.T) {
+	t.Parallel()
+	const session = "example-session"
+	s := fixture(t)
+	link := connect(t, s, session, Legacy).Link
+	there := inAZoneWhoseSummerTimeEndedTenDaysAgo(t, s)
+	for span, want := range map[string]string{"791:30:00": string(Legacy), "792:30:00": StoredNone} {
+		away(t, s, session, span)
+		if got := read(t, there, session); got.Path != want {
+			t.Errorf("%s after its last use the path is read as %q, want %q", span, got.Path, want)
+		}
+		if got, err := there.Stored(t.Context(), offered, Login{Session: session}); err != nil || got.Path != want {
+			t.Errorf("%s after its last use the path is told as %q (%v), want %q", span, got.Path, err, want)
+		}
+	}
+	away(t, s, session, "792:30:00")
+	refuseExactly(t, there, offered, forANewLink(session, Legacy, link), RefusedNoPath)
+}
+
 func TestTheSweepLeavesEveryPathThatCounts(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	for session, path := range map[string]Path{"example-lapsed": Legacy, "example-live": Legacy, "example-native": Native} {
 		connect(t, s, session, path)
@@ -686,7 +745,22 @@ func TestTheSweepLeavesEveryPathThatCounts(t *testing.T) {
 	}
 }
 
+func TestTheSweepDeletesNoMoreAtATimeThanItAsksFor(t *testing.T) {
+	t.Parallel()
+	s := fixture(t, storetest.SubqueryAgainForEachRow...)
+	exec(t, s, `insert into session_paths (session, path, link, set_at, used_at)
+		select 'ses_' || n, 'legacy', n::text, now(), now() - interval '34 days' from generate_series(1, 1500) n`)
+	deleted := storetest.CountDeletes(t, s.Pool, "session_paths")
+	if err := s.Sweep(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if each, want := deleted(), []int{1000, 500}; !reflect.DeepEqual(each, want) {
+		t.Fatalf("of 1500 paths that count as none the sweep deleted %v at a time, want %v", each, want)
+	}
+}
+
 func TestTheOperatorsStepStoresLegacyOnlyWhereNoPathCounts(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-legacy", Legacy)
 	connect(t, s, "example-native", Native)
@@ -730,6 +804,7 @@ func TestTheOperatorsStepStoresLegacyOnlyWhereNoPathCounts(t *testing.T) {
 }
 
 func TestASuccessorStartsWhereTheSessionThatItReplacesIs(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	const other, service = "person:example-other", "service:example-fleet"
 	connect(t, s, "example-native", Native)
@@ -792,6 +867,7 @@ func TestASuccessorStartsWhereTheSessionThatItReplacesIs(t *testing.T) {
 }
 
 func TestAPersonTakesThePlaceOfAServiceBehindASession(t *testing.T) {
+	t.Parallel()
 	const machine, other = "service:example-fleet", "person:example-other"
 	startsNative := Rules{Offer: Offered, NewSessions: Native}
 	for _, row := range []struct {
@@ -822,6 +898,7 @@ func TestAPersonTakesThePlaceOfAServiceBehindASession(t *testing.T) {
 }
 
 func TestASuccessorReadsNoPathOfAnotherPersonsSession(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Native)
 	exec(t, s, `update session_paths set path = 'example-later'`)
@@ -849,6 +926,7 @@ func TestASuccessorReadsNoPathOfAnotherPersonsSession(t *testing.T) {
 }
 
 func TestAnOfferHoldsForTheSessionsThatItNames(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	rules := Rules{Offer: Offered, OfferedTo: []string{"example-first", "Example-Named"}}
 	connect(t, s, "Example-Named", Legacy)
@@ -869,6 +947,7 @@ func TestAnOfferHoldsForTheSessionsThatItNames(t *testing.T) {
 }
 
 func TestARestoreAdmitsNobodyAndStillLearnsOfEachSession(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	restoring := Rules{Offer: Restoring, OfferedTo: []string{"example-session"}, NewSessions: Native}
 	step := func(session string) {
@@ -908,6 +987,7 @@ func TestARestoreAdmitsNobodyAndStillLearnsOfEachSession(t *testing.T) {
 }
 
 func TestTheDatabaseHasOneKeyForTheLabels(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	var sizes []int
 	scan(t, s, &sizes, `select array_agg(octet_length(key)) from connection_label_key`)

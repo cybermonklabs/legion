@@ -3,8 +3,11 @@
 package apitest
 
 import (
+	"context"
 	"net/http"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func AddAskBlock(t *testing.T, handler http.Handler, artifactID, blockID, question string) {
@@ -17,4 +20,16 @@ func AddAskBlock(t *testing.T, handler http.Handler, artifactID, blockID, questi
 		t.Fatalf("write the ask block %q: status=%d body=%s", blockID, written.Code, written.Body.String())
 	}
 	AwaitIndexedAskBlock(t, handler, artifactID, blockID, question)
+}
+
+func QuestionEdges(t *testing.T, database *store.Store, fromKind, fromID, askID string) int {
+	t.Helper()
+	var edges int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from refs
+		where from_kind = $1 and from_id = $2 and to_kind = 'ask' and to_id = $3
+	`, fromKind, fromID, askID).Scan(&edges); err != nil {
+		t.Fatalf("count the `#q1` edges of %s %s: %v", fromKind, fromID, err)
+	}
+	return edges
 }

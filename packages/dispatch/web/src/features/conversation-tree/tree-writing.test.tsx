@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readTextReferences } from "../refs/text-references";
@@ -25,7 +26,7 @@ import {
 } from "./tree-fixtures";
 import { readLines } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
-import { POST_PAUSE_MS } from "./useTreeLines";
+import { NEW_POST_PAUSE_MS, POST_PAUSE_MS } from "./useTreeLines";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -50,9 +51,11 @@ interface Sent {
 }
 
 interface Store {
+  client?: QueryClient;
   nodes: ConversationNode[];
   readonly sent: Sent[];
   held: Promise<void> | undefined;
+  heldRead?: Promise<void>;
   deleted?: string[];
   asked?: string[];
   reworded?: { readonly id: string; readonly words: string }[];
@@ -61,6 +64,7 @@ interface Store {
   refuseDelete?: ApiError;
   refuseWrite?: ApiError;
   refuseReword?: Error;
+  rewordTries?: number;
   asks?: IssueAskRow[];
   comments?: Record<string, Comment>;
 }
@@ -111,9 +115,10 @@ async function withTree(
     readonly user: ReturnType<typeof userEvent.setup>;
   }) => Promise<void>
 ): Promise<void> {
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  store.client = client;
   answerRequests(
     http.get("/api/v1/issues/:key/asks", () =>
       Response.json(store.asks ?? sampleAsks(store.nodes))
@@ -139,6 +144,7 @@ async function withTree(
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER.id });
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
+    await store.heldRead;
     return conversationPage(store.nodes);
   }) as never);
   const send = spyOn(api, "send").mockImplementation((async (request: {
@@ -160,7 +166,9 @@ async function withTree(
     }
     const rewording = /^\/api\/v2\/asks\/([^/]+)$/u.exec(request.path);
     if (request.method === "PATCH" && rewording !== null) {
+      store.rewordTries = (store.rewordTries ?? 0) + 1;
       if (store.refuseReword !== undefined) throw store.refuseReword;
+      await store.held;
       const id = decodeURIComponent(rewording[1] ?? "");
       const words = (request.body as { readonly question: string }).question;
       store.reworded = [...(store.reworded ?? []), { id, words }];
@@ -169,7 +177,9 @@ async function withTree(
     }
     const editing = /^\/api\/v1\/comments\/([^/]+)$/u.exec(request.path);
     if (request.method === "PATCH" && editing !== null) {
+      store.rewordTries = (store.rewordTries ?? 0) + 1;
       if (store.refuseReword !== undefined) throw store.refuseReword;
+      await store.held;
       const id = decodeURIComponent(editing[1] ?? "");
       const words = (request.body as { readonly body: string }).body;
       store.reworded = [...(store.reworded ?? []), { id, words }];
@@ -237,12 +247,12 @@ async function withTree(
 
 const SHORT_PAUSE_MS = 1_000;
 
-async function onShortPause(body: () => Promise<void>): Promise<void> {
+async function withShortPause(pause: number, body: () => Promise<void>): Promise<number> {
   const original = window.setTimeout;
   const realTimeout = original.bind(window);
   let paused = 0;
   window.setTimeout = ((handler: TimerHandler, delay?: number, ...rest: unknown[]) => {
-    if (delay !== POST_PAUSE_MS) return realTimeout(handler, delay, ...rest);
+    if (delay !== pause) return realTimeout(handler, delay, ...rest);
     paused += 1;
     return realTimeout(handler, SHORT_PAUSE_MS, ...rest);
   }) as typeof window.setTimeout;
@@ -251,7 +261,19 @@ async function onShortPause(body: () => Promise<void>): Promise<void> {
   } finally {
     window.setTimeout = original;
   }
-  expect(paused, "the line armed no pause").toBeGreaterThan(0);
+  return paused;
+}
+
+async function onShortPause(body: () => Promise<void>): Promise<void> {
+  const paused = await withShortPause(NEW_POST_PAUSE_MS, body);
+  expect(paused, "the new line armed no pause").toBeGreaterThan(0);
+}
+
+async function openLineUnder(post: HTMLElement, user: ReturnType<typeof userEvent.setup>) {
+  act(() => post.focus());
+  await waitFor(() => expect(post.getAttribute("aria-selected")).toBe("true"));
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(document.querySelector("[data-tree-line]")).not.toBeNull());
 }
 
 const drawnRows = () =>
@@ -304,6 +326,30 @@ test("Enter on the person's own answer opens the new row right under it, first; 
     expect(levelOf(row(stored))).toBe(levelOf(row(ANSWER)) + 1);
     expect(after.filter((id) => id !== stored)).toEqual(drawn.filter((id) => id !== key));
     await waitFor(() => expect(document.activeElement).toBe(row(stored)));
+  });
+});
+
+test("the answer to one post sends nothing of the next one while the person writes it, and Enter then sends it whole", async () => {
+  const answer = Promise.withResolvers<void>();
+  const store: Store = { held: answer.promise, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    await openUnderAnswer(row, user);
+    await user.keyboard("The first note.{Enter}");
+    const bodies = () => store.sent.map((sent) => sent.body.body);
+    await waitFor(() => expect(bodies()).toEqual(["The first note."]));
+    const field = document.activeElement;
+    await user.keyboard("Ship it only");
+    await act(async () => answer.resolve());
+    await waitFor(() =>
+      expect(store.nodes.some((node) => node.text === "The first note.")).toBe(true)
+    );
+    await act(() => Bun.sleep(50));
+    expect(document.activeElement).toBe(field);
+    expect(bodies(), "the first answer sent half of the next post").toEqual(["The first note."]);
+    await user.keyboard(" if the gate holds.{Enter}");
+    await waitFor(() =>
+      expect(bodies()).toEqual(["The first note.", "Ship it only if the gate holds."])
+    );
   });
 });
 
@@ -473,7 +519,93 @@ test("the reader edits her own saved post in place, and her own open question, e
   });
 });
 
-test("a refused edit of the reader's own post, or one whose send failed, opens the editor again with the words they typed and says why", async () => {
+test("of two edits of a post the second goes out only after the first is answered, so the older words never come last", async () => {
+  const id = `comment/${IDS.post}`;
+  const answer = Promise.withResolvers<void>();
+  const store: Store = { held: answer.promise, nodes: nodesWithMyQuestion(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const edit = async (words: string) => {
+      act(() => row(id).focus());
+      await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
+      await user.keyboard("e");
+      const field = await waitFor(() =>
+        within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel })
+      );
+      await user.type(field, words);
+      const typed = field.value;
+      await user.keyboard("{Escape}");
+      return typed;
+    };
+    const first = await edit(" First.");
+    await waitFor(() => expect(store.rewordTries).toBe(1));
+    const second = await edit(" Second.");
+    expect(second).toBe(`${first} Second.`);
+    await act(() => Bun.sleep(50));
+    expect(store.rewordTries, "the second edit did not wait for the first").toBe(1);
+    act(() => answer.resolve());
+    await waitFor(() => expect(store.reworded?.map(({ words }) => words)).toEqual([first, second]));
+    await waitFor(() => expect(row(id).textContent).toContain("First. Second."));
+  });
+});
+
+function pressAtAnswer({ client }: Store, row: () => HTMLElement): void {
+  if (client === undefined) throw new Error("no tree is drawn");
+  const stop = client.getQueryCache().subscribe((event) => {
+    if (event.type !== "updated" || event.action.type !== "invalidate") return;
+    stop();
+    row().dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "e" }));
+  });
+}
+
+test("a field opened the moment its save is answered, before the page draws that answer, holds the stored words, so the next save keeps them", async () => {
+  const id = `comment/${IDS.post}`;
+  const answer = Promise.withResolvers<void>();
+  const store: Store = { held: answer.promise, nodes: nodesWithMyQuestion(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const field = () =>
+      within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel });
+    act(() => row(id).focus());
+    await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("e");
+    await user.type(await waitFor(field), " First.");
+    const first = field().value;
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(store.rewordTries).toBe(1));
+    pressAtAnswer(store, () => row(id));
+    act(() => answer.resolve());
+    await waitFor(() => expect(field().value).toBe(first));
+    await user.type(field(), " Second.");
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(store.reworded?.map(({ words }) => words)).toEqual([first, `${first} Second.`])
+    );
+  });
+});
+
+test("a stored edit of a post stands in its row before the next read of the tree, and the row opened again holds it", async () => {
+  const id = `comment/${IDS.post}`;
+  const store: Store = { held: undefined, nodes: nodesWithMyQuestion(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    const field = () =>
+      within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel });
+    const read = Promise.withResolvers<void>();
+    store.heldRead = read.promise;
+    act(() => row(id).focus());
+    await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
+    await user.keyboard("e");
+    await user.type(await waitFor(field), " First.");
+    const first = field().value;
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(store.reworded).toHaveLength(1));
+    await act(() => Bun.sleep(20));
+    expect(row(id).querySelector("[data-tree-words]")?.textContent).toContain("First.");
+    await user.keyboard("e");
+    expect((await waitFor(field)).value).toBe(first);
+    act(() => read.resolve());
+  });
+});
+
+test("a refused edit of the reader's own post, or one whose send failed, closes the row, says why and draws the words they typed; opened again the field holds them, and left unchanged it sends nothing", async () => {
   const store: Store = {
     held: undefined,
     nodes: nodesWithMyQuestion(),
@@ -484,46 +616,62 @@ test("a refused edit of the reader's own post, or one whose send failed, opens t
     sent: [],
   };
   await withTree(store, async ({ row, user }) => {
-    const post = row(`comment/${IDS.post}`);
-    act(() => post.focus());
-    await waitFor(() => expect(post.getAttribute("aria-selected")).toBe("true"));
+    const field = (id: string) =>
+      within(row(id)).queryByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel });
+    const post = `comment/${IDS.post}`;
+    act(() => row(post).focus());
+    await waitFor(() => expect(row(post).getAttribute("aria-selected")).toBe("true"));
     await user.keyboard("e");
-    const field = await waitFor(() =>
-      within(post).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel })
-    );
-    await user.type(field, " Keep it quiet.");
+    const opened = await waitFor(() => {
+      const found = field(post);
+      if (found === null) throw new Error("e opened no field");
+      return found;
+    });
+    await user.type(opened, " Keep it quiet.");
+    const typed = opened.value;
     await user.keyboard("{Escape}");
-    const again = await waitFor(() =>
-      within(row(`comment/${IDS.post}`)).getByRole<HTMLTextAreaElement>("textbox", {
-        name: TREE_WORDS.editLabel,
-      })
+    await waitFor(() =>
+      expect(row(post).querySelector("[data-tree-note]")?.textContent).toBe(
+        "the post is held by a review; yours stay here, not saved."
+      )
     );
-    expect(again.value).toContain("Keep it quiet.");
-    expect(row(`comment/${IDS.post}`).querySelector("[data-tree-note]")?.textContent).toContain(
-      "the post is held by a review"
-    );
+    expect(field(post), "the refusal opened the field again").toBeNull();
+    expect(row(post).querySelector("[data-tree-words]")?.textContent).toBe(typed);
+    await user.keyboard("e");
+    expect(field(post)?.value).toBe(typed);
     await user.keyboard("{Escape}");
+    expect(field(post)).toBeNull();
+    await act(() => Bun.sleep(50));
+    expect(store.rewordTries, "unchanged words were sent again").toBe(1);
+    expect(row(post).querySelector("[data-tree-words]")?.textContent).toBe(typed);
 
     store.refuseReword = new SendStoppedError();
-    const question = row(`ask/${MY_QUESTION}`);
-    act(() => question.focus());
-    await waitFor(() => expect(question.getAttribute("aria-selected")).toBe("true"));
+    const question = `ask/${MY_QUESTION}`;
+    act(() => row(question).focus());
+    await waitFor(() => expect(row(question).getAttribute("aria-selected")).toBe("true"));
     await user.keyboard("e");
-    const words = await waitFor(() =>
-      within(question).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel })
-    );
+    const words = await waitFor(() => {
+      const found = field(question);
+      if (found === null) throw new Error("e opened no field");
+      return found;
+    });
     await user.clear(words);
     await user.type(words, "How wide is the map on a phone?");
     await user.keyboard("{Escape}");
-    const kept = await waitFor(() =>
-      within(row(`ask/${MY_QUESTION}`)).getByRole<HTMLTextAreaElement>("textbox", {
-        name: TREE_WORDS.editLabel,
-      })
+    await waitFor(() =>
+      expect(row(question).querySelector("[data-tree-note]")?.textContent).toBe(
+        "Dispatch did not answer; yours stay here, not saved."
+      )
     );
-    expect(kept.value).toBe("How wide is the map on a phone?");
-    expect(row(`ask/${MY_QUESTION}`).querySelector("[data-tree-note]")?.textContent).toBe(
-      TREE_WORDS.notes.unknown
+    expect(field(question)).toBeNull();
+    expect(row(question).querySelector("[data-tree-words]")?.textContent).toBe(
+      "How wide is the map on a phone?"
     );
+    await user.keyboard("e");
+    expect(field(question)?.value).toBe("How wide is the map on a phone?");
+    await user.keyboard("{Escape}");
+    await act(() => Bun.sleep(50));
+    expect(store.rewordTries, "unchanged words were sent again").toBe(2);
   });
 });
 
@@ -828,6 +976,52 @@ test("[[ in a tree row offers this tree's requirements and checks, and the picke
       `dispatch://requirement/${IDS.r1}`
     );
   });
+});
+
+test("ten seconds without a key in the middle of a new post send nothing, so nobody is told half of it, and Enter sends the whole text once", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withShortPause(POST_PAUSE_MS, () =>
+    withTree(store, async ({ row, user }) => {
+      await openLineUnder(row(`comment/${IDS.post}`), user);
+      await user.keyboard("@Architect Ship it only");
+      await act(() => Bun.sleep(SHORT_PAUSE_MS + 500));
+      expect(store.sent, "the pause sent half of the post").toEqual([]);
+      await user.keyboard(" if the gate holds.{Enter}");
+      await waitFor(() => expect(store.sent).toHaveLength(1));
+      expect(store.sent[0]?.body.body).toBe("@Architect Ship it only if the gate holds.");
+      await waitFor(() => expect(store.nodes.some((node) => node.id === "c-new-0")).toBe(true));
+      await act(() => Bun.sleep(SHORT_PAUSE_MS + 500));
+      expect(store.sent).toHaveLength(1);
+      expect(store.reworded, "a part of the post went out as an edit").toBeUndefined();
+    })
+  );
+});
+
+test("a new post that is left alone with the caret in it goes out whole after the longer pause, and words typed on are saved ten seconds after the last key", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  const edits = await withShortPause(POST_PAUSE_MS, () =>
+    onShortPause(() =>
+      withTree(store, async ({ row, user }) => {
+        await openLineUnder(row(`comment/${IDS.post}`), user);
+        await user.keyboard("Ship it only if the gate holds.");
+        await waitFor(() => expect(store.sent).toHaveLength(1), {
+          timeout: SHORT_PAUSE_MS + 5_000,
+        });
+        expect(store.sent[0]?.body.body).toBe("Ship it only if the gate holds.");
+        await waitFor(() => expect(store.nodes.some((node) => node.id === "c-new-0")).toBe(true));
+        await user.keyboard(" Then tell me.");
+        await waitFor(
+          () =>
+            expect(store.reworded).toEqual([
+              { id: "c-new-0", words: "Ship it only if the gate holds. Then tell me." },
+            ]),
+          { timeout: SHORT_PAUSE_MS + 5_000 }
+        );
+        expect(store.sent).toHaveLength(1);
+      })
+    )
+  );
+  expect(edits, "the stored line armed no ten-second pause").toBeGreaterThan(0);
 });
 
 test("a line that saved itself while the caret stayed in it moves its stored row with Tab, through the server", async () => {

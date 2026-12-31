@@ -74,9 +74,8 @@ func releaseBeforeCarriesVersionReview(t *testing.T, ctx context.Context, tx pgx
 	if state == "changes_requested" {
 		eventType = "artifact.changes_requested"
 	}
-	event := model.Event{IssueKey: artifact.IssueKey, Type: eventType, Actor: actor, Payload: map[string]any{
-		"artifact_id": artifact.ID, "name": artifact.Name, "version": version, "kind": docs.ReviewKindPerson,
-		"actor": actor, "reason": reason, "ask_id": nil,
+	event := model.Event{IssueKey: artifact.IssueKey, Type: eventType, Actor: actor, Payload: model.ArtifactReviewEventPayload{
+		ArtifactID: artifact.ID, Name: artifact.Name, Version: version, Kind: docs.ReviewKindPerson, Actor: actor, Reason: reason,
 	}}
 	if artifact.IssueKey == nil {
 		event.ArtifactID = &artifact.ID
@@ -85,7 +84,7 @@ func releaseBeforeCarriesVersionReview(t *testing.T, ctx context.Context, tx pgx
 		t.Fatalf("append the release before's %s: %v", eventType, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		update events set payload = payload || jsonb_build_object(
+		update events set payload = payload - 'carries_version' || jsonb_build_object(
 			'content_sha256', review.content_sha256,
 			'content_sha256_source', review.content_sha256_source)
 		from artifact_reviews review

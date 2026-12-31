@@ -13,12 +13,9 @@ import (
 
 var logCatchUps atomic.Int64
 
-func (p *dispatchProcess) awaitLinesQueuedSoFar(t *testing.T) {
-	t.Helper()
-	p.awaitLinesQueuedSoFarAt(t, "")
-}
+const devSignInHost = "127.0.0.1"
 
-func (p *dispatchProcess) awaitLinesQueuedSoFarAt(t *testing.T, host string) {
+func (p *dispatchProcess) awaitLinesQueuedSoFar(t *testing.T) {
 	t.Helper()
 	page := "/log-catch-up/" + strconv.FormatInt(logCatchUps.Add(1), 10)
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, p.url("/api/csp-reports"),
@@ -27,7 +24,7 @@ func (p *dispatchProcess) awaitLinesQueuedSoFarAt(t *testing.T, host string) {
 		t.Fatalf("build the CSP report: %v", err)
 	}
 	request.Header.Set("Content-Type", "application/csp-report")
-	request.Host = host
+	request.Host = devSignInHost
 	response, err := dispatchTestClient.Do(request)
 	if err != nil {
 		t.Fatalf("POST /api/csp-reports: %v", err)

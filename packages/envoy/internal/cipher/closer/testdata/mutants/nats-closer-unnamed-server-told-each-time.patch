@@ -1,0 +1,13 @@
+# nats-closer-unnamed-server-told-each-time: a server that is not named is told of again at each dial that lands on it, so one missing name fills the log.
+# package: ./internal/cipher/closer/
+# must fail: TestAServerThatTheSettingDoesNotNameHoldsARowOpen
+--- a/packages/envoy/internal/cipher/closer/closer.go
++++ b/packages/envoy/internal/cipher/closer/closer.go
+@@ -169,7 +169,6 @@
+ 	conn.Close()
+ 	// A connection that its server has ended by now tells no name.
+ 	if name != "" && !named && !c.unnamed[name] {
+-		c.unnamed[name] = true
+ 		c.o.Unnamed(name)
+ 	}
+ 	return nil

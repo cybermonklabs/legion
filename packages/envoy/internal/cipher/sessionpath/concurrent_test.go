@@ -2,6 +2,7 @@ package sessionpath
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -75,15 +76,15 @@ type outcome struct {
 	err      error
 }
 
-func startLogin(t *testing.T, s Store, session string, told Path) (<-chan outcome, uint32) {
+func startLogin(t *testing.T, s Store, session string, told Path, stopAt string) (<-chan outcome, *gate, uint32) {
 	t.Helper()
-	mine, _, pid := oneConnection(t, s, "")
+	mine, g, pid := oneConnection(t, s, stopAt)
 	done := make(chan outcome, 1)
 	go func() {
 		admitted, refused, err := mine.Admit(t.Context(), offered, Login{Session: session, Holder: owner, Told: Told{Path: told}, Programs: both})
 		done <- outcome{admitted: admitted, login: refused, err: err}
 	}()
-	return done, pid
+	return done, g, pid
 }
 
 func startChange(t *testing.T, s Store, rules Rules, r ChangeRequest, stopAt string) (<-chan outcome, *gate, uint32) {
@@ -98,6 +99,26 @@ func startChange(t *testing.T, s Store, rules Rules, r ChangeRequest, stopAt str
 	return done, g, pid
 }
 
+func answersAfterAPathIsUsed(t *testing.T, s Store, session, call string, ask func(Store) outcome) outcome {
+	t.Helper()
+	using, err := s.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = using.Rollback(context.Background()) }()
+	if _, err := using.Exec(t.Context(), `update session_paths set used_at = clock_timestamp() where session = $1`, session); err != nil {
+		t.Fatal(err)
+	}
+	mine, _, pid := oneConnection(t, s, "")
+	answered := make(chan outcome, 1)
+	go func() { answered <- ask(mine) }()
+	waitsBehind(t, s, call, answered, pid, using.Conn().PgConn().PID())
+	if err := using.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return testwait.Receive(t, call, answered)
+}
+
 func waitsBehind(t *testing.T, s Store, call string, done <-chan outcome, waiter, holder uint32) {
 	t.Helper()
 	testwait.UntilBeforeAnswer(t, call+" to wait on a lock behind the other one", call, done, func() (bool, bool) {
@@ -108,6 +129,7 @@ func waitsBehind(t *testing.T, s Store, call string, done <-chan outcome, waiter
 }
 
 func TestTwoFirstConnectionsToldDifferentPathsStoreOne(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"new", "lapsed"} {
 		t.Run(name, func(t *testing.T) {
 			s := fixture(t)
@@ -125,7 +147,7 @@ func TestTwoFirstConnectionsToldDifferentPathsStoreOne(t *testing.T) {
 			}
 			logins := map[Path]<-chan outcome{}
 			for _, told := range both {
-				done, pid := startLogin(t, s, "example-session", told)
+				done, _, pid := startLogin(t, s, "example-session", told, "")
 				waitsBehind(t, s, "the first connection told "+string(told), done, pid, holder.Conn().PgConn().PID())
 				logins[told] = done
 			}
@@ -153,6 +175,7 @@ func TestTwoFirstConnectionsToldDifferentPathsStoreOne(t *testing.T) {
 }
 
 func TestTheSameRequestTwoTimesAtOnceMakesOneChange(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	request := asRead(t, s, change("example-session", 1, Legacy, Native))
@@ -171,6 +194,7 @@ func TestTheSameRequestTwoTimesAtOnceMakesOneChange(t *testing.T) {
 }
 
 func TestTwoSessionsAtOnceDoNotShareATransfer(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-first", Legacy)
 	connect(t, s, "example-second", Native)
@@ -188,6 +212,7 @@ func TestTwoSessionsAtOnceDoNotShareATransfer(t *testing.T) {
 }
 
 func TestTwoChangesOfASessionWithoutARowDoNotPassEachOther(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	first, g, firstPID := startChange(t, s, restoring, restore("example-session", 1, 2, Native), beforeItsCommit)
 	testwait.Receive(t, "the first change to come to its commit", g.entered)
@@ -201,6 +226,7 @@ func TestTwoChangesOfASessionWithoutARowDoNotPassEachOther(t *testing.T) {
 }
 
 func TestThePathAndItsPlaceAreOfOneMoment(t *testing.T) {
+	t.Parallel()
 	const session, older = "example-session", "example-older"
 	type pair struct {
 		path  string
@@ -252,6 +278,7 @@ func TestThePathAndItsPlaceAreOfOneMoment(t *testing.T) {
 }
 
 func TestAPathThatLapsesWhileItIsReadIsToldWithTheNumberBesideIt(t *testing.T) {
+	t.Parallel()
 	const session, older = "example-session", "example-older"
 	for name, ask := range map[string]func(Store) (string, *int64, error){
 		"a-token-request": func(s Store) (string, *int64, error) {
@@ -276,7 +303,7 @@ func TestAPathThatLapsesWhileItIsReadIsToldWithTheNumberBesideIt(t *testing.T) {
 				if err := conn.QueryRow(ctx, `select now() + interval '1 millisecond'`).Scan(&ends); err != nil {
 					return false, err
 				}
-				if _, err := s.Pool.Exec(ctx, `update session_paths set used_at = $1::timestamptz - interval '33 days' where session = $2`, ends, session); err != nil {
+				if _, err := s.Pool.Exec(ctx, `update session_paths set used_at = $1::timestamptz - interval '792 hours' where session = $2`, ends, session); err != nil {
 					return false, err
 				}
 				_, err := conn.Exec(ctx, `select pg_sleep(0.002)`)
@@ -296,6 +323,7 @@ func TestAPathThatLapsesWhileItIsReadIsToldWithTheNumberBesideIt(t *testing.T) {
 }
 
 func TestALoginWaitsForAChangeThatIsNotCommitted(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		from, to Path
@@ -315,7 +343,7 @@ func TestALoginWaitsForAChangeThatIsNotCommitted(t *testing.T) {
 			}
 			changing, g, changePID := startChange(t, s, row.rules, row.request, beforeItsCommit)
 			testwait.Receive(t, "the change to come to its commit", g.entered)
-			login, loginPID := startLogin(t, s, "example-session", row.from)
+			login, _, loginPID := startLogin(t, s, "example-session", row.from, "")
 			waitsBehind(t, s, "the login", login, loginPID, changePID)
 			g.open()
 			if got := testwait.Receive(t, "the change", changing); got.err != nil || got.change != nil {
@@ -330,35 +358,34 @@ func TestALoginWaitsForAChangeThatIsNotCommitted(t *testing.T) {
 }
 
 func TestALoginUnderWayBringsNoOlderLinkBack(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
-	for name, row := range map[string]struct {
-		away      string
-		meanwhile func(t *testing.T, s Store, read *gate, login <-chan outcome, loginPID uint32, newLink ChangeRequest)
-	}{
-		"the-path-lapses-before-its-note": {"30 days", func(t *testing.T, s Store, read *gate, _ <-chan outcome, _ uint32, newLink ChangeRequest) {
+	for name, meanwhile := range map[string]func(t *testing.T, s Store, left time.Duration, read *gate, login <-chan outcome, loginPID uint32, newLink ChangeRequest) (shown bool){
+		"the-path-lapses-before-its-note": func(t *testing.T, s Store, _ time.Duration, read *gate, _ <-chan outcome, _ uint32, newLink ChangeRequest) bool {
 			away(t, s, session, "34 days")
 			refuseExactly(t, s, offered, newLink, RefusedNoPath)
 			read.open()
-		}},
-		"the-path-lapses-while-its-note-waits": {"32 days 23:59:56", func(t *testing.T, s Store, read *gate, login <-chan outcome, loginPID uint32, newLink ChangeRequest) {
+			return true
+		},
+		"the-path-lapses-while-its-note-waits": func(t *testing.T, s Store, left time.Duration, read *gate, login <-chan outcome, loginPID uint32, newLink ChangeRequest) bool {
+			away(t, s, session, fmt.Sprintf("792 hours -%d milliseconds", left.Milliseconds()))
 			changing, locked, changePID := startChange(t, s, offered, newLink, afterItsTime)
 			testwait.Receive(t, "the change to take its time", locked.entered)
 			read.open()
 			waitsBehind(t, s, "the login's note", login, loginPID, changePID)
 			lapsed := func() (is, holds bool) {
-				scan(t, s, &is, `select used_at <= clock_timestamp() - interval '33 days' from session_paths where session = $1`, session)
+				scan(t, s, &is, `select used_at <= clock_timestamp() - interval '792 hours' from session_paths where session = $1`, session)
 				return is, is
 			}
-			if before, _ := lapsed(); before {
-				t.Fatal("the path lapsed before the login's note waited, so this run shows nothing")
-			}
+			tooEarly, _ := lapsed()
 			testwait.UntilBeforeAnswer(t, "the path to lapse", "the change", changing, lapsed)
 			locked.open()
 			if got := testwait.Receive(t, "the change", changing); got.err != nil || got.change == nil || got.change.Code != RefusedNoPath {
 				t.Fatalf("the request for a new link = %+v, refused %+v, %v; want no_path", got.changed, got.change, got.err)
 			}
-		}},
-		"a-new-link-while-its-note-waits": {"30 days", func(t *testing.T, s Store, read *gate, login <-chan outcome, loginPID uint32, newLink ChangeRequest) {
+			return !tooEarly
+		},
+		"a-new-link-while-its-note-waits": func(t *testing.T, s Store, _ time.Duration, read *gate, login <-chan outcome, loginPID uint32, newLink ChangeRequest) bool {
 			changing, made, changePID := startChange(t, s, offered, newLink, beforeItsCommit)
 			testwait.Receive(t, "the change to come to its commit", made.entered)
 			read.open()
@@ -367,63 +394,49 @@ func TestALoginUnderWayBringsNoOlderLinkBack(t *testing.T) {
 			if got := testwait.Receive(t, "the change", changing); got.err != nil || got.change != nil {
 				t.Fatalf("the request for a new link = refused %+v, %v; want it made", got.change, got.err)
 			}
-		}},
+			return true
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := fixture(t)
-			older := connect(t, s, session, Legacy).Link
-			mine, read, pid := oneConnection(t, s, afterItsFirstRead)
-			away(t, s, session, row.away)
-			login := make(chan outcome, 1)
-			go func() {
-				admitted, refused, err := mine.Admit(t.Context(), offered, Login{Session: session, Holder: owner, Told: Told{Path: Legacy}, Programs: both})
-				login <- outcome{admitted: admitted, login: refused, err: err}
-			}()
-			testwait.Receive(t, "the login to read its path", read.entered)
-			row.meanwhile(t, s, read, login, pid, forANewLink(session, Legacy, older))
-			got := testwait.Receive(t, "the login", login)
-			if got.err != nil || got.login != nil || got.admitted.Path != Legacy || got.admitted.Link == older {
-				t.Fatalf("the login = %+v, refused %+v, %v; want legacy with another link than %s", got.admitted, got.login, got.err, older)
+			for left, shown := 500*time.Millisecond, false; !shown; left *= 2 {
+				s := fixture(t)
+				older := connect(t, s, session, Legacy).Link
+				away(t, s, session, "30 days")
+				login, read, pid := startLogin(t, s, session, Legacy, afterItsFirstRead)
+				testwait.Receive(t, "the login to read its path", read.entered)
+				shown = meanwhile(t, s, left, read, login, pid, forANewLink(session, Legacy, older))
+				got := testwait.Receive(t, "the login", login)
+				if got.err != nil || got.login != nil || got.admitted.Path != Legacy || got.admitted.Link == older {
+					t.Fatalf("the login = %+v, refused %+v, %v; want legacy with another link than %s", got.admitted, got.login, got.err, older)
+				}
+				late := change(session, 1, Legacy, Native)
+				late.After = older
+				requireOtherLink(t, refuseChange(t, s, offered, late, RefusedOtherPath))
+				present := change(session, 2, Legacy, Native)
+				present.After = got.admitted.Link
+				move(t, s, offered, present)
 			}
-			late := change(session, 1, Legacy, Native)
-			late.After = older
-			requireOtherLink(t, refuseChange(t, s, offered, late, RefusedOtherPath))
-			present := change(session, 2, Legacy, Native)
-			present.After = got.admitted.Link
-			move(t, s, offered, present)
 		})
 	}
 }
 
 func TestAReadWaitsForALoginThatRenewsThePath(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	link := connect(t, s, session, Legacy).Link
 	away(t, s, session, "34 days")
-	login, err := s.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = login.Rollback(context.Background()) }()
-	if _, err := login.Exec(t.Context(), `update session_paths set used_at = clock_timestamp() where session = $1`, session); err != nil {
-		t.Fatal(err)
-	}
-	mine, _, pid := oneConnection(t, s, "")
-	asked := make(chan outcome, 1)
-	go func() {
+	got := answersAfterAPathIsUsed(t, s, session, "the read", func(mine Store) outcome {
 		state, err := mine.Read(t.Context(), session)
-		asked <- outcome{state: state, err: err}
-	}()
-	waitsBehind(t, s, "the read", asked, pid, login.Conn().PgConn().PID())
-	if err := login.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if got := testwait.Receive(t, "the read", asked); got.err != nil || got.state.Path != string(Legacy) || got.state.Link != link {
+		return outcome{state: state, err: err}
+	})
+	if got.err != nil || got.state.Path != string(Legacy) || got.state.Link != link {
 		t.Fatalf("Read beside a login that renews the path = %+v, %v; want legacy with the link %s", got.state, got.err, link)
 	}
 }
 
 func TestAChangeTakesItsTimeAfterTheLoginThatItWaitsFor(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	login, err := s.Pool.Begin(t.Context())
@@ -452,6 +465,7 @@ func TestAChangeTakesItsTimeAfterTheLoginThatItWaitsFor(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the page waits 2 seconds of wall-clock time at most for the change, which the load of the parallel tests could use up.
 func TestTheChangedSessionsWaitForAChangeThatHasItsTime(t *testing.T) {
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
@@ -478,6 +492,7 @@ func TestTheChangedSessionsWaitForAChangeThatHasItsTime(t *testing.T) {
 }
 
 func TestTheChangedSessionsWaitNoLongerThanTheirLimit(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	move(t, s, offered, change("example-session", 1, Legacy, Native))
@@ -495,27 +510,40 @@ func TestTheChangedSessionsWaitNoLongerThanTheirLimit(t *testing.T) {
 	}
 }
 
-func TestTheSweepLeavesAPathThatWasUsedWhileItWaited(t *testing.T) {
+func TestTheSweepLeavesAPathThatIsJustBeingUsed(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
-	connect(t, s, "example-session", Legacy)
-	away(t, s, "example-session", "34 days")
+	for _, session := range []string{"example-session", "example-other"} {
+		connect(t, s, session, Legacy)
+		away(t, s, session, "34 days")
+	}
 	using, err := s.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = using.Rollback(context.Background()) }()
-	if _, err := using.Exec(t.Context(), `update session_paths set used_at = now()`); err != nil {
+	if _, err := using.Exec(t.Context(), `update session_paths set used_at = clock_timestamp() where session = 'example-session'`); err != nil {
 		t.Fatal(err)
 	}
-	mine, _, pid := oneConnection(t, s, "")
-	swept := make(chan outcome, 1)
-	go func() { swept <- outcome{err: mine.Sweep(t.Context())} }()
-	waitsBehind(t, s, "the sweep", swept, pid, using.Conn().PgConn().PID())
+	if err := s.Sweep(testwait.Context(t)); err != nil {
+		t.Fatalf("a sweep while a connection renews a path: %v, want it to wait for nothing", err)
+	}
 	if err := using.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := testwait.Receive(t, "the sweep", swept); got.err != nil {
-		t.Fatal(got.err)
+	requireLeft := func(want, when string) {
+		t.Helper()
+		var left string
+		scan(t, s, &left, `select coalesce(string_agg(session, ' ' order by session), '') from session_paths`)
+		if left != want {
+			t.Fatalf("%s the paths of %q are left, want %q", when, left, want)
+		}
 	}
-	stored(t, s, "example-session", "legacy")
+	requireLeft("example-session", "after the sweep beside a connection that renewed one of two old paths")
+
+	away(t, s, "example-session", "34 days")
+	if err := s.Sweep(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	requireLeft("", "after the next sweep")
 }
