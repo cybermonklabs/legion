@@ -74,7 +74,7 @@ func (m *projectMove) checkMove(t *testing.T, rd *moveRelease, refusedImage bool
 	}
 	for _, file := range []string{"push-one-" + rd.name + ".txt", "push-two-" + rd.name + ".txt", "push-change-" + rd.name + ".txt"} {
 		if !r.work.remoteHolds(t, m.push.key, file) {
-			t.Errorf("the remote's legion/%s lacks %s, which its role pushed before its background work ended", m.push.key, file)
+			t.Errorf("the remote's legion/%s lacks %s, which the test pushed from its role's workspace before the role's background work ended", m.push.key, file)
 		}
 	}
 	for _, lost := range []struct {
