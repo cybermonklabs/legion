@@ -241,6 +241,9 @@ The test checks that:
 
 - a hung `docker logs`, readiness probe, PostgreSQL start, `kind load docker-image` or kind delete ends at its deadline and is named;
 
+- a kind delete that removes the cluster and then hangs past its deadline fails the run and names the cluster, the delete and its deadline, and PostgreSQL is still removed;
+  kind no longer lists the cluster, so the deletion's own status is what fails the run;
+
 - a TERM to the process group during the PostgreSQL start exits 143 within 10 seconds, not at the start's deadline, and leaves no container, cluster or work directory;
 
 - a TERM to the script's process ID alone during the PostgreSQL start, or during the read of its port, whose output is captured, exits 143 within 10 seconds and leaves no container, cluster, captured output file or work directory;

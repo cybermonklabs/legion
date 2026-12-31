@@ -41,7 +41,10 @@ cleanup() {
   local status=$?
   docker rm -f -v "$driver" "$pg" >/dev/null 2>&1 || true
   kind_broker_logs "$evidence/fake-broker.log"
-  kind_sandbox_teardown "$(run_status "$status")" "$evidence"
+  if ! kind_sandbox_teardown "$(run_status "$status")" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
   rm -rf "$work"
   run_verdict "$status" \
     "role profile kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \

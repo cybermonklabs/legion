@@ -84,22 +84,25 @@ The teardown has a deadline for each command, so a hung read of the cluster's fa
 `bash scripts/first-message-pod-kind.test.sh` runs the script against stand-in `docker`, `kind`, `kubectl` and `timeout` commands, with no Docker.
 It keeps the real teardown and log helpers of `lib/kind-sandbox.sh` and `lib/kind-broker.sh`.
 Bazel runs it as `//scripts:first_message_pod_kind_test`.
-The stand-in `timeout` records the deadline of each call, whether it has `--foreground` and whether `--` ends its options, and waits at most a few seconds.
+The stand-in `timeout` records the deadline of each call, the time it starts, whether it has `--foreground` and whether `--` ends its options, and waits at most a few seconds.
+An interrupted call's deadline is the stand-in's 30 seconds.
+A cleanup after a signal starts at once when the first command it runs under a deadline starts within 5 seconds of the signal, as the stand-in `timeout` records it;
+the run must also end within 20 seconds of the signal, so a cleanup that runs long under load fails only that bound, and a cleanup that waits for the call's deadline fails both.
 The test checks that:
 
 - a passing run gives every Docker, kind and kubectl command a deadline with `--` and without `--foreground`, the driver 7200 seconds, writes both env files with mode 600, proves both containers and the `/dev` probe's gone by an exact-name listing, gives the work directory back with one `chown` container that has 1 CPU, 512 MiB, no network, the work directory as its one mount and a deadline of 600 seconds, deletes the cluster and the work directory, and leaves no captured output file;
 
 - an evidence directory that cannot be made and a failed driver each leave no work directory, container or cluster;
 
-- an INT to the process group during the driver or during the PostgreSQL start exits 130 within 10 seconds, not at the command's deadline, and leaves no work directory, container or cluster;
+- an INT to the process group during the driver or during the PostgreSQL start exits 130, starts the cleanup at once, not at the command's deadline, and leaves no work directory, container or cluster;
 
-- a TERM to the script's process ID alone during the driver exits 143 within 10 seconds, stops the driver's process and leaves no work directory, container or cluster;
+- a TERM to the script's process ID alone during the driver exits 143, starts the cleanup at once, stops the driver's process and leaves no work directory, container or cluster;
 
-- with the library's own `kind_sandbox_create`, an INT to the process ID alone or to the process group during the `/dev` probe, whose output is captured, exits 130 within 10 seconds and leaves no probe process, container, cluster, captured output file or work directory;
+- with the library's own `kind_sandbox_create`, an INT to the process ID alone or to the process group during the `/dev` probe, whose output is captured, exits 130, starts the cleanup at once and leaves no probe process, container, cluster, captured output file or work directory;
 
 - a `/dev` probe whose own child keeps the output open past the deadline ends the run soon after that deadline, and the child is stopped with it;
 
-- a `/dev` probe whose own child ignores TERM ends the run soon after its deadline, and a TERM to the script's process ID alone during that probe exits 143 within 10 seconds;
+- a `/dev` probe whose own child ignores TERM ends the run soon after its deadline, and a TERM to the script's process ID alone during that probe exits 143 and starts the cleanup at once;
   in both, the call's whole process group is killed, that child included, and no container or captured output file is left;
 
 - a read of the broker's log that fails after one registration line fails the run and names the unread log, and a read that succeeds counts that line;
@@ -115,4 +118,7 @@ The test checks that:
 
 - with the library's own `kind_sandbox_create`, a hung probe of the Docker host's `/dev` or a hung `kind create cluster` ends at its deadline and is named, and the cleanup leaves no cluster, container or work directory, the probe's included;
 
-- a hung `kind get clusters` in the teardown is named, and the cluster is deleted all the same.
+- a hung `kind get clusters` in the teardown is named, and the cluster is deleted all the same;
+
+- a `kind delete cluster` that removes the cluster and then fails, or then passes its deadline, fails the run and names the cluster and the failure, and the cleanup still removes PostgreSQL and the work directory;
+  kind no longer lists the cluster in either, so the deletion's own status is what fails the run.

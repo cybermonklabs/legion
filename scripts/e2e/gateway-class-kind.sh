@@ -47,7 +47,10 @@ cleanup() {
   done
   docker rm -f -v "$pg" >/dev/null 2>&1 || true
   kind_broker_logs "$evidence/fake-broker.log"
-  kind_sandbox_teardown "$ended" "$evidence"
+  if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
   rm -rf "$work"
   run_verdict "$status" \
     "gateway class kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \

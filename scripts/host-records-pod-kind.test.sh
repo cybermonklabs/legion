@@ -118,6 +118,7 @@ case "$1 $2" in
     done
     [ -n "$found" ] || echo 'No kind clusters found.' >&2 ;;
   'delete cluster')
+    if [ -e "$fx/fault.kind-delete" ] && [ "$(cat "$fx/fault.kind-delete")" = after-removal ]; then rm -f "$fx/clusters/$4"; fi
     if [ -e "$fx/fault.kind-delete" ]; then printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60; fi
     rm -f "$fx/clusters/$4" ;;
   'load docker-image')
@@ -455,6 +456,16 @@ check "hung kind delete: names the delete and its deadline" \
   "$(contains "$(<"$fx/err")" '^could not delete kind cluster host-records-[0-9]* (.*kind delete cluster --name host-records-[0-9]* .* did not finish within 600s); delete it with: ')"
 check "hung kind delete: names the cluster" "$(contains "$(<"$fx/err")" 'kind cluster host-records-[0-9]* is still present')"
 check "hung kind delete: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
+
+setup teardown-hang-after-removal
+short=2
+echo after-removal >"$fx/fault.kind-delete"
+run_case --host pi
+check "a kind delete that removes the cluster, then hangs: the run fails" "$(is "$status" 1)"
+check "a kind delete that removes the cluster, then hangs: names the cluster, the delete and its deadline" \
+  "$(contains "$(<"$fx/err")" '^could not delete kind cluster host-records-[0-9]* (.*kind delete cluster --name host-records-[0-9]* .* did not finish within 600s); delete it with: ')"
+check "a kind delete that removes the cluster, then hangs: the cluster is gone, so only the deletion's own status fails the run" "$(empty_dir "$fx/clusters")"
+check "a kind delete that removes the cluster, then hangs: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
 
 setup load-hang
 short=2

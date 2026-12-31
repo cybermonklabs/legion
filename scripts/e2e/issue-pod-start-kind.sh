@@ -54,7 +54,10 @@ cleanup() {
   local status=$? ended failed
   ended=$(run_status "$status")
   [ -z "$cluster" ] || docker rm -f "$cluster-driver" >/dev/null 2>&1 || true
-  kind_sandbox_teardown "$ended" "$arm_evidence"
+  if ! kind_sandbox_teardown "$ended" "$arm_evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
   remove_arm_volumes
   rm -rf "$work" || echo "could not remove the work directory $work" >&2
   failed="$proof: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -279,7 +282,7 @@ run_arm() {
   pass
 
   begin "$arm-teardown"
-  kind_sandbox_teardown 0 "$arm_evidence"
+  kind_sandbox_teardown 0 "$arm_evidence" || fail "the teardown of kind cluster $cluster failed"
   remove_arm_volumes
   note "deleted kind cluster $cluster and the arm's volumes"
   pass

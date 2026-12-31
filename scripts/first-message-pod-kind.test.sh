@@ -97,6 +97,7 @@ apply() {
   case $(if [ -e "$fx/fault.$1" ]; then cat "$fx/fault.$1"; fi) in
     hang) printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60 ;;
     hang-once) rm -f "$fx/fault.$1"; printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60 ;;
+    fail) echo "kind stand-in: $1 fails" >&2; exit 1 ;;
   esac
 }
 case "$1 $2" in
@@ -111,7 +112,7 @@ case "$1 $2" in
       found=1
     done
     [ -n "$found" ] || echo 'No kind clusters found.' >&2 ;;
-  'delete cluster') rm -f "$fx/clusters/$4" ;;
+  'delete cluster') rm -f "$fx/clusters/$4"; apply delete ;;
   *) echo "unexpected kind call: $*" >&2; exit 99 ;;
 esac
 SH
@@ -156,6 +157,7 @@ fi
 asked=$1
 shift
 { printf '%s|' "$asked"; printf '%s' "$*" | tr '\n' ' '; echo; } >>"$FIXTURE/timeout.log"
+{ printf '%s|%s|' "$(date +%s%3N)" "$asked"; printf '%s' "$*" | tr '\n' ' '; echo; } >>"$FIXTURE/started.log"
 printf '%s|%s|%s\n' "${foreground:-none}" "$ends" "$1" >>"$FIXTURE/foreground.log"
 limit=$asked
 if [ "$limit" -gt "$FIXTURE_SHORT" ]; then limit=$FIXTURE_SHORT; fi
@@ -378,6 +380,23 @@ check "hung cluster listing in the teardown: names the listing and its deadline"
   "$(contains "$(<"$fx/err")" '^could not list kind clusters (.*kind get clusters did not finish within 60s), so kind cluster first-message-pod-[0-9]* is deleted all the same$')"
 check "hung cluster listing in the teardown: the cluster is deleted" "$(empty_dir "$fx/clusters")"
 
+for fault in hang fail; do
+  setup "delete-$fault"
+  short=2
+  echo "$fault" >"$fx/fault.delete"
+  run_case
+  case $fault in
+    hang) what='a kind delete that removes the cluster, then passes its deadline' said='kind delete cluster --name first-message-pod-[0-9]* .* did not finish within 600s' ;;
+    fail) what='a kind delete that removes the cluster, then fails' said='kind stand-in: delete fails' ;;
+  esac
+  check "$what: the run fails" "$(is "$status" 1)"
+  check "$what: names the cluster and the failure" \
+    "$(contains "$(<"$fx/err")" "^could not delete kind cluster first-message-pod-[0-9]* (.*$said); delete it with: ")"
+  check "$what: the cluster is gone, so only the deletion's own status fails the run" "$(empty_dir "$fx/clusters")"
+  check "$what: PostgreSQL is still removed" "$(empty_dir "$fx/containers")"
+  check "$what: the work directory is still removed" "$(no_work_dir)"
+done
+
 setup driver-hang
 short=2
 echo hang >"$fx/fault.driver"
@@ -414,12 +433,30 @@ interrupt() {
   done
   sleep 0.5
   sent=$SECONDS
+  sent_ms=$(date +%s%3N)
   case $target in
     group) kill "-$signal" -- "-$pid" 2>/dev/null || true ;;
     pid) kill "-$signal" "$pid" 2>/dev/null || true ;;
   esac
   finish
   took=$((SECONDS - sent))
+}
+
+cleanup_timing() {
+  local what=$1 at rest first=''
+  if [ -s "$fx/started.log" ]; then
+    while IFS='|' read -r at rest; do
+      if [ "$at" -ge "$sent_ms" ]; then
+        first=$((at - sent_ms))
+        break
+      fi
+    done <"$fx/started.log"
+  fi
+  if [ -z "$first" ]; then echo "UNKNOWN: no bounded call started after the signal in $fx/started.log"; fi
+  check "$what: cleanup starts at once, not at the call's deadline (its first bounded call ${first:-UNKNOWN}ms after the signal, want under 5000ms)" \
+    "$([ -n "$first" ] && [ "$first" -lt 5000 ] && echo true || echo false)"
+  check "$what: the run ends well before the call's ${short}s deadline (${took}s after the signal, want under 20s)" \
+    "$([ "$took" -lt 20 ] && echo true || echo false)"
 }
 
 for during in driver pg; do
@@ -430,8 +467,7 @@ for during in driver pg; do
     pg) interrupt '|run -d --init --name first-message-pod-pg-' group INT ;;
   esac
   check "INT during the $during call: exits 130" "$(is "$status" 130)"
-  check "INT during the $during call: cleanup starts at once, not at the call's deadline (${took}s, want under 10s)" \
-    "$([ "$took" -lt 10 ] && echo true || echo false)"
+  cleanup_timing "INT during the $during call"
   check "INT during the $during call: the driver and PostgreSQL containers are removed" "$(empty_dir "$fx/containers")"
   check "INT during the $during call: the cluster is gone" "$(empty_dir "$fx/clusters")"
   check "INT during the $during call: the work directory is gone" "$(no_work_dir)"
@@ -441,8 +477,7 @@ setup term-pid-driver
 echo hang >"$fx/fault.driver"
 interrupt '|run --rm --name first-message-pod-[0-9]*-driver ' pid TERM
 check "TERM to the PID alone during the driver: exits 143" "$(is "$status" 143)"
-check "TERM to the PID alone during the driver: cleanup starts at once, not at the call's deadline (${took}s, want under 10s)" \
-  "$([ "$took" -lt 10 ] && echo true || echo false)"
+cleanup_timing "TERM to the PID alone during the driver"
 check "TERM to the PID alone during the driver: the driver's process is stopped" "$(stopped "$fx/hung.pids")"
 check "TERM to the PID alone during the driver: the driver and PostgreSQL containers are removed" "$(empty_dir "$fx/containers")"
 check "TERM to the PID alone during the driver: the cluster is gone" "$(empty_dir "$fx/clusters")"
@@ -453,8 +488,7 @@ for target in pid group; do
   echo hang >"$fx/fault.probe"
   interrupt '|run --rm .*--userns=host ' "$target" INT
   check "INT to the $target during the captured /dev probe: exits 130" "$(is "$status" 130)"
-  check "INT to the $target during the captured /dev probe: cleanup starts at once, not at the call's deadline (${took}s, want under 10s)" \
-    "$([ "$took" -lt 10 ] && echo true || echo false)"
+  cleanup_timing "INT to the $target during the captured /dev probe"
   check "INT to the $target during the captured /dev probe: the probe's process is stopped" "$(stopped "$fx/hung.pids")"
   check "INT to the $target during the captured /dev probe: the probe container is removed" "$(empty_dir "$fx/containers")"
   check "INT to the $target during the captured /dev probe: the cluster is gone" "$(empty_dir "$fx/clusters")"
@@ -495,8 +529,7 @@ setup term-pid-probe-stubborn-child real-create
 echo stubborn-child >"$fx/fault.probe"
 interrupt '|run --rm .*--userns=host ' pid TERM
 check "TERM to the PID alone during a probe whose child ignores TERM: exits 143" "$(is "$status" 143)"
-check "TERM to the PID alone during a probe whose child ignores TERM: cleanup starts at once (${took}s, want under 10s)" \
-  "$([ "$took" -lt 10 ] && echo true || echo false)"
+cleanup_timing "TERM to the PID alone during a probe whose child ignores TERM"
 check "TERM to the PID alone during a probe whose child ignores TERM: the stop killed the call's whole process group" "$(stopped "$fx/children.pids")"
 check "TERM to the PID alone during a probe whose child ignores TERM: the probe container is removed" "$(empty_dir "$fx/containers")"
 check "TERM to the PID alone during a probe whose child ignores TERM: no captured output file is left" "$(empty_dir "$fx/tmp")"

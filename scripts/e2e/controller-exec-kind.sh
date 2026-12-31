@@ -13,12 +13,13 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 work=$(mktemp -d)
 cleanup() {
   local status=$?
-  kind_sandbox_teardown "$status" "$work"
+  kind_sandbox_teardown "$status" "$work" || status=1
   if [ "$status" -eq 0 ]; then
     rm -rf -- "$work"
   else
     note "Evidence: $work"
   fi
+  exit "$status"
 }
 trap cleanup EXIT
 controller_rig_unset_session

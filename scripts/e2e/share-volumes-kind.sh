@@ -47,7 +47,10 @@ cleanup() {
   ended=$(run_status "$status")
   docker rm -f "$cluster-driver" "$cluster-probe" >/dev/null 2>&1 || true
   release_shares "$ended"
-  kind_sandbox_teardown "$ended" "$evidence"
+  if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
   rm -rf "$work"
   run_verdict "$status" \
     "share volumes kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \

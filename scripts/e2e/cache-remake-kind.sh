@@ -44,7 +44,10 @@ cleanup() {
   local status=$? failed
   if [ -n "$kind_cluster" ]; then
     docker rm -f "$kind_cluster-driver" >/dev/null 2>&1 || true
-    kind_sandbox_teardown "$(run_status "$status")" "$arm_evidence"
+    if ! kind_sandbox_teardown "$(run_status "$status")" "$arm_evidence" && run_passed "$status"; then
+      check="the teardown of kind cluster $kind_cluster"
+      status=1
+    fi
   fi
   rm -rf -- "$work" || echo "could not remove $work" >&2
   failed="$label: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -87,7 +90,7 @@ run_arm() {
   pass
 
   begin "$arm-teardown"
-  kind_sandbox_teardown 0 "$arm_evidence"
+  kind_sandbox_teardown 0 "$arm_evidence" || fail "the teardown of kind cluster $cluster failed"
   clusters=$("$kind_bin" get clusters) || fail "could not verify deletion of cluster $cluster"
   if grep -Fxq "$cluster" <<<"$clusters"; then
     fail "kind still lists cluster $cluster"

@@ -64,7 +64,10 @@ cleanup() {
   local status=$?
   docker rm -f -v "$pg" ${driver:+"$driver"} >/dev/null 2>&1 || true
   kind_broker_logs "$evidence/fake-broker.log"
-  kind_sandbox_teardown "$(run_status "$status")" "$evidence"
+  if ! kind_sandbox_teardown "$(run_status "$status")" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
   docker rmi "$new_tag" >/dev/null 2>&1 || true
   rm -rf "$work"
   run_verdict "$status" \

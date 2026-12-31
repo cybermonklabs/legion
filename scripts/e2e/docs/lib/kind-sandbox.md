@@ -8,6 +8,11 @@ A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a 
 ```
 
 The caller defines `note` and `fail`, which exits, and calls `kind_sandbox_teardown` from its `EXIT` trap.
+When the teardown returns 1, the caller runs the rest of its cleanup and fails the run.
+A caller that ends with [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh)'s `run_verdict` sets its check to `the teardown of kind cluster NAME` when the run had passed, so the `FAIL` line names the cluster;
+a run that had failed keeps its check and status, and the teardown's own line names the cluster.
+`first-message-pod-kind.sh`, `host-records-pod-kind.sh`, `issue-create-production-kind.sh` and `controller-exec-kind.sh` exit 1 instead.
+`issue-pod-start-kind.sh` and `cache-remake-kind.sh` also delete each arm's cluster during the run, and a teardown that returns 1 there fails the arm's `<arm>-teardown` check.
 Ordinary callers pass the status [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh)'s `run_status` gives the run, so a run a signal ended keeps the cluster's evidence as a failed run does.
 `claude-plugin-layout-kind.sh` saves failure metadata and logs itself and passes zero to teardown, to exclude credential-bearing specs from the shared failure dump.
 `LEGION_E2E_KIND` names the kind binary when it is not on `PATH`.
@@ -144,7 +149,7 @@ Each item below names a function, then what it does.
   When `STATUS` is not 0, it writes the cluster's pods, the `legion` namespace's Sandboxes, volume claims, events and container logs to `EVIDENCE/cluster-at-failure.txt`; then it deletes the cluster.
   It deletes nothing once kind lists the cluster as gone;
   a listing that fails says neither, so the teardown names the failed listing on standard error and deletes the cluster all the same.
-  A delete that fails names what kind said last and the command that deletes the cluster.
+  A delete that fails or passes its deadline names the cluster, what kind said last and the command that deletes the cluster, and the teardown then returns 1, even where kind no longer lists the cluster.
   kind's whole cluster list is read before the name is matched, for the reason the gvisor check's log is: kind writes a line per cluster, and a lookup that killed kind before its last line would leave the cluster running as one already gone
 
 ## Deadlines

@@ -300,7 +300,9 @@ kind_sandbox_teardown() {
     } >"$evidence/cluster-at-failure.txt" 2>&1 || true
     echo "the cluster's pods, Sandboxes, volume claims, events and container logs at the failure: $evidence/cluster-at-failure.txt" >&2
   fi
-  kind_sandbox_capture --stderr 600 "$kind_bin" delete cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" ||
+  if ! kind_sandbox_capture --stderr 600 "$kind_bin" delete cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig"; then
     echo "could not delete kind cluster $kind_cluster (${kind_sandbox_captured##*$'\n'}); delete it with: $kind_bin delete cluster --name $kind_cluster" >&2
+    kept=1
+  fi
   return "$kept"
 }

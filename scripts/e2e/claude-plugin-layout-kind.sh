@@ -52,7 +52,10 @@ cleanup() {
   fi
   docker rm -f -v "$driver" "$pg" >/dev/null 2>&1 || true
   kind_broker_logs "$evidence/fake-broker.log"
-  kind_sandbox_teardown 0 "$evidence"
+  if ! kind_sandbox_teardown 0 "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
   rm -rf "$work"
   run_verdict "$status" \
     "claude plugin layout kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \

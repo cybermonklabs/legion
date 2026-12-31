@@ -95,6 +95,7 @@ Issue pods retain CPU limit/request `2`/`500m`, memory `4Gi`/`2Gi`, and ephemera
 The cache retains CPU `1`, memory `2Gi`, and ephemeral-storage limit/request `4Gi`/`1Gi`.
 The driver container retains `--cpus 2 --memory 2g`.
 Clusters run one at a time, with the same Agent Sandbox and gVisor installation in every arm.
+Each arm's `<arm>-teardown` deletes its cluster before the next arm starts, and fails when `kind delete cluster` fails or passes its deadline, or when kind still lists the cluster.
 
 `CACHE_REMAKE_EVIDENCE_DIR` defaults to a fresh directory under `${TMPDIR:-/tmp}`.
 It keeps the transcript, source manifests, overlay maps and patches, named-case JSON logs and classifications, and each live arm's `legion.yaml` and driver log.

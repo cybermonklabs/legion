@@ -26,7 +26,10 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 cleanup() {
   local status=$?
   docker rm -f "$cluster-driver" >/dev/null 2>&1 || true
-  kind_sandbox_teardown "$(run_status "$status")" "$evidence"
+  if ! kind_sandbox_teardown "$(run_status "$status")" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
   rm -rf "$work"
   run_verdict "$status" \
     "burstable kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \

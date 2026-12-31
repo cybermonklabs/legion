@@ -42,7 +42,10 @@ cleanup() {
   for pid in "${proxies[@]}"; do
     kill "$pid" 2>/dev/null || true
   done
-  kind_sandbox_teardown "$(run_status "$status")" "$evidence"
+  if ! kind_sandbox_teardown "$(run_status "$status")" "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
   rm -rf "$work"
   run_verdict "$status" \
     "sandbox patch answers kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
