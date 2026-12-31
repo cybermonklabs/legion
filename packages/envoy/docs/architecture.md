@@ -1560,7 +1560,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   While the listener holds that acknowledgement back and answers each repeat of the message itself, the message counts too (`sessionRelays.holdsAnswer`).
   A relay that starts again or learns the consumer's floor forgets what lies behind that floor, and an acknowledgement that ends later brings none of it back.
   It forgets all of them with its pull, since another listener can show the session the message from then on (`sessionRelays.forgetWithheld`).
-  A message that the listener took to its role's lane, or a CI copy whose message is gone, leaves the record before its acknowledgement (`settleWithheld`).
+  A message that the listener took to its role's lane, or a CI copy that it withheld because its body is gone, leaves the record before its acknowledgement (`settleWithheld`).
   Where that write failed, it stays owed while the stream holds it, since it comes again where its acknowledgement was lost.
   Once it has left the stream it counts, as long as that pull stands, whatever floor the relay has learned since (`sessionRelays.takenElsewhere`).
   Such a message does not count while a running relay here has been handed the message again and waits for its answer (`sessionRelays.answeredExpiry`).
@@ -1669,14 +1669,20 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Shutdown waits for the presence observer, including its known-session and walk-place writes, before draining NATS.
 
 - **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`).
-- **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`copyrules.LaneMessageRefusal`), a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
+- **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`copyrules.LaneMessageRefusal`), and a message whose sender gave it a shorter `Nats-TTL`.
+- **CI copies:** the reference of a CI copy is owed like any other message, except to a session whose follows also take the receipt stored behind it.
+  The receipt names the same delivery, so it alone is owed to that session, by the walk (`expiryReach.owes`) and by the relay's memory of unanswered mail (`sessionRelays.takeExpiry`).
+  A follow of the receipt counts there only where it was made before the reference was stored.
+  The reference is also stored under a repository's former name, but the receipt only under its current one, so a follow of the former name's whole CI lane takes no receipt.
+  The relay asks the same once the copy's body is gone (`sessionRelays.resolveCICopy`): where the receipt stands, it withholds the reference, and any other session gets the message without its body (`contracts.GitHubCICopyWithoutBody`).
+  That message has the copy's own source, event id and dedupe key, so a host that has handled the whole copy knows it as the same message.
 
 The session relay also uses this bus proof for a CI-copy reference whose exact GET on `ENVOY_CI_COPIES` answers not-found.
 The proof names that copy stream and the epoch recorded in the reference.
 Its session-serving NATS grant holds the exact `$JS.API.STREAM.INFO.ENVOY_CI_COPIES` beside the existing copy GET.
 `natsgrant.Listener` supplies it to `ListenerHost` and `Edge`, not to the base shared by Host and Dispatch.
 The [capability and deployment rules](../deploy/README.md#rolling-out-the-exact-copy-absence-proof) cover static rendering, callout renewal and account imports.
-Only a proven absence acknowledges the frame as `ci_copy_absent`.
+Only a proven absence ends the tries: where the receipt stands, the frame is then acknowledged as `ci_copy_absent`, and any other session gets the message without its body.
 The leader's final state proves it in one of two ways, and only once that state passes every check: the deleted count matches the list, the span arithmetic holds, and the list is in order and within bounds.
 At the reference's own epoch, the reference's sequence is below the stream's first sequence or among its listed deletions.
 At an epoch newer than the reference's, the sequence is below that stream's first sequence, among its listed deletions, or above its last (`bus.ErrNewerStreamLacksSequence`).
@@ -2082,8 +2088,8 @@ The measurement reads the lines with the query files of "The measurement's numbe
 
 ### The form of a line
 
-Every line goes through `eventline`'s own JSON handler: one JSON object a line, at INFO, in the form `internal/logging`'s `NewCloudHandler` writes for Cloud Logging, whatever handler the program writes its other logs with.
-Dispatch's default handler writes text and the listener's writes `level` and `msg`, so the lines go through neither; a test in `internal/logging` holds `eventline`'s handler to the same output as `NewCloudHandler`.
+Every line goes through `internal/logging`'s `NewCloudHandler`: one JSON object a line, at INFO, in the form Cloud Logging reads, whatever handler the program writes its other logs with.
+The listener, the intake receiver and the daemon write their other logs with `level` and `msg`, so the lines do not go through the handlers of those logs.
 Each kind of line has one event name and a fixed set of keys, held by one Go type whose constructors build only the states its keys allow, and a test pins each set.
 
 Every line, a mark among them, carries these keys:
@@ -2630,7 +2636,10 @@ The whole count, exact or an upper bound, has these limits, which the report sta
 ## Profile server
 
 `ENVOY_PROFILE_PORT` starts a profile server on a port and a mux of its own, bound on `ENVOY_LISTEN_HOST` (`cmd/listener/profile_server.go`).
-It serves `net/http/pprof`'s index (`/debug/pprof/`, which serves `heap` and the other named profiles), `cmdline`, `profile` (a CPU profile), `symbol` and `trace`, in a server with its own read-header timeout.
+It serves `net/http/pprof`'s index (`/debug/pprof/`, which serves `heap` and the other named profiles), `cmdline`, `profile` (a CPU profile) and `trace`, in a server with its own read-header timeout.
+It answers 404 to `/debug/pprof/symbol`, which the index page still names: that handler reads a request of any size and holds its whole answer in memory.
+Without that route, `go tool pprof` reads each profile in its default format, which carries the function names, and fails on the text format (`?debug=1`) where it has no copy of the program.
+The server reads at most 1 KiB of a request's body, which no route needs: the other handlers read a request's form, and without the limit they hold tens of megabytes of it in memory, and a larger file in the temporary directory, for as long as the profile runs.
 Unset, no profile server starts; `0` binds a port the kernel chooses and logs the address it bound, for a test; a value outside 0 to 65535 refuses the start, naming the setting.
 Neither the API port nor `ENVOY_PROXY_PORT` serves any of these routes: the API mux answers 404 to them.
 The in-cluster listener's profile port is `6060`: a deployment that serves the listener's profiles sets `ENVOY_PROFILE_PORT=6060`; the listener's Deployment in `infra/gcp` (`dispatch_kube.go`) sets no profile port.
