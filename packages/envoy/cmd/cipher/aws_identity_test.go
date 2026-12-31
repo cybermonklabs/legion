@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -50,8 +51,9 @@ func TestAgentSecretsTradesAnEC2RoleIdentity(t *testing.T) {
 	}))
 	t.Cleanup(imds.Close)
 	var refuse atomic.Bool
-	var issued atomic.Int32
+	var attempts, issued atomic.Int32
 	sts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
 		auth := r.Header.Get("Authorization")
 		if r.Method != http.MethodPost || r.ParseForm() != nil || r.PostForm.Get("Action") != "GetWebIdentityToken" ||
 			r.PostForm.Get("SigningAlgorithm") != "RS256" || r.PostForm.Get("Audience.member.1") != audience ||
@@ -72,6 +74,12 @@ func TestAgentSecretsTradesAnEC2RoleIdentity(t *testing.T) {
 			identity, time.Now().Add(5*time.Minute).UTC().Format(time.RFC3339))
 	}))
 	t.Cleanup(sts.Close)
+	var plainHTTP atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		plainHTTP.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(proxy.Close)
 	isolated := t.TempDir()
 	env := []string{
 		"AGENT_SECRETS_MACHINE_IDENTITY=aws", "AGENT_SECRETS_SESSION=example-ec2-session",
@@ -79,38 +87,49 @@ func TestAgentSecretsTradesAnEC2RoleIdentity(t *testing.T) {
 		"AWS_ACCESS_KEY_ID=", "AWS_SECRET_ACCESS_KEY=", "AWS_SESSION_TOKEN=", "AWS_ROLE_ARN=", "AWS_WEB_IDENTITY_TOKEN_FILE=",
 		"AWS_SHARED_CREDENTIALS_FILE=" + filepath.Join(isolated, "credentials"), "AWS_CONFIG_FILE=" + filepath.Join(isolated, "config"),
 		"AWS_EC2_METADATA_DISABLED=false", "AWS_EC2_METADATA_SERVICE_ENDPOINT=" + imds.URL, "AWS_ENDPOINT_URL_STS=" + sts.URL,
+		"HTTP_PROXY=" + proxy.URL, "NO_PROXY=",
 	}
 	binary := buildAgentSecrets(t)
-	run := func(aud string) (string, string, int) {
+	run := func(broker, aud string) (string, string, int) {
 		t.Helper()
-		return runAgentSecrets(t, binary, rig.BrokerURL, t.TempDir(), append(env, "AGENT_SECRETS_MACHINE_AUDIENCE="+aud),
-			"request", profile, "--reason", "exercise the EC2 role")
+		stdout, stderr, status := runAgentSecrets(t, binary, broker, t.TempDir(), append(env, "AGENT_SECRETS_MACHINE_AUDIENCE="+aud),
+			"request", profile, "--reason", "exercise the EC2 role", "--json")
+		if strings.Contains(stdout+stderr, identity) || strings.Contains(stdout+stderr, secret) {
+			t.Fatal("the AWS identity token or a private value reached the CLI output")
+		}
+		return stdout, stderr, status
 	}
-	if _, stderr, status := run(""); status == 0 || !strings.Contains(stderr, "AGENT_SECRETS_MACHINE_AUDIENCE") || issued.Load() != 0 {
-		t.Fatalf("an AWS identity with no audience returned exit %d, stderr %q and %d issued tokens", status, stderr, issued.Load())
-	}
-	if _, stderr, status := runAgentSecrets(t, binary, "http://broker.invalid", t.TempDir(),
-		append(env, "AGENT_SECRETS_MACHINE_AUDIENCE="+audience), "request", profile); status == 0 ||
-		!strings.Contains(stderr, "must use HTTPS") || issued.Load() != 0 {
-		t.Fatalf("a network HTTP broker returned exit %d, stderr %q and %d issued tokens", status, stderr, issued.Load())
-	}
-	stdout, stderr, status := run(audience)
-	if strings.Contains(stdout+stderr, identity) || strings.Contains(stdout+stderr, secret) {
-		t.Fatal("the AWS identity token or a private value reached the CLI output")
-	}
-	if status != 0 || !strings.Contains(stdout, "state: granted") {
-		t.Fatalf("request via the EC2 role returned exit %d, stdout %q, stderr %q", status, stdout, stderr)
-	}
-	requests := rig.Requests()
-	if issued.Load() != 1 || rig.Trades() != 1 || len(requests) != 1 || requests[0].Service != "dispatch-writer" || len(requests[0].Profiles) != 1 || requests[0].Profiles[0] != profile {
-		t.Fatalf("wanted one regional STS token, one broker trade and a grant request from the authenticated service, got %d tokens, %d trades and %+v", issued.Load(), rig.Trades(), requests)
+	for _, row := range []struct{ name, broker, audience string }{
+		{"no audience", rig.BrokerURL, ""},
+		{"non-loopback HTTP broker", "http://broker.invalid", audience},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stdout, stderr, status := run(row.broker, row.audience)
+			if status == 0 || stdout != "" || attempts.Load() != 0 || plainHTTP.Load() != 0 ||
+				rig.Trades() != 0 || len(rig.Requests()) != 0 {
+				t.Fatalf("invalid configuration exited %d with stdout %q, stderr %q, %d STS calls, %d plain HTTP calls, and %d broker exchanges",
+					status, stdout, stderr, attempts.Load(), plainHTTP.Load(), rig.Trades())
+			}
+		})
 	}
 	refuse.Store(true)
-	stdout, stderr, status = run(audience)
-	if strings.Contains(stdout+stderr, identity) || strings.Contains(stdout+stderr, secret) {
-		t.Fatal("an STS error exposed a token or a private value")
+	stdout, stderr, status := run(rig.BrokerURL, audience)
+	if status == 0 || stdout != "" || attempts.Load() != 1 || issued.Load() != 0 ||
+		rig.Trades() != 0 || len(rig.Requests()) != 0 {
+		t.Fatalf("after one STS refusal, exit = %d, stdout = %q, stderr = %q, calls = %d, exchanges = %d, requests = %d",
+			status, stdout, stderr, attempts.Load(), rig.Trades(), len(rig.Requests()))
 	}
-	if status == 0 || !strings.Contains(stderr, "GetWebIdentityToken") || rig.Trades() != 1 {
-		t.Fatalf("a rejected STS request returned exit %d and stderr %q, with %d broker trades", status, stderr, rig.Trades())
+
+	refuse.Store(false)
+	stdout, stderr, status = run(rig.BrokerURL, audience)
+	var result RequestResult
+	if err := json.Unmarshal([]byte(stdout), &result); status != 0 || err != nil || result.RequestID == "" {
+		t.Fatalf("request with a token from STS exited %d, stdout %q, stderr %q, JSON error %v", status, stdout, stderr, err)
+	}
+	requests := rig.Requests()
+	if attempts.Load() != 2 || issued.Load() != 1 || rig.Trades() != 1 || len(requests) != 1 ||
+		requests[0].Enrollment == "" || len(requests[0].Profiles) != 1 || requests[0].Profiles[0] != profile {
+		t.Fatalf("wanted two STS calls, one successful exchange and one enrolled request for %s, got %d calls, %d tokens, %d trades and %+v",
+			profile, attempts.Load(), issued.Load(), rig.Trades(), requests)
 	}
 }

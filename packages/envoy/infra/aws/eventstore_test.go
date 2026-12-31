@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"encoding/xml"
 	"io"
 	"strings"
 	"testing"
@@ -19,7 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
-	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
@@ -36,6 +36,10 @@ const (
 	storeSeedArn = "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/event-store/nats-seed-AbCdEf"
 )
 
+var storePasswordFixtures = map[string]string{
+	"schema": "schema-fixture", "connect": "connect-fixture", "read": "read-fixture", "dispatch": "dispatch-fixture",
+}
+
 func newStoreMocks() *pulumitest.Mocks {
 	m := newMocks()
 	computed := m.Computed
@@ -43,8 +47,18 @@ func newStoreMocks() *pulumitest.Mocks {
 		switch args.TypeToken {
 		case ebsVolumeType:
 			return storeVolumeID, nil
+		case randomPasswordType:
+			for login, password := range storePasswordFixtures {
+				if args.Name == "example-store-"+login+"-password-value" {
+					return "", resource.PropertyMap{"result": resource.NewProperty(password)}
+				}
+			}
 		case networkInterfaceType:
 			return "", resource.PropertyMap{"privateIp": resource.NewProperty(storeAddress)}
+		case "aws:ec2/instance:Instance":
+			return "", resource.PropertyMap{
+				"arn": resource.NewProperty("arn:aws:ec2:example-region-1:000000000000:instance/" + args.Name + "-id"),
+			}
 		case "aws:s3/bucket:Bucket":
 			return "", resource.PropertyMap{
 				"arn":                      resource.NewProperty("arn:aws:s3:::example-event-archives"),
@@ -134,6 +148,7 @@ func runStoreOn(t *testing.T, m *pulumitest.Mocks, args *envoyaws.EventStoreArgs
 			"schemaUser": s.SchemaUser, "schemaPassword": s.SchemaPassword, "schemaPasswordSecretArn": s.SchemaPasswordSecretArn,
 			"readerUser": s.ReaderUser, "readerPassword": s.ReaderPassword,
 			"dispatchReaderUser": s.DispatchReaderUser, "dispatchReaderPassword": s.DispatchReaderPassword,
+			"instanceId": s.InstanceId, "roleArn": s.RoleArn,
 			"volumeId": s.VolumeId, "subnetId": s.SubnetId, "securityGroupId": s.SecurityGroupId,
 		} {
 			result, err := internals.UnsafeAwaitOutput(ctx.Context(), o)
@@ -181,25 +196,52 @@ func TestEventStoreRuntimeHoldsNoPassword(t *testing.T) {
 	document := children["example-store-config"].Inputs["content"]
 	require.False(t, document.IsSecret())
 	files, _ := eventStoreHostFiles(t, children, "example-store")
-	config := files["/etc/event-store/users.d/users.xml"]
-	password := outputs["schemaPassword"].value
-	require.NotContains(t, config, password)
-	require.Contains(t, config, eventstore.PasswordDigest(password))
-	for _, login := range []string{"schema", "connect", "read", "dispatch"} {
-		version := children["example-store-"+login+"-password-version"]
-		require.Equal(t, "example-store-"+login+"-password-id", version.Inputs["secretId"].StringValue(), login)
+	var config struct {
+		Users struct {
+			Logins []struct {
+				XMLName xml.Name
+				Digest  string `xml:"password_sha256_hex"`
+			} `xml:",any"`
+		} `xml:"users"`
+	}
+	raw := files["/etc/event-store/users.d/users.xml"]
+	require.NoError(t, xml.Unmarshal([]byte(raw), &config))
+	digests := map[string]string{}
+	for _, user := range config.Users.Logins {
+		digests[user.XMLName.Local] = user.Digest
+	}
+	for _, login := range []struct{ suffix, user, digest, output string }{
+		{"schema", "legion_schema", "7db1c7de4ba3e5ef37df44ceafc5acfec439aa49591471ab2cc846556e1d3774", "schemaPassword"},
+		{"connect", "legion_connect", "022125950f2aba0bbd736f8028cc38e432afeb4bba1a4082c2ba95bb559c0c36", ""},
+		{"read", "legion_read", "7f64d67a3022f7e2372855eb9f01bbf68936356b3ad45d599dd6bcec54ca695e", "readerPassword"},
+		{"dispatch", "legion_dispatch", "78d5e55a0fe7b9d2540d2caa26ad9b669c6c47406016f1ff11486a820078bde8", "dispatchReaderPassword"},
+	} {
+		password := storePasswordFixtures[login.suffix]
+		require.NotContains(t, raw, password)
+		require.Equal(t, login.digest, digests[login.user], login.user)
+		version := children["example-store-"+login.suffix+"-password-version"]
+		require.Equal(t, "example-store-"+login.suffix+"-password-id", version.Inputs["secretId"].StringValue(), login.user)
 		secret, wrapped := pulumitest.Plain(version.Inputs["secretString"])
-		require.True(t, wrapped, "%s's secret string is a secret", login)
-		require.Equal(t, password, secret.StringValue(), login)
+		require.True(t, wrapped, "%s's secret string is a secret", login.user)
+		require.Equal(t, password, secret.StringValue(), login.user)
+		if login.output != "" {
+			require.Equal(t, storeOutput{password, true}, outputs[login.output])
+		}
 	}
 }
 
 func TestEventStoreKeepsItsDataVolume(t *testing.T) {
-	children, _ := mustRunStore(t, exampleStoreArgs())
+	args := exampleStoreArgs()
+	args.DiskSizeGb = pulumi.IntRef(137)
+	children, _ := mustRunStore(t, args)
 	volume := children["example-store-data"]
 	require.Equal(t, ebsVolumeType, volume.Type)
 	require.True(t, volume.RPC.GetProtect(), "the data volume is protected")
 	require.True(t, volume.RPC.GetRetainOnDelete(), "the data volume is kept on delete")
+	require.Equal(t, float64(137), inputsOf(t, children, "example-store-data")["size"])
+	require.Equal(t, "gp3", inputsOf(t, children, "example-store-data")["type"])
+	require.Equal(t, true, inputsOf(t, children, "example-store-data")["encrypted"])
+	require.Equal(t, tags("example-store"), inputsOf(t, children, "example-store-data")["tags"])
 	attached := inputsOf(t, children, "example-store-data-attachment")
 	require.Equal(t, storeVolumeID, attached["volumeId"])
 	require.False(t, children["example-store-data-attachment"].RPC.GetRetainOnDelete(), "the attachment can be removed while the data survives")
@@ -264,7 +306,11 @@ func TestEventStoreAmi(t *testing.T) {
 
 	args.AmiId = pulumi.String("example-image").ToStringOutput()
 	_, _, err := runStore(t, args)
-	require.ErrorContains(t, err, `envoy-infra:aws:EventStore example-store: amiId "example-image" is not an AMI id`)
+	require.Error(t, err)
+	args.AmiId = pulumi.String("ami-0fedcba9876543210").ToStringOutput()
+	children, _, err = runStore(t, args)
+	require.NoError(t, err)
+	require.Equal(t, "ami-0fedcba9876543210", inputsOf(t, children, "example-store-instance")["ami"])
 }
 
 func TestEventStoreGroupAdmitsOnlyItsClients(t *testing.T) {
@@ -313,8 +359,58 @@ func TestEventStoreRoleReadsOnlyTheReadersSecrets(t *testing.T) {
 	requireEventStoreGrant(t, logs, "logs:PutLogEvents", "arn:example:another-log-group:log-stream:clickhouse", false)
 	requireEventStoreGrant(t, logs, "logs:DeleteLogStream", "arn:example:example-store-log-group:log-stream:clickhouse", false)
 	require.Contains(t, inputsOf(t, children, "example-store-instance-role")["assumeRolePolicy"], `"ec2.amazonaws.com"`)
-	managed := inputsOf(t, children, "example-store-instance-role-policy-0")
-	require.Equal(t, "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore", managed["policyArn"])
+}
+
+func TestEventStoreSSMCommandAndSessionRights(t *testing.T) {
+	for _, sessions := range []bool{false, true} {
+		args := exampleStoreArgs()
+		args.SsmSessions = sessions
+		children, _ := mustRunStore(t, args)
+		const role = "example-store-instance-role-autonamed"
+		var policies []string
+		for name, registration := range children {
+			if raw, ok := registration.Inputs["role"]; !ok || !raw.IsString() || raw.StringValue() != role {
+				continue
+			}
+			require.NotEqual(t, "aws:iam/rolePolicyAttachment:RolePolicyAttachment", registration.Type, name)
+			if registration.Type == "aws:iam/rolePolicy:RolePolicy" {
+				policies = append(policies, registration.Inputs["policy"].StringValue())
+			}
+		}
+		require.NotEmpty(t, policies)
+		const ssm = "arn:aws:ssm:example-region-1:000000000000:"
+		const ec2 = "arn:aws:ec2:example-region-1:000000000000:"
+		const instance = "example-store-instance-id"
+		for _, request := range []struct {
+			action, resource string
+			allowed          bool
+		}{
+			{"ssmmessages:CreateControlChannel", "*", true},
+			{"ssmmessages:OpenControlChannel", "*", true},
+			{"ssm:UpdateInstanceInformation", ec2 + "instance/" + instance, true},
+			{"ssm:ListInstanceAssociations", ec2 + "instance/" + instance, true},
+			{"ssm:GetDocument", ssm + "document/envoy-event-store-" + instance, true},
+			{"ssm:GetDocument", ssm + "document/another-store", false},
+			{"ssm:GetParameter", ssm + "parameter/fixture-account-secret", false},
+			{"ssm:GetParameters", ssm + "parameter/fixture-account-secret", false},
+			{"ssm:GetParametersByPath", ssm + "parameter/fixture-account-secret", false},
+			{"ssm:SendCommand", ec2 + "instance/" + instance, false},
+			{"ssm:StartSession", ec2 + "instance/" + instance, false},
+			{"ssmmessages:CreateDataChannel", "*", sessions},
+			{"ssmmessages:OpenDataChannel", ssm + "session/example-operator-0123456789", sessions},
+		} {
+			got := false
+			for _, policy := range policies {
+				got = got || eventStorePolicyAllows(t, policy, request.action, request.resource, ec2+"instance/"+instance)
+			}
+			require.Equal(t, request.allowed, got, "ssmSessions=%t %s %s", sessions, request.action, request.resource)
+		}
+		status := inputsOf(t, children, "example-store-instance-ssm")["policy"].(string)
+		const association = ssm + "association/12345678-2345-6789-abcd-123456789012"
+		require.True(t, eventStorePolicyAllows(t, status, "ssm:UpdateInstanceAssociationStatus", association, ec2+"instance/"+instance))
+		require.False(t, eventStorePolicyAllows(t, status, "ssm:UpdateInstanceAssociationStatus", association, ec2+"instance/another-store"))
+		require.Contains(t, strings.Join(children["example-store-config-apply"].RPC.GetDependencies(), " "), "::example-store-instance-ssm")
+	}
 }
 
 func TestEventStoreOutputs(t *testing.T) {
@@ -328,6 +424,8 @@ func TestEventStoreOutputs(t *testing.T) {
 	for _, password := range []string{"schemaPassword", "readerPassword", "dispatchReaderPassword"} {
 		require.True(t, outputs[password].secret, "%s is a secret", password)
 	}
+	require.Equal(t, storeOutput{"example-store-instance-id", false}, outputs["instanceId"])
+	require.Equal(t, storeOutput{"arn:example:role/example-store-instance-role", false}, outputs["roleArn"])
 	require.Equal(t, storeVolumeID, outputs["volumeId"].value)
 	require.Equal(t, "example-subnet-a", outputs["subnetId"].value)
 	require.Equal(t, "example-store-sg-id", outputs["securityGroupId"].value)

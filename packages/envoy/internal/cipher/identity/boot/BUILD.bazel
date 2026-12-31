@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags cipher_no_aws
 
@@ -65,4 +65,20 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
+)
+
+# keep
+go_test_part(
+    name = "boot_no_aws_test",
+    of = "boot_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestBuildWithoutAWSIgnoresItsSettingsAndRefusesItsAccounts",
+            "TestConfigKindsAreRegistered",
+        ]),
+    ],
+    env = {"CIPHER_BOOT_EXPECT_NO_AWS": "1"},
+    gotags = ["cipher_no_aws"],
+    services = [],
 )

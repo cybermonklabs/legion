@@ -23,11 +23,11 @@ func TestBackupUsersXMLHoldsTheLoginAndItsProfile(t *testing.T) {
 	document := eventstore.BackupUsersXML("backupPassword0", testBackupURL)
 	require.NotContains(t, document, "backupPassword0", "the file holds no password")
 	root := parseXML(t, document)
-	profile := child(t, root, "profiles", eventstore.BackupProfile)
+	profile := child(t, root, "profiles", "legion_backup")
 	require.Equal(t, "1", child(t, profile, "s3_allow_server_credentials_in_user_queries").Text)
-	user := child(t, root, "users", eventstore.BackupUser)
-	require.Equal(t, eventstore.PasswordDigest("backupPassword0"), child(t, user, "password_sha256_hex").Text)
-	require.Equal(t, eventstore.BackupProfile, child(t, user, "profile").Text)
+	user := child(t, root, "users", "legion_backup")
+	require.Equal(t, "ec313ba475a94c3afef9ae6a5bf4d342cbe888dd1f57c52b7ae712cd9ffa5553", child(t, user, "password_sha256_hex").Text)
+	require.Equal(t, "legion_backup", child(t, user, "profile").Text)
 }
 
 func TestTheBackupLoginWritesUnderThePrefixAlone(t *testing.T) {

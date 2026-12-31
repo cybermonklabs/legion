@@ -23,7 +23,7 @@ Use an explicit `aws` provider and an explicit `command` provider, and pin `imag
 - The component creates Aurora when `existingDatabase` is unset.
   To use an existing cluster, supply its native Relational Database Service (RDS) writer `endpoint`, `masterSecretArn`, `masterUsername`, `securityGroupId` and `clusterResourceId`.
   The bootstrap uses the master login, then the broker and dump task use Identity and Access Management (IAM) authentication as `agent_secrets_broker` and `agent_secrets_backup`.
-  Set `databaseClientImage` to the digest of a PostgreSQL client image that supports the server's major version.
+  Set `databaseClientImage` to the digest of a PostgreSQL client image for the bootstrap. The dump task uses the component's pinned PostgreSQL image.
 
 Keep the existing Pulumi component name, `namePrefix`, `iamPath` and provider registration during an upgrade.
 The `adopt` option supplies aliases for a stack that previously registered the same children without a component parent.
@@ -70,6 +70,16 @@ The task refreshes the file `BROKER_PROJECT_ACCESS_TOKEN_FILE` names, and the br
 For listener notices, set `envoyUrl` and a separate `envoyAudience` and allow the same role on the listener.
 The task independently refreshes `BROKER_ENVOY_ACCOUNT_TOKEN_FILE`. [Broker API and runtime settings](../../../../docs/site/src/content/docs/broker/operate.md#what-it-depends-on)
 
+The broker and Dispatch start serving while their token writers make the first request to AWS Security Token Service (STS).
+While a token is missing or expired, calls that require that identity can fail until the writer refreshes the file.
+The broker's project-access checks and listener notices and Dispatch's calls through Airlock use these files.
+ECS application health checks and the usual API routes have no dependency on token freshness.
+The writers retry STS failures and replace the files atomically, so a later call can succeed without a task restart.
+The broker still waits for its required profiles, certificate and seed files, and Dispatch checks its certificate bundle before starting.
+`RoleTokenFresh` reports `0` for a task with a missing or expired role token, and `1` when every configured file holds a current token.
+It appears in the component's `metricNamespace` with its `Environment` dimension.
+Read the `role-token-monitor` stream and the corresponding writer streams when the broker's `outbound-role-token-stale` or Dispatch's `airlock-token-stale` alarm opens.
+
 ## NATS authorization
 
 Set `nats.urls`, the three Secrets Manager ARNs `nats.seedSecretArn`, `nats.issuerSeedSecretArn`, `nats.xkeySeedSecretArn`, and both nonempty lists `nats.legionProjects` and `nats.listenerMachineIds`.
@@ -77,6 +87,8 @@ The secret values are the raw NKey seeds of the callout user, the account issuer
 Configure the hub with the matching public keys.
 Each broker task reads the seeds into files and uses a read-only mount.
 The input accepts the secret ARNs, and the broker process receives the file paths.
+For every broker file input, provide the complete Secrets Manager ARN, including the partition, region, 12-digit account and six-character suffix AWS appends to the secret name.
+The name can include paths and the characters `_`, `+`, `=`, `.`, `@` and `-`.
 
 Give `nats.services` one entry per service grant.
 For example, `listener/envoy-main/*=arn:aws:iam::123456789012:role/agents/workloads/listener` grants the specified listener role its listener permissions and requires `envoy-main` in `nats.listenerMachineIds`.
@@ -95,9 +107,13 @@ The broker API's Application Load Balancer (ALB) checks `/healthz` separately on
 
 Dispatch verifies the NLB hostname against its AWS Certificate Manager (ACM) endpoint certificate before sending CONNECT.
 Inside the tunnel it verifies the leaf that the broker signs for the upstream hostname.
-For a sandbox, use a trial CA to sign the NLB's endpoint certificate, import that endpoint certificate into ACM, and give the CA's certificate to both components.
-If the two chains have different roots, give Dispatch a separate certificate-only Secrets Manager entry containing both roots and use its ARN as `airlock.caCertificateSecretArn`.
-The broker's own certificate entry holds its signing chain in order, ending at its root.
+If the two chains share a root, use that root for both components.
+If they use different roots, set the broker's optional `airlock.releaseRootsSecretArn` to a certificate-only PEM secret containing the NLB endpoint's CA root.
+The broker appends those roots to the signing root in each grant, so grant recipients can verify the proxy's outer TLS connection and the broker-signed leaf inside the tunnel.
+The broker refuses a release roots file that contains a private key or a PEM certificate that cannot act as a CA.
+The broker's signing certificate entry still holds its signing chain in order, ending at its root.
+For Dispatch provide a separate certificate-only secret containing both roots as `airlock.caCertificateSecretArn`.
+During a root rotation, include the current and next roots in each affected trust bundle before switching certificates.
 Use a certificate trusted by Dispatch's system trust store for the broker API ALB.
 After rotating a stored file, replace the tasks that load it at startup. [Airlock configuration and profile policies](../../../../docs/site/src/content/docs/broker/operate.md#network-and-trust)
 
@@ -180,7 +196,7 @@ For the same Dispatch task group, let a single component manage that ingress rul
 | Broker task security group | TCP ingress on 13381 from the NLB group. API ingress on 13380 comes from the ALB group. |
 | Dispatch ECS task role | Mints the AWS identity token for the broker's configured audience. The broker binds that exact role to `dispatch-writer`, and each profile determines the granted upstream requests. |
 | Dispatch ECS execution role | Reads the certificate-only secret. With `airlock.caCertificateKmsKeyArn` it can call `kms:Decrypt` on that key through `secretsmanager.<region>.amazonaws.com` with `kms:EncryptionContext:SecretARN` equal to the exact certificate secret ARN. Omit the key input for `aws/secretsmanager`. |
-| Broker ECS task role | Reads the profiles and signing files. `fileKmsKeyArns` authorizes their decrypt through regional Secrets Manager with the file secret ARNs as the allowed encryption contexts. |
+| Broker ECS task role | Reads the profiles, signing files and any release roots secret. `fileKmsKeyArns` authorizes their decrypt through regional Secrets Manager with the exact file secret ARNs as the allowed encryption contexts. |
 
 The customer-managed key's policy and the relevant workload boundaries must permit these identity policies.
 Keep the signing key and profiles outside Dispatch's secret grants. [AWS Secrets Manager encryption contexts](https://docs.aws.amazon.com/secretsmanager/latest/userguide/security-encryption.html#security-encryption-encryption-context)
@@ -202,6 +218,8 @@ Keep the signing key and profiles outside Dispatch's secret grants. [AWS Secrets
 2. Use Dispatch's Airlock client to request a profile for a trial-only upstream and check that the upstream receives the substituted credential.
    Repeat with a route outside the profile and with a different AWS role on the same network.
    Record the success and refusals without logging credential values.
+   In the split-root case, use an Airlock grant in direct proxy mode with an application that verifies HTTPS through the proxy.
+   Check that it reaches the upstream with both roots, then issue a grant without the endpoint root and confirm the connection stops at TLS before CONNECT.
 3. For the certificate key, test decrypt through Secrets Manager for the exact certificate ARN.
    Repeat with another secret under that key and with the `kms:ViaService` context omitted, using AWS Identity and Access Management (IAM) policy simulation for those two cases.
    In the disposable stack, withdraw only Dispatch's execution-role decrypt permission and start a new Dispatch task.
@@ -233,10 +251,11 @@ The `metricNamespace` and `environment` identify the new time series.
 | --- | --- |
 | `unservable-secrets` and existing `policy-refused` | Make a trial secret with a valid value but an invalid required owner or tier tag. Check the old transition log alarm and the new gauge alarm while the secret remains unservable. Fix the tag and observe recovery. |
 | `refusal-rate` | Send at least five refused calls per minute for three consecutive minutes to the API or Airlock. Use signed trial calls for a missing secret or account, and confirm an occasional single refusal does not alert. |
-| `stale-policy` | In the trial, deny the full secret namespace refresh while PostgreSQL still answers. Keep reading until every replica's policy age reaches 600 seconds, then hold the condition for three periods. Restore the grant and observe a fresh policy on at least one replica. Missing samples also alert. |
+| `stale-policy` | In a disposable trial, deny one replica's secret namespace refresh while it can still reach PostgreSQL. The alarm opens after a reporting replica stays at or above 600 seconds of policy age for three periods, even while another is fresh. It clears when every reporting replica is fresh. Missing samples also alert. |
 | `broker-unavailable` | Scale the trial service to zero for 15 minutes and observe the alarm and its recovery after restoring the desired count. In Tailnet mode the existing `no-running-task` alarm should also fire when enabled. |
 | Existing `broker-unhealthy-targets` and `broker-no-healthy-targets` | Take readiness away from a registered trial target and observe the first alarm. Take away every healthy target, or remove all registrations, and observe the second. Returning a ready task should clear both. |
 | `broker-5xx` | During a controlled dependency failure, make a request return 5xx while `/healthz` still answers. In load-balanced mode observe the target group's 5xx alarm. In Tailnet mode observe the broker's `FailedRequests` alarm. Restore the dependency and confirm the alarm clears. |
+| `outbound-role-token-stale` | In a disposable deployment with outbound role tokens, deny `sts:GetWebIdentityToken` long enough that a file expires and three periods breach. Check that the task remains available for its usual routes while the outbound call fails. Restore the grant and retry through the same running task. |
 | Existing `backup-dump-absent` | Verify one backup object can be restored to an isolated PostgreSQL database. To drive the alarm, suppress dump uploads for a full alarm window and then restore the schedule. The Aurora capacity alarm measures database use independently of the backup. |
 | Existing Aurora `acu-saturated` | On the disposable Aurora cluster, run a sustained test workload until the AWS/RDS `ACUUtilization` metric is at or above 90 percent for three of four 15-minute periods. Stop the workload and confirm the capacity alarm clears. |
 

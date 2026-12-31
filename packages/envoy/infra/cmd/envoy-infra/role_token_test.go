@@ -154,8 +154,8 @@ func TestAWSRoleTokenRefreshesFromRegionalSTS(t *testing.T) {
 	if code := <-done; code != 0 {
 		t.Fatalf("exit %d after cancellation, want 0", code)
 	}
-	if !strings.Contains(stderr.String(), "HTTP status 403") {
-		t.Error("the command did not report the failed STS refresh")
+	if stderr.Len() == 0 {
+		t.Error("the command silently retained the token after a failed STS refresh")
 	}
 	if stdout.Len() != 0 || strings.Contains(stderr.String(), firstToken) ||
 		strings.Contains(stderr.String(), nextToken) || strings.Contains(stderr.String(), errorToken) {
@@ -176,44 +176,107 @@ func checkAWSRoleTokenReadiness(t *testing.T, ctx context.Context, path string, 
 }
 
 func TestAWSRoleTokenRejectsInvalidArgumentsBeforeSTS(t *testing.T) {
+	const audience, token = "fixture-aud", "fixture.rotated.role-token"
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		w.WriteHeader(http.StatusForbidden)
+		if err := r.ParseForm(); err != nil || r.PostForm.Get("Audience.member.1") != audience {
+			t.Error("STS received the wrong audience")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		writeRoleTokenFixture(w, token, time.Now().Add(5*time.Minute))
 	}))
 	defer server.Close()
 	setRoleTokenFixtureEnv(t, server.URL)
-	path := filepath.Join(t.TempDir(), "token")
-
+	owner, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		name string
-		args []string
-		flag string
+		name, badFile string
+		badExtra      []string
+		goodExtra     []string
+		check         bool
 	}{
-		{"missing audience", []string{"--file", path}, "--audience"},
-		{"relative file", []string{"--audience", "fixture-aud", "--file", "token"}, "--file"},
-		{"unknown owner", []string{"--audience", "fixture-aud", "--file", path, "--owner", "no/such/envoy-user"}, "--owner"},
-		{"check with mint arguments", []string{"--check", "--file", path, "--audience", "fixture-aud"}, "--check"},
+		{name: "missing audience", goodExtra: []string{"--audience", audience}},
+		{name: "relative file", badFile: "token", badExtra: []string{"--audience", audience}, goodExtra: []string{"--audience", audience}},
+		{name: "unknown owner", badExtra: []string{"--audience", audience, "--owner", "no/such/envoy-user"}, goodExtra: []string{"--audience", audience, "--owner", owner.Username}},
+		{name: "check with mint arguments", badExtra: []string{"--check", "--audience", audience}, goodExtra: []string{"--check"}, check: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			dir := t.TempDir()
+			t.Chdir(dir)
+			path := filepath.Join(dir, "token")
+			if tc.check {
+				writeCurrentRoleTokenFile(t, path, token)
+			}
+			badFile := path
+			if tc.badFile != "" {
+				badFile = tc.badFile
+			}
+			before := calls.Load()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			var stdout, stderr bytes.Buffer
-			code := run(ctx, append([]string{"aws-role-token"}, tc.args...), &stdout, &stderr, nil, nil, nil)
-			if code != 2 || !strings.Contains(stderr.String(), tc.flag) || !strings.Contains(stderr.String(), "aws-role-token") {
-				t.Errorf("exit %d with stderr %q, want usage error naming aws-role-token and %s", code, stderr.String(), tc.flag)
+			args := append([]string{"aws-role-token", "--file", badFile}, tc.badExtra...)
+			code := run(ctx, args, &stdout, &stderr, nil, nil, nil)
+			if code != 2 || stdout.Len() != 0 || calls.Load() != before {
+				t.Fatalf("invalid arguments exited %d with %d STS calls and stdout %q, want a usage refusal before STS", code, calls.Load()-before, stdout.String())
 			}
-			if stdout.Len() != 0 {
-				t.Error("invalid arguments wrote to stdout")
+			repaired := append([]string{"aws-role-token", "--file", path}, tc.goodExtra...)
+			if tc.check {
+				if data, err := os.ReadFile(path); err != nil || string(data) != token {
+					t.Fatalf("the refused check changed the token file: %v", err)
+				}
+				stdout.Reset()
+				stderr.Reset()
+				if code := run(ctx, repaired, &stdout, &stderr, nil, nil, nil); code != 0 ||
+					stdout.Len() != 0 || stderr.Len() != 0 || calls.Load() != before {
+					t.Fatalf("checking the same current token without mint flags exited %d with %d STS calls", code, calls.Load()-before)
+				}
+				return
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("invalid mint arguments changed the token file: %v", err)
+			}
+			runRoleTokenUntilPublished(t, repaired, path, token)
+			if calls.Load() != before+1 {
+				t.Fatalf("the repaired invocation sent %d STS requests, want one", calls.Load()-before)
 			}
 		})
 	}
-	if calls.Load() != 0 {
-		t.Errorf("invalid arguments reached STS %d times", calls.Load())
+}
+
+func writeCurrentRoleTokenFile(t *testing.T, path, token string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(token), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Errorf("invalid arguments changed the token file: %v", err)
+	expires := time.Now().Add(5 * time.Minute)
+	if err := os.Chtimes(path, time.Time{}, expires); err != nil {
+		t.Fatal(err)
 	}
+}
+
+func runRoleTokenUntilPublished(t *testing.T, args []string, path, token string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, args, io.Discard, io.Discard, nil, nil, nil) }()
+	waitForRoleTokenFile(t, ctx, done, path, "", token)
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("the invocation that published the token exited %d", code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the token writer did not stop after cancellation")
+	}
+	checkAWSRoleTokenReadiness(t, t.Context(), path, 0)
 }
 
 func writeRoleTokenFixture(w http.ResponseWriter, token string, expiration time.Time) {

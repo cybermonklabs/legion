@@ -65,14 +65,15 @@ test -n "$trial_channel"
 
 The cluster configuration enables Workload Identity Federation, network policy enforcement, workload logging and managed Prometheus collection.
 For an existing cluster, enable these features and ensure the Kubernetes provider points at that cluster.
-Use the GKE Secret Manager add-on if the broker mounts an OpenID Connect (OIDC) client secret or a numbered version of the exchange accounts file.
+Use the GKE Secret Manager add-on if the broker mounts an OpenID Connect (OIDC) client secret, an exchange accounts file or NATS authorization callout seeds.
 For a component-owned Cloud SQL instance, use a VPC with Private Services Access reachable from the cluster.
 The pod can reach the Cloud SQL private address on TCP 3307 and the Google APIs on TCP 443.
 
 For pod TLS, set `podTlsImage` to an NGINX image pinned by digest and allow only the intended front-door sources in `ingressNamespace` or `ingressCidrs`.
 The TLS sidecar replaces `X-Forwarded-For` with its observed source address.
 Use a front door that preserves TCP source addresses if the sidecar must see the original client's address.
-In Ingress mode, set `runtimeEnvironment.BROKER_TRUSTED_PROXY_HEADER` only when the ingress controller overwrites the header or appends its trusted source as the last entry, and restrict access to the broker's HTTP port to that controller.
+In Ingress mode, set `runtimeEnvironment.BROKER_TRUSTED_PROXY_HEADER` to `X-Forwarded-For` only when the ingress controller overwrites the header or appends its trusted source as the last entry.
+When you set it, `ingressNamespace` is the only allowed peer for the broker's HTTP port, so dedicate that namespace to the controller and restrict who can deploy in it.
 
 A fresh secret store gets a global KMS key. The component grants the Secret Manager service agent the right to encrypt and decrypt with it. The broker gets metadata viewer for discovery and payload access only under `secretPrefix`. Agent secrets use automatic replication with the component's `keyName` and the metadata described in [Operating the broker](../../../../docs/site/src/content/docs/broker/operate.md). For a referenced key, preserve its grant to the Secret Manager service agent.
 
@@ -80,7 +81,10 @@ Configure `signIn` with an OpenID Connect issuer, OAuth client ID, Workspace dom
 
 ## Declare the broker
 
-This Pulumi YAML program uses an existing Kubernetes namespace with a TLS Secret. Replace each configuration value with the address or ID in the intended stack. If cert-manager owns the certificate, add `certificateIssuer` with the name of the ClusterIssuer. The component creates the Certificate and waits for it to become ready.
+This Pulumi YAML program uses an existing Kubernetes namespace with a TLS Secret. Replace each configuration value with the address or ID in the intended stack.
+To have the component create and wait for a cert-manager Certificate, set `certificateIssuer` to the issuer's name.
+The default `certificateIssuerKind` is `ClusterIssuer`. For an `Issuer`, create it in the broker's namespace.
+Set `certificatePrivateKeyRotationPolicy` to `Always` when the certificate must rotate its key on renewal, and `certificateRevisionHistoryLimit` to keep the desired number of CertificateRequests.
 
 ```yaml
 name: broker-trial
@@ -229,11 +233,23 @@ Set `airlock.profiles` to a Cipher profiles document and `airlock.proxyUrl` to t
 
 Supply `airlock.caCertificate` and the name of a Kubernetes TLS Secret in `airlock.existingCaSecret`, or supply `airlock.caPrivateKey` as a Pulumi secret to make the TLS Secret. The broker mounts its certificate and key. The `caConfigMapName` output identifies a ConfigMap containing `ca.crt` for Dispatch. Set `airlock.caConfigNamespace` to Dispatch's namespace when it differs. Configure Dispatch's `brokerUrl`, `brokerProxyUrl` and `brokerCaConfigMap` from the same hostname, proxy address and ConfigMap name, and have the Dispatch resource depend on the broker in a shared stack. `caCertificate` is the public trust root.
 
-Use `runtimeEnvironment` for `BROKER_SECRETS_SECOND_PREFIX`, `BROKER_TRUSTED_PROXY_HEADER` in Ingress mode, and `BROKER_SIGNIN_SESSION_SECONDS` and `BROKER_SIGNIN_WORKSPACE_DOMAINS` when `signIn` is configured.
-An additional secret prefix still needs a corresponding Secret Manager grant.
-Configure callers, services, issuers and Dispatch project access through the component's typed inputs.
-Use `secretMounts` to mount a file from an existing Kubernetes Secret and give its volume `name`, `secretName` and `path` under `/var/run/secrets/`.
+Use `runtimeEnvironment` for out-of-component policy settings that the broker accepts. These include GitHub workflow exchange and issue creation, Google VM exchange, person pod and roster rules, service-account minting, session transfers, GitHub App field rules, the Slack KMS key, and private Airlock upstreams.
+Keep caller identities, Kubernetes services and projected token audiences in their typed inputs. The `runtimeEnvironment` map accepts `BROKER_SIGNIN_DEVICE_AUDIENCE`, `BROKER_SIGNIN_SESSION_SECONDS` and `BROKER_SIGNIN_WORKSPACE_DOMAINS` when `signIn` is configured.
+`BROKER_SECRETS_SECOND_PREFIX` requires a separate Secret Manager grant. Provision directory, impersonation, KMS, cluster API and private upstream access for integrations that use those services.
+Set `BROKER_AZURE_LOGIN_SECRET` to the broker secret name that releases an Azure workload identity token. The component projects a token for Azure's federated exchange audience, and the Azure application must trust this Kubernetes ServiceAccount and issuer.
+For an image that implements the optional GitHub write check, set `gitHubWriteCheck.rulesSecretName` to an existing Kubernetes Secret with a `gitleaks.toml` entry and configure Airlock. The broker pod stages this file in a memory volume with owner-only read access. The option supplies the policy file and the executable path to the image's hook.
+Set `gitHubWriteCheck.rulesSecretVersion` to the Secret's `metadata.resourceVersion` and apply when its owner rotates the rules so the pod restages the file.
+Use `secretMounts` to mount an existing Kubernetes Secret with its own volume `name`, `secretName` and a non-overlapping `path` under `/var/run/secrets/`.
 Set `probeCaConfigMap` to the name of a ConfigMap containing `ca.crt` in the broker namespace when the HTTPS probe needs a private trust root.
+
+### NATS authorization callout
+
+Set `nats.urls` to one or more NATS hub addresses. Specify the three Secret Manager versions with `nats.seedVersion`, `nats.issuerSeedVersion` and `nats.xkeySeedVersion`.
+The GKE Secret Manager CSI driver mounts them as files. The component can grant the broker access to those specific secrets, or an existing grant owner can retain the grants with `existingWorkloadGrants`.
+Each seed accepts a numbered version or `latest`. A change to the configured version rolls the pods. If the contents behind `latest` rotate, restart the broker after the new versions are available.
+Set `settings.nats.legionProjects`, `settings.nats.listenerMachineIds`, accepted token audiences and `settings.nats.services` to match the hub's authorization policy. Each service grant uses the broker's existing callout entry format.
+For a hub in the same cluster, add an `egressPeers` rule with `peer.namespace`, `peer.podLabels` and the hub's exact TCP `ports`.
+The same form admits specific private upstream pods. When the cluster uses a node-local DNS address, add its range to `dnsCidrs`.
 
 ## Exercise the deployment
 
@@ -341,7 +357,7 @@ gcloud sql instances create "$restore_instance" --project "$trial_project" --reg
 ```
 
 Cloud SQL reports the outcome of the scheduled backup window in its System Event audit log.
-For a component-owned instance, one alert watches failed or skipped windows.
+One alert watches failed or skipped backup windows.
 A second alert checks for a successful automated backup in the last 24 hours, starting five hours after `database.backupStartTime` and ending at the next window's start.
 It treats even a previously empty success series as missing.
 For the live control, disable automated backups on the disposable source instance after recording a successful window.
@@ -355,7 +371,7 @@ gcloud sql instances patch "$source_instance" --project "$trial_project" \
 
 After the expected incident, reapply the trial's Pulumi configuration with `pulumi up --refresh` to restore its original backup schedule and point-in-time recovery.
 When `database.project` differs from `project`, add the database project to the broker project's Cloud Monitoring metrics scope before deploying.
-The owner of a referenced instance supplies its backup policy and monitoring. [Cloud Monitoring metrics scopes](https://docs.cloud.google.com/monitoring/settings#concept-scope)
+For a referenced instance, set `database.backupStartTime` to its existing backup schedule in UTC to enable both alerts. The instance owner continues to manage the backups. [Cloud Monitoring metrics scopes](https://docs.cloud.google.com/monitoring/settings#concept-scope)
 
 After the backup window, look for `STATUS_SUCCEEDED` and a backup start time after the enrollment. Match the start time and instance to an automated backup in the list. [Cloud SQL automated backup audit logs](https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/view-audit-logs-for-automated-backups)
 
@@ -421,7 +437,7 @@ gcloud sql instances delete "$restore_instance" --project "$trial_project"
 If you created a human-approval fixture or a sign-in Secret Manager entry for this trial, delete each by its exact ID as well.
 Delete the trial web OAuth client in Google Cloud and remove its local downloaded credential file.
 For each protected child of the trial broker, use its exact URN from `pulumi stack --show-urns` in `pulumi state unprotect "$trial_resource_urn"`.
-That list includes the Cloud SQL instance, database, login, generated password, Kubernetes ServiceAccount, KMS key and key ring, and the Airlock CA Secret if the component created it.
+That list includes the Cloud SQL instance, database, login, generated password, Kubernetes ServiceAccount and managed namespace, KMS key and key ring, the Secret Manager agent's grant on the key, and the Airlock CA Secret if the component created it.
 Preview the destroy and confirm it targets only the trial.
 Delete the namespace after the stack so the provider can still read and remove namespaced children.
 
@@ -448,7 +464,7 @@ gcloud iam service-accounts delete "$trial_node_email" --project "$trial_project
 Service Networking can retain the producer-side connection for a period after Cloud SQL deletion.
 If the peering deletion reports resources still in use, verify that both SQL instances are gone and wait for Google to release the connection before deleting the network.
 Record what remains using the IDs and names saved before the destroy.
-The component retains the Cloud KMS key and key ring.
+The component retains the Cloud KMS key, its key ring and the Secret Manager service agent's grant on the key. It retains a component-owned namespace as well.
 List their versions and, when retiring a key used only for this trial, schedule destruction of those versions by exact ID.
 
 ```sh
@@ -469,9 +485,9 @@ gcloud kms keys versions destroy "$trial_key_version" --location global --keyrin
 Export the source checkpoint without revealing secrets. Keep the source Pulumi project, stack and providers when testing the change in a copy of that checkpoint. For each child the component will own, supply its previous root-level logical name or full Pulumi URN in `adopt`. Use the full URN when the old resource had a component parent. Separately set the existing physical names and the settings that identify the resource at the cloud provider. Keep external Cloud SQL instances, certificate publishers, ingress routes and bootstrap grants in their owning programs.
 
 Use `names` for physical Kubernetes names.
-The keys include `serviceAccount`, `deployment`, `service`, `ingress`, `ingressPolicy`, `egressPolicy`, `availabilityBudget`, `certificate`, `tlsConfig`, `databaseSecret`, `signInClass`, `exchangeAccountsClass`, `airlockProfiles`, `airlockCA`, `airlockPublicCA`, `probe` and `podMonitoring`.
-The same keys identify child aliases.
-Other child alias keys include `namespace`, `databaseInstance`, `database`, `databaseUser`, `databasePassword`, `keyRing`, `key`, `secretManagerAgent`, `secretManagerKeyGrant`, `secretViewer`, `secretAccessor`, `signInGrant`, `exchangeAccountsGrant` and `sqlClient`.
+The keys include `serviceAccount`, `deployment`, `service`, `ingress`, `ingressPolicy`, `egressPolicy`, `availabilityBudget`, `certificate`, `tlsConfig`, `databaseSecret`, `signInClass`, `exchangeAccountsClass`, `natsClass`, `airlockProfiles`, `airlockCA`, `airlockPublicCA`, `probe` and `podMonitoring`.
+Use `backupFailures`, `backupSuccesses`, `httpsProbeFailures` and `httpsProbeRuns` to keep a log metric's existing physical name.
+The same keys identify child aliases. Other alias keys include `namespace`, `databaseInstance`, `database`, `databaseUser`, `databasePassword`, `keyRing`, `key`, `secretManagerAgent`, `secretManagerKeyGrant`, `secretViewer`, `secretAccessor`, `signInGrant`, `exchangeAccountsGrant`, `natsSeedGrant`, `natsIssuerSeedGrant`, `natsXkeySeedGrant`, `sqlClient` and the `alert-` keys such as `alert-backup-missing`.
 Set `existingWorkloadGrants` when a bootstrap program owns the IAM grants.
 Use `workloadPrincipalByUid` when the grants identify a Kubernetes ServiceAccount by UID.
 
@@ -487,6 +503,12 @@ The pod's HTTPS listener on 8443 uses the source address supplied by those produ
 Addresses in `ingressCidrs` can connect to the HTTPS listener under the NetworkPolicy, and only `podTlsProxyProtocolCidrs` are trusted to supply the source address.
 With Airlock configured, the sidecar accepts connections from `podTlsProxyProtocolCidrs` on port 13381, strips the PROXY protocol preamble and passes the HTTP CONNECT request to the broker's loopback proxy.
 Use an NGINX image with the HTTP real IP and stream modules built in for this setup.
+
+Set `trustedProxy.namespace` and `trustedProxy.podLabels` when an existing tailnet front door must pass its original client address to the broker.
+The component admits only pods matching both selectors to the separate TLS listener on port 8444.
+Keep Kubernetes network policy enforcement enabled and ensure that other policies for the broker's pods do not open this port to additional peers.
+Restrict who can run pods with the front door's labels in its namespace. The front door must replace `X-Forwarded-For` with the authenticated transport's single client address.
+If the front door's Service stays external, preserve its port 8444 mapping to pod port 8444. The ordinary TLS listener continues to derive the address from the connection or its declared PROXY protocol peer.
 
 Set `edge.url`, `edge.machineLoginUrl` and `edge.ingressCidrs` to preserve a separate public OAuth edge behind its existing trusted load balancer.
 The edge uses HTTPS on pod port 13383 and the same Kubernetes TLS Secret as the HTTPS listener.

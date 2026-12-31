@@ -88,8 +88,14 @@ set -eu
 unit=$1
 port=$2
 systemctl is-active --quiet "$unit" || exit 0
+invocation=$(systemctl show --property=InvocationID --value "$unit")
+entered=$(systemctl show --property=ActiveEnterTimestamp --value "$unit")
+started=$(date --date="$entered" +%s) || exit 0
+now=$(date +%s)
+[ "$((now - started))" -ge 600 ] || exit 0
 if ! curl --noproxy '*' --fail --silent --show-error --output /dev/null --max-time 5 \
     --retry 2 --retry-all-errors --retry-delay 5 --retry-max-time 25 "http://127.0.0.1:$port/ping"; then
+    [ "$invocation" = "$(systemctl show --property=InvocationID --value "$unit")" ] || exit 0
     echo "Requesting restart of $unit after /ping failed" >&2
     systemctl --no-block try-restart "$unit"
 fi

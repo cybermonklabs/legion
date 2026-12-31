@@ -12,20 +12,49 @@ func awsRoleTokenSidecar(image, region, logGroup, name, volumeMountDir, audience
 	return core.Object{
 		{Key: "name", Value: name},
 		{Key: "image", Value: image},
-		{Key: "essential", Value: true},
+		{Key: "essential", Value: false},
 		{Key: "user", Value: "0"},
 		{Key: "entryPoint", Value: []string{"envoy-infra", "aws-role-token"}},
 		{Key: "command", Value: []string{"--audience", audience, "--file", tokenFile, "--owner", "envoy"}},
 		{Key: "environment", Value: []core.Object{environment("AWS_REGION", region)}},
 		{Key: "mountPoints", Value: []core.Object{mountAt(name, volumeMountDir, false)}},
 		{Key: "logConfiguration", Value: awslogs(logGroup, region, name)},
-		{Key: "healthCheck", Value: core.Object{
-			{Key: "command", Value: []string{"CMD", "envoy-infra", "aws-role-token", "--check", "--file", tokenFile}},
-			{Key: "interval", Value: 5},
-			{Key: "timeout", Value: 5},
-			{Key: "retries", Value: 3},
-			{Key: "startPeriod", Value: 30},
+	}
+}
+
+const roleTokenFreshMetric = "RoleTokenFresh"
+
+const roleTokenMonitorScript = `while :; do
+    fresh=1
+    for token in "$@"; do
+        if ! envoy-infra aws-role-token --check --file "$token"; then
+            fresh=0
+            break
+        fi
+    done
+    printf '{"_aws":{"Timestamp":%s000,"CloudWatchMetrics":[{"Namespace":%s,"Dimensions":[["Environment"]],"Metrics":[{"Name":"` + roleTokenFreshMetric + `","Unit":"Count"}]}]},"Environment":%s,"` + roleTokenFreshMetric + `":%d}\n' \
+        "$(date -u +%s)" "$ROLE_TOKEN_METRIC_NAMESPACE" "$ROLE_TOKEN_METRIC_ENVIRONMENT" "$fresh"
+    sleep 60
+done`
+
+type roleTokenMount struct{ volume, dir string }
+
+func awsRoleTokenMonitor(image, region, logGroup, name, namespace, deployment string, tokens []roleTokenMount) core.Object {
+	command := []string{roleTokenMonitorScript, name}
+	mounts := make([]core.Object, 0, len(tokens))
+	for _, token := range tokens {
+		mounts = append(mounts, mountAt(token.volume, token.dir, true))
+		command = append(command, path.Join(token.dir, "token"))
+	}
+	return core.Object{
+		{Key: "name", Value: name}, {Key: "image", Value: image}, {Key: "essential", Value: false},
+		{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}}, {Key: "command", Value: command},
+		{Key: "environment", Value: []core.Object{
+			environment("ROLE_TOKEN_METRIC_NAMESPACE", core.PyJSON(namespace, core.PyJSONOptions{})),
+			environment("ROLE_TOKEN_METRIC_ENVIRONMENT", core.PyJSON(deployment, core.PyJSONOptions{})),
 		}},
+		{Key: "mountPoints", Value: mounts},
+		{Key: "logConfiguration", Value: awslogs(logGroup, region, name)},
 	}
 }
 

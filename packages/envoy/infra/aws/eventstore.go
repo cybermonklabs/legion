@@ -164,7 +164,7 @@ func resolveEventStore(name string, args *EventStoreArgs) (eventStoreSettings, e
 	}
 	suffixes := []string{"-instance-role"}
 	if len(args.ReplicaSubnetIds) != 0 {
-		suffixes = append(suffixes, "-keeper-instance-role")
+		suffixes = append(suffixes, "-keeper-1-instance-role", "-replica-instance-role")
 	}
 	if err := checkRoleNames(name, suffixes, args.NamePrefix); err != nil {
 		return eventStoreSettings{}, err
@@ -269,7 +269,9 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		waits = append(waits, ensemble.waits...)
 	}
 
-	start := func(machine eventStoreMachine, standby bool, waitFor ...pulumi.Resource) (*ec2.Instance, *ssm.Association, error) {
+	start := func(machine eventStoreMachine, hostRole *iam.Role, hostProfile *iam.InstanceProfile, standby bool,
+		hostWaits []pulumi.Resource, waitFor ...pulumi.Resource,
+	) (*ec2.Instance, *ssm.Association, error) {
 		config := pulumi.All(machine.volume.ID(), args.NatsUrls, args.NatsSeedSecretArn, logins.busWriter.secretArn, logGroup.Name, region,
 			logins.usersXML(), machine.eni.PrivateIp, keeperHosts, backupURL).ApplyT(func(v []any) (string, error) {
 			readerEnv, err := eventstore.ReaderEnv(v[1].([]string), eventStoreSeedMount, eventStoreServer+":"+strconv.Itoa(eventstore.NativePort))
@@ -294,15 +296,16 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 				standby:        standby,
 			}.commandDocument()
 		}).(pulumi.StringOutput)
-		instance, attachment, err := machine.start(ctx, s.instanceType, ami, profile.Name, args.AmiId == nil, tags, child, waits)
+		dependencies := append(slices.Clone(waits), hostWaits...)
+		instance, attachment, err := machine.start(ctx, s.instanceType, ami, hostProfile.Name, args.AmiId == nil, tags, child, dependencies)
 		if err != nil {
 			return nil, nil, err
 		}
-		dependencies := append(append(slices.Clone(waits), attachment), waitFor...)
-		association, err := newEventStoreAssociation(ctx, machine.name, instance, config, tags, child, dependencies)
+		dependencies = append(append(dependencies, attachment), waitFor...)
+		association, err := newEventStoreAssociation(ctx, machine.name, instance, hostRole, config, args.SsmSessions, tags, child, dependencies)
 		return instance, association, err
 	}
-	instance, primaryConfig, err := start(primary, false)
+	instance, primaryConfig, err := start(primary, role, profile, false, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +318,17 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		if err != nil {
 			return nil, err
 		}
-		instance, _, err := start(replica, true, primaryConfig)
+		replicaRole, replicaProfile, replicaWaits, err := newEventStoreRole(ctx, replica.name, args, logins.busWriter.secretArn, logGroup.Arn, tags, child)
+		if err != nil {
+			return nil, err
+		}
+		readBackups, err := newInlinePolicy(ctx, replica.name+"-instance-backups-read", replicaRole.Name, bucket.Arn.ApplyT(func(arn string) string {
+			return policyDocument(allow("s3:ListBucket", arn), allow("s3:GetObject", arn+"/"+eventStoreBackupPrefix+"*"))
+		}).(pulumi.StringOutput), child)
+		if err != nil {
+			return nil, err
+		}
+		instance, _, err := start(replica, replicaRole, replicaProfile, true, append(replicaWaits, readBackups), primaryConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -443,17 +456,11 @@ func newEventStoreManagedHost(ctx *pulumi.Context, name string, args *EventStore
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	managed, err := iam.NewRolePolicyAttachment(ctx, name+"-instance-role-policy-0", &iam.RolePolicyAttachmentArgs{
-		Role: role.Name, PolicyArn: pulumi.String(string(iam.ManagedPolicyAmazonSSMManagedInstanceCore)),
-	}, child...)
-	if err != nil {
-		return nil, nil, nil, err
-	}
 	profile, err := iam.NewInstanceProfile(ctx, name+"-instance-profile", &iam.InstanceProfileArgs{
 		Role: role.Name, Path: pulumi.String(path), Tags: tags,
 	}, child...)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return role, profile, []pulumi.Resource{role, managed, profile}, nil
+	return role, profile, []pulumi.Resource{role, profile}, nil
 }

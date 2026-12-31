@@ -39,6 +39,7 @@ const (
 	eventStoreSync          = "event-store-access-sync"
 	eventStoreReader        = "event-store-reader"
 	eventStoreLiveness      = eventStoreHostDir + "/check-liveness"
+	eventStoreKeeperWait    = eventStoreScriptsDir + "/wait-for-keeper"
 	eventStoreBackupService = "event-store-backup.service"
 	eventStoreBackupTimer   = "event-store-backup.timer"
 	eventStoreBackupClient  = "backup-client.xml"
@@ -115,6 +116,9 @@ func (h eventStoreHost) commandDocument() (string, error) {
 		{Path: eventStoreScriptsDir + "/" + eventstore.BackupScriptFile, Permissions: "0755", Content: eventstore.LifecycleBackupScript()},
 		{Path: eventStoreScriptsDir + "/" + eventStoreBackupClient, Permissions: "0644", Content: eventstore.BackupClientXML("")},
 	}
+	if len(h.keeperHosts) != 0 {
+		files = append(files, hostFile{Path: eventStoreKeeperWait, Permissions: "0755", Content: eventstore.KeeperWaitScript()})
+	}
 	units := []unitFile{
 		{eventStoreDataService, h.dataUnit()},
 		{eventStoreServerService, h.serverUnit()},
@@ -159,38 +163,33 @@ systemctl enable --now docker.service`)
 		word := eventStoreShellWord(image)
 		fmt.Fprintf(&apply, "docker image inspect %s >/dev/null 2>&1 || docker pull %s\n", word, word)
 	}
-	apply.WriteString(`stage=$(mktemp -d)
-trap 'rm -rf -- "$stage"' EXIT
-put() {
-  mkdir -p "$stage$(dirname "$1")"
-  printf '%s' "$3" | base64 -d > "$stage$1"
-  chmod "$2" "$stage$1"
-}
-`)
-	var paths []string
+	stopped = append(stopped, eventStoreDataService)
+	enableUnits := append([]string{eventStoreDataService, service}, enabled...)
+	fmt.Fprintf(&apply, "units='%s'\nenable_units='%s'\n", strings.Join(stopped, " "), strings.Join(enableUnits, " "))
+	apply.WriteString(eventStoreApplyTransaction)
 	for _, file := range files {
 		fmt.Fprintf(&apply, "put %s %s %s\n", file.Path, file.Permissions, base64.StdEncoding.EncodeToString([]byte(file.Content)))
-		paths = append(paths, file.Path)
 	}
 	fmt.Fprintf(&apply, `previous=no
-if [ -e %s ]; then previous=yes; fi
-for unit in %s; do
+if [ -f "$installed" ]; then previous=yes; fi
+pending_revision=$(mktemp "$stage/revision.XXXXXX")
+printf '%%s\n' "$revision" > "$pending_revision"
+for unit in $units; do
   if [ "$(systemctl show --property=LoadState --value "$unit")" = loaded ]; then
-    systemctl stop "$unit"
+    loaded="$loaded $unit"
+    case "$(systemctl show --property=ActiveState --value "$unit")" in
+      active|activating|reloading) running="$running $unit" ;;
+    esac
   fi
 done
-for path in %s; do
-  mkdir -p "$(dirname "$path")"
-  tmp=$(mktemp "$path.XXXXXX")
-  cp -p "$stage$path" "$tmp"
-  mv -f "$tmp" "$path"
-done
+updating=yes
+for unit in $loaded; do systemctl stop "$unit"; done
+while read -r path pending; do mv -fT "$pending/new" "$path"; done < "$stage/files"
 systemctl daemon-reload
-systemctl enable %s %s %s
-systemctl restart %s
+starting=yes
 systemctl start %s
-`, unitDirectory+service, strings.Join(stopped, " "), strings.Join(paths, " "), eventStoreDataService, service,
-		strings.Join(enabled, " "), eventStoreDataService, service)
+systemctl start %s
+`, eventStoreDataService, service)
 	fmt.Fprintf(&apply, `attempt=0
 until %s; do
   attempt=$((attempt + 1))
@@ -204,6 +203,19 @@ done
 	if len(enabled) != 0 {
 		fmt.Fprintln(&apply, "systemctl start "+strings.Join(enabled, " "))
 	}
+	apply.WriteString(`for unit in $enable_units; do
+  case "$(systemctl is-enabled "$unit" 2>/dev/null || :)" in
+    enabled) ;;
+    enabled-runtime) enabled_runtime="$enabled_runtime $unit" ;;
+    *) disabled="$disabled $unit" ;;
+  esac
+done
+enabling=yes
+`)
+	fmt.Fprintln(&apply, "systemctl enable "+strings.Join(enableUnits, " "))
+	apply.WriteString(`mv -fT "$pending_revision" "$installed"
+updating=no
+`)
 	revision := fmt.Sprintf("%x", sha256.Sum256([]byte(apply.String())))
 	command := `#!/bin/sh
 set -eu
@@ -214,8 +226,6 @@ installed=/etc/event-store/applied-config
 ` + "revision=" + revision + "\n" + `
 if [ -f "$installed" ] && [ "$(cat "$installed")" = "$revision" ]; then exit 0; fi
 ` + apply.String() + `
-printf '%s\n' "$revision" > "$installed.tmp"
-mv -f "$installed.tmp" "$installed"
 printf 'Applied event-store configuration %s\n' "$revision"
 `
 	document, err := json.Marshal(map[string]any{
@@ -231,6 +241,79 @@ printf 'Applied event-store configuration %s\n' "$revision"
 	}
 	return string(document), err
 }
+
+const eventStoreApplyTransaction = `mkdir -p "${installed%/*}"
+stage=$(mktemp -d "${installed%/*}/.apply.XXXXXX")
+loaded=
+running=
+disabled=
+enabled_runtime=
+updating=no
+starting=no
+enabling=no
+restored=yes
+: > "$stage/files"
+
+put() {
+  mkdir -p "$(dirname "$1")"
+  pending=$(mktemp -d "$1.apply.XXXXXX")
+  printf '%s %s\n' "$1" "$pending" >> "$stage/files"
+  printf '%s' "$3" | base64 -d > "$pending/new"
+  chmod "$2" "$pending/new"
+  if [ -e "$1" ] || [ -L "$1" ]; then cp -a -- "$1" "$pending/old"; fi
+}
+
+undo() {
+  if ! "$@"; then
+    echo "event-store rollback failed: $*" >&2
+    restored=no
+  fi
+}
+
+finish() {
+  status=$?
+  trap - EXIT
+  trap '' HUP INT TERM
+  if [ "$updating" = yes ] && ! { [ -f "$installed" ] && [ "$(cat "$installed")" = "$revision" ]; }; then
+    echo "Restoring the prior event-store configuration" >&2
+    if [ "$starting" = yes ]; then
+      for unit in $units; do undo systemctl stop "$unit"; done
+    fi
+    if [ "$enabling" = yes ]; then
+      for unit in $disabled $enabled_runtime; do undo systemctl disable "$unit"; done
+      for unit in $enabled_runtime; do undo systemctl enable --runtime "$unit"; done
+    fi
+    while read -r path pending; do
+      [ ! -e "$pending/new" ] || continue
+      if [ -e "$pending/old" ] || [ -L "$pending/old" ]; then
+        undo mv -fT "$pending/old" "$path"
+      else
+        undo rm -f -- "$path"
+      fi
+    done < "$stage/files"
+    undo systemctl daemon-reload
+    if [ -n "$running" ]; then undo systemctl start $running; fi
+    for unit in $loaded; do
+      case " $running " in
+        *" $unit "*) ;;
+        *) undo systemctl stop "$unit" ;;
+      esac
+    done
+  fi
+  if [ "$restored" = yes ]; then
+    while read -r path pending; do rm -rf -- "$pending"; done < "$stage/files"
+    rm -rf -- "$stage"
+  else
+    echo "Event-store rollback files remain listed in $stage/files" >&2
+  fi
+  exit "$status"
+}
+
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+`
 
 func eventStoreShellWord(text string) string {
 	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"
@@ -281,7 +364,7 @@ func (h eventStoreHost) serverUnit() string {
 	start := []string{"ExecStartPre=/usr/bin/mountpoint -q " + eventStoreDataMount}
 	if len(h.keeperHosts) != 0 {
 		run = append(run, "--hostname", h.address, "-e", eventstore.InterserverHostEnv+"="+h.address)
-		start = append(start, "ExecStartPre="+unitCommand(eventstore.KeeperWaitCommand(h.keeperHosts)...), "TimeoutStartSec=90")
+		start = append(start, "ExecStartPre="+unitCommand(append([]string{eventStoreKeeperWait}, h.keeperHosts...)...), "TimeoutStartSec=90")
 	}
 	return h.containerUnit("The event store's ClickHouse", eventStoreServer, eventStoreDataService, append(run, h.image), append(start,
 		"ExecStartPost=/bin/systemctl restart --no-block "+eventStoreSyncService,
@@ -331,11 +414,17 @@ func (h eventStoreHost) containerUnit(description, name, after string, run []str
 		"--log-opt", "awslogs-group=" + h.logGroup,
 		"--log-opt", "awslogs-stream=" + stream,
 	}, run...)
+	requires, wants := "docker.service", "network-online.target"
+	if after == eventStoreDataService {
+		requires += " " + after
+	} else {
+		wants += " " + after
+	}
 	lines := []string{
 		"[Unit]",
 		"Description=" + description,
-		"Requires=docker.service",
-		"Wants=network-online.target " + after,
+		"Requires=" + requires,
+		"Wants=" + wants,
 		"After=docker.service network-online.target " + after,
 		"",
 		"[Service]",

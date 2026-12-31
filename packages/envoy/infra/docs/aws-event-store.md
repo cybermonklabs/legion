@@ -10,18 +10,19 @@ Provide `vpcId`, `subnetId`, and `natsSecurityGroupId` to admit a store to a hub
 Use `clients` or `ingressCidrBlocks` to admit ClickHouse clients to TCP ports 8123 and 9000.
 The reader connects to the primary on port 9000 through Docker's host gateway and sends the NKey seed and ClickHouse password from files fetched by the EC2 host.
 Redpanda Connect answers `/ping` on the host's loopback port 4195.
-Every host registers with AWS Systems Manager (SSM).
-The component grants the instance role `AmazonSSMManagedInstanceCore` and applies a versioned command document to the exact instance ID after its data volume is attached.
-Session Manager and Run Command access for operators are controlled by their own IAM permissions.
-Existing programs may keep the `ssmSessions` input.
+Every host uses AWS Systems Manager (SSM) State Manager to apply its own versioned command document after its data volume is attached.
+The instance role can register with SSM, receive Run Command messages on `ssmmessages` control channels, and read its own component document.
+Setting `ssmSessions: true` also grants the agent the data channels it needs for interactive Session Manager sessions.
+The operator still needs separate IAM permissions to start a session or send a command.
+The component's instance roles grant no Parameter Store reads.
 
-Allow outbound HTTPS to the regional `ssm` and `ssmmessages` endpoints and to `ec2messages` where an older SSM Agent uses it.
+Allow outbound HTTPS to the regional `ssm` and `ssmmessages` endpoints.
 Private subnets can use NAT or Systems Manager interface endpoints with private DNS.
 The hosts also need access to their image registries, system package repositories, Secrets Manager, CloudWatch Logs and Amazon S3. [Systems Manager endpoints](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-create-vpc.html)
 
 The default Amazon Linux 2023 (AL2023) AMI ships the agent and the component's launch configuration enables it.
 A custom `amiId` needs a compatible Linux host with systemd, Docker and the mount tools, or `dnf` to install packages.
-Provide the AWS CLI and a current SSM Agent that starts automatically on the custom AMI.
+Provide the AWS CLI and SSM Agent 3.3.40.0 or later configured to start automatically and use `ssmmessages`. [Systems Manager message APIs](https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-setting-up-messageAPIs.html)
 On an existing custom AMI, use the host's administrative access to verify and, if needed, install and start the agent before upgrading.
 An AL2023 host uses these checks. [SSM Agent installation and service names](https://docs.aws.amazon.com/systems-manager/latest/userguide/ami-preinstalled-agent.html)
 
@@ -46,6 +47,8 @@ Set `allowedAccountIds` to your trial account ID and supply its own `iamPath` an
 Install the published baseline plugin first, then change the `envoy-infra` package version to the candidate version in the same project and stack.
 For an unpublished candidate, install its built plugin and schema at that version in the Pulumi home used by the trial.
 Keep the component name, configuration and explicit provider registrations.
+The upgrade check needs an already populated baseline if the released provider rejects the computed primary interface deletion flag on a clean install.
+Record a baseline install failure separately from a compatibility fixture that omits that field.
 This example uses Pulumi YAML with the published comparison version.
 The example enables SSM in the baseline release so you can reach its private instance to seed and read the trial record.
 To exercise an existing AL2023 host whose role lacked SSM permissions, omit `ssmSessions` and use an existing administrative path for the baseline reads.
@@ -143,6 +146,10 @@ The preview must preserve the instance, `<name>-data`, `<name>-data-attachment` 
 Review the plan before applying it.
 The apply restarts the containers on the original instance.
 It adds the backup and liveness units while the Elastic Block Store (EBS) root and data volumes stay attached.
+The apply pauses scheduled backups and can interrupt an in-progress backup while the server restarts.
+ClickHouse switches to the host network so it can use the EC2 role for backups.
+Ensure that ports 8123 and 9000 are free on the host and that port 9009 is free when using replicas.
+The attach check verifies the volume identity and requested capacity, and the data service requires `resize2fs` to succeed before ClickHouse starts.
 
 ```sh
 set -e
@@ -173,6 +180,12 @@ Later updates change the command document and its association, and the host writ
 On subsequent updates, the preview can list replacement of the SSM association so Pulumi waits for the new execution.
 On the candidate, add `backupBucket: ${event-store.backupBucket}` under `outputs` for the backup exercise.
 If the execution fails, inspect the target's SSM output and the unit journal on the instance.
+The command stages files on their destination filesystems before it stops any event-store unit.
+If applying the files or starting the new configuration fails, it restores the previous files and unit states it can recover and leaves the previous `applied-config` revision in place.
+If the command cannot finish rollback, it prints the location of its retained file list.
+A reboot or forced termination can interrupt recovery. Check `/etc/event-store/.apply.*/files` for a remaining file list before rerunning.
+If `event-store-data.service` refused the device, verify its volume ID, filesystem and mount, and look for a `resize2fs` error in its journal.
+An unrecognized disk with any nonzero data is left unformatted. Use the data volume's known filesystem, a verified restore, or a verified blank volume for a new store.
 After correcting the cause, rerun the association with `aws ssm start-associations-once --association-ids "$association"` if the association exists.
 
 ```sh
@@ -274,11 +287,12 @@ The production database stays on its original data mount.
 ## Liveness
 
 The ClickHouse and reader systemd timers probe the loopback HTTP `/ping` endpoints.
-Each poll gives the active service up to three five-second requests and asks systemd to restart only the failing service.
-The timer leaves a stopped service alone.
+Each service gets ten minutes after it becomes active before its first liveness probe.
+After that, a poll gives the active service up to three five-second requests and checks that the same invocation is still active before requesting a restart.
+An operator's stop leaves the service stopped.
 The reader's `/ready` endpoint is separate and reflects connection readiness.
 
-On a trial host, record the container ID, then suspend its process while its unit is still active.
+On a trial host, wait for the startup grace to elapse, record the container ID, then suspend its process while its unit is still active.
 Use `clickhouse` and `8123` for one run, and `event-store-reader` and `4195` for a second.
 
 ```sh
@@ -302,17 +316,24 @@ The two additional subnets are ordered by Availability Zone name for placement.
 The copy and Keeper member 2 use the first of those zones, and Keeper member 3 uses the other.
 Keeper member 1 stays in the primary subnet.
 Reordering the input list keeps the same placements, volumes and Keeper IDs.
-All five nodes use the component's ClickHouse image and instance type.
+Every Keeper and ClickHouse host uses the component's ClickHouse image and instance type.
 Allow the nodes to pull that image and install their host packages from their subnets.
 The store security group admits interserver replication traffic only from other ClickHouse hosts, and only those hosts may reach Keeper's client port.
 Keeper members speak Raft only within their own security group.
+On initial install each Keeper association can finish starting its own member while the other members are still unconfigured, including when the install is retried.
+Later changes apply to one Keeper at a time and wait for that member to return to quorum before updating the next.
+ClickHouse starts only after a Keeper member reports that it has joined the quorum.
 
 For a new store, set `replicaSubnetIds` at installation and omit `replicaCount`, which defaults to two in this mode.
 The primary and replica share the `events` database metadata and replicated table parts.
 `replicaHttpUrl` and `replicaNativeAddress` reach the copy directly with the existing ClickHouse logins.
 `httpUrl` and `nativeAddress` keep pointing at the primary.
 The reader and backup schedule are enabled on the primary.
-To move those workloads during recovery, first stop them on the primary, then enable `event-store-reader.service` and `event-store-backup.timer` on the copy.
+The copy can read the primary's S3 archives through its own instance role.
+To move the reader during recovery, stop it on the primary, then start `event-store-reader.service` on the copy.
+To move the backup schedule, stop the primary's timer and wait for any running backup to finish.
+Grant the copy's role the same scoped archive-write and lock permissions as the primary's `<name>-instance-backups` policy before starting `event-store-backup.timer` on the copy.
+Remove the temporary write grant when backups move back to the primary.
 Point clients at the copy's address while the primary is out of service.
 
 On the copy, synchronize and check the record inserted on the primary.
@@ -350,7 +371,8 @@ The component creates a new ensemble with its own Keeper state.
 
 For a `Replicated` database whose data tables already use the `Replicated` family of MergeTree engines, set the two `replicaSubnetIds` with `replicaCount: 1`.
 Keep writers paused while the primary starts against the empty Keeper ensemble.
-On a disk with embedded Keeper data, the reader and backup service wait for the recovery marker in that disk's ClickHouse directory.
+On a disk with embedded Keeper data, a successful apply can leave the reader and all backups paused.
+The reader and backup service stay stopped until recovery writes the marker to that disk's ClickHouse directory.
 Run the documented ClickHouse recovery commands on the primary to publish the retained disk's database metadata and local table parts to the new ensemble.
 Restore the roles from the S3 archive with the local administrator on that host.
 Substitute the exact HTTPS backup URL from the backup service log.

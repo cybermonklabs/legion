@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 )
 
+const awsAccountsCompiled = false
+
 func TestBuildWithoutAWSIgnoresItsSettingsAndRefusesItsAccounts(t *testing.T) {
 	env := map[string]string{"BROKER_AWS_MACHINE_ROLES": "incomplete-entry"}
 	_, err := boot.Load(func(key string) string { return env[key] })

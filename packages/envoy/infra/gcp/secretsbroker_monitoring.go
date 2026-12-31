@@ -12,6 +12,8 @@ import (
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
 )
 
 const googleBrokerHealthProbe = `response=$(curl --fail --silent --show-error --connect-timeout 5 --max-time 10 -- "$1") || response=
@@ -38,18 +40,19 @@ func registerGoogleBrokerMonitoring(ctx *pulumi.Context, comp *SecretsBroker, s 
 	if err := registerGoogleBrokerDowntime(ctx, comp, s, entrance); err != nil {
 		return err
 	}
-	if !s.database.ExistingInstance {
+	if s.monitorBackups {
 		if err := registerGoogleBrokerBackupAlert(ctx, comp, s); err != nil {
 			return err
 		}
 	}
 	scope := fmt.Sprintf(`project_id=%q,location=%q,cluster=%q,namespace=%q,job=%q`, s.Project, s.ClusterLocation, s.ClusterName, s.Namespace, job)
+	age := `broker_policy_age_seconds{` + scope + `}`
 	queries := []struct{ key, display, query, duration, severity string }{
 		{"unservable", "secrets unservable", `max by (secret, reason) (broker_unservable_secrets{` + scope + `}) > 0`, "300s", "ERROR"},
 		{"refusals", "broker refusals rising", `sum by (code) (increase(broker_answers_total{` + scope + `,outcome="refused",port!="edge",code!~"PROXY_CREDENTIAL_INVALID|REQUEST_PENDING"}[15m])) > 20`, "60s", "WARNING"},
 		{"pending", "pending requests rising", `sum(increase(broker_answers_total{` + scope + `,outcome="refused",port!="edge",code="REQUEST_PENDING"}[15m])) > 20`, "60s", "WARNING"},
 		{"serverErrors", "failed broker answers", `sum(increase(broker_answers_total{` + scope + `,outcome="failed",port!="edge"}[5m])) > 5`, "60s", "ERROR"},
-		{"policyAge", "stale broker policy", `max(broker_policy_age_seconds{` + scope + `}) >= 600`, "60s", "ERROR"},
+		{"policyAge", "stale broker policy", fmt.Sprintf(`max(%[1]s) >= %[2]d or count(%[1]s != %[1]s) > 0`, age, core.BrokerPolicyAgeLimitSeconds), "60s", "ERROR"},
 	}
 	for _, query := range queries {
 		condition := &monitoring.AlertPolicyConditionArgs{
@@ -69,10 +72,10 @@ func registerGoogleBrokerMonitoring(ctx *pulumi.Context, comp *SecretsBroker, s 
 func registerGoogleBrokerBackupAlert(ctx *pulumi.Context, comp *SecretsBroker, s googleBrokerSettings) error {
 	database := s.database
 	const key = "backupFailures"
-	name := s.logical(key)
+	name := s.physical(key)
 	filter := fmt.Sprintf(`logName=%q AND resource.type="cloudsql_database" AND protoPayload.methodName="cloudsql.instances.automatedBackup" AND protoPayload.resourceName=%q`,
 		"projects/"+database.Project+"/logs/cloudaudit.googleapis.com%2Fsystem_event", "projects/"+database.Project+"/instances/"+database.InstanceName)
-	failures, err := logging.NewMetric(ctx, name, &logging.MetricArgs{
+	failures, err := logging.NewMetric(ctx, s.logical(key), &logging.MetricArgs{
 		Project: pulumi.String(database.Project), Name: pulumi.String(name),
 		Filter:      pulumi.String(filter + ` AND protoPayload.metadata.windowStatus=("STATUS_FAILED" OR "STATUS_SKIPPED")`),
 		Description: pulumi.String("Cloud SQL automated backup windows that ended without a backup"),
@@ -96,8 +99,8 @@ func registerGoogleBrokerBackupAlert(ctx *pulumi.Context, comp *SecretsBroker, s
 	}
 
 	const successKey = "backupSuccesses"
-	successName := s.logical(successKey)
-	successes, err := logging.NewMetric(ctx, successName, &logging.MetricArgs{
+	successName := s.physical(successKey)
+	successes, err := logging.NewMetric(ctx, s.logical(successKey), &logging.MetricArgs{
 		Project: pulumi.String(database.Project), Name: pulumi.String(successName),
 		Filter:      pulumi.String(filter + ` AND protoPayload.metadata.windowStatus="STATUS_SUCCEEDED"`),
 		Description: pulumi.String("Cloud SQL automated backup windows that produced a backup"),
@@ -112,6 +115,7 @@ and on() (vector((time() / 60 + %d) %% 1440) >= 300)`,
 		DisplayName: pulumi.String("No successful Cloud SQL backup after the scheduled window"),
 		ConditionPrometheusQueryLanguage: &monitoring.AlertPolicyConditionConditionPrometheusQueryLanguageArgs{
 			Query: pulumi.String(query), Duration: pulumi.String("0s"), EvaluationInterval: pulumi.String("300s"),
+			DisableMetricValidation: pulumi.Bool(true),
 		},
 	}
 	return registerGoogleBrokerAlert(ctx, comp, s, "backup-missing", "scheduled database backup missing", "ERROR", missing, successes)
@@ -121,7 +125,7 @@ func registerGoogleBrokerDowntime(ctx *pulumi.Context, comp *SecretsBroker, s go
 	probeName := s.physical("probe")
 	filter := fmt.Sprintf(`resource.type="k8s_container" AND resource.labels.project_id=%q AND resource.labels.location=%q AND resource.labels.cluster_name=%q AND resource.labels.namespace_name=%q AND resource.labels.container_name="broker-probe" AND labels."k8s-pod/app"=%q AND jsonPayload.message="broker HTTPS probe"`,
 		s.Project, s.ClusterLocation, s.ClusterName, s.Namespace, probeName)
-	metricName := s.logical("httpsProbeFailures")
+	metricName := s.physical("httpsProbeFailures")
 	failed, err := logging.NewMetric(ctx, s.logical("httpsProbeFailures"), &logging.MetricArgs{
 		Project: pulumi.String(s.Project), Name: pulumi.String(metricName), Filter: pulumi.String(filter + ` AND jsonPayload.result="failed"`),
 		Description: pulumi.String("Failed requests to the broker's HTTPS readiness endpoint"),
@@ -130,7 +134,7 @@ func registerGoogleBrokerDowntime(ctx *pulumi.Context, comp *SecretsBroker, s go
 		return err
 	}
 	observed, err := logging.NewMetric(ctx, s.logical("httpsProbeRuns"), &logging.MetricArgs{
-		Project: pulumi.String(s.Project), Name: pulumi.String(s.logical("httpsProbeRuns")), Filter: pulumi.String(filter),
+		Project: pulumi.String(s.Project), Name: pulumi.String(s.physical("httpsProbeRuns")), Filter: pulumi.String(filter),
 		Description: pulumi.String("Completed HTTPS readiness probes of the broker"),
 	}, s.options(comp, "httpsProbeRuns")...)
 	if err != nil {
@@ -183,7 +187,7 @@ func registerGoogleBrokerDowntime(ctx *pulumi.Context, comp *SecretsBroker, s go
 	missing := &monitoring.AlertPolicyConditionArgs{
 		DisplayName: pulumi.String("The HTTPS probe stopped reporting"),
 		ConditionAbsent: &monitoring.AlertPolicyConditionConditionAbsentArgs{
-			Filter: pulumi.String(googleBrokerLogMetricFilter(s, s.logical("httpsProbeRuns"))), Duration: pulumi.String("600s"),
+			Filter: pulumi.String(googleBrokerLogMetricFilter(s, s.physical("httpsProbeRuns"))), Duration: pulumi.String("600s"),
 			Aggregations: monitoring.AlertPolicyConditionConditionAbsentAggregationArray{&monitoring.AlertPolicyConditionConditionAbsentAggregationArgs{
 				AlignmentPeriod: pulumi.String("60s"), PerSeriesAligner: pulumi.String("ALIGN_SUM"), CrossSeriesReducer: pulumi.String("REDUCE_SUM"),
 			}},

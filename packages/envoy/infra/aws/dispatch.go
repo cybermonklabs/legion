@@ -423,6 +423,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		if a.ProxySecurityGroupId != nil && args.VpcId == nil {
 			return dispatchSettings{}, core.InputErrorf("airlock.proxySecurityGroupId", "airlock.proxySecurityGroupId requires vpcId and subnetIds in the Airlock's VPC")
 		}
+		if err := checkDispatchAirlockInputs(a); err != nil {
+			return dispatchSettings{}, err
+		}
 	}
 	if es := args.EventStore; es != nil {
 		for _, in := range []struct {

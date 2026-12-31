@@ -16,10 +16,10 @@ while :; do
     metrics="$ready_metric"
     values="\"BrokerReady\":$ready"
     if curl -fsS --max-time 5 --output "$current" "$BROKER_METRICS_URL" 2>/dev/null &&
-        policy=$(awk -v prior="$prior" '
+        policy=$(awk -v prior="$prior" -v age_limit="$BROKER_POLICY_AGE_LIMIT_SECONDS" '
             /^broker_policy_age_seconds[[:space:]]/ && FILENAME == ARGV[2] {
                 policy = 1
-                fresh = ($NF ~ /^[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$/ && $NF + 0 < 600)
+                fresh = ($NF ~ /^[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$/ && $NF + 0 < age_limit)
             }
             /^broker_unservable_secrets\{/ && FILENAME == ARGV[2] && $NF + 0 >= 1 { broken++ }
             /^broker_answers_total\{/ && /[,{]outcome="(refused|failed)"[,}]/ && !/[,{]port="edge"[,}]/ {

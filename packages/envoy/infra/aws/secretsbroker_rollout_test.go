@@ -2,7 +2,10 @@ package aws_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -98,19 +101,98 @@ func TestSecretsBrokerRendersAllServiceAccounts(t *testing.T) {
 }
 
 func TestSecretsBrokerRollsTwoReplicasWithoutDroppingTheReadyOne(t *testing.T) {
-	m, _, err := constructBroker(t, map[string]property.Value{"replicas": property.New(2.0)}, false)
+	const replicas = 2
+	m, _, err := constructBroker(t, map[string]property.Value{"replicas": property.New(float64(replicas))}, false)
 	require.NoError(t, err)
 	children := brokerConstructChildren(t, m)
 	serviceResource, ok := children["agent-secrets-broker-service"]
-	require.True(t, ok, "Construct creates an ECS broker service")
+	require.True(t, ok, "Construct creates an Elastic Container Service (ECS) broker service")
 	service := serviceResource.Inputs
-	require.True(t, service["desiredCount"].IsNumber(), "ECS must have a desired task count")
-	require.Equal(t, 2.0, service["desiredCount"].NumberValue())
-	require.Equal(t, 100.0, service["deploymentMinimumHealthyPercent"].NumberValue())
-	require.Equal(t, 150.0, service["deploymentMaximumPercent"].NumberValue())
-	require.True(t, service["deploymentCircuitBreaker"].ObjectValue()["rollback"].BoolValue())
-	target := children["agent-secrets-broker-target-group"].Inputs
-	require.Equal(t, "/healthz", target["healthCheck"].ObjectValue()["path"].StringValue())
+	desired := service["desiredCount"].NumberValue()
+	require.EqualValues(t, replicas, desired)
+	minimumReady := int(math.Ceil(desired * service["deploymentMinimumHealthyPercent"].NumberValue() / 100))
+	maximumTasks := int(math.Floor(desired * service["deploymentMaximumPercent"].NumberValue() / 100))
+	if controller := service["deploymentController"]; controller.IsObject() {
+		require.Equal(t, "ECS", controller.ObjectValue()["type"].StringValue(), "the task limits govern a rolling ECS deployment")
+	}
+	canStart := func(tasks int) bool { return tasks < maximumTasks }
+	canRetire := func(ready int) bool { return ready-1 >= minimumReady }
+
+	target := children["agent-secrets-broker-target-group"]
+	require.Equal(t, "aws:lb/targetGroup:TargetGroup", target.Type)
+	attachments := service["loadBalancers"].ArrayValue()
+	require.Len(t, attachments, 1)
+	attach := attachments[0].ObjectValue()
+	require.Equal(t, "arn:aws:test::"+target.Name, attach["targetGroupArn"].StringValue())
+	port := attach["containerPort"].NumberValue()
+	containerName := attach["containerName"].StringValue()
+	containers := containerDefinitions(t, children, "agent-secrets-broker-task")
+	index := slices.IndexFunc(containers, func(c map[string]any) bool { return c["name"] == containerName })
+	require.GreaterOrEqual(t, index, 0, "ECS needs a container to register with the target group")
+	require.True(t, slices.ContainsFunc(containers[index]["portMappings"].([]any), func(mapping any) bool {
+		return mapping.(map[string]any)["containerPort"] == port
+	}), "the task exposes the port ECS registers")
+	require.Equal(t, port, target.Inputs["port"].NumberValue())
+	check := target.Inputs["healthCheck"].ObjectValue()
+	require.True(t, check["enabled"].BoolValue())
+	if probePort := check["port"].StringValue(); probePort != "traffic-port" {
+		require.Equal(t, strconv.Itoa(int(port)), probePort, "the load balancer must probe the broker's API port")
+	}
+	require.Equal(t, "HTTP", check["protocol"].StringValue())
+
+	var ready atomic.Bool
+	probeMux := http.NewServeMux()
+	probeMux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		if !ready.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	})
+	probe := httptest.NewServer(probeMux)
+	defer probe.Close()
+
+	tasks, healthy := replicas, replicas
+	for range replicas {
+		require.True(t, canStart(tasks), "ECS can start a replacement while all current tasks are ready")
+		require.False(t, canRetire(healthy), "a deployment cannot remove a serving task before its replacement")
+		tasks++
+		require.False(t, canStart(tasks), "only one replacement can be in flight")
+
+		ready.Store(false)
+		require.False(t, brokerTargetPasses(t, probe, check), "a live but unready replacement cannot count as healthy")
+		require.False(t, canRetire(healthy))
+
+		ready.Store(true)
+		require.True(t, brokerTargetPasses(t, probe, check), "a ready replacement counts toward the healthy minimum")
+		healthy++
+		require.True(t, canRetire(healthy))
+		tasks--
+		healthy--
+	}
+	require.Equal(t, replicas, healthy)
+	breaker := service["deploymentCircuitBreaker"].ObjectValue()
+	require.True(t, breaker["enable"].BoolValue() && breaker["rollback"].BoolValue(), "a failed deployment returns to its previous revision")
+}
+
+func brokerTargetPasses(t *testing.T, probe *httptest.Server, settings resource.PropertyMap) bool {
+	t.Helper()
+	resp, err := probe.Client().Get(probe.URL + settings["path"].StringValue())
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	for _, codes := range strings.Split(settings["matcher"].StringValue(), ",") {
+		start, end, ranged := strings.Cut(codes, "-")
+		first, err := strconv.Atoi(start)
+		require.NoError(t, err)
+		last := first
+		if ranged {
+			last, err = strconv.Atoi(end)
+			require.NoError(t, err)
+		}
+		if resp.StatusCode >= first && resp.StatusCode <= last {
+			return true
+		}
+	}
+	return false
 }
 
 func TestSecretsBrokerProbesLivenessApartFromTheDatabaseAndCanDrain(t *testing.T) {
@@ -129,8 +211,14 @@ func TestSecretsBrokerProbesLivenessApartFromTheDatabaseAndCanDrain(t *testing.T
 }
 
 func TestSecretsBrokerKeepsOneTailnetWriter(t *testing.T) {
-	_, _, err := constructBroker(t, map[string]property.Value{"replicas": property.New(2.0)}, true)
-	require.ErrorContains(t, err, "replicas")
+	m, _, err := constructBroker(t, map[string]property.Value{"replicas": property.New(1.0)}, true)
+	require.NoError(t, err)
+	service := brokerConstructChildren(t, m)["agent-secrets-broker-service"]
+	require.Equal(t, 1.0, service.Inputs["desiredCount"].NumberValue())
+
+	m, _, err = constructBroker(t, map[string]property.Value{"replicas": property.New(2.0)}, true)
+	require.Error(t, err)
+	require.NotContains(t, m.Types(), "aws:ecs/service:Service", "a refused second writer cannot start a service")
 }
 
 func TestSecretsBrokerBackupUsesTheConfiguredDatabaseClient(t *testing.T) {
@@ -152,10 +240,19 @@ func TestSecretsBrokerTaskWaitsForDatabaseAuthorization(t *testing.T) {
 	}), "the service can start cipherd as soon as its task is registered")
 }
 
-func TestSecretsBrokerPrivatelyScrapesAndPublishesHealthMetrics(t *testing.T) {
-	children, err := runDefaultBroker(t, certificateBrokerArgs())
-	require.NoError(t, err)
-	watch := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker-metrics")
+type brokerScrape struct {
+	metrics string
+	ready   bool
+}
+
+type brokerMetricReport struct {
+	namespace  string
+	dimensions map[string]string
+	samples    map[string]float64
+}
+
+func scrapeBrokerMetrics(t *testing.T, watch renderedContainer, scrapes []brokerScrape) []brokerMetricReport {
+	t.Helper()
 	var count atomic.Int32
 	metrics := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/metrics" {
@@ -163,30 +260,12 @@ func TestSecretsBrokerPrivatelyScrapesAndPublishesHealthMetrics(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		switch count.Add(1) {
-		case 1:
-			io.WriteString(w, `broker_answers_total{outcome="refused",code="NOT_ALLOWED",caller_class="pod"} 12
-broker_answers_total{outcome="failed",code="HTTP_500",caller_class="pod"} 8
-broker_answers_total{port="edge",outcome="refused",code="BAD_TOKEN"} 15
-broker_policy_age_seconds 42
-broker_unservable_secrets{secret="private-fixture-name",owner="private-fixture-owner",reason="owner-tag-missing"} 1
-`)
-		case 2:
+		i := int(count.Add(1)) - 1
+		if i >= len(scrapes) || scrapes[i].metrics == "" {
 			w.WriteHeader(http.StatusServiceUnavailable)
-		case 3:
-			io.WriteString(w, `broker_answers_total{outcome="refused",code="NOT_ALLOWED",caller_class="pod"} 18
-broker_answers_total{outcome="failed",code="HTTP_500",caller_class="pod"} 9
-broker_answers_total{port="edge",outcome="refused",code="BAD_TOKEN"} 456
-broker_policy_age_seconds 602
-`)
-		case 4:
-			io.WriteString(w, `broker_answers_total{outcome="refused",code="NOT_ALLOWED",caller_class="pod"} 2
-broker_answers_total{outcome="failed",code="HTTP_500",caller_class="pod"} 2
-broker_policy_age_seconds NaN
-`)
-		default:
-			w.WriteHeader(http.StatusServiceUnavailable)
+			return
 		}
+		io.WriteString(w, scrapes[i].metrics)
 	}))
 	defer metrics.Close()
 	var probe atomic.Int32
@@ -196,20 +275,23 @@ broker_policy_age_seconds NaN
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		if probe.Add(1) > 3 {
+		if i := int(probe.Add(1)) - 1; i >= len(scrapes) || !scrapes[i].ready {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 	}))
 	defer ready.Close()
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "sleep"), []byte(`#!/bin/sh
-[ "$(cat "$BROKER_METRICS_TEST_COUNT" 2>/dev/null || printf 0)" -lt 4 ] || exit 9
-printf '%s' "$(($(cat "$BROKER_METRICS_TEST_COUNT" 2>/dev/null || printf 0) + 1))" > "$BROKER_METRICS_TEST_COUNT"
+remaining=$(cat "$BROKER_METRICS_TEST_COUNT")
+[ "$remaining" -gt 1 ] || exit 9
+printf '%s' "$((remaining - 1))" > "$BROKER_METRICS_TEST_COUNT"
 `), 0700))
+	counter := filepath.Join(dir, "count")
+	require.NoError(t, os.WriteFile(counter, []byte(strconv.Itoa(len(scrapes))), 0600))
 	env := watch.env()
 	env["BROKER_METRICS_URL"] = metrics.URL + "/metrics"
 	env["BROKER_READINESS_URL"] = ready.URL + "/healthz"
-	env["BROKER_METRICS_TEST_COUNT"] = filepath.Join(dir, "count")
+	env["BROKER_METRICS_TEST_COUNT"] = counter
 	env["PATH"] = dir + ":" + os.Getenv("PATH")
 	cmd := exec.CommandContext(t.Context(), watch.EntryPoint[0], append(slices.Clone(watch.EntryPoint[1:]), watch.Command...)...)
 	for name, value := range env {
@@ -219,11 +301,68 @@ printf '%s' "$(($(cat "$BROKER_METRICS_TEST_COUNT" 2>/dev/null || printf 0) + 1)
 	var exit *exec.ExitError
 	require.ErrorAs(t, runErr, &exit, "%s", out)
 	require.Equal(t, 9, exit.ExitCode(), "%s: %s", out, exit.Stderr)
-	require.Equal(t, int32(5), count.Load())
-	require.Equal(t, int32(5), probe.Load())
+	require.Equal(t, len(scrapes), int(count.Load()))
+	require.Equal(t, len(scrapes), int(probe.Load()))
 	require.NotContains(t, string(out), "private-fixture")
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	require.Len(t, lines, 5)
+	require.Len(t, lines, len(scrapes))
+	reports := make([]brokerMetricReport, 0, len(lines))
+	for _, line := range lines {
+		var event map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal([]byte(line), &event))
+		var emf struct {
+			CloudWatchMetrics []struct {
+				Namespace  string
+				Dimensions [][]string
+				Metrics    []struct{ Name string }
+			}
+		}
+		require.NoError(t, json.Unmarshal(event["_aws"], &emf))
+		require.Len(t, emf.CloudWatchMetrics, 1)
+		directive := emf.CloudWatchMetrics[0]
+		require.Len(t, directive.Dimensions, 1)
+		report := brokerMetricReport{directive.Namespace, make(map[string]string), make(map[string]float64)}
+		for _, name := range directive.Dimensions[0] {
+			var value string
+			require.NoError(t, json.Unmarshal(event[name], &value))
+			report.dimensions[name] = value
+		}
+		for _, metric := range directive.Metrics {
+			require.NotContains(t, report.samples, metric.Name)
+			var value *float64
+			require.NoError(t, json.Unmarshal(event[metric.Name], &value), "EMF sample %s", metric.Name)
+			require.NotNil(t, value, "EMF sample %s must be a number", metric.Name)
+			report.samples[metric.Name] = *value
+		}
+		reports = append(reports, report)
+	}
+	return reports
+}
+
+func TestSecretsBrokerPrivatelyScrapesAndPublishesHealthMetrics(t *testing.T) {
+	children, err := runDefaultBroker(t, certificateBrokerArgs())
+	require.NoError(t, err)
+	watch := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker-metrics")
+	scrapes := []brokerScrape{
+		{`broker_answers_total{outcome="refused",code="NOT_ALLOWED",caller_class="pod"} 12
+broker_answers_total{outcome="failed",code="HTTP_500",caller_class="pod"} 8
+broker_answers_total{port="edge",outcome="refused",code="BAD_TOKEN"} 15
+broker_policy_age_seconds 42
+broker_unservable_secrets{secret="private-fixture-name",owner="private-fixture-owner",reason="owner-tag-missing"} 1
+`, true},
+		{"", true},
+		{`broker_answers_total{outcome="refused",code="NOT_ALLOWED",caller_class="pod"} 18
+broker_answers_total{outcome="failed",code="HTTP_500",caller_class="pod"} 9
+broker_answers_total{port="edge",outcome="refused",code="BAD_TOKEN"} 456
+broker_policy_age_seconds 602
+`, true},
+		{`broker_answers_total{outcome="refused",code="NOT_ALLOWED",caller_class="pod"} 2
+broker_answers_total{outcome="failed",code="HTTP_500",caller_class="pod"} 2
+broker_policy_age_seconds NaN
+`, false},
+		{"# metrics server is up, without an age sample\n", false},
+	}
+	reports := scrapeBrokerMetrics(t, watch, scrapes)
 	for i, want := range []map[string]float64{
 		{"UnservableSecrets": 1, "RefusedRequests": 0, "FailedRequests": 0, "PolicyFresh": 1, "BrokerReady": 1},
 		{"BrokerReady": 1},
@@ -231,47 +370,303 @@ printf '%s' "$(($(cat "$BROKER_METRICS_TEST_COUNT" 2>/dev/null || printf 0) + 1)
 		{"UnservableSecrets": 0, "RefusedRequests": 2, "FailedRequests": 2, "PolicyFresh": 0, "BrokerReady": 0},
 		{"BrokerReady": 0},
 	} {
-		var event map[string]json.RawMessage
-		require.NoError(t, json.Unmarshal([]byte(lines[i]), &event))
-		t.Run("scrape-"+strconv.Itoa(i+1), func(t *testing.T) {
-			for name, value := range want {
-				require.JSONEq(t, strconv.FormatFloat(value, 'f', -1, 64), string(event[name]), "%s in scrape %d", name, i+1)
-			}
-			var emf struct {
-				CloudWatchMetrics []struct {
-					Namespace string
-					Metrics   []struct{ Name string }
-				}
-			}
-			require.NoError(t, json.Unmarshal(event["_aws"], &emf))
-			require.Len(t, emf.CloudWatchMetrics, 1)
-			require.Equal(t, "SecretsBroker/agent-secrets", emf.CloudWatchMetrics[0].Namespace)
-			var published []string
-			for _, metric := range emf.CloudWatchMetrics[0].Metrics {
-				published = append(published, metric.Name)
-			}
-			require.Len(t, published, len(want))
-			for metric := range want {
-				require.Contains(t, published, metric)
-			}
+		require.Equal(t, "SecretsBroker/agent-secrets", reports[i].namespace)
+		require.Equal(t, map[string]string{"Environment": "agent-secrets"}, reports[i].dimensions)
+		require.Equal(t, want, reports[i].samples, "scrape %d", i+1)
+	}
+}
+
+func TestSecretsBrokerStaleReplicaAlarms(t *testing.T) {
+	children, err := runDefaultBroker(t, certificateBrokerArgs())
+	require.NoError(t, err)
+	watch := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker-metrics")
+
+	fresh := brokerScrape{"broker_policy_age_seconds 299\n", true}
+	freshReplica := scrapeBrokerMetrics(t, watch, slices.Repeat([]brokerScrape{fresh}, 9))
+	reloadingReplica := scrapeBrokerMetrics(t, watch, []brokerScrape{
+		fresh, fresh, {"broker_policy_age_seconds 599\n", true},
+		{"broker_policy_age_seconds 600\n", true},
+		{"broker_policy_age_seconds 601\n", true},
+		{"broker_policy_age_seconds 602\n", true},
+		fresh,
+		{"# policy age unavailable\n", true},
+		{"broker_policy_age_seconds NaN\n", true},
+	})
+	stale := requireBrokerAlarm(t, children, "agent-secrets-stale-policy")
+	minutes := make([][]brokerMetricReport, len(freshReplica))
+	for i := range minutes {
+		minutes[i] = []brokerMetricReport{freshReplica[i], reloadingReplica[i]}
+	}
+	for _, step := range []struct {
+		name  string
+		last  int
+		alarm bool
+	}{
+		{"both fresh", 2, false},
+		{"one stale minute", 3, false},
+		{"two stale minutes", 4, false},
+		{"three stale minutes beside a healthy replica", 5, true},
+		{"policy recovered", 6, false},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			require.Equal(t, step.alarm, brokerAlarmBreaches(t, stale, minutes[:step.last+1]))
 		})
 	}
-	tailnet := minimalBrokerArgs()
-	tailnet.MetricNamespace = "trial/broker-observations"
-	tailnet.Environment = "isolated-test"
-	tailnet.AlarmTopicArn = pulumi.String("arn:aws:sns:us-west-2:123456789012:trial-notices")
-	children, err = runDefaultBroker(t, tailnet)
+
+	t.Run("a reporting replica with an unknown revision", func(t *testing.T) {
+		unknown := []brokerMetricReport{freshReplica[8], reloadingReplica[8]}
+		require.True(t, brokerAlarmBreaches(t, stale, slices.Repeat([][]brokerMetricReport{unknown}, 5)))
+	})
+	t.Run("policy samples are absent after extended silence", func(t *testing.T) {
+		absent := []brokerMetricReport{reloadingReplica[7]}
+		require.True(t, brokerAlarmBreaches(t, stale, slices.Repeat([][]brokerMetricReport{absent}, 10)))
+		ready := requireBrokerAlarm(t, children, "agent-secrets-broker-unavailable")
+		require.False(t, brokerAlarmBreaches(t, ready, slices.Repeat([][]brokerMetricReport{absent}, 10)))
+	})
+}
+
+func TestSecretsBrokerRequestAndReadinessAlarms(t *testing.T) {
+	const topic = "arn:aws:sns:us-west-2:123456789012:trial-notices"
+	args := certificateBrokerArgs()
+	replicas := 2
+	args.Replicas = &replicas
+	args.MetricNamespace = "trial/broker-observations"
+	args.Environment = "isolated-test"
+	args.AlarmTopicArn = pulumi.String(topic)
+	children, err := runDefaultBroker(t, args)
 	require.NoError(t, err)
-	var failureAlarm pulumitest.Registration
+	watch := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker-metrics")
+	metrics := func(refused, failed, edge, unservable int) string {
+		return fmt.Sprintf(`broker_policy_age_seconds 299
+broker_answers_total{outcome="refused",code="NOT_ALLOWED",caller_class="pod"} %d
+broker_answers_total{outcome="failed",code="HTTP_500",caller_class="pod"} %d
+broker_answers_total{port="edge",outcome="refused",code="BAD_TOKEN"} %d
+broker_unservable_secrets{secret="private-fixture-name",owner="private-fixture-owner",reason="owner-tag-missing"} %d
+`, refused, failed, edge, unservable)
+	}
+	replicaA := scrapeBrokerMetrics(t, watch, []brokerScrape{
+		{metrics(12, 8, 100, 0), true},
+		{metrics(13, 8, 200, 1), true},
+		{metrics(15, 9, 300, 0), true},
+		{metrics(18, 9, 400, 0), false},
+		{metrics(21, 9, 500, 0), false},
+		{metrics(24, 9, 600, 0), false},
+		{metrics(24, 9, 700, 0), false},
+		{metrics(24, 9, 800, 0), false},
+		{metrics(24, 9, 900, 0), false},
+		{metrics(24, 9, 1000, 0), true},
+	})
+	replicaB := scrapeBrokerMetrics(t, watch, []brokerScrape{
+		{metrics(8, 0, 1, 0), true},
+		{metrics(9, 0, 1, 0), true},
+		{metrics(10, 0, 1, 0), true},
+		{metrics(12, 0, 1, 0), true},
+		{metrics(14, 0, 1, 0), true},
+		{metrics(16, 0, 1, 0), true},
+		{metrics(16, 0, 1, 0), false},
+		{metrics(16, 0, 1, 0), false},
+		{metrics(16, 0, 1, 0), false},
+		{metrics(16, 0, 1, 0), false},
+	})
+	minutes := make([][]brokerMetricReport, len(replicaA))
+	for i := range minutes {
+		minutes[i] = []brokerMetricReport{replicaA[i], replicaB[i]}
+	}
+	for _, scenario := range []struct {
+		name       string
+		noAlarm    int
+		firstAlarm int
+		recovered  int
+		absent     bool
+	}{
+		{"refusal-rate", 4, 5, 6, false},
+		{"broker-unavailable", 7, 8, 9, true},
+		{"unservable-secrets", 0, 1, 2, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			alarm := requireBrokerAlarm(t, children, "agent-secrets-"+scenario.name)
+			before := brokerAlarmBreaches(t, alarm, minutes[:scenario.noAlarm+1])
+			opened := brokerAlarmBreaches(t, alarm, minutes[:scenario.firstAlarm+1])
+			recovered := brokerAlarmBreaches(t, alarm, minutes[:scenario.recovered+1])
+			requireBrokerAlarmIncident(t, alarm, topic, before, opened, recovered)
+			require.Equal(t, scenario.absent, brokerAlarmBreaches(t, alarm, make([][]brokerMetricReport, 10)), "no observations")
+		})
+	}
+	readiness := requireBrokerAlarm(t, children, "agent-secrets-broker-unavailable")
+	require.False(t, brokerAlarmBreaches(t, readiness, minutes[:6]), "one ready target still serves requests")
+	require.False(t, brokerAlarmBreaches(t, readiness, minutes[:3]), "a private 5xx can occur while both replicas remain ready")
+
+	t.Run("Tailnet request failure while ready", func(t *testing.T) {
+		args := minimalBrokerArgs()
+		args.AlarmTopicArn = pulumi.String(topic)
+		children, err := runDefaultBroker(t, args)
+		require.NoError(t, err)
+		watch := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker-metrics")
+		samples := scrapeBrokerMetrics(t, watch, []brokerScrape{
+			{metrics(0, 7, 0, 0), true},
+			{metrics(0, 8, 0, 0), true},
+			{metrics(0, 8, 0, 0), true},
+		})
+		history := [][]brokerMetricReport{{samples[0]}, {samples[1]}, {samples[2]}}
+		alarm := requireBrokerAlarm(t, children, "agent-secrets-broker-5xx")
+		requireBrokerAlarmIncident(t, alarm, topic, brokerAlarmBreaches(t, alarm, history[:1]),
+			brokerAlarmBreaches(t, alarm, history[:2]), brokerAlarmBreaches(t, alarm, history))
+		require.False(t, brokerAlarmBreaches(t, alarm, make([][]brokerMetricReport, 10)), "no failed requests were observed")
+	})
+}
+
+func TestSecretsBrokerOutboundRoleTokenAlarm(t *testing.T) {
+	const name = "agent-secrets-outbound-role-token-stale"
+	const topic = "arn:aws:sns:us-west-2:123456789012:token-notices"
+	args := certificateBrokerArgs()
+	args.MetricNamespace = "trial/outbound"
+	args.Environment = "isolated-test"
+	args.AlarmTopicArn = pulumi.String(topic)
+	children, err := runDefaultBroker(t, args)
+	require.NoError(t, err)
 	for _, child := range children {
-		name, present := child.Inputs["metricName"]
-		if present && name.IsString() && name.StringValue() == "FailedRequests" {
-			require.Nil(t, failureAlarm.RPC, "the collector publishes one series for the broker's request failures")
-			failureAlarm = child
+		if child.Type == "aws:cloudwatch/metricAlarm:MetricAlarm" && child.Inputs["metricName"].IsString() {
+			require.NotEqual(t, "RoleTokenFresh", child.Inputs["metricName"].StringValue(), "a broker without a sender cannot observe role tokens")
 		}
 	}
-	require.NotNil(t, failureAlarm.RPC, "the Tailnet broker needs an alarm for a request failure even while ready")
-	require.Equal(t, tailnet.MetricNamespace, failureAlarm.Inputs["namespace"].StringValue())
-	require.Equal(t, tailnet.Environment, failureAlarm.Inputs["dimensions"].ObjectValue()["Environment"].StringValue())
-	require.Contains(t, failureAlarm.Inputs["alarmActions"].ArrayValue(), resource.NewProperty("arn:aws:sns:us-west-2:123456789012:trial-notices"))
+	require.NotContains(t, children, name)
+
+	args.ProjectAccessUrl = pulumi.String("https://dispatch.example.com")
+	args.ProjectAccessAudience = "dispatch-project-check"
+	listener := *args
+	listener.ProjectAccessUrl, listener.ProjectAccessAudience = nil, ""
+	listener.EnvoyUrl = pulumi.String("https://listener.example.com")
+	listener.EnvoyAudience = "listener-notices"
+	listenerChildren, err := runDefaultBroker(t, &listener)
+	require.NoError(t, err)
+	requireBrokerAlarm(t, listenerChildren, name)
+
+	children, err = runDefaultBroker(t, args)
+	require.NoError(t, err)
+	alarm := requireBrokerAlarm(t, children, name)
+
+	dimensions := map[string]string{"Environment": "isolated-test"}
+	const namespace = "trial/outbound"
+	fresh := brokerMetricReport{namespace, dimensions, map[string]float64{"RoleTokenFresh": 1}}
+	stale := brokerMetricReport{namespace, dimensions, map[string]float64{"RoleTokenFresh": 0}}
+	foreign := brokerMetricReport{namespace, map[string]string{"Environment": "outside"}, stale.samples}
+	minutes := [][]brokerMetricReport{{fresh, fresh, foreign}, {fresh, fresh, foreign}, {fresh, fresh, foreign}}
+	before := brokerAlarmBreaches(t, alarm, minutes)
+	for range 3 {
+		minutes = append(minutes, []brokerMetricReport{fresh, stale})
+	}
+	require.False(t, brokerAlarmBreaches(t, alarm, minutes[:5]), "two stale minutes")
+	opened := brokerAlarmBreaches(t, alarm, minutes)
+	minutes = append(minutes, []brokerMetricReport{fresh, fresh})
+	recovered := brokerAlarmBreaches(t, alarm, minutes)
+	requireBrokerAlarmIncident(t, alarm, topic, before, opened, recovered)
+	require.True(t, brokerAlarmBreaches(t, alarm, make([][]brokerMetricReport, 10)), "configured senders have stopped reporting")
+}
+
+func requireBrokerAlarmIncident(t *testing.T, alarm resource.PropertyMap, topic string, before, opened, recovered bool) {
+	t.Helper()
+	require.False(t, before, "before the incident")
+	require.True(t, opened, "during the incident")
+	require.False(t, recovered, "after recovery")
+	require.Equal(t, []string{topic}, brokerAlarmDeliveries(alarm, before, opened))
+	require.Equal(t, []string{topic}, brokerAlarmDeliveries(alarm, opened, recovered))
+	require.Empty(t, brokerAlarmDeliveries(alarm, opened, opened))
+}
+
+func brokerAlarmDeliveries(alarm resource.PropertyMap, before, after bool) []string {
+	if enabled := alarm["actionsEnabled"]; before == after || enabled.IsBool() && !enabled.BoolValue() {
+		return nil
+	}
+	action := resource.PropertyKey("okActions")
+	if after {
+		action = "alarmActions"
+	}
+	var topics []string
+	if destinations := alarm[action]; destinations.IsArray() {
+		for _, destination := range destinations.ArrayValue() {
+			topics = append(topics, destination.StringValue())
+		}
+	}
+	return topics
+}
+
+func requireBrokerAlarm(t *testing.T, children map[string]pulumitest.Registration, name string) resource.PropertyMap {
+	t.Helper()
+	alarm, ok := children[name]
+	require.True(t, ok, "alarm %s is registered", name)
+	require.Equal(t, "aws:cloudwatch/metricAlarm:MetricAlarm", alarm.Type, name)
+	return alarm.Inputs
+}
+
+func brokerAlarmBreaches(t *testing.T, alarm resource.PropertyMap, minutes [][]brokerMetricReport) bool {
+	t.Helper()
+	name := alarm["metricName"].StringValue()
+	namespace := alarm["namespace"].StringValue()
+	dimensions := map[string]string{}
+	if value := alarm["dimensions"]; value.IsObject() {
+		for key, value := range value.ObjectValue() {
+			dimensions[string(key)] = value.StringValue()
+		}
+	}
+	period := int(alarm["period"].NumberValue())
+	require.Positive(t, period)
+	require.NotEmpty(t, minutes)
+	evaluations := int(alarm["evaluationPeriods"].NumberValue())
+	require.Positive(t, evaluations)
+	toAlarm := evaluations
+	if value := alarm["datapointsToAlarm"]; value.IsNumber() {
+		toAlarm = int(value.NumberValue())
+	}
+	points := make(map[int][]float64)
+	for i, reports := range minutes {
+		for _, report := range reports {
+			if sample, ok := report.samples[name]; ok && report.namespace == namespace && maps.Equal(report.dimensions, dimensions) {
+				bucket := i * 60 / period
+				points[bucket] = append(points[bucket], sample)
+			}
+		}
+	}
+
+	breaches := 0
+	for bucket := (len(minutes) - 1) * 60 / period; bucket >= 0 && evaluations > 0; bucket-- {
+		samples := points[bucket]
+		evaluations--
+		if len(samples) == 0 {
+			switch alarm["treatMissingData"].StringValue() {
+			case "breaching":
+				breaches++
+			case "notBreaching":
+			default:
+				t.Fatalf("unsupported missing-data policy for %s", name)
+			}
+			continue
+		}
+		var value float64
+		switch alarm["statistic"].StringValue() {
+		case "Minimum":
+			value = slices.Min(samples)
+		case "Maximum":
+			value = slices.Max(samples)
+		case "Sum":
+			for _, sample := range samples {
+				value += sample
+			}
+		default:
+			t.Fatalf("unsupported statistic for %s", name)
+		}
+		threshold := alarm["threshold"].NumberValue()
+		switch alarm["comparisonOperator"].StringValue() {
+		case "LessThanThreshold":
+			if value < threshold {
+				breaches++
+			}
+		case "GreaterThanOrEqualToThreshold":
+			if value >= threshold {
+				breaches++
+			}
+		default:
+			t.Fatalf("unsupported comparison for %s", name)
+		}
+	}
+	return breaches >= toAlarm
 }

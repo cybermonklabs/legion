@@ -1,6 +1,8 @@
 package aws_test
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,11 +10,17 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nkeys"
+	"github.com/pulumi/pulumi-go-provider"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
-	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 )
 
 func brokerObject(fields map[string]property.Value) property.Value {
@@ -25,6 +33,99 @@ func brokerStrings(values ...string) property.Value {
 		list[i] = property.New(s)
 	}
 	return property.New(property.NewArray(list))
+}
+
+func TestSecretsBrokerRefusesInvalidPlainSettingsBeforeRegistering(t *testing.T) {
+	const pod = "system:serviceaccount:work:worker"
+	const registrar = "system:serviceaccount:work:launcher"
+	for _, tc := range []struct {
+		name, field string
+		bad, good   property.Value
+	}{
+		{"machine login URL", "machineLoginUrl", property.New("not-a-url"), property.New("https://dispatch.example/credentials/machine")},
+		{"pod registration audience overlaps the API audience", "podRegistrationAudience", property.New("agent-secrets"), property.New("register-work-pod")},
+		{"wildcard partition", "profilesSecretArn", property.New("arn:aws-*:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf"), property.New("arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf")},
+		{"wildcard region", "profilesSecretArn", property.New("arn:aws:secretsmanager:*:123456789012:secret:example/profiles-AbCdEf"), property.New("arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf")},
+		{"wildcard account", "profilesSecretArn", property.New("arn:aws:secretsmanager:us-west-2:*:secret:example/profiles-AbCdEf"), property.New("arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf")},
+		{"unknown partition", "profilesSecretArn", property.New("arn:aws-other:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf"), property.New("arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf")},
+		{"partition does not own region", "profilesSecretArn", property.New("arn:aws:secretsmanager:cn-north-1:123456789012:secret:example/profiles-AbCdEf"), property.New("arn:aws-cn:secretsmanager:cn-north-1:123456789012:secret:example/profiles-AbCdEf")},
+		{"nondecimal account", "profilesSecretArn", property.New("arn:aws:secretsmanager:us-west-2:account:secret:example/profiles-AbCdEf"), property.New("arn:aws:secretsmanager:us-west-2:123456789012:secret:example/profiles-AbCdEf")},
+		{"issuer name", "apiAccounts", brokerObject(map[string]property.Value{"listener": property.New(pod + "=missing")}), brokerObject(map[string]property.Value{"listener": property.New(pod + "=primary")})},
+		{"pod registrar", "podRegistrars", property.New(property.NewArray([]property.Value{
+			brokerObject(map[string]property.Value{"registrar": property.New("not-a-pod-account"), "pod": property.New(pod)}),
+		})), property.New(property.NewArray([]property.Value{
+			brokerObject(map[string]property.Value{"registrar": property.New(registrar), "pod": property.New(pod)}),
+		}))},
+		{"enroller must have a service login", "serviceEnrollers", property.New(property.NewArray([]property.Value{
+			brokerObject(map[string]property.Value{"enroller": property.New("other"), "service": property.New("worker")}),
+		})), property.New(property.NewArray([]property.Value{
+			brokerObject(map[string]property.Value{"enroller": property.New("launcher"), "service": property.New("worker")}),
+		}))},
+		{"machine role", "awsMachineRoles", property.New(property.NewArray([]property.Value{
+			brokerObject(map[string]property.Value{"service": property.New("worker"), "roleArn": property.New("arn:aws:iam::123456789012:role/work/*")}),
+		})), property.New(property.NewArray([]property.Value{
+			brokerObject(map[string]property.Value{"service": property.New("worker"), "roleArn": property.New("arn:aws:iam::123456789012:role/work/worker")}),
+		}))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := inputs(t, *certificateBrokerArgs(), fromUpstream)
+			in["eksOidcIssuerUrl"] = property.New("primary=https://eks.example/issuer")
+			in["awsOidcIssuer"] = unknownFromUpstream("")
+			in["awsOidcAudience"] = property.New("broker-aws")
+			in["podRegistrationAudience"] = property.New("register-work-pod")
+			in["services"] = brokerObject(map[string]property.Value{"worker": property.New(pod)})
+			in["serviceLogins"] = brokerObject(map[string]property.Value{registrar: property.New("launcher")})
+			construct := func(value property.Value) (*pulumitest.Mocks, error) {
+				in[tc.field] = value
+				m := newBrokerConstructMocks(t)
+				_, err := pulumitest.Construct(t, m, secretsBrokerType, "agent-secrets", in, true,
+					map[tokens.Package]provider.ProviderReference{
+						"aws":     {Urn: resource.URN(providerURN), ID: "example-aws-id"},
+						"command": {Urn: "urn:pulumi:s::p::pulumi:providers:command::example-command", ID: "example-command-id"},
+					})
+				return m, err
+			}
+			bad, err := construct(tc.bad)
+			require.Error(t, err)
+			require.Empty(t, bad.Registrations(), "invalid plain settings must fail before registration")
+			good, err := construct(tc.good)
+			require.NoError(t, err)
+			require.True(t, brokerConstructChildren(t, good)["agent-secrets-broker-task"].Inputs["containerDefinitions"].ContainsUnknowns(),
+				"the control must register a task whose inputs still depend on an unknown issuer")
+		})
+	}
+}
+
+func TestSecretsBrokerFileGrantKeepsExactAWSARNSyntax(t *testing.T) {
+	const suffix = ":123456789012:secret:example/ca+name_=@.pem-AbCdEf"
+	for _, arn := range []string{
+		"arn:aws:secretsmanager:us-west-2" + suffix,
+		"arn:aws-cn:secretsmanager:cn-north-1" + suffix,
+		"arn:aws-us-gov:secretsmanager:us-gov-west-1" + suffix,
+		"arn:aws-eusc:secretsmanager:eusc-de-east-1" + suffix,
+		"arn:aws-iso:secretsmanager:us-iso-east-1" + suffix,
+		"arn:aws-iso-b:secretsmanager:us-isob-east-1" + suffix,
+		"arn:aws-iso-e:secretsmanager:eu-isoe-west-1" + suffix,
+		"arn:aws-iso-f:secretsmanager:us-isof-south-1" + suffix,
+	} {
+		t.Run(arn, func(t *testing.T) {
+			m, _, err := constructBroker(t, map[string]property.Value{"profilesSecretArn": fromUpstream(arn)}, false)
+			require.NoError(t, err)
+			children := brokerConstructChildren(t, m)
+			policy := children["agent-secrets-broker-task-read-files"]
+			require.NotNil(t, policy.RPC)
+			requireEventStoreGrant(t, policy.Inputs["policy"].StringValue(), "secretsmanager:GetSecretValue", arn, true)
+			requireEventStoreGrant(t, policy.Inputs["policy"].StringValue(), "secretsmanager:GetSecretValue",
+				strings.Replace(arn, "123456789012", "123456789013", 1), false)
+		})
+	}
+	m, _, err := constructBroker(t, map[string]property.Value{
+		"profilesSecretArn": fromUpstream("arn:aws:secretsmanager:us-west-2:*:secret:example/profiles-AbCdEf"),
+	}, false)
+	require.Error(t, err)
+	for _, registration := range m.Registrations() {
+		require.NotEqual(t, "agent-secrets-broker-task-read-files", registration.Name)
+	}
 }
 
 func loadRenderedBroker(env map[string]string) (config.Config, error) {
@@ -98,11 +199,12 @@ func TestSecretsBrokerRendersAccountsAndExchangeForCipherd(t *testing.T) {
 
 func TestSecretsBrokerValidatesCallerAndKeepsAWSAndGoogleVerificationSeparate(t *testing.T) {
 	t.Run("unknown caller", func(t *testing.T) {
-		_, _, err := constructBroker(t, map[string]property.Value{
+		m, _, err := constructBroker(t, map[string]property.Value{
 			"eksOidcIssuerUrl": fromUpstream("https://eks.example.com/issuer"),
 			"apiAccounts":      brokerObject(map[string]property.Value{"listner": property.New("system:serviceaccount:system:listener")}),
 		}, false)
-		require.ErrorContains(t, err, "listner")
+		require.Error(t, err)
+		require.Empty(t, m.Registrations())
 	})
 	t.Run("named issuer suffix", func(t *testing.T) {
 		m, _, err := constructBroker(t, map[string]property.Value{
@@ -113,6 +215,7 @@ func TestSecretsBrokerValidatesCallerAndKeepsAWSAndGoogleVerificationSeparate(t 
 		env := renderedContainerOf(t, brokerConstructChildren(t, m), "agent-secrets-broker-task", "agent-secrets-broker").env()
 		loaded, err := loadRenderedBroker(env)
 		require.NoError(t, err)
+		require.Len(t, loaded.APIAccounts, 1)
 		for _, caller := range loaded.APIAccounts {
 			require.Equal(t, []string{"new"}, caller.Issuers)
 		}
@@ -153,11 +256,120 @@ func TestSecretsBrokerUsesSeparateOutgoingAudienceBoundTokenFiles(t *testing.T) 
 	require.NotEmpty(t, env["BROKER_ENVOY_ACCOUNT_TOKEN_FILE"])
 	require.NotEqual(t, env["BROKER_PROJECT_ACCESS_TOKEN_FILE"], env["BROKER_ENVOY_ACCOUNT_TOKEN_FILE"])
 	require.NotContains(t, env, "BROKER_AWS_OIDC_ISSUER")
-	definition := children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue()
-	require.Contains(t, definition, "dispatch-project-check")
-	require.Contains(t, definition, "listener-notices")
-	_, _, err = constructBroker(t, map[string]property.Value{"projectAccessUrl": property.New("https://dispatch.example.com")}, false)
-	require.ErrorContains(t, err, "projectAccessAudience")
+	byName := map[string]map[string]any{}
+	for _, container := range containerDefinitions(t, children, "agent-secrets-broker-task") {
+		byName[container["name"].(string)] = container
+	}
+	app := byName["agent-secrets-broker"]
+	for _, flight := range []struct{ setting, audience string }{
+		{"BROKER_PROJECT_ACCESS_TOKEN_FILE", "dispatch-project-check"},
+		{"BROKER_ENVOY_ACCOUNT_TOKEN_FILE", "listener-notices"},
+	} {
+		file := env[flight.setting]
+		var volume string
+		for _, entry := range app["mountPoints"].([]any) {
+			mount := entry.(map[string]any)
+			if mount["containerPath"] == filepath.Dir(file) {
+				require.Equal(t, true, mount["readOnly"])
+				volume = mount["sourceVolume"].(string)
+			}
+		}
+		require.NotEmpty(t, volume)
+		writer := byName[volume]
+		requireRoleTokenWriter(t, app, writer, file, flight.audience)
+		require.Contains(t, writer["mountPoints"], map[string]any{
+			"containerPath": filepath.Dir(file), "sourceVolume": volume, "readOnly": false,
+		})
+	}
+	rejected, _, err := constructBroker(t, map[string]property.Value{"projectAccessUrl": property.New("https://dispatch.example.com")}, false)
+	require.Error(t, err)
+	require.Empty(t, rejected.Registrations())
+	task := children["agent-secrets-broker-task"]
+	taskRole := rolePoliciesForTask(t, children, task, "taskRoleArn")
+	const mint = "sts:GetWebIdentityToken"
+	for _, audience := range []string{"dispatch-project-check", "listener-notices", "unlisted"} {
+		request := map[string][]string{
+			"sts:IdentityTokenAudience": {audience},
+			"sts:DurationSeconds":       {"300"},
+			"sts:SigningAlgorithm":      {"RS256"},
+			"sts:SubjectMode":           {"AWSIdentity"},
+		}
+		require.Equal(t, audience != "unlisted", taskRole.allows(t, mint, "*", request), audience)
+	}
+}
+
+func TestSecretsBrokerReportsAbsentExpiredAndRenewedRoleTokens(t *testing.T) {
+	m, _, err := constructBroker(t, map[string]property.Value{
+		"projectAccessUrl":      property.New("https://dispatch.example.com"),
+		"projectAccessAudience": property.New("dispatch-project-check"),
+		"envoyUrl":              property.New("https://listener.example.com"),
+		"envoyAudience":         property.New("listener-notices"),
+		"environment":           property.New(`fixture "production"`),
+		"metricNamespace":       property.New("fixture/broker"),
+	}, false)
+	require.NoError(t, err)
+	children := brokerConstructChildren(t, m)
+	app := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-broker").env()
+	monitor := renderedContainerOf(t, children, "agent-secrets-broker-task", "agent-secrets-role-token-monitor")
+	require.Len(t, monitor.Command, 4)
+	require.ElementsMatch(t, []string{app["BROKER_PROJECT_ACCESS_TOKEN_FILE"], app["BROKER_ENVOY_ACCOUNT_TOKEN_FILE"]}, monitor.Command[2:])
+
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first"), filepath.Join(dir, "second")
+	reference := filepath.Join(dir, "reference")
+	require.NoError(t, os.WriteFile(reference, nil, 0600))
+	stamp := time.Date(2010, time.January, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(reference, stamp, stamp))
+	for name, program := range map[string]string{
+		"envoy-infra": `#!/bin/sh
+[ "$# $1 $2 $3" = "4 aws-role-token --check --file" ] || exit 82
+[ -s "$4" ] && [ "$4" -nt "$REFERENCE" ]
+`,
+		"sleep": `#!/bin/sh
+set -eu
+case "$(cat "$PHASE")" in
+    0)
+        printf 'first-private-fixture' > "$FIRST"
+        printf 'second-private-fixture' > "$SECOND"
+        touch -t 203001010000 "$FIRST" "$SECOND"
+        printf '1' > "$PHASE" ;;
+    1)
+        touch -t 200001010000 "$SECOND"
+        printf '2' > "$PHASE" ;;
+    2)
+        touch -t 203001010000 "$SECOND"
+        printf '3' > "$PHASE" ;;
+    3) exit 42 ;;
+esac
+`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(program), 0700))
+	}
+	phase := filepath.Join(dir, "phase")
+	require.NoError(t, os.WriteFile(phase, []byte("0"), 0600))
+	monitor.Command[2], monitor.Command[3] = first, second
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, monitor.EntryPoint[0], append(slices.Clone(monitor.EntryPoint[1:]), monitor.Command...)...)
+	env := monitor.env()
+	env["PATH"], env["PHASE"], env["REFERENCE"] = dir+":"+os.Getenv("PATH"), phase, reference
+	env["FIRST"], env["SECOND"] = first, second
+	for key, value := range env {
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
+	output, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit)
+	require.Equal(t, 42, exit.ExitCode(), "%s", output)
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	require.Len(t, lines, 4)
+	for i, want := range []float64{0, 1, 0, 1} {
+		var sample map[string]any
+		require.NoError(t, json.Unmarshal([]byte(lines[i]), &sample))
+		require.Equal(t, want, sample["RoleTokenFresh"], "sample %d", i)
+		require.Equal(t, `fixture "production"`, sample["Environment"])
+		require.NotContains(t, lines[i], "private-fixture")
+	}
 }
 
 func TestSecretsBrokerRunsCalloutWithFileOnlySeeds(t *testing.T) {
@@ -194,8 +406,9 @@ func TestSecretsBrokerRunsCalloutWithFileOnlySeeds(t *testing.T) {
 	testBrokerSeedFiles(t, files, env)
 	nats["listenerMachineIds"] = brokerStrings()
 	settings["nats"] = brokerObject(nats)
-	_, _, err = constructBroker(t, settings, false)
-	require.ErrorContains(t, err, "listenerMachineIds")
+	rejected, _, err := constructBroker(t, settings, false)
+	require.Error(t, err)
+	require.Empty(t, rejected.Registrations())
 }
 
 func testBrokerSeedFiles(t *testing.T, files renderedContainer, broker map[string]string) {

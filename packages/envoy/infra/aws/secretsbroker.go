@@ -334,8 +334,10 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	if args.SignInIssuer != "" && !signIn[0] {
 		return fail("signInIssuer", "signInIssuer is given without signInClientId, whose issuer it is")
 	}
-	if args.SignInIssuer != "" && !strings.HasPrefix(args.SignInIssuer, "https://") {
-		return fail("signInIssuer", "signInIssuer %q is not an https URL", args.SignInIssuer)
+	if signIn := args.browserSignIn(); signIn != nil {
+		if err := signIn.Check(); err != nil {
+			return brokerSettings{}, err
+		}
 	}
 	if err := checkBrokerRuntimeArgs(args); err != nil {
 		return brokerSettings{}, err
