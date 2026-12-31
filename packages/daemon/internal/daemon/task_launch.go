@@ -489,10 +489,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 			}
 		}
-		if c.State == supervise.StateFailed && found && (!outsideTask || launch.ProcessGeneration == c.Generation) {
+		if supervise.IsGone(c.State) && found && (!outsideTask || launch.ProcessGeneration == c.Generation) {
 			return w.noticeTaskLaunchFailure(ctx, c, launch)
 		}
-		if supervise.ClaimOver(&c) || outsideTask && c.State == supervise.StateFailed {
+		if supervise.ClaimOver(&c) || outsideTask && supervise.IsGone(c.State) {
 			return nil
 		}
 		if outsideTask && !c.ProcessEndedAt().IsZero() {
@@ -680,6 +680,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		c = m.View().Claim
 	}
 	if c.State == supervise.StateWorking {
+		return nil
+	}
+	if waitsForTheSamePod(sup.deps.Runtime, m, c) {
+		// The issue's pod refused this start for want of its slot, and only the pod's update round replaces
+		// that pod, so a start now meets the same refusal. The round's end asks for this task again; the
+		// bounded reoffer stays for a pod that goes without a round.
+		if w.taskIssues != nil {
+			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		}
 		return nil
 	}
 	var recoverNotice func(supervise.Claim) bool
@@ -1083,8 +1092,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if errors.As(err, &refusal) {
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
-	if errors.Is(err, runtime.ErrTaskPodHeld) {
-		if productionInPod && !outsideTask && w.taskIssues != nil {
+	if errors.Is(err, runtime.ErrTaskPodHeld) || errors.Is(err, runtime.ErrAwaitingPodRound) {
+		if (productionInPod && !outsideTask || errors.Is(err, runtime.ErrAwaitingPodRound)) && w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
 		return nil
@@ -1123,9 +1132,9 @@ func (w *workflowRuntime) takeTaskReadmission(ctx context.Context, m *supervise.
 
 // taskStartDue reads the claim's task issue again, so that the roster's pass starts the task process the
 // machine owes the claim (supervise.Deps.TaskStartDue): the wake pacing held its task process start
-// (supervise.ErrTaskStartPaced) and its turn has come, or the machine was asked to start the claim, as a start
-// row asks. It records the ask, which the pass answers (answerTaskStarts): a start the pass does not make is the
-// machine's to make. The read is offered at once,
+// (supervise.ErrTaskStartPaced) and its turn has come, the update round its start waited for ended, or the
+// machine was asked to start the claim, as a start row asks. It records the ask, which the pass answers
+// (answerTaskStarts): a start the pass does not make is the machine's to make. The read is offered at once,
 // since the reconcile loop runs a deferred read only at its retry interval, which is longer than a turn of the
 // pacing. It runs on the claim's machine, so it offers the read on its own goroutine and does not wait for it.
 // A read the queue does not take now waits for that retry (deferRead), as the held pod start does.
@@ -1145,6 +1154,21 @@ func (w *workflowRuntime) taskStartDue(c supervise.Claim) {
 			q.deferRead(hint)
 		}
 	}()
+}
+
+// waitsForTheSamePod says whether the claim's start waits for the update round of the issue's pod, and that pod
+// is still the issue's live pod: a pod gets its slots when it is built, so a start now meets the same refusal.
+func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Claim) bool {
+	if c.State != supervise.StateQueued || c.Locator != nil && c.ProcessEndedAt().IsZero() {
+		return false
+	}
+	awaited, _ := m.AwaitsPod()
+	pods, ok := rt.(runtime.IssuePodReader)
+	if awaited == nil || !ok {
+		return false
+	}
+	live, read := pods.IssuePod(c.Issue)
+	return read && live != "" && live == podOf(awaited)
 }
 
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {
@@ -1203,7 +1227,7 @@ func (w *workflowRuntime) importedMergerFailed(ctx context.Context, issue, attem
 	for _, run := range source.Runs {
 		if run.Kind == "merge" && run.State == "open" && run.ID(issue) == attempt {
 			c, found, err := w.bootStore.ReadClaim(ctx, claim.Token(run.Claim))
-			return found && c.Issue == issue && c.State == supervise.StateFailed, err
+			return found && c.Issue == issue && supervise.IsGone(c.State), err
 		}
 	}
 	return false, nil
@@ -2293,7 +2317,7 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 	if !exists {
 		return fmt.Errorf("the task release cannot read claim %s for launch %d", launch.Claim, launch.Launch)
 	}
-	if c.UnfinishedLaunch() || c.State == supervise.StateFailed && c.Locator == nil || taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
+	if c.UnfinishedLaunch() || supervise.IsGone(c.State) && c.Locator == nil || taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 		s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
 		if _, err := s.recoverUnfinishedTaskProcess(ctx, m, true); err != nil {
 			return err
