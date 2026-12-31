@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -354,6 +355,8 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 	source.BrokerSays("agent-of-a-member", agent)
 	agent.Person = unlisted
 	source.BrokerSays("agent-of-an-unlisted-person", agent)
+	agent.Projects = []string{core.LegionProjectOfForTest(source.Issue.Key)}
+	source.BrokerSays("agent-of-an-unlisted-person-elsewhere", agent)
 	for _, reader := range []struct {
 		name        string
 		caller      testserver.TourCaller
@@ -388,6 +391,27 @@ func TestOutsideTaskActivityKeepsTheSourceAndHidesThePrivateDaemon(t *testing.T)
 				t.Errorf("slot and attempt team run = %q and %q, want %q", slot.TeamRun, attempt.TeamRun, teamRun)
 			}
 		})
+	}
+
+	for _, asker := range []struct {
+		name, token string
+		status      int
+		code        apicode.Code
+	}{
+		{"the taking daemon of an unlisted person", "daemon-of-an-unlisted-person", http.StatusNotFound, apicode.RunReportMissing},
+		{"a member's agent that names the taking project", "agent-of-a-member", http.StatusNotFound, apicode.RunReportMissing},
+		{"an unlisted person's agent that names the taking project", "agent-of-an-unlisted-person", http.StatusForbidden, apicode.RunReportForbidden},
+		{"an unlisted person's agent that names the source's project", "agent-of-an-unlisted-person-elsewhere", http.StatusForbidden, apicode.RunReportForbidden},
+	} {
+		for what, answer := range map[string]*httptest.ResponseRecorder{
+			"reads a receipt that nobody has": source.Call(t, http.MethodGet, "/runs/"+grant.Attempt+"/reports/"+uuid.NewString(), tokenOf(asker.token), nil),
+			"reports on a launch that nobody has": source.Serve(source.ReportRequest(t, grant.Attempt, tokenOf(asker.token), report.Submission{Launch: 99, BindingID: binding,
+				Facts: report.Facts{Summary: "No such launch", Commit: apitest.TaskWorkflowHead, Body: "{}"}}, uuid.NewString())),
+		} {
+			if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != asker.status || refusal.Code != asker.code.Name() {
+				t.Errorf("%s %s: %d %s, want %d %s", asker.name, what, answer.Code, answer.Body, asker.status, asker.code.Name())
+			}
+		}
 	}
 
 	for _, version := range []string{"v1", "v2"} {
