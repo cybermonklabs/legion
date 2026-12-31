@@ -2181,7 +2181,11 @@ _E2E_CLOSURE_GROUPS = [
     )
     for lane, run in _VERIFIED_GITHUB_LANES.items()
 ] + [
-    ("e2e_cross_build_closure", "real", _CROSS_BUILD_SPECS + [_CROSS_BUILD_B11_SPEC]),
+    (
+        "e2e_cross_build_closure",
+        "real",
+        _CROSS_BUILD_SPECS + [_CROSS_BUILD_B11_SPEC],
+    ),
 ] + [
     ("e2e_embedder_closure", "real", _EMBEDDER_SPECS),
     ("e2e_layout_closure", "real", E2E_LAYOUT_SPECS),

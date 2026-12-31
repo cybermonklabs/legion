@@ -151,7 +151,7 @@ type Deps struct {
 	// that wraps ErrAgreedUndone. It answers what to run once the transaction has committed (nil for
 	// nothing), such as handing the events it appended to the broker. cmd/dispatch sets it to the
 	// requeue of the search items a build before named with a '/' in a word
-	// (store.RequeueSlashNamedSearchItems), then the delivery-rank cutover (api.DeliveryRankCutover),
+	// (store.RequeueSlashNamedSearchItems), then the delivery-rank cutover (issues.DeliveryRankCutover),
 	// so this package imports no part of the API server.
 	Agreed func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
 }

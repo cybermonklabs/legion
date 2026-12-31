@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -142,7 +143,7 @@ func TestAByIdTextReadWhoseDocumentGoesMidReadAnswersTextNotFound(t *testing.T) 
 	gone := fmt.Errorf("read the document's count of deletes: %w", pgx.ErrNoRows)
 	byID := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/0193b4c2-7d1e-7a00-8000-000000000001/text", nil)
 	response := httptest.NewRecorder()
-	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, byID, api.TextNotFoundForTest(gone))
+	api.ServerWriteHandlerErrorForTest((&api.ServerForTest{Server: &core.Server{}}), response, byID, documents.TextNotFoundForTest(gone))
 	code, text := testserver.RefusalOf(t, response)
 	const kept = "This document was removed. Edits saved in this browser are kept: reload, then open the Inbox to copy or discard them."
 	if response.Code != http.StatusNotFound || code != "ARTIFACT_TEXT_NOT_FOUND" || text != kept {
@@ -150,7 +151,7 @@ func TestAByIdTextReadWhoseDocumentGoesMidReadAnswersTextNotFound(t *testing.T) 
 			response.Code, response.Body.String(), kept)
 	}
 	other := errors.New("the database went away")
-	if err := api.TextNotFoundForTest(other); err != other {
+	if err := documents.TextNotFoundForTest(other); err != other {
 		t.Fatalf("an error that is no missing row became %v, want it as it was", err)
 	}
 }

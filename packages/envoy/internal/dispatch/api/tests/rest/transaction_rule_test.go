@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -557,19 +558,19 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"Postgres's transaction_timeout under the bound", underWay, fmt.Errorf("lock document room: %w", &pgconn.PgError{Code: sqlstate.TransactionTimeout, Severity: "FATAL"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"a COMMIT whose answer the bound cut off", bound, api.BoundedCommitErrorForTest(bound, fmt.Errorf("commit: %w", context.DeadlineExceeded)),
+		{"a COMMIT whose answer the bound cut off", bound, documents.BoundedCommitErrorForTest(bound, fmt.Errorf("commit: %w", context.DeadlineExceeded)),
 			http.StatusServiceUnavailable, "TRANSACTION_OUTCOME_UNKNOWN"},
-		{"a COMMIT the bound ended before it was sent", bound, api.BoundedCommitErrorForTest(bound, unsentStatement{context.DeadlineExceeded}),
+		{"a COMMIT the bound ended before it was sent", bound, documents.BoundedCommitErrorForTest(bound, unsentStatement{context.DeadlineExceeded}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a COMMIT rolled back before send at the bound", bound,
-			api.BoundedCommitErrorForTest(bound, &store.CommitNotSentError{Err: context.DeadlineExceeded}),
+			documents.BoundedCommitErrorForTest(bound, &store.CommitNotSentError{Err: context.DeadlineExceeded}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a commit step the bound ended before the COMMIT was sent", bound,
-			api.BoundedCommitErrorForTest(bound, &store.BeforeCommitError{Err: fmt.Errorf("mark an idempotency key committed: %w", context.DeadlineExceeded)}),
+			documents.BoundedCommitErrorForTest(bound, &store.BeforeCommitError{Err: fmt.Errorf("mark an idempotency key committed: %w", context.DeadlineExceeded)}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"a COMMIT Postgres refused at its statement_timeout", underWay, api.BoundedCommitErrorForTest(underWay, &pgconn.PgError{Code: pgerrcode.QueryCanceled}),
+		{"a COMMIT Postgres refused at its statement_timeout", underWay, documents.BoundedCommitErrorForTest(underWay, &pgconn.PgError{Code: pgerrcode.QueryCanceled}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
-		{"a COMMIT Postgres ended at its transaction_timeout", underWay, api.BoundedCommitErrorForTest(underWay, &pgconn.PgError{Code: sqlstate.TransactionTimeout, Severity: "FATAL"}),
+		{"a COMMIT Postgres ended at its transaction_timeout", underWay, documents.BoundedCommitErrorForTest(underWay, &pgconn.PgError{Code: sqlstate.TransactionTimeout, Severity: "FATAL"}),
 			http.StatusServiceUnavailable, "TRANSACTION_TIMEOUT"},
 		{"a deadline of another's", other, fmt.Errorf("lock the issue's owner: %w", context.DeadlineExceeded),
 			http.StatusInternalServerError, "INTERNAL"},

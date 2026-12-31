@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -111,7 +112,7 @@ func (s *server) gateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 		refusal := callerScopesRefusal(actor, facts)
 		if facts.Alternative == core.DocumentDeleteRuleForAPI {
 			flag := s.DocumentDeleteFlag()
-			r = r.WithContext(context.WithValue(r.Context(), documentDeleteRequestFlagKey{}, flag))
+			r = r.WithContext(context.WithValue(r.Context(), documents.DocumentDeleteRequestFlagKey{}, flag))
 			if refusal != nil {
 				var allowed bool
 				r, allowed = s.markedDeleteAllowsCaller(r, flag, actor, human)

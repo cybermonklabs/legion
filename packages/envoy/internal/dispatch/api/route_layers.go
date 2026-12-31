@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -84,7 +85,7 @@ func (s *server) judgeCallerScopes(ctx context.Context, q core.Queryer, caller c
 			refusal = nil
 		}
 	}
-	return layerJudgement{refusal: refusal, marked: context.WithValue(ctx, documentDeleteRequestFlagKey{}, flag)}, nil
+	return layerJudgement{refusal: refusal, marked: context.WithValue(ctx, documents.DocumentDeleteRequestFlagKey{}, flag)}, nil
 }
 
 func (s *server) judgeCallerRule(_ context.Context, _ core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (layerJudgement, error) {
