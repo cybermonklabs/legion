@@ -198,15 +198,12 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 			changes = slices.DeleteFunc(changes, func(change columnChange) bool { return change.undecided && settledColumns[change.evaluated] })
 		}
 		// A type the migration creates proves its name only while no refused statement before it, here
-		// or a lasting one in an earlier new migration, can have created, renamed or dropped a type. A
-		// built-in type's name holds while no refused statement of this migration other than a CREATE
-		// TRIGGER or SET, such as a DO block, can have created a type of that name in pg_temp, which
-		// PostgreSQL searches before pg_catalog and empties when the migration's session ends.
+		// or a lasting one in an earlier new migration, can have created, renamed or dropped a type.
 		proven := plainTypes
 		if unsettled != "" {
 			proven = nil
 		}
-		domains := domainTypes(stmt, created, proven, result.lasting != "")
+		domains := domainTypes(stmt, proven)
 		// A refused or settled statement names these columns in its own refusal instead, since a
 		// record takes a finding once.
 		ownFinding := domains != "" && refusal == nil && !settle
@@ -314,10 +311,11 @@ func addedColumnChecks(stmt *pgquery.Node) []addedCheck {
 // column out then fails them. A type is free of them when it is an array, whose elements PostgreSQL
 // checks when it adds the column, a type in pg_catalog, which holds no domain, a serial type, which
 // PostgreSQL makes an integer type with a sequence's default before it looks up any type, a built-in
-// type named without a schema that no relation or type the migration creates shadows, unless
-// tempTypes says an earlier statement can have created a type in pg_temp that the check cannot see,
-// or a composite or enum type of plainTypes, keyed as plainTypeName keys it.
-func domainTypes(stmt *pgquery.Node, created, plainTypes map[string]bool, tempTypes bool) string {
+// type named without a schema, or a composite or enum type of plainTypes, keyed as plainTypeName keys
+// it. PostgreSQL finds a type named without a schema in pg_catalog before any schema but pg_temp, and
+// when the migration's session ends with DISCARD ALL, it drops each type in pg_temp with every column
+// of that type, so no previous daemon inserts into a column of a domain in pg_temp.
+func domainTypes(stmt *pgquery.Node, plainTypes map[string]bool) string {
 	alter := stmt.GetAlterTableStmt()
 	var columns []string
 	for _, command := range alter.GetCmds() {
@@ -336,7 +334,7 @@ func domainTypes(stmt *pgquery.Node, created, plainTypes map[string]bool, tempTy
 		case len(typ.GetArrayBounds()) != 0 && !typ.GetPctType():
 		case len(names) == 2 && names[0] == "pg_catalog":
 		case len(names) == 1 && serialTypes[name]:
-		case len(names) == 1 && builtinTypes[name] && !created[name] && !created["*"] && !tempTypes:
+		case len(names) == 1 && builtinTypes[name]:
 		case !builtinTypes[name] && plainTypes[strings.Join(names, "\x00")]:
 		default:
 			columns = append(columns, fmt.Sprintf("%s of type %s", column{relation: tableOf(alter.GetRelation()), name: def.GetColname()}, name))
