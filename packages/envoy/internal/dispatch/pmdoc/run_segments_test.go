@@ -83,11 +83,11 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
 			t.Fatal(err)
 		}
 		next := replaceBlocks(doc, map[int]*Node{edit.block: parsed.Children[edit.block]})
-		spliced, _, _, ok := layout.Splice(markdown, offsets, changedRuns(len(doc.Children), []int{edit.block}), func(index int) (*Node, error) { return next.Children[index], nil })
+		spliced, _, _, ok := layout.Splice(markdown, offsets, changedRuns(len(doc.Children), []int{edit.block}), blocksOf(next), nil)
 		if !ok {
 			t.Fatalf("%s: Splice did not answer", edit.name)
 		}
-		assertSpliceIsWhole(t, edit.name, markdown, offsets, layout, next, changedRuns(len(doc.Children), []int{edit.block}))
+		assertSpliceIsWhole(t, edit.name, markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{edit.block}))
 		for index := range len(layout.ends) {
 			if index == edit.block {
 				continue

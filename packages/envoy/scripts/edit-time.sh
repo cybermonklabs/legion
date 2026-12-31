@@ -19,6 +19,9 @@ usage: edit-time.sh <processor|any> [shapes] [runs] [operations] [profile]
   operations  with commas: $default_operations
               (these by default), fresh
   profile     also writes a CPU profile of each run to $out
+
+It fails when a median is over its limit. The limits are those of the processor 8481C,
+so on another one a pass or a failure says nothing about them.
 USAGE
 }
 
