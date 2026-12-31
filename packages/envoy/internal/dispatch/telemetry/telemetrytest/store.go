@@ -608,10 +608,12 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 		}
 		started = s.serverUptimes(t)
 	}
+	t.Logf("probe-time: before migrate %s", time.Now().UTC().Format(time.RFC3339Nano))
 	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), telemetry.Unlocked)
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}
+	t.Logf("probe-time: after migrate %s", time.Now().UTC().Format(time.RFC3339Nano))
 	t.Logf("applied %d migrations to the store on %s", len(applied), strings.Join(s.Servers(), ", "))
 	if !live {
 		return applied
@@ -632,6 +634,7 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 			t.Fatalf("the store was reset, so its first migration applies every version that each replica's ledger then holds, but %s holds %s and the migration applied %v", server.Name, held, applied)
 		}
 	}
+	t.Logf("probe-time: after ledger %s", time.Now().UTC().Format(time.RFC3339Nano))
 	ended := s.serverUptimes(t)
 	for i, after := range ended {
 		before := started[i]
