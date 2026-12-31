@@ -149,10 +149,6 @@ func NewResolvedDeliveryForTest(f ResolvedDeliveryFieldsForTest) *resolvedDelive
 	return &resolvedDelivery{body: f.Body, frame: f.Frame, idempotencyKey: f.IdempotencyKey, post: f.Post, route: f.Route, target: f.Target, wanted: f.Wanted}
 }
 
-func NewSystemFrameForTest(f SystemFrameFieldsForTest) systemFrame {
-	return systemFrame{id: f.ID, body: f.Body, writer: f.Writer, key: f.Key, mode: f.Mode}
-}
-
 var OpenCommentDeliveryAttemptForTest = openCommentDeliveryAttempt
 
 type PendingAttemptsReadForTest = pendingAttemptsRead
@@ -256,9 +252,5 @@ const StopPressTimeQueryForTest = stopPressTimeQuery
 const StoreUnconfirmedTextForTest = storeUnconfirmedText
 
 const SubscriptionSessionColumnForTest = subscriptionSessionColumn
-
-type SystemFrameFieldsForTest struct {
-	ID, Body, Writer, Key, Mode string
-}
 
 var WithAfterForTest = withAfter

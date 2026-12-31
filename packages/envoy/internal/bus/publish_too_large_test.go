@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -451,7 +453,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		if sent := rig.client.Conn.Stats().OutMsgs - sentBefore; sent != 0 {
 			t.Fatalf("the size checks sent %d messages, want none", sent)
 		}
-		if _, published := rig.client.PublishAckByKeyOn(context.Background(), pastBound, true); published == nil || published.Error() != checked.Error() {
+		if _, published := rig.client.PublishAckOn(context.Background(), pastBound, KeyedMsgID(pastBound, topic), true); published == nil || published.Error() != checked.Error() {
 			t.Fatalf("the by-key publish of the message past the bound answered %v, want the check's own refusal %q", published, checked)
 		}
 	})
@@ -489,7 +491,7 @@ func TestStoredKeepHeadersCountTowardThePhysicalPayloadLimit(t *testing.T) {
 	const keepFor = 3 * time.Hour
 	long := func(topic, payload string) contracts.Envelope {
 		item := sizeEnvelope(topic, payload)
-		item.DedupeKey = "dispatch-keep-" + strings.Repeat("k", 300)
+		item.Source, item.DedupeKey = "agent", "agent-keep-"+strings.Repeat("k", 300)
 		return item
 	}
 	ownTopic := "notifications.team.keep-headers"
@@ -503,7 +505,7 @@ func TestStoredKeepHeadersCountTowardThePhysicalPayloadLimit(t *testing.T) {
 		publish                     func(ctx context.Context, item contracts.Envelope, keep Keep) error
 	}{
 		{"a keep on the envelope's own topic", ownTopic, ownTopic, ownID, func(ctx context.Context, item contracts.Envelope, keep Keep) error {
-			_, err := rig.client.PublishAckWithinKeptFor(ctx, item, keep)
+			_, err := rig.client.PublishAckAsKeptFor(ctx, item.Topic, item, StoredMsgID(item), keep)
 			return err
 		}},
 		{"a keep on a keep-time kept subject", keptSubject, contracts.RoleTopicPrefix + role, ForwardMsgID(long("", "").DedupeKey, keptSubject), func(ctx context.Context, item contracts.Envelope, keep Keep) error {
@@ -828,7 +830,15 @@ func TestAPublishersCopyForASessionLeavesRoomForLaterHeaders(t *testing.T) {
 			_, err := rig.client.PublishEnrolledDirectSend(testnats.Context(t), form, item, id, enrolled, epoch)
 			return err
 		}},
-		{"the check of a session's copy", agent, native.OriginHeaderRoomBytes, msgIDHeader, rig.client.SessionCopyTooLarge},
+		{"a route's publish with its keep's headers", agent, native.OriginHeaderRoomBytes, func(id string) nats.Header {
+			return nats.Header{nats.MsgIdHdr: {id}, KeptKeepForHeader: {time.Hour.String()}, KeptKeepKeyHeader: {msgID}}
+		}, func(item contracts.Envelope, id string) error {
+			_, err := rig.client.PublishAckAsKeptFor(testnats.Context(t), form, item, id, KeepFor(time.Hour, msgID))
+			return err
+		}},
+		{"the check of a copy whose first subject goes in the room", agent, native.OriginHeaderRoomBytes, msgIDHeader, func(item contracts.Envelope, id string) error {
+			return rig.client.FirstCopyTooLarge(item, id, ForwardKeep(agent, Keep{}))
+		}},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			t.Parallel()
@@ -867,5 +877,76 @@ func TestASessionsCopyPastTheServersProtocolLineIsRefusedOnALiveConnection(t *te
 	}
 	if err := publish(longest); err != nil {
 		t.Errorf("a session's copy on a subject of %d bytes = %v, want it stored", longest, err)
+	}
+}
+
+type sizeAcknowledgementClock struct{ begin func() }
+
+func (c sizeAcknowledgementClock) WithTimeout(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	c.begin()
+	return context.WithCancel(parent)
+}
+
+func TestASessionCopyLeavesRoomWhenItsConnectionLearnsASmallerLimit(t *testing.T) {
+	t.Parallel()
+	for _, background := range []bool{false, true} {
+		t.Run(fmt.Sprintf("background=%t", background), func(t *testing.T) {
+			t.Parallel()
+			const subject, msgID, smaller = "notifications.agent.ses_falling_room", "falling-room", 16384
+			config := "max_payload: 65536\njetstream {}\n"
+			if background {
+				config = "max_payload: 16384\njetstream {}\n"
+			}
+			server, uri := testnats.StartConfig(t, config, []string{"-js"}, true)
+			owner, err := ConnectOwningStream([]string{uri})
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner.Close()
+			reached := make(chan struct{})
+			options := []ConnectOption{WithReconnectWait(10 * time.Millisecond), WithPublishAcknowledgementClock(clocktest.New(time.Now()))}
+			if background {
+				server.Stop(t)
+				options = append(options, WithConnectInBackground(),
+					WithPublishAcknowledgementClock(sizeAcknowledgementClock{begin: sync.OnceFunc(func() { close(reached) })}))
+			}
+			client, err := Connect([]string{uri}, options...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			if background {
+				if limit := client.payloadLimit(); limit != 0 {
+					t.Fatalf("unconnected client knows limit %d", limit)
+				}
+			} else {
+				client.beforeStoredSend = func(bool) {
+					server.Restart(t, "max_payload: 16384\njetstream {}\n")
+					testwait.Until(t, "the smaller payload limit after reconnect", func() (int64, bool) {
+						limit := client.Connection().MaxPayload()
+						return limit, client.Connected() && limit == smaller
+					})
+				}
+			}
+			header := MessageBytes(&nats.Msg{Header: msgIDHeader(msgID)})
+			item := sizeEnvelope(subject, sizedPayload(t, subject, smaller-native.OriginHeaderRoomBytes-header+1))
+			result := make(chan error, 1)
+			go func() {
+				_, err := client.PublishSessionCopy(testnats.Context(t), subject, item, msgID)
+				result <- err
+			}()
+			if background {
+				testwait.Receive(t, "the publish waiting for its first connection", reached)
+				server.Start(t)
+			}
+			err = testwait.Receive(t, "the publish against the smaller limit", result)
+			var large *MessageTooLargeError
+			if !errors.As(err, &large) || large.Room != native.OriginHeaderRoomBytes || large.MaxPayload != smaller {
+				t.Fatalf("publish returned %v, want size refusal leaving 8 KiB under %d", err, smaller)
+			}
+			if got := server.StoredOn(t, testnats.Context(t), Stream, subject); got != 0 {
+				t.Fatalf("stored %d copies that leave too little room", got)
+			}
+		})
 	}
 }
