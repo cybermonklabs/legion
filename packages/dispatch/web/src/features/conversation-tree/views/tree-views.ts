@@ -1,11 +1,20 @@
-import { type AssembledTree, answerRowId, rowIdOf, type TreeRow } from "../assemble";
+import {
+  type AssembledTree,
+  answerRowId,
+  isSuperseded,
+  rowOfAddress,
+  type TreeRow,
+} from "../assemble";
 import type { NodeState } from "../conversation-wire";
 
 const STANDING: ReadonlySet<NodeState> = new Set(["live", "proposed", "settled"]);
 
-const NODE_ADDRESS = /^dispatch:\/\/(?:[A-Z][A-Z0-9]*-\d+\/)?([a-z_]+)\/([^/?#\s]+)$/;
+export function isWaiting(row: TreeRow): boolean {
+  return row.state === "proposed" || row.superseded?.state === "proposed";
+}
 
 export function stands(tree: AssembledTree, row: TreeRow): boolean {
+  if (isSuperseded(row)) return false;
   if (row.kind !== "answer") return STANDING.has(row.state);
   const question = row.parent === null ? undefined : tree.rows.get(row.parent);
   return question !== undefined && STANDING.has(question.state);
@@ -23,9 +32,8 @@ function rowsOf(tree: AssembledTree, kind: TreeRow["kind"]): readonly TreeRow[] 
 function sourceRowOf(tree: AssembledTree, address: string): string | undefined {
   const exact = tree.byAddress.get(address);
   if (exact !== undefined) return exact;
-  const match = NODE_ADDRESS.exec(address);
-  if (match === null) return undefined;
-  const row = rowIdOf(match[1] ?? "", match[2] ?? "");
+  const row = rowOfAddress(address);
+  if (row === undefined) return undefined;
   const answer = answerRowId(row);
   if (tree.rows.has(answer)) return answer;
   return tree.rows.has(row) ? row : undefined;
@@ -142,7 +150,10 @@ export function decisionEntries(tree: AssembledTree): readonly DecisionEntry[] {
     }
   }
   return rowsOf(tree, "question")
-    .filter((row) => row.node.answer !== undefined && tree.rows.has(answerRowId(row.id)))
+    .filter((row) => {
+      const answer = tree.rows.get(answerRowId(row.id));
+      return answer !== undefined && stands(tree, answer);
+    })
     .map((row) => {
       const answer = answerRowId(row.id);
       return { answer, question: row.id, requirements: ledTo.get(answer) ?? [] };

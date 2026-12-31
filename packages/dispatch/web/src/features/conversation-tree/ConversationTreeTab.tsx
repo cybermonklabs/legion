@@ -23,6 +23,7 @@ import { mayChangeAnswer } from "../ask-body/answer-change";
 import { whatScrolls } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { isViewer } from "../refs/actor";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
 import { takesText } from "../shell/keymap";
@@ -35,9 +36,13 @@ import {
   firstLineIn,
   hereOf,
   isAskedBack,
+  isFormerAnswer,
   isOpenQuestion,
   isProposalKind,
   isRemoved,
+  markWaits,
+  nobodySettled,
+  rowOfAddress,
   type TreeRow,
   treeMap,
   wroteBy,
@@ -211,7 +216,7 @@ function ReadersTree({
   const nodes = useMemo(() => {
     const needed = new Set(
       lines.lines.flatMap((line) =>
-        [line.parent, line.after].flatMap((id) =>
+        [line.parent, line.after, line.before ?? null].flatMap((id) =>
           id === null || isLineKey(id) ? [] : [nodeRowOf(id)]
         )
       )
@@ -461,7 +466,8 @@ function ReadersTree({
 
   const changesAnswer = useCallback(
     (row: TreeRow): boolean => {
-      if (row.kind !== "answer" || !mayWrite || isRemoved(row.state)) return false;
+      if (row.kind !== "answer" || isFormerAnswer(row)) return false;
+      if (!mayWrite || isRemoved(row.state)) return false;
       const ask = asks?.find((each) => each.id === row.node.id);
       return ask !== undefined && mayChangeAnswer(ask, reader);
     },
@@ -905,6 +911,38 @@ function ReadersTree({
     [besidePost, lines]
   );
 
+  const writesInPlace = useCallback(
+    (row: TreeRow): boolean => {
+      if (!mayWrite || row.kind === "answer" || row.id === zoom) return false;
+      const above = row.parent === null ? undefined : tree.rows.get(row.parent);
+      return above?.kind === "question"
+        ? above.node.answer === undefined
+        : kindsAt(row.parent).includes("post");
+    },
+    [kindsAt, mayWrite, tree.rows, zoom]
+  );
+
+  const openInPlace = useCallback(
+    (row: TreeRow) => {
+      if (!writesInPlace(row)) return;
+      const open = lines.lines.find((line) => line.before === row.id && line.stored === undefined);
+      if (open !== undefined) {
+        lines.reopen(open.key);
+        setSelected(open.key);
+        return;
+      }
+      const answers = row.node.responds_to;
+      setSelected(
+        lines.open(
+          { after: null, before: row.id, parent: row.parent },
+          "post",
+          answers === undefined ? undefined : rowOfAddress(answers)
+        )
+      );
+    },
+    [lines, writesInPlace]
+  );
+
   const enter = useCallback(() => {
     if (selected === null) return;
     const line = lineOf.get(selected);
@@ -1003,10 +1041,11 @@ function ReadersTree({
           deleteRow(id);
           return;
         }
-        if (act === "reopen") {
-          select(id, false);
-          acts.reopen(row);
-        }
+        select(id, false);
+        if (act === "reopen") acts.reopen(row);
+        if (act === "unsupersede") acts.reject(row);
+        if (act === "supersede") acts.supersede(row);
+        if (act === "supersede" || act === "replace") openInPlace(row);
       },
       stopAnswer: (id: string) => {
         setAnswering((now) => (now === id ? null : now));
@@ -1022,6 +1061,7 @@ function ReadersTree({
       leaveRow,
       moveRow,
       openBeside,
+      openInPlace,
       openUnder,
       select,
       startEdit,
@@ -1114,7 +1154,7 @@ function ReadersTree({
         if (event.key === "Escape") {
           event.preventDefault();
           if (holdsNoWords(line) && line.stored === undefined) {
-            const back = previousOf(key);
+            const back = line.before ?? previousOf(key);
             held.remove(key);
             closeTo(back);
             return;
@@ -1131,7 +1171,7 @@ function ReadersTree({
           line.create === undefined
         ) {
           event.preventDefault();
-          const back = previousOf(key);
+          const back = line.before ?? previousOf(key);
           held.remove(key);
           closeTo(back);
         }
@@ -1301,6 +1341,16 @@ function ReadersTree({
       return [{ id: served.id, words: firstLineIn(tree, served.text, 60) }];
     });
   const places = siblingPlaces(items);
+  const maySupersede = (row: TreeRow): boolean =>
+    mayWrite &&
+    (row.kind === "post" || row.kind === "question" || row.kind === "answer") &&
+    row.superseded === undefined &&
+    !isRemoved(row.state);
+  const mayTakeBack = (row: TreeRow): boolean => {
+    if (row.mark === undefined) return false;
+    if (maySettle) return !markWaits(row);
+    return mayWrite && isViewer(row.mark.by, reader) && nobodySettled(tree, row.mark);
+  };
   const menuItemsFor = (row: TreeRow): readonly BulletItem[] => {
     const items: BulletItem[] = [];
     const beside = besidePost(row);
@@ -1329,6 +1379,11 @@ function ReadersTree({
     ) {
       items.push({ act: "reopen", words: TREE_WORDS.menu.reopen });
     }
+    if (maySupersede(row)) items.push({ act: "supersede", words: TREE_WORDS.menu.supersede });
+    if (row.mark !== undefined && writesInPlace(row)) {
+      items.push({ act: "replace", words: TREE_WORDS.menu.replace });
+    }
+    if (mayTakeBack(row)) items.push({ act: "unsupersede", words: TREE_WORDS.menu.unsupersede });
     if (mayDelete(row)) items.push({ act: "delete", words: TREE_WORDS.menu.delete });
     if (row.children.length > 0) {
       items.push({

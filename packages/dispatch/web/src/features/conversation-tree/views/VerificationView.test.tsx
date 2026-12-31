@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { checkFields } from "../check-fields";
 import type { ConversationNode } from "../conversation-wire";
+import { branchSuperseded } from "../tree-fixtures";
 import {
   drawView,
   LONG_REQUIREMENT,
@@ -185,5 +186,36 @@ test("a check whose serves, attributes or time has the wrong shape keeps its pla
     expect(c2.querySelector('[data-view-field="run"]')).toBeNull();
   } finally {
     view.unmount();
+  }
+});
+
+test("a check in a superseded branch waits while the mark waits, and is gone with its requirement once the mark holds", () => {
+  const branch = [
+    VIEW_IDS.q1,
+    VIEW_IDS.r1,
+    VIEW_IDS.c1,
+    VIEW_IDS.r2,
+    VIEW_IDS.rGone,
+    VIEW_IDS.reply,
+  ];
+  const waitsIn = (view: ReturnType<typeof drawView>, id: string) =>
+    view.part("data-view-check", id).querySelector("[data-view-waits]")?.textContent;
+  const before = drawView("verification");
+  expect(waitsIn(before, VIEW_ROWS.c1)).toBeUndefined();
+  before.unmount();
+  const waits = drawView("verification", { nodes: branchSuperseded(viewNodes(), branch) });
+  try {
+    expect(waitsIn(waits, VIEW_ROWS.c1)).toBe(VIEW_WORDS.waits);
+  } finally {
+    waits.unmount();
+  }
+  const holds = drawView("verification", {
+    nodes: branchSuperseded(viewNodes(), branch, { state: "settled" }),
+  });
+  try {
+    expect(holds.ids("data-view-requirement")).toEqual([VIEW_ROWS.r3, VIEW_ROWS.r4]);
+    expect(holds.ids("data-view-check")).toEqual([VIEW_ROWS.c2]);
+  } finally {
+    holds.unmount();
   }
 });

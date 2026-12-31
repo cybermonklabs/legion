@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { answerRowId, rowIdOf } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
-import { answered, READER, treeNode } from "../tree-fixtures";
+import { answered, branchSuperseded, READER, treeNode } from "../tree-fixtures";
 import {
   drawView,
   LONG_REQUIREMENT,
@@ -370,5 +370,33 @@ test("a link to a place carries the row's address, a plain click opens it here, 
   } finally {
     window.removeEventListener("click", record);
     view.unmount();
+  }
+});
+
+test("a requirement in a superseded branch waits in the Spec while the mark waits, and is not in the Spec once the mark holds", () => {
+  const branch = [VIEW_IDS.q2, VIEW_IDS.r3];
+  const before = drawView("spec");
+  expect(
+    before.part("data-view-requirement", VIEW_ROWS.r3).querySelector("[data-view-waits]")
+  ).toBe(null);
+  before.unmount();
+  const waits = drawView("spec", { nodes: branchSuperseded(viewNodes(), branch) });
+  try {
+    expect(waits.ids("data-view-requirement")).toContain(VIEW_ROWS.r3);
+    const waiting = waits.part("data-view-requirement", VIEW_ROWS.r3);
+    expect(waiting.querySelector("[data-view-waits]")?.textContent).toBe(VIEW_WORDS.waits);
+    const other = waits.part("data-view-requirement", VIEW_ROWS.r2);
+    expect(other.querySelector("[data-view-waits]")).toBeNull();
+  } finally {
+    waits.unmount();
+  }
+  const holds = drawView("spec", {
+    nodes: branchSuperseded(viewNodes(), branch, { state: "settled" }),
+  });
+  try {
+    expect(holds.ids("data-view-requirement")).toEqual([VIEW_ROWS.r1, VIEW_ROWS.r2, VIEW_ROWS.r4]);
+    expect(holds.ids("data-view-informed"), "a superseded answer is no further source").toEqual([]);
+  } finally {
+    holds.unmount();
   }
 });

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { checkFields } from "../check-fields";
-import { verificationEntries } from "./tree-views";
+import { isWaiting, verificationEntries } from "./tree-views";
 import {
   Empty,
   Item,
@@ -54,14 +54,14 @@ function Check({ id }: { readonly id: string }): ReactNode {
             <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{field.value}</span>
           </div>
         ))}
-      {when === undefined && row.state !== "proposed" ? null : (
+      {when === undefined && !isWaiting(row) ? null : (
         <div className="mt-1 text-xs">
           {when === undefined ? null : (
             <span className="text-page-muted" data-view-runs="">
               {VIEW_WORDS.runs(when.value)}
             </span>
           )}
-          {when !== undefined && row.state === "proposed" ? " · " : null}
+          {when !== undefined && isWaiting(row) ? " · " : null}
           <WaitMark row={row} />
         </div>
       )}

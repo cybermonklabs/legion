@@ -9,7 +9,7 @@ import type { StepTaskRows } from "../../steps/steps-model";
 import { type AssembledTree, firstLineIn, isProposalKind, type TreeRow } from "../assemble";
 import { BULLET, rowDomId, TreeRowMarkdown } from "../TreeRow";
 import { NodeActor } from "../tree-names";
-import { type PlanEntry, type PlanStep, stands } from "./tree-views";
+import { isWaiting, type PlanEntry, type PlanStep, stands } from "./tree-views";
 import { VIEW_WORDS } from "./view-words";
 
 export interface ViewStep extends PlanStep {
@@ -185,7 +185,7 @@ export function Item({
         label={VIEW_WORDS.open(firstLineIn(tree, row.text || row.chosen.join(", "), 60))}
       >
         <BulletMark
-          hollow={isProposalKind(row.kind) && row.state === "proposed"}
+          hollow={isProposalKind(row.kind) && isWaiting(row)}
           row={row}
           tone={toneOf(row)}
         />
@@ -294,7 +294,7 @@ export function Byline({ row }: { readonly row: TreeRow }): ReactNode {
 
 export function WaitMark({ row }: { readonly row: TreeRow }): ReactNode {
   const { maySettle } = useView();
-  if (row.state !== "proposed") return null;
+  if (!isWaiting(row)) return null;
   return (
     <span className="text-page-waiting-text" data-view-waits="">
       {maySettle ? VIEW_WORDS.waits : VIEW_WORDS.proposed}
@@ -303,7 +303,7 @@ export function WaitMark({ row }: { readonly row: TreeRow }): ReactNode {
 }
 
 export function WaitLine({ row }: { readonly row: TreeRow }): ReactNode {
-  if (row.state !== "proposed") return null;
+  if (!isWaiting(row)) return null;
   return (
     <div className="mt-1 text-xs">
       <WaitMark row={row} />

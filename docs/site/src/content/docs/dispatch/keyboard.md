@@ -260,12 +260,12 @@ These work while the focus is in an issue's conversation tree: the Conversation 
 | `Enter` | Answer the open question; on a post, write a new row beside it; on any other row, write a new row under it |
 | `Tab` / `Shift+Tab` | Put the row, or the row being written, one level in / one level out |
 | `.` / `,` | Zoom into the row / zoom back out one level |
-| `n` / `q` | Next proposal that waits for you / next open question |
+| `n` / `q` | Next proposal or superseded mark that waits for you / next open question |
 | `1` – `9`, `0` | Pick a numbered option of the question |
-| `a` | Accept the proposal |
+| `a` | Accept the proposal or the superseded mark |
 | `e` | Edit the proposal's words in place |
-| `r` | Reject the proposal; a requirement's own checks go with it |
-| `Ctrl+Z` or `u` | Undo your last accept, reject, edit or new row |
+| `r` | Reject the proposal or the superseded mark; a requirement's own checks go with it |
+| `Ctrl+Z` or `u` | Undo your last accept, reject, edit, new row or superseded mark |
 | `Enter`, `Ctrl+Enter` or `Escape` | Save the proposal's words and stop editing |
 
 ## Document

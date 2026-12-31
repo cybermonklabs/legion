@@ -6,6 +6,7 @@ import type { IssueSteps, StepRecord } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { stepRecord } from "../../steps/step-record-fixture";
 import { type StepTaskRows, stepTaskRows } from "../../steps/steps-model";
+import { branchSuperseded } from "../tree-fixtures";
 import {
   type DrawnView,
   drawView,
@@ -14,6 +15,7 @@ import {
   stepHref,
   VIEW_IDS,
   VIEW_ROWS,
+  viewNodes,
   viewStep,
   wordsOf as words,
 } from "./view-fixtures";
@@ -153,5 +155,38 @@ test("a plan whose steps serve no standing requirement of the tree draws nothing
     } finally {
       view.unmount();
     }
+  }
+});
+
+test("a requirement in a superseded branch waits in the plan while the mark waits, and leaves the plan with its steps once the mark holds", () => {
+  const branch = [
+    VIEW_IDS.q1,
+    VIEW_IDS.r1,
+    VIEW_IDS.c1,
+    VIEW_IDS.r2,
+    VIEW_IDS.rGone,
+    VIEW_IDS.reply,
+  ];
+  const waitsIn = (view: DrawnView, id: string) =>
+    view.part("data-view-requirement", id).querySelector("[data-view-waits]")?.textContent;
+  const before = drawView("plan", { steps: PLAN });
+  expect(waitsIn(before, VIEW_ROWS.r2)).toBeUndefined();
+  before.unmount();
+  const waits = drawView("plan", { nodes: branchSuperseded(viewNodes(), branch), steps: PLAN });
+  try {
+    expect(waitsIn(waits, VIEW_ROWS.r2)).toBe(VIEW_WORDS.waits);
+    expect(stepsUnder(waits, VIEW_ROWS.r2)).toEqual(["t-rows"]);
+  } finally {
+    waits.unmount();
+  }
+  const holds = drawView("plan", {
+    nodes: branchSuperseded(viewNodes(), branch, { state: "settled" }),
+    steps: PLAN,
+  });
+  try {
+    expect(holds.ids("data-view-requirement")).toEqual([VIEW_ROWS.r3, VIEW_ROWS.r4]);
+    expect(holds.ids("data-view-step")).toEqual(["t-lint"]);
+  } finally {
+    holds.unmount();
   }
 });

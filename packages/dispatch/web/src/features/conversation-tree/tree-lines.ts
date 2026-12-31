@@ -1,5 +1,12 @@
 import { apiErrorMessage, type WriteRequest } from "../../api/client";
-import { type AssembledTree, isProposalKind, isRemoved, rowIdOf, type TreeRow } from "./assemble";
+import {
+  type AssembledTree,
+  isFormerAnswer,
+  isProposalKind,
+  isRemoved,
+  rowIdOf,
+  type TreeRow,
+} from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
 
@@ -42,6 +49,7 @@ export interface Line {
   readonly key: string;
   readonly parent: string | null;
   readonly after: string | null;
+  readonly before?: string;
   readonly kind: LineKind;
   readonly text: string;
   readonly negative?: string;
@@ -109,7 +117,7 @@ export function rowLine(row: TreeRow): Line | undefined {
 }
 
 export function nodeRowOf(id: string): string {
-  return id.endsWith("/answer") ? id.slice(0, -"/answer".length) : id;
+  return id.replace(/\/answer(?:\/[^/]+)?$/u, "");
 }
 
 export function kindsUnder(parent: TreeRow | undefined, parentLine?: Line): readonly LineKind[] {
@@ -125,7 +133,7 @@ export function kindsUnder(parent: TreeRow | undefined, parentLine?: Line): read
     case "question":
       return parent.node.answer === undefined ? [] : ["post", "question", "requirement"];
     case "answer":
-      return ["post", "question", "requirement"];
+      return isFormerAnswer(parent) ? [] : ["post", "question", "requirement"];
     case "requirement":
       return ["post", "question", "check"];
     case "check":
@@ -331,7 +339,13 @@ export function placedFirst(
 ): readonly Line[] {
   const line = lines.find((each) => each.key === key);
   if (line === undefined) return lines;
-  const moved: Line = { ...line, ...change, after: place.after, parent: place.parent };
+  const moved: Line = {
+    ...line,
+    ...change,
+    after: place.after,
+    before: undefined,
+    parent: place.parent,
+  };
   const rest = lines.filter((each) => each.key !== key);
   const at = rest.findIndex((each) => each.after === place.after);
   if (at === -1) return lines.map((each) => (each.key === key ? moved : each));
@@ -380,7 +394,9 @@ export function withoutLine(lines: readonly Line[], key: string): readonly Line[
   return lines
     .filter((each) => each.key !== key)
     .map((each) => {
-      if (each.after === key) return { ...each, after: gone.after, parent: gone.parent };
+      if (each.after === key) {
+        return { ...each, after: gone.after, before: gone.before, parent: gone.parent };
+      }
       if (each.parent !== key) return each;
       return { ...each, after: each.after ?? gone.after, parent: gone.parent };
     });
@@ -427,6 +443,16 @@ export function storedAddress(issueKey: string, stored: StoredNode): string {
     : nodeAddress(stored);
 }
 
+function addressAbove(issueKey: string, before: string, tree: AssembledTree): string | undefined {
+  const parent = tree.rows.get(before)?.parent ?? null;
+  const under = parent === null ? undefined : tree.rows.get(parent);
+  const siblings = under?.children ?? tree.roots;
+  const above = siblings
+    .slice(0, siblings.indexOf(before))
+    .filter((id) => under?.kind !== "requirement" || tree.rows.get(id)?.kind !== "check");
+  return placeAmong(issueKey, tree, parent, above.at(-1) ?? null)?.after;
+}
+
 export function afterAddress(
   issueKey: string,
   line: Line,
@@ -434,7 +460,7 @@ export function afterAddress(
   tree: AssembledTree,
   lines: readonly Line[]
 ): string | undefined {
-  let after = line.after;
+  let { after, before } = line;
   const seen = new Set<string>([line.key]);
   while (after !== null && isLineKey(after)) {
     if (seen.has(after)) return undefined;
@@ -443,8 +469,9 @@ export function afterAddress(
     const above = lines.find((each) => each.key === key);
     if (above === undefined) return undefined;
     if (above.stored !== undefined) return storedAddress(issueKey, above.stored);
-    after = above.after;
+    ({ after, before } = above);
   }
+  if (before !== undefined) return addressAbove(issueKey, before, tree);
   if (after === null || nodeRowOf(after) !== after) return under;
   return underAddress(issueKey, after, tree);
 }
@@ -456,9 +483,9 @@ export function respondsToAddress(
   tree: AssembledTree
 ): string | undefined {
   const named = line.respondsTo === undefined ? undefined : tree.rows.get(line.respondsTo);
-  if (named === undefined || named.node.kind !== "comment" || isRemoved(named.state)) {
-    return undefined;
-  }
+  if (named === undefined || isRemoved(named.state)) return undefined;
+  const { kind } = named.node;
+  if (kind !== "comment" && (kind !== "ask" || line.before === undefined)) return undefined;
   const level = (id: string | null) => (id === null ? null : nodeRowOf(id));
   if (level(named.parent) !== level(parent)) return undefined;
   return underAddress(issueKey, named.id, tree);
@@ -638,10 +665,13 @@ export function drawnItems(
   const drawn: DrawnItem[] = [];
   const first = new Map<string | null, Line[]>();
   const after = new Map<string, Line[]>();
+  const before = new Map<string, Line[]>();
   const standing = new Map<string, Line>();
   for (const line of lines) {
     if (line.stored !== undefined) standing.set(storedRowId(line.stored), line);
-    if (line.after === null) {
+    if (line.before !== undefined && tree.rows.has(line.before)) {
+      before.set(line.before, [...(before.get(line.before) ?? []), line]);
+    } else if (line.after === null) {
       first.set(line.parent, [...(first.get(line.parent) ?? []), line]);
     } else {
       after.set(line.after, [...(after.get(line.after) ?? []), line]);
@@ -665,6 +695,7 @@ export function drawnItems(
     for (const id of ids) {
       const row = tree.rows.get(id);
       if (row === undefined || standing.has(id)) continue;
+      for (const line of before.get(id) ?? []) placeLine(line, depth, parent);
       drawn.push({ depth, id, parent });
       if (!folded.has(id)) walk(row.children, depth + 1, id);
       for (const next of after.get(id) ?? []) placeLine(next, depth, parent);

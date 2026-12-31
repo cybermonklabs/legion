@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { NodeChangedEventPayloadSchema } from "@legion/contracts";
 import {
   CancelledError,
   QueryClient,
@@ -2741,6 +2742,32 @@ test("node.changed refreshes the issue's conversation tree and the issue read th
   expect(refreshed).toContain("conversationTree");
   expect(refreshed).toContain("detail");
 });
+
+test.each([
+  ["proposed", null, "proposed"],
+  ["accepted", "proposed", "settled"],
+] as const)(
+  "a supersession that is %s refreshes the issue's conversation tree",
+  (act, state_before, state_after) => {
+    const payload = NodeChangedEventPayloadSchema.parse({
+      by_person: true,
+      nodes: [
+        {
+          act,
+          address: "dispatch://supersession/2d7c4b1e-6f38-4a95-9b02-8c1e5a7d3f60",
+          author: { id: "s1", kind: "session" },
+          kind: "supersession",
+          state_after,
+          state_before,
+          text: "The fact.",
+          text_cut: false,
+          under: "dispatch://CORE-1/comment/c-1",
+        },
+      ],
+    });
+    expect(refreshedReads(event("node.changed", payload))).toContain("conversationTree");
+  }
+);
 
 test.each([
   "node.changed",

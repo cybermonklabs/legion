@@ -13,16 +13,24 @@ import { readTextReferences } from "../refs/text-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
 import ConversationTreeTab from "./ConversationTreeTab";
-import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import {
+  type ConversationNode,
+  conversationTreeKey,
+  type SupersedeOperation,
+} from "./conversation-wire";
+import {
+  answered,
   askReadOf,
+  branchSuperseded,
   conversationPage,
   IDS,
   KEY,
+  MarkServer,
   onShortWait,
   READER,
   sampleAsks,
   sampleNodes,
+  supersessionOf,
   treeNode,
   withShortWait,
 } from "./tree-fixtures";
@@ -71,6 +79,7 @@ interface Store {
   rewordTries?: number;
   asks?: IssueAskRow[];
   comments?: Record<string, Comment>;
+  readonly marks?: MarkServer;
 }
 
 function addressOf(node: ConversationNode): string {
@@ -218,6 +227,15 @@ async function withTree(
       store.sent.push({ body: request.body as Sent["body"] });
       if (store.refuseWrite !== undefined) throw store.refuseWrite;
       await store.held;
+      const marked = store.marks?.answer(
+        store.nodes,
+        ops[0] as SupersedeOperation,
+        String(100 + store.sent.length)
+      );
+      if (marked !== undefined) {
+        store.nodes = marked.nodes;
+        return { nodes: [marked.result] };
+      }
       return {
         nodes: ops.map((op, index) => ({
           address: `dispatch://${KEY}/${op.kind ?? "requirement"}/n-new-${index}`,
@@ -1672,5 +1690,166 @@ test("in a zoom, Enter on the post that is open writes under it, its menu offers
     await waitFor(() => expect(row(reply).textContent).toContain(TREE_WORDS.reports.topLevel));
     expect(levelOf(row(reply))).toBe(2);
     expect(store.sent).toHaveLength(1);
+  });
+});
+
+const Q2 = `ask/${IDS.q2}`;
+const MARKED = `[data-tree-superseded]`;
+
+const markable = (nodes: ConversationNode[] = sampleNodes()): Store => ({
+  held: undefined,
+  marks: new MarkServer(),
+  nodes,
+  sent: [],
+});
+
+async function pickInMenu(
+  row: HTMLElement,
+  words: string,
+  user: ReturnType<typeof userEvent.setup>
+): Promise<void> {
+  await user.click(within(row).getByRole("button", { name: TREE_WORDS.menu.label }));
+  await user.click(await screen.findByRole("menuitem", { name: words }));
+}
+
+async function lineWithCaret(): Promise<HTMLElement> {
+  return waitFor(() => {
+    const line = document.querySelector<HTMLElement>("[data-tree-line]");
+    if (line === null) throw new Error("no row opened");
+    expect(document.activeElement).toBe(
+      within(line).getByRole("textbox", { name: TREE_WORDS.fieldLabel })
+    );
+    return line;
+  });
+}
+
+test("the person who marks a branch gets an empty row right above its head, at its level and with the caret; the words are stored there with what the head responds to, and Ctrl+Z takes back the words and then the mark", async () => {
+  const responds_to = `dispatch://${KEY}/ask/${IDS.q2}`;
+  const store = markable(
+    sampleNodes().map((node) => (node.id === IDS.post ? { ...node, responds_to } : node))
+  );
+  await withTree(store, async ({ row, user }) => {
+    const drawn = drawnRows();
+    await pickInMenu(row(POST), TREE_WORDS.menu.supersede, user);
+    const line = await lineWithCaret();
+    const key = line.getAttribute("data-tree-row") ?? "";
+    const withLine = drawnRows();
+    expect(withLine.indexOf(key)).toBe(withLine.indexOf(POST) - 1);
+    expect(withLine.filter((id) => id !== key)).toEqual(drawn);
+    expect(levelOf(line)).toBe(levelOf(row(POST)));
+    await waitFor(() => expect(document.querySelectorAll(MARKED)).toHaveLength(4));
+    await user.keyboard("The fact as it is.{Escape}");
+    await waitFor(() => expect(store.sent).toHaveLength(2));
+    expect(store.sent[1]?.body).toEqual({
+      after: `dispatch://${KEY}/ask/${IDS.q2}`,
+      body: "The fact as it is.",
+      responds_to,
+      under: `dispatch://${KEY}`,
+    });
+    const stored = "comment/c-new-1";
+    await waitFor(() => expect(document.querySelector("[data-tree-line]")).toBeNull());
+    const after = drawnRows();
+    expect(after.indexOf(stored)).toBe(after.indexOf(POST) - 1);
+    expect(row(stored).getAttribute("data-tree-superseded")).toBeNull();
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(store.deleted).toEqual(["c-new-1"]));
+    expect(document.querySelectorAll(MARKED)).toHaveLength(4);
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(document.querySelectorAll(MARKED)).toHaveLength(0));
+    expect(store.sent.at(-1)?.body.ops).toMatchObject([
+      { node: "dispatch://supersession/mark-1", op: "delete" },
+    ]);
+  });
+});
+
+test("a row in the place of the first row of its level is stored at the first place", async () => {
+  const store = markable();
+  await withTree(store, async ({ row, user }) => {
+    await pickInMenu(row(Q1), TREE_WORDS.menu.supersede, user);
+    await lineWithCaret();
+    await user.keyboard("Asked anew.{Escape}");
+    await waitFor(() => expect(store.sent).toHaveLength(2));
+    expect(store.sent[1]?.body).toEqual({
+      after: `dispatch://${KEY}`,
+      body: "Asked anew.",
+      under: `dispatch://${KEY}`,
+    });
+  });
+});
+
+test("Escape in the empty row in its place leaves nothing behind and goes back to the head, whose menu opens the same row again, once", async () => {
+  const store = markable();
+  await withTree(store, async ({ row, user }) => {
+    const drawn = drawnRows();
+    await pickInMenu(row(POST), TREE_WORDS.menu.supersede, user);
+    await lineWithCaret();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(row(POST)));
+    expect(drawnRows()).toEqual(drawn);
+    await waitFor(() => expect(document.querySelectorAll(MARKED)).toHaveLength(4));
+
+    await pickInMenu(row(POST), TREE_WORDS.menu.replace, user);
+    const again = await lineWithCaret();
+    const place = drawnRows();
+    expect(place.indexOf(again.getAttribute("data-tree-row") ?? "")).toBe(place.indexOf(POST) - 1);
+    store.held = new Promise(() => undefined);
+    await user.keyboard("Held words.");
+    await pickInMenu(row(POST), TREE_WORDS.menu.replace, user);
+    await lineWithCaret();
+    expect(document.querySelectorAll("[data-tree-line]")).toHaveLength(1);
+    expect(store.sent.filter(({ body }) => body.ops === undefined).length).toBeLessThanOrEqual(1);
+  });
+});
+
+test("a mark that somebody else writes opens no row, and the head's menu offers one", async () => {
+  const store = markable();
+  await withTree(store, async ({ client, row, user }) => {
+    act(() => row(Q2).focus());
+    store.nodes = branchSuperseded(store.nodes, [IDS.post, IDS.reply2, IDS.r3, IDS.c2]);
+    await act(() => client.invalidateQueries({ queryKey: conversationTreeKey(KEY) }));
+    await waitFor(() => expect(document.querySelectorAll(MARKED)).toHaveLength(4));
+    expect(document.querySelector("[data-tree-line]")).toBeNull();
+    expect(document.activeElement).toBe(row(Q2));
+    await pickInMenu(row(POST), TREE_WORDS.menu.replace, user);
+    await lineWithCaret();
+  });
+});
+
+test("a superseded answer's row takes no writing and no change, and its words are drawn whole", async () => {
+  const text = "In a list of its own.";
+  const asked: ConversationNode = {
+    ...answered(treeNode({ id: IDS.q1, kind: "ask", text: "Where should it stand?" }), {
+      at: "2026-12-20T13:00:00Z",
+      text: "Under the post.",
+    }),
+    superseded_answers: [
+      {
+        at: "2026-12-20T11:00:00Z",
+        by: READER,
+        first_at: "2026-12-20T11:00:00Z",
+        replaced_at: "2026-12-20T13:00:00Z",
+        selected: ["A list"],
+        supersession: supersessionOf({ id: "mark-old", of: "answer", state: "settled" }),
+        text,
+      },
+    ],
+  };
+  await withTree(markable([asked]), async ({ row, user }) => {
+    const OLD = `${ANSWER}/mark-old`;
+    expect(drawnRows()).toEqual([Q1, ANSWER, OLD]);
+    expect(levelOf(row(OLD))).toBe(levelOf(row(ANSWER)));
+    expect(row(OLD).textContent).toContain(text);
+    expect(row(OLD).textContent).toContain("A list");
+    expect(row(OLD).querySelector("[data-tree-superseded-by]")).not.toBeNull();
+    expect(row(OLD).getAttribute("data-tree-superseded")).toBe("settled");
+    await user.click(within(row(OLD)).getByRole("button", { name: TREE_WORDS.menu.label }));
+    const menu = await screen.findByRole("menu");
+    const acts = [...menu.querySelectorAll("[data-tree-menu-act]")].map((each) =>
+      each.getAttribute("data-tree-menu-act")
+    );
+    expect(acts).toEqual(["unsupersede", "zoom"]);
+    await user.keyboard("{Escape}");
+    await user.keyboard("{Enter}");
+    expect(document.querySelector("[data-tree-line]")).toBeNull();
   });
 });

@@ -29,9 +29,11 @@ import {
   AGENT,
   answered,
   askReadOf,
+  branchSuperseded,
   conversationPage,
   IDS,
   KEY,
+  MarkServer,
   READER,
   sampleAsks,
   samplePage,
@@ -78,14 +80,21 @@ interface Server {
   refuseRead?: Error;
   refuseAsks?: boolean;
   asksHeld?: Promise<void>;
+  readonly marks: MarkServer;
 }
 
 function server(page: ConversationPage = samplePage()): Server {
-  return { page, reads: 0, sent: [] };
+  return { marks: new MarkServer(), page, reads: 0, sent: [] };
 }
 
 function applyOps(given: Server, ops: readonly NodeOperation[]): NodeOperationsAnswer {
   const at = given.sent.length;
+  const marked = ops.map((op, index) => {
+    const answer = given.marks.answer(given.page.nodes, op, String(1000 + at * 10 + index));
+    if (answer !== undefined) given.page = { ...given.page, nodes: answer.nodes };
+    return answer?.result;
+  });
+  if (marked[0] !== undefined) return { nodes: marked.flatMap((result) => result ?? []) };
   const results = ops.map((op, index) => ({
     address: op.node,
     revision: String(1000 + at * 10 + index),
@@ -2583,4 +2592,250 @@ test("a row above that grows outside the tree's commits moves no row in the wind
   });
   expect(before).toBe(0);
   expect(after).toBe(before);
+});
+
+const POST_BRANCH = [IDS.post, IDS.reply2, IDS.r3, IDS.c2] as const;
+const MARK_ADDRESS = "dispatch://supersession/2d7c4b1e-6f38-4a95-9b02-8c1e5a7d3f60";
+const postMarked = (partial: Parameters<typeof branchSuperseded>[2] = {}) =>
+  samplePage({ nodes: branchSuperseded(samplePage().nodes, POST_BRANCH, partial) });
+const supersededBy = (row: HTMLElement) =>
+  row.querySelector("[data-tree-superseded-by]")?.textContent ?? "";
+const marksShown = () =>
+  Object.fromEntries(
+    [...document.querySelectorAll("[data-tree-superseded]")].map((each) => [
+      each.getAttribute("data-tree-row"),
+      each.getAttribute("data-tree-superseded"),
+    ])
+  );
+const branchShown = (state: "proposed" | "settled") => ({
+  [`check/${IDS.c2}`]: state,
+  [`comment/${IDS.post}`]: state,
+  [`comment/${IDS.reply2}`]: state,
+  [R3]: state,
+});
+const mapWaits = (id: string) =>
+  entry(id).querySelector(`[role=img][aria-label="${TREE_WORDS.waits}"]`) !== null;
+
+async function openMenu(row: HTMLElement, user: ReturnType<typeof userEvent.setup>) {
+  await user.click(button(row, TREE_WORDS.menu.label));
+  await waitFor(() => expect(menuActs()).not.toHaveLength(0));
+  return menuActs();
+}
+
+test("a superseded branch draws its rows in the quiet colour without a strike-through, and only its head says who superseded it", async () => {
+  await withTree(server(postMarked()), async ({ row }) => {
+    expect(marksShown()).toEqual(branchShown("proposed"));
+    expect(supersededBy(row(POST))).toMatch(
+      new RegExp(`^${TREE_WORDS.superseded} ${TREE_WORDS.by} \\S.* · \\S`, "u")
+    );
+    expect(document.querySelectorAll("[data-tree-superseded-by]")).toHaveLength(1);
+    const quiet = (id: string) =>
+      row(id).querySelector("[data-tree-words] .text-page-quiet")?.textContent ?? "";
+    const wordsOf = (id: string) =>
+      samplePage()
+        .nodes.find((node) => id.endsWith(node.id))
+        ?.text.split("\n")[0] ?? id;
+    for (const id of Object.keys(branchShown("proposed"))) {
+      expect(quiet(id), id).toContain(wordsOf(id));
+      expect(row(id).querySelector(".line-through"), id).toBeNull();
+      expect(row(id).querySelector("[data-tree-margin].text-page-quiet"), id).not.toBeNull();
+    }
+    expect(quiet(R1)).toBe("");
+    expect(row(R1).querySelector("[data-tree-margin].text-page-quiet")).toBeNull();
+  });
+});
+
+test("the head of a branch whose mark waits has Accept and Reject for whoever may settle and the word proposed for others, and keeps its own Edit in the menu", async () => {
+  await withTree(server(postMarked()), async ({ row, user }) => {
+    const head = row(POST);
+    expect(statusOf(head)).toBe(TREE_WORDS.waits);
+    expect(button(head, TREE_WORDS.acts.accept)).toBeTruthy();
+    expect(button(head, TREE_WORDS.acts.reject)).toBeTruthy();
+    expect(within(head).queryByRole("button", { name: TREE_WORDS.acts.edit })).toBeNull();
+    expect(mapWaits(POST)).toBe(true);
+    expect(await openMenu(head, user)).toContain("edit");
+  });
+  const readers = { ...postMarked(), may_settle: false };
+  await withTree(server(readers), async ({ row }) => {
+    expect(statusOf(row(POST))).toBe(TREE_WORDS.states.proposed);
+    expect(within(row(POST)).queryByRole("button", { name: TREE_WORDS.acts.accept })).toBeNull();
+  });
+});
+
+test("a question keeps its answer form while the mark on it waits", async () => {
+  const page = samplePage({ nodes: branchSuperseded(samplePage().nodes, [IDS.q2]) });
+  await withTree(server(page), async ({ row, user }) => {
+    await waitFor(() => expect(row(Q2).querySelector("[data-tree-open-state]")).not.toBeNull());
+    expect(button(row(Q2), TREE_WORDS.acts.accept)).toBeTruthy();
+    await user.click(
+      within(row(Q2)).getByText(page.nodes.find((n) => n.id === IDS.q2)?.text ?? "")
+    );
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(row(Q2).querySelector("[data-ask-answer]")).not.toBeNull());
+  });
+});
+
+test("Accept on the head settles the mark at its revision, then nothing in the branch waits, and Ctrl+Z makes it wait again", async () => {
+  const given = server(postMarked());
+  await withTree(given, async ({ row, user }) => {
+    const before = drawnRows();
+    await user.click(button(row(POST), TREE_WORDS.acts.accept));
+    await waitFor(() => expect(marksShown()).toEqual(branchShown("settled")));
+    expect(given.sent).toEqual([[{ node: MARK_ADDRESS, op: "settle", revision: "61" }]]);
+    expect(drawnRows(), "no row moved").toEqual(before);
+    expect(row(POST).querySelector("[data-tree-act]")).toBeNull();
+    expect(supersededBy(row(POST))).toContain(TREE_WORDS.superseded);
+    expect(within(row(R3)).queryByRole("button", { name: TREE_WORDS.acts.accept })).toBeNull();
+    expect(statusOf(row(R3))).toBe(TREE_WORDS.states.proposed);
+    expect(mapWaits(POST)).toBe(false);
+    expect(entry(POST).textContent).not.toMatch(/\d$/u);
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(marksShown()).toEqual(branchShown("proposed")));
+    expect(given.sent[1]).toEqual([{ node: MARK_ADDRESS, op: "unsettle", revision: "1010" }]);
+  });
+});
+
+test("Reject on the head takes the mark away at once, before the server answers, and Ctrl+Z puts it back", async () => {
+  const answer = Promise.withResolvers<void>();
+  const given = server(postMarked());
+  given.answerAfter = answer.promise;
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(POST), TREE_WORDS.acts.reject));
+    await waitFor(() => expect(marksShown()).toEqual({}));
+    expect(stateOf(row(R3)), "the requirement in the branch is as it was").toBe("proposed");
+    await act(async () => answer.resolve());
+    await waitFor(() => expect(given.reads).toBe(2));
+    expect(given.sent).toEqual([[{ node: MARK_ADDRESS, op: "delete", revision: "61" }]]);
+    expect(marksShown()).toEqual({});
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(marksShown()).toEqual(branchShown("proposed")));
+    expect(given.sent[1]).toEqual([{ node: MARK_ADDRESS, op: "restore" }]);
+  });
+});
+
+test("an Accept that Dispatch refuses because the mark changed leaves it waiting and says so on the head", async () => {
+  const given = server(postMarked());
+  given.refuse = () => new ApiError(409, { code: "NODE_CHANGED", error: "The node changed." });
+  await withTree(given, async ({ row, user }) => {
+    await user.click(button(row(POST), TREE_WORDS.acts.accept));
+    await waitFor(() => expect(noteOf(row(POST))).toBe(TREE_WORDS.notes.changed));
+    expect(marksShown()).toEqual(branchShown("proposed"));
+    expect(row(POST).querySelectorAll("[data-tree-note]")).toHaveLength(1);
+  });
+});
+
+test("n stops at a head whose mark waits and a and r act on the mark; once it holds, n and q pass over the branch", async () => {
+  const nodes = branchSuperseded(samplePage().nodes, POST_BRANCH);
+  const given = server(samplePage({ nodes }));
+  await withTree(given, async ({ row, user }) => {
+    await user.click(row(Q2).querySelector<HTMLElement>("[data-tree-margin]") ?? row(Q2));
+    await user.keyboard("n");
+    await waitFor(() => expect(document.activeElement).toBe(row(POST)));
+    await user.keyboard("r");
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    expect(given.sent[0]?.[0]).toMatchObject({ node: MARK_ADDRESS, op: "delete" });
+    await user.keyboard("u");
+    await waitFor(() => expect(marksShown()).toEqual(branchShown("proposed")));
+    await user.keyboard("a");
+    await waitFor(() => expect(marksShown()).toEqual(branchShown("settled")));
+    expect(given.sent[2]?.[0]).toMatchObject({ node: MARK_ADDRESS, op: "settle" });
+    await user.keyboard("n");
+    await waitFor(() => expect(document.activeElement).toBe(row(R1)));
+    await user.keyboard("n");
+    await waitFor(() => expect(document.activeElement).toBe(row(C1)));
+    await user.keyboard("n");
+    await waitFor(() => expect(document.activeElement).toBe(row(R1)));
+  });
+  const second = treeNode({ id: "a-ask-3", kind: "ask", text: "Who reads the map?" });
+  const held = branchSuperseded([...samplePage().nodes, second], [IDS.q2], { state: "settled" });
+  await withTree(server(samplePage({ nodes: held })), async ({ row, user }) => {
+    await user.click(row(R1).querySelector<HTMLElement>("[data-tree-margin]") ?? row(R1));
+    await user.keyboard("q");
+    await waitFor(() => expect(document.activeElement).toBe(row("ask/a-ask-3")));
+    await user.keyboard("q");
+    await waitFor(() => expect(document.activeElement).toBe(row("ask/a-ask-3")));
+  });
+});
+
+test("Mark as superseded is in the menu of a post, a question and an answer, for whoever may write, and nowhere else", async () => {
+  const offered = async (page: ConversationPage, id: string) => {
+    let acts: readonly (string | null)[] = [];
+    await withTree(server(page), async ({ row, user }) => {
+      acts = await openMenu(row(id), user);
+    });
+    return acts.includes("supersede");
+  };
+  for (const id of [POST, Q1, `${Q1}/answer`, Q2]) {
+    expect(await offered(samplePage(), id), id).toBe(true);
+  }
+  for (const id of [R1, C1, `constraint/${IDS.constraint}`]) {
+    expect(await offered(samplePage(), id), id).toBe(false);
+  }
+  expect(await offered(samplePage({ may_write: false }), POST), "a reader").toBe(false);
+  expect(await offered(postMarked(), POST), "the head").toBe(false);
+  expect(await offered(postMarked(), `comment/${IDS.reply2}`), "a row of the branch").toBe(false);
+  const removed = samplePage().nodes.map((node) =>
+    node.id === IDS.post ? { ...node, state: "deleted" as const } : node
+  );
+  expect(await offered(samplePage({ nodes: removed }), POST), "a removed row").toBe(false);
+});
+
+test("Mark as superseded sends one create for the row, of the answer for an answer, and Ctrl+Z takes the mark back", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    await openMenu(row(`${Q1}/answer`), user);
+    await user.click(screen.getByRole("menuitem", { name: TREE_WORDS.menu.supersede }));
+    await waitFor(() => expect(given.sent).toHaveLength(1));
+    expect(given.sent[0] as unknown).toEqual([
+      { kind: "supersession", of: "answer", op: "create", under: `dispatch://${KEY}/${Q1}` },
+    ]);
+    expect(document.querySelector("[data-tree-line]"), "an answer opens no row").toBeNull();
+    expect(document.activeElement).toBe(row(`${Q1}/answer`));
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(given.sent).toHaveLength(2));
+    expect(given.sent[1]).toEqual([{ node: "dispatch://supersession/mark-1", op: "delete" }]);
+  });
+});
+
+test("a mark that somebody else made first is not made twice, and the row says that it changed", async () => {
+  const given = server();
+  given.refuse = () => new ApiError(409, { code: "SUPERSESSION_EXISTS" });
+  await withTree(given, async ({ row, user }) => {
+    await openMenu(row(`${Q1}/answer`), user);
+    await user.click(screen.getByRole("menuitem", { name: TREE_WORDS.menu.supersede }));
+    await waitFor(() => expect(noteOf(row(`${Q1}/answer`))).toBe(TREE_WORDS.notes.changed));
+  });
+});
+
+test("Take back the mark is in the head's menu once the mark holds, for whoever may settle and for the writer of a mark nobody settled", async () => {
+  const offered = async (page: ConversationPage, id: string = POST) => {
+    let acts: readonly (string | null)[] = [];
+    await withTree(server(page), async ({ row, user }) => {
+      acts = await openMenu(row(id), user);
+    });
+    return acts.includes("unsupersede");
+  };
+  expect(await offered(postMarked({ state: "settled" }))).toBe(true);
+  expect(await offered(postMarked({ state: "settled" }), `comment/${IDS.reply2}`)).toBe(false);
+  expect(await offered(samplePage())).toBe(false);
+  const writer = { may_settle: false };
+  expect(await offered({ ...postMarked({ by: READER }), ...writer })).toBe(true);
+  expect(await offered({ ...postMarked({ by: AGENT }), ...writer })).toBe(false);
+  expect(
+    await offered({ ...postMarked({ by: READER, state: "settled" }), ...writer }),
+    "a requirement stands in the branch, so somebody settled the mark"
+  ).toBe(false);
+  const bare = branchSuperseded(samplePage().nodes, [IDS.q2], { by: READER, state: "settled" });
+  expect(await offered({ ...samplePage({ nodes: bare }), ...writer }, Q2)).toBe(true);
+
+  const given = server(postMarked({ state: "settled" }));
+  await withTree(given, async ({ row, user }) => {
+    await openMenu(row(POST), user);
+    await user.click(screen.getByRole("menuitem", { name: TREE_WORDS.menu.unsupersede }));
+    await waitFor(() => expect(marksShown()).toEqual({}));
+    await waitFor(() =>
+      expect(given.sent).toEqual([[{ node: MARK_ADDRESS, op: "delete", revision: "61" }]])
+    );
+    expect(document.activeElement).toBe(row(POST));
+  });
 });

@@ -2,9 +2,14 @@ import type { Actor, Ask, DisplayTree } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import {
   type ConversationNode,
+  type NodeAnswer,
   type NodeResolution,
   type NodeState,
+  type NodeSuperseded,
+  type NodeSupersession,
   nodeAddress,
+  type SupersededAnswer,
+  supersessionAddress,
 } from "./conversation-wire";
 import { readNode } from "./read-node";
 
@@ -25,6 +30,12 @@ export interface TreeRow {
   readonly chosen: readonly string[];
   readonly state: NodeState;
   readonly address: string | undefined;
+  readonly mark: NodeSupersession | undefined;
+  readonly superseded: NodeSuperseded | undefined;
+}
+
+export function isSuperseded(row: Pick<TreeRow, "superseded">): boolean {
+  return row.superseded?.state === "settled";
 }
 
 export function isRemoved(state: NodeState): boolean {
@@ -60,6 +71,21 @@ export function answerRowId(askRow: string): string {
   return `${askRow}/answer`;
 }
 
+function supersededAnswerRowId(askRow: string, answer: SupersededAnswer): string {
+  return `${answerRowId(askRow)}/${answer.supersession.id}`;
+}
+
+const ONE_NODE = /^dispatch:\/\/(?:[A-Z][A-Z0-9]*-\d+\/)?([a-z_]+)\/([^/?#\s]+)$/;
+
+export function rowOfAddress(address: string): string | undefined {
+  const match = ONE_NODE.exec(address);
+  return match === null ? undefined : rowIdOf(match[1] ?? "", match[2] ?? "");
+}
+
+export function isFormerAnswer(row: TreeRow): boolean {
+  return row.kind === "answer" && row.parent !== null && row.id !== answerRowId(row.parent);
+}
+
 export function rowKindOf(kind: string): RowKind {
   switch (kind) {
     case "ask":
@@ -83,39 +109,58 @@ interface Draft {
   node: ConversationNode;
   parent: string | null;
   children: string[];
-  answer: boolean;
+  answer?: NodeAnswer;
+  mark: NodeSupersession | undefined;
 }
 
 function draftOf(node: ConversationNode): Draft {
+  const mark = node.supersession;
   return {
-    answer: false,
     children: [],
     id: rowIdOf(node.kind, node.id),
     kind: rowKindOf(node.kind),
+    mark: mark?.of === "answer" ? undefined : mark,
     node,
     parent: null,
   };
 }
 
+function answerDraft(
+  ask: Draft,
+  id: string,
+  answer: NodeAnswer,
+  mark: NodeSupersession | undefined
+): Draft {
+  return { answer, children: [], id, kind: "answer", mark, node: ask.node, parent: ask.id };
+}
+
+function supersededOf({ mark, node }: Draft): NodeSuperseded | undefined {
+  const own = mark && { by: mark.id, state: mark.state };
+  return own?.state === "settled" || node.superseded?.state !== "settled"
+    ? (own ?? node.superseded)
+    : node.superseded;
+}
+
 function finish(draft: Draft, depth: number): TreeRow {
-  const { node } = draft;
-  if (draft.answer) {
-    const answer = node.answer;
+  const { answer, node } = draft;
+  if (answer !== undefined) {
     return {
       address: undefined,
-      at: answer?.at ?? null,
-      by: answer?.by,
+      at: answer.at ?? null,
+      by: answer.by,
       children: draft.children,
-      chosen: answer?.selected ?? [],
+      chosen: answer.selected,
       depth,
       id: draft.id,
       kind: "answer",
+      mark: draft.mark,
       node,
       parent: draft.parent,
-      person: answer?.by?.kind === "user",
+      person: answer.by?.kind === "user",
       state: isRemoved(node.state) ? node.state : "live",
-      text: answer?.text ?? "",
-      tree: answer?.text_tree,
+      superseded: supersededOf(draft),
+      text: answer.text ?? "",
+      tree: answer.text_tree,
     };
   }
   const by = node.author[0];
@@ -128,10 +173,12 @@ function finish(draft: Draft, depth: number): TreeRow {
     depth,
     id: draft.id,
     kind: draft.kind,
+    mark: draft.mark,
     node,
     parent: draft.parent,
     person: by?.kind === "user",
     state: node.state,
+    superseded: node.superseded,
     text: node.text,
     tree: node.text_tree,
   };
@@ -141,6 +188,29 @@ function madeAfterAnswer(draft: Draft, answeredAt: string): boolean {
   const made = draft.node.made_at;
   if (made === null || !isTimestamp(made) || !isTimestamp(answeredAt)) return draft.kind !== "post";
   return compareTimestamps(made, answeredAt) >= 0;
+}
+
+function madeWhileAnswered(draft: Draft, { first_at, replaced_at }: SupersededAnswer): boolean {
+  const made = draft.node.made_at;
+  if (made === null || !isTimestamp(made) || compareTimestamps(made, first_at) < 0) return false;
+  return replaced_at === undefined || compareTimestamps(made, replaced_at) < 0;
+}
+
+function formerAnswers(node: ConversationNode): readonly SupersededAnswer[] {
+  return (node.superseded_answers ?? []).filter(
+    (each) => each.replaced_at !== undefined || node.answer === undefined
+  );
+}
+
+function placeUnder(above: Draft, draft: Draft): string {
+  const { answer } = above.node;
+  const former = formerAnswers(above.node).find((each) => madeWhileAnswered(draft, each));
+  if (former !== undefined) return supersededAnswerRowId(above.id, former);
+  const first = answer?.first_at;
+  const answeredAt = first !== undefined && isTimestamp(first) ? first : answer?.at;
+  return answeredAt !== undefined && madeAfterAnswer(draft, answeredAt)
+    ? answerRowId(above.id)
+    : above.id;
 }
 
 export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree {
@@ -156,33 +226,26 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
     if (drafts.has(draft.id)) continue;
     drafts.set(draft.id, draft);
     read.push(draft);
-    if (draft.kind === "question" && node.answer !== undefined) {
-      const answer: Draft = {
-        ...draftOf(node),
-        answer: true,
-        children: [],
-        id: answerRowId(draft.id),
-        parent: draft.id,
-      };
-      drafts.set(answer.id, answer);
-      answers.push(answer);
+    if (draft.kind !== "question") continue;
+    if (node.answer !== undefined) {
+      const mark = node.superseded_answers?.find((each) => each.replaced_at === undefined);
+      answers.push(answerDraft(draft, answerRowId(draft.id), node.answer, mark?.supersession));
+    }
+    for (const former of [...formerAnswers(node)].reverse()) {
+      const id = supersededAnswerRowId(draft.id, former);
+      answers.push(answerDraft(draft, id, former, former.supersession));
     }
   }
+  for (const answer of answers) drafts.set(answer.id, answer);
   for (const draft of read) {
     const { node } = draft;
     const above =
       node.parent === null || node.parent.kind === "issue"
         ? null
         : rowIdOf(node.parent.kind, node.parent.id);
-    let parent = above !== null && drafts.has(above) && above !== draft.id ? above : null;
-    const answer = parent === null ? undefined : drafts.get(parent)?.node.answer;
-    const first = answer?.first_at;
-    const answeredAt = first !== undefined && isTimestamp(first) ? first : answer?.at;
-    if (parent !== null && answeredAt !== undefined && madeAfterAnswer(draft, answeredAt)) {
-      parent = answerRowId(parent);
-    }
-    draft.parent = parent;
-    childrenOf(parent).push(draft.id);
+    const under = above === null || above === draft.id ? undefined : drafts.get(above);
+    draft.parent = under === undefined ? null : placeUnder(under, draft);
+    childrenOf(draft.parent).push(draft.id);
   }
   for (const answer of answers) childrenOf(answer.parent).push(answer.id);
   for (const draft of read) {
@@ -204,6 +267,7 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
       rows.set(id, row);
       order.push(id);
       if (row.address !== undefined) byAddress.set(row.address, id);
+      if (row.mark !== undefined) byAddress.set(supersessionAddress(row.mark), id);
       walk(draft.children, depth + 1);
     }
   };
@@ -280,12 +344,25 @@ export function firstLineIn(tree: AssembledTree, text: string, limit = 80): stri
   return firstLine(read, limit);
 }
 
+export function markWaits(row: TreeRow): boolean {
+  return row.mark?.state === "proposed" && !isSuperseded(row);
+}
+
+export function nobodySettled(tree: AssembledTree, mark: NodeSupersession): boolean {
+  if (mark.state === "proposed") return true;
+  return !tree.order.some((id) => {
+    const row = tree.rows.get(id);
+    return row?.kind === "requirement" && !isRemoved(row.state) && row.superseded?.by === mark.id;
+  });
+}
+
 export function rowWaits(row: TreeRow, maySettle: boolean): boolean {
-  return maySettle && isProposalKind(row.kind) && row.state === "proposed";
+  if (!maySettle || isSuperseded(row)) return false;
+  return markWaits(row) || (isProposalKind(row.kind) && row.state === "proposed");
 }
 
 function liveRequirement(row: TreeRow): boolean {
-  return row.kind === "requirement" && !isRemoved(row.state);
+  return row.kind === "requirement" && !isRemoved(row.state) && !isSuperseded(row);
 }
 
 export function treeMap(
@@ -319,7 +396,7 @@ export function treeMap(
         requirements: depth === 0 ? requirements : direct,
         state: row.state,
         sub: depth > 0,
-        waiting: waitsBelow || ((depth === 0 || question) && waits),
+        waiting: waitsBelow || ((depth === 0 || question || markWaits(row)) && waits),
         words: firstLineIn(tree, row.text || row.chosen.join(", "), depth === 0 ? 80 : 60),
       };
     }
@@ -365,10 +442,9 @@ export function waitsOnReader(
   reader: string | undefined,
   askedBack: ReadonlySet<string> = NONE_ASKED_BACK
 ): boolean {
-  if (row.kind === "question") {
-    return isOpenQuestion(row) && !askedBy(row, reader) && !askedBack.has(row.node.id);
-  }
-  return rowWaits(row, maySettle);
+  if (rowWaits(row, maySettle)) return true;
+  if (!isOpenQuestion(row) || isSuperseded(row)) return false;
+  return !askedBy(row, reader) && !askedBack.has(row.node.id);
 }
 
 export function wroteBy(row: TreeRow, reader: string | undefined): boolean {
