@@ -624,8 +624,8 @@ func TestAVerifiedCloseReleasesEachFailedNeededClosedCreditWrite(t *testing.T) {
 // a later attempt, under the time of its read: a later time would hide an event that arrived between.
 func TestAVerifiedCloseStoresAKeptPullRequestUnderTheTimeOfItsRead(t *testing.T) {
 	t.Parallel()
-	rig := newCloseEvidenceRig(t, "VCKA", "", "merged", false, false, true)
-	clock := clocktest.New(time.Now().UTC().Truncate(time.Second))
+	rig := newCloseEvidenceRig(t, "VCKA", "merged", "merged", false, false, true)
+	clock := clocktest.New(time.Now().UTC().Truncate(time.Second).Add(time.Second))
 	(*api.ServerResultsClockForTest(rig.Served)) = clock.Now
 	read := clock.Now()
 	discovery := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -642,8 +642,9 @@ func TestAVerifiedCloseStoresAKeptPullRequestUnderTheTimeOfItsRead(t *testing.T)
 			end if;
 			return new;
 		end $$`,
-		`create trigger refuse_first_pull_write before insert on pull_request_heads
-			for each row when (new.number = 91) execute function refuse_first_pull_write()`,
+		`create trigger refuse_first_pull_write before insert or update on pull_request_heads
+			for each row when (new.number = 91 and new.head_sha = '` + closeEvidenceHead + `')
+			execute function refuse_first_pull_write()`,
 	} {
 		apitest.SeedExec(t, rig.Database, "refuse the first write of the pull request", statement)
 	}
