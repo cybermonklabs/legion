@@ -1817,6 +1817,8 @@ const (
 	fieldEditServersWaitMS = "edit_servers_wait_ms"
 	fieldEditDocumentOpen  = "edit_document_open"
 	fieldEditHistoryBytes  = "edit_history_bytes"
+	fieldEditOperations    = "edit_operations"
+	fieldEditDocumentBytes = "edit_document_bytes"
 
 	fieldRequestID = "request_id"
 
