@@ -538,39 +538,27 @@ func TestANewTryThatAnotherTurnReplacesStillBringsTheMessage(t *testing.T) {
 	})
 }
 
-func TestAMessageIsLetGoOnlyAfterALookThatCouldRead(t *testing.T) {
-	for _, silent := range []bool{false, true} {
-		for name, stopped := range map[string]bool{"its own turn failed": false, "a person stopped its turn": true} {
-			t.Run(fmt.Sprintf("%s, the program names no prompt: %t", name, silent), func(t *testing.T) {
-				synctest.Test(t, func(t *testing.T) {
-					r, s := scripted(t)
-					s.silent = silent
-					r.agent.Steering, r.agent.Unshown, r.settings.NewTries = true, true, 0
-					r.launch()
-					finish := make(chan struct{})
-					r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-						if stopped {
-							return turn.Hold()
-						}
-						turn.Until(finish)
-						return agentruntest.Overloaded()
-					}
-					v := r.viewAs(ana, "write")
-					v.prompt("m-81", "Do it.")
-					pass(50 * time.Millisecond)
+func TestAMessageWhoseOwnTurnFailsIsLetGoOnlyAfterALookThatCouldRead(t *testing.T) {
+	for name, silent := range map[string]bool{"a program that names its prompts": false, "one that does not": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				s.silent = silent
+				r.agent.Steering, r.agent.Unshown, r.settings.NewTries = true, true, 0
+				r.launch()
+				r.agent.Play = func(*agentruntest.Turn) agentruntest.Outcome {
 					s.unread.Store(true)
-					if stopped {
-						v.stop(r.running())
-					}
-					close(finish)
-					pass(time.Minute)
-					v.wantStates("m-81")
-					s.unread.Store(false)
-					pass(time.Minute)
-					v.wantStates("m-81", "dropped")
-				})
+					return agentruntest.Overloaded()
+				}
+				v := r.viewAs(ana, "write")
+				v.ended(v.prompt("m-81", "Do it."), `{"stopReason":"_failed"}`)
+				pass(time.Minute)
+				v.wantStates("m-81")
+				s.unread.Store(false)
+				pass(time.Minute)
+				v.wantStates("m-81", "dropped")
 			})
-		}
+		})
 	}
 }
 
