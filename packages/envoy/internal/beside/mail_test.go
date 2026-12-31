@@ -33,8 +33,6 @@ const (
 	stream      = "stream-1"
 )
 
-// inbox is a Mail whose replies, messages and errands a test reads. A message stays open until the test
-// settles it.
 type inbox struct {
 	*Mail
 	t testing.TB
@@ -152,7 +150,6 @@ func TestTheCopyForTheNextHolderOfARoleIsARepeatAlsoAfterARestart(t *testing.T) 
 	again.waitPut("e1", "e1", "e3")
 }
 
-// dispatchFrame is an envelope of Dispatch for this session, from the file that Dispatch's own test writes.
 func dispatchFrame(t testing.TB, name string) listenerwire.Envelope {
 	t.Helper()
 	e, there := dispatchFrames(t)[name]
@@ -179,7 +176,6 @@ func dispatchFrames(t testing.TB) map[string]listenerwire.Envelope {
 	return frames
 }
 
-// changed is e with a change to the event that Dispatch wrote, to its message or to its delivery.
 func changed(t testing.TB, e listenerwire.Envelope, change func(event, message, delivery map[string]any)) listenerwire.Envelope {
 	t.Helper()
 	var aimed struct {
@@ -360,7 +356,6 @@ func TestTheResumePointIsBeforeTheOldestOpenMessage(t *testing.T) {
 	require.Equal(t, listenerwire.SubscribeResume{StreamID: stream, Seq: new(uint64(7))}, *i.Registration().Resume)
 }
 
-// one waits for the only message that was put in.
 func (i *inbox) one() Message {
 	i.t.Helper()
 	var put []Message
@@ -528,7 +523,6 @@ func TestASlowPictureHoldsUpOnlyTheLaterWordsOfPersons(t *testing.T) {
 		i.Receive(frame(t, 3, fromPerson(t, "d3", "bo@example.com", "Third.")))
 		i.Receive(frame(t, 4, toMany))
 		i.Receive(frame(t, 5, agentSent("m5", "Last.")))
-		// No other wait may stand inside the bubble. After this one each message is handed over or waits.
 		wantPut := func(ids ...string) {
 			t.Helper()
 			synctest.Wait()

@@ -20,9 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// dispatched is a Dispatch that keeps what the program writes.
 type dispatched struct {
-	// refuses is a part of the writes that it never takes, and slow is how long it needs for a write.
 	refuses string
 	slow    time.Duration
 
@@ -146,7 +144,6 @@ func TestTheAskerHearsWhyDispatchDoesNotTakeAnAnswer(t *testing.T) {
 	wantWrite(t, "POST /api/v2/messages/d1/replies {"+self+`,"attempt":2,"error":"Dispatch does not take the answer: status 400: {\"code\":\"CAP_EXCEEDED\"}"}`, dispatch.wrote()[1])
 }
 
-// served answers each request in place, without a connection.
 type served struct{ http.Handler }
 
 func (s served) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -200,7 +197,7 @@ func TestAPersonsCommandRunsOnce(t *testing.T) {
 				refused = true
 				return nil, busy
 			}
-			return nil, nil // it runs, and its answer comes later
+			return nil, nil
 		}
 	})
 	p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "!git status"), asDelivery("steer"))
@@ -215,7 +212,7 @@ func TestAPersonsCommandRunsOnce(t *testing.T) {
 	p.startProgram(t)
 	p.awaitConfirmed(t)
 	require.Len(t, dispatch.wrote(), 3)
-	wantWrite(t, saved, dispatch.wrote()[1]) // a repeat, which writes nothing
+	wantWrite(t, saved, dispatch.wrote()[1])
 	wantWrite(t, "POST /api/v2/messages/d1/replies {"+self+`,"attempt":2,"body":"!git status\n\n`+"```\\nOn branch main\\n```"+`\n\nThe command ended with exit status 1."}`, dispatch.wrote()[2])
 	p.mu.Lock()
 	defer p.mu.Unlock()

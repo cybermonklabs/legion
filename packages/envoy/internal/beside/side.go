@@ -25,25 +25,30 @@ const (
 	updateMessageChunk = "agent_message_chunk"
 	updateToolCall     = "tool_call"
 
-	// questionMost is how long a side question may take, as in the plugin for Codex.
 	questionMost = 5 * time.Minute
-	// faultMost is the longest reason that Dispatch takes for a failed delivery.
-	faultMost = 500
+	faultMost    = 500
 
 	sideNote = "This is a side question. Answer it in one message from what you know already. Use no tools and change nothing: your work goes on elsewhere.\n\n"
 )
 
 // Errand is what a sender asks beside the conversation: a side question, or a person's shell command.
+//
+// The launcher sends what is for one asker only on the connection that asked, so each errand has its own. The
+// lines of the conversation and of its subagents come there too. The end of the connection frees the copy of
+// the conversation that a side question asks.
+//
+// Command is empty for a side question. The launcher runs a command once for each ID, and answers a repeat with
+// the first answer. A command goes on when the connection ends, so the next program gets its answer. What counts
+// as a command is the same as in shellCommandFrom of packages/contracts/src/agent-stream.ts.
+//
+// Reply is the route of Dispatch that takes the answer to this Attempt, for the mention Target of a comment.
 type Errand struct {
-	Text   string
-	Writer string
-	// Command is empty for a side question. The launcher runs each ID once.
+	Text        string
+	Writer      string
 	Command, ID string
-	// Reply is the route of Dispatch that takes the answer to this Attempt, for the mention Target of a
-	// comment.
-	Reply   string
-	Attempt int
-	Target  string
+	Reply       string
+	Attempt     int
+	Target      string
 }
 
 func (e dispatchEvent) sideQuestion() bool {
@@ -64,7 +69,6 @@ func (e dispatchEvent) errand() Errand {
 	return errand
 }
 
-// commandOf is shellCommandFrom of packages/contracts/src/agent-stream.ts.
 func commandOf(body string) string {
 	command, typed := strings.CutPrefix(body, "!")
 	if !typed {
@@ -80,11 +84,8 @@ func (l *link) abilities() []string {
 	return abilities
 }
 
-// errAgain is no answer of the agent, so the errand is asked again.
 var errAgain = errors.New("the agent did not answer")
 
-// run does an errand and tells Dispatch the result. It answers false when the program ends before that:
-// the next one asks a side question again, and the launcher does not run a command again.
 func (l *link) run(ctx context.Context, errand Errand) bool {
 	do, most := l.command, ctx
 	if errand.Command == "" {
@@ -127,7 +128,6 @@ func (l *link) run(ctx context.Context, errand Errand) bool {
 	return told
 }
 
-// lines takes the lines of one connection.
 type lines struct {
 	refusing
 	take func(acpclient.Update)
@@ -135,7 +135,6 @@ type lines struct {
 
 func (l lines) Update(u acpclient.Update) { l.take(u) }
 
-// join opens a connection of its own, on which the launcher sends what is for its asker alone.
 func (l *link) join(ctx context.Context, take func(acpclient.Update)) (*acpclient.Conn, *acpclient.Session, error) {
 	conn, joined, err := attach(ctx, l.dial, lines{take: take}, l.Log)
 	switch {
@@ -147,7 +146,6 @@ func (l *link) join(ctx context.Context, take func(acpclient.Update)) (*acpclien
 	return conn, conn.Session(acp.SessionId(joined.SessionID)), nil
 }
 
-// sideQuestion asks a copy of the conversation. The end of ctx is the end of the question's time.
 func (l *link) sideQuestion(ctx context.Context, errand Errand) (string, error) {
 	tooLate := fmt.Errorf("the side question had no answer after %s", questionMost)
 	var mu sync.Mutex
@@ -157,7 +155,6 @@ func (l *link) sideQuestion(ctx context.Context, errand Errand) (string, error) 
 	conn, session, err := l.join(ctx, func(u acpclient.Update) {
 		mu.Lock()
 		defer mu.Unlock()
-		// The lines of the conversation and of its subagents come here too.
 		if asked == "" || u.SessionID != asked {
 			return
 		}
@@ -191,7 +188,6 @@ func (l *link) sideQuestion(ctx context.Context, errand Errand) (string, error) 
 	case err != nil:
 		return "", err
 	}
-	// Its end frees the copy at the launcher.
 	defer func() { _ = conn.Close() }()
 	side, _, err := session.Fork(ctx, acp.UnstableForkSessionRequest{Cwd: l.Dir})
 	if err == nil {
@@ -221,20 +217,18 @@ func (l *link) sideQuestion(ctx context.Context, errand Errand) (string, error) 
 	return answer.String(), nil
 }
 
-// later reports whether the launcher may take the errand when it is asked again.
 func later(err error) bool {
 	reason := acpclient.Reason(err)
 	return errors.Is(err, acpclient.ErrLost) || reason == "shell_busy" || reason == legionacp.ReasonAdmissionClosed
 }
 
 func (l *link) command(ctx context.Context, errand Errand) (string, error) {
-	// Dispatch hears once that the launcher has the command, and always before the reply.
 	var saved sync.Once
 	report := func() {
 		message, _, _ := strings.Cut(errand.ID, "@")
 		l.reported(message, errand.Attempt, "")
 	}
-	defer saved.Do(func() {}) // waits for a report that is on its way
+	defer saved.Do(func() {})
 	conn, _, err := l.join(ctx, func(u acpclient.Update) {
 		var line struct {
 			Update struct {
@@ -248,8 +242,6 @@ func (l *link) command(ctx context.Context, errand Errand) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// The end of the program closes the connection and cancels nothing: the command goes on, and the
-	// next program gets its answer.
 	defer context.AfterFunc(l.last, func() { _ = conn.Close() })()
 	defer func() { _ = conn.Close() }()
 	raw, err := conn.Call(context.WithoutCancel(ctx), methodShell, map[string]any{

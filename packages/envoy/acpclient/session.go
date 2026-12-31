@@ -180,7 +180,6 @@ func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map
 	if ctx.Err() != nil {
 		return stopped(ctx, ErrNotSent)
 	}
-	// As for Prompt: a request that ends with the caller's ctx sends $/cancel_request.
 	replied := make(chan reply[json.RawMessage], 1)
 	go func() {
 		raw, err := s.c.Call(context.WithoutCancel(ctx), legionacp.MethodSteering, legionacp.SteeringParams{
@@ -211,7 +210,6 @@ func (s *Session) Steer(ctx context.Context, blocks []acp.ContentBlock, meta map
 	}
 	switch result.Outcome {
 	case legionacp.OutcomeInjected:
-		// The agent has the message, whatever ends this wait.
 		_ = s.c.settle(ctx)
 		return nil
 	case outcomeFailed:

@@ -1,6 +1,21 @@
-// Package beside is Envoy's program beside an agent that Legion's launcher runs: it joins the
-// launcher's connection as an ACP client and puts the messages of the agent's Envoy session into the
-// conversation.
+// Package beside is Envoy's program beside an agent that Legion's launcher runs: it joins the launcher's connection
+// as an ACP client and puts the messages of the agent's Envoy session into the conversation.
+//
+// It relies on these rules of Envoy's listener:
+//   - The listener sends a message again after bus.SessionConsumerAckWait without a word about it. It can send as
+//     soon as it answers a registration, so the program subscribes at the hub before.
+//   - It can store one event twice, for two topics or for the next holder of a role. The copies share the event's
+//     ID or its key, and not always both.
+//   - It takes an envelope of Dispatch only from Dispatch's own login, so the envelope alone says who wrote a
+//     message.
+//   - An unsubscribe without topics ends every subscription. A topic that the listener does not register is named
+//     only in a warning, in an answer with status 200.
+//   - It frees a role an hour after it last heard of the session. It gives a role to no second instance while the
+//     claim of the first is fresh, so the program keeps its instance ID on the disk.
+//   - A claim names one earlier conversation, whose messages then go to the session that named it, also when that
+//     conversation has no role and no registration any more. While the holder of the role counts as alive, only a
+//     claim that names the holder gets the role.
+//   - It refuses a side question to an agent that does not list this ability.
 package beside
 
 import (
@@ -19,8 +34,6 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 )
 
-// updateMessageState says what became of a message, by its delivery ID. updateUserMessage is the message
-// itself: the launcher says it once, when it has the message and before it answers.
 const (
 	updateMessageState = "_message_state"
 	updateUserMessage  = "user_message_chunk"
@@ -29,33 +42,38 @@ const (
 )
 
 const (
-	firstWait   = 100 * time.Millisecond
-	longestWait = 5 * time.Second
-	// longestRefusal is the longest wait before a message that the launcher refused goes to it again.
+	firstWait      = 100 * time.Millisecond
+	longestWait    = 5 * time.Second
 	longestRefusal = 5 * time.Minute
-	// closedWait is the wait while the launcher takes no message at all.
-	closedWait = time.Second
+	closedWait     = time.Second
 )
 
 // ErrSessionEnded is the end of Run when the agent ended, and not only its launcher.
 var ErrSessionEnded = errors.New("the agent's session has ended")
 
-// Message is one message for the conversation. The conversation takes each ID once.
+// Message is one message for the conversation. The conversation takes each ID once. Writer is "person:<email>",
+// "agent:<session>" or legionacp.ActorLegion, and is empty where nobody vouches for one. A Quiet message never
+// starts a turn: it goes into the one that runs, or else into the next one.
 type Message struct {
-	ID string
-	// Writer is "person:<email>", "agent:<session>" or legionacp.ActorLegion, and empty where nobody
-	// vouches for one.
+	ID     string
 	Writer string
 	Blocks []acp.ContentBlock
-	// Quiet: it never starts a turn. It goes into the one that runs, or else into the next one.
-	Quiet bool
+	Quiet  bool
 }
 
 // Conversation puts messages into the agent's conversation, in the order of the calls of Put.
 //
-// Only the launcher knows whether a message may start a turn now: a person's stop can hold it back. It
-// says so in its answer. A message that it took goes to it again only after a new join, and in the next turn
-// after "dropped" or after a stop: the launcher itself repeats what the model did not read.
+// Only the launcher knows whether a message may start a turn now: a person's stop can hold it back. It says so in
+// its answer. A message that it took goes to it again only after a new join, and in the next turn after "dropped"
+// or after a stop: the launcher itself repeats what the model did not read. While the launcher takes no message at
+// all, the first one asks again for all, so they keep their order.
+//
+// The launcher says each message once, when it has it and before it answers. Of one that it has from an earlier
+// connection it says nothing again. The lines of the agent's subagents come on the same connection, each with the
+// subagent's session.
+//
+// The last lines of a connection are handed over after its end. The launcher ends the program five seconds after
+// the agent.
 type Conversation struct {
 	dial func(context.Context) (io.ReadWriteCloser, error)
 	log  *slog.Logger
@@ -65,27 +83,24 @@ type Conversation struct {
 	open    []*entry
 	current *handler
 	at      moment
-	runs    bool // a turn runs, as far as this connection said
-	forks   bool // the agent copies its conversation for a side question
-	worked  bool // a turn ran since the first join
-	// closed is until when no message goes to the launcher, because it takes none.
+	runs    bool
+	forks   bool
+	worked  bool
 	closed  time.Time
 	session string
 	sources json.RawMessage
 	ended   bool
 }
 
-// moment counts each beginning and each end of a turn, and the ends that hold back what the turn did not
-// read.
 type moment struct{ turns, stops int }
 
 type entry struct {
 	Message
 	settled []func(refused string)
 	state   entryState
-	stops   int  // the stops before it was sent
-	dropped bool // the launcher dropped it, and its answer is not read yet
-	had     bool // the launcher had it once, so the agent may have read it
+	stops   int
+	dropped bool
+	had     bool
 	refused int
 	after   time.Time
 }
@@ -93,16 +108,10 @@ type entry struct {
 type entryState uint8
 
 const (
-	// toSend: the launcher is not known to have it.
 	toSend entryState = iota
-	// sending: it is on its way. The launcher's lines can say more of it before its answer comes.
 	sending
-	// sent: the launcher took it and has not said yet what became of it.
 	sent
-	// kept: the agent's program has it and reads it in its next turn.
 	kept
-	// held: the launcher does not have it, and it may start no turn. Or a stop ended its turn, and the
-	// launcher does not always say then what became of it. It is offered when a turn begins or ends.
 	held
 )
 
@@ -203,7 +212,6 @@ func (c *Conversation) Run(ctx context.Context) error {
 			return ctx.Err()
 		case <-time.After(wait):
 		}
-		// The last lines of a connection are handed over after its end.
 		if c.over() {
 			return ErrSessionEnded
 		}
@@ -211,7 +219,6 @@ func (c *Conversation) Run(ctx context.Context) error {
 	}
 }
 
-// over reports whether the launcher said that the agent's session has ended.
 func (c *Conversation) over() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -219,7 +226,6 @@ func (c *Conversation) over() bool {
 }
 
 func (c *Conversation) serve(ctx context.Context) error {
-	// An earlier connection can still hand over lines, and they say nothing of this one.
 	lines := &handler{c: c}
 	c.mu.Lock()
 	c.current = lines
@@ -258,7 +264,6 @@ func (c *Conversation) serve(ctx context.Context) error {
 	}
 }
 
-// attach joins the agent on a connection that may write. Each request on it names its own writer.
 func attach(ctx context.Context, dial func(context.Context) (io.ReadWriteCloser, error), lines acpclient.Handler, log *slog.Logger) (*acpclient.Conn, legionacp.AttachResult, error) {
 	var none legionacp.AttachResult
 	rw, err := dial(ctx)
@@ -270,7 +275,6 @@ func attach(ctx context.Context, dial func(context.Context) (io.ReadWriteCloser,
 		return nil, none, err
 	}
 	if !conn.Steers() {
-		// Steer asks the launcher whether a message may start a turn now. A message must not start one unasked.
 		return nil, none, errors.Join(fmt.Errorf("the agent gets no messages of Envoy and is not listed there: %w", acpclient.ErrNoSteering), conn.Close())
 	}
 	access, err := acp.NewMeta(map[string]any{legionacp.KeyAccess: legionacp.AccessWrite})
@@ -291,7 +295,6 @@ func (c *Conversation) Forks() bool {
 	return c.forks
 }
 
-// keySources is where the launcher says from which sessions the conversation came at its beginning.
 const keySources = legionacp.Namespace + "/sources"
 
 func (c *Conversation) began(meta acp.Meta) {
@@ -317,9 +320,6 @@ func (c *Conversation) Sources() json.RawMessage {
 	return c.sources
 }
 
-// joined makes every open message one to send again: the launcher finds out by its ID whether the
-// conversation has it. It answers false for another session than the first join's: that one's messages
-// are not for it.
 func (c *Conversation) joined(session string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -337,8 +337,6 @@ func (c *Conversation) joined(session string) bool {
 	return true
 }
 
-// next is the first message to send, or what to wait for. One that the launcher refused holds up no other, but the
-// quiet ones keep their order: a later one can say that an earlier one is over.
 func (c *Conversation) next() (*entry, <-chan struct{}, time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -346,7 +344,7 @@ func (c *Conversation) next() (*entry, <-chan struct{}, time.Duration) {
 		return nil, c.changed, closed
 	}
 	var wait time.Duration
-	waits := false // an earlier quiet message waits for its time
+	waits := false
 	for _, e := range c.open {
 		if e.state != toSend || e.Quiet && waits {
 			continue
@@ -363,7 +361,6 @@ func (c *Conversation) next() (*entry, <-chan struct{}, time.Duration) {
 	return nil, c.changed, wait
 }
 
-// send offers one message, and returns when the launcher took it, refused it or is gone.
 func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session, e *entry) {
 	meta := map[string]any{legionacp.KeyDeliveryID: e.ID}
 	if e.Writer != "" {
@@ -384,17 +381,12 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	c.answered(ctx, e, err, at)
 }
 
-// starts reports whether a message that no running turn takes may start one. When a turn began or ended
-// since the launcher was asked, a stop can hold the message back now.
 func (c *Conversation) starts(e *entry, at moment) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return e.state == sending && !e.Quiet && c.at == at
 }
 
-// answered notes what the launcher said to a message that was sent at that moment. When a turn began or
-// ended since, a refusal is of before, and the message is offered again. A message that the launcher has
-// taken from an earlier connection has no line of its own again, so after a stop nobody knows what became of it.
 func (c *Conversation) answered(ctx context.Context, e *entry, err error, at moment) {
 	if errors.Is(err, acpclient.ErrNeverTaken) {
 		c.settle(e.ID, acpclient.Reason(err))
@@ -411,7 +403,6 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 		c.forATurn(e)
 	case err == nil:
 	case ctx.Err() != nil, errors.Is(err, acpclient.ErrLost):
-		// The next join sends it again.
 	case c.entry(e.ID) != e || e.state == held || e.state == toSend:
 	case now && (errors.Is(err, acpclient.ErrHeld) || errors.Is(err, acpclient.ErrIdle) && e.Quiet):
 		e.state = held
@@ -419,7 +410,6 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 		e.state = toSend
 		c.change()
 	case acpclient.Reason(err) == legionacp.ReasonAdmissionClosed:
-		// The launcher refuses every message then. The first one asks again for all, so they keep their order.
 		e.state, c.closed = toSend, time.Now().Add(closedWait)
 		c.log.Info("the launcher takes no messages now; they are sent again", "message", e.ID)
 		c.change()
@@ -430,7 +420,6 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	}
 }
 
-// forATurn offers the message in the turn that runs, or else in the next one. The caller holds c.mu.
 func (c *Conversation) forATurn(e *entry) {
 	e.state = held
 	if c.runs {
@@ -439,9 +428,6 @@ func (c *Conversation) forATurn(e *entry) {
 	c.change()
 }
 
-// took notes that the launcher has the message. A stop since it was sent came before that, and says nothing
-// of it, unless no turn runs: then the message was on its way into the turn that was stopped. The caller holds
-// c.mu.
 func (c *Conversation) took(e *entry) {
 	e.state, e.had = sent, true
 	if !c.runs && c.at.stops != e.stops {
@@ -454,7 +440,6 @@ func (e *entry) wait() time.Duration {
 	return min(longestWait<<min(e.refused-1, 6), longestRefusal)
 }
 
-// prompt starts a turn with the message, and returns when the launcher took it. The turn goes on.
 func (c *Conversation) prompt(ctx context.Context, session *acpclient.Session, e *entry, blocks []acp.ContentBlock, meta map[string]any, at moment) error {
 	encoded, err := acp.NewMeta(meta)
 	if err != nil {
@@ -500,14 +485,11 @@ func (c *Conversation) settle(id, refused string) {
 	}
 }
 
-// handler takes the launcher's lines. Those of the agent's subagents come too, each with the subagent's
-// session, and say nothing of the messages here.
 type handler struct {
 	refusing
 	c *Conversation
 }
 
-// refusing answers no request of the agent.
 type refusing struct{}
 
 func (h *handler) Update(u acpclient.Update) {
@@ -545,7 +527,6 @@ func (h *handler) Update(u acpclient.Update) {
 			h.c.took(e)
 		}
 	case updateMessageState:
-		// A state that comes before the message's own line is one of before.
 		switch e := h.c.entry(line.Update.Message); {
 		case e == nil:
 		case line.Update.State == messageWaiting:
@@ -553,7 +534,6 @@ func (h *handler) Update(u acpclient.Update) {
 		case line.Update.State == legionacp.MessageDropped && (e.state == sent || e.state == kept):
 			h.c.forATurn(e)
 		case line.Update.State == legionacp.MessageDropped && e.state == sending:
-			// Only a repeat has no line of its own. If the answer says that the launcher has it, this came later.
 			e.dropped = true
 		}
 	case legionacp.UpdateTurnStarted:
@@ -588,8 +568,6 @@ func (h *handler) Update(u acpclient.Update) {
 	h.c.change()
 }
 
-// holdsBack reports whether a turn that ended so holds back what the model did not read. After another
-// error of the model the launcher tries again itself, and says "dropped" when no try is left.
 func holdsBack(reason acp.StopReason) bool {
 	return reason == acp.StopReasonCancelled || reason == acp.StopReasonRefusal || reason == legionacp.StopReasonInterrupted
 }

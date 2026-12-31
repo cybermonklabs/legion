@@ -529,8 +529,6 @@ func refusedMentionAnswer(mention ResolvedMention, pending *model.CommentDeliver
 	}
 }
 
-// mentionFrameEvent puts the present words of a comment into the event that created it. For an edited
-// comment the caller has set created.Actor to who wrote them.
 func mentionFrameEvent(created model.Event, stored model.Comment) (model.Event, error) {
 	body, truncated := model.EventBody(stored.Body)
 	switch payload := created.Payload.(type) {
@@ -559,9 +557,6 @@ func mentionFrameEvent(created model.Event, stored model.Comment) (model.Event, 
 	return created, nil
 }
 
-// editor is who wrote the words that a post got at editedAt, or author where no event says so. Only its
-// author edits a post, but a program can do that with the person's login, and the agent that reads the
-// words has to hear of it.
 func editor(
 	ctx context.Context, q core.Queryer, author model.Actor, edited, ownerColumn, ownerID, postID string, editedAt any,
 ) (model.Actor, error) {

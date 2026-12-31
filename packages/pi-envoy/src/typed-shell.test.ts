@@ -710,7 +710,6 @@ describe("the texts a command becomes", () => {
     );
     expect(rows).not.toBeEmpty();
     for (const { name, line, ended, report } of rows) {
-      // This plugin always knows how its command ended.
       if (ended.ended === "unknown") continue;
       let status: string | undefined;
       if (ended.ended === "limit") status = SHELL_COMMAND_REPORT_TEXT.timeout(120_000);

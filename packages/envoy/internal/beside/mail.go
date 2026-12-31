@@ -22,42 +22,33 @@ import (
 )
 
 const (
-	// holdEvery is how often the listener hears that an open message is held. It sends the message
-	// again after bus.SessionConsumerAckWait of silence.
-	holdEvery = bus.SessionConsumerAckWait / 3
-	// longestAsk is the longest wait before something is sent or asked again.
+	holdEvery  = bus.SessionConsumerAckWait / 3
 	longestAsk = 10 * time.Second
 )
 
-// gapText is the text of the plugins (GAP_MESSAGES, packages/envoy-client/src/consumer-delivery.ts). The
-// listener does not say which messages are gone or since when.
 const gapText = "The notification stream no longer holds some messages published to this session while it was away: " +
 	"messages older than 72 hours may be missing. More messages can be lost in the same way until this session takes its next one " +
 	"or starts again after a stop. Look in Dispatch, in GitHub or with the sender for what you wait for."
 
-// MailConfig is what Mail needs of the program.
+// MailConfig is what Mail needs of the program. Put takes a message for the conversation, and calls settled once
+// the conversation has it for good, or with the reason why it never goes in. Refused tells the agent that sent a
+// message why it never goes in, and answers false when the program ends before that. Reply answers a frame with one
+// of the bus.RelayReply words. Names is the file in which the names of the messages stay, or empty.
+//
+// Reported, Run and Unfollowed answer false when the program ends before Dispatch or the agent heard of it.
+// Reported tells Dispatch that a person's message is in the conversation, or why it never goes in. Dispatch keeps
+// "saved" only for a message that is on no issue and is no copy of a broadcast, and refuses it for each other
+// one. Run does an Errand and tells Dispatch the result. Unfollowed ends subscriptions that a person took from
+// the agent, and tells Dispatch so by the ID of the event that asked for it.
 type MailConfig struct {
-	Session string
-	// Names is the file in which the names of the messages stay, or empty.
-	Names string
-	// Put takes a message for the conversation, and calls settled once it has it for good, or with the
-	// reason why it never goes in.
-	Put func(m Message, settled func(refused string))
-	// Refused tells the agent that sent a message why it never goes in. It answers false when the
-	// program ends before that.
-	Refused func(e listenerwire.Envelope, reason string) bool
-	// Reported tells Dispatch that a person's message is in the conversation, or why it never goes in. It
-	// answers false when the program ends before that.
-	Reported func(message string, attempt int, refused string) bool
-	// Run answers a side question or runs a person's command, and tells Dispatch the result. It answers
-	// false when the program ends before that.
-	Run func(Errand) bool
-	// Reply answers a frame of the listener with one of the bus.RelayReply words.
-	Reply func(subject, word string)
-	// Pictures reads the pictures that the text of a person's message names.
-	Pictures func(text string) []acp.ContentBlock
-	// Unfollowed ends subscriptions that a person took from the agent. What it answers tells Dispatch that they
-	// ended, by the ID of the event that asked for it, and is false when the program ends before that.
+	Session    string
+	Names      string
+	Put        func(m Message, settled func(refused string))
+	Refused    func(e listenerwire.Envelope, reason string) bool
+	Reported   func(message string, attempt int, refused string) bool
+	Run        func(Errand) bool
+	Reply      func(subject, word string)
+	Pictures   func(text string) []acp.ContentBlock
 	Unfollowed func(request string, topics []string) (told func() bool)
 	Log        *slog.Logger
 }
@@ -69,21 +60,19 @@ type Mail struct {
 	cfg     MailConfig
 	telling sync.WaitGroup
 
-	mu       sync.Mutex
-	finished bool
-	epoch    string
-	stream   string
-	written  *uint64
-	open     map[string]*delivery
-	names    *names
-	// person is closed once the newest message of a person is handed over.
+	mu        sync.Mutex
+	finished  bool
+	epoch     string
+	stream    string
+	written   *uint64
+	open      map[string]*delivery
+	names     *names
 	person    chan struct{}
 	gaps      map[string]bool
 	follows   []string
 	confirmed []listenerwire.GapKey
 	sentGap   *listenerwire.GapKey
-	// recent holds the newest messages first, for the agent's inbox.
-	recent []*Received
+	recent    []*Received
 }
 
 // Received is a message as the agent's inbox shows it.
@@ -93,7 +82,6 @@ type Received struct {
 	From  string `json:"from"`
 	Topic string `json:"topic"`
 	Text  string `json:"text"`
-	// State is "waiting", or "saved" once the conversation has it.
 	State string `json:"state"`
 }
 
@@ -135,7 +123,6 @@ func (m *Mail) settled(id, refused string) {
 	}
 }
 
-// delivery is one message of the listener that is not confirmed. A repeat adds its reply subject.
 type delivery struct {
 	key      string
 	stream   string
@@ -144,10 +131,8 @@ type delivery struct {
 	replies  []string
 	envelope listenerwire.Envelope
 	event    dispatchEvent
-	// attempt is Dispatch's attempt to send this person's message, or 0.
-	attempt int
-	// left gets whether Dispatch heard that the subscriptions ended which this event took away.
-	left chan bool
+	attempt  int
+	left     chan bool
 }
 
 func NewMail(cfg MailConfig) *Mail {
@@ -238,8 +223,6 @@ func (m *Mail) take(d *delivery, data []byte) {
 		}
 		if d.event.Type == subscriptionRemoved {
 			told := m.cfg.Unfollowed(e.EventID, d.event.Payload.Topics)
-			// The notice waits for the agent's next turn, and a person looks at an open request until Dispatch
-			// hears of the end.
 			d.left = make(chan bool, 1)
 			if !m.finished {
 				m.telling.Go(func() { d.left <- told() })
@@ -265,14 +248,12 @@ func (m *Mail) take(d *delivery, data []byte) {
 	m.put(d, message)
 }
 
-// put hands a message over. The caller holds m.mu.
 func (m *Mail) put(d *delivery, message Message) {
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		// A message that a person took back was in the conversation.
 		failed := refused != "" && refused != "taken_back"
 		if failed && d.attempt == 0 && !fromAgent(d.envelope) {
 			m.cfg.Log.Warn("a message is given up, and its sender is no agent that could be told", "message", message.ID, "topic", d.topic, "reason", refused)
@@ -290,12 +271,10 @@ func (m *Mail) put(d *delivery, message Message) {
 	})
 }
 
-// run hands over what does not go into the conversation. The caller holds m.mu.
 func (m *Mail) run(d *delivery, errand Errand) {
 	m.tell(d, func() bool { return m.cfg.Run(errand) })
 }
 
-// tell confirms a message once somebody has heard of it. The caller holds m.mu.
 func (m *Mail) tell(d *delivery, told func() bool) {
 	if m.finished {
 		return
@@ -317,7 +296,6 @@ func (m *Mail) Finish() {
 	m.telling.Wait()
 }
 
-// close confirms a message to the listener. The caller holds m.mu.
 func (m *Mail) close(d *delivery) {
 	if m.open[d.key] != d {
 		return
@@ -347,8 +325,6 @@ func (m *Mail) holding() {
 	}
 }
 
-// fromPerson takes a message that a person wrote in Dispatch. The pictures of one hold up the later ones
-// of persons, which keep their order, and nobody else's. The caller holds m.mu.
 func (m *Mail) fromPerson(d *delivery) {
 	errand, message := d.event.errand(), Message{ID: d.event.version()}
 	if d.event.byPersonFor(m.cfg.Session, handedOver(d.envelope)) {
@@ -379,8 +355,6 @@ func (m *Mail) fromPerson(d *delivery) {
 	}
 }
 
-// tellGap says once in the conversation that messages were lost, and starts no turn for it. The
-// listener names a gap in each answer until it hears that the conversation has it.
 func (m *Mail) tellGap(gap listenerwire.GapKey, named bool) {
 	id := fmt.Sprint("envoy-gap:", gap.StreamID, ":", gap.Sequence)
 	if m.gaps[id] {

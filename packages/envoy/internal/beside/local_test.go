@@ -29,7 +29,6 @@ import (
 
 const team = "notifications.team.infra.all"
 
-// ask is a request of the agent's envoy command. It waits while the program restarts, as the command does.
 func (p *pod) ask(t *testing.T, method, path string, body, into any) int {
 	t.Helper()
 	client := &http.Client{Transport: &http.Transport{
@@ -133,11 +132,9 @@ func TestARoleReplacesTheEarlierOne(t *testing.T) {
 	var said map[string]any
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "first"}, &said))
 	require.NotContains(t, said, "released")
-	// The agent takes the role over from the session that has it, as with today's plugins.
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "second"}, &said))
 	require.Equal(t, "first", said["released"])
 	require.Equal(t, []string{"second"}, p.registered(t).Roles)
-	// The listener lists this one without its project.
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "_.infra-lead"}, &said))
 	require.Equal(t, "infra-lead", said["role"])
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": "second"}, &said))
@@ -163,7 +160,6 @@ func TestARoleHoldsAfterARestart(t *testing.T) {
 			for _, conversation := range []string{hubSession, "conversation-2"} {
 				p.killProgram(t)
 				if given {
-					// As if it had been killed before it noted that it has the role.
 					file := Settings{StateDir: p.state}.askedFile()
 					noted, err := readAsked(file)
 					require.NoError(t, err)
@@ -184,7 +180,6 @@ func TestARoleHoldsAfterARestart(t *testing.T) {
 	}
 }
 
-// holder is empty for a role that nobody has.
 func (p *pod) holder(t *testing.T, role string) listenerwire.RoleHolder {
 	t.Helper()
 	status, answer := p.call(t, http.MethodGet, "/v1/roles/"+role, nil)
@@ -198,7 +193,6 @@ func (p *pod) holder(t *testing.T, role string) listenerwire.RoleHolder {
 
 const legionsRole = "infra-lead"
 
-// startLegionsPod starts an agent with a role from Legion, in its first turn, and waits until it has the role.
 func startLegionsPod(t *testing.T) *pod {
 	t.Helper()
 	p := newPodAs(t, legionsRole, http.NotFoundHandler(), (*hub).begin)
@@ -211,7 +205,6 @@ func (p *pod) awaitRole(t *testing.T, role string) {
 	testwait.Eventually(t, "the agent to have the role "+role, func() bool { return p.holder(t, role).Holder == p.session })
 }
 
-// passes has the program register some times. After each request it does so once more, and looks at the role.
 func (p *pod) passes(t *testing.T) {
 	t.Helper()
 	for range 3 {
@@ -276,7 +269,6 @@ func TestLegionsRoleComesBackAfterALongSleep(t *testing.T) {
 	before := p.holder(t, legionsRole).ClientInstanceID
 	p.wire.Cut()
 	testwait.Eventually(t, "the program to miss its connection", func() bool { return !p.described(t).Connected })
-	// The answer comes when no registration of before is on its way any more.
 	var said map[string]any
 	require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
 	require.NotEmpty(t, said["registration_error"])
@@ -304,7 +296,6 @@ func TestEachRegistrationRenewsLegionsRole(t *testing.T) {
 	require.Equal(t, http.StatusConflict, status, "%s", answer)
 }
 
-// tellRole sends a message to who has the role. The answer is 202 when nobody has it and the listener keeps it.
 func (p *pod) tellRole(t *testing.T, role string) int {
 	t.Helper()
 	status, answer := p.call(t, http.MethodPost, "/v1/messages/publish", listenerwire.PublishRequest{
@@ -615,7 +606,6 @@ func TestATopicThatEnvoyDoesNotRegisterIsRefused(t *testing.T) {
 	t.Parallel()
 	p := startPod(t, http.NotFoundHandler())
 	const typo = "notification.team.infra.all"
-	// The second time, the first request must have left nothing of it.
 	for range 2 {
 		var said struct {
 			Added, Already []string
@@ -677,8 +667,6 @@ func TestARequestThatCannotBeRead(t *testing.T) {
 	require.ElementsMatch(t, []followed{{contracts.AgentTopicPrefix + hubSession, "registry"}, {team, "both"}}, p.described(t).Topics)
 }
 
-// startLink registers at a stand-in for the listener, where a test needs an answer that the real one
-// gives only to a login with projects, or after another agent took a role.
 func startLink(t *testing.T, state string, answer func(path string, body map[string]any) (int, any)) (*link, *[]Message) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -773,7 +761,6 @@ func TestALostRoleIsToldOnceAlsoAfterARestart(t *testing.T) {
 	require.Contains(t, text(notice), "lead is held by session session-2")
 	require.Empty(t, l.wants().Role)
 
-	// The program ended before the conversation had the news.
 	again, _ := startLink(t, state, answer)
 	require.Equal(t, []news{{notice.ID, text(notice)}}, again.wants().News)
 	again.put = func(_ Message, settled func(string)) { settled("") }
@@ -983,7 +970,6 @@ func TestAnotherAgentsSessionIsNotNamed(t *testing.T) {
 	require.Equal(t, []any{nil, "session-0"}, named)
 }
 
-// tell sends a message to one session.
 func (p *pod) tell(t *testing.T, session, text string) {
 	t.Helper()
 	status, answer := p.call(t, http.MethodPost, "/v1/messages/send", listenerwire.SendRequest{
@@ -992,15 +978,12 @@ func (p *pod) tell(t *testing.T, session, text string) {
 	require.Equal(t, http.StatusOK, status, "%s", answer)
 }
 
-// sendBoth sends one message to the session and one to the role.
 func (p *pod) sendBoth(t *testing.T, role string) {
 	t.Helper()
 	p.tell(t, hubSession, "for the session")
 	p.tellRole(t, role)
 }
 
-// podWithRole starts an agent in its first turn with the role from Legion or, without one, a role that it takes, and
-// waits until the program has noted the role.
 func podWithRole(t *testing.T, legions string) (*pod, string) {
 	t.Helper()
 	p := newPodAs(t, legions, http.NotFoundHandler(), (*hub).begin)
@@ -1045,8 +1028,6 @@ func TestEachStartBringsTheWaitingMessages(t *testing.T) {
 					p.startProgram(t)
 					p.awaitRole(t, role)
 					if next && !ended {
-						// The listener hands over no message of a session that it takes for alive. After that session's end it
-						// does so every five minutes, and at each claim.
 						p.server.EndSession(t, hubSession)
 						status, answer := p.call(t, http.MethodPost, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: p.session, Role: role, Soft: true, ClientInstanceID: p.holder(t, role).ClientInstanceID})
 						require.Equal(t, http.StatusOK, status, "%s", answer)
@@ -1074,10 +1055,8 @@ func TestAShortConversationLeavesNoMessageBehind(t *testing.T) {
 			p.sendBoth(t, role)
 			p.server.EndSession(t, hubSession)
 			p.stop()
-			// It begins no turn, so the program waits with the role.
 			p.startAs(second)
 			p.startProgram(t)
-			// The listener lists the session before it has written all of its registration, so only its answer counts.
 			testwait.Eventually(t, "the registration of the second conversation to be answered", func() bool {
 				var said map[string]any
 				require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
@@ -1091,7 +1070,6 @@ func TestAShortConversationLeavesNoMessageBehind(t *testing.T) {
 			require.Equal(t, hubSession, own.Session, "the second conversation had the role already")
 			again := listenerwire.RoleSetRequest{SessionID: second, Role: role, Soft: true, ClientInstanceID: own.Instance}
 			if claimed {
-				// A claim that names nobody leaves at the listener what one leaves whose handover was not stored.
 				status, answer := p.call(t, http.MethodPost, "/v1/roles/set", again)
 				require.Equal(t, http.StatusOK, status, "%s", answer)
 			}
@@ -1104,7 +1082,6 @@ func TestAShortConversationLeavesNoMessageBehind(t *testing.T) {
 				own, err := readAsked(file)
 				return err == nil && slices.Equal(own.Conversations, []string{third})
 			})
-			// The listener hands over no message of a session that it takes for alive.
 			p.server.EndSession(t, second)
 			again.SessionID = third
 			status, answer := p.call(t, http.MethodPost, "/v1/roles/set", again)
@@ -1196,7 +1173,6 @@ func TestALeftTopicTakesNoOtherAlong(t *testing.T) {
 	require.Equal(t, []any{base + ".>"}, left)
 	require.Equal(t, []string{base}, l.wants().Topics)
 
-	// The other way round nothing is left to take off, and no topics would mean all of them.
 	left = nil
 	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{base, base + ".>"} }))
 	_, err = l.unsubscribe(t.Context(), []string{base})
@@ -1276,7 +1252,7 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 		}
 		return http.StatusOK, registeredAnswer()
 	})
-	t.Cleanup(take) // before the listener's end, which waits for its answers
+	t.Cleanup(take)
 	l.DispatchURL, l.last = l.ListenerURL, t.Context()
 	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, issue} }))
 	i := startMail(t)
@@ -1309,7 +1285,7 @@ func TestARemovedSubscriptionThatIsNotSavedIsNotReported(t *testing.T) {
 	const issue = "notifications.dispatch.issue.INFRA-1.>"
 	for _, row := range []struct {
 		name  string
-		again bool // the agent subscribes to it again before the program tries to save again
+		again bool
 		want  asked
 	}{
 		{"the removal stays", false, asked{Topics: []string{team}, Leaving: []string{issue}}},

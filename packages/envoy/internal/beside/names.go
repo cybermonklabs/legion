@@ -18,12 +18,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Envoy's stream holds no message for longer than this, so an older name meets no repeat.
 const namesKept = 7 * 24 * time.Hour
 
-// names knows the messages that were handed to the launcher by what Envoy calls them. The launcher
-// knows a message by one ID, but Envoy can store one event two times: for two topics, or again for the
-// next holder of a role. The copies share the event's ID or its key, and not always both.
 type names struct {
 	file string
 	log  *slog.Logger
@@ -32,15 +28,12 @@ type names struct {
 	known map[string]string
 }
 
-// named is a line of the file: the names of one message and its ID at the launcher.
 type named struct {
 	At    time.Time `json:"at"`
 	ID    string    `json:"id"`
 	Names []string  `json:"names"`
 }
 
-// openNames reads the names of an earlier process, and drops the old ones from the file. Without a
-// file, or with one that cannot be read, a repeat is found only by its own ID.
 func openNames(file string, log *slog.Logger) *names {
 	n := &names{file: file, log: log, known: map[string]string{}}
 	if file == "" {
@@ -55,7 +48,7 @@ func openNames(file string, log *slog.Logger) *names {
 	for lines := bufio.NewReader(bytes.NewReader(data)); ; {
 		line, err := lines.ReadBytes('\n')
 		if err != nil {
-			break // The last line without its end was not written whole.
+			break
 		}
 		var one named
 		if json.Unmarshal(line, &one) != nil || time.Since(one.At) > namesKept {
@@ -79,8 +72,6 @@ func openNames(file string, log *slog.Logger) *names {
 	return n
 }
 
-// id is the message's ID at the launcher: that of the message that has one of its names already, or
-// its own. New names are on the disk when id returns.
 func (n *names) id(e listenerwire.Envelope, own string) string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -120,7 +111,6 @@ func (n *names) write(one named) error {
 		return err
 	}
 	_, err = file.Write(append(line, '\n'))
-	// The mail does not wait for a slow disk.
 	go func() {
 		if err := errors.Join(file.Sync(), file.Close()); err != nil {
 			n.log.Error("a crash of the machine can lose what is known of a message", "message", one.ID, "error", err)
@@ -129,9 +119,6 @@ func (n *names) write(one named) error {
 	return err
 }
 
-// namesOf is the rule of the plugins (namesOf, packages/envoy-client/src/host/identity.ts): the event's
-// ID, and its key where that key names one event. Both count within one source, and for a message of a
-// session only with the same sender and the same words, because an agent chooses its own keys.
 func namesOf(e listenerwire.Envelope) []string {
 	of := []string{e.Source}
 	if e.Source == "agent" || e.Source == "envoy" {
