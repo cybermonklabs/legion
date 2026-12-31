@@ -895,7 +895,8 @@ The four share one module, which pins their dependency versions, and one image; 
   An item records every commit that is stored for its pull request when it is made, whichever write makes it, and each later write adds its own commit.
   Until there is an item, the triggers record a commit that a write replaces or deletes.
   The items and their commits stay after the live head is deleted.
-  A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
+
+- A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
   The keys of its delivery row claim it too, but don't prove that every word was read.
   Until every word was read once, a pull request that an issue links, or whose plan binds it, counts as unread, also where its own words chose its issue.
   Its own words count only against a GitHub issue that it cites, and only once every word was read.
@@ -905,7 +906,9 @@ The four share one module, which pins their dependency versions, and one image; 
   It takes over in the same way the GitHub issues that a deleted delivery row cites, and what each read that is not whole names and cites (`own_issue_keys`, `own_cited_issues`).
   A read of every commit is whole, also one through a fork.
   The digest of a head that was read through a fork leaves out the title and the body, so it shows no change of them.
-  A read that is not whole therefore compares what the title and the body name and cite with the stored words, and where they differ the item names the commit as owed (`keepReadWords`).
+  A base branch that is reset gives a pull request more commits at the same head, and no field of the head shows that either.
+  A read that is not whole therefore compares what the title and the body name and cite with the stored words, and looks for a key of a commit that they lack.
+  Where it finds a difference, the item names the commit as owed (`keepReadWords`).
   `commitHead.whole` decides for each reader whether a list holds every commit: GitHub ends its own list at the newest 250 and a comparison after its last page, both without an error, and a comparison leaves out what the base already holds.
   An item keeps the keys that its words name and no issue has (`unfound_issue_keys`) and each GitHub issue that they cite (`cited_addresses`), because a new issue or link finds its pull requests by them.
   A cited issue is kept as its owner, name and number, so a link finds it in every form of its address, as a link to a pull request does.
