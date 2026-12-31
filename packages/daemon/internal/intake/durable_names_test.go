@@ -527,15 +527,15 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	var names []string
 	for _, lag := range lags {
 		names = append(names, lag.Name)
-		if lag.Unavailable != "" {
+		if lag.Unavailable != "" && lag.Unavailable != OldestNotHeld {
 			t.Fatalf("Lag of %s is unavailable: %s", lag.Name, lag.Unavailable)
 		}
 	}
 	if want := fixedNames(spec.Project); !slices.Equal(names, want) {
 		t.Fatalf("Lag names %v, want the logical names %v", names, want)
 	}
-	if lag := lagNamed(t, lags, kept); lag.Waiting != 1 {
-		t.Fatalf("Lag of %s waits %d, want the one message published", kept, lag.Waiting)
+	if lag := lagNamed(t, lags, kept); lag.Waiting != 1 || lag.Unavailable != OldestNotHeld {
+		t.Fatalf("Lag of %s = %+v, want the one message published, not yet delivered", kept, lag)
 	}
 
 	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
