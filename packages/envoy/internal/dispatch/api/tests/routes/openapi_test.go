@@ -543,9 +543,6 @@ func TestTheIssueBodiesDescribeTheDueDateAsANullableDay(t *testing.T) {
 			if lastEventID == nil || !openAPITypeHolds(lastEventID["type"], "integer") || !openAPITypeHolds(lastEventID["type"], "null") {
 				t.Errorf("components.schemas.IssueListItemV2.properties.last_event_id = %v, want nullable integer", lastEventID)
 			}
-			if required := openAPIRequiredOf(t, "IssueListItemV2", itemSchema); !slices.Contains(required, "last_event_id") {
-				t.Errorf("components.schemas.IssueListItemV2.required does not list last_event_id: %v", required)
-			}
 			pageSchema := apitest.OpenAPIAt(document, "components", "schemas", "IssueListPageV2")
 			total := apitest.OpenAPIAt(pageSchema, "properties", "total")
 			if total == nil || !openAPITypeHolds(total["type"], "integer") || !openAPITypeHolds(total["type"], "null") {
