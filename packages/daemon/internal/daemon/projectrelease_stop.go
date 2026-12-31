@@ -163,12 +163,7 @@ func (w *workflowRuntime) resumeProjectTaskReleases(ctx context.Context, client 
 		return nil
 	}
 	for _, slot := range snapshot.Tasks {
-		if slot.ClosedAt == nil || slot.ReleaseID == "" || slot.Attempt == "" || slot.Cancelled {
-			continue
-		}
-		if !slices.ContainsFunc(w.releaseStopped.projectReleaseIDs, func(id int64) bool {
-			return taskReleaseID("project", id, snapshot.Issue, snapshot.Issue, slot) == slot.ReleaseID
-		}) {
+		if !projectReleaseClosed(slot, snapshot.Issue, w.releaseStopped.projectReleaseIDs) {
 			continue
 		}
 		team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
@@ -192,6 +187,11 @@ func (w *workflowRuntime) resumeProjectTaskReleases(ctx context.Context, client 
 		}
 	}
 	return nil
+}
+
+func projectReleaseClosed(slot dispatch.WorkflowTaskSlot, issue string, releases []int64) bool {
+	return slot.ClosedAt != nil && slot.ReleaseID != "" && slot.Attempt != "" && !slot.Cancelled &&
+		slices.ContainsFunc(releases, func(id int64) bool { return taskReleaseID("project", id, issue, issue, slot) == slot.ReleaseID })
 }
 
 func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, issue string, tokens []claim.Token, reason string) (map[claim.Token]string, error) {
@@ -672,6 +672,10 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 	if err != nil {
 		return false, "", err
 	}
+	reopened, err := r.bootReopensTaskGrant(ctx, snapshot, team)
+	if err != nil {
+		return false, "", err
+	}
 	local, err := readLocalTaskIssueFacts(ctx, r.pool, issue.Key)
 	if err != nil {
 		return false, "", err
@@ -733,7 +737,33 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 			return starts()
 		}
 	}
-	return false, unknown, nil
+	return false, cmp.Or(unknown, reopened), nil
+}
+
+func (r *outbox) bootReopensTaskGrant(ctx context.Context, snapshot dispatch.WorkflowSnapshot, team string) (string, error) {
+	if team == "" || !slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.TeamRun == team && slot.ClosedAt != nil && slot.ReleaseID != ""
+	}) {
+		return "", nil
+	}
+	releases, err := r.taskStore.EndedProjectReleaseIDs(ctx, r.project)
+	if err != nil {
+		return "", fmt.Errorf("read the project releases the boot ended: %w", err)
+	}
+	newest, found, err := r.taskStore.ReadProjectRelease(ctx, r.project)
+	if err != nil {
+		return "", fmt.Errorf("read the newest project release: %w", err)
+	}
+	if found {
+		releases = append(releases, newest.ID)
+	}
+	for _, slot := range snapshot.Tasks {
+		if slot.TeamRun == team && projectReleaseClosed(slot, snapshot.Issue, releases) {
+			return fmt.Sprintf("a project release closed task %s of %s, and the next boot opens it again; what Dispatch holds then decides whether the task roster starts the architect",
+				slot.Key, snapshot.Issue), nil
+		}
+	}
+	return "", nil
 }
 
 func takenTaskWorkerIsArchitect(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (bool, string) {
