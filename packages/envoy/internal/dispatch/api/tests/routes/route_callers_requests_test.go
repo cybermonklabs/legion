@@ -124,8 +124,11 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				}
 				send := callerSend{method: http.MethodPut, target: "/api/v2/going-runs/" + run}
 				if reversal {
-					stopped := w.tour.Send(t, w.tour.RequireMounted(t, http.MethodPut, "/going-runs/{id}/state"),
-						testserver.TourRequest{Path: map[string]string{"id": run}, Body: map[string]string{"state": "stopped"}, As: testserver.TourBearer(w.tour.PersonToken)}, "")
+					stop := callerSend{method: http.MethodPut, target: send.target + "/state", body: map[string]string{"state": "stopped"},
+						header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}.Request(t, "", "")
+					stop.Header.Set(identity.IAPAssertionHeader, signed.iapAssertion)
+					stopped := httptest.NewRecorder()
+					signed.handler.ServeHTTP(stopped, stop)
 					if stopped.Code != http.StatusOK {
 						t.Fatalf("finish the reversal's run: %d %s", stopped.Code, stopped.Body)
 					}

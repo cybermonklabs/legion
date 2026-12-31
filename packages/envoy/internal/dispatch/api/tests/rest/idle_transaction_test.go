@@ -592,7 +592,7 @@ func TestAPlanReviewPastItsLimitIsServiceUnavailable(t *testing.T) {
 	hold := lockstep.HoldRow(t, w.Db, &lockstep.Hold{Name: "the run's row"}, `select 1 from going_runs where id = $1::uuid for update`, plan.Run)
 	const limit = 300 * time.Millisecond
 	err := api.ServerWithinReviewLimitForTest(w.Server, context.Background(), limit, func(ctx context.Context) error {
-		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, limit, plan.Run, model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice}, *core.NewGoingGrantForTest(core.GoingGrantFieldsForTest{Kind: core.GoingGrantSignInForTest}),
+		_, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, limit, plan.Run, model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: core.PersonCredentialForTest}, *core.NewGoingGrantForTest(core.GoingGrantFieldsForTest{Kind: core.GoingGrantSignInForTest}),
 			api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version, Rows: nil})
 		return err
 	})
@@ -621,7 +621,7 @@ func TestAPlanReviewWhoseCommitOutlastsItsLimitIsUnknown(t *testing.T) {
 	plan := w.ReadPlan(t, path)
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPut, path+"/plan-review", nil)
 	request.AddCookie(w.AliceCookie)
-	person := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice}
+	person := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: core.PersonCredentialForTest}
 	signIn, ok := api.ServerGoingGrantOfForTest(w.Server, request, person, true)
 	if !ok {
 		t.Fatal("the reviewer's cookie gives no sign-in")
@@ -672,7 +672,7 @@ func TestAPlanReviewWhoseCommitLostItsConnectionIsUnknownOnlyPastItsLimit(t *tes
 	plan := w.ReadPlan(t, path)
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPut, path+"/plan-review", nil)
 	request.AddCookie(w.AliceCookie)
-	person := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice}
+	person := model.Actor{Kind: "user", ID: apitest.CommandWitnessAlice, Credential: core.PersonCredentialForTest}
 	signIn, ok := api.ServerGoingGrantOfForTest(w.Server, request, person, true)
 	if !ok {
 		t.Fatal("the reviewer's cookie gives no sign-in")

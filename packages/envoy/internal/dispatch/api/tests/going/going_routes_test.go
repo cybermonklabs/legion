@@ -99,7 +99,7 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	if run.ID == "" || run.Words != "when do the pelicans arrive?" || run.Project != "GOI" {
 		t.Fatalf("the POST answered %+v, want the stored run of that question", run)
 	}
-	recorded, err := api.ServerReadGoingRequestForTest(rig.Server, context.Background(), run.ID)
+	recorded, err := api.ServerReadGoingRequestForTest(rig.Server, context.Background(), run.ID, signedInAsker)
 	if err != nil {
 		t.Fatalf("read the recorded run: %v", err)
 	}
@@ -525,7 +525,7 @@ func TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner(t *test
 	} else if moved.RowsAffected() != 1 {
 		t.Fatalf("restated %d run(s) with id %s, want the run", moved.RowsAffected(), run.ID)
 	}
-	recorded, err := api.ServerReadGoingRequestForTest(rig.Server, context.Background(), run.ID)
+	recorded, err := api.ServerReadGoingRequestForTest(rig.Server, context.Background(), run.ID, signedInAsker)
 	if err != nil {
 		t.Fatalf("read the recorded run: %v", err)
 	}

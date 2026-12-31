@@ -41,8 +41,12 @@ type goingCaller struct {
 
 func (c goingCaller) send(t *testing.T, handler http.Handler, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
+	request := c.request(t, method, path, body)
+	if body == nil {
+		request.Body = http.NoBody
+	}
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, c.request(t, method, path, body))
+	handler.ServeHTTP(response, request)
 	return response
 }
 
@@ -436,10 +440,11 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 	for _, reader := range []struct {
 		goingCaller
 		statements [8]int
+		graph      int
 	}{
-		{w.member, [...]int{8, 8, 15, 6, 8, 7, 9, 6}},
-		{w.hidden, [...]int{7, 7, 14, 2, 7, 3, 8, 5}},
-		{restricted, [...]int{8, 8, 15, 6, 8, 7, 9, 2}},
+		{w.member, [...]int{8, 8, 15, 6, 8, 7, 9, 6}, http.StatusOK},
+		{w.hidden, [...]int{7, 7, 14, 2, 7, 3, 8, 5}, http.StatusOK},
+		{restricted, [...]int{8, 8, 15, 6, 8, 7, 9, 2}, http.StatusForbidden},
 	} {
 		caller := reader.goingCaller
 		run := w.start(t, caller, map[string]string{"project": apitest.PrivateTestProject}, "")
@@ -458,7 +463,7 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 			{http.MethodPost, apitest.CommandBarRuns, runInput(nil, run), http.StatusCreated},
 			{http.MethodGet, questionPath(question) + "/stream", nil, http.StatusOK},
 			{http.MethodPut, questionPath(question) + "/cancellation", map[string]string{}, http.StatusOK},
-			{http.MethodGet, "/api/v2/references?from=dispatch://interaction/" + question, nil, http.StatusOK},
+			{http.MethodGet, "/api/v2/references?from=dispatch://interaction/" + question, nil, reader.graph},
 		} {
 			trace.Take()
 			answer := caller.send(t, counted, route.method, route.path, route.body)

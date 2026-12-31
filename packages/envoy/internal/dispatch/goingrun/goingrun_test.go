@@ -222,7 +222,7 @@ func TestRunRetainsFirstStepAndFirstTextTimes(t *testing.T) {
 	claimed := claimTestRun(t, pool, "worker", run.ID)
 	read := func() Run {
 		t.Helper()
-		result, err := Read(ctx, pool, run.ID, "alice")
+		result, err := Read(ctx, pool, run.ID, atSignIn("alice"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -335,7 +335,7 @@ func TestARunWritesOneRunRecord(t *testing.T) {
 			if strings.Contains(records.String(), "Pelicans in spring") || strings.Contains(records.String(), "private answer") {
 				t.Errorf("terminal record contains private run text: %s", &records)
 			}
-			ended, err := Read(ctx, pool, run.ID, "alice")
+			ended, err := Read(ctx, pool, run.ID, atSignIn("alice"))
 			if err != nil || ended.State != wantOutcome || ended.FinishedAt == nil {
 				t.Fatalf("read the committed terminal run: %+v %v", ended, err)
 			}
