@@ -6,7 +6,7 @@ WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 # Tests of a wall-clock bound that other tests' load could break, so they run in no shard.
 # keep
 WALL_CLOCK = [
-    "TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap",
+    "TestConstantTrafficLongerThanMaxAgeWithHandBacksRecordsNoGap",
     "TestTheDeliveryWritersLocksWaitPastTheRolesDefault",
 ]
 
@@ -193,6 +193,7 @@ go_test(
     srcs = [
         "agents_test.go",
         "attribution_after_merge_test.go",
+        "attribution_batch_wait_test.go",
         "attribution_binding_identity_test.go",
         "attribution_cited_unheld_test.go",
         "attribution_edit_race_test.go",
@@ -219,7 +220,6 @@ go_test(
         "ci_event_intake_age_test.go",
         "ci_event_intake_apply_test.go",
         "ci_event_intake_dedicated_test.go",
-        "ci_event_intake_held_test.go",
         "ci_event_intake_lines_test.go",
         "ci_event_intake_lost_test.go",
         "ci_event_intake_refuse_test.go",
@@ -419,6 +419,7 @@ go_test(
         "window_link_issue_test.go",
         "window_link_parking_test.go",
         "window_link_test.go",
+        "window_link_wait_test.go",
         "window_marker_kinds_test.go",
         "window_mergeable_test.go",
         "window_native_cost_test.go",
@@ -551,6 +552,7 @@ go_test(
         "//packages/envoy/natslayout",
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
+        "//packages/envoy/topology",
         "//packages/envoy/webhooktest",  # keep
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
