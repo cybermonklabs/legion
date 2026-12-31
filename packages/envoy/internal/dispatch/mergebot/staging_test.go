@@ -671,20 +671,20 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 {"id":{"buildMetrics":{}},"buildMetrics":{},"lastMessage":true}`
 	for _, row := range []struct {
 		name, artifact, stream, wantLabel, duplicateStatus string
-		oneJob, single, counted                            bool
+		oneJob, single, counted, recordSplits              bool
 		wantVerdict                                        mergebot.StagingVerdict
 	}{
 		{name: "missing artifact", wantVerdict: mergebot.StagingSplits},
 		{name: "malformed legacy JSON", artifact: "{", wantVerdict: mergebot.StagingSplits},
 		{name: "legacy artifact with no failed target", artifact: `{"version":2,"packages":[""],"global_names":["MODULE.bazel"]}`, wantVerdict: mergebot.StagingSplits},
-		{name: "one job with labels only", oneJob: true, counted: true, wantLabel: label, wantVerdict: mergebot.StagingSplits},
+		{name: "one job with labels only", oneJob: true, counted: true, recordSplits: true, wantLabel: label, wantVerdict: mergebot.StagingSplits},
 		{name: "a singleton with no artifact", single: true, wantVerdict: mergebot.StagingUnknown},
-		{name: "a singleton with labels and counts", oneJob: true, single: true, counted: true, wantLabel: label, wantVerdict: mergebot.StagingLeaves},
+		{name: "a singleton with labels and counts", oneJob: true, single: true, counted: true, recordSplits: true, wantLabel: label, wantVerdict: mergebot.StagingUnknown},
 		{name: "a singleton without OOM counts", oneJob: true, single: true, wantLabel: label, wantVerdict: mergebot.StagingUnknown},
-		{name: "a singleton with identical summaries", oneJob: true, single: true, counted: true, duplicateStatus: "FAILED", wantLabel: label, wantVerdict: mergebot.StagingLeaves},
+		{name: "a singleton with identical summaries", oneJob: true, single: true, counted: true, recordSplits: true, duplicateStatus: "FAILED", wantLabel: label, wantVerdict: mergebot.StagingUnknown},
 		{name: "a singleton with conflicting timeout summary", oneJob: true, single: true, counted: true, duplicateStatus: "TIMEOUT", wantLabel: label, wantVerdict: mergebot.StagingUnknown},
 		{name: "a singleton with conflicting passing summary", oneJob: true, single: true, counted: true, duplicateStatus: "PASSED", wantLabel: label, wantVerdict: mergebot.StagingUnknown},
-		{name: "a singleton whose untagged vet fails to build", stream: vetBEP, oneJob: true, single: true, counted: true, wantLabel: vetLabel, wantVerdict: mergebot.StagingLeaves},
+		{name: "a singleton whose untagged vet fails to build", stream: vetBEP, oneJob: true, single: true, counted: true, recordSplits: true, wantLabel: vetLabel, wantVerdict: mergebot.StagingUnknown},
 		{name: "legacy graph needs member files", artifact: graph},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -736,22 +736,17 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 				t.Fatal(err)
 			}
 			wantRecord := "unknown"
+			if row.recordSplits {
+				wantRecord = "splits"
+			}
 			var wantTests []string
 			if row.wantLabel != "" {
-				if row.counted && row.wantVerdict != mergebot.StagingUnknown {
-					wantRecord = "splits"
-				}
 				wantTests = []string{row.wantLabel}
 			}
 			if verdict != wantRecord || len(named) != 0 || !slices.Equal(tests, wantTests) {
 				t.Fatalf("run cause = %q, named=%v tests=%v; want %q, no names and tests=%v", verdict, named, tests, wantRecord, wantTests)
 			}
-			left := recoveryLeft(t, r)
-			if row.wantVerdict == mergebot.StagingLeaves {
-				if len(left) != 1 || left[0].Number != 1 || left[0].Reason != mergebot.LeftFailedAlone || left[0].Test != row.wantLabel || left[0].Named != nil {
-					t.Fatalf("singleton left = %+v, want failed alone with %s and names not known", left, row.wantLabel)
-				}
-			} else if len(left) != 0 {
+			if left := recoveryLeft(t, r); len(left) != 0 {
 				t.Fatalf("unattributed failures left members: %+v", left)
 			}
 		})

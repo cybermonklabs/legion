@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
@@ -133,7 +134,11 @@ func TestMergeBotRedGroupTwoMembersReachingTheFailedTestSplit(t *testing.T) {
 }
 
 // With no artifact there is no build graph to name a cause: the cause is unknown, and the group
-// splits. So does an artifact the reader cannot read, and a failed job that wrote none.
+// splits. So does an artifact the reader cannot read, one of a version it does not know, one with
+// no build graph and one with no failed target. Beside such a job, or one that wrote no artifact,
+// a member that another job's failed test proves as its only possible cause still leaves; with no
+// such member the group splits. A fault in the file of the proving test, or a member change the
+// reader could not read, keeps every member in.
 func TestMergeBotRedGroupSplitsWhenTheCauseIsUnknown(t *testing.T) {
 	t.Parallel()
 	members := []mergebot.MemberChange{change(1, "a/a.go"), change(2, "b/b.go")}
@@ -142,24 +147,114 @@ func TestMergeBotRedGroupSplitsWhenTheCauseIsUnknown(t *testing.T) {
 	if wrongVersion == string(failedTargets(t, true, aTest)) {
 		t.Fatalf("the fixture holds no %s to replace", current)
 	}
-	for name, artifacts := range map[string][][]byte{
-		"no artifact":                         nil,
-		"a failed job that wrote none":        {failedTargets(t, true, aTest), nil},
-		"bytes that are no JSON":              {[]byte("not json")},
-		"a version this reader does not know": {[]byte(wrongVersion)},
-		"no failed target in any file":        {failedTargets(t, true, nil)},
+	noGraph := editFile(t, failedTargets(t, true, nil), func(f *mergebot.FailedTargetsFile) {
+		f.Packages = nil
+		f.Targets = []mergebot.FailedTarget{{Label: "//b:b_test", Status: "FAILED", Inputs: []string{"b/b.go"}}}
+	})
+	unbuilt := mergebot.FailedTarget{Label: "//b:gen", Status: "FAILED_TO_BUILD"}
+	unbuiltBeside := editFile(t, failedTargets(t, true, nil), func(f *mergebot.FailedTargetsFile) { f.Targets = []mergebot.FailedTarget{unbuilt} })
+	unbuiltWith := editFile(t, failedTargets(t, true, aTest), func(f *mergebot.FailedTargetsFile) { f.Targets = append(f.Targets, unbuilt) })
+	marked := editFile(t, failedTargets(t, true, aTest), func(f *mergebot.FailedTargetsFile) { f.Infrastructure = "Bazel ended with no exit code" })
+	for _, tc := range []struct {
+		name      string
+		artifacts [][]byte
+		members   []mergebot.MemberChange
+		ownWords  bool
+		verdict   mergebot.CauseVerdict
+		leave     []int
+	}{
+		{name: "no artifact", ownWords: true, verdict: mergebot.CauseSplits},
+		{name: "a failed job that wrote none", artifacts: [][]byte{failedTargets(t, true, aTest), nil}, ownWords: true, verdict: mergebot.CauseLeaves, leave: []int{1}},
+		{name: "a failed job that wrote none beside a test no member reaches", artifacts: [][]byte{failedTargets(t, true, aTest), nil},
+			members: []mergebot.MemberChange{change(2, "b/b.go")}, ownWords: true, verdict: mergebot.CauseSplits},
+		{name: "a failed job that wrote none beside a test two members reach", artifacts: [][]byte{nil, failedTargets(t, true, aTest)},
+			members: []mergebot.MemberChange{change(1, "a/a.go"), change(2, "a/BUILD.bazel")}, ownWords: true, verdict: mergebot.CauseSplits},
+		{name: "a failed job that wrote none and a truncated member", artifacts: [][]byte{failedTargets(t, true, aTest), nil},
+			members: []mergebot.MemberChange{change(1, "a/a.go"), {Number: 2, Truncated: true}}, ownWords: true, verdict: mergebot.CauseSplits},
+		{name: "bytes that are no JSON", artifacts: [][]byte{[]byte("not json")}, verdict: mergebot.CauseSplits},
+		{name: "bytes that are no JSON beside a proving test", artifacts: [][]byte{failedTargets(t, true, aTest), []byte("not json")}, verdict: mergebot.CauseLeaves, leave: []int{1}},
+		{name: "a version this reader does not know", artifacts: [][]byte{[]byte(wrongVersion)}, ownWords: true, verdict: mergebot.CauseSplits},
+		{name: "a version this reader does not know beside a proving test", artifacts: [][]byte{failedTargets(t, true, aTest), []byte(wrongVersion)}, ownWords: true, verdict: mergebot.CauseLeaves, leave: []int{1}},
+		{name: "no build graph beside a proving test", artifacts: [][]byte{noGraph, failedTargets(t, true, aTest)}, ownWords: true, verdict: mergebot.CauseLeaves, leave: []int{1}},
+		{name: "no failed target in any file", artifacts: [][]byte{failedTargets(t, true, nil)}, ownWords: true, verdict: mergebot.CauseSplits},
+		{name: "a file with no failed target beside a proving test", artifacts: [][]byte{failedTargets(t, true, aTest), failedTargets(t, true, nil)}, ownWords: true, verdict: mergebot.CauseLeaves, leave: []int{1}},
+		{name: "a target that failed to build for no known cause in another file", artifacts: [][]byte{unbuiltBeside, failedTargets(t, true, aTest)}, verdict: mergebot.CauseLeaves, leave: []int{1}},
+		{name: "a target that failed to build for no known cause beside the proving test", artifacts: [][]byte{unbuiltWith}, verdict: mergebot.CauseSplits},
+		{name: "an infrastructure mark on the proving test's file", artifacts: [][]byte{marked}, verdict: mergebot.CauseSplits},
 	} {
-		c := mergebot.FindCause(failureEntries(artifacts...), members)
+		changes := members
+		if tc.members != nil {
+			changes = tc.members
+		}
+		c := mergebot.FindCause(failureEntries(tc.artifacts...), changes)
 		if c.Unknown == "" {
-			t.Errorf("%s: cause %+v, want unknown", name, c)
+			t.Errorf("%s: cause %+v, want unknown", tc.name, c)
 			continue
 		}
-		if own := name != "bytes that are no JSON"; c.UnknownNamesOnlyMembers != own {
-			t.Errorf("%s: cause %+v says that it names only members: %t, want %t", name, c, c.UnknownNamesOnlyMembers, own)
+		if c.UnknownNamesOnlyMembers != tc.ownWords {
+			t.Errorf("%s: cause %+v says that it names only members: %t, want %t", tc.name, c, c.UnknownNamesOnlyMembers, tc.ownWords)
 		}
-		if got, leave := c.Verdict(); got != mergebot.CauseSplits || leave != nil {
-			t.Errorf("%s: verdict %q leaving %v, want %q", name, got, leave, mergebot.CauseSplits)
+		if got, leave := c.Verdict(); got != tc.verdict || !slices.Equal(leave, tc.leave) {
+			t.Errorf("%s: verdict %q leaving %v, want %q leaving %v", tc.name, got, leave, tc.verdict, tc.leave)
 		}
+	}
+}
+
+func editFile(t *testing.T, data []byte, edit func(*mergebot.FailedTargetsFile)) []byte {
+	t.Helper()
+	var file mergebot.FailedTargetsFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	edit(&file)
+	out, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// A staging run where another job shows no member as the only cause of a failure, and a failed
+// test reaches #2 alone, ends with #2 leaving for that test, and the run's record names #2. Such a
+// job wrote no failed-target file, wrote one the reader cannot read, or ran past its time limit. A
+// bot that lets such a job split the group fails here. A fault in the proving test's own file
+// still splits the group, and so does a job past its time limit beside a test no member reaches.
+func TestMergeBotRedGroupAProvenMemberLeavesBesideAJobThatProvesNothing(t *testing.T) {
+	t.Parallel()
+	marked := editFile(t, failedTargets(t, true, xTest), func(f *mergebot.FailedTargetsFile) { f.Infrastructure = "Bazel ended with no exit code" })
+	for _, tc := range []struct {
+		name     string
+		files    [][]byte
+		timedOut bool
+		leaves   bool
+	}{
+		{name: "no_file", files: [][]byte{failedTargets(t, true, xTest), nil}, leaves: true},
+		{name: "unreadable_file", files: [][]byte{failedTargets(t, true, xTest), []byte("not json")}, leaves: true},
+		{name: "timed_out_job", files: [][]byte{failedTargets(t, true, xTest)}, timedOut: true, leaves: true},
+		{name: "fault_in_the_proving_file", files: [][]byte{marked}},
+		{name: "timed_out_job_beside_a_test_no_member_reaches", files: [][]byte{failedTargets(t, true, zTest)}, timedOut: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.g.jobs[100] = redStagingJobs()
+			if tc.timedOut {
+				r.g.jobs[100] = append(r.g.jobs[100], mergebot.RunJob{Name: "go (2)", HeadSHA: "sha", Status: "completed", Conclusion: "timed_out", Steps: 1})
+			}
+			r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(tc.files...)}
+			r.step(t)
+			if !tc.leaves {
+				requireDepartures(t, r, mergebot.StagingSplits)
+				return
+			}
+			requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, "//pkg:x_test", 2)
+			s := r.first(t)
+			causes, err := r.s.RunCausesBetween(t.Context(), stagingRepo, s.StartedAt, s.EndedAt.Add(time.Microsecond))
+			if err != nil || len(causes) != 1 || causes[0].Verdict != string(mergebot.CauseLeaves) || !slices.Equal(causes[0].Named, []int{2}) ||
+				!slices.Equal(causes[0].Tests, []string{"//pkg:x_test"}) {
+				t.Fatalf("run causes = %+v, %v; want one that names #2 for //pkg:x_test", causes, err)
+			}
+		})
 	}
 }
 
@@ -371,10 +466,11 @@ func buildFailure(t *testing.T, class string, infrastructure bool, log string) [
 // A target that failed to build for a cause of infrastructure (every class but the action's own
 // error, such as a remote cache's eviction), or with no log line or failure class to show the
 // failure is its action's own, names no member, even one whose change alone reaches it: the cause
-// is unknown, and the group splits rather than a member leaving, whatever the other failed targets
-// say. So does a file the writer marks infrastructure, for a Bazel exit none of 0, 1 and 3 or a
-// build failure of the verdict that names no member, kept in the file or not. A member's own
-// compile error still names that member, with its log line, and a failed test needs no log line.
+// is unknown, and the group splits, unless a failed target of another file names one member alone,
+// which then leaves. So does a file the writer marks infrastructure, for a Bazel exit none of 0, 1
+// and 3 or a build failure of the verdict that names no member, kept in the file or not. A
+// member's own compile error still names that member, with its log line, and a failed test needs
+// no log line.
 // On a staging, the infrastructure failure leaves no departure, and the compile error's departure
 // keeps its log line for R8's comment. A one-member staging whose run exited 36 with a failed test
 // that no member reaches, or that its member alone reaches, ends with an unknown cause, not that
@@ -401,7 +497,7 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 			wantVerdict(t, c, mergebot.CauseSplits, nil)
 			beside := failedTargets(t, true, map[string][]string{"//b:b_test": {"b/BUILD.bazel", "b/b.go"}})
 			c = mergebot.FindCause(failureEntries(beside, buildFailure(t, tc.class, tc.infra, tc.log)), members)
-			wantVerdict(t, c, mergebot.CauseSplits, nil)
+			wantVerdict(t, c, mergebot.CauseLeaves, []int{1})
 		})
 	}
 	t.Run("a member's compile error", func(t *testing.T) {

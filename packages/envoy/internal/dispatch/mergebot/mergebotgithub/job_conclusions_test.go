@@ -49,8 +49,12 @@ func TestNonpassingJobConclusionsCannotBecomeKnownCause(t *testing.T) {
 				cause.Cancelled = failures.Cancelled
 				verdict, named := cause.Verdict()
 				if row.unknown {
-					if cause.Unknown == "" || verdict != mergebot.CauseSplits || len(named) != 0 {
-						t.Errorf("unexplained sibling with reaches=%t became cause=%+v verdict=%s named=%v", reaches, cause, verdict, named)
+					wantVerdict, wantNamed := mergebot.CauseSplits, []int(nil)
+					if reaches {
+						wantVerdict, wantNamed = mergebot.CauseLeaves, []int{7}
+					}
+					if cause.Unknown == "" || verdict != wantVerdict || !slices.Equal(named, wantNamed) {
+						t.Errorf("unexplained sibling with reaches=%t gave cause=%+v verdict=%s named=%v; want it unexplained, %s naming %v", reaches, cause, verdict, named, wantVerdict, wantNamed)
 					}
 				} else if reaches {
 					if cause.Unknown != "" || verdict != mergebot.CauseLeaves || !slices.Equal(named, []int{7}) {
