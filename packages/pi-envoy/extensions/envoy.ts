@@ -5340,7 +5340,9 @@ function installDelivery(
       childTopicHeld(subject) ||
       savedWhileOpening().includes(subject);
     if (!lasts) vars.relay?.delivery.unfollow([subject]);
-    return followOnly(subject, at);
+    const isNew = followOnly(subject, at);
+    if (isNew) vars.relay?.delivery.adoptFollows([subject], at);
+    return isNew;
   };
   const leaveOwnFollows = (): void => {
     topicTurns.forgetFollowTimes();

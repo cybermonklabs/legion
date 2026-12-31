@@ -174,6 +174,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Such removals are the end of a role or of a task subagent, what a start takes out of the row, and a request that goes on after a kill.
   So a follow that still waits is not carried out where the topic was unfollowed after it, and its answer says so.
   The numbers are in memory only: a restart gives each saved follow its saved time, and sends each unfollow again that the listener has not confirmed.
+  A host saves that time when the follow is asked for (`adoptFollows`), not when its registration is answered: the registration can wait behind another one, and a saved follow without a time counts as older than every removal.
   A host names exact topics to the listener, in an unsubscribe and in a registration.
   `removalTopics` makes the list of an unsubscribe once, with the base of a wildcard and both spellings, and `removeTopics` leaves out what is followed again and sends nothing where nothing is left.
   A list that the client widened would take off a base that is still followed beside its wildcard, or bring one back that was unfollowed.

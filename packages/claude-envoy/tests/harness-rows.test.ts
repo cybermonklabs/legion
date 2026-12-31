@@ -632,6 +632,52 @@ describe("a follow whose registration waits behind another one's", () => {
   )
 })
 
+describe("a follow made while a session is still opening", () => {
+  test("it is saved with the time it was asked for, so an older removal does not end it after a kill and a restart", async () => {
+    const sessionID = "ses_rows_opening_time"
+    const topic = "notifications.dispatch.issue.INFRA-98"
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start, kill, saved } = scheduledClaude(listener, { seed: 95, product })
+    const first = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, first, stateDirectory, sessionID, {
+      handoffPid: first.pid,
+    })
+    const removalAt = first.process.now()
+    await scheduler.advance(30_000)
+    const opening = `${sessionID}_next`
+    const reading = listener.holdNext(
+      ({ op, session: named }) => op === "read" && named === opening,
+      "before-apply",
+    )
+    await first.handOff(stateDirectory, opening)
+    await scheduler.advance(250)
+    await takeDueTimers(scheduler, "p1")
+    await reading.reached
+    const askedAt = first.process.now()
+    await act(scheduler, first, "follow", () => session.follow([topic]))
+    reading.release()
+    await scheduler.settle()
+    const { state, position } = saved(opening)
+    kill(first)
+    const second = start("p2", { offset: 1_000 })
+    const restarted = await started(scheduler, second, stateDirectory, opening)
+    try {
+      dispatchRemoval(second, opening, "rows-older-removal", removalAt, [topic], 9)
+      await takeFrame(scheduler, second)
+      await scheduler.settle()
+
+      expect({
+        saved: [state?.topics.includes(topic), position?.follows[topic]],
+        followed: restarted.topics().includes(topic),
+        row: listener.row(opening)?.topics.includes(topic),
+      }).toEqual({ saved: [true, askedAt], followed: true, row: true })
+    } finally {
+      await stopped(scheduler, second, restarted)
+    }
+  })
+})
+
 describe("a follow after a move to another session and back", () => {
   test.each([
     ["the other session never followed it", false],
