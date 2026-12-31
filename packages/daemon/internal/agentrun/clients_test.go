@@ -802,7 +802,14 @@ type asks struct {
 func (a asks) Ask(context.Context, *acpclient.Conn, *acpclient.Session) error { return a.ask() }
 
 func answersAtOnce(program agentrun.Program) agentrun.Program {
-	return asks{program, func() error { return nil }}
+	asked := asks{program, func() error { return nil }}
+	if forker, forks := program.(agentrun.Forker); forks {
+		return struct {
+			asks
+			agentrun.Forker
+		}{asked, forker}
+	}
+	return asked
 }
 
 func TestEachAnswerShowsThatTheProgramAnswers(t *testing.T) {
