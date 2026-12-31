@@ -99,12 +99,27 @@ func TestALaunchWithNoOverlayTellsOhMyPiThatThereIsNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := launchOf(t, r, workerSpec(t))
-	if got, set := startEnv(launcherCommand(l, r))["PI_CONFIG_FILES"]; !set || got != ":" {
-		t.Errorf("the tester starts with PI_CONFIG_FILES = %q (set %t), want a list that names no file: the checkout's .env fills an empty one", got, set)
+	for _, spec := range []runtime.SpawnSpec{workerSpec(t), controllerSpec(t)} {
+		l := launchOf(t, r, spec)
+		if got, set := startEnv(launcherCommand(l, r))["PI_CONFIG_FILES"]; !set || got != ":" {
+			t.Errorf("the %s starts with PI_CONFIG_FILES = %q (set %t), want a list that names no file: an .env file fills an empty one", spec.Role, got, set)
+		}
+		if got, set := envOf(containerNamed(t, r.podTemplate(l).Spec, l.kind.container()))["PI_CONFIG_FILES"]; set {
+			t.Errorf("the %s's pod manifest names PI_CONFIG_FILES = %q, want it in the launch alone", spec.Role, got)
+		}
 	}
-	if got, set := envOf(containerNamed(t, r.podTemplate(l).Spec, l.kind.container()))["PI_CONFIG_FILES"]; set {
-		t.Errorf("the pod's manifest names PI_CONFIG_FILES = %q, want it in the launch alone", got)
+}
+
+func TestAKeptPodThatHoldsNoConfiguredOverlayTellsOhMyPiThatThereIsNone(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	r2 := restartedOver(t, g, loc, func(o *Options) {
+		operatorTells(o, projectOverlay)
+		mountOverlay(o, "operator-project", projectOverlay, "project.yml")
+	})
+	if got := toldKeptTester(t, g, r2, loc); got != ":" {
+		t.Errorf("the tester in the kept pod starts with PI_CONFIG_FILES = %q, want a list that names no file: the pod does not hold %s", got, projectOverlay)
 	}
 }
 
