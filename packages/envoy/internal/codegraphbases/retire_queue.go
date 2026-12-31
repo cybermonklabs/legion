@@ -3,7 +3,6 @@ package codegraphbases
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
@@ -20,8 +19,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const retirementActivation = "activation.json"
-
 const pendingIndexDeletionVersion = 1
 
 type pendingIndexDeletion struct {
@@ -34,8 +31,7 @@ type pendingIndexDeletion struct {
 	CheckoutIdentity       *retirementIdentity                 `json:"checkoutIdentity,omitempty"`
 	ConservativeRollbacks  int                                 `json:"conservativeRollbacks,omitempty"`
 	QueuedAt               time.Time                           `json:"queuedAt,omitzero"`
-	EligibleAt             time.Time                           `json:"eligibleAt,omitzero"`
-	Deadline               time.Time                           `json:"deadline,omitzero"`
+	HolderObservedAt       time.Time                           `json:"holderObservedAt,omitzero"`
 	VerificationCheckpoint *retirementCheckpoint               `json:"verificationCheckpoint,omitempty"`
 	Removals               map[string]retirementRemoval        `json:"removals,omitempty"`
 	RetryTargets           map[string]retirementDirectoryRetry `json:"retryTargets,omitempty"`
@@ -86,6 +82,20 @@ func (r *retirementDirectoryRetry) Error() string {
 	return fmt.Sprintf("retirement needs to retry the exclusive holder at %q", r.Path)
 }
 
+type retirementHolder struct {
+	path string
+	at   time.Time
+	err  error
+}
+
+func (h *retirementHolder) Error() string {
+	return h.err.Error()
+}
+
+func (h *retirementHolder) Unwrap() error {
+	return h.err
+}
+
 type retirementRemoval struct {
 	Directory          retirementIdentity `json:"directory"`
 	DirectoryPath      string             `json:"directoryPath,omitempty"`
@@ -114,55 +124,23 @@ func (c Consumer) reportRetirementRollbacks(checkout string, rollbacks int) {
 	}
 }
 
-func (r *pendingIndexDeletion) startDeadline(now, closed time.Time) bool {
-	if !r.EligibleAt.IsZero() {
-		return false
+func (r pendingIndexDeletion) deadline() time.Time {
+	start := r.QueuedAt
+	if r.HolderObservedAt.After(start) {
+		start = r.HolderObservedAt
 	}
-	r.EligibleAt = now
-	if r.Deadline.IsZero() {
-		r.Deadline = now.Add(retirementDeadline)
-		if !closed.IsZero() && closed.Before(now) {
-			r.Deadline = closed.Add(retirementDeadline)
-		}
+	if start.IsZero() {
+		return time.Time{}
 	}
-	return true
+	return start.Add(retirementDeadline)
 }
 
-func retirementLastClose(dir int) time.Time {
-	var directory unix.Stat_t
-	if err := unix.Fstat(dir, &directory); err != nil {
-		return time.Time{}
+func (r *pendingIndexDeletion) observeHolder(at time.Time) bool {
+	if !at.After(r.HolderObservedAt) {
+		return false
 	}
-	closed := time.Unix(directory.Mtim.Unix())
-	entries, err := os.ReadDir(fmt.Sprintf("/proc/self/fd/%d", dir))
-	if err != nil {
-		return time.Time{}
-	}
-	database := false
-	for _, entry := range entries {
-		var stat unix.Stat_t
-		if err := unix.Fstatat(dir, entry.Name(), &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			return time.Time{}
-		}
-		changed := time.Unix(stat.Ctim.Unix())
-		switch entry.Name() {
-		case legacyDatabase + "-wal", legacyDatabase + "-shm":
-			return time.Time{}
-		case legacyDatabase:
-			database = stat.Mode&unix.S_IFMT == unix.S_IFREG && !changed.After(closed)
-			if !database {
-				return time.Time{}
-			}
-		default:
-			if !changed.Before(closed) {
-				return time.Time{}
-			}
-		}
-	}
-	if !database {
-		return time.Time{}
-	}
-	return closed
+	r.HolderObservedAt = at
+	return true
 }
 
 func lockRetirementEntry(dir int, name string, create bool) (int, error) {
@@ -213,9 +191,6 @@ func (c Consumer) collectPendingRetirements(ctx context.Context, workers int) er
 	defer unix.Close(lock)
 	if err := checkOpenIndexEntry(unix.AT_FDCWD, dir, lock, unix.S_IFDIR); err != nil {
 		return err
-	}
-	if err := c.activateRetirementQueue(lock); err != nil {
-		c.log("retire-index: record activation of %q: %v", dir, err)
 	}
 	snapshot := time.Now()
 	pending, scanErr := c.listPendingRetirements(dir)
@@ -273,6 +248,8 @@ func (c Consumer) collectPendingRetirements(ctx context.Context, workers int) er
 		})
 	}
 	running.Wait()
+	remaining, _ := c.listPendingRetirements(dir)
+	c.reportRetirementDeadlines(remaining, nil, nil)
 	return errors.Join(errors.Join(failures...), ctx.Err())
 }
 
@@ -281,13 +258,35 @@ type pendingRetirement struct {
 	checkout string
 	queued   time.Time
 	deadline time.Time
+	revision uint64
 }
 
-func (p pendingRetirement) due() time.Time {
-	if !p.deadline.IsZero() {
-		return p.deadline
+func (c Consumer) reportRetirementDeadlines(pending []pendingRetirement, waiting func(string) bool, reported map[string]string) {
+	now := c.retirementNow()
+	for i, entry := range pending {
+		state := ""
+		switch {
+		case entry.deadline.IsZero():
+		case !entry.deadline.After(now):
+			state = "overdue"
+		case (waiting == nil || waiting(entry.name)) && entry.deadline.Sub(now) < retirementReadWindow+retirementReportAllowance:
+			state = "at risk"
+		}
+		if reported != nil {
+			key := state + " " + entry.deadline.Format(time.RFC3339Nano)
+			if reported[entry.name] == key {
+				continue
+			}
+			reported[entry.name] = key
+		}
+		deadline := entry.deadline.UTC().Format(time.RFC3339)
+		switch state {
+		case "overdue":
+			c.log("retire-index %q: still pending past its retirement deadline %s, queue position %d of %d", entry.checkout, deadline, i+1, len(pending))
+		case "at risk":
+			c.log("retire-index %q: one-hour retirement deadline at risk: deadline %s, queue position %d of %d", entry.checkout, deadline, i+1, len(pending))
+		}
 	}
-	return p.queued.Add(retirementDeadline)
 }
 
 func retirementReceiptName(name string) bool {
@@ -327,17 +326,11 @@ func (c Consumer) listPendingRetirements(dir string) ([]pendingRetirement, error
 			failures = append(failures, fmt.Errorf("pending retirement %q does not match its checkout (%s)", filename, retirementPrivatePaths([]string{record.Checkout})))
 			continue
 		}
-		pending = append(pending, pendingRetirement{entry.Name(), record.Checkout, record.QueuedAt, record.Deadline})
+		pending = append(pending, pendingRetirement{entry.Name(), record.Checkout, record.QueuedAt, record.deadline(), record.Revision})
 	}
 	slices.SortFunc(pending, func(a, b pendingRetirement) int {
-		return cmp.Or(a.due().Compare(b.due()), a.queued.Compare(b.queued), strings.Compare(a.name, b.name))
+		return cmp.Or(a.deadline.Compare(b.deadline), a.queued.Compare(b.queued), strings.Compare(a.name, b.name))
 	})
-	now := c.retirementNow()
-	for _, entry := range pending {
-		if !entry.deadline.IsZero() && !entry.deadline.After(now) {
-			c.log("retire-index %q: still pending past its retirement deadline %s", entry.checkout, entry.deadline.UTC().Format(time.RFC3339))
-		}
-	}
 	return pending, errors.Join(failures...)
 }
 
@@ -346,72 +339,6 @@ func (c Consumer) retirementNow() time.Time {
 		return c.retirementClock.Now()
 	}
 	return time.Now()
-}
-
-type retirementActivationRecord struct {
-	ActivatedAt    time.Time `json:"activatedAt"`
-	FilesystemTime time.Time `json:"filesystemTime"`
-}
-
-func (c Consumer) activateRetirementQueue(queueDir int) error {
-	var current unix.Stat_t
-	if err := unix.Fstatat(queueDir, retirementActivation, &current, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	file, err := os.CreateTemp(fmt.Sprintf("/proc/self/fd/%d", queueDir), atomicWritePrefix+"*")
-	if err != nil {
-		return err
-	}
-	stage := filepath.Base(file.Name())
-	defer unix.Unlinkat(queueDir, stage, 0)
-	var created unix.Stat_t
-	err = unix.Fstat(int(file.Fd()), &created)
-	var body []byte
-	if err == nil {
-		body, err = json.Marshal(retirementActivationRecord{ActivatedAt: c.retirementNow(), FilesystemTime: time.Unix(created.Mtim.Unix())})
-	}
-	if err == nil {
-		_, err = file.Write(append(body, '\n'))
-	}
-	if err == nil {
-		err = file.Sync()
-	}
-	if err := errors.Join(err, file.Close()); err != nil {
-		return err
-	}
-	if err := unix.Linkat(queueDir, stage, queueDir, retirementActivation, 0); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	return unix.Fsync(queueDir)
-}
-
-func (c Consumer) retirementCloseTime(queueDir int, closed time.Time) time.Time {
-	if closed.IsZero() {
-		return time.Time{}
-	}
-	fd, err := unix.Openat(queueDir, retirementActivation, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
-	var record retirementActivationRecord
-	if err == nil {
-		file := os.NewFile(uintptr(fd), retirementActivation)
-		var body []byte
-		body, err = io.ReadAll(io.LimitReader(file, 4096))
-		file.Close()
-		if err == nil {
-			err = decodeStoreRecord(body, &record)
-		}
-	}
-	if err == nil && (record.ActivatedAt.IsZero() || record.FilesystemTime.IsZero()) {
-		err = errors.New("incomplete record")
-	}
-	if err != nil {
-		c.log("retire-index: activation record %q is unreadable, so the deadline starts at first eligibility: %v",
-			filepath.Join(c.Root, pendingDeletions, retirementActivation), err)
-		return time.Time{}
-	}
-	if !closed.After(record.FilesystemTime) {
-		return time.Time{}
-	}
-	return record.ActivatedAt.Add(closed.Sub(record.FilesystemTime))
 }
 
 func lockRetirementWorker(ctx context.Context, dir, slots int) (int, error) {
@@ -489,7 +416,7 @@ func readRetirementAttempt(path string) (retirementAttempt, error) {
 	return stamp, err
 }
 
-func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, pending string, snapshot time.Time, admit func() (int, error), hidden map[string]string) error {
+func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, pending string, snapshot time.Time, admit func() (int, error), observation *retirementObservation) error {
 	attemptClock := c.retirementClock
 	if attemptClock == nil {
 		attemptClock = clock.Real()
@@ -527,23 +454,23 @@ func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, p
 		verificationBudget = retirementReadWindow + retirementReportAllowance
 	}
 	verificationStarted := false
-	observation := &retirementObservation{
-		hidden: hidden,
-		admitVerifier: func(context.Context) (context.Context, func(), error) {
-			slot, err := admit()
-			if errors.Is(err, errLegacyBusy) {
-				return nil, nil, errRetirementDeferred
-			}
-			if err != nil {
-				return nil, nil, fmt.Errorf("acquire retirement verifier slot: %w", err)
-			}
-			if !verificationStarted {
-				cancel()
-				bounded, cancel = attemptClock.WithTimeout(ctx, verificationBudget)
-				verificationStarted = true
-			}
-			return bounded, func() { unix.Close(slot) }, nil
-		},
+	if observation == nil {
+		observation = new(retirementObservation)
+	}
+	observation.admitVerifier = func(context.Context) (context.Context, func(), error) {
+		slot, err := admit()
+		if errors.Is(err, errLegacyBusy) {
+			return nil, nil, errRetirementDeferred
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("acquire retirement verifier slot: %w", err)
+		}
+		if !verificationStarted {
+			cancel()
+			bounded, cancel = attemptClock.WithTimeout(ctx, verificationBudget)
+			verificationStarted = true
+		}
+		return bounded, func() { unix.Close(slot) }, nil
 	}
 	err = c.retireCheckedOutIndex(bounded, checkout, pending, queueDir, "", observation)
 	if errors.Is(err, errRetirementUnknown) {

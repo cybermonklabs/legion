@@ -523,8 +523,8 @@ func (r pendingIndexDeletion) validName(name string) bool {
 
 func (r pendingIndexDeletion) legacyCheckout() bool {
 	if r.CheckoutIdentity == nil || r.CheckoutToken != "" || r.ReceiptOrigin != "" || r.GitDirectory != "" ||
-		r.ConservativeRollbacks != 0 || !r.QueuedAt.IsZero() || !r.EligibleAt.IsZero() ||
-		!r.Deadline.IsZero() || r.VerificationCheckpoint != nil || len(r.UnwitnessedTargets) != 0 {
+		r.ConservativeRollbacks != 0 || !r.QueuedAt.IsZero() || !r.HolderObservedAt.IsZero() ||
+		r.VerificationCheckpoint != nil || len(r.UnwitnessedTargets) != 0 {
 		return false
 	}
 	for _, removal := range r.Removals {

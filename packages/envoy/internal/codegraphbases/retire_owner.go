@@ -26,6 +26,15 @@ import (
 const retirementPoll = 250 * time.Millisecond
 const retirementWarmBudget = 2 * time.Second
 const retirementWarmRefresh = 10 * time.Second
+const retirementHolderRefresh = time.Minute
+
+const retirementRetryBackoff = retirementPoll
+
+type retirementBackoff struct {
+	at       time.Time
+	wait     time.Duration
+	revision uint64
+}
 
 var errRetirementDeferred = errors.New("retirement verification deferred")
 
@@ -152,9 +161,6 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 		return err
 	}
 	defer unix.Close(dir)
-	if err := c.activateRetirementQueue(dir); err != nil {
-		c.log("retire-index: record activation of %q: %v", queue, err)
-	}
 	lease, err := lockRetirementEntry(dir, "owner-"+checkoutHash(view)+".lock", true)
 	if err != nil {
 		return fmt.Errorf("claim retirement owner for %q: %w", view, err)
@@ -180,6 +186,12 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 	ctx, cancel := context.WithCancel(ctx)
 	workers := verifierPool{ctx: ctx, consumer: c, native: native}
 	defer workers.close()
+	holds := make(map[string]*retirementHold)
+	defer func() {
+		for _, hold := range holds {
+			hold.close()
+		}
+	}()
 	var running sync.WaitGroup
 	defer func() {
 		cancel()
@@ -192,6 +204,7 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 	}
 	var mu sync.Mutex
 	active := make(map[string]<-chan struct{})
+	backoff := make(map[string]retirementBackoff)
 	warmed := make(map[[2]string]time.Time)
 	c.retirementHeld = func(checkout, index string, checkoutDir int) {
 		watch.reader(index)
@@ -244,6 +257,23 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 	ticked := false
 	probedInSweep := make(map[string]bool)
 	hiddenInSweep := make(map[string]map[string]string)
+	entryLogs := make(map[string]*retirementLogFilter)
+	reported := make(map[string]string)
+	listFailure := ""
+	waiting := func(name string) bool {
+		mu.Lock()
+		probed := active[name]
+		mu.Unlock()
+		if probed == nil {
+			return true
+		}
+		select {
+		case <-probed:
+			return false
+		default:
+			return true
+		}
+	}
 	var sweepStart time.Time
 	for ctx.Err() == nil {
 		if err := checkOpenIndexEntry(unix.AT_FDCWD, queue, dir, unix.S_IFDIR); err != nil {
@@ -258,9 +288,15 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 			return err
 		}
 		pending, err := c.listPendingRetirements(queue)
+		failure := ""
 		if err != nil {
+			failure = err.Error()
+		}
+		if failure != "" && failure != listFailure {
 			c.log("retirement owner for %q: %v", view, err)
 		}
+		listFailure = failure
+		c.reportRetirementDeadlines(pending, waiting, reported)
 		changed := false
 		sweepComplete := true
 		for _, entry := range pending {
@@ -268,6 +304,44 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 				break
 			}
 			if probedInSweep[entry.name] {
+				continue
+			}
+			logs := entryLogs[entry.name]
+			if logs == nil {
+				logs = &retirementLogFilter{out: c.Log}
+				entryLogs[entry.name] = logs
+			}
+			attempter := c
+			if c.Log != nil {
+				attempter.Log = logs
+			}
+			mu.Lock()
+			hold, idle := holds[entry.name], active[entry.name] == nil
+			mu.Unlock()
+			if hold != nil && idle && hold.probes != nil {
+				held, err := c.observeRetirementHold(dir, entry.name, hold)
+				if err != nil {
+					attempter.log("pending retirement %q: %v", entry.checkout, err)
+				}
+				if held {
+					probedInSweep[entry.name] = true
+					hold.watch(watch)
+					if hold.checkoutDir >= 0 && c.retirementHeld != nil {
+						c.retirementHeld(hold.checkout, hold.index, hold.checkoutDir)
+					}
+					continue
+				}
+				hold.close()
+			}
+			mu.Lock()
+			delay, delayed := backoff[entry.name]
+			if delayed && delay.revision != entry.revision {
+				delete(backoff, entry.name)
+				delayed = false
+			}
+			mu.Unlock()
+			if delayed && poll.Now().Before(delay.at) {
+				probedInSweep[entry.name] = true
 				continue
 			}
 			mu.Lock()
@@ -281,6 +355,11 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 				mu.Unlock()
 				continue
 			}
+			var seen time.Time
+			if hold := holds[entry.name]; hold != nil {
+				seen = hold.seen
+				delete(holds, entry.name)
+			}
 			probed := make(chan struct{})
 			active[entry.name] = probed
 			mu.Unlock()
@@ -291,25 +370,39 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 			}
 			probeDone := sync.OnceFunc(func() { close(probed) })
 			attemptSnapshot := sweepStart
+			warm := retirementHold{checkoutDir: -1}
+			if c.retirementHeld != nil {
+				attempter.retirementHeld = func(checkout, index string, checkoutDir int) {
+					c.retirementHeld(checkout, index, checkoutDir)
+					if fd, err := unix.Openat(checkoutDir, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0); err == nil {
+						if warm.checkoutDir >= 0 {
+							unix.Close(warm.checkoutDir)
+						}
+						warm = retirementHold{checkout: checkout, index: index, checkoutDir: fd}
+					}
+				}
+			}
 			running.Go(func() {
 				defer probeDone()
-				admitted := false
+				admitted, probing, refused := false, false, false
 				defer func() {
 					mu.Lock()
 					delete(active, entry.name)
 					mu.Unlock()
-					if admitted {
+					if admitted || probing {
 						watch.signal()
 					}
 				}()
 				admit := func() (int, error) {
 					slot, err := tryRetirementWorker(dir, retirementCheckoutWorkers)
 					if err != nil {
+						refused = true
 						return -1, err
 					}
 					latest, err := retirementQueueGeneration(dir)
 					if err != nil || latest != generation {
 						unix.Close(slot)
+						refused = true
 						if err != nil {
 							return -1, err
 						}
@@ -319,9 +412,42 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 					probeDone()
 					return slot, nil
 				}
-				if err := c.retryRetirement(ctx, dir, entry.checkout, filepath.Join(queue, entry.name), attemptSnapshot, admit, hidden); err != nil && ctx.Err() == nil {
-					c.log("pending retirement %q: %v", entry.checkout, err)
+				observation := &retirementObservation{hidden: hidden, holderSeen: seen}
+				if err := attempter.retryRetirement(ctx, dir, entry.checkout, filepath.Join(queue, entry.name), attemptSnapshot, admit, observation); err != nil && ctx.Err() == nil {
+					attempter.log("pending retirement %q: %v", entry.checkout, err)
 				}
+				if len(observation.held) != 0 && !admitted && ctx.Err() == nil {
+					hold, err := openRetirementHold(dir, entry.name, observation.held)
+					if err != nil {
+						attempter.log("pending retirement %q: probe the index holder: %v", entry.checkout, err)
+					} else {
+						hold.checkout, hold.index, hold.checkoutDir = warm.checkout, warm.index, warm.checkoutDir
+						warm.checkoutDir = -1
+						hold.watch(watch)
+						mu.Lock()
+						holds[entry.name] = hold
+						probing = true
+						mu.Unlock()
+					}
+				}
+				if ctx.Err() == nil {
+					record, err := readJSONFile[pendingIndexDeletion](filepath.Join(queue, entry.name))
+					mu.Lock()
+					if probing || refused || err != nil {
+						delete(backoff, entry.name)
+					} else {
+						wait := retirementRetryBackoff
+						if previous := backoff[entry.name]; previous.wait != 0 {
+							wait = min(2*previous.wait, retirementHolderRefresh)
+						}
+						backoff[entry.name] = retirementBackoff{at: poll.Now().Add(wait), wait: wait, revision: record.Revision}
+					}
+					mu.Unlock()
+				}
+				if warm.checkoutDir >= 0 {
+					unix.Close(warm.checkoutDir)
+				}
+				logs.next()
 			})
 			probeWait := poll.NewTimer(retirementPoll)
 			select {
@@ -365,6 +491,33 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 			}
 			clear(probedInSweep)
 			sweepStart = time.Time{}
+			listed := make(map[string]bool, len(pending))
+			for _, entry := range pending {
+				listed[entry.name] = true
+			}
+			mu.Lock()
+			for name, hold := range holds {
+				if !listed[name] && active[name] == nil {
+					hold.close()
+					delete(holds, name)
+				}
+			}
+			for name := range backoff {
+				if !listed[name] {
+					delete(backoff, name)
+				}
+			}
+			mu.Unlock()
+			for name := range entryLogs {
+				if !listed[name] {
+					delete(entryLogs, name)
+				}
+			}
+			for name := range reported {
+				if !listed[name] {
+					delete(reported, name)
+				}
+			}
 		}
 		mu.Lock()
 		for key, lastWarm := range warmed {
@@ -454,6 +607,155 @@ func (w *retirementQueueWatch) close() {
 	if w.file != nil {
 		_ = w.file.Close()
 	}
+}
+
+type retirementHold struct {
+	revision        uint64
+	seen, stored    time.Time
+	probes          []retirementHoldProbe
+	checkout, index string
+	checkoutDir     int
+}
+
+type retirementHoldProbe struct {
+	path          string
+	device, inode uint64
+	locks         []int
+}
+
+func openRetirementHold(queueDir int, name string, paths []string) (*retirementHold, error) {
+	record, err := readJSONFile[pendingIndexDeletion](fmt.Sprintf("/proc/self/fd/%d/%s", queueDir, name))
+	if err != nil {
+		return nil, err
+	}
+	hold := &retirementHold{revision: record.Revision, seen: record.HolderObservedAt, stored: record.HolderObservedAt, checkoutDir: -1}
+	slices.Sort(paths)
+	for _, path := range slices.Compact(paths) {
+		dir, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			hold.close()
+			return nil, err
+		}
+		probe := retirementHoldProbe{path: path, locks: []int{dir}}
+		hold.probes = append(hold.probes, probe)
+		var stat unix.Stat_t
+		if err := unix.Fstat(dir, &stat); err != nil {
+			hold.close()
+			return nil, err
+		}
+		probe.device, probe.inode = stat.Dev, stat.Ino
+		for _, entry := range []string{legacyLock, legacyDatabase, retirementAlias} {
+			if fd, err := unix.Openat(dir, entry, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0); err == nil {
+				probe.locks = append(probe.locks, fd)
+			}
+		}
+		hold.probes[len(hold.probes)-1] = probe
+	}
+	return hold, nil
+}
+
+func (h *retirementHold) held() bool {
+	for _, probe := range h.probes {
+		var stat unix.Stat_t
+		if err := unix.Lstat(probe.path, &stat); err != nil || stat.Dev != probe.device || stat.Ino != probe.inode {
+			return false
+		}
+		locked, busy := 0, false
+		for _, fd := range probe.locks {
+			if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+				busy = errors.Is(err, unix.EWOULDBLOCK)
+				break
+			}
+			locked++
+		}
+		for _, fd := range probe.locks[:locked] {
+			_ = unix.Flock(fd, unix.LOCK_UN)
+		}
+		if busy {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *retirementHold) watch(w *retirementQueueWatch) {
+	for _, probe := range h.probes {
+		w.reader(probe.path)
+	}
+}
+
+func (h *retirementHold) close() {
+	for _, probe := range h.probes {
+		for _, fd := range probe.locks {
+			unix.Close(fd)
+		}
+	}
+	h.probes = nil
+	if h.checkoutDir >= 0 {
+		unix.Close(h.checkoutDir)
+		h.checkoutDir = -1
+	}
+}
+
+func (c Consumer) observeRetirementHold(queueDir int, name string, hold *retirementHold) (bool, error) {
+	lock, err := lockRetirementEntry(queueDir, name+".lock", true)
+	if errors.Is(err, errLegacyBusy) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer unix.Close(lock)
+	receipt := fmt.Sprintf("/proc/self/fd/%d/%s", queueDir, name)
+	record, err := readJSONFile[pendingIndexDeletion](receipt)
+	if err != nil || record.Revision != hold.revision {
+		return false, nil
+	}
+	at := c.retirementNow()
+	if !hold.held() {
+		return false, nil
+	}
+	hold.seen = at
+	if at.Sub(hold.stored) < retirementHolderRefresh || !record.observeHolder(at) {
+		return true, nil
+	}
+	record.Revision++
+	body, err := json.Marshal(record)
+	if err == nil {
+		err = atomicWriteInDirectory(receipt, append(body, '\n'), 0600)
+	}
+	if err != nil {
+		return true, fmt.Errorf("record the observed holder of %q: %w", filepath.Join(pendingDeletions, name), err)
+	}
+	hold.revision, hold.stored = record.Revision, at
+	return true, nil
+}
+
+type retirementLogFilter struct {
+	mu                sync.Mutex
+	out               io.Writer
+	previous, current map[string]bool
+}
+
+func (f *retirementLogFilter) Write(body []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	line := string(body)
+	repeated := f.previous[line] || f.current[line]
+	if f.current == nil {
+		f.current = make(map[string]bool)
+	}
+	f.current[line] = true
+	if repeated {
+		return len(body), nil
+	}
+	return f.out.Write(body)
+}
+
+func (f *retirementLogFilter) next() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.previous, f.current = f.current, nil
 }
 
 const (
