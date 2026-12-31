@@ -4,9 +4,12 @@ package routes_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +132,14 @@ func (w *pastAsks) edit(t *testing.T, ask, question string) {
 	apitest.AsOfSessionWrite(t, w.Handler, http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{"question": question})
 }
 
+func idsOf(asks []any) []string {
+	ids := []string{}
+	for _, ask := range asks {
+		ids = append(ids, ask.(map[string]any)["id"].(string))
+	}
+	return ids
+}
+
 func requireSameMembers(t *testing.T, what string, was, is map[string]any, gone, added []string) {
 	t.Helper()
 	for member, value := range was {
@@ -200,3 +211,63 @@ func TestOneAskAtACutOnV2IsWhatV1Answers(t *testing.T) {
 		})
 	}
 }
+
+// TestAnIssuesAsksAtACutOnV2AreWhatV1Answers: in each state the list of an issue's asks at a past
+// time is the old route's, in its order, and its pages and total are those of that time.
+func TestAnIssuesAsksAtACutOnV2AreWhatV1Answers(t *testing.T) {
+	t.Parallel()
+	w := newPastAsks(t, "ASVI")
+	open := []string{w.answered, w.edited, w.replied, w.anchored, w.resolved}
+	all := []string{w.answered, w.edited, w.replied, w.anchored, w.closedBefore, w.resolved}
+	for state, want := range map[string][]string{"all": all, "open": open, "answered": {w.closedBefore}, "resolved": {}} {
+		t.Run(state, func(t *testing.T) {
+			target := "/api/v2/issues/" + w.issue + "/asks?include=thread&state=" + state
+			read, left := w.ReadAt(t, target, w.cut)
+			page := read.(map[string]any)
+			items, _ := page["items"].([]any)
+			if ids := idsOf(items); !slices.Equal(ids, want) || page["total"] != number(len(want)) {
+				t.Fatalf("the asks at the cut are %v of %v, want %v and their number", ids, page["total"], want)
+			}
+			if state != "resolved" {
+				old, leftOld := w.ReadAt(t, "/api/v1/issues/"+w.issue+"/asks?thread=1&state="+state, w.cut)
+				requireSameRows(t, old.([]any), items)
+				requireSameLeftOut(t, "the list", leftOld, left, func(pointer string) string { return "/items" + pointer })
+			}
+			w.requirePages(t, target, items, len(want))
+		})
+	}
+	_, left := w.ReadAt(t, "/api/v2/issues/"+w.issue+"/asks?include=mark", w.cut)
+	if !slices.Contains(left, "/items/*/mark/snoozed_until") {
+		t.Errorf("the marks at the cut leave out %v, want /items/*/mark/snoozed_until among them", left)
+	}
+}
+
+func (w *pastAsks) requirePages(t *testing.T, target string, items []any, total int) {
+	t.Helper()
+	const limit = 2
+	paged := []any{}
+	for offset := 0; offset == 0 || offset < total; offset += limit {
+		read, _ := w.ReadAt(t, target+"&"+url.Values{"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}}.Encode(), w.cut)
+		page := read.(map[string]any)
+		if page["total"] != number(total) {
+			t.Errorf("the page from %d has the total %v, want %d", offset, page["total"], total)
+		}
+		paged = append(paged, page["items"].([]any)...)
+	}
+	if !reflect.DeepEqual(paged, append([]any{}, items...)) {
+		t.Errorf("the pages at the cut hold %v, want %v", idsOf(paged), idsOf(items))
+	}
+}
+
+func requireSameRows(t *testing.T, was, is []any) {
+	t.Helper()
+	if len(was) != len(is) {
+		t.Fatalf("the old route lists %d asks at the cut and the new one %d", len(was), len(is))
+	}
+	for index := range was {
+		row, now := was[index].(map[string]any), is[index].(map[string]any)
+		requireSameMembers(t, "ask "+now["id"].(string), row, now, nil, slices.DeleteFunc(slices.Clone(addedToAskRows), func(member string) bool { return member == "last_reply" }))
+	}
+}
+
+func number(value int) json.Number { return json.Number(strconv.Itoa(value)) }
