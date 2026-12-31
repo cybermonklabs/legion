@@ -12,7 +12,6 @@ type PostsDeps struct {
 	AgentPublisher  AgentPublisher
 	SessionCopyForm subjectnames.SessionCopyForm
 	// RoleSender sends each comment and message that is for a role, whether somebody holds the role
-	// or not. Nil leaves them to the listener (Envoy), and no send goes from one way to the other. No
-	// production start sets it.
+	// or not. Nil leaves them to the listener (Envoy), and no send goes from one way to the other.
 	RoleSender rolesend.Sender
 }

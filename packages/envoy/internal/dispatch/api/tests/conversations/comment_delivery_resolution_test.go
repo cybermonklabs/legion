@@ -284,6 +284,10 @@ func TestAResentRoleMentionKeepsTheCreateTimeHolder(t *testing.T) {
 		`, comment.ID); err != nil {
 			t.Fatalf("restore the pending role delivery: %v", err)
 		}
+		if _, err := database.Pool.Exec(context.Background(),
+			`update delivery_intents set first_tried_at = null where post_id = $1`, comment.ID); err != nil {
+			t.Fatalf("restore the mention as one that was never tried: %v", err)
+		}
 		apitest.StrandIntentsOf(t, database, comment.ID)
 	}
 
