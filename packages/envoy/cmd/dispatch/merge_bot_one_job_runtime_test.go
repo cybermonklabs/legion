@@ -149,9 +149,6 @@ func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 				"--commit", h.pulls[0].Head, "--run", runtimeGroupCheckRun, "--negative-control", negativeControl)
 		}
 	}
-	// A passed GitHub staging lands in land mode (#18897). The green row proves the build-service
-	// landing, so its GitHub staging tests the group in stage mode, and land mode starts with the
-	// build service.
 	mode := "land"
 	if !red {
 		mode = "stage"
