@@ -225,6 +225,10 @@ const (
 	// CodeRolePassBusy: the listener serves as many role sends that the role service handed over as
 	// it takes at once, so it sent nothing of this one.
 	CodeRolePassBusy = "role_pass_busy"
+	// CodeRolePassUnavailable: the listener takes no role send that the role service hands over now,
+	// because the NATS connection that it took this one on has ended or because the NATS server asks
+	// its clients for no credential, so it sent nothing of this one.
+	CodeRolePassUnavailable = "role_pass_unavailable"
 	// CodeRelaySocketsFull: the replica holds the most relay sockets it serves; the client opens its
 	// socket on another replica.
 	CodeRelaySocketsFull = "relay_sockets_full"
@@ -276,6 +280,7 @@ var codes = map[string]struct{}{
 	CodeLegionRegistryUnavailable: {},
 	CodeListenerStopping:          {},
 	CodeRolePassBusy:              {},
+	CodeRolePassUnavailable:       {},
 	CodeRelaySocketsFull:          {},
 	CodeBodyBudgetFull:            {},
 }

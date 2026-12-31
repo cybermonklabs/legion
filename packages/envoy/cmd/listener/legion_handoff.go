@@ -339,12 +339,16 @@ func legionHandoffWindow() time.Duration {
 
 const legionHandedOffDeliveryStatus = "handed_off"
 
+func forwardsDispatchEvent(item contracts.Envelope) bool {
+	return item.Source == "dispatch" && namesDispatchEvent(item) && strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)
+}
+
 func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) (bool, legionEntryRead) {
 	ctx, cancel := clock.WithShownTimeout(cfg.handoffClock(), context.Background(), cfg.handoffWindow())
 	defer cancel()
 	var read legionEntryRead
 	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{
-		envelope: item, session: sessionID, read: &read,
+		envelope: item, session: sessionID, read: &read, optedOut: forwardsDispatchEvent(item),
 		reduceSender: func(original *contracts.EnvelopeSender, subject string) *contracts.EnvelopeSender {
 			var entry session.SessionEntry
 			if original != nil && cfg.private != nil {
