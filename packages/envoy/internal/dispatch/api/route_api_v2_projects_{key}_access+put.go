@@ -28,6 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource:  "access", Kind: core.KindSingletonForAPI,
 		Refusals:    projectAccessWriteRefusals(accessOwnerRefusal, privateSwitchRefusal),
 		RefusalForm: core.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess, People: []string{"owner"}, Row: "Change who may see"},
+		Going:       goingapi.Declared{Own: goingapi.OwnAccess, People: []string{"owner"}, Row: "Change who may see", Example: "make the WEB project visible to everyone"},
 	}
 })

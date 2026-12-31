@@ -1049,6 +1049,11 @@ function PlanRowItem({
               <EditToggle editing={editing} row={row.row} />
             </div>
           )}
+          {view.also === undefined ? null : (
+            <p className={`min-w-0 break-words text-xs ${textMutedOnSurface}`} data-plan-also="">
+              {view.also}
+            </p>
+          )}
         </div>
         {reviewing && view.newIssue !== undefined ? (
           <NewIssueFields model={model} row={row.row} view={view} />

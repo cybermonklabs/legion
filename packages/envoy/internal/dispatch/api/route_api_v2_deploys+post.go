@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"program's current commit again or a stored generation at its own commit, is answered from the stored " +
 			"row with no GitHub read, even where GitHub no longer holds the commit. A deploy is a " +
 			"deployment-wide fact, so a credential scoped to one project is refused it.",
-		Going:    goingapi.Declared{Row: "Record a deployed build", Words: map[string]string{"commit": "commit", "config_fingerprint": "configuration fingerprint", "generation": "generation", "image_digest": "image digest", "program": "program", "repo": "repository", "url": "address"}},
+		Going:    goingapi.Declared{Row: "Record a deployed build", Words: map[string]string{"commit": "commit", "config_fingerprint": "configuration fingerprint", "generation": "generation", "image_digest": "image digest", "program": "program", "repo": "repository", "url": "address"}, Example: "record that build 812 is deployed to production"},
 		Handler:  (&server{Server: s}).createDeployV2,
 		Resource: "deploys", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: deployInput{}},

@@ -147,7 +147,7 @@ func TestAnUndoThatItsRouteRefusesForNowGoesAgainUnderANewKey(t *testing.T) {
 	res := testwait.Receive(t, "the Undo's answer once the sender's write committed", undone)
 	apitest.RequireCommandStatus(t, "the Undo whose delete met a moving send", res, http.StatusOK)
 	first := apitest.DecodeBody[goingplan.Undo](t, res)
-	if len(first.Lines) != 1 || len(first.Lines[0].Fields) != 1 || !first.Lines[0].Fields[0].OK {
+	if len(first.Lines) != 1 || len(first.Lines[0].Fields) == 0 || !first.Lines[0].Fields[0].OK || !goingplan.BesideReceipt(first.Lines[0].Fields, 1) {
 		t.Fatalf("the Undo whose delete met %s answered %s, want the comment reversed: the route said the same delete passes after Retry-After",
 			apicode.DeleteContended.Name(), res.Body)
 	}

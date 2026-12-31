@@ -2,6 +2,8 @@ package question
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -62,6 +64,106 @@ func TestThePartOfALongDocumentThatSearchFindsReachesTheAnswer(t *testing.T) {
 		ask(t, run, asked)
 		if facts := factsOf(run); !strings.Contains(facts, answer) || !strings.Contains(facts, "read its first") {
 			t.Errorf("issue named %v: the part of the document past its first characters was found by search and is not given to the writer", named)
+		}
+	}
+}
+
+func readPaths(run *fakeRun) []string {
+	return slices.Collect(maps.Values(run.steps))
+}
+
+func TestTheDocumentThatIsThePageIsReadWithTheQuestion(t *testing.T) {
+	run := ferryRun("[It says](1) to count the life jackets.")
+	run.reads["/api/v2/projects/FERRY/artifacts?include=text&issue=none&slug=sailing-checklist"] = `{"items":[{"id":"d1","issue_key":null,"project":"FERRY","slug":"sailing-checklist","name":"Sailing checklist","kind":"doc","latest_version":1,` +
+		`"markdown":"# Sailing checklist\n\n1. Count the life jackets.\n2. Start the engine."}],"total":1}`
+	outcome := askOn(t, run, Request{Words: "what does this say to do before sailing", Project: "FERRY", Path: "/projects/FERRY/documents/sailing-checklist"})
+	if facts := factsOf(run); !strings.Contains(facts, "Count the life jackets.") {
+		t.Errorf("the document of the page is not given to the writer:\n%.2000s", facts)
+	}
+	if !slices.ContainsFunc(outcome.Items, func(item Item) bool { return item.Href == "dispatch://FERRY/artifact/sailing-checklist" }) {
+		t.Errorf("the answer cannot link the document of the page: its items are %+v", outcome.Items)
+	}
+}
+
+func TestADocumentHitWhoseTextHoldsTheQuestionsWordsIsReadWhateverItsRankAndAWeakOneIsNot(t *testing.T) {
+	const words = "how do I restore a backup?"
+	run := ferryRun("[Pick the snapshot](1).")
+	run.picks = map[string]string{pickScope: "FERRY"}
+	run.reads[searchFor(words)] = `{"items":[
+		{"kind":"issue","owner":{"kind":"issue","key":"FERRY-15","title":"Backups: restore drill for November","status":"backlog"},"id":"FERRY-15","snippet":"<mark>Backups</mark>: <mark>restore</mark> drill for November"},
+		{"kind":"issue","owner":{"kind":"issue","key":"FERRY-5","title":"CI: flaky test of the backup restore","status":"todo"},"id":"FERRY-5","snippet":"CI: flaky test of the <mark>backup</mark> <mark>restore</mark>"},
+		{"kind":"document","owner":{"kind":"document","project":"FERRY","slug":"backup-runbook","artifact_id":"d2","name":"Backup runbook"},"artifact":{"slug":"backup-runbook","name":"Backup runbook"},"id":"d2",` +
+		`"snippet":"<mark>Backup</mark> runbook\n\n## <mark>Restore</mark>\n\n1. Pick the snapshot"},
+		{"kind":"document","owner":{"kind":"document","project":"FERRY","slug":"harbour-map","artifact_id":"d3","name":"Harbour map"},"artifact":{"slug":"harbour-map","name":"Harbour map"},"id":"d3",` +
+		`"snippet":"The <mark>backup</mark> pier is on the east side."}],"total":4}`
+	run.reads["/api/v2/artifacts/d2?include=text"] = `{"id":"d2","project":"FERRY","slug":"backup-runbook","name":"Backup runbook","kind":"doc","latest_version":1,` +
+		`"markdown":"# Backup runbook\n\n## Restore\n\n1. Pick the snapshot in the backup console.\n2. Restore it into a new volume named restore-<date>."}`
+	run.reads["/api/v2/artifacts/d3?include=text"] = `{"id":"d3","project":"FERRY","slug":"harbour-map","name":"Harbour map","kind":"doc","latest_version":1,"markdown":"# Harbour map\n\nThe backup pier is on the east side."}`
+	askOn(t, run, Request{Words: words, Project: "FERRY", Path: "/projects/FERRY"})
+	if facts := factsOf(run); !strings.Contains(facts, "restore-<date>") {
+		t.Errorf("the runbook that search found third, whose text holds the question's words, is not read:\n%.2000s", facts)
+	}
+	if slices.Contains(readPaths(run), "/api/v2/artifacts/d3?include=text") {
+		t.Errorf("a document hit whose text holds one word of the question is read whole: %v", readPaths(run))
+	}
+}
+
+func TestADocumentOfAnotherIssueThatSearchFindsByTheQuestionsWordsIsRead(t *testing.T) {
+	const words = "what caused the ferry delay on nov 3"
+	run := ferryRun("[A storm](1).")
+	run.reads[searchFor(words)] = `{"items":[
+		{"kind":"issue","owner":{"kind":"issue","key":"FERRY-7","title":"Ferry timetable for winter","status":"in_progress"},"id":"FERRY-7","snippet":"<mark>Ferry</mark> timetable for winter"},
+		{"kind":"comment","owner":{"kind":"issue","key":"FERRY-7","title":"Ferry timetable for winter"},"id":"c1","snippet":"The winter timetable starts with 3 sailings a day."},
+		{"kind":"document","owner":{"kind":"issue","key":"FERRY-8","title":"Follow-up: write the ferry delay postmortem","status":"done"},"artifact":{"slug":"postmortem","name":"Postmortem: ferry delay"},"id":"p8",` +
+		`"snippet":"A storm <mark>caused</mark> the <mark>ferry</mark> <mark>delay</mark> on <mark>Nov</mark> 3"}],"total":3}`
+	run.reads["/api/v2/artifacts/p8?include=text"] = `{"id":"p8","issue_key":"FERRY-8","project":"FERRY","slug":"postmortem","name":"Postmortem: ferry delay","kind":"doc","latest_version":1,` +
+		`"markdown":"# Postmortem: ferry delay\n\nA storm caused the ferry delay on Nov 3. The ferry left 40 minutes late."}`
+	if _, err := Answer(t.Context(), run, Request{Words: words, Issue: "FERRY-7", Path: "/issues/FERRY-7", Now: noon}); err != nil {
+		t.Fatal(err)
+	}
+	if facts := factsOf(run); !strings.Contains(facts, "40 minutes late") {
+		t.Errorf("the postmortem of FERRY-8 that search found by the question's words is not read on the page of FERRY-7:\n%.2000s", facts)
+	}
+}
+
+func TestAFileThatSearchFindsIsReadAsAFile(t *testing.T) {
+	const words = "find the file with the 413 upload error"
+	run := ferryRun("[upload-error.txt](1) holds it.")
+	run.reads[searchFor(words)] = `{"items":[
+		{"kind":"issue","owner":{"kind":"issue","key":"FERRY-9","title":"Upload: files over 20 MB fail without an error","status":"in_progress"},"id":"FERRY-9","snippet":"POST /<mark>upload</mark> <mark>413</mark>"},
+		{"kind":"document","owner":{"kind":"issue","key":"FERRY-9","title":"Upload: files over 20 MB fail without an error","status":"in_progress"},"artifact":{"slug":"upload-error-txt","name":"upload-error.txt"},"id":"f1",` +
+		`"snippet":"POST /<mark>upload</mark> <mark>413</mark> Request Entity Too Large (<mark>file</mark> size 24.1 MB, limit 20 MB)"}],"total":2}`
+	run.reads["/api/v2/artifacts/f1?include=text"] = `{"id":"f1","issue_key":"FERRY-9","project":"FERRY","slug":"upload-error-txt","name":"upload-error.txt","kind":"file","latest_version":1,"latest_version_size":96}`
+	run.reads["/api/v2/artifacts/f1/versions/1"] = "POST /upload 413 Request Entity Too Large (file size 24.1 MB, limit 20 MB)\nretry-after: none"
+	ask(t, run, words)
+	facts := factsOf(run)
+	if !strings.Contains(facts, "retry-after: none") || strings.Contains(facts, "is empty") {
+		t.Errorf("the file that search found is not read as a file:\n%.2000s", facts)
+	}
+}
+
+func TestADocumentQuestionWithNoHitListsTheProjectsDocumentsAndReadsTheOneItNames(t *testing.T) {
+	const list = `{"items":[
+		{"id":"d4","issue_key":null,"project":"FERRY","slug":"life-jacket-guide","name":"Life jacket guide","kind":"doc","latest_version":1},
+		{"id":"d3","issue_key":null,"project":"FERRY","slug":"harbour-map","name":"Harbour map","kind":"doc","latest_version":1},
+		{"id":"f7","issue_key":"FERRY-7","project":"FERRY","slug":"manifest-csv","name":"manifest.csv","kind":"file","latest_version":1,"latest_version_size":40}],"total":3}`
+	for words, read := range map[string]string{"where is the life jacket guide": "d4", "where is the ferry handbook": ""} {
+		run := ferryRun("It is [here](1).")
+		run.yes = map[string]bool{aspectDocument: true}
+		run.picks = map[string]string{pickScope: "FERRY"}
+		run.reads["/api/v2/projects/FERRY/artifacts?limit=100"] = list
+		run.reads["/api/v2/artifacts/d4?include=text"] = `{"id":"d4","project":"FERRY","slug":"life-jacket-guide","name":"Life jacket guide","kind":"doc","latest_version":1,"markdown":"# Life jacket guide\n\nJackets hang in the blue locker."}`
+		run.reads["/api/v2/artifacts/d3?include=text"] = `{"id":"d3","project":"FERRY","slug":"harbour-map","name":"Harbour map","kind":"doc","latest_version":1,"markdown":"# Harbour map\n\nThe pier is on the east side."}`
+		askOn(t, run, Request{Words: words, Project: "FERRY", Path: "/projects/FERRY"})
+		facts := factsOf(run)
+		if !strings.Contains(facts, "Harbour map") || !strings.Contains(facts, "manifest.csv") {
+			t.Errorf("%q: the writer is not given the project's documents:\n%.2000s", words, facts)
+		}
+		if got := strings.Contains(facts, "blue locker"); got != (read == "d4") {
+			t.Errorf("%q: the guide is read %v, want %v:\n%.2000s", words, got, read == "d4", facts)
+		}
+		if slices.Contains(readPaths(run), "/api/v2/artifacts/d3?include=text") {
+			t.Errorf("%q: a document whose name holds no word of the question is read whole", words)
 		}
 	}
 }

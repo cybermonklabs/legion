@@ -64,7 +64,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		)...),
 		RefusalForm: core.RefusalProblem,
 		Going: goingapi.Declared{Row: "Set the state of", Arms: []goingapi.Arm{
-			{Value: "accepted", Own: goingapi.OwnReview}, {Value: "rejected", Own: goingapi.OwnReview},
+			{Value: "accepted", Own: goingapi.OwnReview, Example: "accept the suggestion about the timeout"}, {Value: "open", Example: "reopen the thread about caching"},
+			{Value: "rejected", Own: goingapi.OwnReview, Example: "reject the suggested wording in the spec"}, {Value: "resolved", Example: "mark the thread on the export limits as resolved"},
 		}},
 	}
 })
