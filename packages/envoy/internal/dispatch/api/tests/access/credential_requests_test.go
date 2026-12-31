@@ -550,7 +550,7 @@ func TestSignInRoutesNameTheCallerNeverTheBrowser(t *testing.T) {
 	t.Run("the list asks for the caller's own sign-ins", func(t *testing.T) {
 		rig := apitest.NewFakeBrokerRig(t)
 		handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/signins", nil, "Alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/signins", nil, "Alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("status = %d: %s", response.Code, response.Body.String())
 		}
@@ -561,7 +561,7 @@ func TestSignInRoutesNameTheCallerNeverTheBrowser(t *testing.T) {
 	t.Run("the revoke names the caller whatever the browser sends", func(t *testing.T) {
 		rig := apitest.NewFakeBrokerRig(t)
 		handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/signins/signin1/revoke",
+		response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/signins/signin1",
 			map[string]any{"person": "bob"}, "Alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("status = %d: %s", response.Code, response.Body.String())
@@ -610,7 +610,7 @@ func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 	testcleanup.Add(t, broker.Close)
 	handler := testserver.NewCredentialTestHandler(t, broker.URL)
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/signins", nil, "alice")
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/signins", nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("alice's list: status = %d: %s", listed.Code, listed.Body.String())
 	}
@@ -618,15 +618,15 @@ func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 		t.Fatalf("alice's list = %s, want hers alone", body)
 	}
 
-	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/signins/signin-bob/revoke", nil, "alice")
-	if refused.Code != http.StatusNotFound {
-		t.Fatalf("alice revoking bob's sign-in: status = %d, want 404: %s", refused.Code, refused.Body.String())
+	refused := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/signins/signin-bob", nil, "alice")
+	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusNotFound || code != apicode.SigninNotFound.Name() {
+		t.Fatalf("alice revoking bob's sign-in: status = %d, want 404 %s: %s", refused.Code, apicode.SigninNotFound.Name(), refused.Body.String())
 	}
 	if signIns["signin-bob"] != "bob" {
 		t.Fatalf("bob's sign-in was revoked by alice")
 	}
 
-	own := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/signins/signin-alice/revoke", nil, "alice")
+	own := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/signins/signin-alice", nil, "alice")
 	if own.Code != http.StatusOK {
 		t.Fatalf("alice revoking her own sign-in: status = %d: %s", own.Code, own.Body.String())
 	}

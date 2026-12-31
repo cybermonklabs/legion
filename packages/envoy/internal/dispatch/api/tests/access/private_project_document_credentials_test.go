@@ -206,7 +206,7 @@ func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *t
 		{"POST /api/v1/asks/{id}/resolve", "/api/v1/asks/" + hidden.Ask + "/resolve", map[string]any{"kind": "resolved", "reason": "Answered elsewhere."},
 			http.StatusForbidden, true},
 		{"POST /api/v1/comments/{id}/resolve", "/api/v1/comments/" + hidden.Comment + "/resolve", map[string]any{}, http.StatusForbidden, true},
-		{"POST /api/v1/results/{id}/retract", "/api/v1/results/" + hidden.Result + "/retract", map[string]any{"reason": "The run was against the wrong commit."},
+		{"PUT /api/v2/results/{id}/state", "/api/v2/results/" + hidden.Result + "/state", map[string]any{"state": "retracted", "reason": "The run was against the wrong commit."},
 			http.StatusForbidden, true},
 		{"POST /api/v2/projects/{key}/delivery-rank", "/api/v2" + project + "/delivery-rank", map[string]any{"returned": []string{}, "starting": []string{hidden.Issue}},
 			http.StatusOK, false},

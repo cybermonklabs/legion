@@ -267,7 +267,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	searched := apitest.SeedSearchRecords(t, rig.Database, apitest.SeededSearchRecord{CallerID: person, Kinds: []string{"document"}, Ids: []string{own.Document}})[0]
 	return []apitest.GateRow{
 		{What: "a person's read of an issue", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue, nil)},
-		{What: "a person's read of an issue's subscribers", Gate: "core.IssueProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/subscribers", nil)},
+		{What: "a person's read of an issue's subscribers", Gate: "core.IssueProject", Status: http.StatusOK, Send: asPerson(http.MethodGet, workflow+"/subscribers", nil)},
 		{What: "a person's read of an issue's references", Gate: "core.ReadSightRow", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/references", nil)},
 		{What: "a person's read of an issue's events", Gate: "core.(*Server).EventSeesUnknownReplySource", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/events", nil)},
 		{What: "a person's read of what an issue waits on", Gate: "core.askSeen", Status: http.StatusOK, Send: asPerson(http.MethodGet, issue+"/legion", nil)},
@@ -293,10 +293,10 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's search of issues for one exact key", Gate: "core.(*Server).readIssueKey", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/search?kind=issue&q="+own.Issue, nil)},
 		{What: "a person's record of the search hit they opened", Gate: "refs.TargetNodes", Status: http.StatusCreated, Send: asPerson(http.MethodPost, "/api/v1/search-records/"+searched+"/opened-hits",
 			map[string]any{"kind": "document", "id": own.Document, "rank": 1})},
-		{What: "a person's read of the roster", Gate: "core.(*Server).addOwnedPodSessions", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
+		{What: "a person's read of the roster", Gate: "core.(*Server).addOwnedPodSessions", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/agents", nil)},
 		{What: "a person's read of the pods of a session they see and of one their pod runs", Gate: "core.(*Server).addOwnedPodSessions", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, "/api/v2/agents/pods?id=ses-seen&id=ses-of-a-pod", nil)},
-		{What: "a person's read of the roster, where an agent's role names a hidden project", Gate: "access.(*Server).withoutHiddenRoles", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
+		{What: "a person's read of the roster, where an agent's role names a hidden project", Gate: "access.(*Server).withoutHiddenRoles", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/agents", nil)},
 		{What: "a person's read of that agent's state", Gate: "access.(*Server).withoutHiddenRoles", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, "/api/v2/agents/states?id=ses-of-a-pod", nil)},
 		{What: "a person's read of the earlier messages of an agent", Gate: "access.(*Server).readsSessionContent", Status: http.StatusConflict,
@@ -316,8 +316,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a credential's change of a blocker", Gate: "core.readDependencyKeys", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPatch, issue, map[string]any{"parent": parent})},
 		{What: "a credential's comment on an issue", Gate: "core.IssueProject", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, issue+"/comments", map[string]any{"body": "Seen."})},
 		{What: "a credential's change of an issue's status", Gate: "core.IssueProject", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPost, issue+"/status-change", map[string]any{"status": "todo"})},
-		{What: "a credential's result of a check", Gate: "core.IssueProject", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPost, issue+"/results/dry-run", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))},
-		{What: "a credential's retraction of a result", Gate: "core.IssueProject", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/results/"+own.Result+"/retract", map[string]any{"reason": "It read another commit."})},
+		{What: "a credential's result of a check", Gate: "core.IssueProject", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPost, workflow+"/results/dry-run", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))},
+		{What: "a credential's retraction of a result", Gate: "core.IssueProject", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPut, "/api/v2/results/"+own.Result+"/state", map[string]any{"state": "retracted", "reason": "It read another commit."})},
 		{What: "a credential's read of a head's checks", Gate: "delivery.(*Server).getCIVerification", Status: http.StatusNotFound, Send: by(apitest.ScopedToken, http.MethodGet, apitest.CiVerificationPath("v1", own.Issue, apitest.CiVerificationHead()), nil)},
 		{What: "a person's stream of an ask's rewrite", Gate: "asks.(*Reads).InProjectOf", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/asks/"+own.Ask+"/rewrites/stream", nil)},
 		{What: "an approve-only token's answer to an ask", Gate: "api.askKind", Status: http.StatusForbidden, Send: func() *httptest.ResponseRecorder {

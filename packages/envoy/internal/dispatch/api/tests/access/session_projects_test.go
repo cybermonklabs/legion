@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -110,14 +111,14 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 			uploads := 0
 			requireSeen := func(when, login string, sees func(workedAgent) bool) {
 				t.Helper()
-				list := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/agents", nil, login)
+				list := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/agents", nil, login)
 				if list.Code != http.StatusOK {
 					t.Fatalf("%s, the agents list for %s: %d %s", when, login, list.Code, list.Body)
 				}
 				var ids []string
-				for _, row := range apitest.DecodeBody[[]struct {
+				for _, row := range apitest.DecodeBody[core.PageForTest[struct {
 					SessionID string `json:"session_id"`
-				}](t, list) {
+				}]](t, list).Items {
 					ids = append(ids, row.SessionID)
 				}
 				for _, agent := range records.agents {

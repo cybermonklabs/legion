@@ -65,7 +65,7 @@ func personAnAskListNames(t *testing.T, handler http.Handler, target, askID stri
 
 func personTheDecisionsReadNames(t *testing.T, handler http.Handler, issueKey, askID string) string {
 	t.Helper()
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/decisions", nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/decisions?include=open_questions", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read %s's decisions: status=%d body=%s", issueKey, read.Code, read.Body.String())
 	}

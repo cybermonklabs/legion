@@ -265,29 +265,29 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 	rig.MakePrivate(t)
 	ctx := context.Background()
 	for _, site := range []struct {
-		name, code string
-		status     int
-		check      func(tx pgx.Tx, caller string) error
-		missing    func(t *testing.T) (int, string)
+		name, route, code string
+		status            int
+		check             func(tx pgx.Tx, caller string) error
+		missing           func(t *testing.T) (int, string)
 	}{
 		{
-			name: "refuseUncoveredCheck", code: "UNKNOWN_CHECK", status: http.StatusBadRequest,
+			name: "refuseUncoveredCheck", route: "POST /api/v2/issues/{key}/results", code: "UNKNOWN_CHECK", status: http.StatusBadRequest,
 			check: func(tx pgx.Tx, caller string) error {
 				return apiMoveIssues.RefuseUncoveredCheckForTest(ctx, tx, caller, parent, "k1")
 			},
 			missing: func(t *testing.T) (int, string) {
-				absent := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody("k9", "pass", apitest.NewHeadCommit, nil))
+				absent := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v2/issues/"+own+"/results", apitest.ResultBody("k9", "pass", apitest.NewHeadCommit, nil))
 				return absent.Code, strings.ReplaceAll(absent.Body.String(), "k9", "k1")
 			},
 		},
 		{
-			name: "refuseRetractionOfUncoveredCheck", code: apicode.ProjectScope.V1Name(), status: http.StatusForbidden,
+			name: "refuseRetractionOfUncoveredCheck", route: "PUT /api/v2/results/{id}/state", code: apicode.ProjectScope.Name(), status: http.StatusForbidden,
 			check: func(tx pgx.Tx, caller string) error {
 				return checks.RefuseRetractionOfUncoveredCheckForTest(ctx, tx, caller, parent)
 			},
 			missing: func(t *testing.T) (int, string) {
-				absent := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/results/"+apitest.MissingResult+"/retract",
-					map[string]any{"reason": "The run was against the wrong commit."})
+				absent := rig.Send(t, apitest.ScopedToken, http.MethodPut, "/api/v2/results/"+apitest.MissingResult+"/state",
+					map[string]any{"state": "retracted", "reason": "The run was against the wrong commit."})
 				return absent.Code, absent.Body.String()
 			},
 		},
@@ -307,7 +307,9 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 				t.Fatalf("%s took the private project's check k1, want the answer of a target that does not exist", site.name)
 			}
 			refused := httptest.NewRecorder()
-			api.ServerWriteHandlerErrorForTest(rig.Served, refused, httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil), err)
+			api.WithMountedRouteForTest(testserver.TableRoute(t, site.route), core.LoneCRWarnerForTest{}, func(w http.ResponseWriter, r *http.Request) {
+				api.ServerWriteHandlerErrorForTest(rig.Served, w, r, err)
+			})(refused, httptest.NewRequest(http.MethodPost, "/", nil))
 			if code, _ := testserver.RefusalOf(t, refused); refused.Code != site.status || code != site.code {
 				t.Fatalf("%s of the private project's check k1: status=%d body=%s, want %d %s",
 					site.name, refused.Code, refused.Body.String(), site.status, site.code)
@@ -332,7 +334,7 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 	parent := rig.Issue(t, apitest.PrivateTestProject, "A private project's approved issue", map[string]any{"spec": "# Spec"})
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", apitest.TwoChecks)
 	own := rig.Issue(t, apitest.BrokerTestProject, "Records on a private project's check", map[string]any{"parent": parent})
-	recorded := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil))
+	recorded := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v2/issues/"+own+"/results", apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil))
 	apitest.RequireTaken(t, "the result recorded before the project is private", recorded, http.StatusCreated)
 	result := apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID
 	ambiguous := rig.Issue(t, apitest.BrokerTestProject, "Holds a check of the private parent's id", map[string]any{"parent": parent})
@@ -342,8 +344,8 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 	rig.MakePrivate(t)
 
 	for _, route := range []struct{ name, path string }{
-		{"readResultRequest: a result", "/api/v1/issues/" + own + "/results"},
-		{"readResultRequest: a result's dry run", "/api/v1/issues/" + own + "/results/dry-run"},
+		{"readResultRequest: a result", "/api/v2/issues/" + own + "/results"},
+		{"readResultRequest: a result's dry run", "/api/v2/issues/" + own + "/results/dry-run"},
 	} {
 		t.Run(route.name+" on the private project's check", func(t *testing.T) {
 			record := func(token, check string) func() *httptest.ResponseRecorder {
@@ -369,7 +371,7 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 
 	t.Run("resolveCheck: a check id that the private parent's Verification document holds too", func(t *testing.T) {
 		record := func(token, path string) *httptest.ResponseRecorder {
-			return rig.Send(t, token, http.MethodPost, "/api/v1/issues/"+ambiguous+path, apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil))
+			return rig.Send(t, token, http.MethodPost, "/api/v2/issues/"+ambiguous+path, apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil))
 		}
 		for _, route := range []struct {
 			path string
@@ -399,15 +401,15 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 	t.Run("retractCheckResult: a retraction of a result on the private project's check", func(t *testing.T) {
 		retract := func(token, id, reason string) func() *httptest.ResponseRecorder {
 			return func() *httptest.ResponseRecorder {
-				return rig.Send(t, token, http.MethodPost, "/api/v1/results/"+id+"/retract", map[string]any{"reason": reason})
+				return rig.Send(t, token, http.MethodPut, "/api/v2/results/"+id+"/state", map[string]any{"state": "retracted", "reason": reason})
 			}
 		}
 		for _, reason := range []string{"The run was against the wrong commit.", " "} {
-			rig.RefusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.V1Name(), result, apitest.MissingResult,
+			rig.RefusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.Name(), result, apitest.MissingResult,
 				retract(apitest.ScopedToken, result, reason), retract(apitest.ScopedToken, apitest.MissingResult, reason))
 		}
 		keyed := func(id, key, reason string) *httptest.ResponseRecorder {
-			request := rig.Caller.Presenting(t, http.MethodPost, "/api/v1/results/"+id+"/retract", apitest.ScopedToken, map[string]any{"reason": reason})
+			request := rig.Caller.Presenting(t, http.MethodPut, "/api/v2/results/"+id+"/state", apitest.ScopedToken, map[string]any{"state": "retracted", "reason": reason})
 			request.Header.Set("Idempotency-Key", key)
 			return rig.Serve(request)
 		}
@@ -427,13 +429,13 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 				}
 			}
 		}
-		apitest.RequireTaken(t, "the retraction of the token that names the private project", retract(apitest.NamingToken, result, "The run was against the wrong commit.")(), http.StatusCreated)
+		apitest.RequireTaken(t, "the retraction of the token that names the private project", retract(apitest.NamingToken, result, "The run was against the wrong commit.")(), http.StatusOK)
 	})
 
 	t.Run("the unlisted person's token naming the private project records on k1, and its retraction answers as a missing result", func(t *testing.T) {
 		testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 		unlisted := rig.NamingTokenOf(apitest.UnlistedPerson)
-		recorded := rig.Send(t, unlisted, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil))
+		recorded := rig.Send(t, unlisted, http.MethodPost, "/api/v2/issues/"+own+"/results", apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil))
 		apitest.RequireTaken(t, "the unlisted person's token's result on k1", recorded, http.StatusCreated)
 		result := apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result
 		if result.CheckIssueKey != parent {
@@ -441,10 +443,10 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 		}
 		retract := func(id string) func() *httptest.ResponseRecorder {
 			return func() *httptest.ResponseRecorder {
-				return rig.Send(t, unlisted, http.MethodPost, "/api/v1/results/"+id+"/retract", map[string]any{"reason": "The run was against the wrong commit."})
+				return rig.Send(t, unlisted, http.MethodPut, "/api/v2/results/"+id+"/state", map[string]any{"state": "retracted", "reason": "The run was against the wrong commit."})
 			}
 		}
-		rig.RefusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.V1Name(), result.ID, apitest.MissingResult,
+		rig.RefusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.Name(), result.ID, apitest.MissingResult,
 			retract(result.ID), retract(apitest.MissingResult))
 	})
 }

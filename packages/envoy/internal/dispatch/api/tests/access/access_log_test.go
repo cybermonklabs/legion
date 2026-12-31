@@ -1616,7 +1616,7 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 	}
 }
 
-// refuseLimitedToken and the two 400s from asOfGate also log no cut.
+// refuseLimitedToken, the 400 from asOfGate and the 400 from the query's decoder also log no cut.
 func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
 	t.Parallel()
 	logged, logger := apitest.ServerLog()
@@ -1628,7 +1628,7 @@ func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
 	token := rig.CutCaller(t, cut)
 
 	target := "/api/v1/issues/" + issue.Key
-	const agents = "/api/v1/agents"
+	const agents = "/api/v2/agents"
 	earlier := asof.CutAt(cut.Time().Add(-time.Hour))
 	atCut := []string{cut.String()}
 	for _, row := range []struct {
@@ -1647,7 +1647,7 @@ func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
 		{"the token on GET /api/v2/me", "/api/v2/me", true, http.StatusOK, "", "", nil},
 		{"the token on a read that holds no history", agents, true, http.StatusForbidden, contracts.DispatchAsOfTokenNotServed, "", nil},
 		{"an as_of that is not a time", testserver.WithAsOfValue(t, target, apitest.MalformedAsOf), false, http.StatusBadRequest, contracts.DispatchInvalidAsOf, "", nil},
-		{"an as_of on a read that answers no as_of", testserver.WithAsOf(t, agents, cut), false, http.StatusBadRequest, contracts.DispatchAsOfNotServed, "", nil},
+		{"an as_of on a read that answers no as_of", testserver.WithAsOf(t, agents, cut), false, http.StatusBadRequest, "QUERY_KEY_UNKNOWN", "", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			before := len(apitest.AccessLines(t, logged))
