@@ -1861,10 +1861,10 @@ func TestTheDatabaseHookAppendsEachNameToTheReplaysFileAndNeedsIt(t *testing.T) 
 // TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem reads the stream of each
 // schema run with testdb's "migrated template <prefix>" lines, and the names file through
 // readReplayDatabases. The comparison prints the count of names and of templates on every run. It does
-// not judge them: each package's test process judges its own names file when it ends
-// (TestEachPackageProcessJudgesItsOwnNamesFile), so each file with too few names gives one UNKNOWN,
-// from its own process. runReplayTests merges the packages' names, and the comparison adds no UNKNOWN
-// for them, even for an empty file.
+// not judge them: runReplayPackage judges each package's names file after that package's test process
+// exits (TestEachPackageProcessJudgesItsOwnNamesFile), so each file with too few names gives one
+// UNKNOWN, under its own package's label. runReplayTests merges the packages' names, and the comparison
+// adds no UNKNOWN for them, even for an empty file.
 func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
@@ -1965,8 +1965,8 @@ func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *
 // UNKNOWN for that package's file, once, with that package's label, however many other names the file
 // holds, template names with the other package's prefix among them, and whatever the other package's
 // file holds. With every file full, the run reads every name cleanly. When each binary also appends a
-// line that testdb.RandomName does not draw, the run returns that parse error and no UNKNOWN, as every
-// file holds enough names for its templates.
+// line that testdb.RandomName does not draw, the run returns that parse error and no UNKNOWN, because
+// runReplayPackage judges a names file only when it reads the whole file cleanly.
 func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 	t.Parallel()
 	unknown := func(drawn int, pkg, schema string) string {
@@ -2044,7 +2044,8 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 					t.Errorf("runReplayTests = %v, want it to hold %q and no UNKNOWN about the hook", err, tc.wantError)
 				}
 			case len(tc.wantUnknown) > 0:
-				// runReplayTests wraps each package process's error as "run replay tests in <package>:
+				// runReplayPackage judges each package's names file after that package's test process
+				// exits, and runReplayTests labels the error it returns as "run replay tests in <package>:
 				// <error>". When that error has several lines, only its first line holds the label, so a
 				// continuation line matches no wanted line. The lines must be the wanted UNKNOWN lines,
 				// each under the label of the package whose file fell short, each once, and nothing else.
