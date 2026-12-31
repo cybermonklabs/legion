@@ -148,7 +148,7 @@ function useItemPresses(item: string, held = false, version?: string | null) {
   const queryClient = useQueryClient();
   const came = useRef<Seen>({ at: 0, by: undefined });
   const freed = useRef<Seen>({ at: 0, by: undefined });
-  const moved = useRef<Seen>({ at: 0, by: undefined });
+  const moved = useRef(Number.NEGATIVE_INFINITY);
   const named = useRef(version);
   const namedFor = useRef(item);
   const lastNamed = useRef(version);
@@ -166,7 +166,9 @@ function useItemPresses(item: string, held = false, version?: string | null) {
     };
     const isSecond = (action?: PressAction): boolean => {
       const { run, sent } = presses;
+      const now = performance.now();
       const namesIt = action !== undefined && NAMES_THE_VERSION[action];
+      if (namesIt && now - moved.current < SECOND_PRESS_MS) return true;
       if (namesIt && run !== undefined && run.acts[0] === downAtMove.current) return true;
       if (
         action !== undefined &&
@@ -176,12 +178,10 @@ function useItemPresses(item: string, held = false, version?: string | null) {
       ) {
         return false;
       }
-      const now = performance.now();
-      const since = namesIt
-        ? [came.current, freed.current, moved.current]
-        : [came.current, freed.current];
       if (
-        since.some(({ at, by }) => run !== undefined && run === by && now - at < SECOND_PRESS_MS)
+        [came.current, freed.current].some(
+          ({ at, by }) => run !== undefined && run === by && now - at < SECOND_PRESS_MS
+        )
       ) {
         return true;
       }
@@ -224,7 +224,7 @@ function useItemPresses(item: string, held = false, version?: string | null) {
         if (heldBefore.current) sent.heldFrom = heldFrom.current;
       },
       moved: () => {
-        moved.current = seen(undefined);
+        moved.current = performance.now();
         downAtMove.current = presses.down;
       },
       press: (action: PressAction, fn: () => void) => {
@@ -255,6 +255,7 @@ function useItemPresses(item: string, held = false, version?: string | null) {
     if (namedFor.current !== item) {
       namedFor.current = item;
       lastNamed.current = version;
+      moved.current = Number.NEGATIVE_INFINITY;
       downAtMove.current = undefined;
       return;
     }
