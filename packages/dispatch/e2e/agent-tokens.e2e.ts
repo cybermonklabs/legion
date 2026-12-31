@@ -2510,12 +2510,16 @@ test("the last line of a card with a plain expiry date stands uncut in tighter l
     first.needs <= first.room
   );
   const list = tokenList(page);
-  const besideLine = (await list.evaluate((node) => node.getBoundingClientRect().width)) - first.room;
+  const besideLine =
+    (await list.evaluate((node) => node.getBoundingClientRect().width)) - first.room;
   for (const spare of [-8, 2, -8]) {
     const where = `with ${spare} px to spare`;
-    await list.evaluate((node, width) => {
-      node.style.width = `${width}px`;
-    }, first.needs + spare + besideLine);
+    await list.evaluate(
+      (node, width) => {
+        node.style.width = `${width}px`;
+      },
+      first.needs + spare + besideLine
+    );
     await framesPassed(page);
     const line = await read(where);
     expect(line.room - line.needs, `the room ${where}`).toBeCloseTo(spare, 0);
