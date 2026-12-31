@@ -3,9 +3,11 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -221,7 +223,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r.appliedAt("the owed pass after a rest twice the last pass", owedPassStart.Add(6*time.Second), last)
 	})
 
-	t.Run("5: a failed apply stays owed, warns with its count of failures in a row, and applies again after the rest", func(t *testing.T) {
+	t.Run("5: a failed apply stays owed, warns at its first failure, applies again after a rest that doubles for each failure in a row, and logs its recovery", func(t *testing.T) {
 		t.Parallel()
 		r := newOwedPassRig(t, "boot-a")
 		last := r.passed(tick, 0, 0)
@@ -234,8 +236,11 @@ func TestTheOwedPassTimer(t *testing.T) {
 		})
 		r.owe(1)
 		first := r.next("the first apply, which fails")
-		second := r.appliedAt("the apply after the rest from the first failure", first.at.Add(owedPassRest), last)
-		third := r.appliedAt("the apply after the rest from the second failure", second.at.Add(owedPassRest), last)
+		second := r.appliedAt("the apply 2 s, the rest, after the first failure", first.at.Add(2*time.Second), last)
+		if armed := r.clock.AwaitArmed(t, "the timer after the second failure", 1); !armed[0].Equal(second.at.Add(4 * time.Second)) {
+			t.Fatalf("after the second failure the timer is armed %s after it, want 4 s, twice the rest", armed[0].Sub(second.at))
+		}
+		third := r.appliedAt("the apply 4 s, twice the rest, after the second failure", second.at.Add(4*time.Second), last)
 		if first.eventID != second.eventID || second.eventID != third.eventID {
 			t.Fatalf("the applies of one owed count went under event ids %q, %q and %q, want one", first.eventID, second.eventID, third.eventID)
 		}
@@ -246,14 +251,13 @@ func TestTheOwedPassTimer(t *testing.T) {
 		if n := r.count(); n != 3 {
 			t.Fatalf("the loop applied %d times, want two failures and the apply that paid", n)
 		}
-		lines := linesOf(t, r.logs, loadOwedFailedMsg)
-		if len(lines) != 2 {
-			t.Fatalf("the loop wrote %d lines %q, want one for each failure: %s", len(lines), loadOwedFailedMsg, r.logs.String())
+		warned := linesOf(t, r.logs, loadOwedFailedMsg)
+		if len(warned) != 1 || warned[0]["level"] != "WARN" || warned[0]["failures"] != float64(1) || warned[0]["error"] != "the database refused apply 1" {
+			t.Fatalf("the loop wrote %d lines %q, want one warning at the first failure, naming its error: %s", len(warned), loadOwedFailedMsg, r.logs.String())
 		}
-		for i, line := range lines {
-			if line["level"] != "WARN" || line["failures"] != float64(i+1) || line["error"] != fmt.Sprintf("the database refused apply %d", i+1) {
-				t.Fatalf("failure %d's line is %v, want a warning naming its error and %d failures in a row", i+1, line, i+1)
-			}
+		recovered := linesOf(t, r.logs, owedPassRecoveredMsg)
+		if len(recovered) != 1 || recovered[0]["level"] != "INFO" || recovered[0]["failures"] != float64(2) {
+			t.Fatalf("the loop wrote %d lines %q, want one, naming the two failures in a row before the apply that paid: %s", len(recovered), owedPassRecoveredMsg, r.logs.String())
 		}
 	})
 
@@ -595,6 +599,63 @@ func TestFailedPassAndRecoveryBothCountInNextRest(t *testing.T) {
 	wantEventID(t, next, "boot-a", 2, listed.Ended)
 }
 
+// TestAnOwedPassThatKeepsFailingWaitsADoublingRestUpToFiveMinutes counts the tries of an owed pass whose apply fails
+// each time, as a transition outside a fact's settle failed 4,586 times in 90 s (INFRA-9179). Each try waits the rest,
+// 2 s here, doubled for each failure in a row before it, up to five minutes, and the loop keeps trying every five
+// minutes while the pass stays owed. In the first ten minutes that is nine tries, not one each rest. Its log holds one
+// warning at the first failure, one error once the wait reaches five minutes, and one line when a try applies again.
+func TestAnOwedPassThatKeepsFailingWaitsADoublingRestUpToFiveMinutes(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	last := r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	var applies atomic.Bool
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		if applies.Load() {
+			return r.ran(apply)
+		}
+		return intake.Result{}, fmt.Errorf("apply engine transition for LEGION-2: try %d", n)
+	})
+	r.owe(1)
+	first := r.next("the first try, which fails")
+	tries := []time.Duration{0}
+	for {
+		at := r.clock.AwaitArmed(t, "the timer of the next try", 1)[0]
+		if at.Sub(first.at) > 10*time.Minute {
+			break
+		}
+		r.clock.Set(at)
+		tries = append(tries, r.next("a try in the first ten minutes").at.Sub(first.at))
+	}
+	want := []time.Duration{0, 2 * time.Second, 6 * time.Second, 14 * time.Second, 30 * time.Second, 62 * time.Second,
+		126 * time.Second, 254 * time.Second, 510 * time.Second}
+	if !slices.Equal(tries, want) {
+		t.Fatalf("%d tries in the first ten minutes, at %v after the first; want %d, at %v: the rest of 2 s, doubled for each failure in a row",
+			len(tries), tries, len(want), want)
+	}
+	tenth := r.appliedAt("the tenth try, five minutes after the ninth", first.at.Add(810*time.Second), last)
+	applies.Store(true)
+	r.appliedAt("the eleventh try, five minutes after the tenth, which applies", tenth.at.Add(5*time.Minute), last)
+	r.quiet()
+	r.unarmed("the timer once the eleventh try paid the count")
+	r.end()
+	if n := r.count(); n != 11 {
+		t.Fatalf("the loop tried %d times, want ten failures and the try that paid", n)
+	}
+	warned := linesOf(t, r.logs, loadOwedFailedMsg)
+	if len(warned) != 1 || warned[0]["level"] != "WARN" || warned[0]["failures"] != float64(1) {
+		t.Fatalf("the loop wrote %d lines %q, want one warning, at the first failure: %s", len(warned), loadOwedFailedMsg, r.logs.String())
+	}
+	capped := linesOf(t, r.logs, owedPassCappedMsg)
+	if len(capped) != 1 || capped[0]["level"] != "ERROR" || capped[0]["failures"] != float64(9) || capped[0]["error"] != "apply engine transition for LEGION-2: try 9" {
+		t.Fatalf("the loop wrote %d lines %q, want one error, once the ninth failure in a row made the wait five minutes: %s", len(capped), owedPassCappedMsg, r.logs.String())
+	}
+	recovered := linesOf(t, r.logs, owedPassRecoveredMsg)
+	if len(recovered) != 1 || recovered[0]["level"] != "INFO" || recovered[0]["failures"] != float64(10) {
+		t.Fatalf("the loop wrote %d lines %q, want one, naming the ten failures in a row before the try that paid: %s", len(recovered), owedPassRecoveredMsg, r.logs.String())
+	}
+}
+
 func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	t.Parallel()
 	const root, boot = "LEGION-101", "owed-pass-test"
@@ -801,3 +862,8 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 const loadPassMsg = "admission: pass"
 
 const loadOwedFailedMsg = "admission: the owed pass failed; the pass stays owed"
+
+const (
+	owedPassCappedMsg    = "admission: the owed pass keeps failing; it tries again every five minutes until a try applies"
+	owedPassRecoveredMsg = "admission: the owed pass applied again after failing"
+)
