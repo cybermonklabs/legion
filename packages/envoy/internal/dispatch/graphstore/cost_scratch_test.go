@@ -20,12 +20,18 @@ func TestMeasureTheLongestListWithoutWriters(t *testing.T) {
 	}
 	exec("project", `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`)
 	exec("who", `alter table graph_tuples alter column who drop not null`)
-	exec("events", `insert into events (project_key, seq, type, actor, payload, notify)
-		select 'CORE', g, 'test.tuple', jsonb_build_object('kind', 'session', 'id', md5(g::text), 'owner', 'alice'), jsonb_build_object('pad', repeat('x', 600)), false from generate_series(1, 100000) g`)
-	exec("tuples", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+	for first := 1; first < 100000; first += 5000 {
+		exec("events", `insert into events (project_key, seq, type, actor, payload, notify)
+		select 'CORE', g, 'test.tuple', jsonb_build_object('kind', 'session', 'id', md5(g::text), 'owner', 'alice'), jsonb_build_object('pad', repeat('x', 600)), false from generate_series($1::int, $1::int + 4999) g`, first)
+	}
+	for _, size := range []int{5, 100, 1000, 10000} {
+		for first := 1; first <= size; first += 2500 {
+			exec("tuples", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		select 'block', 'CORE/' || size || '#b' || g, 'part_of', 'artifact', 'CORE/' || size, now(), e.actor, e.id
-		from unnest(array[5, 100, 1000, 10000]) size cross join lateral generate_series(1, size) g
-		join lateral (select id, actor from events where id = (select min(id) from events) + (g * 7919) % 100000) e on true`)
+		from (select $1::int as size) s cross join generate_series($2::int, least($1::int, $2::int + 2499)) g
+		join lateral (select id, actor from events where id = (select min(id) from events) + (g * 7919) % 100000) e on true`, size, first)
+		}
+	}
 	exec("statistics", `analyze graph_tuples, events`)
 	request := storetest.Request(t, database).Pool
 	viewer := store.WithViewer(ctx, store.Viewer{Person: "carol", Sees: []string{"CORE"}})
@@ -69,7 +75,10 @@ func TestMeasureTheLongestListWithoutWriters(t *testing.T) {
 		}, size.rows)
 		t.Logf("COST rows %d the statement before %v this head, whole rows %v", size.rows, before[size.id], full)
 	}
-	exec("take the writers", `update graph_tuples set who = null`)
+	for first := 0; first < 20000; first += 2500 {
+		exec("take the writers", `update graph_tuples set who = null where seq > (select min(seq) from graph_tuples) + $1 - 1 and seq < (select min(seq) from graph_tuples) + $1 + 2500`, first)
+	}
+	exec("take the last writers", `update graph_tuples set who = null where who is not null`)
 	exec("vacuum", `vacuum (analyze) graph_tuples`)
 	for _, size := range sizes {
 		short := median(func() (int, error) {
