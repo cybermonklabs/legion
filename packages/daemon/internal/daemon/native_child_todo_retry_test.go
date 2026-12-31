@@ -215,9 +215,11 @@ func recordChildTodoStopBoundaries(t *testing.T, pool *store.Pool) {
 				insert into child_todo_notices (xid) values (txid_current());
 				return null;
 			end $$`,
+		// A backlog can send a child-status notice even when the earlier todo never resumed the child.
 		fmt.Sprintf(`create trigger child_todo_notice after insert on outbox for each row
-			when (new.issue = '%s' and new.kind = 'notice' and new.payload->>'kind' = 'child-status')
-			execute function capture_child_todo_notice()`, writeChild),
+			when (new.issue = '%s' and new.kind = 'notice' and new.payload->>'kind' = 'child-status'
+				and new.payload->>'reason' = '%s is todo; it runs again under %s')
+			execute function capture_child_todo_notice()`, writeChild, writeChild, writeRoot),
 	} {
 		if _, err := pool.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("install committed child boundary monitor: %v", err)

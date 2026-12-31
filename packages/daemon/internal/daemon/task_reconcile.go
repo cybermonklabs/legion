@@ -1363,19 +1363,26 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	if !snapshot.Open || !stop && !resume && !asked && !sessionTodo {
 		return false, nil
 	}
+	todoSuperseded := false
 	if !stop && (snapshot.Parent != nil || fact.Parent != "") && fact.Seq > 0 && fact.Seq < snapshot.Revision {
 		later, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision)
 		if err != nil {
 			return false, err
 		}
-		for _, event := range later {
+		todoSuperseded = slices.ContainsFunc(later, func(event intake.TaskMissedEvent) bool {
 			life := event.Lifecycle
-			if event.Notice != nil || life != nil && taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change) {
-				return false, nil
-			}
-		}
+			// A managing parent's park stops work beneath the child and leaves the child's own hold alone.
+			return event.Notice != nil || life != nil && !life.Change.ParentParked &&
+				taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change)
+		})
 	}
 	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
+		return false, err
+	}
+	if todoSuperseded {
+		// The listing may offer the todo and the later stop as separate events. Settle the todo's
+		// delivery without applying its custody or workflow writes.
+		_, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact)
 		return false, err
 	}
 	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
