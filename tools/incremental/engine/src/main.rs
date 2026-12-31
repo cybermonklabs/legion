@@ -199,11 +199,9 @@ fn enter(options: &Options) -> Result<(World, Store, File)> {
 
 /// Puts the files of the project back that a check changed and that it could not put back, because it was killed.
 fn put_back(world: &World, store: &Store) -> Result<()> {
-    for (path, was) in store.put_back(world.root())? {
-        let (path, was) = (path.display(), was.display());
-        eprintln!(
-            "{path}: a check that was killed had changed this file, and somebody edited it since. It is left as it is."
-        );
+    for one in store.put_back(world.root())? {
+        let (path, was, why) = (one.path.display(), one.was.display(), &one.why);
+        eprintln!("{path}: a check that was killed had changed this file, and {why}. It is left as it is.");
         eprintln!(
             "    What it was before the check is in {was}. Remove the directory of that file when you are done with it"
         );
@@ -480,6 +478,9 @@ fn check_beside(options: &Options) -> Result<bool> {
     }
     for (file, change, why) in &report.stopped {
         eprintln!("with {file} changed ({}) the plug-in stopped: {why}", change.text());
+    }
+    for (file, why) in &report.unchecked {
+        eprintln!("{file} was not checked: {why}, which can lead to a file of somebody");
     }
     if report.files.is_empty() {
         return Err(Error::new("nothing was checked: the plug-in read no file of the project outside the units"));

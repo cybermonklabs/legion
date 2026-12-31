@@ -763,7 +763,8 @@ impl<'l> Left<'l> {
             match fs::symlink_metadata(&at) {
                 Ok(there) if there.is_symlink() => {
                     if at != file.at || !file.gives_way && !at.is_file() {
-                        return Some(format!("{} is a symbolic link", self.shown(&at)));
+                        let to = fs::read_link(&at).map(|to| to.display().to_string()).unwrap_or_default();
+                        return Some(format!("{} is a symbolic link to {to}", self.shown(&at)));
                     }
                 }
                 Ok(_) if mounts.contains(&real) => return Some(format!("something is mounted at {}", self.shown(&at))),

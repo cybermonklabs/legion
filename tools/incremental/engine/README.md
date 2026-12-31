@@ -347,6 +347,18 @@ If a clock was wrong, a link can look older than it is, and a file of yours at i
 A run of a unit writes through each link, and the engine can't prevent that: a link that an older result left leads on for each program, and the file to which it leads can be one of yours.
 Delete such a link once a line or a reason names it.
 
+The engine writes in other ways too, and in each a link counts as follows:
+- A file that a result left, of a unit that is gone or of an older result, goes only where no link is on the way to it from its place, also right before it goes.
+  Else it stays, and a line names it, the link and where the link leads; a unit that reads it runs each time and says why.
+  Delete such files by hand, or make the link at the place itself, as `out`, and not below it.
+- `check --beside` changes no file of the project that lies behind a link or is one, and says in a line that it did not check that file.
+- What a killed check changed is put back through a link that somebody made, but not where a link that a result left is on the way, nor over a link at the file itself.
+  The half of a killed engine stays where a link that a result left is on the way to it.
+  A line says so of each, with the link.
+
+The directory of the store belongs to the engine: it writes, moves and deletes there without a look at links in it, so make no link of yours inside it.
+The store itself can be a link, as to a larger disk.
+
 Elsewhere the engine removes only files that other results left.
 When a result of a unit comes back, a file goes that another result of the unit had where this one has nothing, if it is as that result left it and no unit has it.
 Where a link or a mount is on the way to such a file, or an output of a unit can be the same file by another path, nobody can tell whose it is.

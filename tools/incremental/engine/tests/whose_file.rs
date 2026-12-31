@@ -1340,7 +1340,7 @@ fn a_line_names_each_file_that_stays_and_no_other_one() {
         let ends = says.drive(&of(now), &[]);
         let right: Vec<String> = lines
             .iter()
-            .map(|one| format!("{one}, which a result of one left, stays: way is a symbolic link"))
+            .map(|one| format!("{one}, which a result of one left, stays: way is a symbolic link to out"))
             .collect();
         assert_eq!(told(), right, "{case}: {ends:?}");
         assert_eq!(foreseen.1, right, "{case}: {:?}", foreseen.0);
@@ -1376,7 +1376,7 @@ fn each_run_names_what_a_unit_left_that_is_gone() {
     for went in [1, 0] {
         told();
         assert_eq!(says.with(&[], |engine| engine.clear_gone(&["old".to_owned()].into()).unwrap()), went);
-        assert_eq!(told(), ["way/a, which a result of old left, stays: way is a symbolic link"]);
+        assert_eq!(told(), ["way/a, which a result of old left, stays: way is a symbolic link to out"]);
         assert_eq!(there(&scratch), ["a"]);
     }
 }
@@ -1484,7 +1484,7 @@ fn what_ran_in_the_run_that_finds_a_file_that_stays_is_started_by_the_next_one()
 /// The same for a file or a directory of a unit that the project does not have any more.
 #[test]
 fn nothing_is_kept_that_rests_on_what_a_unit_left_that_is_gone() {
-    let link = "out/a, which a result of old left, stays: way is a symbolic link";
+    let link = "out/a, which a result of old left, stays: way is a symbolic link to out";
     for (old, looks, line) in [
         ("way/a", "reads out/a", link),
         ("way/a/: x", "reads out/a/x", link),
@@ -2495,7 +2495,7 @@ fn a_directory_that_was_left_in_the_way_of_an_output_is_named() {
         assert_eq!(in_the_way(&ends["one"]), why);
         assert!(matches!(foreseen["one"], Now::Unplaced(_)), "{foreseen:?}");
     }
-    let line = "way/l, which a result of two left, stays: way is a symbolic link";
+    let line = "way/l, which a result of two left, stays: way is a symbolic link to out";
     assert_eq!(told(), [line; 2], "a status says it, and the run that puts `two` back");
     fs::remove_dir_all(scratch.path("out/l")).unwrap();
     assert_eq!(words(&says.drive(&now, &[])), "one restored, two kept");
@@ -2728,7 +2728,7 @@ fn the_line_of_a_directory_that_was_left_says_who_can_have_it() {
     let line = |at: &str, why: &str| vec![format!("{at}, which a result of two left, stays: {why}")];
     for (left, is_threes, lines) in [
         ("out/l/: x y", true, line("out/l", "a result of three had it too, and this run does not come to that unit")),
-        ("way/l/: x y", false, line("way/l", "way is a symbolic link")),
+        ("way/l/: x y", false, line("way/l", "way is a symbolic link to out")),
     ] {
         let scratch = Scratch::new();
         let says = left_by_two(&scratch, "out/l -> ../keep/k", "far/1", "far/3");
@@ -3025,9 +3025,9 @@ fn a_status_says_what_the_run_does_with_what_was_left() {
     for (before, now, two, says_it) in [
         ("out/b", "far/a", "out/c", None),
         ("out/b", "far/a, out/b/x", "out/c", None),
-        ("way/b", "far/a", "out/c", Some("way is a symbolic link")),
+        ("way/b", "far/a", "out/c", Some("way is a symbolic link to out")),
         ("out/l -> ../far/own", "far/a", "out/c", None),
-        ("out/l -> ../far", "far/a", "out/c", Some("out/l is a symbolic link")),
+        ("out/l -> ../far", "far/a", "out/c", Some("out/l is a symbolic link to ../far")),
         ("out/b", "far/a", "out/t -> b", Some("out/t of two may be the same file by another path")),
         ("out/b", "far/a", "way/b", Some("way/b of two may be the same file by another path")),
         ("out/d/x", "far/a", "waits, way/d/: x y", Some("way/d of two may be the same file by another path")),

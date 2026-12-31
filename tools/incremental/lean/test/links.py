@@ -13,10 +13,12 @@ LEANPLUG has `lakeside` beside it. The cases:
     build-dir-later     the same, once a build ran: `.lake/build` is moved there and a link is put in its place. The native
                         steps run once more, each because its record has a directory at `.lake/build` and a link is there now
     lib-dir             `.lake/build/lib/lean/Garden` leads to a directory of the person's, which holds files of the person's
+                        and Garden.C goes: what it left stays below the link, and a line names each file, the link and where
+                        it leads
     gone-not-ours       the same once a build ran; the person writes other bytes into C.olean there, and Garden.C goes
     gone-looked         `lib/lean/Garden` leads to a directory of the person's, and Garden.C goes while Garden.B still imports
-                        it and compile-time code of Garden.Look looks for it: both have to end as in a build from nothing, and
-                        Garden.Look may not be kept
+                        it and compile-time code of Garden.Look looks for it: Garden.B fails as from nothing, and Garden.Look
+                        finds what stays below the link, runs each time and names the file
     gone-looked-plain   the same without the link
     output-link         the outputs of Garden.A (`.olean`, `.c`, its native files) are links to files of the person's, and
                         Garden.A compiles
@@ -109,27 +111,8 @@ OF_DIRECTORIES = {
 # The cases with a link at the path of one file where nothing of the plug-in's goes: the link has to stay.
 NOTHING_THERE = {"setup-link", "setup-link-compile"}
 MUST_FAIL = {"copies": ["output-link"], "through": ["setup-link"], "clears": ["setup-link-compile"]}
-# The cases that the engine does not meet yet, each with why, and the checks that fail and those that can not be told now. Where a
-# module left the project, all that lies below a link on the way to its outputs stays (`engine/src/left.rs`, `on_the_way`): a
-# person's link that was there before the run has to lead on, and what lies there goes where its content and a record of that
-# module say that it is the module's own; all else stays, with one line that names the link and where it leads.
-OPEN = {
-    "lib-dir": (
-        "the outputs of a module that left the project stay below a person's link to a directory",
-        {"the outputs of Garden.C went with it", "after Garden.C went: the outputs are those of a build from nothing"},
-        set(),
-    ),
-    "gone-not-ours": (
-        "a person's own file below a link to a directory, where a module that left the project had an output, stays without a line",
-        {"a line names the person's C.olean, which stays, and where the link leads"},
-        {"the other outputs of Garden.C went"},
-    ),
-    "gone-looked": (
-        "what a module that left the project had below a person's link to a directory stays, and another one finds it there",
-        {"Garden.Look says that Garden.C is gone, as from nothing"},
-        set(),
-    ),
-}
+# The cases that the engine does not meet yet, each with why, and the checks that fail and those that can not be told now.
+OPEN = {}
 
 
 class Person:
@@ -243,14 +226,20 @@ def outputs_of_c(at, person):
     return sorted(path.name for path in at.glob("C.*") if is_output(path.name) and os.path.realpath(path) not in person.own())
 
 
-def c_goes(lane, person, at):
-    """Garden.C leaves the project. `at` is where its outputs are, at the end of the link."""
+def c_goes(lane, person, at, stays=False):
+    """Garden.C leaves the project. `at` is where its outputs are, at the end of the link. With `stays` the link is below the place of
+    the outputs: they stay there, and a line names each with the link and where it leads."""
     had = outputs_of_c(at, person)
     lane.known("the outputs of Garden.C are there before it goes", any(name.endswith(".olean") for name in had), had)
     write_again(lane.tree / "Garden.lean", b"import Garden.A\nimport Garden.B\n")
     (lane.tree / "Garden/C.lean").unlink()
-    run(lane, "the run after Garden.C went")
+    _, said = run(lane, "the run after Garden.C went")
     left = outputs_of_c(at, person)
+    if stays:
+        lane.check("the outputs of Garden.C stay where the link leads", bool(left), left)
+        unnamed = [name for name in left if not any(pathlib.Path(name).name in line and str(at) in line for line in said)]
+        lane.check("a line names each output of Garden.C that stays, with the link and where it leads", not unnamed, f"{unnamed}; {said}")
+        return
     lane.check("the outputs of Garden.C went with it", not left, left)
     as_from_nothing(lane, person, "after Garden.C went")
 
@@ -350,7 +339,11 @@ def gone_looked(lane, person, linked):
     # Garden.Look may not be kept while what it looked for lies elsewhere than from nothing: nobody would hear of it then.
     look_end, look_line = ours.get("Garden.Look", ("not named", ""))
     lane.check("Garden.Look runs, and its line names the C.olean that it looked for", look_end == "ran" and "C.olean" in look_line, look_line or look_end)
-    lane.check("Garden.Look says that Garden.C is gone, as from nothing", look == "gone", f"{look}; Garden.Look {end(ours, 'Garden.Look')}")
+    if linked:
+        # What Garden.C left stays below the link, so Garden.Look still finds it; it runs each time, and its line names the file.
+        lane.check("Garden.Look finds what Garden.C left below the link", look == "there", f"{look}; Garden.Look {end(ours, 'Garden.Look')}")
+    else:
+        lane.check("Garden.Look says that Garden.C is gone, as from nothing", look == "gone", f"{look}; Garden.Look {end(ours, 'Garden.Look')}")
     lane.check("the run ends as from nothing", (code == 0) == (their_code == 0), f"{code} here, {their_code} from nothing")
 
 
@@ -363,7 +356,7 @@ def lib_dir(lane, person):
     lane.known("the outputs are at the end of the link", (keep / "A.olean").is_file())
     as_from_nothing(lane, person, "after the first build")
     edit_a(lane, person)
-    c_goes(lane, person, keep)
+    c_goes(lane, person, keep, stays=True)
 
 
 def gone_not_ours(lane, person):
@@ -377,7 +370,7 @@ def gone_not_ours(lane, person):
     write_again(lane.tree / "Garden.lean", b"import Garden.A\nimport Garden.B\n")
     (lane.tree / "Garden/C.lean").unlink()
     _, said = run(lane, "the run after Garden.C went")
-    lane.known("the other outputs of Garden.C went", not (keep / "C.ilean").exists(), sorted(os.listdir(keep)))
+    lane.check("the other outputs of Garden.C stay below the link", (keep / "C.ilean").exists(), sorted(os.listdir(keep)))
     lane.check(
         "a line names the person's C.olean, which stays, and where the link leads",
         any("C.olean" in line and str(keep) in line for line in said),

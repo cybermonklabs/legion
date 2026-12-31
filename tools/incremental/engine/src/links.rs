@@ -172,6 +172,19 @@ pub fn had_there(store: &Store, at: &Path, content: &str, is: impl Fn(&Below, &P
     had
 }
 
+/// The first symbolic link on the way from this directory to this path, or at the path itself, that a result had: as an output with
+/// that name and text, or in a directory that it had as a whole. Writing through it can write over a file of somebody, as the engine
+/// can't tell where it led when a unit made it. Without the places of a project, an output counts at each path that ends with its own.
+pub fn left_on_the_way(store: &Store, from: &Path, to: &Path) -> io::Result<Option<Link>> {
+    let (links, _) = on_the_way(from, &to.join("_"))?;
+    if links.is_empty() {
+        return Ok(None);
+    }
+    let had = Had::of(store);
+    let is = |path: &Below, at: &Path| at.ends_with(&path.path);
+    Ok(links.into_iter().find(|link| had.with(link, store, is).next().is_some()))
+}
+
 /// What results of a unit had at a path and below it, by the paths from there: the empty one is the path itself.
 #[derive(Default)]
 pub struct Known {

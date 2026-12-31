@@ -730,11 +730,12 @@ fn whole(
         (Some(world.lock()?), Some(put_back()?))
     };
     drop(begins);
-    for (path, was) in left.unwrap_or_default() {
+    for one in left.unwrap_or_default() {
         aside::tell(&format!(
-            "{} was changed by a check that was killed, and since; it was {}",
-            path.display(),
-            was.display()
+            "{} was changed by a check that was killed, and {}; it was {}",
+            one.path.display(),
+            one.why,
+            one.was.display()
         ));
     }
     let starter = if asked.command.is_empty() {

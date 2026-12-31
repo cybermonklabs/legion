@@ -1546,8 +1546,9 @@ fn what_a_killed_check_changed_and_a_person_edited_since_is_left_alone() {
         let edited = store.put_back(&root).unwrap();
         assert_eq!(scratch.read("plan.txt"), if is_ours { "level 1\nmore" } else { left });
         assert_eq!(edited.is_empty(), is_ours, "{left:?}");
-        for (edited, was) in edited {
-            assert_eq!((edited, fs::read(was).unwrap()), (path.clone(), b"level 1\nmore".to_vec()));
+        for one in edited {
+            assert_eq!((one.path, fs::read(one.was).unwrap()), (path.clone(), b"level 1\nmore".to_vec()));
+            assert_eq!(one.why, "somebody edited it since");
         }
         // A second time nothing is left to do, or the same is said again.
         assert_eq!(store.put_back(&root).unwrap().is_empty(), is_ours);

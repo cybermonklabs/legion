@@ -1364,8 +1364,9 @@ impl Store {
     }
 
     /// Puts the files of this project back that a check changed and that it could not put back, because it was killed. Gives
-    /// each that somebody edited since then or removed, with where its old content is, and leaves it alone.
-    pub fn put_back(&self, root: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
+    /// each that somebody edited since then or removed, or that lies behind a symbolic link that a result left, with where its old
+    /// content is and why, and leaves it alone.
+    pub fn put_back(&self, root: &Path) -> Result<Vec<NotBack>> {
         let dir = self.dir.join("originals");
         let mut edited = Vec::new();
         for entry in fs::read_dir(&dir).on(dir.display())? {
@@ -1379,11 +1380,28 @@ impl Store {
             // The check writes each content whole, so anything else is somebody's.
             match fs::read(&path) {
                 Ok(now) if now == was => remove(&place)?,
-                Ok(now) if now == made => {
-                    self.write_whole(&path, &was)?;
-                    remove(&place)?;
+                // Not over a link that somebody put in its place: the file where it leads can be another one.
+                Ok(_) if path.is_symlink() => {
+                    let why = "it is a symbolic link now, which can lead to a file of somebody".to_owned();
+                    edited.push(NotBack { path, was: place.join("was"), why });
                 }
-                _ => edited.push((path, place.join("was"))),
+                // A link on the way that a result left can lead to a file of somebody: a unit made it, and nobody can tell where it led then.
+                Ok(now) if now == made => match crate::links::left_on_the_way(self, root, &path) {
+                    Ok(None) => {
+                        self.write_whole(&path, &was)?;
+                        remove(&place)?;
+                    }
+                    Ok(Some(link)) => {
+                        let why = format!(
+                            "{} on the way to it is a symbolic link that a result left, to {}",
+                            link.at.display(),
+                            link.to()
+                        );
+                        edited.push(NotBack { path, was: place.join("was"), why });
+                    }
+                    Err(error) => edited.push(NotBack { path, was: place.join("was"), why: error.to_string() }),
+                },
+                _ => edited.push(NotBack { path, was: place.join("was"), why: "somebody edited it since".to_owned() }),
             }
         }
         Ok(edited)
@@ -1417,9 +1435,25 @@ impl Store {
             (&file).read_to_end(&mut half).on(note.display())?;
             let half = PathBuf::from(OsString::from_vec(half));
             let is_half = half.file_name().is_some_and(|name| name.to_string_lossy().contains(".incremental-"));
-            if is_half && half.starts_with(root) {
-                remove(&half)?;
-                remove(&note)?;
+            if !is_half || !half.starts_with(root) {
+                continue;
+            }
+            // A unit made the link, and nobody can tell where it led then: what is at its end can be somebody's.
+            match crate::links::left_on_the_way(self, root, &half) {
+                Ok(None) => {
+                    remove(&half)?;
+                    remove(&note)?;
+                }
+                Ok(Some(link)) => crate::aside::tell(&format!(
+                    "{}, which an engine left that was killed, stays: {} is a symbolic link that a result left, to {}",
+                    half.display(),
+                    link.at.display(),
+                    link.to()
+                )),
+                Err(error) => crate::aside::tell(&format!(
+                    "{}, which an engine left that was killed, stays: {error}",
+                    half.display()
+                )),
             }
         }
         Ok(())
@@ -2352,6 +2386,17 @@ impl Drop for Apart {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// A file that a check changed, which a killed engine left so, and which a later one does not put back ([`Store::put_back`]).
+#[derive(Debug)]
+pub struct NotBack {
+    /// The file.
+    pub path: PathBuf,
+    /// Where its content from before the check is.
+    pub was: PathBuf,
+    /// Why it is not put back.
+    pub why: String,
 }
 
 /// [`Store::write_whole`] with the directory of the notes of halves of a store.

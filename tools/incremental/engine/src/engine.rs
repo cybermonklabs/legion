@@ -5413,7 +5413,11 @@ impl<'a> Engine<'a> {
         for (unit, goes) in &left.goes {
             for one in goes {
                 self.note_put(unit, &one.at);
-                let did = if one.whole.is_some() { self.clear_whole(one) } else { self.clear(one) };
+                let did = match self.link_came(one) {
+                    Some(why) => Err(std::io::Error::other(why)),
+                    None if one.whole.is_some() => self.clear_whole(one),
+                    None => self.clear(one),
+                };
                 if let Err(error) = did {
                     self.tell_that_stays(unit, &one.at, &error.to_string());
                 }
@@ -5454,6 +5458,10 @@ impl<'a> Engine<'a> {
         let left = self.whose_is_left(left, &units.iter().map(|unit| (unit.as_str(), None)).collect(), |_| false);
         let mut went = 0;
         for (unit, one) in left.goes.iter().flat_map(|(unit, all)| all.iter().map(move |one| (unit, one))) {
+            if let Some(why) = self.link_came(one) {
+                self.tell_that_stays(unit, &one.at, &why);
+                continue;
+            }
             let did = if one.whole.is_none() {
                 self.clear(one).on(one.at.display())?
             } else {
@@ -5588,7 +5596,17 @@ impl<'a> Engine<'a> {
             let Some(at) = self.real_at(path, &real) else { continue };
             changed.retain(|one, _| !one.starts_with(&at) && !at.starts_with(one));
         }
-        changed.iter().for_each(|(at, unit)| self.tell_that_stays(unit, at, "somebody changed it"));
+        for (at, unit) in &changed {
+            // Behind a link it can be a file of the person's own, elsewhere: the line says where.
+            let link = links::on_the_way(self.world.root(), at).ok().and_then(|(links, _)| links.into_iter().next());
+            let why = match link {
+                Some(link) => {
+                    format!("somebody changed it; {} is a symbolic link to {}", self.shown(&link.at), link.to())
+                }
+                None => "somebody changed it".to_owned(),
+            };
+            self.tell_that_stays(unit, at, &why);
+        }
         self.changed = changed;
     }
 
@@ -5650,10 +5668,14 @@ impl<'a> Engine<'a> {
             let at = if below.as_os_str().is_empty() { one.at.clone() } else { one.at.join(&below) };
             if let foreseen::Entry::Tree(..) = entry {
                 dirs.push(at);
-            } else if let Some((path, content)) = in_a_whole(&one.path, &below, entry)
-                && !self.clear(&Leftover { at, path, content, whole: None, is_nobodys: true, within: Vec::new() })?
-            {
-                return Err(std::io::Error::other("not all that is in it is as it was then"));
+            } else if let Some((path, content)) = in_a_whole(&one.path, &below, entry) {
+                let file = Leftover { at, path, content, whole: None, is_nobodys: true, within: Vec::new() };
+                if let Some(why) = self.link_came(&file) {
+                    return Err(std::io::Error::other(why));
+                }
+                if !self.clear(&file)? {
+                    return Err(std::io::Error::other("not all that is in it is as it was then"));
+                }
             }
         }
         // Each comes before what is in it.
@@ -5661,6 +5683,16 @@ impl<'a> Engine<'a> {
         let did = dirs.iter().rev().try_for_each(fs::remove_dir);
         self.world.wrote(write);
         did.map(|()| true)
+    }
+
+    /// Why a file that a result left stays after all, though the engine found that it goes: a symbolic link is on the way to it now,
+    /// from its place. Where the engine found whose it is, none was ([`left::Left`]); one that came since then, as a unit that ran
+    /// meanwhile or somebody moved a directory away and put a link in its place, can lead to files of somebody, and nothing goes
+    /// behind it.
+    fn link_came(&self, one: &Leftover) -> Option<String> {
+        let place = self.world.places().of(&one.path.place)?;
+        let (links, _) = links::on_the_way(place, &one.at).ok()?;
+        links.first().map(|link| format!("{} is a symbolic link to {}", self.shown(&link.at), link.to()))
     }
 
     /// Whether the file or the directory at this path is as a result had it. A link where the result had one of these is
