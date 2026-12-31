@@ -44,6 +44,7 @@ func (c *Client) countConnectionEvent(nc *nats.Conn) {
 		return
 	}
 	reconnects := reconnectsOf(nc)
+	c.dropSendsBefore(nc, reconnects)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if nc != c.Conn || c.stopped() {

@@ -54,13 +54,19 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 	if err := windowSpent(ctx, deadline); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
-	if err := publish(msg); err != nil {
+	call := publishCallOf(ctx)
+	if call == nil {
+		call = publishTracker(c, conn).newPublishCall()
+		defer call.end()
+	}
+	sent, err := call.publish(conn, msg.Subject, before.reconnects, func() error { return publish(msg) })
+	if err != nil {
 		if c == nil {
 			return (&Client{}).refused(err, msg)
 		}
 		return c.refused(err, msg)
 	}
-	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline)
+	return c.confirmFlushed(ctx, conn, msg.Subject, before, deadline, sent)
 }
 
 func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
@@ -104,7 +110,7 @@ func windowSpent(ctx context.Context, deadline time.Time) error {
 	return nil
 }
 
-func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
+func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time, sent *sentPublish) error {
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		return errWindowElapsed(subject)
@@ -112,13 +118,11 @@ func (c *Client) confirmFlushed(ctx context.Context, conn *nats.Conn, subject st
 	if err := c.flushWithin(ctx, conn, remaining); err != nil {
 		return flushFailed{subject: subject, err: err}
 	}
-	err := confirmPublished(ctx, conn, subject, before)
-	c.reportedPublishDenial(conn, err)
-	return err
+	return sent.settle(confirmPublished(ctx, conn, subject, before))
 }
 
 func confirmFlushed(ctx context.Context, conn *nats.Conn, subject string, before connState, deadline time.Time) error {
-	return (&Client{}).confirmFlushed(ctx, conn, subject, before, deadline)
+	return (&Client{}).confirmFlushed(ctx, conn, subject, before, deadline, nil)
 }
 
 type flushFailed struct {
