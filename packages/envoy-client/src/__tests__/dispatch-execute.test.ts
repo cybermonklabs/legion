@@ -6008,6 +6008,35 @@ describe("executeDispatchTool", () => {
     expect(result.text).not.toContain("shared token");
   });
 
+  test.each([
+    ["dispatch_constraints", {}, 404, "ISSUE_NOT_FOUND", "no issue DSP-1"],
+    ["dispatch_proposed", {}, 404, "ISSUE_NOT_FOUND", "no issue DSP-1"],
+    [
+      "dispatch_settle",
+      { node: "dispatch://DSP-1/spec#b-r-cache" },
+      409,
+      "NODE_NOT_PROPOSED",
+      "the block DSP-1/spec#r-cache is live, and only a proposed node is settled",
+    ],
+  ] as const)("%s says the code of Dispatch's refusal", async (tool, args, status, code, detail) => {
+    const refused = executeDispatchTool({
+      tool,
+      args: { issue: "DSP-1", ...args },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-1",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: (async () =>
+        Response.json(
+          { title: "Refused", status, detail, code, error: detail },
+          { status, headers: { "Content-Type": "application/problem+json" } }
+        )) as unknown as typeof fetch,
+    });
+    await expect(refused).rejects.toThrow(`${code}: ${detail}`);
+  });
+
   describe("handoffs", () => {
     const handoffId = "0b7c2c5e-8f6d-4b8a-9a43-5d2e8c1f0a11";
     const firstId = "6f1d3a2b-4c5e-4f60-8a7b-9c0d1e2f3a4b";

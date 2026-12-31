@@ -102,6 +102,7 @@ import type {
   Priorities,
   Project,
   ProjectPlans,
+  ProposedNode,
   RecordCheckResultInput,
   RelatedCheckInput,
   RequestKeyReceived,
@@ -3230,7 +3231,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<LensFinding>> {
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", lens, "findings"],
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "nodes", lens, "findings"],
       WRITE_ROWS.addLensFinding,
       input
     );
@@ -3239,7 +3240,7 @@ export class DispatchClient {
   async writeRisk(issue: string, input: RiskInput): Promise<WithWriteRecipients<RiskWritten>> {
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "risks"],
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "risks"],
       WRITE_ROWS.writeRisk,
       input
     );
@@ -3251,7 +3252,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<ConstraintRead>> {
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "constraints"],
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "constraints"],
       WRITE_ROWS.writeConstraint,
       input
     );
@@ -3270,13 +3271,12 @@ export class DispatchClient {
   }
 
   async issueConstraints(issue: string): Promise<IssueConstraints> {
-    return this.#json("GET", [
-      "api",
-      "v1",
-      "issues",
-      await this.#resolveIssue(issue),
-      "constraints",
-    ]);
+    const key = await this.#resolveIssue(issue);
+    const constraints = await this.#everyRow<ConstraintRead>(
+      ["api", "v2", "issues", key, "constraints"],
+      ({ id }) => id
+    );
+    return { issue: key, constraints };
   }
 
   async writePointer(
@@ -3286,7 +3286,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<PointerWritten>> {
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "pointers"],
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "nodes", node, "pointers"],
       WRITE_ROWS.writePointer,
       input
     );
@@ -3302,8 +3302,8 @@ export class DispatchClient {
     input: NodeStateInput
   ): Promise<WithWriteRecipients<NodeStateWritten>> {
     return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "state"],
+      "PUT",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "nodes", node, "state"],
       WRITE_ROWS.writeNodeState,
       input
     );
@@ -3315,15 +3315,21 @@ export class DispatchClient {
     input: ActorInput
   ): Promise<WithWriteRecipients<NodeStateWritten>> {
     return this.#write(
-      "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "nodes", node, "settle"],
+      "PUT",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "nodes", node, "state"],
       WRITE_ROWS.settleNode,
-      input
+      { ...input, state: "settled" }
     );
   }
 
   async issueProposed(issue: string): Promise<IssueProposed> {
-    return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "proposed"]);
+    const key = await this.#resolveIssue(issue);
+    const nodes = await this.#everyRow<ProposedNode>(
+      ["api", "v2", "issues", key, "nodes"],
+      ({ node }) => `${node.kind}/${node.id}`,
+      { state: "proposed" }
+    );
+    return { issue: key, nodes };
   }
 
   async convertPremortem(
