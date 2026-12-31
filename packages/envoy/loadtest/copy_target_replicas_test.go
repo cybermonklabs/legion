@@ -116,7 +116,8 @@ values ('WORK-1', '40000000-0000-4000-8000-000000000009', 1, '{"kind":"user","id
 // TestEachReplicaHoldsItsOwnTaskWork writes at multiple 3 a task's attempt with its launch, failure
 // round, wait, take request and release, and its issue's people wait and close request. The keys of
 // these tables hold the issue beside the id, so nothing in the schema refuses an id that two
-// replicas share. Each replica names its own of each, wherever a row names one.
+// replicas share. Each replica names its own of each, wherever a row names one, and so does the key
+// that the server's triggers keep of each attempt.
 func TestEachReplicaHoldsItsOwnTaskWork(t *testing.T) {
 	t.Parallel()
 	tables := []string{"issues", "workflow_task_slots", "workflow_task_attempts", "workflow_run_launches", "workflow_task_failure_rounds",
@@ -125,6 +126,7 @@ func TestEachReplicaHoldsItsOwnTaskWork(t *testing.T) {
 	writeReplicas(t, mp, tables...)
 	wantReplicas(t, mp, `with held (name, key, id) as (
 			select 'attempt', issue_key, id::text from workflow_task_attempts
+			union all select 'attempt key', issue_key, id::text from workflow_task_attempt_keys
 			union all select 'close request', issue_key, request_id::text from issue_close_requests
 			union all select 'launch run', issue_key, run_id::text from workflow_run_launches
 			union all select 'launch task', issue_key, task from workflow_run_launches
@@ -141,7 +143,7 @@ func TestEachReplicaHoldsItsOwnTaskWork(t *testing.T) {
 		from held h join (values (0, 'WORK-1'), (1, 'WORK-10'), (2, 'WORK-19')) r (n, key) on r.key = h.key
 		join held s on s.name = h.name and s.key = 'WORK-1'
 		group by h.name order by h.name collate "C"`,
-		"attempt 3", "close request 3", "launch run 3", "launch task 3", "people wait 3", "round 3", "round member 3",
+		"attempt 3", "attempt key 3", "close request 3", "launch run 3", "launch task 3", "people wait 3", "round 3", "round member 3",
 		"slot attempt 3", "slot release 3", "take request 3", "taken attempt 3", "task wait 3", "waiting attempt 3")
 }
 

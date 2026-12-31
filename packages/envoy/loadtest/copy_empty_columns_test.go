@@ -17,8 +17,9 @@ import (
 
 // openStoredKeysSource answers a source that a server wrote, so its rows hold stored keys. The comment of
 // the public project EMP holds the key of PRV, which the copies call private, and the server's fill of
-// the comments' keys has begun. The tables that say how far such work has come, agent_sessions and the
-// list of removed documents hold a row each.
+// the comments' keys has begun, as somebody watches it. A person has searched PRV and opened a hit. The
+// tables that say how far such work has come, agent_sessions and the list of removed documents hold a
+// row each.
 func openStoredKeysSource(t *testing.T) *store.Store {
 	t.Helper()
 	return storetest.OpenFilled(t, storetest.Filled{Key: "loadtest-stored-keys-source", Fill: func(ctx context.Context, database *store.Store) error {
@@ -36,6 +37,11 @@ func openStoredKeysSource(t *testing.T) *store.Store {
 			`insert into session_tuple_marks (session_id) values ('ses-emp')`,
 			`insert into question_document_removals (artifact_id) values ('60000000-0000-4000-8000-000000000001')`,
 			`insert into key_fills (table_name, started_at) values ('comments', now()) on conflict (table_name) do update set started_at = excluded.started_at`,
+			`update key_fill_control set paused = false, go_on = 3, last_repair = 'comments: a row was repaired', watched_until = now() + interval '1 hour', first_started_at = now(),
+				size_at_first_start = 7, graph_tuples_paused_at = now(), waits_for = 'a migration', rest_until = now(), rest_by = 'the fill'`,
+			`insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit, page_offset, broadened, shape, result_kinds, result_ids, steps, total_us, status, pipeline_version)
+				values (gen_random_uuid(), now(), '/api/v1/search', 'user', 'alice', 'web', 'the lane', false, '{"projects":["PRV"],"project_count":1}', true, 1, 0, false, 'plain', '{issue}', '{PRV-1}', '[]', 1, 'ok', '1')`,
+			`insert into search_opened_hits (search_id, rank, kind, item_id) select id, 1, 'issue', 'PRV-1' from search_records`,
 		} {
 			if _, err := database.Pool.Exec(ctx, statement); err != nil {
 				return fmt.Errorf("%s: %w", statement, err)
@@ -75,7 +81,8 @@ const storedKeysModes = `select string_agg(concat_ws(' ', tgrelid::regclass, tgn
 // newer server. The one stopped later in the scrub first gets the comments' own trigger replaced, which
 // turns it on, and their keys stored again. Each copy ends with the same number of rows in each table, no stored key in a row of the
 // source or a replica, that trigger on and every other in the source's mode, and then stores the key of
-// a comment that a server writes to a replica.
+// a comment that a server writes to a replica. Each ends with the server's own fill paused, and with
+// nothing left of the source's.
 func TestTheCopyEmptiesTheStoredKeys(t *testing.T) {
 	t.Parallel()
 	const whole = "without a stop"
@@ -86,8 +93,11 @@ func TestTheCopyEmptiesTheStoredKeys(t *testing.T) {
 			t.Run(stop, func(t *testing.T) {
 				t.Parallel()
 				database, ctx := openStoredKeysSource(t), t.Context()
-				if filled := storedKeys(t, database); !slices.Contains(filled, "comments.project_key") || !slices.Contains(filled, "artifacts.subject_project") {
-					t.Fatalf("the source holds stored keys in %v, want some of its comments and its documents", filled)
+				filled := storedKeys(t, database)
+				for _, column := range []string{"comments.project_key", "artifacts.subject_project", "search_records.filter_project_keys", "search_opened_hits.maker_key"} {
+					if !slices.Contains(filled, column) {
+						t.Fatalf("the source holds stored keys in %v, want some in %s", filled, column)
+					}
 				}
 				modes := storedKeysText(t, database, storedKeysModes)
 				opts := copyOptions{CopyID: "stored-keys", Multiple: 2, PrivateProjects: []string{"PRV"}, SkipMigrate: true, RecoveryPoint: time.Now().Add(-72 * time.Hour).UTC()}
@@ -116,6 +126,7 @@ func TestTheCopyEmptiesTheStoredKeys(t *testing.T) {
 					}
 					exec(`alter table public.loadtest_copy_progress drop constraint loadtest_stop`)
 				case "stopped in the multiply":
+					exec(`update key_fill_control set paused = true, stopped_because = 'comments: 23514'`)
 					opts.StopAfterSteps = 1
 					if err := run(); !errors.Is(err, errCopyStopped) {
 						t.Fatalf("the copy to stop in its multiply ended with %v", err)
@@ -147,6 +158,10 @@ func TestTheCopyEmptiesTheStoredKeys(t *testing.T) {
 				}
 				if filled := storedKeys(t, database); len(filled) > 0 {
 					t.Errorf("the copy holds stored keys in %v, want none", filled)
+				}
+				if fill := storedKeysText(t, database, `select concat_ws(' ', paused, go_on, num_nonnulls(stopped_because, last_repair, watched_until, first_started_at,
+					size_at_first_start, graph_tuples_paused_at, waits_for, rest_until, rest_by)) from key_fill_control`); fill != "t 0 0" {
+					t.Errorf("the copy's row of the server's fill reads %q, want it paused with nothing of the source's run", fill)
 				}
 				if stop != whole {
 					if mode := storedKeysText(t, database, `select tgenabled::text from pg_trigger where tgname = 'zz_row_security_stamp_added'`); mode != "O" {
