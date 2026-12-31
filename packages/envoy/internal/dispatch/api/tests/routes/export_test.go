@@ -28,6 +28,11 @@ func declarationsOf(routes []core.ApiRouteForTest) []core.RouteDeclForTest {
 	return declared
 }
 
+// EveryEventStreamIsAsked is TestEveryEventStreamIsAskedForItsCaller's check.
+func EveryEventStreamIsAsked(t *testing.T, hooked []core.Route) {
+	everyEventStreamIsAsked(t, api.ComposedRoutesForTest(hooked, nil))
+}
+
 // EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is
 // TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen's walk.
 func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, hooked []core.Route) {
