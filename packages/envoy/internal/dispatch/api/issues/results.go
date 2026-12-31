@@ -118,6 +118,9 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	}
 	s.Publish(r.Context(), written.event)
+	if written.result.Verdict == "fail" && written.check.Attributes.When == core.CheckWhenAfterMerge {
+		s.SettleCheckDefectsOf(r.Context(), request.check.IssueKey)
+	}
 	s.StoreDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
 	core.WriteJSON(w, http.StatusCreated, checkResultRecorded{

@@ -31,7 +31,7 @@ const nextStart = {
 function recovery(): Bench {
   const b = new Bench();
   b.host = { ...b.host, isAsked: true, changes: [marked], wish: new Set(["T"]) };
-  b.judge.startsAnew(b.host);
+  b.judge.startsAnew(b.host, b.now);
   b.judge.connects();
   b.answer(b.send(start), changed);
   return b;
@@ -69,7 +69,7 @@ test("one restoration notice consumes the mark before a later duplicate save", (
 test("a newly wished topic with no restoration evidence needs no notice or save gate", () => {
   const b = new Bench();
   b.host = { ...b.host, isAsked: true, changes: [{ id: "t", topic: "T", kind: "follow" }] };
-  b.judge.startsAnew(b.host);
+  b.judge.startsAnew(b.host, b.now);
   b.judge.connects();
   b.answer(b.send(start), changed);
   b.judge.asked();
