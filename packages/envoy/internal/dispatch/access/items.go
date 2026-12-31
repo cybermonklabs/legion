@@ -52,6 +52,13 @@ func MessagePartiesSQL(idExpr string) string {
 		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
 }
 
+// DirectPostPartiesSQL is the parties of the post of a direct conversation with the id of idExpr, which is kept as a message or as a
+// comment. It is null for a post that has no node.
+func DirectPostPartiesSQL(idExpr string) string {
+	return `coalesce(` + MessagePartiesSQL(idExpr) + `, (select comment_node.parties from graph_nodes comment_node
+		where comment_node.kind = 'comment' and comment_node.id = ` + idExpr + `)::text[])`
+}
+
 func MessageClause(alias, viewerParam string) string {
 	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
 		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
@@ -67,8 +74,8 @@ func ResultClause(resultExpr, viewerParam string) string {
 // StoreNodeClause passes a node the graph store holds alone, by its graph_nodes row's project and
 // parties: by the project where the row names one, else by its conversation's party rule where it
 // names parties, else to every reader. Null and empty parties alike name none (a scope write can
-// store either), so a node of neither, such as a command-bar run asked of every project, is every
-// reader's.
+// store either), so a node of neither, such as a command-bar run asked of every project, passes for
+// every reader.
 func StoreNodeClause(projectExpr, partiesExpr, viewerParam string) string {
 	return clause("StoreNodeClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
 		when coalesce(cardinality(`+partiesExpr+`), 0) > 0 then `+PartyClause(partiesExpr, viewerParam)+`

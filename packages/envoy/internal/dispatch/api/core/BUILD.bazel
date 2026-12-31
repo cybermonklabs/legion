@@ -144,6 +144,8 @@ go_library(
         "duplicates.go",
         "envelope_v2.go",
         "envoy_resolve.go",
+        "event_log_sight.go",
+        "event_names.go",
         "event_trees.go",
         "event_visibility.go",
         "events.go",
@@ -450,6 +452,7 @@ go_library(
         "v2_projects.go",
         "v2_refusals.go",
         "v2_threads.go",
+        "visible_sessions.go",
         "workflow_people.go",
         "workflow_people_asks.go",
         "workflow_reports.go",
@@ -573,6 +576,7 @@ go_library(
         "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
@@ -602,6 +606,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "event_trees_test.go",
+        "issue_answer_replay_test.go",
         "json_fault_test.go",
         "kept_refusal_replay_test.go",
         "legion_wait_copies_test.go",

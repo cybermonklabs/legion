@@ -1163,6 +1163,8 @@ export function isEventType(value: string): value is EventType {
   return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
 }
 
+export const WITHHELD_EVENT_TYPE = "event.withheld";
+
 /** The known causes of an HTTP Stop refusal with code `AGENT_NO_ANSWER`. */
 export const AGENT_INTERRUPT_NO_ANSWER_CAUSES = ["no_responder", "timeout", "unreadable"] as const;
 
