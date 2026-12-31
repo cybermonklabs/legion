@@ -1,3 +1,4 @@
+import { Button, Icon } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -8,6 +9,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -29,13 +31,13 @@ import { ApiError, api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
-import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
-import { askSignInAgain } from "./api/query-client";
-import type { AuthenticatedUser } from "./api/types";
+import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
+import { askSignInAgain, removeReaderReads } from "./api/query-client";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving, useFocusPlace } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
+import { loadPanelParts } from "./components/panel-parts-store";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -45,8 +47,8 @@ import { liveViewsSignedIn, liveViewsSignedOut } from "./features/agent-view/liv
 import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
-import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
+import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
@@ -61,6 +63,7 @@ import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
+import { PageDrawings } from "./features/issue-page/drawing";
 import { IconRail } from "./features/issue-page/IconRail";
 import {
   type MarginDrawer,
@@ -86,7 +89,7 @@ import {
   routeHasMargin,
   routeIsInbox,
   routeProjectOf,
-  unknownToShell,
+  threadsTabRoute,
 } from "./features/refs/page-routes";
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
@@ -328,6 +331,7 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
 }
 
 function SignInPage(): ReactNode {
+  const notKeptWordsId = useId();
   const queryClient = useQueryClient();
   const { pathname, search, state } = useLocation();
   const query = copyAddress();
@@ -338,6 +342,7 @@ function SignInPage(): ReactNode {
         Sign in to review your team&apos;s open decisions.
       </p>
       <a
+        aria-describedby={notKeptWordsId}
         className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
         href={addressPath("/auth/start", query)}
         onClick={(event) => {
@@ -347,7 +352,7 @@ function SignInPage(): ReactNode {
       >
         Sign in with Google
       </a>
-      <KeptWrites />
+      <KeptWrites notKeptWordsId={notKeptWordsId} />
     </ShellMessagePage>
   );
 }
@@ -355,15 +360,10 @@ function SignInPage(): ReactNode {
 function ConnectionErrorPage({ onRetry }: { onRetry: () => void }): ReactNode {
   return (
     <ShellMessagePage title="Couldn't reach Dispatch.">
-      <div className="mt-4" role="alert">
-        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-        <button
-          className={`text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          onClick={onRetry}
-          type="button"
-        >
+      <div className="mt-4 flex" role="alert">
+        <Button onClick={onRetry} variant="link">
           Retry
-        </button>
+        </Button>
       </div>
     </ShellMessagePage>
   );
@@ -434,7 +434,7 @@ function NavigationContents({
   onSignOut: () => void;
   signOutError: string | undefined;
   signOutPending: boolean;
-  user: AuthenticatedUser;
+  user: SignedInUser;
 }): ReactNode {
   const signOutFooter = useRef<HTMLDivElement>(null);
   const signOutButton = useRef<HTMLButtonElement>(null);
@@ -580,20 +580,6 @@ function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode
   );
 }
 
-function CompactUnreadReplies(): ReactNode {
-  const unread =
-    useQuery({ ...userAgentStateQuery(), refetchOnMount: false, select: totalUnreadReplies })
-      .data ?? 0;
-  return unread === 0 ? null : (
-    <Link
-      className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
-      to="/agents"
-    >
-      {unreadRepliesLabel(unread)}
-    </Link>
-  );
-}
-
 function ShellIconRail(props: Omit<ComponentProps<typeof IconRail>, "inboxCount">): ReactNode {
   return <IconRail {...props} inboxCount={useInboxCount()} />;
 }
@@ -609,19 +595,16 @@ function LiveUpdatesStopped(): ReactNode {
   return (
     <p
       aria-live="polite"
-      className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
+      className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg xl:any-pointer-coarse:min-h-11 ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
       data-testid="connection-pill"
     >
       {reload.held ? UNSAVED_HOLD_WORDS : "Live updates are not reaching this page"}
-      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-      <button className="underline" onClick={reload.press} type="button">
-        Reload
-      </button>
+      <Button onClick={reload.press}>Reload</Button>
     </p>
   );
 }
 
-function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
+function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const queryClient = useQueryClient();
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [inboxDrawer, setInboxDrawer] = useState<"unopened" | "open" | "closed">("unopened");
@@ -667,7 +650,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const detailsIssue = parseIssuePath(location.pathname)?.key;
   const drawerState = useMarginDrawerState(detailsIssue);
   const detailsDrawer = issueFrame ? drawerState : undefined;
-  const hasMargin = routeHasMargin(location.pathname, location.search);
+  const conversationHere = useConversationHere(location.pathname, location.search);
+  const hasMargin = routeHasMargin(
+    location.pathname,
+    location.search,
+    conversationHere.tree && !issueFrame
+  );
   const marginRailShown = hasMargin && marginHidden;
   const agentColumnShown = workspace.shown && !agentColumnHidden;
   const rightRailShown = marginRailShown || (workspace.shown && agentColumnHidden);
@@ -684,14 +672,25 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             ? shellRightRailInset
             : "";
   const inboxFillsViewport = useInboxFillsViewport();
+  const phoneViewport = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
+  const threadsTab = !issueFrame && threadsTabRoute(location.pathname, conversationHere.threads);
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
+    (threadsTab && !phoneViewport) ||
     (routeIsInbox(location.pathname) && inboxFillsViewport);
-  const inboxOnPhone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY) && routeIsInbox(location.pathname);
+  const inboxOnPhone = phoneViewport && routeIsInbox(location.pathname);
   const [pageNavigation, setPageNavigation] = useState(0);
-  const holdNavigation = useCallback(() => {
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const pageMenuButton = useRef<HTMLButtonElement>(null);
+  const openedByMenu = useRef<HTMLButtonElement>(null);
+  const holdNavigation = useCallback((button: HTMLButtonElement) => {
+    pageMenuButton.current = button;
+    if (document.activeElement === menuButton.current) button.focus({ preventScroll: true });
     setPageNavigation((count) => count + 1);
-    return () => setPageNavigation((count) => count - 1);
+    return () => {
+      pageMenuButton.current = null;
+      setPageNavigation((count) => count - 1);
+    };
   }, []);
   const inboxBarOnPhone = inboxOnPhone && pageNavigation > 0;
   const inboxTightHead = useMediaQuery(INBOX_TIGHT_HEAD_QUERY) && routeIsInbox(location.pathname);
@@ -702,7 +701,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       : "px-5 pb-32"
     : fillsViewport
       ? pageInset
-      : `${pageInset} pb-32 xl:pb-6`;
+      : threadsTab
+        ? `${pageInset} pb-0`
+        : `${pageInset} pb-32 xl:pb-6`;
   const { pathname } = location;
   const replaced = useNavigationType() === NavigationType.Replace;
   useLayoutEffect(() => {
@@ -722,19 +723,23 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     if (!routeAt(pathname)?.markdown) return;
     setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
   }, [pathname]);
+  useEffect(() => {
+    setTimeout(() => void loadPanelParts().catch(() => undefined), 0);
+  }, []);
   const writePin = useAgentPinWrite({ unasked: true });
   const migrated = useRef<string | null>(null);
   useEffect(() => {
     const key = legacyPinnedAgentsKey(user.login);
     if (migrated.current === key) return;
-    const kept = window.localStorage.getItem(key);
-    if (kept === null) return;
+    if (window.localStorage.getItem(key) === null) return;
     migrated.current = key;
     void (async () => {
-      const old = legacyPinnedIds(kept);
-      for (const [at, sessionId] of old.entries()) {
-        if ((await writePin(sessionId, true)) === "failed") return;
-        window.localStorage.setItem(key, JSON.stringify(old.slice(at + 1)));
+      for (;;) {
+        const [sessionId] = legacyPinnedIds(window.localStorage.getItem(key));
+        if (sessionId === undefined) break;
+        if (!(await writePin(sessionId, true))) return;
+        const left = legacyPinnedIds(window.localStorage.getItem(key));
+        window.localStorage.setItem(key, JSON.stringify(left.filter((id) => id !== sessionId)));
       }
       window.localStorage.removeItem(key);
     })();
@@ -752,6 +757,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     initialFocusRef: closeButtonRef,
     onClose: () => setNavigationOpen(false),
     open: navigationOpen && (isCompactViewport || issueFrame),
+    restoreFocusTo: () => {
+      const opener = openedByMenu.current;
+      openedByMenu.current = null;
+      if (opener === null || opener.isConnected) return undefined;
+      return menuButton.current ?? pageMenuButton.current ?? undefined;
+    },
   });
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
@@ -768,7 +779,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
-  const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
+  const unknownRoute = conversationHere.unknownToShell;
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [
     {
@@ -899,7 +910,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     onSuccess: (_answer, signingOut) => {
       identifyBrowserUser(undefined, signingOut);
       void queryClient.resetQueries({ queryKey: ["whoami"] });
-      queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+      removeReaderReads(queryClient);
       writesOf(queryClient).signedOut(signingOut);
       signIns.signedOut(signingOut);
     },
@@ -1034,7 +1045,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     <CompactInboxBadge onInboxPage={false} />
                   </>
                 )}
-                <CompactUnreadReplies />
               </span>
             </div>
             <div className="flex shrink-0 items-center">
@@ -1048,7 +1058,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                   ref={agentSheetTrigger}
                   type="button"
                 >
-                  <span aria-hidden="true">▤</span>
+                  <span className="flex h-5 items-center">
+                    <Icon name="rows" />
+                  </span>
                 </button>
               ) : null}
               {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
@@ -1056,7 +1068,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                 aria-expanded={navigationOpen}
                 aria-label="Open navigation"
                 className={`rounded-lg px-3 py-2 text-sm font-medium ${railHoverBg}`}
-                onClick={() => setNavigationOpen(true)}
+                onClick={({ currentTarget }) => {
+                  currentTarget.focus({ preventScroll: true });
+                  openedByMenu.current = currentTarget;
+                  setNavigationOpen(true);
+                }}
+                ref={menuButton}
                 type="button"
               >
                 Menu
@@ -1149,7 +1166,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-                <ShellRoutes />
+                <PageDrawings page={mainRef}>
+                  <ShellRoutes />
+                </PageDrawings>
               </Suspense>
             </ErrorBoundary>
             {}
@@ -1183,12 +1202,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           </ErrorBoundary>
         ) : null}
         <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
-        {createOpen ? (
-          <CreateIssueDialog
-            newPage={issuePageChoice === "outline"}
-            onClose={() => setCreateOpen(false)}
-          />
-        ) : null}
+        {createOpen ? <CreateIssueDialog onClose={() => setCreateOpen(false)} /> : null}
         <LinkClickHost />
         <RefPreviewHost surface="reference-hover-card" />
         <SelectedWordsBar />
@@ -1197,7 +1211,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   );
 }
 
-function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
+function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
   const queryClient = useQueryClient();
   const login = user.login;
   useEffect(() => {
@@ -1276,7 +1290,7 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     if (!signedOut) return;
     setGitHubSnippetReader("");
-    queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+    removeReaderReads(queryClient);
   }, [queryClient, signedOut]);
   useEffect(
     () =>
@@ -1294,8 +1308,13 @@ export function AuthGate(): ReactNode {
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
+  const readsFor = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!known) return;
+    if (login !== undefined && readsFor.current !== undefined && login !== readsFor.current) {
+      removeReaderReads(queryClient);
+    }
+    readsFor.current = login;
     writesOf(queryClient).signedIn(login);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);

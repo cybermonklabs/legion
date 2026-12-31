@@ -15,6 +15,7 @@ import (
 type holdObservation struct {
 	present    bool
 	generation int64
+	phase      string
 }
 
 func readHold(ctx context.Context, req Request, deps dependencies) (holdObservation, *Reason) {
@@ -53,6 +54,9 @@ func readHold(ctx context.Context, req Request, deps dependencies) (holdObservat
 		absent, err := natsholdwire.DecodeNoRow(raw)
 		if err != nil || absent.Error != "no_row" || absent.HoldRead == nil || *absent.HoldRead {
 			return refuse(ReasonHoldUnreadable, "broker no_row does not explicitly disable hold reads")
+		}
+		if req.HoldID != "" {
+			return refuse(ReasonHoldInactive, "the caller's hold does not stand: the broker has no hold row")
 		}
 		return holdObservation{}, nil
 	}
@@ -93,11 +97,14 @@ func readHold(ctx context.Context, req Request, deps dependencies) (holdObservat
 		}
 	}
 	if answer.Row.Phase == "released" {
+		if req.HoldID != "" {
+			return refuse(ReasonHoldInactive, "the caller's hold does not stand: the broker's hold row is released")
+		}
 		if now.Sub(updated) < time.Minute {
 			return refuse(ReasonHoldRecentRelease, "broker hold was released less than one database minute before its read")
 		}
 	} else if answer.HoldID == "" || req.HoldID == "" || answer.HoldID != req.HoldID {
 		return refuse(ReasonHoldActive, "broker hold is active for another caller")
 	}
-	return holdObservation{present: true, generation: answer.Gen}, nil
+	return holdObservation{present: true, generation: answer.Gen, phase: answer.Row.Phase}, nil
 }

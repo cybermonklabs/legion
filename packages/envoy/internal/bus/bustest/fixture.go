@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -47,6 +49,17 @@ func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 		}
 	}
 	return fmt.Errorf("topology does not declare %s", topology.PrivateProjectsBucket)
+}
+
+func MarkPrivateProjectsSynced(js natsgo.JetStreamContext) error {
+	kv, err := js.KeyValue(topology.PrivateProjectsBucket)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", topology.PrivateProjectsBucket, err)
+	}
+	if _, err := kv.Put(bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
+		return fmt.Errorf("put %s in %s: %w", bus.PrivateProjectsSyncedKey, topology.PrivateProjectsBucket, err)
+	}
+	return nil
 }
 
 func ProvisionCIEvidence(js natsgo.JetStreamContext, replicas int) error {
@@ -100,9 +113,18 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 	} else if !errors.Is(err, natsgo.ErrStreamNotFound) {
 		return fmt.Errorf("read %s: %w", MarkerStream, err)
 	}
-	for _, bucket := range bus.CopiedBuckets() {
-		if err := open(ctx, conn, js, bucket, replicas); err != nil {
-			return fmt.Errorf("create %s: %w", bucket, err)
+	buckets := bus.CopiedBuckets()
+	errs := make([]error, len(buckets))
+	var workers sync.WaitGroup
+	for i, bucket := range buckets {
+		workers.Go(func() {
+			errs[i] = open(ctx, conn, js, bucket, replicas)
+		})
+	}
+	workers.Wait()
+	for i, err := range errs {
+		if err != nil {
+			return fmt.Errorf("create %s: %w", buckets[i], err)
 		}
 	}
 	if _, err := js.AddStream(&natsgo.StreamConfig{Name: MarkerStream, Subjects: []string{markerSubject}, Storage: natsgo.MemoryStorage}); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {

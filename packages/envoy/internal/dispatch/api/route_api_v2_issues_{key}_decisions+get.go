@@ -2,13 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  s.declaredRead("GET /api/v1/issues/{key}/decisions"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/decisions"),
 		Description: "The issue's decisions, read from the store as GET /api/v1/issues/{key}/decisions answers its " +
 			"decisions member: each live `decision` block node of any of its documents and each answered ask the issue " +
 			"asked, in the order of that read's entries, with its block, ref and text, its text_sha256 (a decision's " +
@@ -21,10 +23,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"A retired document stands again if it has a version newer than its latest retirement, or a content-changing update or checkpoint above its retirement's update mark. " +
 			"include=open_questions adds open_questions beside them, its open asks whose " +
 			"block is in its spec, oldest first, each as GET /api/v2/asks answers it. 404 ISSUE_NOT_FOUND.",
-		Handler:  s.listIssueDecisionsV2,
-		Resource: "decisions", Kind: kindCollection, Key: "{block_id}",
-		Query:    issueDecisionsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: issueDecisionsV2{}},
-		Refusals: documentRefusals(listRefusals(issueMissingRefusal)...),
+		Handler:  (&server{Server: s}).listIssueDecisionsV2,
+		Resource: "decisions", Kind: core.KindCollectionForAPI, Key: "{block_id}",
+		Query:       issueDecisionsV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueDecisionsV2{}},
+		Refusals:    core.DocumentRefusals(core.ListRefusals(core.IssueMissingRefusal)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

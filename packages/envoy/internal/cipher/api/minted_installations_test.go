@@ -49,6 +49,7 @@ func newMintedServer(t *testing.T) *profileServer {
 // If this test fails because it is brittle, delete it.
 func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIs400TargetRepositoriesRefused(t *testing.T) {
 	t.Parallel()
+	served := time.Now().Add(50*time.Minute - secrets.MintedTokenMargin)
 	s := newMintedServer(t)
 	status, reply, body := s.askTargeted(t, "TOKENS_READ", "https://github.com/ada/proofs")
 	if status != http.StatusBadRequest || reply.Code != "TARGET_REPOSITORIES_REFUSED" || !strings.Contains(reply.Error, "--target ada") {
@@ -63,12 +64,21 @@ func TestATargetNamingRepositoriesOfAMintedInstallationsProfileIs400TargetReposi
 	if status != http.StatusOK || created.GrantID == nil {
 		t.Fatalf("POST /v1/requests for TOKENS_READ --target ada = %d %s; want an automatic grant", status, body)
 	}
+	grantEnd := s.grantEnd(t, *created.GrantID)
 	status, body = s.values(t, *created.GrantID, nil)
 	var released struct {
-		Values map[string]string `json:"values"`
+		Values         map[string]string    `json:"values"`
+		ExpiresAt      *time.Time           `json:"expires_at"`
+		ValueExpiresAt map[string]time.Time `json:"value_expires_at"`
 	}
 	if err := json.Unmarshal(body, &released); err != nil || status != http.StatusOK || released.Values["TOKENS_READ"] != "ghs_stored_ada" {
 		t.Fatalf("POST values = %d %s; want ada's stored token", status, body)
+	}
+	if end, named := released.ValueExpiresAt["TOKENS_READ"]; len(released.ValueExpiresAt) != 1 || !named || end.After(served.Add(time.Minute)) || end.Before(served.Add(-time.Second)) {
+		t.Errorf("value_expires_at = %v, want the end of the stored token's serving, about %s, under TOKENS_READ alone", released.ValueExpiresAt, served)
+	}
+	if !sameEnd(released.ExpiresAt, grantEnd) {
+		t.Errorf("expires_at = %v, want the grant's own end, %v", released.ExpiresAt, grantEnd)
 	}
 }
 

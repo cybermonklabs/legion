@@ -1,6 +1,6 @@
 # Native GitHub cost receipts
 
-`githubrate.ReadNativeCost` is the one reader of the receipts that Dispatch and the daemon emit.
+`githubreceipts.ReadNativeCost` (`packages/envoy/githubreceipts`) is the one reader of the receipts that Dispatch and the daemon emit.
 `cmd/github-native-cost` only parses its flag, calls that reader, writes its JSON and returns its exit status.
 There is no second accumulator in the command or in the daemon.
 
@@ -22,7 +22,7 @@ Its verdict is `PASS`/exit 0, `FAIL`/exit 3, or `UNKNOWN`/exit 4.
 An unreadable or malformed evidence file returns an `UNKNOWN` JSON result, not an empty success.
 Invalid command-line arguments exit 2.
 
-The shared fixture manifests are `testdata/native/pass.json`, `testdata/native/fail.json` and `testdata/native/unknown.json`, relative to this package.
+The shared fixture manifests are `testdata/native/pass.json`, `testdata/native/fail.json` and `testdata/native/unknown.json`, relative to `packages/envoy/githubreceipts`.
 Their paths resolve relative to each manifest, not the command's working directory.
 Run the command on each manifest to exercise all three result statuses.
 These fixtures use invented inputs and are not production evidence or an approval.
@@ -137,6 +137,8 @@ Reading-only historical inputs remain `UNKNOWN`.
 Dispatch opens one stream before constructing its installation-sending clients.
 The daemon opens one stream before its owned token manager sends, and uses that stream through the process-wide REST transport.
 Both emit JSON records to stderr in production without an opt-in setting.
+Dispatch sends its receipt records through the same bounded diagnostic queue as its other request-time diagnostics, without counting them as access lines.
+A full queue can drop a receipt, so a blocked log pipe does not hold a GitHub request or the receipt mutex.
 The daemon's `githubrest` GraphQL path and Dispatch's `Client.GraphQL` both pass the body already read to the shared pricing hook.
 The token-command viewer lookup (`tokencommand.viewerLogin`) has no pricing hook and is recorded unpriced; it supplies no hidden charge.
 The conflict-merge account query requests `rateLimit{cost}` in its existing request.
@@ -145,6 +147,9 @@ No extra GitHub read supplies a price.
 The stream keeps only its sequence and number of open attempts, not an in-memory history.
 It emits an `open`, each attempt and its terminal records, a checkpoint every minute, and a `close` at orderly shutdown, after which no client on the counter sends without a receipt, but for the daemon exception under Independent membership.
 A failed receipt write still consumes its sequence, so a later record exposes the loss.
+A queue drop also consumes its sequence; a gap or missing closing coverage makes the reader's verdict `UNKNOWN`.
+Dispatch emits the stream's close before draining its diagnostic queue, but a full queue, a write failure or a forced exit can still lose that record.
+An attempt still open at close stays unfinished in that stream; a later answer or price emits no receipt.
 An abrupt exit can leave no close; retain the first checkpoint after the interval end to establish closing coverage for a process that is still running.
 An unfinished attempt cannot become a zero merely because the process stopped.
 
@@ -158,7 +163,12 @@ Every record has these fields:
 | `kind` | Event kind from the table below |
 | `at` | Event time, with the distinct meanings below |
 
-Production JSON logging also adds `time`, `level` and `msg`; these fields do not affect the calculation.
+The log handler that writes a record adds its own envelope: slog's JSON handler adds `time`, `level` and `msg`, and `logging.NewCloudHandler` adds `time`, `severity` and `message`.
+The reader takes either envelope, and neither affects the calculation.
+`time`, `level` and `msg` are each optional: a `time` that is present must be an RFC 3339 string, a `level` a string, and a `msg` exactly `github_native_cost_receipt`.
+A record with `severity` or `message` needs the whole Cloud envelope: a `time` in UTC, a `severity` of `DEBUG`, `INFO`, `WARNING` or `ERROR`, a `message` that is exactly `github_native_cost_receipt`, and neither `level` nor `msg`.
+The receipt schema holds a record to the same envelope rules, but the two can differ on a time spelled as neither handler writes it, such as a leap second or a comma before the fraction.
+The reader also refuses a record that names a member twice, which JSON Schema cannot express.
 A build with no source revision can emit receipts but cannot prove a manifest's deployed revision.
 Release binaries pass their stamped source commit; a clean unstamped checkout can use Go's VCS revision.
 A dirty unstamped build names no revision.
@@ -227,13 +237,14 @@ A crossing range whose lower amount fits but upper amount exceeds the budget is 
 
 ## Shared controls
 
-`testdata/native/complete.jsonl` contains a REST request, a seven-point GraphQL answer, another caller's eleven-point answer, an explicit zero price and a quiet second process.
+The fixtures are in `packages/envoy/githubreceipts/testdata/native`.
+`complete.jsonl` contains a REST request, a seven-point GraphQL answer, another caller's eleven-point answer, an explicit zero price and a quiet second process.
 `membership.json` independently lists both executions.
 `pass.json` and `fail.json` differ only in the fixed GraphQL budget.
 `incomplete.jsonl` retains an unpriced answer and omits the membership-listed quiet process; `unknown.json` cannot pass.
 `old-reading.jsonl` remains incomplete native evidence.
 
-The package's grouped native tests derive missing-answer, timeout, unpriced, unfinished, unknown-installation, absent-participant, missing-close, sequence, reset-drift, join/leave, restart and boundary cases from this one fixture set.
+The grouped native tests of `packages/envoy/githubreceipts` derive missing-answer, timeout, unpriced, unfinished, unknown-installation, absent-participant, missing-close, sequence, reset-drift, join/leave, restart and boundary cases from this one fixture set.
 Emitter tests feed actual shared receipts to the canonical reader.
 The Dispatch smoke boots the actual server and runs the built command on its emitted stream.
 External consumers use the built canonical reader directly as documented above, preserving its JSON result and exit status.

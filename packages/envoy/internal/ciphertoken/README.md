@@ -3,6 +3,35 @@
 This package decides a caller that presents an access token the secrets broker issued (`brokertoken.go`'s package comment says how).
 Its directory also holds `revocation.qnt`, the revocation model that `tests/models/manifest.json` registers as `revocation`.
 
+Live answers are reused until the monotonic request-send time plus `min(valid_for, 6 seconds)`.
+The producer emits at most six seconds.
+`ValidFor` accepts the historical integer range 0…8 before clamping, so mixed broker copies, either rollout order and broker rollback work.
+Missing validity, negative or fractional values and values above eight admit nobody.
+
+## Listener project checks
+
+A listener opts into effective project answers with `envoy_projects=current` on introspection.
+Cipher serves that form only to its configured `listener` account.
+The scalar request puts the option in its form; the batch request puts it in the URL query.
+Without that option, the response keeps the issued `projects` form.
+
+The opted-in answer contains `issued_projects` from the verified token and an effective `projects` list, including an explicit `[]` when the last project is removed.
+`Caller.Principal()` and token-shape checks use the issued list (`Caller.NamedProjects`); authorization uses `Caller.Projects`, the effective list.
+The effective list may contain only issued projects, and a missing or null effective list beside an issued list is refused.
+An answer without `issued_projects` is read as the legacy form.
+
+A live Dispatch answer decides access.
+A stored or remembered refusal removes a project only when it is surely later than the token (`packages/envoy/ARCHITECTURE.md`, "Delegated credentials"); an earlier refusal keeps the project without a usable check time.
+Other saved verdicts keep their original question time.
+`projects_checked_at` is the oldest such time among all issued projects, including effective refusals, in Unix milliseconds.
+Only a token with no issued project or no person uses the introspection time without a project check.
+A verifier cache preserves this field unchanged.
+
+The listener writes that time, the issued projects and those among them the answer leaves out with a registration or landed role claim.
+What it does with them is in `packages/envoy/ARCHITECTURE.md`, "Invariants".
+New listeners reading an old Cipher answer wait on private mail until Cipher is upgraded; old listeners receive the old answer form from a new Cipher.
+Deploy both before enabling private-project switching.
+
 ## The revocation model
 
 `revocation.qnt` states the revocation bound: a holder of a broker answer admits a revoked token at most 10 seconds after the revocation commits.
@@ -15,7 +44,9 @@ It is a bounded Quint simulation, not an exhaustive proof.
 - One step is one second of the commit clock, the broker's and the primary database's time.
 - Each holder has a monotonic clock of its own.
   It never runs back, and at every second it reads within 1 second of the commit clock (`SKEW`), so an interval it measures may be up to 2 seconds off.
-- A holder sends an introspection, and the broker writes the answer from the primary as it stands at that second: live, holding `MAX_VALID` = 8 seconds, until the revocation commits, and not live after it.
+- A holder sends an introspection, and the broker writes the answer from the primary as it stands at that second: live until the revocation commits, and not live after it.
+  Alternating sends carry six seconds (`MAX_VALID`) or the historical eight (`MAX_ACCEPTED_VALID`).
+  Both have at most six seconds of usable lifetime.
   The answer is on its way for 1 to 4 seconds (`MAX_FLIGHT`), under the 5-second window ciphertoken gives one introspection.
 - A verifier makes one request a second.
   A request that finds no kept answer before its deadline sends an introspection and waits on it.
@@ -40,8 +71,8 @@ It is a bounded Quint simulation, not an exhaustive proof.
 
 ### How it is checked
 
-`revocation_model_test.go` runs both modules through `modelreplay.Quint` (`packages/envoy/modelreplay`).
-Each run exports as many traces as it samples, and each trace runs all 40 steps, so the exported traces are every execution the run sampled.
+`revocation_model_test.go` runs the sampled and extreme-skew modules through `modelreplay.Quint` (`packages/envoy/modelreplay`).
+Each run exports every sampled execution with all 40 steps.
 
 - `TestTheRevocationModelHoldsItsBound` runs `revocation` at seed `0x7125`, 24 samples, 24 traces and 40 steps.
   It checks `bounded` in Go on every state of every trace.
@@ -50,10 +81,11 @@ Each run exports as many traces as it samples, and each trace runs all 40 steps,
   No production holder has a reconciler, so the replay stands in for a sweep by building the verifier again.
   The traces must keep an answer that was on its way across the commit and admit a request on it after the commit.
   They must also commit a revocation after the reconciler stopped.
-- `TestAModelCountingFromTheAnswerBreaksTheBound` runs `countFromAnswer` at seed `0x7125`, 48 samples, 48 traces and 40 steps.
-  It fails unless a trace holds a witness: a verifier that admits the revoked token more than 10 seconds after the commit.
-  It replays the witness's trace for that verifier against an actual `ciphertoken.Verifier`.
-  The actual verifier must stop where the mutant keeps an answer past its send plus its validity, and refuse the request the mutant admitted late.
+- `TestAModelCountingFromTheAnswerBreaksTheBound` runs one deterministic extreme-skew schedule twice through the same transition function.
+  Both runs use a four-second flight, a clock one second ahead at arrival and one second behind later.
+  `sendFromExtremeSkew` stays within ten seconds and replays against the actual verifier.
+  `countFromAnswer` must admit eleven seconds after the commit.
+  The actual verifier must stop where that mutant keeps an answer past its send plus its usable validity, and refuse the request the mutant admitted late.
 - The manifest's `ci` and `deep` depths simulate `bounded` in `revocation`.
 
 Install the pinned Quint as [Tools](../../../../tests/models/README.md#tools) says, then run from the repository root:
@@ -68,7 +100,7 @@ go -C packages/envoy test -tags testhooks -count=1 -run '^(TestTheRevocationMode
   No TLC run checks it, so it is not exhaustive verification.
 - One token and one grant.
   It has no cache capacity, no single flight between holders, no rate limit, no broker that fails or refuses an introspection, and no answer that names no validity.
-  A live answer always holds 8 seconds, as for a token far from its expiry.
+  Live answers carry six or eight seconds; both are reused for at most six.
 - Whole seconds: one request a second, and answers that take whole seconds on their way.
 - The broker reads the primary at the moment of the send.
   A later read only shortens what a live answer covers, because its deadline stays the send plus its validity.

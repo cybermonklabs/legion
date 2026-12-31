@@ -1,5 +1,6 @@
-// Package server is the role service: it takes role sends from one NATS connection, checks each
-// against the caller that its subject names, and has a Sender serve it. It stores nothing.
+// Package server is the role service: it takes the calls about roles from one NATS connection, checks
+// each against the caller that its subject names, and answers it from the stores that it has on another
+// connection, or has a listener serve a send.
 package server
 
 import (

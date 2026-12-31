@@ -37,27 +37,22 @@ var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadI
 // paging. Only a read of the run's own address answers them (Node, interactionFrames). A run is
 // readable for one hour; then the sweep states its node gone (api's sweepGoingRequests), and every
 // read here answers it as absent.
-func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(who)}
-	readable, err := heldAccess(&args, who, graphstore.KindInteraction, "held.id", false)
+func loadInteractionNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(read.who)}
+	readable, err := heldAccess(&args, read.who, graphstore.KindInteraction, "held.id", false)
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(ctx, `
+	read.queue(graphstore.KindInteraction, `
 		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4")+readable, args...)
-	if err != nil {
-		return fmt.Errorf("load interaction nodes: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
+		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4")+readable, args, func(row pgx.CollectableRow) error {
 		node := model.GraphNode{Kind: graphstore.KindInteraction}
 		var madeBy []byte
 		var madeAt time.Time
 		var project *string
 		var words string
-		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &words); err != nil {
+		if err := row.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &words); err != nil {
 			return fmt.Errorf("scan interaction node: %w", err)
 		}
 		node.Ref = StoreRef(graphstore.KindInteraction, node.ID)
@@ -68,8 +63,9 @@ func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor,
 			return err
 		}
 		nodes[[2]string{graphstore.KindInteraction, node.ID}] = resolvedNode{GraphNode: node, text: words, wholeText: true}
-	}
-	return rows.Err()
+		return nil
+	})
+	return nil
 }
 
 // interactionWithdrawalSequence is the sequence the stream writes the withdrawal of the run whose

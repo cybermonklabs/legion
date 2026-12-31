@@ -13,15 +13,16 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -42,13 +43,13 @@ type repairRig struct {
 	duringRead func()
 }
 
-func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
+func newRepairRig(t *testing.T, change func(*nats.StreamConfig), mint ...http.HandlerFunc) *repairRig {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := envoybustest.ConnectOwningStream([]string{testnats.URL(t)}, envoybustest.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	rig := &repairRig{js: client.JS(), runs: map[int64]string{}}
 	config := ciEventsConfig(t)
 	if change != nil {
@@ -61,11 +62,15 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"id":1,"app_slug":"lanerepair-test","permissions":{"checks":"read","metadata":"read"}}`))
 	})
-	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+	mintToken := func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = fmt.Fprintf(w, `{"token":"ghs_lanerepair","expires_at":%q,"permissions":{"checks":"read","metadata":"read"}}`,
 			time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
-	})
+	}
+	if len(mint) != 0 {
+		mintToken = mint[0]
+	}
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", mintToken)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/check-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		rig.mu.Lock()
@@ -91,7 +96,7 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
 	})
 	_, key := githubtest.Key(t)
 	gh, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.lanerepair", PEM: key}, base,
-		githubapp.WithRateCounter(counter), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+		githubapp.WithRateCounter(counter), githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("new GitHub client: %v", err)
 	}
@@ -102,7 +107,7 @@ func newRepairRig(t *testing.T, change func(*nats.StreamConfig)) *repairRig {
 // ciEventsConfig gives the notification stream a test-sized byte limit.
 func ciEventsConfig(t *testing.T) nats.StreamConfig {
 	t.Helper()
-	config := bus.StreamConfig()
+	config := envoybustest.StreamConfig()
 	config.Replicas, config.MaxBytes = 1, 1<<20
 	return config
 }
@@ -117,13 +122,13 @@ type stored struct {
 // messages are the messages the notification stream holds, oldest first, from the sequence from on.
 func (r *repairRig) messages(t *testing.T, from uint64) []stored {
 	t.Helper()
-	info, err := r.js.StreamInfo(bus.Stream, testnats.MaxWait(t))
+	info, err := r.js.StreamInfo(testnatsstream.NotificationsStream, testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var held []stored
 	for seq := max(from, info.State.FirstSeq); seq <= info.State.LastSeq && info.State.Msgs > 0; seq++ {
-		msg, err := r.js.GetMsg(bus.Stream, seq, testnats.MaxWait(t))
+		msg, err := r.js.GetMsg(testnatsstream.NotificationsStream, seq, testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("read the message at %d: %v", seq, err)
 		}
@@ -143,11 +148,11 @@ func (r *repairRig) messages(t *testing.T, from uint64) []stored {
 // state is the notification stream's last sequence and its epoch (microseconds, bus.StreamEpoch).
 func (r *repairRig) state(t *testing.T) (uint64, int64) {
 	t.Helper()
-	info, err := r.js.StreamInfo(bus.Stream, testnats.MaxWait(t))
+	info, err := r.js.StreamInfo(testnatsstream.NotificationsStream, testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return info.State.LastSeq, bus.StreamEpoch(info.Created)
+	return info.State.LastSeq, envoybustest.StreamEpoch(info.Created)
 }
 
 // seed stores n messages on octo-org/octo-repo's workflow_job subject, so a boundary is no zero.
@@ -285,6 +290,58 @@ func TestTheRepairPublisherPublishesEachReadUnderItsOwnID(t *testing.T) {
 	}
 }
 
+// A token mint GitHub refuses with a 429 whose body it cut off publishes no repair answer: the
+// repair gets GitHub's rate limit, marked incomplete, and the stream is as it was, also when the
+// JSON ends early at a clean end of the transfer. The control: the whole 429 publishes one answer
+// of the token phase with GitHub's status.
+func TestTheRepairPublisherDoesNotPublishACutOffTokenRefusal(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		cutOff bool
+		framed bool
+	}{
+		{"cut off", true, false},
+		{"unfinished JSON at a clean end of the transfer", true, true},
+		{"whole", false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			body := `{"message":"Too Many Requests"}`
+			if row.framed {
+				body = `{"message":`
+			}
+			rig := newRepairRig(t, nil, func(w http.ResponseWriter, _ *http.Request) {
+				if row.cutOff && !row.framed {
+					w.Header().Set("Content-Length", strconv.Itoa(len(body)+100))
+				}
+				w.Header().Set("Retry-After", "30")
+				w.WriteHeader(http.StatusTooManyRequests)
+				fmt.Fprint(w, body)
+			})
+			rig.seed(t, 1)
+			before, _ := rig.state(t)
+			object := Object{Kind: contracts.GithubCheckRun, Repo: repairRepo, HeadSHA: repairSHA, ID: 7001}
+			acks, err := rig.publisher.Repair(testwait.Context(t), object, Fields{Reason: contracts.RepairOverdue, Need: "1"}, "ci_repair")
+			if row.cutOff {
+				if after, _ := rig.state(t); after != before || len(acks) != 0 {
+					t.Errorf("cut-off token refusal published a repair answer: sequence %d -> %d, acknowledgements %v", before, after, acks)
+				}
+				if limited, ok := githubapp.AsRateLimit(err); !ok || limited.Held || !limited.Incomplete || limited.Status != http.StatusTooManyRequests {
+					t.Fatalf("Repair error = %v, want a fresh rate limit with GitHub's 429, marked incomplete", err)
+				}
+				return
+			}
+			if err != nil || len(acks) != 1 {
+				t.Fatalf("whole token refusal = %v, %v, want one acknowledgement", acks, err)
+			}
+			messages := rig.messages(t, before+1)
+			if len(messages) != 1 || member[int](t, messages[0], "status") != http.StatusTooManyRequests ||
+				member[string](t, messages[0], "phase") != contracts.RepairPhaseToken {
+				t.Fatalf("whole token refusal published %v, want one token-phase 429", messages)
+			}
+		})
+	}
+}
+
 // A listing is read with nothing published, then published by PublishRead with the need on each
 // message and the boundary's epoch, and only the last message carries listing_last true and the
 // listing's outcome.
@@ -379,7 +436,7 @@ func TestPublishReadRetriesTheRemainingAnswersUnderTheirIDs(t *testing.T) {
 		rig := newRepairRig(t, func(config *nats.StreamConfig) { config.MaxMsgs, config.Discard = 50, nats.DiscardNew })
 		read := listing(120)
 		type result struct {
-			acks []bus.StoredAck
+			acks []envoybustest.StoredAck
 			err  error
 		}
 		done := make(chan result, 1)

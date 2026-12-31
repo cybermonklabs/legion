@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Caller: callerRule{Kind: callerSignedIn}, Sight: sightOwn,
-		Read: readNoHistory,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Sight: core.SightOwnForAPI,
+		Read: core.ReadNoHistory,
 		Description: "How much of the body of the caller's own keyed request under {key} (its Idempotency-Key) " +
 			"this Dispatch process has read so far: {received, length}, length the request's Content-Length " +
 			"(-1 for none), of the newest active body under the key, since each attempt of a write sends its body again " +
@@ -19,9 +20,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"whichever comes first, removes that body's count, even while a handler still runs. A key with no " +
 			"active body for this caller in this process answers 404 KEY_NOT_RECEIVING. A key that is not valid " +
 			"answers 400 KEY_INVALID.",
-		Handler:  s.getRequestKeyReceived,
-		Resource: "received", Kind: kindReport,
-		Shape:    routeShape{Status: http.StatusOK, Response: requestKeyReceived{}},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, requestKeyMalformedRefusal, requestKeyNotReceivingRefusal},
+		Handler:  (&server{Server: s}).getRequestKeyReceived,
+		Resource: "received", Kind: core.KindReportForAPI,
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: requestKeyReceived{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, requestKeyMalformedRefusal, requestKeyNotReceivingRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

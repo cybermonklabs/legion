@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
@@ -115,13 +116,13 @@ func (f *fixture) sendSubjectsGranted(t *testing.T, key *ecdsa.PrivateKey, token
 		},
 		Log: slog.Default(),
 	}, nil, natscallout.Request{
-		UserNkey: "UUSER", ServerID: "NSERVER", Host: "127.0.0.1", Nonce: nonce, Token: token, Sig: base64.RawURLEncoding.EncodeToString([]byte(proof)),
+		UserNkey: "UUSER", ServerID: "NSERVER", Received: time.Now(), Host: "127.0.0.1", Nonce: nonce, Token: token, Sig: base64.RawURLEncoding.EncodeToString([]byte(proof)),
 	})
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(slices.Clone(decision.Grant.Publish), func(subject string) bool {
-		return !strings.HasPrefix(subject, native.RoleServicePrefix)
+		return !strings.HasPrefix(subject, native.RoleServicePrefix+native.RoleSendVerb+".")
 	}), nil
 }
 

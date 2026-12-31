@@ -4,10 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -20,11 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The cases of the closed-child re-hold (INFRA-3570) beyond its reproduction, in the reproduction's
-// rig (closed_child_rehold_repro_test.go): the notice kept with the published key, a child moved
-// and Dispatch down at the exception, duplicate exceptions, an altered attempt count, the key's
-// lifetime, and an exception whose body is not the kept notice. Each closed-child case has an
-// ordinary notice's sibling, or names the case it is the sibling of.
+// The cases of the closed-child check notice, in the rig of closed_child_rehold_repro_test.go: the
+// notice kept with the published key, the stored notice of its publish, and a copy that an earlier
+// release queued, whose child moved, whose Dispatch reads fail, or whose 72 hours ended.
 
 var errClosedReholdBoardDown = errors.New("the Dispatch board does not answer")
 
@@ -63,26 +60,44 @@ func (r closedReholdRig) offerOrdinary(t *testing.T) record.Notice {
 	return notice
 }
 
-// exceptAs hands the outbox the exception of the publish sent, as except does, with summary and
-// payload in place of what the publish carried: a sender's altered copy of them.
-func (r closedReholdRig) exceptAs(t *testing.T, sent outboxPublish, summary string, payload any) {
+// queueCopy queues copy n of the closed-child check notice sent, as the earlier release that made such
+// copies wrote it: with the original row's proof, created_at and refusals, and in one transaction
+// with the mark of the copy it was made from, whose stored form is spelled out here. It answers the
+// copy's row.
+func (r closedReholdRig) queueCopy(t *testing.T, sent outboxPublish, n int) int64 {
 	t.Helper()
-	report := laneReport{"evt-altered", "delivery_failed", sent.topic, summary, payload, sent.key, "ses_live"}
-	if err := r.runner.rehold(context.Background(), report.envelope(t)); err != nil {
-		t.Fatalf("handle the altered exception of the publish under %s: %v", sent.key, err)
+	original, createdAt, refusals, ok := record.ParseOutboxKey(sent.key)
+	if !ok {
+		t.Fatalf("UNKNOWN: the key %q names no outbox row to copy", sent.key)
 	}
+	row := mustOutboxRow(t, closedReholdChild, record.ClosedChildCheckNotice{Notice: record.Notice{Kind: record.ClosedCheckFailedNotice,
+		Role: claim.RoleArchitect, Reason: closedReholdReason, Resends: n, ResendOf: original}, Proof: closedReholdProof}, time.Now())
+	row.CreatedAt, row.Refusals = createdAt, refusals
+	var id int64
+	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ('envoy-exception', $1)`,
+			fmt.Sprintf("legion-outbox:%d#%d", original, n-1)); err != nil {
+			return err
+		}
+		var err error
+		id, err = r.records.EnqueueID(ctx, tx, row)
+		return err
+	}); err != nil {
+		t.Fatalf("queue copy %d of row %d: %v", n, original, err)
+	}
+	return id
 }
 
-// attempt hands the outbox the exception of the publish sent as attempt n of it: the notice the
-// publish carried, counted as n copies.
-func (r closedReholdRig) attempt(t *testing.T, sent outboxPublish, n int) {
+// counted answers the publish sent as its copy n was published: the same notice, counted as n copies.
+func counted(t *testing.T, sent outboxPublish, n int) outboxPublish {
 	t.Helper()
 	notice, ok := sent.payload.(record.Notice)
 	if !ok {
-		t.Fatalf("UNKNOWN: the publish under %s carried %+v, not a notice, so no attempt of it can be named", sent.key, sent.payload)
+		t.Fatalf("UNKNOWN: the publish under %s carried %+v, not a notice, so no copy of it can be named", sent.key, sent.payload)
 	}
 	notice.Resends = n
-	r.exceptAs(t, sent, sent.message, notice)
+	sent.payload = notice
+	return sent
 }
 
 // closedCopies returns the closed-child check notices the outbox queues, and fails on any other notice.
@@ -97,29 +112,6 @@ func (r closedReholdRig) closedCopies(t *testing.T) []record.ClosedChildCheckNot
 		copies = append(copies, copied)
 	}
 	return copies
-}
-
-// ordinaryCopies returns the plain notices the outbox queues, and fails on any other notice.
-func (r closedReholdRig) ordinaryCopies(t *testing.T) []record.Notice {
-	t.Helper()
-	copies := []record.Notice{}
-	for _, queued := range r.queued(t) {
-		copied, ok := queued.(record.Notice)
-		if !ok {
-			t.Fatalf("the outbox queues %+v beside the plain notices; want those alone", queued)
-		}
-		copies = append(copies, copied)
-	}
-	return copies
-}
-
-// resendsOf returns the count of copies each closed-child copy names, in the order they were queued.
-func resendsOf(copies []record.ClosedChildCheckNotice) []int {
-	counts := []int{}
-	for _, copied := range copies {
-		counts = append(counts, copied.Resends)
-	}
-	return counts
 }
 
 // keptNotice reads the notice kept with the published key, "" for a key kept with none. It fails
@@ -241,60 +233,102 @@ func TestAnOrdinaryNoticeOfTheClosedChildKeepsItsKeyBeforeItsPublish(t *testing.
 	}
 }
 
-// TestTheCopyCarriesTheOfferedProofWhileDispatchIsDownAndTheChildMoved: the exception is handled from
-// the daemon's own store alone. With Dispatch down and the child moved under another parent after
-// the publish, the copy is queued with the proof as it was offered, its parent, parent task and tree
-// included, under the original row's key: nothing is read again from Dispatch or from the child's
-// ancestry as it stands now.
-func TestTheCopyCarriesTheOfferedProofWhileDispatchIsDownAndTheChildMoved(t *testing.T) {
+// TestAStoredNoticeEndsAClosedChildCheckNoticeOnlyAsItsKeyKeepsIt: a stored notice is about the
+// daemon's own closed-child check notice only where it carries the notice kept with its key, for the
+// issue kept with it. It is read from the daemon's own store alone: Dispatch is down and the child has
+// moved under another parent since the publish. The notice as it was published is the control.
+func TestAStoredNoticeEndsAClosedChildCheckNoticeOnlyAsItsKeyKeepsIt(t *testing.T) {
 	t.Parallel()
 	rig := newClosedReholdRig(t)
 	notice := rig.offer(t)
 	sent := rig.publishOnce(t, 1)
+	original, _, _, _ := record.ParseOutboxKey(sent.key)
+	if rig.keptNotice(t, sent.key) == "" {
+		t.Fatalf("UNKNOWN: the key %s is kept with no notice, so no body can differ from it", sent.key)
+	}
 	rig.moveChild(t)
 	rig.runner.dispatch = closedReholdDownBoard{rig.runner.dispatch.(*closedReholdBoard)}
-	rig.except(t, sent)
-	original, _, _, _ := record.ParseOutboxKey(sent.key)
-	copies := rig.closedCopies(t)
-	if len(copies) != 1 || copies[0].Proof != closedReholdProof || copies[0].Reason != notice.Reason ||
-		copies[0].Resends != 1 || copies[0].ResendOf != original {
-		t.Fatalf("with Dispatch down and the child moved the exception queued %+v; want one copy of row %d with the offered proof %+v. The outbox log:\n%s",
-			copies, original, closedReholdProof, rig.logs.String())
+	otherReason := notice
+	otherReason.Reason = "Dispatch recorded failure of another check."
+	ownProof := map[string]any{"kind": notice.Kind, "role": notice.Role, "reason": notice.Reason,
+		"closed_child": map[string]any{"parent": "LEGION-9", "parent_task": "other", "tree": "LEGION-9", "generation": 1,
+			"close_event": 31, "close_seq": 2, "result_event": 32, "result_seq": 3, "result_id": closedReholdResult}}
+	for i, tc := range []struct {
+		name string
+		edit func(*outboxPublish)
+		ends bool
+	}{
+		{"another reason", func(sent *outboxPublish) { sent.payload = otherReason }, false},
+		{"a proof of its own", func(sent *outboxPublish) { sent.payload = ownProof }, false},
+		{"a summary of another issue", func(sent *outboxPublish) {
+			sent.message = strings.Replace(sent.message, closedReholdChild, "LEGION-9", 1)
+		}, false},
+		{"a key that names no time", func(sent *outboxPublish) { sent.key = fmt.Sprintf("legion-outbox:%d", original) }, false},
+		{"the notice as it was published", func(*outboxPublish) {}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			altered := sent
+			tc.edit(&altered)
+			if ended := endsForItsStoredNotice(t, rig.runner, fmt.Sprintf("a-stored-notice-%d", i), expiryOf(t, altered)); ended != tc.ends {
+				t.Fatalf("the stored notice ended the closed-child check notice = %t, want %t", ended, tc.ends)
+			}
+		})
 	}
 }
 
-// TestAnOrdinaryNoticeIsQueuedAgainWhileDispatchIsDownAndTheChildMoved is the sibling of the test
-// above: the same exception of an ordinary notice, with Dispatch down and the child moved, is
-// queued again, which shows neither stops the exception path.
-func TestAnOrdinaryNoticeIsQueuedAgainWhileDispatchIsDownAndTheChildMoved(t *testing.T) {
+// TestAStoredNoticeEndsOnlyACopyOfAClosedChildCheckNoticeThatWasQueued: the count of copies that a
+// stored notice names is one the daemon queued only where the mark of that copy is there. With one
+// copy queued, the original and that copy end, and a count that skips ahead, one past the most copies
+// a notice had and one below zero end nothing. Before the copy, its count ends nothing either.
+func TestAStoredNoticeEndsOnlyACopyOfAClosedChildCheckNoticeThatWasQueued(t *testing.T) {
 	t.Parallel()
 	rig := newClosedReholdRig(t)
-	notice := rig.offerOrdinary(t)
+	rig.offer(t)
 	sent := rig.publishOnce(t, 1)
-	rig.moveChild(t)
-	rig.runner.dispatch = closedReholdDownBoard{rig.runner.dispatch.(*closedReholdBoard)}
-	rig.except(t, sent)
-	original, _, _, _ := record.ParseOutboxKey(sent.key)
-	if copies := rig.ordinaryCopies(t); len(copies) != 1 || copies[0].Kind != notice.Kind || copies[0].Resends != 1 || copies[0].ResendOf != original {
-		t.Fatalf("with Dispatch down and the child moved the exception queued %+v; want one copy of row %d", copies, original)
+	if endsForItsStoredNotice(t, rig.runner, "before-the-copy", expiryOf(t, counted(t, sent, 1))) {
+		t.Fatal("a stored notice counted as the first copy ended a notice before that copy was queued, want none")
+	}
+	rig.queueCopy(t, sent, 1)
+	for _, tc := range []struct {
+		count int
+		ends  bool
+	}{{0, true}, {1, true}, {2, false}, {9, false}, {-1, false}} {
+		if ended := endsForItsStoredNotice(t, rig.runner, fmt.Sprintf("counted-%d", tc.count), expiryOf(t, counted(t, sent, tc.count))); ended != tc.ends {
+			t.Errorf("a stored notice counted as %d copies ended a notice = %t after the first copy, want %t", tc.count, ended, tc.ends)
+		}
+	}
+}
+
+// TestAStoredNoticeEndsAClosedChildCheckNoticeWithinItsKeysLifetime: the key is kept with its notice
+// for 7 days from the last publish, so a stored notice 167 hours after it ends the notice, and one 169
+// hours after it ends nothing.
+func TestAStoredNoticeEndsAClosedChildCheckNoticeWithinItsKeysLifetime(t *testing.T) {
+	t.Parallel()
+	for age, ends := range map[time.Duration]bool{167 * time.Hour: true, 169 * time.Hour: false} {
+		t.Run(age.String(), func(t *testing.T) {
+			t.Parallel()
+			rig := newClosedReholdRig(t)
+			rig.offer(t)
+			sent := rig.publishOnce(t, 1)
+			rig.ageKey(t, sent.key, age)
+			if ended := endsForItsStoredNotice(t, rig.runner, "a-stored-notice", expiryOf(t, sent)); ended != ends {
+				t.Fatalf("a stored notice %s after the publish under %s ended the notice = %t, want %t", age, sent.key, ended, ends)
+			}
+		})
 	}
 }
 
 // TestTheCopyOfAMovedChildIsDroppedAtItsDelivery: the copy of a child moved after the publish keeps
 // the offered proof, so its delivery checks that proof as the original's would have been checked,
-// and drops it: the copy reaches no architect of the child's new place. Its sibling is the
-// reproduction, where the copy of a child that did not move is published again.
+// and drops it: the copy reaches no architect of the child's new place. Its sibling is
+// TestACopyOfAClosedChildCheckNoticeGoesOutUnderItsRowsKey, where the child did not move.
 func TestTheCopyOfAMovedChildIsDroppedAtItsDelivery(t *testing.T) {
 	t.Parallel()
 	rig := newClosedReholdRig(t)
 	rig.offer(t)
 	sent := rig.publishOnce(t, 1)
 	rig.moveChild(t)
-	rig.except(t, sent)
-	if copies := rig.closedCopies(t); len(copies) != 1 {
-		t.Fatalf("the exception queued %+v; want the one copy whose delivery this tests. The outbox log:\n%s", copies, rig.logs.String())
-	}
-	copied := rig.noticeRowID(t)
+	copied := rig.queueCopy(t, sent, 1)
 	if err := rig.runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
@@ -313,10 +347,7 @@ func TestTheClosedChildCopyWaitsOutADispatchOutageAndThenPublishes(t *testing.T)
 	rig := newClosedReholdRig(t)
 	rig.offer(t)
 	sent := rig.publishOnce(t, 1)
-	rig.except(t, sent)
-	if copies := rig.closedCopies(t); len(copies) != 1 {
-		t.Fatalf("the exception queued %+v; want the one copy whose delivery this tests. The outbox log:\n%s", copies, rig.logs.String())
-	}
+	rig.queueCopy(t, sent, 1)
 	board := rig.runner.dispatch.(*closedReholdBoard)
 	rig.runner.dispatch = closedReholdDownBoard{board}
 	if err := rig.runner.RunOnce(context.Background()); err != nil {
@@ -334,202 +365,14 @@ func TestTheClosedChildCopyWaitsOutADispatchOutageAndThenPublishes(t *testing.T)
 	}
 }
 
-// exceptRepeatedly hands the outbox the exception of the publish sent twice in turn and then twice
-// at once, as a listener that reports one failed forward more than once does.
-func (r closedReholdRig) exceptRepeatedly(t *testing.T, sent outboxPublish) {
-	t.Helper()
-	r.except(t, sent)
-	r.except(t, sent)
-	envelope := laneReport{"evt-exception", "delivery_failed", sent.topic, sent.message, sent.payload, sent.key, "ses_live"}.envelope(t)
-	var wg sync.WaitGroup
-	failed := make(chan error, 2)
-	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			failed <- r.runner.rehold(context.Background(), envelope)
-		}()
-	}
-	wg.Wait()
-	close(failed)
-	for err := range failed {
-		if err != nil {
-			t.Fatalf("handle a repeated exception of the publish under %s: %v", sent.key, err)
-		}
-	}
-}
-
-// TestASecondExceptionForOneClosedChildKeyQueuesNoSecondCopy: one failed forward reported four
-// times, twice in turn and twice at once, queues one copy of the closed-child check notice: one
-// effective notice for one attempt.
-func TestASecondExceptionForOneClosedChildKeyQueuesNoSecondCopy(t *testing.T) {
-	t.Parallel()
-	rig := newClosedReholdRig(t)
-	rig.offer(t)
-	sent := rig.publishOnce(t, 1)
-	rig.exceptRepeatedly(t, sent)
-	if copies := rig.closedCopies(t); len(copies) != 1 || copies[0].Proof != closedReholdProof || copies[0].Resends != 1 {
-		t.Fatalf("four reports of one failed forward under %s queued %+v; want one copy with the offered proof. The outbox log:\n%s",
-			sent.key, copies, rig.logs.String())
-	}
-}
-
-// TestASecondExceptionForOneOrdinaryKeyQueuesNoSecondCopy is the sibling of the test above: an
-// ordinary notice's failed forward reported four times queues one copy, and the test counts it.
-func TestASecondExceptionForOneOrdinaryKeyQueuesNoSecondCopy(t *testing.T) {
-	t.Parallel()
-	rig := newClosedReholdRig(t)
-	rig.offerOrdinary(t)
-	sent := rig.publishOnce(t, 1)
-	rig.exceptRepeatedly(t, sent)
-	if copies := rig.ordinaryCopies(t); len(copies) != 1 || copies[0].Resends != 1 {
-		t.Fatalf("four reports of one failed forward under %s queued %+v; want one copy", sent.key, copies)
-	}
-}
-
-// TestAnAlteredAttemptCountMintsNoClosedChildCopyBeyondTheMarkedOnes: the count of copies a copy
-// names comes from the copies the outbox already queued for the row, not from the count the
-// exception's payload claims. After the first copy, an exception that claims attempt 0 again, one
-// that skips ahead, one past the cap and one below zero queue nothing; the next attempts queue the
-// second and third copies, and the cap then holds at three.
-func TestAnAlteredAttemptCountMintsNoClosedChildCopyBeyondTheMarkedOnes(t *testing.T) {
-	t.Parallel()
-	rig := newClosedReholdRig(t)
-	rig.offer(t)
-	sent := rig.publishOnce(t, 1)
-	rig.attempt(t, sent, 0)
-	if got := resendsOf(rig.closedCopies(t)); !slices.Equal(got, []int{1}) {
-		t.Fatalf("the exception of the first publish queued copies counted %v; want the first copy. The outbox log:\n%s", got, rig.logs.String())
-	}
-	for _, altered := range []int{0, 2, 9, -1} {
-		func() {
-			defer func() {
-				if p := recover(); p != nil {
-					t.Fatalf("the exception that claims attempt %d of the publish under %s panicked: %v", altered, sent.key, p)
-				}
-			}()
-			rig.attempt(t, sent, altered)
-		}()
-		if got := resendsOf(rig.closedCopies(t)); !slices.Equal(got, []int{1}) {
-			t.Fatalf("an exception that claims attempt %d after the first copy left copies counted %v; want the first copy alone", altered, got)
-		}
-	}
-	for _, next := range []int{1, 2, 3, 3} {
-		rig.attempt(t, sent, next)
-	}
-	if got := resendsOf(rig.closedCopies(t)); !slices.Equal(got, []int{1, 2, 3}) {
-		t.Fatalf("the next attempts after the first copy left copies counted %v; want the three copies of the cap and no more. The outbox log:\n%s",
-			got, rig.logs.String())
-	}
-}
-
-// TestARepeatedAttemptCountOfAnOrdinaryNoticeMintsNoSecondCopy is the sibling of the test above: an
-// ordinary notice's attempt reported again queues no second copy of it, and its next attempt queues
-// the next copy, which shows the test sees each copy the exception path queues.
-func TestARepeatedAttemptCountOfAnOrdinaryNoticeMintsNoSecondCopy(t *testing.T) {
-	t.Parallel()
-	rig := newClosedReholdRig(t)
-	rig.offerOrdinary(t)
-	sent := rig.publishOnce(t, 1)
-	for _, n := range []int{0, 0, 1} {
-		rig.attempt(t, sent, n)
-	}
-	counts := []int{}
-	for _, copied := range rig.ordinaryCopies(t) {
-		counts = append(counts, copied.Resends)
-	}
-	if !slices.Equal(counts, []int{1, 2}) {
-		t.Fatalf("attempts 0, 0 and 1 of the ordinary notice left copies counted %v; want the first and the second copy", counts)
-	}
-}
-
-// TestANegativeAttemptCountOfAnOrdinaryNoticeQueuesNoCopy: an exception whose payload claims attempt
-// -1 of an ordinary notice queues nothing, and the exception path does not panic on it: the count
-// indexes the re-hold delays.
-func TestANegativeAttemptCountOfAnOrdinaryNoticeQueuesNoCopy(t *testing.T) {
-	t.Parallel()
-	rig := newClosedReholdRig(t)
-	rig.offerOrdinary(t)
-	sent := rig.publishOnce(t, 1)
-	func() {
-		defer func() {
-			if p := recover(); p != nil {
-				t.Fatalf("the exception that claims attempt -1 of the publish under %s panicked: %v", sent.key, p)
-			}
-		}()
-		rig.attempt(t, sent, -1)
-	}()
-	if copies := rig.ordinaryCopies(t); len(copies) != 0 {
-		t.Fatalf("the exception that claims attempt -1 queued %+v; want nothing", copies)
-	}
-}
-
-// TestAClosedChildExceptionWithinTheKeysLifetimeIsHeldAgain: an exception 71 hours after the last
-// publish, within the 72 hours the key is kept, queues the copy with the offered proof.
-func TestAClosedChildExceptionWithinTheKeysLifetimeIsHeldAgain(t *testing.T) {
-	t.Parallel()
-	rig := newClosedReholdRig(t)
-	rig.offer(t)
-	sent := rig.publishOnce(t, 1)
-	rig.ageKey(t, sent.key, 71*time.Hour)
-	rig.except(t, sent)
-	if copies := rig.closedCopies(t); len(copies) != 1 || copies[0].Proof != closedReholdProof {
-		t.Fatalf("an exception 71 hours after the publish under %s queued %+v; want the one copy with the offered proof", sent.key, copies)
-	}
-}
-
-// TestAClosedChildExceptionPastTheKeysLifetimeQueuesNoCopy is the sibling of the test above: an
-// exception 73 hours after the last publish, past the key's lifetime, queues nothing.
-func TestAClosedChildExceptionPastTheKeysLifetimeQueuesNoCopy(t *testing.T) {
-	t.Parallel()
-	rig := newClosedReholdRig(t)
-	rig.offer(t)
-	sent := rig.publishOnce(t, 1)
-	rig.ageKey(t, sent.key, 73*time.Hour)
-	rig.except(t, sent)
-	if copies := rig.closedCopies(t); len(copies) != 0 {
-		t.Fatalf("an exception 73 hours after the publish under %s queued %+v; want nothing past the key's lifetime", sent.key, copies)
-	}
-}
-
-// TestAnExceptionWhoseBodyDiffersFromTheKeptNoticeQueuesNoCopy: the exception is the daemon's own
-// only where it carries the notice kept with its key for the issue kept with it. Under the kept key,
-// an exception with another reason, one that carries a proof of its own, and one whose summary names
-// another issue queue nothing; the exception as Envoy sent it then queues the copy with the kept
-// proof, which shows the test sees a copy.
-func TestAnExceptionWhoseBodyDiffersFromTheKeptNoticeQueuesNoCopy(t *testing.T) {
-	t.Parallel()
-	rig := newClosedReholdRig(t)
-	notice := rig.offer(t)
-	sent := rig.publishOnce(t, 1)
-	if rig.keptNotice(t, sent.key) == "" {
-		t.Fatalf("UNKNOWN: the key %s is kept with no notice, so no body can differ from it", sent.key)
-	}
-	altered := notice
-	altered.Reason = "Dispatch recorded failure of another check."
-	rig.exceptAs(t, sent, sent.message, altered)
-	rig.exceptAs(t, sent, sent.message, map[string]any{"kind": notice.Kind, "role": notice.Role, "reason": notice.Reason,
-		"closed_child": map[string]any{"parent": "LEGION-9", "parent_task": "other", "tree": "LEGION-9", "generation": 1,
-			"close_event": 31, "close_seq": 2, "result_event": 32, "result_seq": 3, "result_id": closedReholdResult}})
-	rig.exceptAs(t, sent, strings.Replace(sent.message, closedReholdChild, "LEGION-9", 1), sent.payload)
-	if copies := rig.closedCopies(t); len(copies) != 0 {
-		t.Fatalf("exceptions under %s whose body is not the kept notice queued %+v; want nothing. The outbox log:\n%s", sent.key, copies, rig.logs.String())
-	}
-	rig.except(t, sent)
-	if copies := rig.closedCopies(t); len(copies) != 1 || copies[0].Proof != closedReholdProof {
-		t.Fatalf("the exception as Envoy sent it under %s queued %+v; want the one copy with the kept proof", sent.key, copies)
-	}
-}
-
-// ageCopy moves the mark of copy n of the sent publish's row back by age, as if the exception that
-// queued the copy came that long ago: the exception path writes the mark (reholdMark of the count the
-// copy copies from) in the transaction that queues the copy.
+// ageCopy moves the mark of copy n of the sent publish's row back by age, as if the copy, which was
+// queued with it, was queued that long ago.
 func (r closedReholdRig) ageCopy(t *testing.T, sent outboxPublish, n int, age time.Duration) {
 	t.Helper()
 	original, _, _, _ := record.ParseOutboxKey(sent.key)
-	mark := reholdMark(record.OutboxKey(original), n-1)
+	mark := fmt.Sprintf("legion-outbox:%d#%d", original, n-1)
 	moved, err := r.pool.Exec(context.Background(), `update processed_events set processed_at = processed_at - make_interval(secs => $2)
-		where source = $3 and event_id = $1`, mark, age.Seconds(), reholdMarks)
+		where source = 'envoy-exception' and event_id = $1`, mark, age.Seconds())
 	if err != nil || moved.RowsAffected() != 1 {
 		t.Fatalf("UNKNOWN: moved %d marks %s back %s (%v); want the copy's one mark, so the age tests nothing", moved.RowsAffected(), mark, age, err)
 	}
@@ -541,13 +384,9 @@ func (r closedReholdRig) strandedCopy(t *testing.T, age time.Duration) int64 {
 	t.Helper()
 	r.offer(t)
 	sent := r.publishOnce(t, 1)
-	r.except(t, sent)
-	copied := r.noticeRowID(t)
+	copied := r.queueCopy(t, sent, 1)
 	r.runner.dispatch = closedReholdDownBoard{r.runner.dispatch.(*closedReholdBoard)}
 	r.ageCopy(t, sent, 1, age)
-	if _, err := r.pool.Exec(context.Background(), `update outbox set next_at = now() where kind = 'notice'`); err != nil {
-		t.Fatalf("let the copy's wait go: %v", err)
-	}
 	if err := r.runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}
@@ -557,7 +396,7 @@ func (r closedReholdRig) strandedCopy(t *testing.T, age time.Duration) int64 {
 // TestAClosedChildCopyThatNeverReachesItsArchitectLapsesAfterItsSeventyTwoHours: a copy whose
 // delivery never succeeds, here because Dispatch never answers the reads of its proof (an ancestor
 // architect that never runs, or a holder that never answers, hold it the same way), is dropped
-// unpublished at its first attempt past 72 hours from the exception that queued it, before any read.
+// unpublished at its first attempt past 72 hours from the time it was queued, before any read.
 // So every copy ends within its 72 hours and one retry's wait, and none holds the way back of
 // 20261228153522 for ever.
 func TestAClosedChildCopyThatNeverReachesItsArchitectLapsesAfterItsSeventyTwoHours(t *testing.T) {
@@ -572,7 +411,7 @@ func TestAClosedChildCopyThatNeverReachesItsArchitectLapsesAfterItsSeventyTwoHou
 }
 
 // TestAClosedChildCopyThatNeverReachesItsArchitectStaysQueuedWithinItsSeventyTwoHours is the sibling
-// of the test above: the same copy 71 hours after the exception stays queued for its next attempt,
+// of the test above: the same copy 71 hours after it was queued stays there for its next attempt,
 // and nothing is published or dropped, which shows the test sees a copy the lifetime keeps.
 func TestAClosedChildCopyThatNeverReachesItsArchitectStaysQueuedWithinItsSeventyTwoHours(t *testing.T) {
 	t.Parallel()
