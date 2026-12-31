@@ -18,13 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const mergeBotShadowWorkflow = ".github/workflows/ci.yaml"
-
-const mergeBotStagingBranches = "automation/merge-bot/"
 
 const mergeBotShadowTail = 6 * time.Hour
 
@@ -236,7 +235,7 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 		}
 		ranked = append(ranked, mergeBotGroupPulls([]mergebot.Group{beside[i].group})...)
 	}
-	sight, err := readMergeBotBatchSight(ctx, q, viewer, repo, ranked, numbers)
+	sight, err := readMergeBotShadowSight(ctx, q, reads, viewer, repo, day, ranked, queueReads, numbers)
 	if err != nil {
 		return mergeBotShadowV2{}, err
 	}
@@ -287,7 +286,7 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 		verdict := "unknown"
 		if mergeBotRunFailed(fetched.Conclusion) {
 			run.Cause = runCause(causesByAttempt, fetched)
-			if sight.hidesTests(run.Cause.Named, run.Members) {
+			if sight.hidesTests(run) {
 				run.Cause.Tests = []string{}
 			}
 			verdict = run.Cause.Verdict
@@ -329,7 +328,7 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 	}
 	slices.SortFunc(workflowRuns, oldestRunFirst)
 	for _, fetched := range workflowRuns {
-		if fetched.HeadBranch != nil && strings.HasPrefix(*fetched.HeadBranch, mergeBotStagingBranches) {
+		if fetched.HeadBranch != nil && strings.HasPrefix(*fetched.HeadBranch, conflicts.GitHubStagingRefs) {
 			run := mergeBotRunV2Of(fetched)
 			if sight.hidesBranch(run.HeadBranch) {
 				run.HeadBranch = ""
@@ -395,7 +394,7 @@ func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBot
 			ids[i] = fmt.Sprint(run.ID)
 		}
 		failures = append(failures, mergeBotShadowFailureV2{shadowBotRanCI, fmt.Sprintf(
-			"the merge bot started %d CI runs on its staging branches (%s*) on %s: %s", len(botRuns), mergeBotStagingBranches, date, strings.Join(ids, ", "))})
+			"the merge bot started %d CI runs on its staging branches (%s*) on %s: %s", len(botRuns), conflicts.GitHubStagingRefs, date, strings.Join(ids, ", "))})
 	}
 	if end := day.Add(24 * time.Hour); now.Before(end) {
 		failures = append(failures, mergeBotShadowFailureV2{shadowDayNotOver, fmt.Sprintf(

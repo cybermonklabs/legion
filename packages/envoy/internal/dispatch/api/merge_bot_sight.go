@@ -2,7 +2,10 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -21,6 +24,7 @@ type mergeBotSight struct {
 	viewer        model.Viewer
 	hidden        map[int]bool
 	missesProject bool
+	batches       map[string]map[int]bool
 }
 
 func readMergeBotSight(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, ranked []mergebot.Member, numbers []int) (mergeBotSight, error) {
@@ -47,6 +51,58 @@ func readMergeBotBatchSight(ctx context.Context, q store.Queryer, viewer model.V
 	}
 	sight.missesProject, err = core.MissesProject(ctx, q, viewer)
 	return sight, err
+}
+
+func readMergeBotShadowSight(ctx context.Context, q store.Queryer, reads core.MergeBotShadowReads, viewer model.Viewer, repo string, day time.Time, ranked []mergebot.Member, queueReads []mergebot.QueueRead, numbers []int) (mergeBotSight, error) {
+	missesProject, err := core.MissesProject(ctx, q, viewer)
+	if err != nil {
+		return mergeBotSight{}, err
+	}
+	var batches map[string]map[int]bool
+	if missesProject {
+		before := day.Add(-24 * time.Hour)
+		groups, err := reads.DayGroups(ctx, repo, before)
+		if err != nil {
+			return mergeBotSight{}, fmt.Errorf("read the merge bot's groups of the day before: %w", err)
+		}
+		earlier, err := reads.DayQueueReads(ctx, repo, before)
+		if err != nil {
+			return mergeBotSight{}, fmt.Errorf("read the merge bot's queue reads of the day before: %w", err)
+		}
+		ranked = append(ranked, mergeBotGroupPulls(groups)...)
+		batches = mergeBotGroupBatches(slices.Concat(earlier, queueReads))
+		for _, batch := range batches {
+			numbers = slices.AppendSeq(numbers, maps.Keys(batch))
+		}
+	}
+	sight, err := readMergeBotSight(ctx, q, viewer, repo, ranked, numbers)
+	sight.missesProject, sight.batches = missesProject, batches
+	return sight, err
+}
+
+func mergeBotGroupBatches(reads []mergebot.QueueRead) map[string]map[int]bool {
+	batches := map[string]map[int]bool{}
+	for _, read := range reads {
+		entries, ends, disorder := mergebot.QueueOrder(read.Groups)
+		if disorder != "" {
+			for _, group := range read.Groups {
+				entries = append(entries, group.Entries...)
+			}
+			ends = slices.Repeat([]int{len(entries)}, len(read.Groups))
+		}
+		for i, group := range read.Groups {
+			if group.GroupSHA == "" {
+				continue
+			}
+			if batches[group.GroupSHA] == nil {
+				batches[group.GroupSHA] = map[int]bool{}
+			}
+			for _, entry := range entries[:ends[i]] {
+				batches[group.GroupSHA][entry.Number] = true
+			}
+		}
+	}
+	return batches
 }
 
 func readMergeBotJournalSight(ctx context.Context, q store.Queryer, reads core.MergeBotJournalReads, viewer model.Viewer, repo string, merges []mergebot.MergeAction) (mergeBotSight, error) {
@@ -86,11 +142,15 @@ func (s mergeBotSight) hidesInBatch(number int) bool {
 	return s.hidden[number] || number <= 0 && s.missesProject
 }
 
-func (s mergeBotSight) hidesTests(named []int, batch []mergeBotShadowMemberV2) bool {
-	if len(batch) == 0 {
+func (s mergeBotSight) hidesTests(run mergeBotShadowRunV2) bool {
+	if len(run.Members) == 0 {
 		return s.missesProject
 	}
-	return slices.ContainsFunc(named, s.hidesInBatch) || slices.ContainsFunc(batch, func(member mergeBotShadowMemberV2) bool { return s.hidesInBatch(member.Number) })
+	tested := slices.AppendSeq(slices.Clone(run.Cause.Named), maps.Keys(s.batches[run.HeadSHA]))
+	for _, member := range run.Members {
+		tested = append(tested, member.Number)
+	}
+	return slices.ContainsFunc(tested, s.hidesInBatch)
 }
 
 func (s mergeBotSight) hidesBranch(branch string) bool {
