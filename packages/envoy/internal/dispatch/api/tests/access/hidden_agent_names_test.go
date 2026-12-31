@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -267,6 +268,34 @@ func TestAHoldersOwnProjectAndOwnerCountBesideItsStoredRow(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestAnAgentIsNamedToItselfWhateverItsProjectIs(t *testing.T) {
+	t.Parallel()
+	w := newAgentWorld(t, func(*agentWorld) {})
+	holder, _ := json.Marshal(map[string]any{"kind": "session", "id": ownRowOnly, "project": apitest.SightHidden, "owner": apitest.BrokerTestPerson})
+	apitest.SeedExec(t, w.Rig.Database, "claim the issue for an agent of HIDDEN", `
+		update issues set claimed_at = now(), claimed_by = $2::text::jsonb where key = $1`, w.Seen.Issue, string(holder))
+	caller := testserver.NewBrokerCaller(t)
+	token := apitest.LiveNamedToken(caller.Jkt)
+	token.Session, token.Projects = ownRowOnly, []string{apitest.SightSeen}
+	w.Rig.Broker.Says("the-holder", token)
+	path, key := "/api/v2/issues/"+w.Seen.Issue+"/claim", uuid.NewString()
+	claimRefusalOf(t, "a claim of the agent's person", apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPut, path, map[string]any{}, apitest.BrokerTestPerson, key), "ISSUE_CLAIMED")
+	request := caller.Presenting(t, http.MethodPut, path, "the-holder", map[string]any{})
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	again := w.Rig.Serve(request)
+	if refusal := claimRefusalOf(t, "the same claim of the agent", again, "ISSUE_CLAIMED"); !apitest.Replayed(again) || refusal.Claim.Actor.ID != ownRowOnly || !strings.Contains(refusal.Error, ownRowOnly) {
+		t.Errorf("the holder repeats the request of its person: %s, want the refusal that names the holder", again.Body)
+	}
+
+	sight, err := core.ReadAgentSight(t.Context(), w.Rig.Database.Pool, model.Viewer{Sees: []string{apitest.SightSeen}, AnyPrivate: true}, []string{""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nameless := (model.Actor{Kind: "session", Project: new(apitest.SightHidden)}); !sight.HidesActor(nameless) {
+		t.Errorf("a caller that is no session is told of %+v, want it hidden", nameless)
 	}
 }
 
@@ -695,6 +724,13 @@ func TestADeliverysReasonGoesOutWhereNothingInItIsHidden(t *testing.T) {
 		`publish denied to "notifications.role.legion-{token}-tester": nats: permissions violation`,
 		`publish denied to "notifications.envoy.kept.role.legion-{token}-tester": nats: permissions violation`,
 		`publish denied to "notifications.envoy.kept.for.30.role.{project}.reviewer": nats: permissions violation`,
+		`publish denied to "notifications.role.SEEN.legion-seen-{token}-7-tester": nats: permissions violation`,
+		`publish denied to "notifications.role.legion-seen-{token}-7-tester": nats: permissions violation`,
+		`publish denied to "notifications.envoy.kept.role.SEEN.legion-seen-{token}-7-tester": nats: permissions violation`,
+		`publish denied to "notifications.envoy.kept.for.30.role.SEEN.legion-seen-{token}-7-tester": nats: permissions violation`,
+		`publish denied to "notifications.envoy.exceptions.notifications.role.SEEN.legion-seen-{token}-7-tester": nats: permissions violation`,
+		`publish denied to "notifications.envoy.exceptions.notifications.envoy.kept.role.legion-seen-{token}-7-tester": nats: permissions violation`,
+		`publish denied to "notifications.envoy.takeover.SEEN.legion-seen-{token}-7-tester.` + seenAgent + `.turn-1": nats: permissions violation`,
 	} {
 		naming := func(agent, project string) string {
 			return listener + strings.NewReplacer("{agent}", agent, "{project}", project, "{token}", strings.ToLower(project)).Replace(form)
@@ -880,6 +916,30 @@ func TestAWriteNamesARecipientOnlyToWhoMaySeeIt(t *testing.T) {
 	}
 }
 
+func TestAMessageToARoleDoesNotNameAHolderWithTheNameOfTheRole(t *testing.T) {
+	t.Parallel()
+	w := newAgentWorld(t, func(*agentWorld) {})
+	w.place(t, namesake, apitest.SightHidden)
+	w.heldBy(openRole, namesake)
+	sent := func(login, role string) string {
+		key := uuid.NewString()
+		send := func() *httptest.ResponseRecorder {
+			return apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/issues/"+w.Seen.Issue+"/messages",
+				map[string]any{"body": "Who takes it?", "target": "role:" + role, "delivery": "steer"}, login, key)
+		}
+		testserver.SettledMessageDelivery(t, w.Rig.Database, apitest.DecodeBody[model.Message](t, send()).ID, 1)
+		encoded, _ := json.Marshal(recipientsOf(t, send()))
+		return string(encoded)
+	}
+	if told := sent(apitest.SightControl, openRole); !strings.Contains(told, `"session_id":"`+namesake+`"`) {
+		t.Fatalf("a message of who sees the holder names %s, want its session %s", told, namesake)
+	}
+	shown, unheld := sent(apitest.SightOutsider, openRole), sent(apitest.SightOutsider, emptyRole)
+	if want := strings.ReplaceAll(unheld, emptyRole, openRole); shown != want {
+		t.Errorf("a message of an outsider to a role that a hidden agent of the same name holds names %s, want what a role that nobody holds reads: %s", shown, want)
+	}
+}
+
 func TestARepeatNamesTheHolderThatTheRoleHasNow(t *testing.T) {
 	t.Parallel()
 	w := newAgentWorld(t, func(*agentWorld) {})
@@ -957,9 +1017,16 @@ func TestTheStoredProjectHidesAnAgentBesideTheProjectsThatItWorkedIn(t *testing.
 func TestAnAnswerJudgesItsAgentsByTheAccessThatChoseItsRows(t *testing.T) {
 	t.Parallel()
 	hook := &apitest.AfterTheViewerRead{}
+	var offered string
 	w := newTracedAgentWorld(t, hook, func(w *agentWorld) {
 		ask := testserver.SeededID(t, w.Rig, "ask", "/api/v1/issues/"+w.Seen.Issue+"/asks", map[string]any{"question": "Which agent takes it?", "asked_of": apitest.SightControl})
 		w.mentioned(t, "session:"+secretAgent, map[string]any{"body": "Can this one?", "delivery": "steer", "ask_id": ask})
+		direct := apitest.DecodeBody[model.Message](t, apitest.PostAgentMessage(t, w.Rig.Handler, seenAgent, map[string]any{"body": "Can you take it?", "delivery": "btw"}, apitest.SightControl))
+		testserver.SettledMessageDelivery(t, w.Rig.Database, direct.ID, 1)
+		apitest.SeedExec(t, w.Rig.Database, "hand the message on to the agent of HIDDEN", `
+			update message_deliveries set session_id = $2, state = 'failed', error = $3 where message_id = $1`,
+			direct.ID, secretAgent, "session "+secretAgent+" ("+secretTitle+") does not advertise steer")
+		offered = apitest.CreateSearchIssue(t, w.Rig.Handler, apitest.SightSeen, "Zymurgy ledger totals drift each quarter", "")
 	})
 	hook.Act = func() {
 		apitest.AccessWrite(t, w.Rig.Database, "take "+apitest.SightHidden+" from the reader", func(tx pgx.Tx) error {
@@ -967,21 +1034,39 @@ func TestAnAnswerJudgesItsAgentsByTheAccessThatChoseItsRows(t *testing.T) {
 			return err
 		})
 	}
-	for _, path := range []string{"/api/v2/me/inbox", "/api/v1/inbox", "/api/v2/asks?include=thread"} {
+	type answered struct {
+		what, tells string
+		send        func() string
+		told        func(body string) []string
+	}
+	attempts := func(body string) []string { return attemptsRead(t, body) }
+	var rows []answered
+	for _, path := range []string{"/api/v2/me/inbox", "/api/v1/inbox", "/api/v2/asks?include=thread", "/api/v1/agents/" + seenAgent + "/messages", "/api/v2/agents/" + seenAgent + "/messages"} {
+		rows = append(rows, answered{"GET " + path, secretTitle, func() string { return w.read(t, apitest.SightControl, path) }, attempts})
+	}
+	key := uuid.NewString()
+	rows = append(rows, answered{"the repeat of a keyed write", secretAgent, func() string {
+		response := apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, "/api/v1/issues/"+w.Seen.Issue+"/asks", map[string]any{"question": "Should the zymurgy ledger totals round down?"}, apitest.SightControl, key)
+		if response.Code != http.StatusCreated || !strings.Contains(response.Body.String(), offered) {
+			t.Fatalf("a keyed ask: %d %s, want 201 with the offer of %s", response.Code, response.Body, offered)
+		}
+		return response.Body.String()
+	}, func(body string) []string { return []string{body} }})
+	for _, row := range rows {
 		testserver.SeedMember(t, w.Rig.Database, w.Rig.Deps, apitest.SightControl, "full", apitest.SightHidden)
-		if told := w.read(t, apitest.SightControl, path); !strings.Contains(told, secretTitle) {
-			t.Fatalf("GET %s as who sees the agent: %s, want its title", path, told)
+		if told := row.send(); !strings.Contains(told, row.tells) {
+			t.Fatalf("%s as who sees the agent: %s, want %s", row.what, told, row.tells)
 		}
 		hook.Ran.Store(false)
 		hook.Armed.Store(true)
-		during := w.read(t, apitest.SightControl, path)
+		during := row.send()
 		if !hook.Ran.Load() {
-			t.Fatalf("GET %s read no access of its caller, so none ended", path)
+			t.Fatalf("%s read no access of its caller, so none ended", row.what)
 		}
-		after := w.read(t, apitest.SightControl, path)
-		requireNamesNoSecret(t, "GET "+path+" once the access ended", strings.ReplaceAll(after, secretAgent, ""))
-		if got, want := attemptsRead(t, during), attemptsRead(t, after); len(got) == 0 || !slices.Equal(got, want) {
-			t.Errorf("GET %s with an access that ended before its rows were read:\n%s\nwant what is read after it:\n%s", path, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		after := row.send()
+		requireNamesNoSecret(t, row.what+" once the access ended", strings.ReplaceAll(after, secretAgent, ""))
+		if got, want := row.told(during), row.told(after); len(got) == 0 || !slices.Equal(got, want) || strings.Contains(after, row.tells) {
+			t.Errorf("%s with an access that ended before its rows were read:\n%s\nwant what is read after it:\n%s", row.what, strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	}
 }

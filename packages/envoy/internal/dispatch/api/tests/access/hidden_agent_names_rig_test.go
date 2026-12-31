@@ -40,6 +40,7 @@ const (
 	ownRowTitle = "granary repaint"
 	storedTitle = "orchard census"
 	workedTitle = "tannery audit"
+	namesake    = openRole
 	secretRole  = "legion-hidden-tester"
 	openRole    = "reviewer"
 	noSuchRole  = "legion-nosuch-tester"
@@ -47,7 +48,7 @@ const (
 )
 
 var agentTitles = map[string]string{secretAgent: secretTitle, seenAgent: seenTitle, unplaced: strayTitle, ownRowOnly: ownRowTitle,
-	storedApart: storedTitle, workedApart: workedTitle}
+	storedApart: storedTitle, workedApart: workedTitle, namesake: "cellar stocktake"}
 
 type agentListener struct {
 	mu        sync.Mutex
@@ -71,7 +72,7 @@ func agentOrigin(title string) map[string]any {
 
 func (l *agentListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
-	down, onLookup := l.down, l.onLookup
+	down, onLookup, interests, holders := l.down, l.onLookup, maps.Clone(l.interests), maps.Clone(l.holders)
 	l.mu.Unlock()
 	answer := func(status int, body any) {
 		w.WriteHeader(status)
@@ -101,7 +102,7 @@ func (l *agentListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(http.StatusOK, []map[string]any{record(secretAgent), record(seenAgent)})
 	case strings.HasPrefix(path, "/v1/roles/"):
 		role := strings.TrimPrefix(path, "/v1/roles/")
-		holder, held := l.holders[role]
+		holder, held := holders[role]
 		if !held {
 			answer(http.StatusNotFound, map[string]any{"error": "no holder for role " + role, "reason": "unclaimed"})
 			return
@@ -111,8 +112,8 @@ func (l *agentListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(http.StatusOK, body)
 	case path == "/v1/interests/":
 		rows := []map[string]any{}
-		for _, session := range slices.Sorted(maps.Keys(l.interests)) {
-			if topics := apitest.ListenerTopicsMatching(l.interests[session], r.URL.Query().Get("subject")); len(topics) != 0 {
+		for _, session := range slices.Sorted(maps.Keys(interests)) {
+			if topics := apitest.ListenerTopicsMatching(interests[session], r.URL.Query().Get("subject")); len(topics) != 0 {
 				rows = append(rows, map[string]any{"session_id": session, "topics": topics, "updated_at": time.Now().UnixMilli()})
 			}
 		}
@@ -141,13 +142,15 @@ func newAgentWorld(t *testing.T, whilePublic func(*agentWorld)) *agentWorld {
 
 func newTracedAgentWorld(t *testing.T, tracer pgx.QueryTracer, whilePublic func(*agentWorld)) *agentWorld {
 	t.Helper()
-	holders := map[string]string{secretRole: secretAgent, openRole: secretAgent}
-	world := &agentWorld{listener: &agentListener{holders: holders, interests: map[string][]string{}}}
+	world := &agentWorld{listener: &agentListener{
+		holders: map[string]string{secretRole: secretAgent, openRole: secretAgent}, interests: map[string][]string{},
+	}}
 	server := httptest.NewServer(world.listener)
 	testcleanup.Add(t, server.Close)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: server.URL, NoAgentPublisher: true, Tracer: tracer})
-	roles := apitest.HeldRoles{Holders: holders}
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		var roles apitest.HeldRoles
+		world.listener.set(func(l *agentListener) { roles.Holders = maps.Clone(l.holders) })
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database, RoleClaims: roles, Sessions: roles}, ids)
 	}
 	world.problemClaim = inProblemForm(t, rig, http.MethodPut, "/api/v2/issues/{key}/claim")
