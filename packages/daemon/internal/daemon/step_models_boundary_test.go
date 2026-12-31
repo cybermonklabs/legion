@@ -10,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -239,12 +242,42 @@ func checkAgentEndedStepModelCounts(t *testing.T, modelTotals bool, tc stepModel
 	}
 
 	client := typedPlanDispatchClient(t, board.cfg)
-	report := writeModelCountPlan(t, client, issue.Key, "ses-model-counts")
+	runner := &outbox{dispatch: client}
+	publish := func(row record.StepRecord) {
+		t.Helper()
+		if err := runner.publishStepRecord(ctx, record.OutboxRow{Issue: issue.Key, Kind: record.OutboxKindStepRecord}, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writes := func() []record.StepRecord {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		rows, err := pool.Query(ctx, `select payload from outbox where issue = $1 and kind = 'step_record' and payload->>'id' = $2 order by id`, issue.Key, run.Kept.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var writes []record.StepRecord
+		for rows.Next() {
+			var write record.StepRecord
+			if err := rows.Scan(&write); err != nil {
+				t.Fatal(err)
+			}
+			writes = append(writes, write)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return writes
+	}
+	receipt := writeModelCountPlan(t, client, issue.Key, "ses-model-counts", run, 2, writes())
 	holdDiscovery = !modelTotals || finalRoute != ""
 	ended := make(chan error, 1)
 	go func() {
 		result, err := complete(t, ctx, pool, "complete-retained-planning", intake.HandoffComplete{Issue: issue.Key, Generation: 1,
-			Role: claim.RolePlanner, Claim: planner, Entry: run.Entry.Entry, Summary: "Planned.", HandoffRecord: report.ID, HandoffVersion: report.Version}, engine)
+			Role: claim.RolePlanner, Claim: planner, Entry: run.Entry.Entry, Summary: receipt.Summary,
+			HandoffRecord: receipt.HandoffID, HandoffVersion: receipt.HandoffVersion, Report: receipt.Body}, engine)
 		if err == nil && (result.Refusal != nil || result.Unspent || result.Duplicate) {
 			err = fmt.Errorf("complete retained planning: %+v", result)
 		}
@@ -272,34 +305,6 @@ func checkAgentEndedStepModelCounts(t *testing.T, modelTotals bool, tc stepModel
 		if completed := readRun(); completed.Ref != run.Ref || completed.Kept.ID != run.Kept.ID || completed.Mark != record.RunEnded {
 			t.Fatalf("stored completion = %+v, want the committed end of %s", completed, run.Kept.ID)
 		}
-	}
-	runner := &outbox{dispatch: client}
-	publish := func(row record.StepRecord) {
-		if err := runner.publishStepRecord(ctx, record.OutboxRow{Issue: issue.Key, Kind: record.OutboxKindStepRecord}, row); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writes := func() []record.StepRecord {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		rows, err := pool.Query(ctx, `select payload from outbox where issue = $1 and kind = 'step_record' and payload->>'id' = $2 order by id`, issue.Key, run.Kept.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var writes []record.StepRecord
-		for rows.Next() {
-			var write record.StepRecord
-			if err := rows.Scan(&write); err != nil {
-				t.Fatal(err)
-			}
-			writes = append(writes, write)
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatal(err)
-		}
-		return writes
 	}
 	before := writes()
 	if len(before) != 2 || before[0].StartedAt == nil || before[1].EndedAt == nil || before[1].Answers != nil {
@@ -440,7 +445,7 @@ func checkAgentEndedStepModelCounts(t *testing.T, modelTotals bool, tc stepModel
 		t.Logf("issue %s run %s generation 1 claim %s launch 2: start read 2 had 1 call, handoff committed, final read 3 kept %v, late-final sweep committed; route %s",
 			issue.Key, run.Kept.ID, planner, finalCounts, finalRoute)
 	}
-	for _, write := range before {
+	for _, write := range before[1:] {
 		publish(write)
 	}
 	step := run.Ref.Place()
@@ -567,16 +572,32 @@ func checkAgentEndedStepModelCounts(t *testing.T, modelTotals bool, tc stepModel
 	t.Logf("Dispatch published two calls to %s on %s after nonfinal reads 2 and 3 of generation 2", model, got.ID)
 }
 
-func writeModelCountPlan(t *testing.T, client *dispatch.HTTPClient, issue, session string) dispatch.Handoff {
+func writeModelCountPlan(t *testing.T, client *dispatch.HTTPClient, issue, session string, run record.Run, launch uint64, opened []record.StepRecord) report.Receipt {
 	t.Helper()
-	report, err := client.WriteHandoff(t.Context(), dispatch.HandoffWrite{
-		Issue: issue, Phase: "plan", Session: session,
-		Body: handoffReport(issue, session, "plan"), Key: "model-count-plan-" + issue,
-	})
-	if err != nil || report.ID == "" || report.Version < 1 || report.StepSession != session {
-		t.Fatalf("write the plan of %s for %s: handoff %+v, error %v", issue, session, report, err)
+	ctx := t.Context()
+	if len(opened) != 1 || opened[0].StartedAt == nil || opened[0].EndedAt != nil {
+		t.Fatalf("the planner's writes before completion = %+v, want the open start", opened)
 	}
-	return report
+	runner := &outbox{dispatch: client}
+	if err := runner.publishStepRecord(ctx, record.OutboxRow{Issue: issue, Kind: record.OutboxKindStepRecord}, opened[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	binding := uuid.NewString()
+	if err := client.BindReportLaunch(ctx, issue, run.Kept.ID, launch, report.Binding{
+		Session: session, Start: run.Ref.Starts(), BindingID: binding,
+	}); err != nil {
+		t.Fatalf("bind the planner's launch to its retained step %s: %v", run.Kept.ID, err)
+	}
+	receipt, err := client.SubmitRunReport(ctx, issue, run.Kept.ID, report.Submission{
+		Launch: launch, Session: session, BindingID: binding,
+		Facts: report.Facts{Summary: "Planned.", Body: handoffReport(issue, session, "plan")},
+	})
+	if err != nil || !receipt.ForLaunch(issue, run.Kept.ID, launch, session) || receipt.Status != report.Accepted ||
+		receipt.HandoffID == "" || receipt.HandoffVersion < 1 {
+		t.Fatalf("write the plan of %s for %s: receipt %+v, error %v", issue, session, receipt, err)
+	}
+	return receipt
 }
 
 func showBoundaryAnswers[T any](answers *[]T) string {

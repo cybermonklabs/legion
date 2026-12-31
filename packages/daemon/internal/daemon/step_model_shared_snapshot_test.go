@@ -208,7 +208,21 @@ func checkSharedStepSnapshot(t *testing.T, proveCoverage bool) {
 		t.Fatalf("open step %s has start %+v, want one call in the first snapshot of launch 2", run.Kept.ID, start)
 	}
 	client := typedPlanDispatchClient(t, board.cfg)
-	report := writeModelCountPlan(t, client, issue.Key, session)
+	writes := func() []record.StepRecord {
+		t.Helper()
+		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		rows, err := pool.Query(readCtx, `select payload from outbox where issue = $1 and kind = 'step_record' and payload->>'id' = $2 order by id`, issue.Key, run.Kept.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[record.StepRecord])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	receipt := writeModelCountPlan(t, client, issue.Key, session, run, generation, writes())
 
 	completeCall()
 	awaitCall()
@@ -236,7 +250,8 @@ func checkSharedStepSnapshot(t *testing.T, proveCoverage bool) {
 	ended := make(chan error, 1)
 	go func() {
 		ended <- applyResult(complete(t, ctx, pool, "complete-shared-snapshot-step", intake.HandoffComplete{Issue: issue.Key, Generation: 1,
-			Role: claim.RolePlanner, Claim: planner, Entry: run.Entry.Entry, Summary: "Planned.", HandoffRecord: report.ID, HandoffVersion: report.Version}, engine))
+			Role: claim.RolePlanner, Claim: planner, Entry: run.Entry.Entry, Summary: receipt.Summary,
+			HandoffRecord: receipt.HandoffID, HandoffVersion: receipt.HandoffVersion, Report: receipt.Body}, engine))
 	}()
 	endSample := testwait.Receive(t, "the handoff's sampler to capture the end boundary", samples)
 	if token := testwait.Receive(t, "the handoff to join the earlier request", joined); token != planner {
@@ -248,20 +263,6 @@ func checkSharedStepSnapshot(t *testing.T, proveCoverage bool) {
 	}
 	if err := testwait.ReceiveWithin(t, 3*time.Second, "the planning handoff to commit", "both worker frames are still queued", ended); err != nil {
 		t.Fatal(err)
-	}
-	writes := func() []record.StepRecord {
-		t.Helper()
-		readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		rows, err := pool.Query(readCtx, `select payload from outbox where issue = $1 and kind = 'step_record' and payload->>'id' = $2 order by id`, issue.Key, run.Kept.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := pgx.CollectRows(rows, pgx.RowTo[record.StepRecord])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return got
 	}
 	before := writes()
 	if len(before) != 2 || before[0].StartedAt == nil || before[1].EndedAt == nil || before[1].Answers != nil {
@@ -338,7 +339,7 @@ func checkSharedStepSnapshot(t *testing.T, proveCoverage bool) {
 
 	settled := writes()
 	runner := &outbox{dispatch: client}
-	for _, write := range settled {
+	for _, write := range settled[1:] {
 		if err := runner.publishStepRecord(ctx, record.OutboxRow{Issue: issue.Key, Kind: record.OutboxKindStepRecord}, write); err != nil {
 			t.Fatal(err)
 		}

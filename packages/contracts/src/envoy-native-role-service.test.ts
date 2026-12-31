@@ -174,6 +174,17 @@ describe("a caller's authority", () => {
     expect(() => listenerContextId("edge.a", ceiling)).toThrow();
   });
 
+  for (const row of vectors.refused_listener_contexts) {
+    test(`a listener's context id is refused: ${row.name}`, () => {
+      const projects = Array.from(
+        { length: row.generated_projects },
+        (_, i) => `PROJ${String(i).padStart(4, "0")}`
+      );
+      const ceiling = { ...row.ceiling, projects } as CanonicalScope;
+      expect(() => listenerContextId(row.identity, ceiling)).toThrow(row.refusal);
+    });
+  }
+
   test("a service's and a listener's on_behalf_of is its vector's", () => {
     for (const row of vectors.service_on_behalf_of) {
       const kind = row.kind as Parameters<typeof roleServiceOnBehalfOf>[0];

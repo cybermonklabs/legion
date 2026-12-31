@@ -204,7 +204,7 @@ async function main(): Promise<void> {
     case "agent-tokens":
       return say({
         step: "agent-tokens",
-        ...(await described(await box("GET", "/api/v1/me/agent-tokens"))),
+        ...(await described(await box("GET", "/api/v2/me/agent-tokens"))),
       });
     default:
       fail(`unknown command ${String(command)}`);
