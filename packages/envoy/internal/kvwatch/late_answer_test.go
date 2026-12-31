@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -187,7 +188,7 @@ func startPausedRead(t *testing.T, leader func(bus.KeyValue) natsgo.KeyValue) *p
 	script := scripted(kv, r.paused.step())
 	script.legacy, script.streams = leader(kv), r.streams
 	r.w = kvwatch.New("test cache", script.handle(), r.cache, kvwatch.WithAfterFunc(r.timers.afterFunc()), kvwatch.WithNow(r.now.Now),
-		kvwatch.WithScanIdleAfterFunc(r.timers.idleFunc()), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithScanIdleAfterFunc(r.timers.idleFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(r.w.Stop)
 	t.Cleanup(r.cache.letGo)
 	r.w.Start()

@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
+# gazelle:build_tags corpus
 # gazelle:build_tags testhooks
 
 workspace_sources(name = "tree")
@@ -152,6 +153,8 @@ go_library(
         "testhooks_task_progress.go",
         "tree.go",
         "typed_sources.go",
+        "upload_alike.go",
+        "upload_anchors.go",
         "upload_rebuild.go",
         "version_task_identities.go",
         "websocket.go",
@@ -243,6 +246,7 @@ _SETTLEMENT_ITEM_LIMIT = ["TestASettlementLeavesADocumentAtTheItemLimitLoadable"
 _RENDER_STORMS = [
     "TestRenderReuseARandomisedEditStorm",
     "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
+    "TestGeneratedRowInsertsReadBackAsTheLiveDocument",
 ]
 
 # keep
@@ -260,6 +264,9 @@ _EDIT_REBUILD_REFUSALS = [
     "TestAnEditsRebuildPassesARoomLoadingInAnotherProcess",
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
 ]
+
+# keep
+_ANCHOR_REFRESH_COST = ["TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone"]
 
 # keep
 _ROOM_BUS_GROUPS = {
@@ -337,12 +344,14 @@ go_test(
     size = "medium",  # keep
     timeout = "moderate",  # keep
     srcs = [
+        "accept_block_ids_test.go",
         "adapter_verdict_test.go",
         "anchor_blocks_test.go",
         "anchor_mark_flush_test.go",
         "anchor_reads_test.go",
         "anchor_refresh_test.go",
         "anchor_refreshed_ask_test.go",
+        "anchor_spelling_fill_test.go",
         "answer_parties_test.go",
         "append_author_overlays_test.go",
         "append_gate_test.go",
@@ -388,9 +397,11 @@ go_test(
         "awareness_relay_schedule_test.go",
         "awareness_relay_test.go",
         "backfill_order_test.go",
+        "batch_table_read_back_test.go",
         "block_anchor_test.go",
         "block_attribute_forms_test.go",
         "block_id_bound_test.go",
+        "block_id_corpus_test.go",
         "block_index_backlog_test.go",
         "block_index_event_log_reset_test.go",
         "block_index_fence_test.go",
@@ -423,11 +434,14 @@ go_test(
         "cold_edit_test.go",
         "commit_classification_hooks_test.go",
         "commit_classification_test.go",
+        "commit_failure_test.go",
         "compaction_backoff_test.go",
         "compaction_owner_return_test.go",
         "compaction_queue_hooks_test.go",
         "compaction_queue_test.go",
+        "compaction_rig_test.go",
         "compaction_shutdown_test.go",
+        "compaction_sweep_hooks_test.go",
         "compaction_sweep_test.go",
         "compaction_test.go",
         "composed_upload_asks_test.go",
@@ -438,6 +452,7 @@ go_test(
         "corpus_rooms_test.go",
         "created_document_event_test.go",
         "created_document_settlement_test.go",
+        "decided_suggestion_anchor_test.go",
         "decision_blocks_test.go",
         "decision_carry_test.go",
         "decision_cuts_test.go",
@@ -471,12 +486,14 @@ go_test(
         "edit_notice_spread_test.go",
         "edit_notices_loop_test.go",
         "edit_notices_test.go",
+        "edit_offsets_hooks_test.go",
         "edit_read_backs_hooks_test.go",
         "edit_rebuild_plain_test.go",
         "edit_rebuild_refusal_test.go",
         "edit_source_rule_test.go",
         "edit_stored_text_hooks_test.go",
         "edit_stored_text_test.go",
+        "edit_unchanged_rows_test.go",
         "editor_frames_replay_test.go",
         "edits_test.go",
         "emptied_task_test.go",
@@ -514,6 +531,7 @@ go_test(
         "growth_test.go",
         "guard_coverage_hooks_test.go",
         "guarded_cut_receipt_test.go",
+        "guarded_markers_hooks_test.go",
         "guarded_markers_test.go",
         "history_fold_test.go",
         "history_growth_test.go",
@@ -525,6 +543,7 @@ go_test(
         "hooks_on_test.go",
         "idle_load_test.go",
         "image_links_fit_test.go",
+        "image_links_hooks_test.go",
         "indexed_document_write_test.go",
         "insert_into_test.go",
         "insert_line_number_test.go",
@@ -543,6 +562,7 @@ go_test(
         "live_read_race_hooks_test.go",
         "live_read_race_test.go",
         "livewrite_test.go",
+        "load_fold_hooks_test.go",
         "load_fold_test.go",
         "lock_order_test.go",
         "lock_waits_test.go",
@@ -553,6 +573,7 @@ go_test(
         "margin_equivalence_fixtures_test.go",
         "margin_equivalence_flows_test.go",
         "margin_equivalence_test.go",
+        "mark_places_test.go",
         "marks_test.go",
         "markup_with_inside_span_test.go",
         "mutation_test.go",
@@ -653,6 +674,7 @@ go_test(
         "retired_restore_test.go",
         "retired_writers_test.go",
         "returning_page_sync_test.go",
+        "room_appends_hooks_test.go",
         "room_appends_test.go",
         "room_ask_fence_test.go",
         "room_ask_hooks_test.go",
@@ -702,6 +724,7 @@ go_test(
         "room_reread_test.go",
         "room_reservation_attempt_test.go",
         "room_residency_test.go",
+        "room_rig_test.go",
         "room_server_test.go",
         "room_settle_and_store_order_test.go",
         "room_signals_test.go",
@@ -745,6 +768,7 @@ go_test(
         "settlement_render_once_hooks_test.go",
         "settlement_render_once_test.go",
         "settlement_repair_test.go",
+        "settlement_stages_test.go",
         "settlement_tree_read_bench_test.go",
         "settlement_tree_read_hooks_test.go",
         "settlement_tree_read_lock_test.go",
@@ -765,6 +789,7 @@ go_test(
         "socket_end_test.go",
         "socket_log_test.go",
         "socket_record_test.go",
+        "splice_schema_hooks_test.go",
         "stale_write_page_test.go",
         "statement_bounds_test.go",
         "status_frame_page_test.go",
@@ -812,8 +837,15 @@ go_test(
         "typed_block_delete_test.go",
         "typed_block_insert_test.go",
         "unobserved_commit_test.go",
+        "upload_after_compaction_test.go",
+        "upload_alike_test.go",
         "upload_anchors_test.go",
+        "upload_block_ids_hooks_test.go",
+        "upload_block_ids_test.go",
         "upload_container_id_test.go",
+        "upload_corpus_base_test.go",
+        "upload_corpus_test.go",
+        "upload_orphans_test.go",
         "upload_rebuild_hooks_test.go",
         "upload_rebuild_plain_test.go",
         "upload_rebuild_test.go",
@@ -832,7 +864,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _ROOM_BUS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _ROOM_BUS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -845,6 +877,7 @@ go_test(
         "testdata/trailing-space/one-list.md",  # keep
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
+        "//packages/envoy/internal/dispatch/pmdoc:testdata/block-id-corpus.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],  # keep
@@ -861,7 +894,7 @@ go_test(
         "cpu:6",
         "resources:memory:384",
     ],  # keep
-    shards = 64,  # keep
+    shards = 63,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep
@@ -1075,6 +1108,21 @@ go_test_part(
         "-test.v",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_anchor_refresh_cost_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_ANCHOR_REFRESH_COST),
+        "-test.v",
+    ],
+    deadline = 60,
     shared = True,
 )
 

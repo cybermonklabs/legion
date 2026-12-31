@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -145,7 +146,7 @@ func TestARecreatedBucketsReadThatMissedARecordIsReadAgain(t *testing.T) {
 				return true, true, nil
 			}})}
 			timers, now := &pending{}, newClock()
-			options := []kvwatch.Option{kvwatch.WithNow(now.Now), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithStreamProbeInterval(0)}
+			options := []kvwatch.Option{kvwatch.WithNow(now.Now), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatchtest.WithoutStreamProbe()}
 			if first.keys != "" {
 				options = append(options, kvwatch.WithKeys(first.keys))
 			}
@@ -243,7 +244,7 @@ func TestAReadThatOverlapsARecreatedBucketsFirstReadKeepsItsWindowWrite(t *testi
 			dropFences := sync.OnceFunc(func() { close(begin.let) })
 			timers := &pending{}
 			w := kvwatch.New("test cache", old, begin, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()),
-				kvwatch.WithStreamProbeInterval(0))
+				kvwatchtest.WithoutStreamProbe())
 			t.Cleanup(w.Stop)
 			t.Cleanup(cache.letGo)
 			t.Cleanup(dropFences)

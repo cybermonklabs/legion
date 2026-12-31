@@ -122,6 +122,15 @@ const LISTED: Readonly<Record<Exclude<Envelope["source"], "agent" | "envoy">, Ou
       payload: JSON.stringify({ seq: 1, scope_kind: "app", scope_id: "5341305", callers: [] }),
     }),
   ],
+  program: [
+    "a message of a program",
+    outside("program", {
+      topic: "notifications.team.program.deploys.started",
+      dedupe_key: "publish.5d2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b",
+      payload_summary: "the deploy of example-app started",
+      payload: JSON.stringify({ app: "example-app", state: "started" }),
+    }),
+  ],
   dispatch: [
     "Dispatch's notice that a server started",
     outside("dispatch", {
@@ -251,6 +260,39 @@ describe("the words of a session's message", () => {
   });
 });
 
+describe("a program's message", () => {
+  const program = (dedupe_key: string, fields: Fields = {}) =>
+    outside("program", {
+      topic: "notifications.team.program.deploys",
+      dedupe_key,
+      payload_summary: "the deploy started",
+      ...fields,
+    });
+  const MINTED = "publish.3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b";
+
+  test.each([
+    ["Dispatch's event", dispatchMessage({}), "dispatch-7"],
+    ["GitHub's event", github(), "github.source-1"],
+    ["a session's message", mail(), "publish.0123456789abcdef0123456789abcdef"],
+    ["a daemon's notice", mail({ dedupe_key: "legion-outbox:17" }), "legion-outbox:17"],
+    [
+      "another program's message",
+      program(MINTED, { event_id: "program-2", topic: "notifications.team.program.backups" }),
+      MINTED,
+    ],
+  ])("and %s under the same key both show, in either order", (_, other, key) => {
+    const own = arrives(program(key)).identity;
+    const others = arrives(other).identity;
+    expect(afterItWasSeen(own, others)).toBe("unseen");
+    expect(afterItWasSeen(others, own)).toBe("unseen");
+  });
+
+  test("shows once however often it arrives", () => {
+    const own = arrives(program(MINTED)).identity;
+    expect(afterItWasSeen(own, arrives(program(MINTED)).identity)).toBe("handled");
+  });
+});
+
 describe("a card that today's release showed", () => {
   const upgraded = (content: string) =>
     found(
@@ -297,6 +339,10 @@ describe("a card that today's release showed", () => {
     ["a message of a session with a title", mail({ sender: { title: "Reviewer" } })],
     ["a message of a session that wants no reply", mail({ expects_reply: false })],
     ["a message of a session that calls itself github", mail({ source_session: "github" })],
+    [
+      "a message with no source that names a publisher as its session",
+      mail({ source: undefined, source_session: "slack" }),
+    ],
     ...Object.values(OUTSIDE),
     ["a GitHub event without a payload", github({ payload: undefined })],
     [

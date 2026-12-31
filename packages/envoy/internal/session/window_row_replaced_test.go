@@ -141,7 +141,7 @@ func TestTheSessionCopyKeepsAWindowRowReplacedBeforeItsDelivery(t *testing.T) {
 			waits := &kvwatchtest.Waits{}
 			cache := &atCompletion{sessionCache: sessionCache{r}, key: k}
 			r.watcher = kvwatch.New("session registry", bus.NewKeyValue(kv.Legacy(), paused, kv.Streams()), cache,
-				kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(time.Hour), kvwatch.WithAfterFunc(waits.After),
+				kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(time.Hour), kvwatch.WithAfterFunc(waits.After),
 				kvwatch.WithScanIdleAfterFunc(func(time.Duration, func()) kvwatch.Timer { idles.Add(1); return &kvwatchtest.Wait{} }))
 			t.Cleanup(r.StopWatch)
 			t.Cleanup(let)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -47,7 +48,7 @@ func TestAReadHoldsAWindowWriteReplacedBeforeItsDelivery(t *testing.T) {
 			cache := newWindowCache(1)
 			timers := &pending{}
 			w := kvwatch.New("test cache", scripted(kv, paused.step()).handle(), cache, kvwatch.WithAfterFunc(timers.afterFunc()),
-				kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithStreamProbeInterval(0))
+				kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatchtest.WithoutStreamProbe())
 			t.Cleanup(w.Stop)
 			t.Cleanup(cache.letGo)
 			w.Start()
@@ -78,7 +79,7 @@ func TestAReReadKeepsAWindowWriteThePreviousWatcherDelivered(t *testing.T) {
 	cache := newWindowCache(2)
 	timers := &pending{}
 	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	t.Cleanup(cache.letGo)
 	w.Start()
@@ -469,7 +470,7 @@ func startGapRead(t *testing.T, setup gapSetup) *gapRead {
 	logger, records := jsonLogger(t)
 	r.records = records
 	options := []kvwatch.Option{kvwatch.WithAfterFunc(r.timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(r.timers.idleFunc()),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithLogger(logger)}
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithLogger(logger)}
 	if setup.keys != "" {
 		options = append(options, kvwatch.WithKeys(setup.keys))
 	}

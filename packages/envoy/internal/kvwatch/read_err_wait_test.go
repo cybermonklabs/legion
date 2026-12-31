@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -24,7 +25,7 @@ func TestAReadsWaitForItsNewestRecordIsBoundedAndReported(t *testing.T) {
 	clock := newClock()
 	into := newSeen()
 	into.hold(heldByTheCopy)
-	r := startHeldRead(t, kv, heldReadSetup{into: into, options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0)}})
+	r := startHeldRead(t, kv, heldReadSetup{into: into, options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe()}})
 
 	if !kvwatch.Waiting(r.w) {
 		t.Fatal("the read does not wait for its newest record as the test begins")
@@ -79,7 +80,7 @@ func TestAWaitItsGenerationEndedIsNoWaitToReadErr(t *testing.T) {
 			timers := &pending{}
 			f := newFakeWatcher(t)
 			w := kvwatch.New("test cache", scripted(kv, f.step()).handle(), newSeen(), kvwatch.WithNow(clock.Now),
-				kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithStreamProbeInterval(0))
+				kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatchtest.WithoutStreamProbe())
 			t.Cleanup(w.Stop)
 			w.Start()
 			f.deliver(t, nil)
@@ -140,7 +141,7 @@ func TestReadErrNamesTheWaitThatIsLeft(t *testing.T) {
 	now, timers, f := newClock(), &pending{}, newFakeWatcher(t)
 	putKeys(t, kv, "a.k")
 	w := kvwatch.New("test cache", scripted(kv, f.step()).handle(), newSeen(), kvwatch.WithNow(now.Now), kvwatch.WithKeys("a.*"),
-		kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithStreamProbeInterval(0))
+		kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	f.deliver(t, jetStreamEntry(t, kv, "a.k"))
