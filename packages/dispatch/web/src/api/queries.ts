@@ -47,9 +47,13 @@ import type {
   MyAgreementRow,
   MyAgreementsResponse,
   MyRepliesResponse,
+  PageOfArtifactV2,
   PrioritiesV2,
+  PriorityAct,
+  PriorityRow,
   ReferenceTarget,
 } from "./types";
+import { wholeList } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
 export type SignedInUser = Omit<AuthenticatedUser, "event_head">;
@@ -670,14 +674,23 @@ export const listingFirstPageQuery = (listing: IssueListing, open = false) =>
     getNextPageParam: (): number | undefined => undefined,
   });
 
+const LARGEST_PAGE = 200;
+
+const wholePriorityList = wholeList<PrioritiesV2, PriorityRow>({
+  keptChanging: "The priorities kept changing while they were read. Try again.",
+  keyOf: ({ id }) => id,
+  limit: LARGEST_PAGE,
+  rowsOf: ({ items }) => items,
+});
+
 export const prioritiesQuery = (projects: readonly string[] = []) =>
   queryOptions({
     queryKey: ["priorities", "full", ...projects],
     queryFn: async (): Promise<PrioritiesV2> => {
-      const [first, ...rest] = await everyPage((page) =>
+      const { first, rows } = await wholePriorityList((page) =>
         api.listPriorities({ project: [...projects], ...page })
       );
-      return { ...first, items: [first, ...rest].flatMap(({ items }) => items ?? []) };
+      return { ...first, items: rows };
     },
   });
 
@@ -691,8 +704,16 @@ export const priorityHistoryQuery = (id: string) =>
   queryOptions({
     queryKey: ["priorities", "history", id],
     queryFn: async () => {
-      const pages = await everyPage((page) => api.listPriorityActs(id, page));
-      return pages.flatMap(({ items }) => items ?? []);
+      const acts: PriorityAct[] = [];
+      for (;;) {
+        const { items, total } = await api.listPriorityActs(id, {
+          limit: LARGEST_PAGE,
+          offset: acts.length,
+          sort: "at",
+        });
+        acts.push(...(items ?? []));
+        if (!items?.length || acts.length >= total) return acts.reverse();
+      }
     },
   });
 
@@ -740,27 +761,6 @@ export const nextOffsetPage = (last: {
   return read < last.total ? read : undefined;
 };
 
-interface OffsetPage {
-  readonly items: readonly unknown[] | null;
-  readonly offset: number;
-  readonly total: number;
-}
-
-const LARGEST_PAGE = 200;
-
-async function everyPage<Page extends OffsetPage>(
-  readPage: (page: { limit: number; offset: number }) => Promise<Page>
-): Promise<[Page, ...Page[]]> {
-  let last = await readPage({ limit: LARGEST_PAGE, offset: 0 });
-  const pages: [Page, ...Page[]] = [last];
-  for (;;) {
-    const next = nextOffsetPage({ offset: last.offset, rows: last.items, total: last.total });
-    if (next === undefined || next === last.offset) return pages;
-    last = await readPage({ limit: LARGEST_PAGE, offset: next });
-    pages.push(last);
-  }
-}
-
 const MY_ANSWERS_PAGE = 50;
 export const myAnswersQuery = () =>
   infiniteQueryOptions({
@@ -792,18 +792,25 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
     },
   });
 
+const wholeProjectDocumentList = wholeList<PageOfArtifactV2, ArtifactV2>({
+  keptChanging: "The documents kept changing while they were read. Try again.",
+  keyOf: ({ id }) => id,
+  limit: LARGEST_PAGE,
+  rowsOf: ({ items }) => items,
+});
+
 export async function listAllProjectDocuments(
   project: string,
   includeDeleted = false
 ): Promise<ArtifactV2[]> {
-  const pages = await everyPage((page) =>
+  const { rows } = await wholeProjectDocumentList((page) =>
     api.listProjectArtifacts(project, {
       issue: "none",
       ...(includeDeleted ? { include_deleted: true } : {}),
       ...page,
     })
   );
-  return pages.flatMap(({ items }) => items ?? []);
+  return rows;
 }
 
 export const projectDocumentsQuery = (project: string) =>

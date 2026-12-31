@@ -307,6 +307,7 @@ export type {
   ArtifactV2,
   CreatePriorityInput,
   Member,
+  PageOfArtifactV2,
   PatchPriorityInput,
   PrioritiesV2,
   Priority,
