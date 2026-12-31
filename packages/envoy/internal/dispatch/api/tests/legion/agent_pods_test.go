@@ -256,6 +256,44 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 	})
 }
 
+func TestSubscribersShowALimitedMembersTokenTheirOwnPodOnlyWhileNothingIsPrivate(t *testing.T) {
+	t.Parallel()
+	const ofLimited = "limited-pod-session"
+	listenerURL, listener := testserver.NewFakeListener(t, nil, []map[string]any{{"session_id": ofLimited, "title": ofLimited, "last_seen": 200}})
+	reader := agentPodTestReader(t, []map[string]string{apitest.AgentPodBinding(ofLimited, "limited-pod", "restricted")}, nil)
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listenerURL, PodView: reader}), nil)
+	listener.Mu.Lock()
+	listener.Interests[ofLimited] = []string{"notifications.dispatch.issue." + f.Seen.Issue + ".>"}
+	listener.Mu.Unlock()
+	token := testserver.PersonalTokenOwnedBy(t, f.Rig.Database, apitest.SightRestricted, model.ScopePerson)
+	apitest.SeedExec(t, f.Rig.Database, "hold the token to SEEN", `update agent_tokens set projects = array[$1::text] where owner = $2`, apitest.SightSeen, apitest.SightRestricted)
+
+	target := "/api/v1/issues/" + f.Seen.Issue + "/subscribers"
+	check := func(t *testing.T, who string, response *httptest.ResponseRecorder, want ...string) {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s as %s: %d %s", target, who, response.Code, response.Body.String())
+		}
+		var got []string
+		for _, row := range apitest.DecodeBody[[]core.SubscriberForTest](t, response) {
+			got = append(got, row.Title)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("GET %s as %s: titles %q, want %q", target, who, got, want)
+		}
+	}
+	atSignIn := func() *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, apitest.SightRestricted)
+	}
+	withToken := func() *httptest.ResponseRecorder {
+		return apitest.BearerTokenRequest(t, f.Rig.Handler, http.MethodGet, target, token, nil)
+	}
+	check(t, "the limited member while a project is private", atSignIn(), ofLimited)
+	check(t, "their token while a project is private", withToken(), "")
+	f.HiddenNoLonger(t)
+	check(t, "their token while nothing is private", withToken(), ofLimited)
+}
+
 func TestAgentPodsRefusesWithoutLeakingTheUpstreamBody(t *testing.T) {
 	t.Parallel()
 	canary := apitest.PlantedCanary()
