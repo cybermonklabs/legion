@@ -23,13 +23,11 @@ import (
 const (
 	conversationWait = 10 * time.Second
 	recentMost       = 50
-	// The envoy command asks for the session before each of its requests, and gives up after 10 seconds.
-	sessionWait = 3 * time.Second
+	sessionWait      = 3 * time.Second
 )
 
 var errNotConnected = errors.New("not connected to Envoy: this holds from the next connection")
 
-// fault is an answer of the local interface that is not a success.
 type fault struct {
 	status int
 	Code   string `json:"code"`
@@ -38,8 +36,6 @@ type fault struct {
 
 func (f *fault) Error() string { return f.Text }
 
-// local answers the envoy command of the agent. A request names no session and no sender, so it always
-// acts for this agent.
 type local struct {
 	joined chan struct{}
 	link   *link
@@ -102,15 +98,12 @@ func topics(act func(*link, context.Context, []string) (any, error)) func(contex
 	}
 }
 
-// read refuses a field that the request does not have. To unsubscribe, a wrong name for "topics" would be
-// a request without topics, which ends every subscription.
 func read(r *http.Request, into any) error {
 	body := json.NewDecoder(r.Body)
 	body.DisallowUnknownFields()
 	return body.Decode(into)
 }
 
-// fullTopic completes a short name as the plugins do: "team.infra.all" is "notifications.team.infra.all".
 func fullTopic(topic string) string {
 	if first, _, _ := strings.Cut(topic, "."); slices.Contains(contracts.ShortTopicNamespaces, first) {
 		return bus.NotificationTopicPrefix + topic
@@ -118,7 +111,6 @@ func fullTopic(topic string) string {
 	return topic
 }
 
-// wellFormed is for the listener, which takes any text as a topic and then registers nothing.
 func wellFormed(topic string) bool {
 	tokens := strings.Split(topic, ".")
 	for i, token := range tokens {
@@ -186,7 +178,6 @@ func (l *link) describe(ctx context.Context) sessionAnswer {
 		answer.Role = own
 		if unsure == nil && !slices.Contains(listed.Roles, own) {
 			answer.Role = ""
-			// Another agent took it. The registration finds that out and tells the agent.
 			l.again()
 		}
 	}
@@ -262,14 +253,11 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	return answer, nil
 }
 
-// leftOut takes the topics of a request that the listener did not register out of what the agent follows.
-// The listener answers such a request with 200, and says why only in a warning.
 func (l *link) leftOut(asking []string, registered listenerwire.SubscribeResponse) error {
 	missing := slices.DeleteFunc(without(asking, registered.Topics), func(topic string) bool { return !slices.Contains(l.wants().Topics, topic) })
 	if len(missing) == 0 {
 		return nil
 	}
-	// One topic can keep others out, which come back without it in the next pass.
 	return l.change(func(a *asked) {
 		a.Topics = without(a.Topics, missing)
 		for _, topic := range missing {
@@ -325,7 +313,6 @@ func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
 }
 
 func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
-	// The listener lists a role by this key: "_.infra-lead" is "infra-lead".
 	name, err := contracts.RoleClaimOf(asking)
 	if err != nil || !native.ValidRole(name.Role) {
 		return nil, &fault{http.StatusBadRequest, "invalid", fmt.Sprintf("%q is not a role", asking)}
@@ -344,15 +331,12 @@ func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
 	was := l.wants()
 	topic := []string{contracts.RoleTopicPrefix + role}
 	if role != l.roleOf(was) {
-		// The listener may give the role without this program hearing or saving that. Then it goes back.
 		if err := l.change(func(a *asked) { a.Leaving = append(without(a.Leaving, topic), topic...) }); err != nil {
 			return nil, err
 		}
 	}
 	back, done := l.withhold(was.Lost)
 	defer done()
-	// The next pass claims again after a fault, and names what other earlier conversations there are. A give-back
-	// does nothing at the listener where this agent did not get the role.
 	defer l.again()
 	previous := l.before(was, "")
 	answer, err := l.claim(ctx, listenerwire.RoleSetRequest{Role: asking, ClientInstanceID: was.Instance, PreviousSessionID: previous})
@@ -382,8 +366,6 @@ type roleAnswer struct {
 	Warnings []string `json:"warnings"`
 }
 
-// claim asks the listener for a role. A soft claim takes it from no other agent, but from the earlier
-// conversation that it names.
 func (l *link) claim(ctx context.Context, request listenerwire.RoleSetRequest) (roleAnswer, error) {
 	var answer roleAnswer
 	request.SessionID = l.session
@@ -406,7 +388,6 @@ func (l *link) claim(ctx context.Context, request listenerwire.RoleSetRequest) (
 	return answer, &fault{http.StatusServiceUnavailable, "not_connected", refused.text()}
 }
 
-// text is the listener's own reason.
 func (r *refusal) text() string {
 	var said listenerwire.APIError
 	if json.Unmarshal([]byte(r.body), &said) == nil && said.Error != "" {

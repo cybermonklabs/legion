@@ -48,7 +48,6 @@ func (r *running) wantSettled(ids ...string) {
 	}
 }
 
-// wantNotSettled reads that no message was settled while the hub says that it holds them unsaved.
 func (r *running) wantNotSettled() {
 	r.t.Helper()
 	testwait.Span(r.t, 50*time.Millisecond, "a settled message would come at once, and nothing else says that none does")
@@ -304,7 +303,7 @@ func TestAStopWithoutAStateForTheMessage(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, fate string
-		asks       int // before the next turn: once more only after a new join
+		asks       int
 		stop       func(*hub)
 	}{
 		{"while the program is there", "", 1, func(h *hub) { h.end(acp.StopReasonCancelled) }},
@@ -358,7 +357,7 @@ func TestAMessageOfATurnThatEndedBadlyGoesInWithTheNextTurn(t *testing.T) {
 	for _, reason := range []acp.StopReason{acp.StopReasonCancelled, acp.StopReasonRefusal, legionacp.StopReasonFailed, legionacp.StopReasonInterrupted} {
 		for _, dropped := range []string{"after the turn", "during the next turn", "never"} {
 			if reason == legionacp.StopReasonFailed && dropped == "never" {
-				continue // Without a new try left, the launcher says it.
+				continue
 			}
 			t.Run(fmt.Sprintf("%s, dropped %s", reason, dropped), func(t *testing.T) {
 				h := startHub(t)
@@ -387,8 +386,6 @@ func TestAMessageOfATurnThatEndedBadlyGoesInWithTheNextTurn(t *testing.T) {
 	}
 }
 
-// catchUp returns when the program has read every line so far and has offered again what it wants to. A turn
-// runs. The first probe is settled only after those lines, and the second goes in after what waits.
 func (r *running) catchUp(h *hub) {
 	r.t.Helper()
 	for range 2 {
@@ -405,7 +402,6 @@ func (r *running) catchUp(h *hub) {
 	}
 }
 
-// wantCalls counts every request with the message, also one that the launcher answers as a repeat.
 func (h *hub) wantCalls(message string, methods ...string) {
 	h.t.Helper()
 	h.mu.Lock()
@@ -438,8 +434,8 @@ func TestAMessageThatTheProgramKeepsForItsNextTurnIsSentOnce(t *testing.T) {
 func TestAMessageWhoseTurnFailsIsSentOnce(t *testing.T) {
 	for _, row := range []struct {
 		name  string
-		inOne bool   // the message goes into a turn that runs
-		again string // the message that the launcher's new try names: the one that started the turn
+		inOne bool
+		again string
 		calls []string
 	}{
 		{"its own turn", false, "m1", []string{legionacp.MethodSteering, acp.AgentMethodSessionPrompt}},
@@ -544,7 +540,7 @@ func TestTheConnectionEndsWhileAMessageIsSent(t *testing.T) {
 func TestAnAnswerThatTheLauncherTookAMessageCanComeAfterTheTurn(t *testing.T) {
 	for _, row := range []struct {
 		name   string
-		repeat bool // the launcher has it from an earlier connection, and does not say its line again
+		repeat bool
 		calls  []string
 	}{
 		{"the first time", false, []string{legionacp.MethodSteering}},

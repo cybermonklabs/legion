@@ -22,35 +22,25 @@ import (
 )
 
 const (
-	// holdEvery is how often the listener hears that an open message is held. It sends the message
-	// again after bus.SessionConsumerAckWait of silence.
-	holdEvery = bus.SessionConsumerAckWait / 3
-	// longestAsk is the longest wait before something is sent or asked again.
+	holdEvery  = bus.SessionConsumerAckWait / 3
 	longestAsk = 10 * time.Second
 )
 
-// gapText is the text of the plugins (GAP_MESSAGES, packages/envoy-client/src/consumer-delivery.ts). The
-// listener does not say which messages are gone or since when.
 const gapText = "The notification stream no longer holds some messages published to this session while it was away: " +
 	"messages older than 72 hours may be missing. More messages can be lost in the same way until this session takes its next one " +
 	"or starts again after a stop. Look in Dispatch, in GitHub or with the sender for what you wait for."
 
-// MailConfig is what Mail needs of the program.
+// MailConfig is what Mail needs of the program. Put takes a message for the conversation, and calls settled once
+// the conversation has it for good, or with the reason why it never goes in. Refused tells the agent that sent a
+// message why it never goes in, and answers false when the program ends before that. Reply answers a frame with one
+// of the bus.RelayReply words. Names is the file in which the names of the messages stay, or empty.
 type MailConfig struct {
-	Session string
-	// Names is the file in which the names of the messages stay, or empty.
-	Names string
-	// Put takes a message for the conversation, and calls settled once it has it for good, or with the
-	// reason why it never goes in.
-	Put func(m Message, settled func(refused string))
-	// Refused tells the agent that sent a message why it never goes in. It answers false when the
-	// program ends before that.
-	Refused func(e listenerwire.Envelope, reason string) bool
-	// Reply answers a frame of the listener with one of the bus.RelayReply words.
-	Reply func(subject, word string)
-	// Pictures reads the pictures that the text of a person's message names.
-	Pictures func(text string) []acp.ContentBlock
-	// Unfollowed ends subscriptions that a person took from the agent.
+	Session    string
+	Names      string
+	Put        func(m Message, settled func(refused string))
+	Refused    func(e listenerwire.Envelope, reason string) bool
+	Reply      func(subject, word string)
+	Pictures   func(text string) []acp.ContentBlock
 	Unfollowed func(topics []string)
 	Log        *slog.Logger
 }
@@ -61,20 +51,18 @@ type MailConfig struct {
 type Mail struct {
 	cfg MailConfig
 
-	mu      sync.Mutex
-	epoch   string
-	stream  string
-	written *uint64
-	open    map[string]*delivery
-	names   *names
-	// person is closed once the newest message of a person is handed over.
+	mu        sync.Mutex
+	epoch     string
+	stream    string
+	written   *uint64
+	open      map[string]*delivery
+	names     *names
 	person    chan struct{}
 	gaps      map[string]bool
 	follows   []string
 	confirmed []listenerwire.GapKey
 	sentGap   *listenerwire.GapKey
-	// recent holds the newest messages first, for the agent's inbox.
-	recent []*Received
+	recent    []*Received
 }
 
 // Received is a message as the agent's inbox shows it.
@@ -84,7 +72,6 @@ type Received struct {
 	From  string `json:"from"`
 	Topic string `json:"topic"`
 	Text  string `json:"text"`
-	// State is "waiting", or "saved" once the conversation has it.
 	State string `json:"state"`
 }
 
@@ -126,7 +113,6 @@ func (m *Mail) settled(id, refused string) {
 	}
 }
 
-// delivery is one message of the listener that is not confirmed. A repeat adds its reply subject.
 type delivery struct {
 	key      string
 	stream   string
@@ -241,12 +227,10 @@ func (m *Mail) take(d *delivery, data []byte) {
 	m.put(d, message)
 }
 
-// put hands a message over. The caller holds m.mu.
 func (m *Mail) put(d *delivery, message Message) {
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
-		// A message that a person took back was in the conversation.
 		if e := d.envelope; refused != "" && refused != "taken_back" {
 			if fromAgent(e) {
 				go func() {
@@ -266,7 +250,6 @@ func (m *Mail) put(d *delivery, message Message) {
 	})
 }
 
-// close confirms a message to the listener. The caller holds m.mu.
 func (m *Mail) close(d *delivery) {
 	if m.open[d.key] != d {
 		return
@@ -296,8 +279,6 @@ func (m *Mail) holding() {
 	}
 }
 
-// fromPerson takes a message that a person wrote in Dispatch. The pictures of one hold up the later ones
-// of persons, which keep their order, and nobody else's. The caller holds m.mu.
 func (m *Mail) fromPerson(d *delivery) {
 	before, handed := m.person, make(chan struct{})
 	m.person = handed
@@ -315,8 +296,6 @@ func (m *Mail) fromPerson(d *delivery) {
 	}()
 }
 
-// tellGap says once in the conversation that messages were lost, and starts no turn for it. The
-// listener names a gap in each answer until it hears that the conversation has it.
 func (m *Mail) tellGap(gap listenerwire.GapKey, named bool) {
 	id := fmt.Sprint("envoy-gap:", gap.StreamID, ":", gap.Sequence)
 	if m.gaps[id] {
