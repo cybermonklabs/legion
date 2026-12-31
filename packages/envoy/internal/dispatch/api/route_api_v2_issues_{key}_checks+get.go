@@ -73,9 +73,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"commit give unknown for pass_and_fail. A supersession replaces the earlier result it names while the later result " +
 			"counts on that branch. A newest unplaced result gives unknown for not_placed. Equally recent candidates without a " +
 			"conflicting verdict give unknown for same_recorded_time. " +
-			"Where a pull request that only a commit message credits to the issue decides the answer, and Dispatch " +
-			"did not get every commit of it, the answer and that pull request's subject are unknown, with no reason " +
+			"Where a pull request that only a commit message credits to the issue decides the answer, and a read " +
+			"found its commit list cut, the answer and that pull request's subject are unknown, with no reason " +
 			"unless a read also failed; pass_stands.explanation then names the pull request and says what settles it. " +
+			"A commit list that no read answered, or that GitHub refused for good, counts as whole. " +
 			"A result left unknown for read_failed by a failed discovery names a linked " +
 			"repository in repo only where the result is of that repository and its discovery failed, " +
 			"and names none for the issue's own repository. " +

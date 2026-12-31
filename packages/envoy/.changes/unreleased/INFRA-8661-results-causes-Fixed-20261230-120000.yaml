@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
   When `dispatch results` answers that something is not known because a read failed, the server log now says why.
-  The request logs one line for each fact it could not learn, with its `log_id`, the commit, branch or pull request, and the error.
-  Where the answer relied on an earlier failed read, the line also names that request's `log_id` and its error.
+  The request logs one line for each fact whose read failed, with its `log_id`, the commit, branch or pull request, and what failed: GitHub's status, the App's missing access or the database's code, and no text of the error.
+  Where the answer relied on an earlier failed read, the line also names that request's `log_id`.
 time: 2026-12-30T12:00:00Z
 custom:
   Issue: INFRA-8661

@@ -760,8 +760,10 @@ The three share one module, which pins their dependency versions, and one image;
   Dispatch reads no commit past those lists: a longer read costs calls of the shared rate limit for each such pull request, and a link settles the credit with none.
   `pull_request_heads.commit_list_read` says instead whether the list was cut, and a check that needs the head or the merge of a pull request credited that way answers `unknown`, with a text that names the pull request and the link.
   The results read, both decisions of a close and the check states settler give that answer alike.
+  A read at a named commit, which the merge gate makes, takes a cut list as a whole one.
   Every other answer takes a cut list as a whole one, so a pull request that a title or a link credits, or that belongs to another issue, answers as before.
-  Null says that no read has answered, as on a row an earlier release wrote: it counts as whole, and the reconcile reads the list of such a merged row once more, at most ten rows a pass.
+  Null says that no read has answered, as on a row an earlier release wrote: it counts as whole.
+  The reconcile reads the list of such a merged row that a commit message credits, at most ten rows a pass and none while 50 rows of an older rule wait, until GitHub answers it or refuses it for good (`merged_unread`, which counts as whole too).
   The walk of the stored rows moves a credit with the word of its delivery row (`delivery_pull_requests.attribution_commit_list_cut`), and leaves null where that row has none, since it judges another list than the head's read did.
 
 - A results read discovers whole-read requests before persisting them in one conditional batch.

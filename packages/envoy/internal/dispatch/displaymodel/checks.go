@@ -36,7 +36,7 @@ import (
 // Equally recent candidates with no conflicting verdict give unknown for same_recorded_time.
 //
 // Where the answer rests on a pull request that only a commit message credits to the issue, and
-// Dispatch did not get every commit of it, Answer is unknown with no Reason, unless a read also
+// a read found its commit list cut, Answer is unknown with no Reason, unless a read also
 // failed. The pull request's entry in Subjects is unknown too. Explanation names the pull request
 // and says what settles it. It is absent from every other answer.
 type CheckPassStands struct {
