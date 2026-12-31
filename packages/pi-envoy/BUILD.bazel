@@ -172,15 +172,10 @@ bun_test(
     name = "bun_test_answers",
     size = "small",
     srcs = _ANSWER_TESTS,
-    bun_args = _TIMEOUT,
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,
-    tags = [
-        "cpu:4",
-        "x86_64",
-    ],
-    tools = ["omp"],
+    tags = ["cpu:4"],
 )
 
 bun_test(

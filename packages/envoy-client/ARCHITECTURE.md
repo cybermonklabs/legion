@@ -64,8 +64,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   While Dispatch does not answer, does not accept the session's sign-in, or runs an older build that has no route for the answer, it sends the same text again until the session ends, and the message's frame stays open.
   Each try is one request: the function gives `post` the options of a client that sends no second one, since the client's own tries would come on top of the waits.
   Two cases are left to the client: it asks once more with a renewed sign-in, and about every three seconds, for up to 20 seconds, while Dispatch still works on a request with the same key.
-  Dispatch's `reply`, `replies` and `direct-replies` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice.
-  A follow-up on a message or a direct post is known by its text: Dispatch stores the same words of the same session under the same answer once.
+  Dispatch's `reply` and `replies` routes answer a repeat for the same attempt with the first reply that they stored, so sending again posts nothing twice there.
+  A follow-up on a message is known by its text: Dispatch stores the same words of the same session under the same answer once.
   The `replies` route takes no follow-up and refuses the query key `follow_up`, so the client leaves the key out there.
   An answer on a comment goes to `/api/v2` under its key with `:v2` added.
   Dispatch refuses for good a key that it knows from another route, and an earlier build can have sent a saved answer under the plain key to `/api/v1`.
@@ -73,6 +73,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   If the process ends before Dispatch has it, the next one that gets the message sends exactly that text under that key.
   It asks the model nothing again, and it does not say that the outcome is not known.
   Only a copy with the same words gets that answer, in whichever mode it comes, and an answer that is ready waits at most five seconds for its save, since a person must not wait for the session's store.
+  A direct post has only the key, which Dispatch forgets after 24 hours, so a copy that comes later than that can post its answer a second time.
   Where Dispatch refuses the answer for good, the agent gets a notice with the text, and the host records the outcome only once a kill cannot lose that notice.
   If an earlier try may have stored the answer, the notice says so and tells the agent to read the conversation first.
   After a restart, the notice of Claude Code and Codex for a saved answer says so too, since the earlier process can have sent it.
