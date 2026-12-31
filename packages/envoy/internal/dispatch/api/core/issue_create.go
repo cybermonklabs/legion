@@ -230,6 +230,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	var number int
 	var createdAt time.Time
 	var rankOrdersBefore rankOrders
+	backOffs := 0
 	for {
 		tx, err = s.Begin(r.Context())
 		if err != nil {
@@ -257,9 +258,10 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				return
 			}
 		}
-		// The trees come before the rank, the project's owner lock and the number, which every other
-		// create of the project waits for. A new issue with no parent and no blocker needs none: nothing
-		// can name it before it commits. A pass that ends lets go of its trees, so each takes its own.
+		// The trees come before the project's owner lock and the number, which every other create of
+		// the project waits for, and before the try of its rank key. A new issue with no parent and no
+		// blocker needs none: nothing can name it before it commits. A pass that ends lets go of its
+		// trees, so each takes its own.
 		if changesGraph {
 			if err := RefuseUnseenDependencies(r.Context(), tx, callerProject, waits, parentKey); err != nil {
 				s.WriteHandlerError(w, r, err)
@@ -285,17 +287,42 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				return
 			}
 		}
-		// Board moves take this lock before the project owners whose order they publish.
-		if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 		// Take the project owner lock before authorizing against its controller row. A
 		// publication or clear takes these locks in the same order.
 		rankOrdersBefore, err = s.LockRankOrders(r.Context(), tx, blockers, actor, input.Project)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
+		}
+		// The board rank key comes after the owner locks, in the published lock order (advisorystore)
+		// and as a create of release 59.7.2 or earlier takes them, and only by a try. A board move holds
+		// the key while it waits for issue owners, and a read mark or an issue write holds an issue
+		// owner while it waits for its project's, so a create that waited for the key while it held the
+		// project's owner could close that ring. A create that finds the key held lets go of
+		// everything, waits for the key alone and starts again (boardrank.WaitKey).
+		if err := boardrank.TryRankKeys(r.Context(), tx, []string{input.Project}); err != nil {
+			var contended *boardrank.Contended
+			if !errors.As(err, &contended) {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			if err := tx.Rollback(r.Context()); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			err := s.backOff(r.Context(), input.Project, &backOffs)
+			var pool *store.Pool
+			if err == nil {
+				pool, err = s.ReadyPool()
+			}
+			if err == nil {
+				err = boardrank.WaitKey(r.Context(), pool, contended)
+			}
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			continue
 		}
 		if err := tx.QueryRow(r.Context(), `
 			select next_number, gen_random_uuid()::text from projects where key = $1
@@ -420,6 +447,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		}
 		break
 	}
+	s.noteBackOffs(r.Context(), input.Project, backOffs)
 	markdown = specWrite.Markdown
 	documentReadBack := specWrite.ReadBack
 	specChanges, specBlocks := specWrite.Changes, specWrite.Blocks
