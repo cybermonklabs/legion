@@ -24,6 +24,7 @@
 -- started under the original body can resume after the probe swap and miss that repair even if
 -- the repair migration committed earlier in the same migrate run.
 lock table public.search_upkeep_state in share row exclusive mode;
+lock table public.comments in access exclusive mode;
 
 create or replace function public.search_upkeep_kept_triggers_stand() returns boolean
 language plpgsql stable as $$
