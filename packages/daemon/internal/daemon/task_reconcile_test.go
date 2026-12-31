@@ -305,7 +305,7 @@ func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) 
 			}
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, revision)
 			return true
-		case strings.HasSuffix(req.URL.Path, "/events") || req.URL.Path == "/api/v1/events/log":
+		case strings.HasSuffix(req.URL.Path, "/events"):
 			historyReads.Add(1)
 			http.Error(w, "event history unavailable", http.StatusServiceUnavailable)
 			return true
@@ -422,7 +422,7 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 		case cutoverSnapshot(req, issue):
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, 7)
 			return true
-		case strings.HasSuffix(req.URL.Path, "/events") || req.URL.Path == "/api/v1/events/log":
+		case strings.HasSuffix(req.URL.Path, "/events"):
 			historyReads.Add(1)
 			http.Error(w, "event history unavailable", http.StatusServiceUnavailable)
 			return true
@@ -456,7 +456,7 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 		t.Fatal(err)
 	}
 	consumers, err := intake.OpenConsumers(ctx, receiving, r.st.Pool(), intake.ConsumerSpec{
-		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
+		Project: r.cfg.Project, AckWait: time.Minute, Logger: quietLogger(),
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
 		HandoffIssue: func(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
 			t.Errorf("the deleted stream notification reached the queue as %+v", hint)
@@ -713,7 +713,7 @@ func expectTaskQueueHint(t *testing.T, want ...intake.IssueHint) func(*intake.Co
 func startTaskQueueReceiver(t *testing.T, ctx context.Context, r *busRig, client *dispatch.HTTPClient, handoff func(context.Context, intake.IssueHint, func(error)) bool, tune ...func(*intake.ConsumerSpec)) *intake.Consumers {
 	t.Helper()
 	spec := intake.ConsumerSpec{
-		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
+		Project: r.cfg.Project, AckWait: time.Minute, Logger: quietLogger(),
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent, HandoffIssue: handoff,
 	}
 	for _, change := range tune {
@@ -763,7 +763,7 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	client := daemonDispatchClient(cfg, transport, "")
 	st := openOutboxStore(t, isolatedOutboxPool(t))
 	pool := st.Pool()
 	exec := func(sql string, args ...any) {
@@ -989,7 +989,6 @@ func TestTaskStopRequiresPersonTodoForARoot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			st := openOutboxStore(t, isolatedOutboxPool(t))
-			// Each issue holds itself through its own backlog at its own 14, the event stop_seq records.
 			if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by, stop_seq)
 				values ($1, $1, 'LEGION', 'Root', 'implementing', 1, 'backlog', 'B', 14, $1, 14)`, root); err != nil {
 				t.Fatal(err)

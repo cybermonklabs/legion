@@ -598,11 +598,28 @@ func (s *KnownSessions) logger() *slog.Logger {
 }
 
 func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
-	if !s.Opened() {
-		return KnownSession{}, false
+	record, held, _ := s.Lookup(sessionID)
+	return record, held
+}
+
+// Lookup answers a session's record, or that the store holds none, from one look at a copy that could
+// be served, and ErrKnownSessionsUnavailable where it could not. A missing bucket holds no record.
+func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
+	watcher := s.watch()
+	if watcher == nil {
+		if s.BucketMissing() {
+			return KnownSession{}, false, nil
+		}
+		return KnownSession{}, false, ErrKnownSessionsUnavailable
 	}
-	row, ok := s.cached(sessionID)
-	return row.session(), ok
+	cutoff := s.cutoff()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if watcher.Servable() != nil {
+		return KnownSession{}, false, ErrKnownSessionsUnavailable
+	}
+	row, held := s.rowSinceLocked(sessionID, cutoff)
+	return row.session(), held, nil
 }
 
 func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {
@@ -614,11 +631,19 @@ func (s *KnownSessions) cachedKeeping(sessionID string) (knownRow, map[string]js
 	cutoff := s.cutoff()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	row, ok := s.records.Get(sessionID)
-	if !ok || row.LastSeen < cutoff {
+	row, ok := s.rowSinceLocked(sessionID, cutoff)
+	if !ok {
 		return knownRow{}, nil, false
 	}
 	return row, s.unknown[sessionID], true
+}
+
+func (s *KnownSessions) rowSinceLocked(sessionID string, cutoff int64) (knownRow, bool) {
+	row, ok := s.records.Get(sessionID)
+	if !ok || row.LastSeen < cutoff {
+		return knownRow{}, false
+	}
+	return row, true
 }
 
 func (s *KnownSessions) MatchEach(topic string, visit func(KnownSession)) {
@@ -1143,6 +1168,26 @@ func (s *KnownSessions) rewriteLastSeen(ctx context.Context, watcher *kvwatch.Wa
 }
 
 var errKnownUndecodable = errors.New("decode it")
+
+// ReadKnownSession reads a session's whole known-session record from the leader of kv's stream, for a reader
+// that keeps no KnownSessions and so opens no watch. It answers nats.ErrKeyNotFound for a session
+// without one.
+func ReadKnownSession(ctx context.Context, kv bus.KeyValue, sessionID string) (KnownSession, error) {
+	head, err := kv.ReadFromLeader(ctx, sessionID)
+	switch {
+	case err != nil:
+		return KnownSession{}, err
+	case head.Kind == bus.LeaderServerWritten:
+		return KnownSession{}, fmt.Errorf("%w: the server wrote it", errKnownUndecodable)
+	case head.Kind != bus.LeaderPut:
+		return KnownSession{}, nats.ErrKeyNotFound
+	}
+	record, _, _, _, err := readKnownWhole(ctx, kv, sessionID, head)
+	if err == nil && record.SessionID != sessionID {
+		err = fmt.Errorf("%w: it names another session", errKnownUndecodable)
+	}
+	return record, err
+}
 
 func readKnownWhole(ctx context.Context, kv bus.KeyValue, sessionID string, stored bus.LeaderEntry) (KnownSession, map[string]json.RawMessage, kvchunk.Layout, uint64, error) {
 	value, head, layout, revision, err := kvchunk.ReadHead(ctx, kv, sessionID, stored.Value, stored.Revision)

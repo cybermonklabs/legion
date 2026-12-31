@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 )
@@ -53,21 +54,25 @@ func outlivesStop(barrier string) bool {
 }
 
 const (
-	observationAddrSetting = "ENVOY_OBSERVATION_ADDR"
-	observationHoldSetting = "ENVOY_OBSERVATION_HOLD"
+	observationAddrSetting       = "ENVOY_OBSERVATION_ADDR"
+	observationHoldSetting       = "ENVOY_OBSERVATION_HOLD"
+	observationClockStartSetting = "ENVOY_OBSERVATION_CLOCK_START"
 )
 
 const (
-	observationReached        = "reached"
-	observationReleased       = "released"
-	observationCanceled       = "canceled"
-	observationLoopPass       = "loop-pass"
-	observationStopAll        = "stop-all"
-	observationGainStart      = "gain-start"
-	observationPullRequest    = "pull-request"
-	observationRunExit        = "run-exit"
-	observationBindHolderRead = "bind-holder-read"
-	observationKVLoopsWait    = "kv-loops-wait"
+	observationReached              = "reached"
+	observationReleased             = "released"
+	observationCanceled             = "canceled"
+	observationLoopPass             = "loop-pass"
+	observationStopAll              = "stop-all"
+	observationGainStart            = "gain-start"
+	observationPullRequest          = "pull-request"
+	observationRunExit              = "run-exit"
+	observationBindHolderRead       = "bind-holder-read"
+	observationSocketCheckArmed     = "relay-socket-check-armed"
+	observationSocketCheckCompleted = "relay-socket-check-completed"
+	observationSocketWatchExited    = "relay-socket-watch-exited"
+	observationKVLoopsWait          = "kv-loops-wait"
 )
 
 type observationPoint struct {
@@ -76,6 +81,7 @@ type observationPoint struct {
 	RunID       string `json:"run_id,omitempty"`
 	BindID      string `json:"bind_id,omitempty"`
 	Acquisition uint64 `json:"acquisition,omitempty"`
+	SocketID    uint64 `json:"socket_id,omitempty"`
 }
 
 func (s observationPoint) selects(point observationPoint) bool {
@@ -83,7 +89,8 @@ func (s observationPoint) selects(point observationPoint) bool {
 		(s.RelayID == "" || s.RelayID == point.RelayID) &&
 		(s.RunID == "" || s.RunID == point.RunID) &&
 		(s.BindID == "" || s.BindID == point.BindID) &&
-		(s.Acquisition == 0 || s.Acquisition == point.Acquisition)
+		(s.Acquisition == 0 || s.Acquisition == point.Acquisition) &&
+		(s.SocketID == 0 || s.SocketID == point.SocketID)
 }
 
 type observedBoundary struct {
@@ -107,6 +114,16 @@ type observedPullRequest struct {
 	Error    string `json:"error,omitempty"`
 }
 
+type observedSocketCheck struct {
+	Ordinal    uint64    `json:"ordinal"`
+	At         time.Time `json:"at"`
+	NextWatch  time.Time `json:"next_watch,omitempty"`
+	NextExpiry time.Time `json:"next_expiry,omitempty"`
+	Outcome    string    `json:"outcome,omitempty"`
+	Code       int       `json:"code,omitempty"`
+	Reason     string    `json:"reason,omitempty"`
+}
+
 type observationEvent struct {
 	Seq     uint64 `json:"seq"`
 	Kind    string `json:"kind"`
@@ -118,6 +135,7 @@ type observationEvent struct {
 	Owned    *bool                `json:"owned,omitempty"`
 	Reason   string               `json:"reason,omitempty"`
 	Sessions *int                 `json:"sessions,omitempty"`
+	Socket   *observedSocketCheck `json:"socket,omitempty"`
 }
 
 type observationHold struct {
