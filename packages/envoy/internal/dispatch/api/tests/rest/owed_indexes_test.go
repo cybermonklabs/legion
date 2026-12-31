@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -822,5 +824,48 @@ func TestTheOverdueCheckKeepsSchemaAndIndexIdentitySeparate(t *testing.T) {
 	slices.Sort(tables)
 	if !slices.Equal(tables, []string{"a.b.first", "a.second"}) {
 		t.Errorf("overdue tables = %q; want both distinct indexes once, including one also declared", tables)
+	}
+}
+
+// TestAMeaningGraphPassLetsTheOwedIndexBuildGoFirst: with OWGR's partition awaiting its graphs and
+// t_k owed for an hour, a pass of the meaning graph builds builds nothing and says at INFO that it
+// waits for t_k. Once t_k is owed for 7 hours, longer than the overdue alert allows, each pass
+// builds one graph and then says the same, so an index that never builds does not stop them.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
+func TestAMeaningGraphPassLetsTheOwedIndexBuildGoFirst(t *testing.T) {
+	ctx := testwait.Context(t)
+	_, database := owingStores(t, map[string]string{
+		"29991231000001_t.up.sql":   "create table t (k integer); insert into t select generate_series(1, 10)",
+		"29991231000002_t_k.up.sql": markedIndexBuild("t_k", "t (k)"),
+	})
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('OWGR', 'Owed', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ hours, graphs int }{{1, 0}, {7, 1}, {7, 2}} {
+		owedHoursAgo(t, database, 29991231000002, row.hours)
+		records := &logtest.Recorder{}
+		logtest.SetDefault(t, records)
+		search.RunMeaningVectorIndexPassForTest(ctx, database, store.GraphBuildBudget{})
+		var waits int
+		for _, line := range apitest.LinesOf(records, slog.LevelInfo, search.MeaningVectorIndexBuildDeferredLineForTest) {
+			if why, ok := attrOf(line, "why"); ok && strings.Contains(why.String(), "public.t_k") {
+				waits++
+			}
+		}
+		if waits != 1 {
+			t.Errorf("with t_k owed for %d hours the pass wrote %d lines that it waits for it, want 1", row.hours, waits)
+		}
+		var graphs int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_index i join pg_class c on c.oid = i.indexrelid
+			where i.indrelid = 'public.meaning_vectors_p_owgr'::regclass and i.indisvalid and c.relname like '%hnsw'`).Scan(&graphs); err != nil || graphs != row.graphs {
+			t.Errorf("with t_k owed for %d hours OWGR has %d valid graphs (%v) after the pass, want %d", row.hours, graphs, err, row.graphs)
+		}
 	}
 }
