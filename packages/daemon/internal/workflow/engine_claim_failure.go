@@ -130,7 +130,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 }
 
 func (e *Engine) childArchitectFailed(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed) error {
-	run, wanted, err := e.failedChildArchitectRun(ctx, tx, issue, fact.Launch)
+	_, wanted, err := e.failedChildArchitectRun(ctx, tx, issue, fact.Launch)
 	if err != nil || !wanted {
 		return err
 	}
@@ -141,11 +141,7 @@ func (e *Engine) childArchitectFailed(ctx context.Context, tx pgx.Tx, issue reco
 		Reason: fmt.Sprintf("%[1]s's own architect failed. The daemon retries the failed claim after its retry delay. "+
 			"If the failure persists across starts, use your managing architect session to move %[1]s to Backlog in Dispatch and stop its local team.", issue.Key),
 		ChildArchitectFailure: &record.ChildArchitectFailure{Generation: issue.Generation, Launch: fact.Launch}}
-	if err := e.notice(ctx, tx, issue.Key, failed); err != nil {
-		return err
-	}
-	_, err = e.queueFailedChildArchitect(ctx, tx, issue, run)
-	return err
+	return e.notice(ctx, tx, issue.Key, failed)
 }
 
 // RetryFailedChildArchitect repairs a missing start for a failure a previous boot already recorded.
