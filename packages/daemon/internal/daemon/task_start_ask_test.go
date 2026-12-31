@@ -752,3 +752,81 @@ func passTurnWait(t *testing.T, rig *readyWorkerRig) {
 	clock.passTheHold(due)
 	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
 }
+
+// A task-only worker that holds an operator's task starts again exactly once when its process dies, and when its
+// plugin is stale (INFRA-10393). The roster's pass leaves a worker that holds a task of its own (runSelectedTask), so
+// its machine must start it, as it starts the worker after a prompt retirement
+// (TestATaskOnlyWorkerRetiredForPromptFailuresStartsAgainOnce). Each relaunch is checked with the tree's lifecycle,
+// which refuses a claim it never bound, so the launch check first admits the claim to that lifecycle. The control is
+// a tree whose cleanup is reserved: it refuses the admission as it refuses a bound worker's launch check, and nothing
+// starts.
+func TestATaskOnlyWorkerThatHoldsAnOperatorsTaskStartsAgainOnce(t *testing.T) {
+	t.Parallel()
+	died := func(rig *readyWorkerRig) supervise.Event {
+		return supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *rig.claim().Locator, Kind: runtime.Gone, At: time.Now()}}
+	}
+	stale := func(rig *readyWorkerRig) supervise.Event {
+		return supervise.StalePlugin{Claim: rig.token, Trigger: "sweep", Credit: rig.sup.deps.RefreshGate.Admit()}
+	}
+	for _, tc := range []struct {
+		name    string
+		event   func(rig *readyWorkerRig) supervise.Event
+		closing bool
+	}{
+		{name: "its process dies", event: died},
+		{name: "its plugin is stale", event: stale},
+		{name: "control: its process dies in a tree whose cleanup is reserved", event: died, closing: true},
+		{name: "control: its plugin is stale in a tree whose cleanup is reserved", event: stale, closing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, asks := newRosterAsksRig(t, false)
+			rig.workTheLaunch("completed")
+			rig.reportTheLaunch()
+			rig.handle(supervise.RequestDeliver{Claim: rig.token, Task: "Carry on with the plan.", Reason: "the operator's task"})
+			p := rig.claim().Pending
+			if p == nil || p.TaskLaunch != nil || p.Relaunch() {
+				t.Fatalf("the premise: after the operator's deliver the tester holds %+v, want the operator's task", p)
+			}
+			sentPrompt(t, rig, p.ID, 1)
+			held := rig.claim()
+			if held.TreeEpoch != 0 || held.Locator == nil || !held.ProcessEndedAt().IsZero() || held.State == supervise.StateWorking ||
+				held.PluginContract == rig.sup.deps.PluginContract {
+				t.Fatalf("the premise: the tester is %s at tree epoch %d with process %+v (ended %+v) on plugin contract %d; "+
+					"want it bound to no epoch, out of a turn on a live process, on another contract than the daemon's %d",
+					held.State, held.TreeEpoch, held.Locator, held.ProcessEnded, held.PluginContract, rig.sup.deps.PluginContract)
+			}
+			if tc.closing {
+				reserveTreeCleanup(t, rig)
+			}
+			before, asked := rig.starts(), asks.count()
+			err := rig.machine.Handle(context.Background(), tc.event(rig))
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
+			ran := asks.answer(rig, "after the event")
+			c := rig.claim()
+			t.Logf("after the event: error %v; %d asks of the roster, %d passes; starts %d -> %d; claim %s generation %d at tree epoch %d, process %+v (ended %+v), pending %+v",
+				err, asks.count()-asked, ran, before, rig.starts(), c.State, c.Generation, c.TreeEpoch, c.Locator, c.ProcessEnded, c.Pending)
+			if tc.closing {
+				if !errors.Is(err, treelifecycle.ErrCleanupReserved) || rig.starts() != before || c.TreeEpoch != 0 {
+					t.Fatalf("in a tree whose cleanup is reserved the event returned %v, the tester made %d process starts and is at tree epoch %d; "+
+						"want the tree's refusal (%q), no start and no epoch\n%s", err, rig.starts()-before, c.TreeEpoch, treelifecycle.ErrCleanupReserved, asks.log())
+				}
+				return
+			}
+			if err != nil || rig.starts() != before+1 || c.TreeEpoch == 0 {
+				t.Fatalf("the event returned %v, and the tester made %d process starts (its machine asked the roster %d times, %d roster passes ran) "+
+					"and is at tree epoch %d; want no error, exactly one start and a bound epoch: a task-only worker that holds an operator's task "+
+					"was not started again\n%s", err, rig.starts()-before, asks.count()-asked, ran, c.TreeEpoch, asks.log())
+			}
+			// Duplicates: the started tester boots and is sent the operator's task again, and a later roster pass starts nothing more.
+			rig.boot()
+			sentPrompt(t, rig, p.ID, 2)
+			rig.rosterPass("a roster pass after the started tester was sent the operator's task")
+			asks.answer(rig, "after the started tester was sent the operator's task")
+			if starts := rig.starts(); starts != before+1 {
+				t.Fatalf("after the started tester was sent the operator's task, %d processes in all started since the event; want exactly one\n%s",
+					starts-before, asks.log())
+			}
+		})
+	}
+}
