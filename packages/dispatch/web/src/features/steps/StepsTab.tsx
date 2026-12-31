@@ -339,7 +339,7 @@ export function StepReadNotice({
     return (
       <QueryError
         message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}
-        onRetry={() => void query.refetch()}
+        onRetry={() => query.refetch()}
         retrying={query.isFetching}
       />
     );
