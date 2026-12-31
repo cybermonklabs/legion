@@ -1575,7 +1575,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Compatibility reads never fall back to raw caller-owned IDs.
   Within that namespace, a key an earlier build handed off can still store a session copy or a hand-off to another agent of the role.
   While the lane is not captured, a keyed send makes no lookup and its hand-off takes the earlier build's subject-specific id in that namespace, so the key is deduplicated as an earlier build using that namespace deduplicates it.
-  A retry stores a second hand-off on the same subject in two cases alone: an earlier build serves the retry of a key this build handed off, during the rollout that first brings this build or a rollback below it, though not in the other order; or a narrowing of the deployed stream takes the lane after this build handed the key off (`docs/architecture.md`, "Session state").
+  A retry stores a second hand-off on the same subject in three cases alone.
+  An earlier build serves the retry of a key this build handed off, during the rollout that first brings this build or a rollback below it, though not in the other order.
+  A narrowing of the deployed stream takes the lane after this build handed the key off (`docs/architecture.md`, "Session state").
+  Or the message-id key (`ENVOY_MESSAGE_ID_KEY_FILE`) is mounted while a listener of that earlier build still runs, whose hand-off then carries an id that this build does not look up.
   A rollout between two builds that both carry this rule stores none, and the daemon's answer loop, the reader of a hand-off subject, records a question once for its project, identity and role token, where an Envoy message's identity is its envelope's dedupe key and a Dispatch message's is Dispatch's own, so a second hand-off stored for a key delivers once.
   Both keyed-ID lookups retry only `bus.ErrDuplicateInProcess` within the existing request deadline.
   The retries remain body-free lookups and acquire no publication charge or new budget.
@@ -2340,13 +2343,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The listener's endpoints for Dispatch (`ENVOY_DISPATCH_ENDPOINTS`, off by default) belong on the listener that connects as Dispatch's own NATS user: on a hub with logins no other grant holds their subjects or their reply subjects.
   The handlers check no caller themselves, so on a hub without logins anybody who reaches it can ask.
   Dispatch depends on the five subjects and their contracts, not on the listener program, so a change that retires the listener first gives those subjects another home.
-  The listener makes them with the code of its HTTP routes, so a route and its endpoint answer the same records alike, with two exceptions that keep Dispatch from acting for good on a wrong answer.
+  The listener makes them with the code of its HTTP routes, so a route and its endpoint answer the same records alike, with the exceptions that follow, which keep Dispatch from acting for good on a wrong answer.
   The endpoint alone judges an item of a private project, by the session's entry on the bucket's leader, and alone keeps from a Legion daemon a message that holds anything of one, by the rule that judges a stored message.
   And for the target of a send, and for a removal that took a topic, it answers `unavailable` where the route goes on without a known-session record that it could not read or write.
   A removal that took nothing answers an empty list, and logs a failed write of that record as the route does.
   It does so too where it cannot read whether a Legion agent runs under the target's session, where the route goes on as if none did.
   Both paths make one decision (`decideSend`): a session with no entry whose plugin answers the relay probe is neither handed off nor woken, and a failed probe of it refuses the send.
-  The resolve has no word for a standing entry whose relay nobody answers: it answers `connected`, as Dispatch reads the route's empty state, and `stopped` where the request asks for a connected session alone.
+  The resolve has no word for a standing entry whose relay subject has no responder: it answers `connected`, as Dispatch reads the route's empty state, and `stopped` where the request asks for a connected session alone.
+  Silence on that subject leaves the entry `connected` on both paths.
   Before it acts, the resolve looks for a message that is stored under the send's key, as the route does for a keyed send.
   A stored hand-off is answered `handed_off`, and beside a stored copy for the session the resolve hands nothing off and wakes nobody.
   The resolve stores its own hand-off under that key too, so a repeat on either path finds it.

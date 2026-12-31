@@ -329,6 +329,8 @@ The deployment supplies the file and its read-only mount; the Compose examples d
 
 Deploy a reader-capable listener and Dispatch everywhere before mounting the file, including each machine listener until its login ends.
 The reader-capable release reads both clear and keyed storage ids without needing the key.
+Mount the file only once every listener runs a release that looks up a keyed hand-off before it sends one.
+An earlier release stores a keyed hand-off under an id that such a release does not look up, so a retry of that send stores a second one.
 Once the file is mounted, removing it returns to clear writes but does not permit a release older than that reader-capable floor.
 Compare the startup fingerprint across the writers without printing the key.
 Replacing the file does not change an existing client's key; a new client reads it at startup.

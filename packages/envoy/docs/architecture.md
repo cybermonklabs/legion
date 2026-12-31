@@ -592,7 +592,7 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `not_sent` | 503 | Nothing was sent, since the deployed stream does not capture the topic, or the lookup of a copy stored under the message's key did not answer |
 | `maybe_stored` | 503 | An earlier attempt went out unanswered or is still in process, so the stream may hold the message |
 | `stored_copy_unread` | 503 | The stream already knew the message's id, and the listener has no copy it can answer with: it could not read one, found none at the sequence named, or, on a kept role publish, found one that had ended and then failed to keep the message again. The sender sends again under the same key |
-| `store_conflict` | 503 | The store answered that the record changed under the request or is gone, that the known-session bucket was made again since the registration was admitted, or that the record changed under every attempt of a write that then gave up, a Legion registry write among them; the error of the last keeps the words of a bus that did not answer, which deployed clients read |
+| `store_conflict` | 503 | The store answered that the record changed under the request or is gone, that the known-session bucket was made again since the registration was admitted, or that the record changed under every attempt of a write that then gave up, a Legion registry write among them; the error of that registry write, and that of a registration whose interest row is gone, keep the words of a bus that did not answer, which deployed clients read |
 | `malformed_record` | 503 | A record this build cannot decode: an interest record, a role claim, or a known-session record (also the `500` of a Legion registry record) |
 | `role_claim_not_written` | 503 | A role claim that wrote no claim, the starting gate's included |
 | `handover_unrecorded` | 503 | A claim that landed and stands, whose hand-over was not finished: the hand-over record or the notice of a pending hand-over did not store, or whether the claim may hand over the messages of the session it replaces could not be read |
@@ -675,7 +675,7 @@ takes on the target's three-token agent subject, whichever subject it is stored 
 (`placeSessionCopy`). Every retry first asks the stream what that id stored
 (`bus.Client.StoredUnderID`), once the sender and the private rule are checked and before any
 role claim read, probe, mode check, keep or hand-off: a hand-off is answered as such, and a copy is
-answered with the state the probe then reads, or, for a session with no entry, the `503` of a probe
+answered with the state the probe then reads, or, for a session with no entry, the `503` `maybe_stored` of a probe
 that failed, with nothing decided again but a stopped session's wake, raised again under the key,
 which the stream stores once. The message at that id's sequence is a copy where it lies on the
 send's topic, on the target's three-token agent subject or on Dispatch's form for the target under
@@ -685,7 +685,7 @@ message cannot be read is answered the stored-copy
 `503` after that same probe, and raises a stopped session's wake again as a readable copy does. So
 the send attempts of that key choose no second destination: a retry is answered the copy or the
 hand-off an earlier attempt stored. The durable can still hand off a copy stored for the session,
-as it hands off any copy for a session it finds stopped. A copy a role's kept lane holds keeps its
+as it hands off any copy it may offer for a session it finds stopped. A copy a role's kept lane holds keeps its
 own id (`bus.KeptMsgID`). The lookup is a publish of the id, with a `Nats-Rollup` value no server
 takes, on that exception lane, a subject apart from the agent subject: a refused stream publish
 still reaches the core subscribers of its subject, so a host that reads the session's messages over
@@ -716,11 +716,12 @@ New lanes evict the oldest retained digests, so an evicted lane can warn again.
 No stream would answer the lookup.
 Its hand-off uses the earlier build's subject-specific ID in the same key namespace.
 A retry on that same subject stores no second hand-off, but the key can store both a session copy and a hand-off.
-A retry stores a second hand-off on the same subject in two cases within that namespace.
-In both, the first hand-off uses the key's ID and the retry uses the earlier build's ID, which no lookup tells apart.
+A retry stores a second hand-off on the same subject in three cases within that namespace.
+In the first two, the first hand-off uses the key's ID and the retry uses the earlier build's ID, which no lookup tells apart.
 One is an earlier build serving a retry after this build handed the key off, during the first rollout or a rollback below it.
-The opposite order, an earlier build's first attempt and this build's retry, finds that hand-off and stores none.
-The other is a deployed-stream narrowing that removes the lookup lane after this build's hand-off, but leaves its hand-off subject.
+The opposite order, an earlier build's first attempt and this build's retry, finds that hand-off and stores none while no message-id key is mounted.
+The second is a deployed-stream narrowing that removes the lookup lane after this build's hand-off, but leaves its hand-off subject.
+The third is a message-id key that is mounted while a listener of the earlier build still runs: that build's hand-off uses an ID that this build does not look up.
 A rollout between two builds that both carry this rule stores no second hand-off on a subject.
 The daemon's answer loop, which reads the hand-off subjects, records a question once for its project, identity and role token (`ReceiveQuestion` in `packages/daemon/internal/store` at the repository root).
 An Envoy message's identity is its envelope's dedupe key (`Envelope.DedupeKey`).
@@ -4082,7 +4083,9 @@ principal that registration replaced back over it; where the leader does not ans
 nothing, and where it holds no record, or a delete or purge marker, they create none
 (`session.KnownSessions.ReconcileTopicsWithin`, `TouchWithin`): only a registration creates a
 record. An interest change sets the record's topics to the record's ∩ the interest row's, both
-read from the bucket's leader, the record first, and touches no other field but the time; a removal
+read from the bucket's leader, the record first, and touches no other field but the time.
+A topic that a refused registration, or an edge listener's pass, took off the row and stored there again (`store.TopicRemoval.Restore`) is also given back to a record of the entry's own projects, while the row holds it.
+A removal
 that took a topic off the row, or named one the row no longer holds, writes the record even where
 its topics stay as they are, so a registration's write held behind it meets a new revision, and
 that write, or an interest change over a record past the 10-minute refresh age, moves the record's
@@ -4785,7 +4788,7 @@ At most 64 deliveries wait at once, for the agent wait and for a session's consu
 — a quarter of the durable's 256 ack-pending slots, one
 of which a waiting message holds for its whole wait — and a delivery that finds that cap
 reached is decided at once: a live session's on one read of its consumer, and one of a session with no record as above.
-A message for a session with no record is decided as above: where the probe finds the session running, the listener acknowledges it as a skip, and where the probe finds the session stopped or fails, the listener offers it to the session's Legion daemon and reports its wake if the daemon does not take it.
+A message for a session with no record is decided as above: where the probe finds the session running, the listener acknowledges it as a skip, and where the probe finds the session stopped or fails, the listener offers it to the session's Legion daemon, unless it is a role's event of Dispatch (`forwardsDispatchEvent`), and reports its wake if the daemon does not take it.
 With the 9 s hold that is about seven held messages a second of steady traffic to live sessions before one is decided at once.
 A message sent back after a report the stream did not store, or after a read of the record or of the session's consumer that did not answer, takes a free slot when there is one and is sent back whether or not it got one, so the 64 does not bound those retries.
 The 64 does bound the holds of copies for sessions with no record whose plugin answers the probe or whose probe failed: those wait only within it.
