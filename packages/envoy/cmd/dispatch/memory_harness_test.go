@@ -722,10 +722,10 @@ func (p *memoryServer) send(t *testing.T, method, path, contentType string, body
 }
 
 func (p *memoryServer) trySend(method, path, contentType string, body io.Reader, header http.Header) (response, error) {
-	return p.trySendWithin(p.waitCtx, method, path, contentType, body, header)
+	return p.trySendWithin(p.waitCtx, method, path, contentType, body, header, false)
 }
 
-func (p *memoryServer) trySendWithin(ctx context.Context, method, path, contentType string, body io.Reader, header http.Header) (response, error) {
+func (p *memoryServer) trySendWithin(ctx context.Context, method, path, contentType string, body io.Reader, header http.Header, discardOKBody bool) (response, error) {
 	request, err := http.NewRequestWithContext(ctx, method, p.base+path, body)
 	if err != nil {
 		return response{}, fmt.Errorf("build %s %s: %w", method, path, err)
@@ -739,7 +739,12 @@ func (p *memoryServer) trySendWithin(ctx context.Context, method, path, contentT
 		return response{}, fmt.Errorf("%s %s: %w\n%s", method, path, err, p.outputTail())
 	}
 	defer answer.Body.Close()
-	read, err := io.ReadAll(answer.Body)
+	var read []byte
+	if discardOKBody && answer.StatusCode == http.StatusOK {
+		_, err = io.Copy(io.Discard, answer.Body)
+	} else {
+		read, err = io.ReadAll(answer.Body)
+	}
 	if err != nil {
 		return response{}, fmt.Errorf("read %s %s: %w", method, path, err)
 	}
@@ -754,7 +759,7 @@ func (p *memoryServer) get(t *testing.T, path string) {
 }
 
 func (p *memoryServer) tryGet(path string) error {
-	answer, err := p.trySend(http.MethodGet, path, "", nil, http.Header{"X-Dispatch-User": {"alice"}})
+	answer, err := p.trySendWithin(p.waitCtx, http.MethodGet, path, "", nil, http.Header{"X-Dispatch-User": {"alice"}}, true)
 	if err != nil {
 		return err
 	}
@@ -1042,7 +1047,7 @@ func (p *memoryServer) blockAsks(t *testing.T, issueKey string, count int) []str
 	t.Helper()
 	var ids []string
 	testwait.Until(t, fmt.Sprintf("settlement to index the %d asks of %s's spec", count, issueKey), func() (string, bool) {
-		answer, err := p.trySendWithin(p.readingCtx, http.MethodGet, "/api/v1/issues/"+issueKey+"/asks?state=all", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
+		answer, err := p.trySendWithin(p.readingCtx, http.MethodGet, "/api/v1/issues/"+issueKey+"/asks?state=all", "", nil, http.Header{"X-Dispatch-User": {"alice"}}, false)
 		if err != nil {
 			return err.Error(), false
 		}
