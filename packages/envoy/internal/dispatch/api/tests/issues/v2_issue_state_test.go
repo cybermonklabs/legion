@@ -293,7 +293,7 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 		child := rig.File(t, "An inheriting child", "todo", named)
 		leaf := rig.File(t, "An inheriting grandchild", "todo", child)
 		for _, key := range []string{child, leaf} {
-			read := apitest.ReadResolved(t, rig.Handler, key)
+			read := apitest.ReadIssue(t, rig.Handler, key, "alice")
 			if read.ResolvedPriority == nil || *read.ResolvedPriority != 1 {
 				t.Fatalf("fixture %s did not inherit priority 1: %+v", key, read)
 			}
@@ -308,7 +308,7 @@ func TestIssueStateOptionsAndPendingEditsAreAtomic(t *testing.T) {
 		rig.RequireIssue(t, child, "todo", "")
 		rig.RequireIssue(t, leaf, "todo", child)
 		for _, key := range []string{child, leaf} {
-			read := apitest.ReadResolved(t, rig.Handler, key)
+			read := apitest.ReadIssue(t, rig.Handler, key, "alice")
 			if read.ResolvedPriority != nil || read.PriorityFrom != nil {
 				t.Errorf("detached %s still inherits priority: %+v", key, read)
 			}
@@ -653,7 +653,7 @@ func TestIssueStateCloseTakesTheDeploymentLockOnce(t *testing.T) {
 		apitest.RequireTaken(t, put.name, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(put.issue),
 			map[string]any{"state": "done"}, "alice"), put.status)
 		if taken := statements.Containing(since, "dispatch-issue-dependencies-deployment"); taken != 1 {
-			t.Errorf("%s took the lock that closes of every project wait on %d times, want once", put.name, taken)
+			t.Errorf("%s took the deployment's dependency lock %d times, want once", put.name, taken)
 		}
 	}
 }

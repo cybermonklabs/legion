@@ -23,7 +23,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import {
   api,
@@ -70,6 +69,7 @@ import {
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskCard } from "../inbox/AskCard";
+import { DefinePopover } from "../inbox/DefinePopover";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
@@ -96,6 +96,7 @@ import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { AnchoredThread } from "./AnchoredThread";
 import { AskBlockCard } from "./AskBlockCard";
 import { aDialogIsOpen, afterTheLastDialog } from "./after-dialogs";
 import type { RequirementBlockHost } from "./ask-block";
@@ -103,7 +104,12 @@ import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { useBuildBehind } from "./build-behind";
 import { ChangeView } from "./ChangeView";
-import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
+import {
+  type ConnectionState,
+  colorForLogin,
+  SCHEMA_REFUSAL_DELAYS_MS,
+  type ShownPending,
+} from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
@@ -113,6 +119,12 @@ import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
 import type { Highlight } from "./highlight";
 import { useKeptServedAsks } from "./kept-served-asks";
 import { cursorLeftIn, returnToTheCursor } from "./left-cursor";
+import {
+  liveTextQueryOptions,
+  readLiveTextAnew,
+  refreshReadsBesideText,
+  useTextAgainOnFocus,
+} from "./live-text";
 import { drawLostDocumentLine } from "./lost-document-line";
 import {
   blockOffsets,
@@ -145,12 +157,6 @@ function wholeBlockId(root: HTMLElement, prefix: string): string | undefined {
 }
 
 const CONTROL_CHARACTERS = /\p{Cc}/gu;
-
-export const liveTextQueryOptions = (artifactId: string) =>
-  queryOptions({
-    queryKey: ["artifact", artifactId, "text"],
-    queryFn: () => api.getArtifactText(artifactId),
-  });
 
 type OwnerAsk = Ask & Pick<AskWithTrees, "question_tree">;
 
@@ -195,8 +201,6 @@ function admissionBlock(error: unknown): AdmissionBlock {
   }
   return { kind: "failed", message };
 }
-
-const SCHEMA_REFUSAL_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000] as const;
 
 const NEWER_CONTENT_RELOAD_MS = 60_000;
 
@@ -363,6 +367,8 @@ export function ProofDocument({
   const wasClosedRef = useRef(isClosed);
   const schemaReadOnlyRef = useRef(false);
   const userRef = useRef(user);
+  const artifactRef = useRef(artifact);
+  artifactRef.current = artifact;
   const [anchoredHost, setAnchoredHost] = useState<AnchoredBlockHost | undefined>(undefined);
   const [requirementHosts, setRequirementHosts] = useState<readonly RequirementBlockHost[]>([]);
   const hasRequirementSlots = requirementCoverage !== undefined;
@@ -466,26 +472,26 @@ export function ProofDocument({
   const rebuildError = page && admission?.kind === "rebuild" ? admission : undefined;
   const recoveryKey = liveTextQueryOptions(artifact.id).queryKey;
   const [, holdThroughRecovery] = useReadBound(recoveryKey);
-  const recoveryCommit = useRef<(() => void) | null>(null);
+  const awaitingRecovery = repairError !== undefined || rebuildError !== undefined;
+  const recoveryDrawn = useRef<Promise<void> | undefined>(undefined);
   useEffect(() => {
-    if (repairError === undefined && rebuildError === undefined) recoveryCommit.current?.();
-  }, [repairError, rebuildError]);
-  useEffect(() => () => recoveryCommit.current?.(), []);
-  const recoverAfterWrite = async (press: WritePress) => {
+    if (!awaitingRecovery) return;
     const drawn = Promise.withResolvers<void>();
-    recoveryCommit.current = drawn.resolve;
-    try {
-      await holdThroughRecovery(
-        invalidateWaitingForPaused(queryClient, ["artifact", artifact.id]).then(() =>
-          queryClient.getQueryState(recoveryKey)?.status === "success" ? drawn.promise : undefined
-        ),
-        press
-      );
-    } finally {
+    recoveryDrawn.current = drawn.promise;
+    return () => {
       drawn.resolve();
-      if (recoveryCommit.current === drawn.resolve) recoveryCommit.current = null;
-    }
-  };
+      if (recoveryDrawn.current === drawn.promise) recoveryDrawn.current = undefined;
+    };
+  }, [awaitingRecovery]);
+  const recoverAfterWrite = (press: WritePress) =>
+    holdThroughRecovery(
+      invalidateWaitingForPaused(queryClient, ["artifact", artifact.id]).then(() =>
+        queryClient.getQueryState(recoveryKey)?.status === "success"
+          ? recoveryDrawn.current
+          : undefined
+      ),
+      press
+    );
   const repairUpload = useArtifactUpload(uploadOwner, {
     name: artifact.name,
     refusal: isClosed ? CLOSED_ISSUE_UPLOAD_REFUSAL : null,
@@ -530,12 +536,7 @@ export function ProofDocument({
     editorAccess(page, isClosed, schemaReadOnly) === "edit"
       ? keyTokens(DEFINE_IN_EDITOR_KEYS).join(" ")
       : "d";
-  const { define, popover: definition } = useDocumentDefine(
-    root,
-    definePlace,
-    blockAsks,
-    defineRetryKey
-  );
+  const { define, definition } = useDocumentDefine(root, definePlace, blockAsks, defineRetryKey);
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   const servedAsk = useMemo(() => {
@@ -593,13 +594,13 @@ export function ProofDocument({
   const rebuild = useKeyedWrite({
     inline: true,
     label: () => `Rebuild of ${artifact.name}`,
+    method: "POST",
+    write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
     onMutate: tooltips ? pressOfWrite : undefined,
     onSuccess: (_result, _variables, press) =>
       tooltips
         ? recoverAfterWrite(press)
         : queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] }),
-    method: "POST",
-    write: (_variables, bounds) => api.rebuildArtifact(artifact.id, undefined, bounds),
   });
   const liveMarkdown = liveTextQuery.data?.markdown ?? "";
   const versionMarkdown =
@@ -1038,7 +1039,7 @@ export function ProofDocument({
       }
       setConnection("connecting");
       refusalTimer = window.setTimeout(
-        after === undefined ? admit : () => void after.then(admit),
+        after === undefined ? reopen : () => void after.then(reopen),
         delay
       );
     };
@@ -1056,17 +1057,23 @@ export function ProofDocument({
       );
       refusals += 1;
     };
-    const admit = () => {
+    const admit = (reopening = false) => {
       let deleteCount: number | undefined;
-      const textRead = queryClient
-        .fetchQuery({ ...liveTextQueryOptions(artifact.id), staleTime: 0 })
-        .then(
-          (text) => {
-            deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
-            return undefined;
-          },
-          (error: unknown) => admissionBlock(error)
-        );
+      let anotherText = false;
+      const textQueryKey = liveTextQueryOptions(artifact.id).queryKey;
+      const shownToken = queryClient.getQueryData(textQueryKey)?.token;
+      const textRead = (
+        reopening
+          ? readLiveTextAnew(queryClient, artifact.id)
+          : queryClient.fetchQuery({ ...liveTextQueryOptions(artifact.id), staleTime: 0 })
+      ).then(
+        (text) => {
+          deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
+          anotherText = text.token !== shownToken;
+          return undefined;
+        },
+        (error: unknown) => admissionBlock(error)
+      );
       void Promise.all([textRead, loadTransport(), keptInputSettled(userRef.current.login)])
         .then(([block, connect]) => {
           if (!mounted) {
@@ -1096,6 +1103,9 @@ export function ProofDocument({
           }
           newerReads = 0;
           setAdmission(undefined);
+          if (reopening && anotherText) {
+            refreshReadsBesideText(queryClient, artifactRef.current);
+          }
           const sync = { synced: false };
           currentSync = sync;
           if (syncWaitOver) setSyncGivenUp(true);
@@ -1132,7 +1142,7 @@ export function ProofDocument({
                 }
                 if (changed) {
                   setConnection("connecting");
-                  admit();
+                  reopen();
                   return;
                 }
                 backOff(
@@ -1277,6 +1287,7 @@ export function ProofDocument({
         })
         .catch(reportLoadFailure);
     };
+    const reopen = () => admit(true);
     admit();
 
     return () => {
@@ -1312,10 +1323,22 @@ export function ProofDocument({
 
   const textReadAt = liveTextQuery.isSuccess ? liveTextQuery.dataUpdatedAt : undefined;
   useEffect(() => {
-    if (textReadAt !== undefined) {
+    if (textReadAt !== undefined && admission !== undefined) {
       readmitRef.current?.();
     }
-  }, [textReadAt]);
+  }, [admission, textReadAt]);
+
+  useTextAgainOnFocus({
+    artifact,
+    artifactId: artifact.id,
+    failed: admission !== undefined || liveTextQuery.isError,
+    watches: page,
+  });
+  useEffect(() => {
+    const reconnect = () => connectionRef.current?.reconnect();
+    window.addEventListener("focus", reconnect);
+    return () => window.removeEventListener("focus", reconnect);
+  }, []);
 
   useEffect(() => {
     setQuoteRefusal(undefined);
@@ -1390,15 +1413,24 @@ export function ProofDocument({
         open={isNameDialogOpen}
         saving={isNamingVersion}
       />
-      {definition}
+      {definition === undefined ? null : <DefinePopover {...definition} />}
       {nameVersion.unanswered === undefined ? null : (
         <LandedWithoutAnswer what={`The version “${nameVersion.unanswered.variables}”`} />
+      )}
+      {rebuild.unanswered === undefined ? null : (
+        <LandedWithoutAnswer what={`The rebuild of ${artifact.name}`} />
       )}
       {isClosed ? <p>This issue is closed. Its document is read-only.</p> : null}
       {newerContent ? (
         <p role="status">
           This document holds content this version of Dispatch cannot show yet. It reloads in a
           minute.
+        </p>
+      ) : null}
+      {rebuild.data?.source === "saved_version" ? (
+        <p role="status">
+          Dispatch rebuilt this document from version {rebuild.data.source_version}, its latest
+          saved version. Any edits made after that version are gone.
         </p>
       ) : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
@@ -1429,23 +1461,20 @@ export function ProofDocument({
         <div className="space-y-3" role="alert">
           <p className={failedText}>{rebuildError.message}</p>
           <p>
-            Rebuilding discards the unreadable document history and restores its latest saved
-            version.
+            A rebuild gives this document a new history. It keeps every edit that Dispatch could add
+            to its text, if its stored updates still give a document that Dispatch can read and
+            store. If not, it restores the latest saved version, and later edits are gone.
           </p>
           <button
             className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : controlOnPage}`}
             {...heldPress(rebuild.isPending, () => {
-              if (
-                window.confirm(
-                  "Rebuild this document from its latest version? This discards its unreadable history."
-                )
-              ) {
+              if (window.confirm("Rebuild this document? This replaces its stored history.")) {
                 rebuild.mutate();
               }
             })}
             type="button"
           >
-            {rebuild.isPending ? "Rebuilding…" : "Rebuild from the latest version"}
+            {rebuild.isPending ? "Rebuilding…" : "Rebuild this document"}
           </button>
           {rebuild.isError ? (
             <p className={failedText}>
@@ -1484,7 +1513,7 @@ export function ProofDocument({
             surface="document-open-decision"
             tree={openDecision.question_tree}
           >
-            {(question) => (
+            {(question, label) => (
               <a
                 className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
                 href={blockFragment(openDecision.block_id ?? "")}
@@ -1497,7 +1526,7 @@ export function ProofDocument({
                   window.location.hash = blockFragment(blockID);
                   focusInEditor((reveal) => editorRef.current?.focusBlock(blockID, { reveal }));
                 }}
-                title={tooltips ? (question ?? openDecision.question) : undefined}
+                title={tooltips ? (label ?? openDecision.question) : undefined}
               >
                 {tooltips ? (
                   <TruncatedText>{question ?? openDecision.question}</TruncatedText>
@@ -1548,9 +1577,11 @@ export function ProofDocument({
         hidden={version !== undefined || admissionHidesEditor}
       >
         <div ref={root} />
-        {anchoredThread === undefined || anchoredHost === undefined
-          ? null
-          : createPortal(anchoredThread.children, anchoredHost.slot, String(anchoredHost.key))}
+        {anchoredThread === undefined ? null : (
+          <AnchoredThread key={anchoredThread.blockId} slot={anchoredHost?.slot}>
+            {anchoredThread.children}
+          </AnchoredThread>
+        )}
         {version === undefined && requirementCoverage !== undefined ? (
           <RequirementMarks
             hosts={requirementHosts}
