@@ -50,6 +50,7 @@ type codeOwnersGitHub struct {
 	paged             map[int][]any
 	failOnce          map[int][]byte
 	filesQueryRefused bool
+	queueRefused      bool
 	fileTimeoutOnce   int
 	moved             map[int]string
 	changed           map[int]int
@@ -153,6 +154,10 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 		data := selection.projectObject(map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}, nil)
 		switch nameWithOwner := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]); {
 		case strings.Contains(body.Query, "mergeQueue"):
+			if g.queueRefused {
+				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}}})
+				return
+			}
 			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": nameWithOwner,
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}}, nil)

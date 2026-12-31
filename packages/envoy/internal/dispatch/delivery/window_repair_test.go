@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -521,6 +522,71 @@ func TestARepairDropsFileListsOnlyWhereTheBaseWasRewritten(t *testing.T) {
 			defer g.mu.Unlock()
 			if len(g.comparisons) == 0 || g.comparisons[0] != "base-2...base" {
 				t.Errorf("GitHub was asked to compare %q, want base-2...base", g.comparisons)
+			}
+		})
+	}
+}
+
+// TestAFailedPassStillAppliesAnOwedForcePush checks that a force push that the event intake left for
+// the repair makes the file lists of its branch stale in the next pass, also where GitHub answers
+// neither the read of the queue nor the comparison of the moved base in that pass. The stored base
+// stays, and the pass after it reads both lists again.
+func TestAFailedPassStillAppliesAnOwedForcePush(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, comparison, stage string
+		queueRefused            bool
+	}{
+		{name: "the queue read refused", queueRefused: true, stage: "queue"},
+		{name: "the comparison refused", comparison: "refused", stage: "base moves"},
+		{name: "the comparison not found", comparison: "gone", stage: "base moves"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, g := codeOwnersRepairRig(t)
+			ctx := t.Context()
+			type state struct {
+				base                   string
+				records, owed, current int
+			}
+			read := func() (s state) {
+				t.Helper()
+				if err := r.pool.QueryRow(ctx, `select base_sha,
+						(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets'),
+						(select count(*) from merge_window_base_moves_owed where repo = 'acme/widgets'),
+						(select count(*) from merge_window_current_file_lists where repo = 'acme/widgets')
+					from merge_window_repositories where repo = 'acme/widgets'`).Scan(&s.base, &s.records, &s.owed, &s.current); err != nil {
+					t.Fatal(err)
+				}
+				return s
+			}
+			if _, err := r.pool.Exec(ctx, `insert into merge_window_base_moves_owed (repo, base_ref, owed_at)
+				values ('acme/widgets', 'main', clock_timestamp())`); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := read(), (state{base: "base", owed: 1, current: 2}); got != want {
+				t.Fatalf("control: before the pass %+v, want %+v", got, want)
+			}
+			g.mu.Lock()
+			g.base, g.comparison, g.queueRefused = "base-2", tc.comparison, tc.queueRefused
+			g.mu.Unlock()
+			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err == nil || !strings.Contains(err.Error(), ": "+tc.stage+": ") {
+				t.Fatalf("control: the pass answered %v, want an error of its stage %q", err, tc.stage)
+			}
+			if got, want := read(), (state{base: "base", records: 1}); got != want {
+				t.Errorf("after the failed pass %+v, want %+v: the force push recorded, none owed and no list current", got, want)
+			}
+			g.mu.Lock()
+			g.comparison, g.queueRefused = "behind", false
+			g.mu.Unlock()
+			if err := callPastPageRetries(t, r, func() error { return r.Repair(ctx) }); err != nil {
+				t.Fatalf("the pass that GitHub answers: %v", err)
+			}
+			if got, want := read(), (state{base: "base-2", records: 1, current: 2}); got != want {
+				t.Errorf("after the answered pass %+v, want %+v", got, want)
+			}
+			if got := fileReadsOf(g, 7, 8); !slices.Equal(got, []int{2, 2}) {
+				t.Errorf("the files of #7 and #8 were read %v times, want twice each", got)
 			}
 		})
 	}

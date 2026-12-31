@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A merge window pass now records a force push that Dispatch already knows of before it asks GitHub anything. Before, a pass that failed to read the merge queue, or to compare the default branch's new commit with the stored one, ended without that record. The changed files that Dispatch had saved before the force push then counted as current until a later pass worked.
+time: 2026-12-31T02:53:09Z
+custom:
+  Issue: INFRA-10216

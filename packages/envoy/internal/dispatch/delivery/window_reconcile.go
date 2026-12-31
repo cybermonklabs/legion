@@ -688,6 +688,10 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		from merge_window_repositories where repo = $1`, full).Scan(&prior, &codeOwnersOwed, &baseMoved, &unknownBase, &unknownReads); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return whole, err
 	}
+	stage = "owed base moves"
+	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
+		return whole, err
+	}
 	stage = "queue"
 	queue, err := r.readQueue(ctx, repo, cost)
 	if err != nil {
@@ -712,9 +716,6 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 				return whole, err
 			}
 		}
-	}
-	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
-		return whole, err
 	}
 	retrying := unknownReads > 0 && unknownBase != nil && *unknownBase == queue.base
 	stage = "branch rules"
