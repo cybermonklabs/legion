@@ -173,10 +173,11 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 		}
 		// settled names the added columns with a CHECK that, after an earlier refused statement, take
 		// this statement's finding: each one but a column with a CHECK the evaluator decides is false.
-		// Their undecided CHECKs need no refusal of their own.
+		// A statement refused for another reason names them in its refusal. In one that is not, their
+		// undecided CHECKs need no refusal of their own.
 		var settled []string
 		settledColumns := make(map[column]bool)
-		if refusal == nil && unsettled != "" {
+		if unsettled != "" {
 			falseFor := make(map[column]bool)
 			for _, change := range changes {
 				if change.evaluated != (column{}) && !change.undecided {
@@ -190,7 +191,7 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 				}
 			}
 		}
-		settle := len(settled) > 0
+		settle := refusal == nil && len(settled) > 0
 		if settle {
 			changes = slices.DeleteFunc(changes, func(change columnChange) bool { return change.undecided && settledColumns[change.evaluated] })
 		}
@@ -237,6 +238,9 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string) (mig
 		if refusal != nil {
 			if domains != "" && unrecordable == "" {
 				refusal = fmt.Errorf("%w; the statement also %s", refusal, domains)
+			}
+			if len(settled) > 0 && unrecordable == "" {
+				refusal = fmt.Errorf("%w; the statement also adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", refusal, strings.Join(settled, ", "), unsettled)
 			}
 			problem := fmt.Errorf("%w: %s\nrecord finding: %s", refusal, text, finding)
 			refused := statementRefusal{finding: finding, err: problem}
