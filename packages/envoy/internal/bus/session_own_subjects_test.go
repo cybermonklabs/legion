@@ -34,6 +34,11 @@ func TestSessionOwnSubjectsNamesTheAgentSubjectAndEachForm(t *testing.T) {
 		t.Errorf("the consumer filters of ses_a's own subjects = %q, want each as it is: %q", filters, reduced)
 	}
 	for _, subject := range got {
+		if strings.HasPrefix(subject, contracts.PrivatePrefix) {
+			t.Errorf("ses_a's own subject %s is a private one, which a restart leaves out of a filter that is too large (fittingFilters)", subject)
+		}
+	}
+	for _, subject := range got {
 		for _, other := range SessionOwnSubjects("ses_b") {
 			if SubjectsOverlap(subject, other) {
 				t.Errorf("ses_a's own subject %s overlaps ses_b's %s", subject, other)

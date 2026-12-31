@@ -2313,7 +2313,7 @@ in at that level can publish on a subject of the list, except one with an exempt
 `loginLevel` the hub's file names no level, and every auth service that has the login key answers.
 
 An auth service says which levels it offers in two places: in the name of its connection, as in
-`envoy-broker-callout levels=0-1`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
+`envoy-broker-callout levels=0-2`, and in its image's label `org.cybermonklabs.envoy.login-levels`. The label
 also names the broker setting that a level needs. An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own. On each new connection it asks for the
 queue of each level that it offers, and keeps the one that the hub accepts.
@@ -2329,6 +2329,8 @@ queue of each level that it offers, and keeps the one that the hub accepts.
 - You can stay at the new level.
   **On a hub that has the stream ENVOY_NOTIFICATIONS, level 1 is one-way.**
   That stream already captures subject families whose deny level 0 does not promise, so the hub never goes back to level 0.
+  **Level 2 is one-way too, once a listener whose stream holds the wakes of private projects has started.**
+  Level 2 adds the deny of these wakes, `private.*.notifications.legion.wake`.
 
 **To raise the level:**
 
@@ -2346,7 +2348,8 @@ whose deny the lower level does not promise:
 - The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
 - No layout step of the hub needs the level.
 
-On a hub that has ENVOY_NOTIFICATIONS, level 1 always fails this check. Never lower level 1 there. Where
+On a hub that has ENVOY_NOTIFICATIONS, level 1 always fails this check. Never lower level 1 there. Level 2
+fails it while that stream, or the list of a deployed listener, holds `private.*.notifications.legion.wake`. Where
 the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply. Never unset it. A
 file with no level lets in every auth service, those from before the levels included, and the component
 cannot see that the hub had a level.

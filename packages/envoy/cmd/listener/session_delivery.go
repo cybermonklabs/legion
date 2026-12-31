@@ -1581,8 +1581,9 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 // a notice stored on the lane while it was away is not delivered to it (the loss of 2026-11-23).
 // A current daemon publishes controller notices to the controller's role topic instead, which
 // reaches the role's live holder as a forward on its agent subject. SessionConsumers filters on
-// every form of each subject the list names, reduced to filters that do not overlap, and on the
-// session's own per-session forms beside them (bus.SessionConsumerFilters).
+// every form of each subject the list names, an issue's private form included, and on the
+// session's own per-session forms beside them (bus.SessionConsumerFilters). It drops a filter that
+// another contains and merges public filters that overlap in part, and keeps private ones apart.
 //
 // These kinds of topic are left out, though the row may store them:
 //
@@ -1604,10 +1605,10 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 //     it overlaps (notifications.team.*) into a filter over every subject;
 //   - every wildcard topic that fed a filter of the reduction of the rest
 //     (bus.SessionConsumerReduction) that reaches another session's private subjects
-//     (leaveOutLeakingMerges): the reduction replaces two overlapping filters neither contains with
-//     their common prefix and `>`, so two wildcards that each pass the private rule alone, such as
-//     notifications.envoy.exceptions.foo.* and notifications.envoy.exceptions.*.bar, which an
-//     earlier build's row may hold, would reduce to notifications.envoy.exceptions.>.
+//     (leaveOutLeakingMerges): the reduction merges two public filters that overlap in part, in
+//     most cases into their common prefix and `>`, so two wildcards that each pass the private rule
+//     alone, such as notifications.envoy.exceptions.foo.* and notifications.envoy.exceptions.*.bar,
+//     which an earlier build's row may hold, would reduce to notifications.envoy.exceptions.>.
 //
 // The last two kinds are no topic the session can follow as its row spells it, so none of them
 // leaves silently: sessionFilter returns each with what made it go (filterLeftOut), a
@@ -1689,7 +1690,7 @@ func leaveOutLeakingMerges(sessionID string, filter []string) ([]string, []filte
 					continue
 				}
 				mates := slices.DeleteFunc(slices.Clone(reduced.Fed), func(other string) bool { return other == topic })
-				found = append(found, filterLeftOut{topic: topic, merged: reduced.Subject, mates: mates})
+				found = append(found, filterLeftOut{topic: topic, merged: strings.Clone(reduced.Subject), mates: mates})
 			}
 		}
 		if len(found) == 0 {

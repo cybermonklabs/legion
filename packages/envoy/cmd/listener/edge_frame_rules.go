@@ -35,6 +35,13 @@ func edgeFrameRules(scope copyScope, canonical func(string) string) (event, plac
 	return rules.list, nil
 }
 
+func privateRecordRules(scope copyScope) []session.ExpiryAccessRule {
+	scope.text = scope.readableText()
+	rules := edgeRules{scope: scope}
+	rules.dispatch()
+	return rules.list
+}
+
 func (r *edgeRules) add(rule session.ExpiryAccessRule) {
 	if !r.refused {
 		r.list = append(r.list, rule)

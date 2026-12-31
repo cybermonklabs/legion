@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -425,6 +426,10 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
+	filters, refused, err := s.fittingFilters(s.freshConfig(consumernames.FreshName(SessionConsumerNamePrefix), sessionID, math.MaxUint64, filters))
+	if err != nil {
+		return SessionConsumerStart{}, err
+	}
 	var result SessionConsumerStart
 	var judged judgedEnd
 	create := s.freshCreate(sessionID, filters, &result, nil, &judged)
@@ -440,14 +445,16 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return SessionConsumerStart{}, fmt.Errorf("%w: session %s", ErrSessionConsumerNotFound, sessionID)
 		}
 		if sel.Created {
-			return s.published(ctx, sel, result, filters)
+			start, err := s.published(ctx, sel, result, filters)
+			start.FilterRefused = refused
+			return start, err
 		}
 		name, info := sel.Record.Current, sel.Info
 		cause := s.recreateBeforeKeep(info, filters, drops)
 		if cause == "" {
 			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 			if err != nil || why == "" {
-				start.Name = name
+				start.Name, start.FilterRefused = name, refused
 				return start, err
 			}
 			if cause = why; past != nil {
@@ -470,7 +477,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		if err != nil {
 			return start, err
 		}
-		start.Redeliver = info.NumAckPending > 0
+		start.Redeliver, start.FilterRefused = info.NumAckPending > 0, refused
 		return start.withPrior(info), nil
 	}
 }

@@ -11,6 +11,10 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.FC.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.agent.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.dispatch.>"}
+      {"accounts": ["CLIENTS"], "service": "private.*.notifications.dispatch.issue.>"}
+      {"accounts": ["CLIENTS"], "service": "private.*.notifications.dispatch.project.>"}
+      {"accounts": ["CLIENTS"], "service": "private.*.notifications.dispatch.document.>"}
+      {"accounts": ["CLIENTS"], "service": "private.*.notifications.dispatch.record.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.github.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.slack.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.legion.wake"}
@@ -86,7 +90,7 @@ accounts {
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}
       {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.DIRECT.GET.KV_envoy_fanout"}
       {"accounts": ["FANOUT", "ROLE"], "service": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}
-      {"accounts": ["FANOUT"], "service": "private.*.notifications.legion.*.wake"}
+      {"accounts": ["FANOUT"], "service": "private.*.notifications.legion.wake"}
       {"accounts": ["ROLE"], "response_type": "singleton", "service": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"}
@@ -106,6 +110,10 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.FC.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.agent.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.dispatch.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.dispatch.issue.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.dispatch.project.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.dispatch.document.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.dispatch.record.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.github.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.slack.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.wake"}}
@@ -197,7 +205,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.wake"}}
-      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.*.wake"}}
+      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.wake"}}
     ]
   }
   # Catch-up's storage identity alone, the only account the visibility record crosses from, since any requester beside it could aim an answer at that subject.

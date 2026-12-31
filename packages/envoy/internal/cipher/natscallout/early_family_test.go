@@ -29,7 +29,7 @@ func TestEarlyFamilyCallout(t *testing.T) {
 	}
 	listenerWritten := []string{
 		"notifications.envoy.kept.fence.>", "notifications.envoy.notice.>",
-		"notifications.legion.*.wake", "private.*.notifications.legion.*.wake",
+		"notifications.legion.*.wake", "private.*.notifications.legion.*.wake", "private.*.notifications.legion.wake",
 	}
 	now := time.Now()
 	inventory := fixtureInventory(t)

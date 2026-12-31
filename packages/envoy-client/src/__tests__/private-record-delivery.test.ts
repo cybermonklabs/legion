@@ -298,10 +298,15 @@ test("no other envoy payload gains a private record's interest", () => {
   })) {
     expect(inboundInterestSubject(JSON.stringify(envelope), TOPIC), what).toBeUndefined();
   }
-  expect(
-    inboundInterestSubject(
-      tooLargeNotice("full", "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-1.closed"),
-      "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-1.closed"
-    )
-  ).toBeUndefined();
+});
+
+test("a notice of a private issue's event has the issue's interest, and one under another project's wrapper has none", () => {
+  const canonical = "notifications.dispatch.issue.PRIV.PRIV-1.closed";
+  for (const [wrapper, interest] of [
+    ["PRIV", canonical],
+    ["OTHER", undefined],
+  ] as const) {
+    const topic = `private.${wrapper}.${canonical}`;
+    expect(inboundInterestSubject(tooLargeNotice("full", topic), topic), wrapper).toBe(interest);
+  }
 });

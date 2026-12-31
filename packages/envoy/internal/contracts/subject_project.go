@@ -202,6 +202,16 @@ func PublicForm(name string) string {
 	return name
 }
 
+// PublicSpellings is the public subjects that a follow is matched with for the event stored on name.
+// A private event is stored on one subject, so its follows are matched with each form of its public
+// name. A public name is matched alone: the other form of a public event is a message of its own.
+func PublicSpellings(name string) []string {
+	if _, subject, private := SplitPrivate(name); private {
+		return TopicForms(subject)
+	}
+	return []string{name}
+}
+
 func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType string, ok bool) {
 	wrapper, canonical, private := SplitPrivate(subject)
 	if strings.HasPrefix(subject, PrivatePrefix) && !private {
@@ -223,40 +233,8 @@ func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType st
 }
 
 func PrivateRecordFilter(topic string) (string, bool) {
-	rest, more := topic, true
-	for _, literal := range [...]string{"notifications", "dispatch", "record"} {
-		if !more {
-			return "", false
-		}
-		var token string
-		token, rest, more = strings.Cut(rest, ".")
-		if token == ">" && !more {
-			return PrivatePrefix + "*." + DispatchRecordTopicPrefix + ">", true
-		}
-		if token != "*" && token != literal {
-			return "", false
-		}
-	}
-	if !more {
-		return "", false
-	}
-	project, _, _ := strings.Cut(rest, ".")
-	for remaining := rest; more; {
-		var token string
-		token, remaining, more = strings.Cut(remaining, ".")
-		if token == "" || strings.ContainsAny(token, " \t\r\n") ||
-			(strings.Contains(token, "*") && token != "*") ||
-			(strings.Contains(token, ">") && (token != ">" || more)) {
-			return "", false
-		}
-	}
-	if project != "*" && project != ">" && !projectKey.MatchString(project) {
-		return "", false
-	}
-	if project == ">" {
-		project = "*"
-	}
-	return PrivatePrefix + project + "." + DispatchRecordTopicPrefix + rest, true
+	filter, ends := appendPrivateRecordFilter(nil, nil, topic)
+	return string(filter), len(ends) != 0
 }
 
 func SubjectProject(subject string) (project, repo string, ok bool) {
@@ -309,48 +287,56 @@ func SubjectProjects(topic string) []string {
 	return named
 }
 
-func keptLane(topic string) (kind string, rest []string, ok bool) {
-	lane, found := strings.CutPrefix(topic, keptPrefix)
+func keptLane(topic string) (lane string, ok bool) {
+	rest, found := strings.CutPrefix(topic, keptPrefix)
 	if !found {
-		return "", nil, false
+		return "", false
 	}
-	kind, after, _ := strings.Cut(lane, ".")
-	if kind != "role" && kind != "cursor" {
-		return "", nil, false
-	}
-	return kind, strings.Split(after, "."), true
+	kind, lane, _ := strings.Cut(rest, ".")
+	return lane, kind == "role" || kind == "cursor"
 }
 
-func CanonicalTopic(topic string) (canonical string, legacy bool) {
+func missingProject(topic string) (at int, project string, legacy bool) {
 	if rest, found := strings.CutPrefix(topic, DispatchIssueTopicPrefix); found {
 		key, _, _ := strings.Cut(rest, ".")
-		if project, ok := IssueProject(key); ok {
-			return DispatchIssueTopicPrefix + project + "." + rest, true
-		}
-		return topic, false
+		project, legacy = IssueProject(key)
+		return len(DispatchIssueTopicPrefix), project, legacy
 	}
 	if session, found := strings.CutPrefix(topic, AgentTopicPrefix); found {
-		if !strings.Contains(session, ".") && isLiteral(session) {
-			return AgentTopicPrefix + "*." + session, true
-		}
-		return topic, false
+		return len(AgentTopicPrefix), "*", !strings.Contains(session, ".") && isLiteral(session)
 	}
 	if role, found := strings.CutPrefix(topic, RoleTopicPrefix); found {
-		if !strings.Contains(role, ".") && isLiteral(role) {
-			return RoleTopicPrefix + RoleProject(role) + "." + role, true
-		}
-		return topic, false
+		return missingRoleProject(topic, role)
 	}
 	if wrapped, found := strings.CutPrefix(topic, exceptionPrefix); found {
-		if canonical, legacy := CanonicalTopic(wrapped); legacy {
-			return exceptionPrefix + canonical, true
-		}
+		at, project, legacy = missingProject(wrapped)
+		return len(exceptionPrefix) + at, project, legacy
+	}
+	if role, ok := keptLane(topic); ok {
+		return missingRoleProject(topic, role)
+	}
+	return 0, "", false
+}
+
+func missingRoleProject(topic, role string) (at int, project string, legacy bool) {
+	if strings.Contains(role, ".") || !isLiteral(role) {
+		return 0, "", false
+	}
+	return len(topic) - len(role), RoleProject(role), true
+}
+
+// CanonicalTopic gives a topic that names no project its form with the project, and reports whether
+// topic was such a legacy form. It and LegacyTwin build a stored notice's subject from keptPrefix
+// itself, because natslayout/verify's scan judges only what is appended to a constant prefix.
+func CanonicalTopic(topic string) (canonical string, legacy bool) {
+	at, project, legacy := missingProject(topic)
+	if !legacy {
 		return topic, false
 	}
-	if kind, rest, ok := keptLane(topic); ok && len(rest) == 1 && isLiteral(rest[0]) {
-		return keptPrefix + kind + "." + RoleProject(rest[0]) + "." + rest[0], true
+	if strings.HasPrefix(topic, keptPrefix) {
+		return keptPrefix + topic[len(keptPrefix):at] + project + "." + topic[at:], true
 	}
-	return topic, false
+	return topic[:at] + project + "." + topic[at:], true
 }
 
 func LegacyIssueFilter(topic string) (canonical string, legacy bool) {
@@ -400,35 +386,58 @@ func isProjectPosition(token string) bool {
 	return projectKey.MatchString(token) || token == NoProject || token == "*"
 }
 
-func LegacyTwin(canonical string) (string, bool) {
+func projectToken(canonical string) (at, end int, ok bool) {
 	if rest, found := strings.CutPrefix(canonical, DispatchIssueTopicPrefix); found {
 		project, keyed, found := strings.Cut(rest, ".")
 		key, _, _ := strings.Cut(keyed, ".")
-		keyProject, ok := IssueProject(key)
-		if !found || !ok || project != keyProject {
-			return "", false
-		}
-		return DispatchIssueTopicPrefix + keyed, true
+		keyProject, valid := IssueProject(key)
+		return len(DispatchIssueTopicPrefix), len(canonical) - len(keyed), found && valid && project == keyProject
 	}
-	for _, prefix := range []string{AgentTopicPrefix, RoleTopicPrefix} {
-		if rest, found := strings.CutPrefix(canonical, prefix); found {
-			tokens := strings.Split(rest, ".")
-			if len(tokens) == 2 && isProjectPosition(tokens[0]) && isLiteral(tokens[1]) {
-				return prefix + tokens[1], true
-			}
-			return "", false
+	for _, prefix := range [...]string{AgentTopicPrefix, RoleTopicPrefix} {
+		if name, found := strings.CutPrefix(canonical, prefix); found {
+			return projectTokenOfName(canonical, name)
 		}
 	}
 	if wrapped, found := strings.CutPrefix(canonical, exceptionPrefix); found {
-		if twin, ok := LegacyTwin(wrapped); ok {
-			return exceptionPrefix + twin, true
-		}
+		at, end, ok = projectToken(wrapped)
+		return len(exceptionPrefix) + at, len(exceptionPrefix) + end, ok
+	}
+	if name, kept := keptLane(canonical); kept {
+		return projectTokenOfName(canonical, name)
+	}
+	return 0, 0, false
+}
+
+func projectTokenOfName(canonical, name string) (at, end int, ok bool) {
+	project, bare, found := strings.Cut(name, ".")
+	if !found || strings.Contains(bare, ".") || !isProjectPosition(project) || !isLiteral(bare) {
+		return 0, 0, false
+	}
+	return len(canonical) - len(name), len(canonical) - len(bare), true
+}
+
+func LegacyTwin(canonical string) (string, bool) {
+	at, end, ok := projectToken(canonical)
+	if !ok {
 		return "", false
 	}
-	if kind, rest, ok := keptLane(canonical); ok && len(rest) == 2 && isProjectPosition(rest[0]) && isLiteral(rest[1]) {
-		return keptPrefix + kind + "." + rest[1], true
+	if strings.HasPrefix(canonical, keptPrefix) {
+		return keptPrefix + canonical[len(keptPrefix):at] + canonical[end:], true
 	}
-	return "", false
+	return canonical[:at] + canonical[end:], true
+}
+
+// AppendTopicTwin appends to dst the second form TopicForms gives for topic and reports true. For a
+// topic of one form, it returns dst as it was and false.
+func AppendTopicTwin(dst []byte, topic string) ([]byte, bool) {
+	if at, project, legacy := missingProject(topic); legacy {
+		dst = append(append(append(dst, topic[:at]...), project...), '.')
+		return append(dst, topic[at:]...), true
+	}
+	if at, end, ok := projectToken(topic); ok {
+		return append(append(dst, topic[:at]...), topic[end:]...), true
+	}
+	return dst, false
 }
 
 func TopicForms(topic string) []string {

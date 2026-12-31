@@ -475,6 +475,9 @@ func clientsStreamCalls(st store) []call {
 func clientsFamilies() []string {
 	var families []string
 	for _, subject := range bus.StreamCarriedSubjects() {
+		if subject == bus.PrivateLegionWakeSubjects() {
+			continue
+		}
 		switch subject {
 		case bus.KeptTopicPrefix + ">":
 			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject)

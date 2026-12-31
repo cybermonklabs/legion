@@ -297,7 +297,7 @@ func TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo(t *testing.T) {
 					r.wake(t, legionWakeSubject, "ordinary")
 					r.wake(t, "private.CAPTURE."+legionWakeSubject, "private")
 					r.issueEvent(t, issueSubject, 2003)
-					r.issueEvent(t, "private.CAPTURE."+issueSubject, 2004)
+					r.issueEvent(t, "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", 2004)
 					r.requireApplied(t, "ordinary", "private", "issue event 2003", "issue event 2004")
 				})
 			}

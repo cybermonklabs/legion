@@ -14,10 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats-server/v2/server"
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-
-	"github.com/sjawhar/envoy/clock"
 
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -270,64 +267,48 @@ func TestTheLagDropsAMessageAnotherProcessSettled(t *testing.T) {
 	if err := message.DoubleAck(ctx); err != nil {
 		t.Fatalf("acknowledge the message as another process: %v", err)
 	}
-	next := publishLagWake(t, js, stream, applies)
+	publishLagWake(t, js, stream, applies)
 	awaitWaiting(t, stream, wakeConsumerName(consumers.spec.Project), 1)
-	wantOldest(t, wakeLag(t, consumers), 1, next, "after another process settled the message this one naked")
+	wantOldestUnknown(t, wakeLag(t, consumers), 1, "after another process settled the message this one naked")
 	if held := heldSequences(wakeProgress(t, consumers)); len(held) != 0 {
 		t.Errorf("the record holds %v, want nothing: the server's ack floor is past it", held)
 	}
 }
 
-func TestTheLagAfterARestartIsExactOrNotKnown(t *testing.T) {
+func TestTheLagAfterARestartIsNotKnownUntilTheWaitingMessagesComeAgain(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name          string
-		othersBefore  bool
-		othersDeleted bool
-	}{
-		{name: "the consumer's own message follows the ack floor"},
-		{name: "another subject's message follows the ack floor", othersBefore: true},
-		{name: "the message after the ack floor is gone", othersBefore: true, othersDeleted: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			js, stream := testJetStream(t)
-			pool := migratedPool(t)
-			before := openLagConsumers(t, js, pool, specRedeliveringOnlyWhatIsNaked())
-			if row.othersBefore {
-				publish(t, js, unrelatedLagSubject, []byte(`{}`))
-			}
-			unseen := publishLagWake(t, js, stream, waitsAnHour)
-			var calls atomic.Int32
-			stop := runConsumers(t, before, wakesBySession(t, &calls))
-			awaitHeld(t, wakeProgress(t, before), "the nak before the restart", unseen.Sequence)
-			testwait.Eventually(t, "the wake naked", func() bool { return calls.Load() == 1 })
-			stop()
-			if row.othersDeleted {
-				if err := stream.DeleteMsg(testwait.Context(t), unseen.Sequence-1); err != nil {
-					t.Fatalf("delete the message after the ack floor: %v", err)
-				}
-			}
-
-			after := openLagConsumers(t, js, pool, specRedeliveringOnlyWhatIsNaked())
-			stop = runConsumers(t, after, wakesBySession(t, &calls))
-			defer stop()
-			held := publishLagWake(t, js, stream, waitsAnHour)
-			testwait.Eventually(t, "the second wake naked", func() bool { return calls.Load() == 2 })
-			awaitHeld(t, wakeProgress(t, after), "the nak after the restart", held.Sequence)
-			if info := consumerInfo(t, stream, wakeConsumerName(after.spec.Project)); info.NumAckPending != 2 {
-				t.Fatalf("control: the server counts %d messages unacknowledged, want the one of before the restart and the one of after", info.NumAckPending)
-			}
-			if got := wakeLag(t, after); row.othersBefore {
-				wantOldestUnknown(t, got, 2, "after a restart, where "+row.name)
-			} else {
-				wantOldest(t, got, 2, unseen, "after a restart, where "+row.name)
-			}
-		})
+	js, stream := testJetStream(t)
+	consumers := openLagConsumers(t, js, migratedPool(t), specRedeliveringOnlyWhatIsNaked())
+	wake := wakeConsumerName(consumers.spec.Project)
+	unseen := publishLagWake(t, js, stream, waitsAnHour)
+	before, err := stream.Consumer(testwait.Context(t), wake)
+	if err != nil {
+		t.Fatalf("take the durable as the process before the restart: %v", err)
 	}
+	message, err := before.Next(jetstream.FetchMaxWait(testwait.Remaining(t)))
+	if err != nil {
+		t.Fatalf("take the message as the process before the restart: %v", err)
+	}
+
+	var calls atomic.Int32
+	stop := runConsumers(t, consumers, wakesBySession(t, &calls))
+	defer stop()
+	held := publishLagWake(t, js, stream, waitsAnHour)
+	testwait.Eventually(t, "the second wake naked", func() bool { return calls.Load() == 1 })
+	awaitHeld(t, wakeProgress(t, consumers), "the nak after the restart", held.Sequence)
+	if info := consumerInfo(t, stream, wake); info.NumAckPending != 2 {
+		t.Fatalf("control: the server counts %d messages unacknowledged, want the one of before the restart and the one of after", info.NumAckPending)
+	}
+	wantOldestUnknown(t, wakeLag(t, consumers), 2, "after a restart")
+
+	if err := message.Nak(); err != nil {
+		t.Fatalf("put the message back as the process before the restart: %v", err)
+	}
+	awaitHeld(t, wakeProgress(t, consumers), "the redelivery", unseen.Sequence, held.Sequence)
+	wantOldest(t, wakeLag(t, consumers), 2, unseen, "with the message of before the restart delivered again")
 }
 
-func TestTheOldestUnsettledMessageFollowsTheAckFloorWhateverTheOrderOfTheAcks(t *testing.T) {
+func TestTheOldestHeldMessageFollowsTheAckFloorWhateverTheOrderOfTheAcks(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	js, stream := testJetStream(t)
@@ -359,7 +340,7 @@ func TestTheOldestUnsettledMessageFollowsTheAckFloorWhateverTheOrderOfTheAcks(t 
 	}
 	batch, err := another.Fetch(len(stored), jetstream.FetchMaxWait(testwait.Remaining(t)))
 	if err != nil {
-		t.Fatalf("take the messages as the process before: %v", err)
+		t.Fatalf("take the messages as another process: %v", err)
 	}
 	var messages []jetstream.Msg
 	for message := range batch.Messages() {
@@ -367,6 +348,14 @@ func TestTheOldestUnsettledMessageFollowsTheAckFloorWhateverTheOrderOfTheAcks(t 
 	}
 	if len(messages) != len(stored) {
 		t.Fatalf("control: the server delivered %d messages, want %d", len(messages), len(stored))
+	}
+	progress := laneNamed(t, consumers, dispatch).progress
+	for i, message := range messages {
+		metadata, err := message.Metadata()
+		if err != nil {
+			t.Fatalf("read the metadata of message %d: %v", i, err)
+		}
+		progress.hold(metadata)
 	}
 	oldest, waiting := 0, uint64(len(stored))
 	settled := map[int]bool{}
@@ -384,7 +373,7 @@ func TestTheOldestUnsettledMessageFollowsTheAckFloorWhateverTheOrderOfTheAcks(t 
 	wantOldest(t, lagNamed(t, consumers.Lag(ctx), dispatch), 1, stored[3], "with one message left")
 }
 
-func TestTheOldestWaitingMessageIsReadOnlyWhereTheRecordCannotTell(t *testing.T) {
+func TestTheOldestWaitingMessageIsKnownOnlyWhereTheRecordCanTell(t *testing.T) {
 	t.Parallel()
 	const floor, delivered = 4, 10
 	storedAt := func(seq uint64) time.Time { return time.Unix(int64(seq), 0).UTC() }
@@ -393,34 +382,31 @@ func TestTheOldestWaitingMessageIsReadOnlyWhereTheRecordCannotTell(t *testing.T)
 		held       []uint64
 		ackPending int
 		want       uint64
-		read       bool
 	}{
 		{name: "every unacknowledged message is held", held: []uint64{8, 6}, ackPending: 2, want: 6},
 		{name: "the held one follows the ack floor", held: []uint64{floor + 1}, ackPending: 3, want: floor + 1},
-		{name: "one unacknowledged message is not held", held: []uint64{8}, ackPending: 2, want: floor + 1, read: true},
-		{name: "a message delivered after the count stands for none of it", held: []uint64{8, 11}, ackPending: 2, want: floor + 1, read: true},
+		{name: "one unacknowledged message is not held", held: []uint64{8}, ackPending: 2},
+		{name: "a message delivered after the count stands for none of it", held: []uint64{8, 11}, ackPending: 2},
 		{name: "a message delivered after the count is the oldest", held: []uint64{11}, ackPending: 0, want: 11},
-		{name: "nothing is held", ackPending: 0, want: floor + 1, read: true},
-		{name: "only what the server has settled is held", held: []uint64{3, floor}, ackPending: 0, want: floor + 1, read: true},
+		{name: "nothing is held", ackPending: 0},
+		{name: "only what the server has settled is held", held: []uint64{3, floor}, ackPending: 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			var read []uint64
-			consumers := &Consumers{spec: ConsumerSpec{Clock: clock.Real()}, messages: standInMessages{get: func(_ context.Context, seq uint64) (*nats.RawStreamMsg, error) {
-				read = append(read, seq)
-				return &nats.RawStreamMsg{Subject: "a.b", Sequence: seq, Time: storedAt(seq)}, nil
-			}}}
 			progress := newConsumerProgress("the consumer")
 			for _, seq := range row.held {
 				progress.hold(&jetstream.MsgMetadata{Sequence: jetstream.SequencePair{Stream: seq}, Timestamp: storedAt(seq)})
 			}
-			got, err := consumers.oldestWaiting(context.Background(), progress, &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{FilterSubject: "a.>"},
+			got, err := progress.oldestWaiting(&jetstream.ConsumerInfo{
 				AckFloor: jetstream.SequenceInfo{Stream: floor}, Delivered: jetstream.SequenceInfo{Stream: delivered}, NumAckPending: row.ackPending})
+			if row.want == 0 {
+				if !errors.Is(err, errOldestNotHeld) || !got.IsZero() {
+					t.Errorf("oldestWaiting = %s, %v; want no time and %q", got, err, OldestNotHeld)
+				}
+				return
+			}
 			if err != nil || !got.Equal(storedAt(row.want)) {
 				t.Errorf("oldestWaiting = %s, %v; want message %d's time, %s", got, err, row.want, storedAt(row.want))
-			}
-			if want := []uint64{floor + 1}; row.read && !slices.Equal(read, want) || !row.read && len(read) != 0 {
-				t.Errorf("oldestWaiting read the messages %v, want a read of %v: %t", read, want, row.read)
 			}
 		})
 	}
@@ -433,7 +419,7 @@ func TestAFilterTakesTheSubjectsTheServersFilterTakes(t *testing.T) {
 	subjects := []string{"a", "b", "a.b", "a.c", "a.b.c", "a.b.d", "a.b.c.d", "ab", legionWakeSubject, legionWakeSubject + ".more", unrelatedLagSubject,
 		"notifications.dispatch.issue", "notifications.dispatch.issue.CAPTURE-3.issue.updated",
 		"notifications.dispatch.project.CAPTURE.project.updated", "notifications.dispatch.project.CAPTURE.project.access_changed",
-		"notifications.dispatch.project.OTHER.project.updated", "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated"}
+		"notifications.dispatch.project.OTHER.project.updated", "private.CAPTURE.notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"}
 	taken := 0
 	for _, filter := range filters {
 		for _, subject := range subjects {
@@ -453,15 +439,6 @@ func TestAFilterTakesTheSubjectsTheServersFilterTakes(t *testing.T) {
 
 func filtersTake(filters []string, subject string) bool {
 	return slices.ContainsFunc(filters, func(filter string) bool { return server.SubjectMatchesFilter(subject, filter) })
-}
-
-type standInMessages struct {
-	nats.JetStreamContext
-	get func(context.Context, uint64) (*nats.RawStreamMsg, error)
-}
-
-func (s standInMessages) GetMsg(_ string, seq uint64, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
-	return s.get(opts[0].(nats.ContextOpt), seq)
 }
 
 type standInAcks struct {

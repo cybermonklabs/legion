@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  A daemon with unscoped intake also reads the issue events, `project.updated`,
+  `project.access_changed` and the listener's wakes of its own project under
+  `private.<project>.`. An issue event settles that issue's earlier given-up events on either
+  subject. No program publishes on these subjects yet.
+
+  The daemon reads no message from the stream for the age of a consumer's oldest waiting
+  message, so it receives no private message of another project. After a restart the age is not
+  known until the waiting messages come again.
+
+  The consumer `legion-go-<project>-private-project`, which a daemon with scoped intake opens for
+  its own project's private project events, filters on `project.*`. Roll out the Secrets Broker of
+  this release first: the NATS auth service of an earlier one refuses that filter, and the
+  daemon's intake then does not open.
+time: 2026-12-30T12:00:00Z
+custom:
+  Issue: private-event-lanes

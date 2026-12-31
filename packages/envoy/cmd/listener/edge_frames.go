@@ -109,14 +109,14 @@ func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope c
 	if scope.refusal != "" {
 		return frameDrops(scope.refusal)
 	}
-	if verdict, record := privateRecordVerdict(scope, projects); record {
-		switch {
-		case verdict.action == framePass:
-			return cutForProjects(scope, projects)
-		case verdict.reason == withheldPrivateProject:
-			verdict.reason = withheldProjectNotHeld
+	if _, verdict, record := privateRecordFrame(scope); record {
+		if verdict.action == framePass {
+			verdict = edgeRulesVerdict(repositories, projects, privateRecordRules(scope))
 		}
-		return verdict
+		if verdict.action != framePass {
+			return verdict
+		}
+		return cutForProjects(scope, projects)
 	}
 	canonical := func(subject string) string { return subject }
 	if repositories != nil {

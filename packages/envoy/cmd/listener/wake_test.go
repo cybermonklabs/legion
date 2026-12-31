@@ -339,18 +339,24 @@ var (
 		"notifications.legion.*.wake",
 		"notifications.legion.>.wake",
 	}
+	listedPrivateWakeSubjects = []string{
+		"private.ACME.notifications.legion.wake",
+	}
 	listedOtherSubjects = []string{
 		"notifications.legion.acme.state",
 		"notifications.legion.acme.controller",
 		"notifications.legion.acme.wake.more",
 		"notifications.legion.wake.more",
 		"notifications.team.acme.wake",
+		"private.ACME.notifications.legion.acme.state",
+		"private.ACME.notifications.legion.acme.wake",
+		"private.acme.notifications.legion.wake",
 	}
 )
 
 func TestIsLegionWakeSubjectNamesEveryWakeSubjectAndNoOther(t *testing.T) {
 	t.Parallel()
-	for _, subject := range listedWakeSubjects {
+	for _, subject := range slices.Concat(listedWakeSubjects, listedPrivateWakeSubjects) {
 		if !bus.IsLegionWakeSubject(subject) {
 			t.Errorf("IsLegionWakeSubject(%q) = false, want true: a Legion daemon acts on a wake it reads there", subject)
 		}
@@ -403,6 +409,16 @@ func TestThePublishRouteRefusesEveryWakeSubject(t *testing.T) {
 					if held := heldUnderLegion(t, client); len(held) != 0 {
 						t.Fatalf("after %s the stream holds messages on %v, want nothing stored and no wake", what, held)
 					}
+				}
+			}
+		}
+		for _, subject := range listedPrivateWakeSubjects {
+			for _, source := range []string{"envoy", ""} {
+				what := fmt.Sprintf("a publish to %q under source %q", subject, source)
+				refused := publish(subject, source)
+				requireRefusalNaming(t, what, refused.Code, refused.Body.String(), http.StatusBadRequest, "topic")
+				if held, err := readStored(testwait.Context(t), client, contracts.PrivatePrefix+">"); err != nil || len(held) != 0 {
+					t.Fatalf("after %s the stream holds %d private messages (%v), want none", what, len(held), err)
 				}
 			}
 		}

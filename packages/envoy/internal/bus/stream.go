@@ -356,8 +356,12 @@ const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 // filters that place with a wildcard, as a daemon reading every project's wakes would. A Legion
 // daemon acts on a report it reads on either, waking the pod it names, so the listener's publish
 // route refuses each to every caller. A topic with a token after the wake
-// (notifications.legion.wake.more) is another subject.
+// (notifications.legion.wake.more) is another subject. A private project has one wake subject, its
+// own form of LegionWakeTopic (PrivateLegionWakeSubjects), and it is a wake subject too.
 func IsLegionWakeSubject(topic string) bool {
+	if _, wrapped, private := contracts.SplitPrivate(topic); private {
+		return wrapped == LegionWakeTopic
+	}
 	if topic == LegionWakeTopic {
 		return true
 	}
@@ -366,11 +370,12 @@ func IsLegionWakeSubject(topic string) bool {
 	return legion && wake && token != "" && !strings.Contains(token, ".")
 }
 
-// PrivateLegionWakeSubjects are the private wake lane's subjects: private.*. followed by every
-// project's wake subject (contracts.LegionWakeSubject). No program of this module publishes on the
-// lane; the account layout crosses it from fan-out's account (natslayout).
+// PrivateLegionWakeSubjects are the private wake lane's subjects: every private project's own form
+// of LegionWakeTopic (contracts.PrivateSubject), which that project's daemon reads. No program of
+// this module publishes on the lane; the account layout crosses it from fan-out's account
+// (natslayout).
 func PrivateLegionWakeSubjects() string {
-	return "private.*." + contracts.LegionWakeSubject("*")
+	return contracts.PrivateSubject("*", LegionWakeTopic)
 }
 
 // LegionReportSubject is where the listener stores a Legion project's role message reports,
@@ -730,6 +735,11 @@ const streamDuplicateWindow = contracts.DeliveryDuplicateWindow
 var streamSubjects = []string{
 	"notifications.agent.>",
 	DispatchTopicPrefix + ">",
+	contracts.PrivateDispatchIssueSubjects,
+	contracts.PrivateDispatchProjectSubjects,
+	contracts.PrivateDispatchDocumentSubjects,
+	contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"),
+	PrivateLegionWakeSubjects(),
 	"notifications.github.>",
 	"notifications.slack.>",
 	"notifications.legion.>",
@@ -954,20 +964,9 @@ func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
 
-// StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
-// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
-// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
-// the topic extends that prefix by at least one token, so no subject is split. A topic is read
-// literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
-// publishes it as.
+// StreamCaptures reports whether a compiled stream filter retains a publish to topic.
 func StreamCaptures(topic string) bool {
-	for _, subject := range streamCarriedSubjects {
-		prefix := strings.TrimSuffix(subject, ">")
-		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
-			return true
-		}
-	}
-	return false
+	return subjectsCapture(streamCarriedSubjects, topic)
 }
 
 func subjectsCapture(subjects []string, topic string) bool {
@@ -995,10 +994,10 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-// streamConfigGeneration is stamped on the stream by every write of this build. From this
-// generation the writer keeps allow_batched as the stream holds it, which a writer of a lower
-// generation drops, so such a writer leaves the stream alone (newerBuild).
-const streamConfigGeneration = 10
+// streamConfigGeneration is stamped on the stream by every write of this build. From generation 10
+// the writer keeps allow_batched as the stream holds it, which a writer of a lower generation
+// drops. A writer leaves the stream of a higher generation alone (newerBuild).
+const streamConfigGeneration = 11
 
 const streamGenerationKey = "dispatch.stream-generation"
 

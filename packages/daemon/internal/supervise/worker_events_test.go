@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -68,12 +69,14 @@ func TestPromptReasonNamesWhyEachTaskIsSent(t *testing.T) {
 		role claim.Role
 		want string
 	}{
-		{"a wake's reason", Delivery{Reason: "wake checks: head1 failed build"}, claim.RoleImplementer, "wake checks: head1 failed build"},
+		{"a wake", Delivery{Reason: "wake checks: head1 failed build"}, claim.RoleImplementer, "wake checks"},
+		{"a wake that names no detail", Delivery{Reason: "wake pause"}, claim.RoleImplementer, "wake pause"},
+		{"a wake sent again", Delivery{Reason: "wake checks: head1: failed build", Prompted: true}, claim.RoleImplementer, "retry of wake checks"},
 		{"a relaunch", Delivery{ID: relaunchTaskID()}, claim.RoleImplementer, "relaunch after process end"},
 		{"a retro's wake", Delivery{ID: RetroWakeTaskID("outbox:7")}, claim.RoleArchitect, "retro finding"},
 		{"a wait's time", Delivery{WaitID: "wait-3"}, claim.RoleImplementer, "wait due: wait-3"},
 		{"a released pod's wake for a wait's time", Delivery{Reason: "wake wait_time: wait-3", WaitID: "wait-3"}, claim.RoleImplementer,
-			"wake wait_time: wait-3"},
+			"wake wait_time"},
 		{"a wait's task sent again", Delivery{WaitID: "wait-3", Prompted: true}, claim.RoleImplementer, "retry of wait due: wait-3"},
 		{"news alone", Delivery{NewsOnly: true, Phase: phase.Implementing}, claim.RoleImplementer, "approved design news"},
 		{"a person's answer", Delivery{Resume: []byte(`{}`)}, claim.RoleArchitect, "answer to a person's decision"},
@@ -94,6 +97,72 @@ func TestPromptReasonNamesWhyEachTaskIsSent(t *testing.T) {
 				t.Fatalf("promptReason = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestAWorkerEventNamesAWakeByItsKindAlone(t *testing.T) {
+	t.Parallel()
+	const marker = "typed-words"
+	for _, kind := range []string{"delivery", "checks", "role_message", "agent_message", "followed_topic", "pause", "wait_time"} {
+		reason := "wake " + kind + ": the detail: " + marker
+		for _, tc := range []struct {
+			name, want string
+			send       func(*testing.T, *harness)
+		}{
+			{"a wake sent for the first time", "wake " + kind, func(t *testing.T, h *harness) {
+				c := queuedClaim()
+				if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+					t.Fatal(err)
+				}
+				h.start(c)
+				h.reach(StateReady)
+				h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: reason})
+			}},
+			{"a wake an earlier daemon stored and sent", "retry of wake " + kind, func(t *testing.T, h *harness) {
+				restored := queuedClaim()
+				restored.State, restored.Generation = StateReady, 3
+				restored.Session, restored.SessionFile = session, sessionFile
+				restored.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: h.token, Incarnation: "4242:77",
+					Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
+				restored.Pending = &Delivery{ID: "outbox:47", Task: "the task", Reason: reason, QueuedAt: epoch, Prompted: true}
+				if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.store.PutDelivery(h.ctx, h.token, *restored.Pending); err != nil {
+					t.Fatalf("seed the stored wake: %v", err)
+				}
+				h.conns.Register(h.token, h.conn)
+				h.start(restored)
+				h.must(RequestReady{Claim: h.token, Generation: restored.Generation, Session: session})
+			}},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				h := newBareHarness(t)
+				var mu sync.Mutex
+				var events []workerevent.Event
+				h.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
+					mu.Lock()
+					defer mu.Unlock()
+					events = append(events, event)
+					return nil
+				}
+
+				tc.send(t, h)
+
+				mu.Lock()
+				defer mu.Unlock()
+				if len(events) != 2 || events[0].Kind != workerevent.Prompt || events[0].Reason != tc.want {
+					t.Fatalf("worker events = %+v, want a prompt whose reason is %q and its result", events, tc.want)
+				}
+				if recorded := fmt.Sprintf("%+v", events); strings.Contains(recorded, marker) {
+					t.Errorf("the worker events carry the wake's detail: %s", recorded)
+				}
+				if stored, ok := h.store.delivery(h.token); !ok || stored.Reason != reason {
+					t.Errorf("the stored task = %+v (held %t), want its whole reason %q", stored, ok, reason)
+				}
+			})
+		}
 	}
 }
 

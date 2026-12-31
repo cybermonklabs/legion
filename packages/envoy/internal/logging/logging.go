@@ -17,8 +17,9 @@ type Logger struct {
 type Option func(*options)
 
 type options struct {
-	instance string
-	level    slog.Level
+	instance    string
+	level       slog.Level
+	replaceAttr func(groups []string, attr slog.Attr) slog.Attr
 }
 
 func WithInstance(instance string) Option {
@@ -27,6 +28,12 @@ func WithInstance(instance string) Option {
 
 func WithLevel(level slog.Level) Option {
 	return func(o *options) { o.level = level }
+}
+
+// WithReplaceAttr has the logger's handler pass each attribute of a line, its message among them,
+// through replace before it writes it (slog.HandlerOptions.ReplaceAttr).
+func WithReplaceAttr(replace func(groups []string, attr slog.Attr) slog.Attr) Option {
+	return func(o *options) { o.replaceAttr = replace }
 }
 
 func New(machineID string, opts ...Option) *Logger {
@@ -42,7 +49,7 @@ func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
 	if o.instance != "" {
 		ids = append(ids, slog.String("instance", o.instance))
 	}
-	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level})
+	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level, ReplaceAttr: o.replaceAttr})
 	return &Logger{ids: ids, logger: slog.New(handler)}
 }
 

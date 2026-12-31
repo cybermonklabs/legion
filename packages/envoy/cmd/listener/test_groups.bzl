@@ -1313,6 +1313,8 @@ GROUPS = [
         "TestOneClaimHandsOverAKeptLaneLongerThanOneWalkOfIt",
         "TestOnlyAListenerThatHoldsTheConsumerCallsCreatesClickHousesDurable",
         "TestPlainSendDistinguishesUnavailableConversationReceiver",
+        "TestPrivateDependencyFramesRequireTheirTargetProjectAndExactPayload",
+        "TestPrivateIssueFramesRequireTheirStoredProjectOnTheProjectSubject",
         "TestPublishHandlerPreservesAllOptionalMessageFields",
         "TestPublishHandlerRefusesAnUncapturedNotificationTopicByName",
         "TestPublishHandler_DedupeKeySelection",

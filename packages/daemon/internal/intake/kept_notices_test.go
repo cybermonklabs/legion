@@ -243,8 +243,8 @@ func TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		t.Fatalf("OpenConsumers on a new connection, over the durable the first made: %v\n%s", err, refusals())
 	}
 	awaitWaiting(t, stream, name, 1)
-	if lag := lagNamed(t, consumers.Lag(ctx), name); lag.Waiting != 1 || lag.OldestAt.IsZero() || lag.Unavailable != "" {
-		t.Fatalf("the lag of %s after the restart = %+v, want the stored notice still waiting with its time and nothing unavailable\n%s", name, lag, refusals())
+	if lag := lagNamed(t, consumers.Lag(ctx), name); lag.Waiting != 1 || !lag.OldestAt.IsZero() || lag.Unavailable != OldestNotHeld {
+		t.Fatalf("the lag of %s after the restart = %+v, want the stored notice still waiting, no time, and %q\n%s", name, lag, OldestNotHeld, refusals())
 	}
 
 	var mu sync.Mutex

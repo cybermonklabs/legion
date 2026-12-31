@@ -1,0 +1,39 @@
+kind: Changed
+body: |-
+  The notification stream and its readers take a private project's Dispatch events and Legion
+  records on subjects of their own, the public ones after `private.<PROJECT>.`, and also the
+  wake subject `private.<PROJECT>.notifications.legion.wake`. No program publishes on these
+  subjects yet, so no delivery changes. The stream is at generation 11, and its retention
+  durable is `keep-to-max-age-g11`. A session that follows a public topic gets the private
+  messages of that topic for each project it may read. The event store takes none of them.
+
+  Before a program publishes on these subjects, each listener must run this release. A listener of
+  an earlier release acknowledges a private issue, project or document event and gives no session
+  a filter that takes it.
+
+  A session's consumer gets a private filter beside each topic the session follows, so its filter
+  is longer. About 6,000 follows of an issue, or 4,500 of a document with a long name, fit in one
+  NATS message of 1 MiB. A registration past that is refused with `413`. A relay that restarts
+  with such a list gives the consumer the public subjects of the topics alone, as the release
+  before did, and writes a warning: the session gets no private event. It gets its public messages
+  for about an hour more, because each later registration is refused too, and after an hour without
+  an accepted one the listener removes the session's entry and its consumer. A shorter list ends
+  this.
+
+  A stopped session gets no wake for an event of a private project: these wakes are missing
+  until the private wake channel is there. The listener counts them in
+  `envoy_listener_private_wakes_unsent_total` and writes one warning for each project in five
+  minutes.
+
+  Login level 2 adds one deny: only a listener, Dispatch, fan-out and role storage may publish
+  `private.<PROJECT>.notifications.legion.wake`. The stream captures that subject. So before a
+  listener of this release starts, roll out the auth service of this release and set
+  `loginLevel: 2` on each clustered hub that has an auth callout. The new deny also changes the
+  file of a hub that builds a shared host user from `natsgrant`, so moving that hub to this
+  release restarts a clustered hub's pods once, or replaces a VM hub's VM once.
+
+  At its start a shared listener logs the filters of ClickHouse's durable and the subjects of
+  the stream, and warns where the durable takes a private subject.
+time: 2026-12-30T12:00:00Z
+custom:
+  Issue: private-event-lanes
