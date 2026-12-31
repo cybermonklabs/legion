@@ -47,6 +47,7 @@ judge() {
     (if $e.others + $t.others != [] then "somebody other than the architect was told: \($e.others + $t.others | first)" else empty end),
     (if ($late | length) != 1 then "the architect was told \($late | length) times of the refusals of 3 minutes, want once" else empty end),
     ($late[] |
+      (if .at < ($r.at | min) + 60 then "the architect was told \(.at - ($r.at | min)) seconds after the first refusal, want at least 60" else empty end),
       (if .at > ($r.at | min) + 120 then "the architect was told \(.at - ($r.at | min)) seconds after the first refusal, want at most 120" else empty end),
       (if .text | contains($r.agent) | not then "the notice does not name the agent \($r.agent)" else empty end),
       (if .text | contains($r.error) | not then "the notice does not give the word of the store, \($r.error)" else empty end))
@@ -87,6 +88,8 @@ self_test() {
   expect "somebody other than the architect was told: six agents" told.json '{"architect":[{"at":1065,"text":"'"$text"'"}],"others":["six agents"]}'
   expect "121 seconds after the first refusal" told.json '{"architect":[{"at":1121,"text":"'"$text"'"}],"others":[]}'
   expect "" told.json '{"architect":[{"at":1120,"text":"'"$text"'"}],"others":[]}'
+  expect "31 seconds after the first refusal, want at least 60" told.json '{"architect":[{"at":1031,"text":"'"$text"'"}],"others":[]}'
+  expect "" told.json '{"architect":[{"at":1060,"text":"'"$text"'"}],"others":[]}'
   expect "does not name the agent" told.json '{"architect":[{"at":1065,"text":"read-only store"}],"others":[]}'
   expect "does not give the word of the store" told.json '{"architect":[{"at":1065,"text":"legion-x-1-implementer"}],"others":[]}'
   expect "UNKNOWN the store refused no write in the 30 seconds" refused-short.json '{"agent":"a","error":"e","at":[]}'

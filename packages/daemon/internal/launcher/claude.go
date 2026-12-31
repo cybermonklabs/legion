@@ -867,7 +867,13 @@ func (k *claudeKeeper) behind(session string, transcript *keptFile, placeholder 
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	return err != nil || transcript.stopped || info.Size() != transcript.size || !info.ModTime().Equal(transcript.mtime)
+	if err != nil || transcript.stopped {
+		return true
+	}
+	if transcript.extends && transcript.size == 0 && transcript.mtime.IsZero() {
+		return info.Size() != transcript.saved
+	}
+	return info.Size() != transcript.size || !info.ModTime().Equal(transcript.mtime)
 }
 
 func (k *claudeKeeper) holdsClaim(ctx context.Context) error {

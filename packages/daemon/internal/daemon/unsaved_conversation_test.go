@@ -148,6 +148,51 @@ func TestAnAgentCausesOneNoticeOfAnUnsavedConversationAnHour(t *testing.T) {
 	}
 }
 
+func TestFailuresThatTheStoreTakesAtOnceCauseOneNotice(t *testing.T) {
+	t.Parallel()
+	const failures = 16
+	st := taskCustodyTestStore(t)
+	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
+	rig := newUnsavedRig(t, st)
+	token := rig.agent(custodyTestIssue, claim.RoleImplementer)
+	start, kept := make(chan struct{}), make(chan error, failures)
+	for at := range failures {
+		go func() {
+			<-start
+			_, err := notices.keep(t.Context(), custodyTestIssue, token, shimwire.LauncherUnsaved{Since: rig.since.Add(time.Duration(at) * time.Minute), Error: "the store is away"})
+			kept <- err
+		}()
+	}
+	close(start)
+	for range failures {
+		if err := testwait.Receive(t, "a failure to be kept or held back", kept); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rig.heard(custodyTestIssue, 1)
+}
+
+func TestAConversationSavedWhileTheKeptStatesAreToldIsNotToldAsUnsaved(t *testing.T) {
+	t.Parallel()
+	rig := newUnsavedRig(t, taskCustodyTestStore(t))
+	agents := []claim.Token{rig.agent(custodyTestIssue, claim.RoleImplementer), rig.agent(custodyTestIssue, claim.RoleTester)}
+	for _, token := range agents {
+		rig.says(token, unsavedPod, 8, rig.unsaved())
+	}
+	var told []claim.Token
+	rig.runs.tellsUnsaved(func(token claim.Token, _ shimwire.LauncherUnsaved) {
+		told = append(told, token)
+		for _, other := range agents {
+			if other != token {
+				rig.says(other, unsavedPod, 8, nil)
+			}
+		}
+	})
+	if len(told) != 1 {
+		t.Errorf("the launch told of %v, want only the agent whose conversation was still unsaved", told)
+	}
+}
+
 func TestAFailureHeldBackByTheHourIsLookedAtAgainAtALaterState(t *testing.T) {
 	t.Parallel()
 	rig := newUnsavedRig(t, taskCustodyTestStore(t))

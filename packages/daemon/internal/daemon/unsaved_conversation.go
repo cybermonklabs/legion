@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -52,11 +54,15 @@ func (t *taskwayRuns) unsavedConversation(token claim.Token, run taskway.Run, ag
 func (t *taskwayRuns) tellsUnsaved(tell func(claim.Token, shimwire.LauncherUnsaved)) {
 	t.mu.Lock()
 	t.tellUnsaved = tell
-	held := t.unsaved
-	t.unsaved = nil
+	held := slices.Collect(maps.Keys(t.unsaved))
 	t.mu.Unlock()
-	for token, one := range held {
-		t.unsavedConversation(token, one.run, &shimwire.LauncherAgent{Unsaved: &one.unsaved})
+	for _, token := range held {
+		t.mu.Lock()
+		one, still := t.unsaved[token]
+		t.mu.Unlock()
+		if still {
+			t.unsavedConversation(token, one.run, &shimwire.LauncherAgent{Unsaved: &one.unsaved})
+		}
 	}
 }
 
@@ -70,6 +76,8 @@ type unsavedConversations struct {
 
 	mu   sync.Mutex
 	told map[claim.Token]time.Time
+
+	keeping sync.Mutex
 }
 
 func (w *workflowRuntime) unsavedConversations(st *store.Store) *unsavedConversations {
@@ -114,6 +122,8 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
 	if err != nil {
 		return false, err
 	}
+	u.keeping.Lock()
+	defer u.keeping.Unlock()
 	kept := false
 	if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
 		held, kept = false, false

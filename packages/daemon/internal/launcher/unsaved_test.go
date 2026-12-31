@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +116,68 @@ func TestAKeeperThatCannotReachTheDatabaseSaysSoOnlyWhenTurnsAreUnsaved(t *testi
 	r.save(k)
 	wantLastMiss(t, *misses, "once the database is back", "")
 	r.wantRow(file, "{\"n\":1}\n{\"n\":2}\n", "once the database is back")
+}
+
+func TestAResumedConversationThatIsSavedIsNotUnsavedWhileTheStoreIsAway(t *testing.T) {
+	t.Parallel()
+	const saved = "{\"n\":1}\n"
+	r := newRunKeeperRig(t)
+	claim := "legion-acme-208-tester"
+	first := r.claimedKeeper("", claim, 1)
+	opens := r.opens(first)
+	file := r.file(claudeSession)
+	write(t, file, saved, time.Now())
+	opens(claudeSession)
+	r.save(first)
+	r.wantRow(file, saved, "before the resume")
+	first.close()
+
+	k := r.claimedKeeper(claudeSession, claim, 2)
+	misses := missesOf(k)
+	k.sessions.dsnFile = filepath.Join(t.TempDir(), "dsn")
+	if err := os.WriteFile(k.sessions.dsnFile, []byte("postgres://legion@127.0.0.1:1/away?connect_timeout=1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	closeSessions(k.conn)
+	r.save(k)
+	wantLastMiss(t, *misses, "while the store is away and the resumed agent rests", "")
+	appendTo(t, file, "{\"n\":2}\n")
+	r.save(k)
+	wantLastMiss(t, *misses, "while the store is away and the resumed agent works", "127.0.0.1")
+}
+
+func TestTheLastSaveOfARunSaysThatItsConversationIsNotSaved(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.keeper("")
+	k.quit, k.done = make(chan struct{}), make(chan struct{})
+	close(k.done)
+	out := &lockedBuffer{}
+	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}, writer: shimwire.NewWriter(out), stderr: &lockedBuffer{}, cfg: Config{StopGrace: time.Minute}}
+	program := exec.Command("/bin/true")
+	if err := program.Start(); err != nil {
+		t.Fatal(err)
+	}
+	active := &child{generation: 9, pid: program.Process.Pid, process: program.Process, dir: t.TempDir(), done: make(chan struct{}), keeper: k,
+		agentRun: &shimwire.LauncherAgent{Session: "ses-1", Conversation: "ses-1"}}
+	m.child = active
+	since := time.Date(2026, 12, 31, 19, 0, 0, 0, time.UTC)
+	k.told = func(error) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		active.unsaved = &shimwire.LauncherUnsaved{Since: since, Error: "the store takes no write"}
+		active.agentRun = &shimwire.LauncherAgent{Session: "ses-1", Conversation: "ses-1", Unsaved: active.unsaved}
+	}
+
+	m.wait(program, active)
+
+	states := decodeStates(t, out.String())
+	told := slices.ContainsFunc(states, func(state shimwire.LauncherState) bool {
+		return state.Child != nil && state.Child.Agent != nil && state.Child.Agent.Unsaved != nil && state.Child.Agent.Unsaved.Since.Equal(since)
+	})
+	if last := states[len(states)-1]; !told || last.Child != nil || last.LastExit == nil {
+		t.Errorf("the launcher said %+v, want that the conversation is not saved, and then the exit", states)
+	}
 }
 
 func TestTheLauncherTellsOfAnUnsavedConversationAfterAMinuteAndOfItsEnd(t *testing.T) {

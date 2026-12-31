@@ -1380,6 +1380,12 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		end = time.Now().Add(m.cfg.StopGrace)
 	}
 	active.keeper.finish(end.Add(-sessionDrain))
+	m.mu.Lock()
+	unsaved := active.unsaved != nil
+	m.mu.Unlock()
+	if unsaved {
+		_ = m.state()
+	}
 	if active.proxy != nil {
 		_ = active.proxy.Close()
 	}
