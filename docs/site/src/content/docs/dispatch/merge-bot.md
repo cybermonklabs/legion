@@ -221,8 +221,11 @@ request out, including when the check names `ci-ok`. So do a fail at the head, a
 at one commit, a read that failed, an unfinished CI run, a head whose CI record the gate cannot
 decide (`record_undecided`), a head at which Dispatch read no run of the check, a head that is not
 the pull request's stored open head, and a check whose `ci_repo` Dispatch cannot read as
-`owner/repo`. The interim ends for an issue once any of its checks names branches. The results
-routes still answer such a check.
+`owner/repo`. So does a check whose newest counted, unretracted result is a fail, where the gate
+takes that one newest result from those at the head and at every head that a push replaced on
+the pull request: a newer pass at another of those heads leaves the exception in force. A result
+at a commit that is not one of the pull request's heads decides nothing here. The interim ends for
+an issue once any of its checks names branches. The results routes still answer such a check.
 
 In stage, drain and land mode the bot reads the design gate only for a Legion pull request.
 The bot reads the gate even when the ruleset requires `Legion verification` or `Dispatch verification`.
@@ -351,7 +354,7 @@ The store admits one in-flight staging per repository. Its inputs are an explici
 ordered sequence of pull-request numbers and immutable heads. The worker creates one squash
 commit per member in that order, each with one parent, the commit before it, and returns each
 commit, the final commit and its tree. Each commit's subject is
-`merge bot staging: <head> (#<number>)`, with the member's whole 40-hex head: the chain has one
+`merge bot staging: <head> (#<number>)`, with the member's whole head: the chain has one
 parent per commit, so its subjects are where a reader of it finds which head each commit staged,
 and `merge-group-entries.sh` reads the number at the subject's end. For a stacked member it first
 checks that the upper head contains its recorded lower head, then merges using that lower head as
