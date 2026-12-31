@@ -3,7 +3,8 @@
 -- project_releases.cluster names where a release read and deleted the project's Sandboxes: the UID of the Agent
 -- Sandbox CRD (sandboxes.agents.x-k8s.io) that the daemon's boot read in its cluster, a slash, and the daemon's
 -- namespace. The daemon writes it in the statement that records the release (store.Store.StartProjectReleaseIn), and
--- nothing changes it after. It is null on a release an earlier daemon recorded and on one whose boot read no CRD.
+-- nothing changes it after. It is null on a release an earlier daemon recorded, under the tmux runtime, and on one
+-- whose boot read no CRD or a CRD with no UID.
 -- A task import reads it to take a later release's deletion of an issue's Sandbox as the end of the process an
 -- earlier release left in that Sandbox: a Sandbox is named for its issue, so only a release in the same cluster and
 -- namespace can have deleted the one the earlier release left.
