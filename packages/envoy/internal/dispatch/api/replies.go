@@ -440,7 +440,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		args := withAfter(myRepliesPageArgs(core.UnreadDirectRepliesArgs(caller.ID, nil), reach, from), after)
 		var pageQuery string
 		switch {
-		case core.ViewerHidesRows(ctx):
+		case core.ViewerHidesRows(ctx) && false:
 			args = append(args, string(visibility))
 			pageQuery = heldMyAgentPageQuery(state, from, counted, forward, "$"+strconv.Itoa(len(args)))
 		case forward:
