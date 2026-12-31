@@ -382,3 +382,104 @@ func (g *nativeSlotGrantTrace) observe(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+type blockerReadBeforeGraphProbe struct {
+	record.Store
+	calls []string
+	bulk  int
+	fail  bool
+}
+
+func (p *blockerReadBeforeGraphProbe) VisibleBlockers(ctx context.Context, tx pgx.Tx, project string) (map[string]record.VisibleBlockers, error) {
+	p.bulk++
+	return p.Store.VisibleBlockers(ctx, tx, project)
+}
+
+func (p *blockerReadBeforeGraphProbe) VisibleBlockersForIssue(ctx context.Context, tx pgx.Tx, project, issue string) (record.VisibleBlockers, error) {
+	p.calls = append(p.calls, project+"/"+issue)
+	if p.fail {
+		var fault int
+		return record.VisibleBlockers{}, tx.QueryRow(ctx, `select 1 / 0`).Scan(&fault)
+	}
+	return p.Store.VisibleBlockersForIssue(ctx, tx, project, issue)
+}
+
+func TestNativeBlockerReadFailureDoesNotPreemptTaskClose(t *testing.T) {
+	const project, issue, other = "LEGION", "LEGION-583", "LEGION-584"
+	ctx := t.Context()
+	st := openOutboxStore(t, isolatedOutboxPool(t))
+	pool := st.Pool()
+	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $1, $2, 'Native dependent', 'testing', 1, 'in_progress', 'A', 12)`, issue, project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, issue); err != nil {
+		t.Fatal(err)
+	}
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := store.LockAdmission(ctx, tx); err != nil {
+			return err
+		}
+		return records.PutVisibleBlockers(ctx, tx, project, map[string]record.VisibleBlockers{
+			issue: {Revision: 11, Keys: []string{"LEGION-585"}},
+			other: {Revision: 12, Keys: []string{"LEGION-586"}},
+		})
+	})
+	requests := make(chan dispatch.CloseRequest, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost || req.URL.Path != "/api/v2/issues/"+issue+"/close" {
+			http.NotFound(out, req)
+			return
+		}
+		var request dispatch.CloseRequest
+		if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+			http.Error(out, err.Error(), http.StatusBadRequest)
+			return
+		}
+		requests <- request
+		_, _ = io.WriteString(out, `{}`)
+	}))
+	t.Cleanup(server.Close)
+	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	reader := &blockerReadBeforeGraphProbe{Store: record.NewStore(), fail: true}
+	w := &workflowRuntime{bootStore: st, pool: pool, records: reader, log: quietLogger(), dispatch: client,
+		requestClose: client.RequestClose, dispatchProject: project, projectID: "legion", issueReconcileWake: make(chan struct{}, 1)}
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: issue, Project: project, Revision: 12, Open: true, Labeled: true, Status: "in_progress",
+		Admission: dispatch.WorkflowAdmission{Eligible: true},
+		Plan:      &dispatch.WorkflowPlan{ID: "selected", Generation: 1, Source: "owner", ArtifactID: new("owner-plan"), Version: new(1), Tasks: []dispatch.WorkflowTask{}},
+		Tasks:     []dispatch.WorkflowTaskSlot{{Key: "removed-task", Cancelled: true, CancelReason: new("owner removed it")}},
+	}
+	err := w.applyTaskSnapshot(ctx, snapshot, client, nil)
+	var postgres interface{ SQLState() string }
+	if !errors.As(err, &postgres) || postgres.SQLState() != "22012" || len(reader.calls) != 1 || reader.calls[0] != project+"/"+issue || reader.bulk != 0 {
+		t.Fatalf("the blocker-display query did not report its PostgreSQL error: point=%v, error=%v", reader.calls, err)
+	}
+	if w.owesIssueReconcile() || len(w.issueReconcileWake) != 0 {
+		t.Fatalf("the failed query unexpectedly owed a keyed reconcile for %s", issue)
+	}
+	if len(requests) != 1 {
+		t.Fatalf("blocker point-read failure suppressed the independent close: requests=%d", len(requests))
+	}
+	first := <-requests
+	if first.RequestID == "" || first.ExpectedRevision != snapshot.Revision {
+		t.Fatalf("faulted snapshot sent the wrong close request: %+v", first)
+	}
+	t.Log("the blocker point read returned SQLSTATE 22012 for retry after the independent close reached HTTP")
+	reader.fail = false
+	if err := w.applyTaskSnapshot(ctx, snapshot, client, nil); err != nil {
+		t.Fatalf("retry the same eligible snapshot: %v", err)
+	}
+	if len(requests) != 1 || <-requests != first || len(w.issueReconcileWake) != 1 ||
+		len(w.issueReconcileOwed.issues) != 1 || !w.issueReconcileOwed.issues[issue] ||
+		len(reader.calls) != 2 || reader.calls[1] != project+"/"+issue || reader.bulk != 0 {
+		t.Fatalf("retry changed the stable close request or keyed wake: owed=%+v point=%v bulk=%d", w.issueReconcileOwed, reader.calls, reader.bulk)
+	}
+	otherRow, err := store.ReadOnly(ctx, pool, "read the companion blocker", func(ctx context.Context, tx pgx.Tx) (record.VisibleBlockers, error) {
+		return reader.Store.VisibleBlockersForIssue(ctx, tx, project, other)
+	})
+	if err != nil || otherRow.Revision != 12 || len(otherRow.Keys) != 1 || otherRow.Keys[0] != "LEGION-586" {
+		t.Fatalf("retry changed the companion blocker: %+v, %v", otherRow, err)
+	}
+	t.Log("the recovered point lookup retried the stable HTTP close and queued only its issue")
+}
