@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -58,48 +57,46 @@ func TestEveryWriteThatAddsToADeletedPostIsRefused(t *testing.T) {
 	apitest.DeleteIssueMessage(t, handler, message.ID, "")
 
 	t.Run("accept a suggestion", func(t *testing.T) {
-		refusedAsDeleted(t, "accept", apitest.DispatchRequest(t, handler, http.MethodPost,
-			"/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{}, "alice"))
+		refusedAsDeleted(t, "accept", apitest.PutCommentState(t, handler, suggestion.ID, "accepted", "alice"))
 	})
 	t.Run("reject a suggestion", func(t *testing.T) {
-		refusedAsDeleted(t, "reject", apitest.DispatchRequest(t, handler, http.MethodPost,
-			"/api/v1/comments/"+suggestion.ID+"/reject", map[string]any{}, "alice"))
+		refusedAsDeleted(t, "reject", apitest.PutCommentState(t, handler, suggestion.ID, "rejected", "alice"))
 	})
 	t.Run("reply to a comment", func(t *testing.T) {
 		refusedAsDeleted(t, "reply", apitest.SessionRequest(t, handler, http.MethodPost,
-			"/api/v1/comments/"+comment.ID+"/reply", map[string]any{
+			"/api/v2/comments/"+comment.ID+"/replies", map[string]any{
 				"actor": apitest.SessionActor(), "attempt": 1, "body": "answering it",
 			}))
 	})
 	t.Run("reply to a message", func(t *testing.T) {
 		refusedAsDeleted(t, "reply", apitest.SessionRequest(t, handler, http.MethodPost,
-			"/api/v1/messages/"+message.ID+"/reply", map[string]any{
+			"/api/v2/messages/"+message.ID+"/replies", map[string]any{
 				"actor": apitest.SessionActor(), "attempt": 1, "body": "answering it",
 			}))
 	})
 	t.Run("deliver a comment again", func(t *testing.T) {
 		refusedAsDeleted(t, "retry the mention", apitest.DispatchRequest(t, handler, http.MethodPost,
-			"/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"))
+			"/api/v2/comments/"+comment.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"))
 	})
 	t.Run("deliver a message again", func(t *testing.T) {
 		refusedAsDeleted(t, "retry the send", apitest.DispatchRequest(t, handler, http.MethodPost,
-			"/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"))
+			"/api/v2/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice"))
 	})
 	t.Run("edit a deleted comment", func(t *testing.T) {
 		refusedAsDeleted(t, "edit", apitest.SessionRequest(t, handler, http.MethodPatch,
-			"/api/v1/comments/"+comment.ID, map[string]any{"actor": apitest.SessionActor(), "body": "a second body"}))
+			"/api/v2/comments/"+comment.ID, map[string]any{"actor": apitest.SessionActor(), "body": "a second body"}))
 	})
 	t.Run("edit a deleted message", func(t *testing.T) {
 		refusedAsDeleted(t, "edit", apitest.SessionRequest(t, handler, http.MethodPatch,
-			"/api/v1/messages/"+message.ID, map[string]any{"actor": apitest.SessionActor(), "body": "a second body"}))
+			"/api/v2/messages/"+message.ID, map[string]any{"actor": apitest.SessionActor(), "body": "a second body"}))
 	})
 	t.Run("delete a deleted comment", func(t *testing.T) {
 		refusedAsDeleted(t, "delete", apitest.SessionRequest(t, handler, http.MethodDelete,
-			"/api/v1/comments/"+comment.ID, map[string]any{"actor": apitest.SessionActor()}))
+			"/api/v2/comments/"+comment.ID, map[string]any{"actor": apitest.SessionActor()}))
 	})
 	t.Run("delete a deleted message", func(t *testing.T) {
 		refusedAsDeleted(t, "delete", apitest.SessionRequest(t, handler, http.MethodDelete,
-			"/api/v1/messages/"+message.ID, map[string]any{"actor": apitest.SessionActor()}))
+			"/api/v2/messages/"+message.ID, map[string]any{"actor": apitest.SessionActor()}))
 	})
 
 	if stored := testserver.ReadThreadComment(t, handler, comment.ID); stored.Body != "" || stored.DeletedAt == nil {
@@ -128,7 +125,7 @@ func TestAFollowUpUnderADeletedAnswerIsRefused(t *testing.T) {
 		t.Fatalf("seed the attempt the session answers: %v", err)
 	}
 
-	answered := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/reply?follow_up=true",
+	answered := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies?follow_up=true",
 		map[string]any{"actor": apitest.SessionActor(), "attempt": 1, "body": "the answer it withdraws"})
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("the session answers the delivery: status=%d body=%s", answered.Code, answered.Body.String())
@@ -137,7 +134,7 @@ func TestAFollowUpUnderADeletedAnswerIsRefused(t *testing.T) {
 	apitest.DeleteIssueMessage(t, handler, answer.ID, "")
 
 	refusedAsDeleted(t, "a follow-up under the deleted answer", apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/messages/"+message.ID+"/reply?follow_up=true",
+		"/api/v2/messages/"+message.ID+"/replies?follow_up=true",
 		map[string]any{"actor": apitest.SessionActor(), "attempt": 1, "body": "more, under the answer it withdrew"}))
 
 	var replies int
@@ -289,13 +286,13 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 
 	t.Run("reply to a deleted comment on its issue", func(t *testing.T) {
 		refusedAsDeleted(t, "thread reply", apitest.DispatchRequest(t, handler, http.MethodPost,
-			"/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+			"/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 				"body": "answering the withdrawn comment", "reply_to": comment.ID,
 			}, "bob"))
 	})
 	t.Run("reply naming a block of a deleted comment", func(t *testing.T) {
 		refusedAsDeleted(t, "thread reply to a block", apitest.DispatchRequest(t, handler, http.MethodPost,
-			"/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+			"/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 				"body": "answering its first block", "reply_to": comment.ID, "reply_to_block": "b1",
 			}, "bob"))
 	})
@@ -307,7 +304,7 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 	})
 	t.Run("reply to a deleted message", func(t *testing.T) {
 		refusedAsDeleted(t, "thread reply", apitest.SessionRequest(t, handler, http.MethodPost,
-			"/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+			"/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 				"actor": apitest.SessionActor(), "body": "answering the withdrawn message", "in_reply_to": message.ID,
 			}))
 	})
@@ -323,7 +320,7 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 	})
 	t.Run("reply to a message nobody deleted", func(t *testing.T) {
 		live := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the message that stands")
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
+		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages",
 			map[string]any{"actor": apitest.SessionActor(), "body": "answering it", "in_reply_to": live.ID})
 		if response.Code != http.StatusCreated {
 			t.Fatalf("reply to a live message: status=%d body=%s, want 201", response.Code, response.Body.String())
@@ -334,11 +331,7 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 	})
 
 	for _, deleted := range []model.Comment{comment, documentComment} {
-		read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+deleted.ID, nil, "alice")
-		if read.Code != http.StatusOK {
-			t.Fatalf("read the deleted comment: status=%d body=%s", read.Code, read.Body.String())
-		}
-		if thread := apitest.DecodeBody[core.CommentReadForTest](t, read); len(thread.Replies) != 0 {
+		if thread := apitest.ReadCommentThread(t, handler, deleted.ID); len(thread.Replies) != 0 {
 			t.Fatalf("the deleted comment holds %#v, want no reply: each reply was refused", thread.Replies)
 		}
 	}
@@ -361,8 +354,7 @@ func TestEveryWriteThatMovesNoTextStandsOnADeletedPost(t *testing.T) {
 	apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
 
 	t.Run("resolve the thread", func(t *testing.T) {
-		resolved := apitest.DispatchRequest(t, handler, http.MethodPost,
-			"/api/v1/comments/"+comment.ID+"/resolve", map[string]any{}, "alice")
+		resolved := apitest.PutCommentState(t, handler, comment.ID, "resolved", "alice")
 		if resolved.Code != http.StatusOK {
 			t.Fatalf("resolve a deleted thread: status=%d body=%s, want 200", resolved.Code, resolved.Body.String())
 		}
@@ -371,8 +363,7 @@ func TestEveryWriteThatMovesNoTextStandsOnADeletedPost(t *testing.T) {
 		}
 	})
 	t.Run("reopen the thread", func(t *testing.T) {
-		reopened := apitest.DispatchRequest(t, handler, http.MethodPost,
-			"/api/v1/comments/"+comment.ID+"/reopen", map[string]any{}, "alice")
+		reopened := apitest.PutCommentState(t, handler, comment.ID, "open", "alice")
 		if reopened.Code != http.StatusOK {
 			t.Fatalf("reopen a deleted thread: status=%d body=%s, want 200", reopened.Code, reopened.Body.String())
 		}
@@ -396,8 +387,8 @@ func TestEveryWriteThatMovesNoTextStandsOnADeletedPost(t *testing.T) {
 		t.Fatalf("mark the message deleted: %v", err)
 	}
 	t.Run("accept a delivery", func(t *testing.T) {
-		accepted := apitest.SessionRequest(t, handler, http.MethodPost,
-			"/api/v1/messages/"+direct+"/deliveries/1/accept", map[string]any{"actor": apitest.SessionActor()})
+		accepted := apitest.SessionRequest(t, handler, http.MethodPut,
+			"/api/v2/messages/"+direct+"/deliveries/1/state", map[string]any{"state": "accepted", "actor": apitest.SessionActor()})
 		if accepted.Code != http.StatusOK {
 			t.Fatalf("accept an attempt of a deleted message: status=%d body=%s, want 200",
 				accepted.Code, accepted.Body.String())
@@ -415,7 +406,7 @@ func TestEditAndDeleteOfAPostOfAClosedIssue(t *testing.T) {
 	deletedMessage := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the withdrawn message")
 	apitest.CloseIssue(t, handler, issue.Key)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+edited.ID,
+	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+edited.ID,
 		map[string]any{"body": "the corrected body"}, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("edit a comment of a closed issue: status=%d body=%s, want 200", response.Code, response.Body.String())
@@ -433,8 +424,7 @@ func TestEditAndDeleteOfAPostOfAClosedIssue(t *testing.T) {
 		t.Fatalf("the deleted message of a closed issue = %#v, want the mark", message)
 	}
 
-	resolved := apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/comments/"+edited.ID+"/resolve", map[string]any{}, "alice")
+	resolved := apitest.PutCommentState(t, handler, edited.ID, "resolved", "alice")
 	code, _ := testserver.RefusalOf(t, resolved)
 	if resolved.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
 		t.Fatalf("resolve a comment of a closed issue: status=%d body=%s, want 409 ISSUE_CLOSED",
@@ -473,7 +463,7 @@ func TestEditAndDeleteOfAnAnchoredPostOfAClosedIssue(t *testing.T) {
 		{name: "an anchored comment", id: edited.ID, body: "the corrected body"},
 		{name: "a reply to an anchored root", id: editedReply.ID, body: "the reply's corrected body"},
 	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+test.id,
+		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/comments/"+test.id,
 			map[string]any{"body": test.body}, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("edit %s of a closed issue: status=%d body=%s, want 200",
@@ -501,7 +491,7 @@ func TestADeletedNewestReplyStillDecidesTheAsksTurn(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "The turn after a delete", "before")
 	askID := testserver.OpenTurnAsk(t, handler, issue.Key, "Which auditor?")
 
-	replied := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+	replied := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Ask the second auditor.", "ask_id": askID,
 	}, "alice")
 	if replied.Code != http.StatusCreated {

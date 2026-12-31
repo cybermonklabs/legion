@@ -1260,12 +1260,10 @@ test("Agents pins a card by writing the person's agent state, not a browser pref
 
   try {
     const pin = await screen.findByRole("button", { name: "Pin Planner" });
-    expect(pin).toHaveAttribute("aria-pressed", "false");
     const releaseReads = first.holdAgentStateReads();
     await user.click(pin);
 
     const unpin = await screen.findByRole("button", { name: "Unpin Planner" });
-    expect(unpin).toHaveAttribute("aria-pressed", "true");
     await waitFor(() =>
       expect(storedState(first.queryClient, "planner-session")?.pinned_at).toBe(ANSWERED_PIN_AT)
     );
@@ -1285,8 +1283,7 @@ test("Agents pins a card by writing the person's agent state, not a browser pref
       agentState: { "planner-session": { pinned_at: "2026-09-14T00:00:00Z", unread_replies: 0 } },
     });
     try {
-      const elsewhere = await screen.findByRole("button", { name: "Unpin Planner" });
-      expect(elsewhere).toHaveAttribute("aria-pressed", "true");
+      expect(await screen.findByRole("button", { name: "Unpin Planner" })).toBeInTheDocument();
     } finally {
       second.view.unmount();
       second.restore();

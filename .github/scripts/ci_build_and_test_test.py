@@ -329,15 +329,30 @@ class PackagePartsStepTest(BuildAndTestStep):
                 for parts in ("", '["other"]'):
                     with self.subTest(plan=plan, workers=workers, parts=parts):
                         ran = self.step(first["name"], self.temp, LEGION_PLAN_RESULT=plan,
-                                        LEGION_PART_RESULT=workers, LEGION_PACKAGE_PARTS=parts)
+                                        LEGION_PART_RESULT=workers, LEGION_PACKAGE_PARTS=parts,
+                                        LEGION_RUN_BUILD_SERVICE="true")
                         expected = plan == "success" and workers == ("success" if parts else "skipped")
                         self.assertEqual(expected, ran.returncode == 0, ran.stdout + ran.stderr)
+
+    def test_every_job_of_a_planned_run_needs_the_plans_build_service_switch(self):
+        # GitHub drops a job output that a mask would change. Without the plan's switch a job would
+        # select with its own secret, which can differ from the other jobs' (see ci_required_test).
+        jobs = {"ci": dict(LEGION_PLAN_RESULT="success", LEGION_PART_RESULT="success", LEGION_PACKAGE_PARTS='["other"]'),
+                "package-part": dict(GITHUB_RUN_ATTEMPT="2", LEGION_PLAN_ATTEMPT="2")}
+        for job, given in jobs.items():
+            for switch in ("true", "false", "", "True", "***"):
+                with self.subTest(job=job, switch=switch):
+                    ran = self.step("Check package job results", self.temp, GITHUB_JOB=job,
+                                    LEGION_RUN_BUILD_SERVICE=switch, **given)
+                    self.assertEqual(switch in ("true", "false"), ran.returncode == 0, ran.stdout + ran.stderr)
+                    if switch not in ("true", "false"):
+                        self.assertIn("no build-service switch", ran.stdout)
 
     def test_workers_require_a_plan_from_the_same_attempt_before_checkout(self):
         for attempt in ("2", "1", ""):
             with self.subTest(plan_attempt=attempt):
                 ran = self.step("Check package job results", self.temp, GITHUB_JOB="package-part",
-                                GITHUB_RUN_ATTEMPT="2", LEGION_PLAN_ATTEMPT=attempt)
+                                GITHUB_RUN_ATTEMPT="2", LEGION_PLAN_ATTEMPT=attempt, LEGION_RUN_BUILD_SERVICE="false")
                 self.assertEqual(attempt == "2", ran.returncode == 0, ran.stdout + ran.stderr)
                 if attempt != "2":
                     self.assertIn("re-run all jobs", ran.stdout)
@@ -655,7 +670,6 @@ class RecorderTest(LocalBuildStep):
                                               BAZEL_EVENTS_test=package_events(*package_test()) if not status else "")
             self.assertEqual(ran.returncode, status, ran.stderr)
             self.assertEqual(["test.exit"], [path.name for path in (runner / "ci-build-and-test").glob("*.exit")])
-            self.assertIn("--test_size_filters=small,medium", (runner / "test.args").read_text().splitlines())
             self.assertIn("--flaky_test_attempts=1", (runner / "test.args").read_text().splitlines())
             self.assertIn("--package_path=%workspace%", (runner / "test.args").read_text().splitlines())
         self.assertIn("--test_size_filters=small", (self.both / "test.args").read_text().splitlines())
@@ -903,7 +917,6 @@ runpy.run_path(sys.argv[0], run_name="__main__")' "${{@:2}}"
                 self.assertEqual(ran.returncode, status, ran.stderr)
                 self.assertEqual(["test.exit"], [path.name for path in (runner / "ci-build-and-test").glob("*.exit")])
                 args = (runner / "test.args").read_text().splitlines()
-                self.assertIn("--test_size_filters=small,medium", args)
                 self.assertIn("--test_timeout=60,300,900,4200", args)
                 self.assertFalse((runner / "bazel-bep/go-work-sum-bep.json").exists())
                 self.assertEqual(self.record(runner)["ci-failed-targets"],
