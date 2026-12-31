@@ -74,6 +74,7 @@ type taskLifecyclePayload struct {
 	StatusRole        string   `json:"status_role"`
 	LegionLabelChange string   `json:"legion_label_change"`
 	Labels            []string `json:"labels"`
+	StatusRights      *bool    `json:"status_rights"`
 }
 
 func taskLifecyclePayloadOf(event dispatchEvent) (taskLifecyclePayload, error) {
@@ -94,8 +95,17 @@ func TaskIssueParked(status string) bool {
 }
 
 func (p taskLifecyclePayload) canChangeWork() bool {
-	return p.LegionLabelChange == "removed" ||
+	return p.LegionLabelChange == "removed" || p.explicitStop() ||
 		statusChanged("issue.updated", p.Changed) && (TaskIssueParked(p.Status) || p.Status == "todo")
+}
+
+func (p taskLifecyclePayload) explicitStop() bool {
+	return explicitStop("issue.updated", p.Changed, p.Status, p.StatusRights, p.LegionLabelChange)
+}
+
+func explicitStop(eventType string, changed []string, status string, rights *bool, labelChange string) bool {
+	return eventType == "issue.updated" && labelChange != "removed" && !statusChanged(eventType, changed) && status == "backlog" &&
+		rights != nil && *rights
 }
 
 func (p taskLifecyclePayload) changesPriority() bool {
@@ -498,6 +508,12 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 		return change, issue, nil
 	}
 	if !statusChanged(event.Type, payload.Changed) {
+		if issue.ExplicitStop {
+			change.Parked, change.Actor = true, record.StopActorDispatch
+			if controller := payload.StatusRole == "controller"; controller || personOf(actor) != "" {
+				change.Actor = record.StopActorOf(actor.Kind, actor.ID, controller)
+			}
+		}
 		return change, issue, nil
 	}
 	controller := payload.StatusRole == "controller"
@@ -756,7 +772,7 @@ func taskRetractionOf(event dispatchEvent) (TaskCloseObservation, error) {
 
 func retractsCheckResult(retraction, failure DispatchResultChanged) bool {
 	return retraction.Retracted && retraction.Key == failure.Key && retraction.ResultID == failure.ResultID &&
-		retraction.Check == failure.Check && retraction.Commit == failure.Commit
+		retraction.Check == failure.Check && (retraction.Commit == "" || retraction.Commit == failure.Commit)
 }
 
 func removeRetractedTaskFailure(facts []TaskCloseObservation, retraction DispatchResultChanged) []TaskCloseObservation {
@@ -981,44 +997,52 @@ func ReadTaskClosedPeriod(ctx context.Context, read func(context.Context, string
 	return facts, nil
 }
 
-func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(string) bool) (IssueHint, bool, error) {
-	subject := intakeSubject(project, message.Subject())
+func taskIssueHint(project, subject string, data []byte, outsideIssue func(string) bool) (IssueHint, bool, error) {
+	subject = intakeSubject(project, subject)
 	key, _, named := subjectforms.IssueEventKey(subject)
 	if !named || !projectIssueKey(key, project) && (outsideIssue == nil || !outsideIssue(key)) {
 		return IssueHint{}, false, nil
 	}
 	var envelope envoyEnvelope
-	if err := json.Unmarshal(message.Data(), &envelope); err != nil {
+	if err := json.Unmarshal(data, &envelope); err != nil {
 		return IssueHint{}, true, fmt.Errorf("read the Dispatch notification: %w", err)
 	}
 	if err := envelope.valid(); err != nil {
 		return IssueHint{}, true, err
 	}
-	var event dispatchEvent
-	if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil {
-		return IssueHint{}, true, fmt.Errorf("read the issue revision of the Dispatch notification: %w", err)
-	}
 	id, namesStored := dispatchEventNumber(envelope.EventID)
-	if !namesStored || envelope.Source != "dispatch" || id != event.ID || event.IssueKey != key {
+	if !namesStored || envelope.Source != "dispatch" {
 		return IssueHint{}, true, fmt.Errorf("the Dispatch notification does not name an event for %s", key)
+	}
+	hint, err := dispatchIssueEventHint(project, subject, envelope.Topic, key, id, []byte(envelope.Payload))
+	return hint, true, err
+}
+
+func dispatchIssueEventHint(project, subject, topic, key string, id int64, data []byte) (IssueHint, error) {
+	var event dispatchEvent
+	if err := json.Unmarshal(data, &event); err != nil {
+		return IssueHint{}, fmt.Errorf("read the issue revision of the Dispatch notification: %w", err)
+	}
+	if id != event.ID || event.IssueKey != key {
+		return IssueHint{}, fmt.Errorf("the Dispatch notification does not name an event for %s", key)
 	}
 	hint := IssueHint{Issue: key, Revision: event.Seq, Event: id, Kind: event.Type}
 	dependencySubject := strings.HasSuffix(subject, "."+report.TaskDependencyChangedEvent)
 	if dependencySubject || event.Type == report.TaskDependencyChangedEvent {
 		var dependency report.TaskDependencyWake
-		if err := json.Unmarshal([]byte(envelope.Payload), &dependency); err != nil {
-			return IssueHint{}, true, fmt.Errorf("read the affected issue of the Dispatch dependency notification: %w", err)
+		if err := json.Unmarshal(data, &dependency); err != nil {
+			return IssueHint{}, fmt.Errorf("read the affected issue of the Dispatch dependency notification: %w", err)
 		}
 		expected := "notifications.dispatch.issue." + dependency.Project + "." + dependency.IssueKey + "." + report.TaskDependencyChangedEvent
 		if !projectIssueKey(key, dependency.Project) || dependency.Type != report.TaskDependencyChangedEvent ||
-			event.Seq != 0 && event.Seq != 1 || subject != expected || intakeSubject(project, envelope.Topic) != expected {
-			return IssueHint{}, true, fmt.Errorf("the Dispatch dependency notification does not name the affected issue %s", key)
+			event.Seq != 0 && event.Seq != 1 || subject != expected || intakeSubject(project, topic) != expected {
+			return IssueHint{}, fmt.Errorf("the Dispatch dependency notification does not name the affected issue %s", key)
 		}
 		hint.Revision, hint.Reload = 0, true
-		return hint, true, nil
+		return hint, nil
 	}
 	if event.Type == "" || event.Seq <= 0 {
-		return IssueHint{}, true, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
+		return IssueHint{}, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
 	}
 	switch event.Type {
 	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
@@ -1026,7 +1050,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 	case "issue.updated", "issue.closed":
 		payload, err := taskLifecyclePayloadOf(event)
 		if err != nil {
-			return IssueHint{}, true, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
+			return IssueHint{}, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
 		}
 		hint.ParentChanged = slices.Contains(payload.Changed, "parent")
 		if event.Type == "issue.updated" {
@@ -1035,15 +1059,15 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 			hint.Priority = payload.changesPriority()
 		}
 	}
-	return hint, true, nil
+	return hint, nil
 }
 
-func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, progress *consumerProgress) bool {
+func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun) bool {
 	handoff := c.spec.HandoffIssue
 	if handoff == nil {
 		return false
 	}
-	hint, ours, err := taskIssueHint(c.spec.Project, message, c.spec.OutsideIssue)
+	hint, ours, err := taskIssueHint(c.spec.Project, message.Subject(), message.Data(), c.spec.OutsideIssue)
 	if !ours {
 		return false
 	}
@@ -1052,9 +1076,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if c.spec.DispatchGap != nil {
 			c.spec.DispatchGap()
 		}
-		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{}) {
-			progress.settle(metadata, c.spec.Clock.Now())
-		}
+		run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{})
 		return true
 	}
 	complete := func(err error) {
@@ -1065,9 +1087,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		if unstored {
 			logMessage(c.spec.Logger, slog.LevelWarn, DispatchEventNotStoredLine, message, "event_id", DispatchEventID(hint.Event),
 				"issue", hint.Issue, "seq", hint.Revision, "dispatch_answer", "[]")
-			if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
-				progress.settle(metadata, c.spec.Clock.Now())
-			}
+			run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
 			return
 		}
 		if readErr != nil {
@@ -1079,9 +1099,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			c.returnDispatchMessage(message, metadata)
 			return
 		}
-		if run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)}) {
-			progress.settle(metadata, c.spec.Clock.Now())
-		}
+		run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
 	}
 	if !handoff(ctx, hint, complete) {
 		logMessage(c.spec.Logger, slog.LevelInfo, "intake: the issue worker cannot take the Dispatch notification now; returned it to JetStream", message,
