@@ -40,7 +40,9 @@ import {
   newConversation,
   type PanelState,
   type PanelTakeOver,
+  panelShows,
   panelState,
+  resumePanel,
   subscribePanel,
   widenPanel,
 } from "./panel-store";
@@ -85,6 +87,7 @@ export function usePanelCovers(): boolean {
 
 export function SidePanel({ inset = "0px" }: { readonly inset?: string }): ReactNode {
   const state = usePanel();
+  useEffect(() => resumePanel(), []);
   if (!state.open) return null;
   return <PanelBody inset={inset} key={state.generation} state={state} />;
 }
@@ -123,6 +126,18 @@ function PanelBody({
   });
   const taking = state.taking;
   const setLevel = changeBar.controls?.setLevel;
+  const shownId = changeBar.turns?.id;
+  const earlierKey = changeBar.turns?.earlier.join("\n") ?? "";
+  const shownPlace = changeBar.place;
+  useEffect(() => {
+    if (shownId === undefined || login === undefined || shownPlace === undefined) return;
+    panelShows({
+      earlier: earlierKey === "" ? [] : earlierKey.split("\n"),
+      id: shownId,
+      login,
+      place: shownPlace,
+    });
+  }, [earlierKey, login, shownId, shownPlace]);
 
   useEffect(() => {
     if (taking === undefined || taken.current === taking.key) return;
