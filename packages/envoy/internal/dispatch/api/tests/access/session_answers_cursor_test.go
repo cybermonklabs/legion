@@ -288,7 +288,7 @@ func TestAProjectGainedWhileAnAnswersReadWaitsForItsHorizonIsNotMissed(t *testin
 			fake := clocktest.New(time.Now())
 			f := newAnswersFixtureOn(t, fake)
 			comment := commentOfAPrivateProject(t, f)
-			before := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, answersReadBy(t, f, "bob", ""))
+			before := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, answersReadBy(t, f, "bob@example.com", ""))
 			if before.Cursor == "" || before.Total != 0 {
 				t.Fatalf("bob's read before he is named lists %d items with cursor %q, want none and a cursor", before.Total, before.Cursor)
 			}
@@ -298,12 +298,12 @@ func TestAProjectGainedWhileAnAnswersReadWaitsForItsHorizonIsNotMissed(t *testin
 			}
 
 			release := apitest.HoldEventWrite(t, f.Database)
-			testserver.SeedMember(t, f.Database, f.Deps, "carol", "full", "ANS")
+			testserver.SeedMember(t, f.Database, f.Deps, "carol@example.com", "full", "ANS")
 			fake.Advance(time.Millisecond)
 			due := fake.Now().Add(core.ReferencesSinceWaitForTest)
-			answered := apitest.StartReadAs(t, f.Handler, target, "bob")
+			answered := apitest.StartReadAs(t, f.Handler, target, "bob@example.com")
 			fake.AwaitArmedAt(t, "bob's read to wait for the event log's horizon", due)
-			testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "ANS")
+			testserver.SeedMember(t, f.Database, f.Deps, "bob@example.com", "full", "ANS")
 			release()
 
 			var response *httptest.ResponseRecorder

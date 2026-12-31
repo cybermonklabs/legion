@@ -246,7 +246,7 @@ func TestAProjectThatAReaderGainsEndsItsAnswersCursor(t *testing.T) {
 			})
 		}, true},
 		{"the reader is named", func(t *testing.T, f *testserver.AnswersFixture) {
-			testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "ANS")
+			testserver.SeedMember(t, f.Database, f.Deps, "bob@example.com", "full", "ANS")
 		}, true},
 		{"a group that holds the reader is named", func(t *testing.T, f *testserver.AnswersFixture) {
 			apitest.AccessWrite(t, f.Database, "name the group crew on ANS's access list", func(tx pgx.Tx) error {
@@ -255,7 +255,7 @@ func TestAProjectThatAReaderGainsEndsItsAnswersCursor(t *testing.T) {
 			})
 		}, true},
 		{"another person is named", func(t *testing.T, f *testserver.AnswersFixture) {
-			testserver.SeedMember(t, f.Database, f.Deps, "carol", "full", "ANS")
+			testserver.SeedMember(t, f.Database, f.Deps, "carol@example.com", "full", "ANS")
 		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -264,7 +264,7 @@ func TestAProjectThatAReaderGainsEndsItsAnswersCursor(t *testing.T) {
 			comment := commentOfAPrivateProject(t, f)
 			full := func(what string, want ...string) string {
 				t.Helper()
-				list := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, answersReadBy(t, f, "bob", ""))
+				list := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, answersReadBy(t, f, "bob@example.com", ""))
 				var got []string
 				for _, item := range list.Items {
 					got = append(got, item.ID)
@@ -276,7 +276,7 @@ func TestAProjectThatAReaderGainsEndsItsAnswersCursor(t *testing.T) {
 			}
 			requireQuiet := func(what, cursor string) {
 				t.Helper()
-				read := answersReadBy(t, f, "bob", "?after="+url.QueryEscape(cursor))
+				read := answersReadBy(t, f, "bob@example.com", "?after="+url.QueryEscape(cursor))
 				if read.Code != http.StatusOK {
 					t.Fatalf("bob's after read %s: status=%d body=%s", what, read.Code, read.Body.String())
 				}
@@ -291,7 +291,7 @@ func TestAProjectThatAReaderGainsEndsItsAnswersCursor(t *testing.T) {
 				requireQuiet("once "+row.name, cursor)
 				return
 			}
-			requireAnswersRefusal(t, "bob's after read once "+row.name, answersReadBy(t, f, "bob", "?after="+url.QueryEscape(cursor)),
+			requireAnswersRefusal(t, "bob's after read once "+row.name, answersReadBy(t, f, "bob@example.com", "?after="+url.QueryEscape(cursor)),
 				http.StatusConflict, "ANSWERS_CURSOR_STALE")
 			requireQuiet("from the new cursor", full("once "+row.name, comment))
 		})
@@ -300,11 +300,11 @@ func TestAProjectThatAReaderGainsEndsItsAnswersCursor(t *testing.T) {
 
 func commentOfAPrivateProject(t *testing.T, f *testserver.AnswersFixture) string {
 	t.Helper()
-	for _, person := range []string{"alice", "bob", "carol"} {
+	for _, person := range []string{"alice", "bob@example.com", "carol@example.com"} {
 		testserver.SeedMember(t, f.Database, f.Deps, person, "full", "")
 	}
 	apitest.AccessWrite(t, f.Database, "put bob in the group crew", func(tx pgx.Tx) error {
-		_, _, err := access.PutGroup(t.Context(), tx, f.Deps.Events, "crew", "alice", []string{"bob"}, model.BrowserActor("alice"))
+		_, _, err := access.PutGroup(t.Context(), tx, f.Deps.Events, "crew", "alice", []string{"bob@example.com"}, model.BrowserActor("alice"))
 		return err
 	})
 	f.Route(t, "session:"+apitest.AnswersSession)
