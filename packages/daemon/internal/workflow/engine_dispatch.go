@@ -44,8 +44,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	listedMove := fact
 	listedMove.StatusChanged = fact.StatusChanged || fact.StatusMoveSeq == fact.Seq
 	listedResume := !taskSynchronize && fact.Seq == issue.LastDispatchSeq && issue.DispatchStatus == fact.Status &&
-		authorizedStoppedTodo(*issue, listedMove) && record.FirstDispatchEventAt(ctx, fact.Key, fact.Seq) ||
-		passedByRead(ctx, *issue, fact)
+		authorizedStoppedTodo(*issue, listedMove) && record.FirstDispatchEventAt(ctx, fact.Key, fact.Seq)
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
 		previousParent := ""
 		if issue.Parent != nil {
@@ -354,49 +353,6 @@ func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
 // handlers apply it: the event shows its own status change, so no earlier move stands in for it.
 func StoppedTodoEvent(issue record.Issue, fact intake.DispatchIssue) bool {
 	return fact.StatusChanged && authorizedStoppedTodo(issue, fact)
-}
-
-// TodoPassedByRead is a person's move back to todo of a stopped root whose own event a read of
-// Dispatch's row already passed: the record stands at a later sequence, or at the move's own, and
-// still shows Dispatch's todo, so the event is outdated and neither the workflow nor admission
-// would take it (R36: a stopped root resumes on a person's todo move). The fact it returns applies
-// the move at the record's sequence, with the event's mover and status change, and the move itself
-// as the todo it re-admits on (TodoMoveSeq). It carries none of the event's links: the read gave the
-// record the links Dispatch showed after the move (R53). The custody write that clears the stop still
-// checks the move's own event; WithTodoPassedByRead lets the workflow and admission take the returned
-// fact.
-func TodoPassedByRead(issue record.Issue, fact intake.DispatchIssue) (intake.DispatchIssue, bool) {
-	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Parent != nil || fact.Parent != "" || fact.DispatchUser() == "" ||
-		!authorizedStoppedTodo(issue, fact) || !issue.Outdates(record.EventSeq, fact.Seq) || issue.DispatchStatus != "todo" {
-		return fact, false
-	}
-	passed := fact
-	passed.Seq = issue.LastDispatchSeq
-	passed.TodoMoveSeq = max(fact.TodoMove(), issue.TodoMoveSeq)
-	passed.Links, passed.LinksKnown = nil, false
-	return passed, true
-}
-
-type todoPassedByReadKey struct{}
-
-type todoPassedByReadAt struct {
-	issue string
-	seq   int64
-}
-
-// WithTodoPassedByRead marks the apply of fact, a move TodoPassedByRead rebased onto the record, as
-// a resume at the record's own sequence.
-func WithTodoPassedByRead(ctx context.Context, fact intake.DispatchIssue) context.Context {
-	return context.WithValue(ctx, todoPassedByReadKey{}, todoPassedByReadAt{issue: fact.Key, seq: fact.Seq})
-}
-
-// passedByRead reports whether the workflow takes fact, outdated at the record's sequence, as the
-// resume WithTodoPassedByRead marks: the custody write in the same transaction has cleared the stop,
-// and the record still stands at the fact's sequence and status.
-func passedByRead(ctx context.Context, issue record.Issue, fact intake.DispatchIssue) bool {
-	passed, ok := ctx.Value(todoPassedByReadKey{}).(todoPassedByReadAt)
-	return ok && passed.issue == fact.Key && passed.seq == fact.Seq && fact.Seq == issue.LastDispatchSeq &&
-		issue.DispatchStatus == fact.Status && issue.StoppedBy == ""
 }
 
 // stopSeq is the Dispatch sequence of the issue's own status event that a person's or the
