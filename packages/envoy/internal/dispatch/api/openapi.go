@@ -123,10 +123,6 @@ func openAPIDocumentPathOf(version core.ApiVersion) string {
 	return OpenAPIDocumentPath
 }
 
-var openAPIRequiresAtACut = map[string]string{
-	"GET /api/v2/me/inbox": "the web app reads each of the counts as a number that is always there",
-}
-
 type openAPIEmitter struct {
 	version       core.ApiVersion
 	reflector     *openapi31.Reflector
@@ -174,10 +170,13 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 func membersLeftOutAtACut(routes []core.ApiRoute) map[rawFieldKeyOf]bool {
 	members := map[rawFieldKeyOf]bool{}
 	for _, route := range routes {
-		if !route.Decoded() || route.Read.AsOf != core.AsOfAnswersForAPI || openAPIRequiresAtACut[route.Method+" "+route.Pattern] != "" {
+		if !route.Decoded() || route.Read.AsOf != core.AsOfAnswersForAPI {
 			continue
 		}
 		for _, field := range route.AbsentFields {
+			if field.StillRequired != "" {
+				continue
+			}
 			holder := reflect.TypeOf(route.Shape.Response)
 			segments := strings.Split(strings.TrimPrefix(field.Pointer, "/"), "/")
 			for _, segment := range segments[:len(segments)-1] {
@@ -927,6 +926,9 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 		}
 		if p.Read.Writes == core.ReadWritesNothing && p.Read.AsOf == core.AsOfNoHistory {
 			codes = append(codes, apicode.AsOfTokenNotServed)
+		}
+		if p.Read.AsOf == core.AsOfAnswers {
+			codes = append(codes, apicode.InvalidAsOf)
 		}
 		if !core.AdmitsDelegation(p, facts.Method) || p.Delegation != "" {
 			codes = append(codes, apicode.DelegationOnlyToken)

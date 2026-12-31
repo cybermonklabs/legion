@@ -13,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/projects/{key}/artifacts", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Read: core.AnswersAtACut(core.ArtifactIncludeRead, "At a cut the route lists the documents, files and images that the project held then, its own and its issues' but the issues' specs, "+
-			"issue=none its own, and slug= those at that slug or of that file name then. "+core.AsOfDocumentListV2AtACut+
+			"issue=none its own, and slug= those at that slug or of that file name then. "+documentListAtACut+
 			" issue=<key> and reference= are 400 AS_OF_NOT_SERVED too. A project made after the cut is 404 PROJECT_NOT_FOUND."),
 		VariesOnAsks: true,
 		Description: "List a project's documents, files and images, oldest first: its own and its issues' " +
@@ -36,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:         core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ArtifactV2]{}},
 		DocumentOwner: core.DocumentOwnerProjectForAPI,
 		AbsentFields:  slices.Concat(asof.DocumentFields("/items/*"), asof.BlockFields("/items/*/blocks/*")),
-		Refusals:      core.DocumentAtACutRefusals(core.ListRefusals(core.ProjectMissingRefusal, core.FormNotServedAtACutRefusal)...),
+		Refusals:      documentAtACutRefusals(core.ListRefusals(core.ProjectMissingRefusal, core.FormNotServedAtACutRefusal)...),
 		RefusalForm:   core.RefusalProblem,
 	}
 })

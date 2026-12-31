@@ -55,21 +55,22 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 		}
 	})
 
-	t.Run("register refuses a restricted kind on another row, and an AtACut on a row of the wrong kind", func(t *testing.T) {
+	t.Run("register refuses a restricted kind on another row, an AtACut on a row of the wrong kind, and an answers row that states no absent fields", func(t *testing.T) {
 		for _, row := range []struct {
 			name   string
 			row    string
-			change func(*core.ReadEntryForTest)
+			change func(*core.RouteDeclForTest)
 			want   string
 		}{
-			{name: "asOfCaller on a row but whoami", row: "GET /api/v1/limits", change: func(entry *core.ReadEntryForTest) { entry.AsOf = core.AsOfCallerForTest }, want: "asOfCaller"},
-			{name: "asOfMemberReads on a row but reference-reads", row: "GET /api/v1/limits", change: func(entry *core.ReadEntryForTest) { entry.AsOf = core.AsOfMemberReadsForTest }, want: "asOfMemberReads"},
-			{name: "an answers row with no AtACut", row: "GET /api/v1/issues/{key}", change: func(entry *core.ReadEntryForTest) { entry.AtACut = "" }, want: "AtACut"},
-			{name: "a no-history row with an AtACut", row: "GET /api/v1/limits", change: func(entry *core.ReadEntryForTest) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
-			{name: "the caller row with an AtACut", row: access.AsOfCallerRowForTest, change: func(entry *core.ReadEntryForTest) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
+			{name: "asOfCaller on a row but whoami", row: "GET /api/v1/limits", change: func(route *core.RouteDeclForTest) { route.Read.AsOf = core.AsOfCallerForTest }, want: "asOfCaller"},
+			{name: "asOfMemberReads on a row but reference-reads", row: "GET /api/v1/limits", change: func(route *core.RouteDeclForTest) { route.Read.AsOf = core.AsOfMemberReadsForTest }, want: "asOfMemberReads"},
+			{name: "an answers row with no AtACut", row: "GET /api/v1/issues/{key}", change: func(route *core.RouteDeclForTest) { route.Read.AtACut = "" }, want: "AtACut"},
+			{name: "an answers row with no AbsentFields", row: "GET /api/v1/issues/{key}", change: func(route *core.RouteDeclForTest) { route.AbsentFields = nil }, want: "AbsentFields"},
+			{name: "a no-history row with an AtACut", row: "GET /api/v1/limits", change: func(route *core.RouteDeclForTest) { route.Read.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
+			{name: "the caller row with an AtACut", row: access.AsOfCallerRowForTest, change: func(route *core.RouteDeclForTest) { route.Read.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
 		} {
 			t.Run(row.name, func(t *testing.T) {
-				refusal := plantedRefusal(t, routeChange{row.row, func(route *core.RouteDeclForTest) { row.change(&route.Read) }})
+				refusal := plantedRefusal(t, routeChange{row.row, row.change})
 				if !strings.Contains(refusal, "read class") || !strings.Contains(refusal, row.row+": ") || !strings.Contains(refusal, row.want) {
 					t.Errorf("with %s (%s), api.Register refused %q, want a refusal of the read class naming the row and %s", row.name, row.row, refusal, row.want)
 				}

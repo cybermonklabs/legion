@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -32,6 +33,27 @@ var deletedKindRefusal = apicode.Refusal{Condition: apicode.DeletedNotDocument, 
 const artifactSlugText = "slug=<slug or file name> keeps the artifacts at that slug and the documents of that exact " +
 	"file name, as dispatch://<owner>/artifact/<slug> names one: one row, or more where one document's file name is " +
 	"another's slug or documents share a file name."
+
+// typelessVersionAtACut follows the forms of the read that need the version's text.
+const typelessVersionAtACut = ", a newest version at the cut that stores no markdown, no bytes and no hash is refused as " +
+	"GET /api/v2/artifacts/{id}/versions/{number} refuses it: 500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured. " +
+	"A read that asks for neither text nor blocks reads no version's text, and answers 200."
+
+const documentAtACut = "At a cut the route reads the artifact as it stood at the cut: its name, its versions made by then, which latest_version and version_count count, " +
+	"and a document's approval at the cut. include=text answers the markdown and the token of the document's newest version at the cut, and include=blocks the blocks of that version. " +
+	"With include=text or include=blocks" + typelessVersionAtACut + " " + core.AsOfRemovedDocumentAtACut
+
+const documentListAtACut = "Each artifact has its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut, " +
+	"and include=blocks gives each document the blocks of its newest version at the cut. With include=blocks" + typelessVersionAtACut + " " + core.AsOfRemovedDocumentNotListed +
+	" At a cut include=text is 400 " + contracts.DispatchAsOfNotServed + ": GET /api/v2/artifacts/{id} answers one document's text then."
+
+// documentAtACutRefusals adds the refusals of a row that reads the text of documents and answers a
+// past time: core.DocumentRefusals, and a version that stores nothing.
+func documentAtACutRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return core.DocumentRefusals(append(more,
+		apicode.Refusal{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
+		apicode.Refusal{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured})...)
+}
 
 const fileUploadPreconditionText = core.FileReplacementText + " " + core.UploadPreconditionRefusalText
 

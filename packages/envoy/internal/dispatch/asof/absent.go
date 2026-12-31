@@ -110,6 +110,9 @@ const (
 		"A past-time answer reads none of that current state."
 	ReasonThreadMarks  = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
 	ReasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
+
+	// RequiredByInboxRow is the StillRequired of a member that the client's type of an Inbox ask requires.
+	RequiredByInboxRow = "packages/envoy-client reads each ask of the Inbox as an InboxRow of packages/contracts, whose type requires this member."
 )
 
 // IssueListingFields are the fields of an issue in the listing, each issue at prefix.
@@ -156,26 +159,26 @@ var (
 // the backfill of anchor blocks wrote it with no event that dates it
 // (CommentAnchorBlocksNotGivenStatement).
 func CommentFields(prefix string) []AbsentField {
-	return append(postFields(prefix, undatedCommentAttempt),
-		AbsentField{Pointer: prefix + "/anchor/orphaned", Reason: reasonAnchorOrphaned},
-		AbsentField{Pointer: prefix + "/anchor/block_id", Reason: ReasonAnchorBlockID})
+	return append(postFields(prefix, undatedCommentAttempt, RequiredByInboxRow),
+		AbsentField{Pointer: prefix + "/anchor/orphaned", Reason: reasonAnchorOrphaned, StillRequired: RequiredByInboxRow},
+		AbsentField{Pointer: prefix + "/anchor/block_id", Reason: ReasonAnchorBlockID, StillRequired: RequiredByInboxRow})
 }
 
 // MessageFields are the fields of an issue message at prefix, with the block that the reply names
 // and the delivery mode and the session of an attempt for the reasons CommentFields gives.
 func MessageFields(prefix string) []AbsentField {
-	return postFields(prefix, undatedMessageAttempt)
+	return postFields(prefix, undatedMessageAttempt, "")
 }
 
-func postFields(prefix string, attempt []string) []AbsentField {
+func postFields(prefix string, attempt []string, stillRequired string) []AbsentField {
 	fields := []AbsentField{
-		{Pointer: prefix + "/body", Reason: reasonBody},
-		{Pointer: prefix + "/reply_block/text", Reason: reasonReplyBlock},
-		{Pointer: prefix + "/reply_block/removed", Reason: reasonReplyBlock},
+		{Pointer: prefix + "/body", Reason: reasonBody, StillRequired: stillRequired},
+		{Pointer: prefix + "/reply_block/text", Reason: reasonReplyBlock, StillRequired: stillRequired},
+		{Pointer: prefix + "/reply_block/removed", Reason: reasonReplyBlock, StillRequired: stillRequired},
 		{Pointer: prefix + "/reply_block/text_tree", Reason: reasonReplyBlock},
 	}
 	for _, member := range attempt {
-		fields = append(fields, AbsentField{Pointer: prefix + "/deliveries/*/" + member, Reason: reasonDeliveryState})
+		fields = append(fields, AbsentField{Pointer: prefix + "/deliveries/*/" + member, Reason: reasonDeliveryState, StillRequired: stillRequired})
 	}
 	return fields
 }
@@ -191,8 +194,8 @@ func AskFields(prefix string) []AbsentField {
 		{Pointer: prefix + "/options/*/id", Reason: ReasonParts},
 		{Pointer: prefix + "/answer/id", Reason: ReasonParts},
 		{Pointer: prefix + "/waiting_on_person", Reason: ReasonProjectDefault},
-		{Pointer: prefix + "/approval/documents", Reason: ReasonMigrationFill},
-		{Pointer: prefix + "/anchor/block_id", Reason: ReasonAnchorBlockID},
+		{Pointer: prefix + "/approval/documents", Reason: ReasonMigrationFill, StillRequired: RequiredByInboxRow},
+		{Pointer: prefix + "/anchor/block_id", Reason: ReasonAnchorBlockID, StillRequired: RequiredByInboxRow},
 		{Pointer: prefix + "/rewrite", Reason: ReasonRewrite},
 	}, AskWordingFields(prefix)...)
 }
@@ -204,10 +207,10 @@ func AskFields(prefix string) []AbsentField {
 // members of the option, so they go out with the options. Not in the plan's list.
 func AskWordingFields(prefix string) []AbsentField {
 	return []AbsentField{
-		{Pointer: prefix + "/question", Reason: ReasonAskWording},
-		{Pointer: prefix + "/options", Reason: ReasonAskWording},
-		{Pointer: prefix + "/multiple", Reason: ReasonAskWording},
-		{Pointer: prefix + "/urgency", Reason: ReasonAskWording},
+		{Pointer: prefix + "/question", Reason: ReasonAskWording, StillRequired: RequiredByInboxRow},
+		{Pointer: prefix + "/options", Reason: ReasonAskWording, StillRequired: RequiredByInboxRow},
+		{Pointer: prefix + "/multiple", Reason: ReasonAskWording, StillRequired: RequiredByInboxRow},
+		{Pointer: prefix + "/urgency", Reason: ReasonAskWording, StillRequired: RequiredByInboxRow},
 		{Pointer: prefix + "/question_tree", Reason: ReasonAskWording},
 	}
 }
@@ -217,9 +220,9 @@ func AskWordingFields(prefix string) []AbsentField {
 // status, and a past-time answer gives no status.
 func RouteReachFields(prefix string) []AbsentField {
 	return []AbsentField{
-		{Pointer: prefix + "/route_status", Reason: ReasonLiveness},
-		{Pointer: prefix + "/route_holder", Reason: ReasonLiveness},
-		{Pointer: prefix + "/route_status_reason", Reason: ReasonLiveness},
+		{Pointer: prefix + "/route_status", Reason: ReasonLiveness, StillRequired: RequiredByInboxRow},
+		{Pointer: prefix + "/route_holder", Reason: ReasonLiveness, StillRequired: RequiredByInboxRow},
+		{Pointer: prefix + "/route_status_reason", Reason: ReasonLiveness, StillRequired: RequiredByInboxRow},
 	}
 }
 

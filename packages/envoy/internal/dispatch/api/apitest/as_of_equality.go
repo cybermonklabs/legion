@@ -446,22 +446,30 @@ func MeInboxWindow(_ asof.Cut, then, asOf any) []string {
 	return problems
 }
 
-// WholePageWindow checks that a page which holds a whole list counts the elements it holds. A
-// document removed since the cut leaves the page and its total, so the total read at the cut is set
-// to the elements left of it.
-func WholePageWindow(_ asof.Cut, then, asOf any) []string {
-	held := func(doc any) (map[string]any, json.Number) {
-		page, _ := doc.(map[string]any)
-		items, _ := page["items"].([]any)
-		return page, json.Number(strconv.Itoa(len(items)))
+// PageWindow sets the total of a page read at the cut to the one that a read as of the cut answers. A
+// document removed since the cut leaves its list and the list's total. So a page that holds the
+// whole list counts the elements left of it, and a page of a part counts one fewer than at the cut.
+func PageWindow(_ asof.Cut, then, _ any) []string {
+	page, _ := then.(map[string]any)
+	items, listed := page["items"].([]any)
+	if !listed {
+		return nil
 	}
-	if page, count := held(then); page != nil {
-		page["total"] = count
+	var counts [3]int64
+	for index, member := range []string{"total", "limit", "offset"} {
+		number, _ := page[member].(json.Number)
+		count, err := number.Int64()
+		if err != nil {
+			return []string{fmt.Sprintf("/%s is %v at the cut, want a count", member, page[member])}
+		}
+		counts[index] = count
 	}
-	page, count := held(asOf)
-	if page["total"] != count {
-		return []string{fmt.Sprintf("/total is %v as of the cut, want %s, the elements of a page that holds the whole list", page["total"], count)}
+	total, limit, offset := counts[0], counts[1], counts[2]
+	left := total - 1
+	if offset == 0 && total <= limit {
+		left = int64(len(items))
 	}
+	page["total"] = json.Number(strconv.FormatInt(left, 10))
 	return nil
 }
 

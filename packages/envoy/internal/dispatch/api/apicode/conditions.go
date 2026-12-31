@@ -261,11 +261,8 @@ var (
 	PathUnknown = Condition{"path unknown"}
 	// QueryKeyUndeclared is a query key the route does not declare.
 	QueryKeyUndeclared = Condition{"query key undeclared"}
-	// AsOfUnreadable is an as_of the gate cannot read, one sent more than once, or a cut later than
-	// the database's present time (asOfGate), on a /api/v2 row that answers as_of.
-	AsOfUnreadable = Condition{"as_of unreadable"}
 	// FormNotServedAtACut is a parameter or a value of one that a read of the present answers and
-	// the records of a past time cannot (apiform.RefuseFormAtCut).
+	// the row does not answer at a past time (apiform.RefuseFormAtCut).
 	FormNotServedAtACut = Condition{"form not served at a cut"}
 	// QueryOwnersConflict is a query that names two owners, an issue and a document, where the
 	// route reads one (GET /api/v2/me/inbox's issue and artifact).
