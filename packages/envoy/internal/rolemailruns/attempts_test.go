@@ -79,7 +79,27 @@ func in(process string, acts ...act) []act {
 	return acts
 }
 
-func waits(c *scripted) { c.patience = time.Minute }
+func waits(c *scripted) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.patience = time.Minute
+}
+
+func onRights(do func(*scripted)) func(*scripted) {
+	return func(c *scripted) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.changed = do
+	}
+}
+
+func onPutOff(do func(*scripted)) func(*scripted) {
+	return func(c *scripted) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.putOff = do
+	}
+}
 
 func claims(mode string) func(*scripted) {
 	return func(c *scripted) {
@@ -115,9 +135,9 @@ func (c *scripted) reads(after uint64) {
 	body, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: c.held(), After: after})
 	sent := time.Now()
 	c.send(native.RoleCallVerbCatchup, body, err, func(raw []byte) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		if a, err := native.DecodeRoleCatchupAnswer(raw); err == nil && time.Since(sent) < c.patience {
-			c.mu.Lock()
-			defer c.mu.Unlock()
 			switch {
 			case a.GapAt > c.gap:
 				c.older, c.gap = c.gap, a.GapAt
@@ -475,7 +495,7 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 		{
 			"the host puts off two messages from before the break in one moment, and the read from the start goes out between them",
 			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["off_late", "off_late"]}, {"at": 3, "do": "gap", "role": "b"}, {"at": 5, "do": "break"}]}`, nil,
-			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, givesAll}, {3200 * time.Millisecond, readsMail}, {3500 * time.Millisecond, tellsTheGap}, {7200 * time.Millisecond, soft.do}, {9 * time.Second, func(c *scripted) { c.putOff = readsAnew }}, {16 * time.Second, tellsTheGap}},
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, givesAll}, {3200 * time.Millisecond, readsMail}, {3500 * time.Millisecond, tellsTheGap}, {7200 * time.Millisecond, soft.do}, {9 * time.Second, onPutOff(readsAnew)}, {16 * time.Second, tellsTheGap}},
 			[]string{"it is up again", "host answers b1: not now", "host answers b2: not now", "host answers gap b", "catchup b epoch", "catchup b: page", "host gets a gap of b"},
 			"the read has not come as far as its place", false,
 		},
@@ -494,21 +514,21 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 		{
 			"the rights change three times in one moment, and a page of the first change brings a message",
 			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain"]}, {"at": 2.25, "do": "rights", "rights": "other"}, {"at": 2.25, "do": "rights", "rights": "narrow"}, {"at": 2.25, "do": "rights", "rights": "other"}]}`, nil,
-			[]act{soft, {time.Second, saysHeld}, {2 * time.Second, func(c *scripted) { c.changed = readsAnew }}, {2600 * time.Millisecond, gives}},
+			[]act{soft, {time.Second, saysHeld}, {2 * time.Second, onRights(readsAnew)}, {2600 * time.Millisecond, gives}},
 			[]string{"rights  other", "catchup b epoch", "rights  narrow", "rights  other", "catchup b: page", "host gets b1"},
 			"which no page brought in the present hold, connection and rights", true,
 		},
 		{
 			"the rights change three times in one moment, and a page of the first change reaches the place of a gap",
 			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain", "plain"]}, {"at": 3, "do": "gap", "role": "b"}, {"at": 8, "do": "rights", "rights": "other"}, {"at": 8, "do": "rights", "rights": "narrow"}, {"at": 8, "do": "rights", "rights": "other"}]}`, nil,
-			[]act{soft, {time.Second, saysHeld}, {2200 * time.Millisecond, readsMail}, {3200 * time.Millisecond, readsMail}, {3500 * time.Millisecond, tellsTheGap}, {7 * time.Second, func(c *scripted) { c.changed = readsAnew }}, {9 * time.Second, tellsTheGap}},
+			[]act{soft, {time.Second, saysHeld}, {2200 * time.Millisecond, readsMail}, {3200 * time.Millisecond, readsMail}, {3500 * time.Millisecond, tellsTheGap}, {7 * time.Second, onRights(readsAnew)}, {9 * time.Second, tellsTheGap}},
 			[]string{"host answers gap b", "rights  other", "catchup b epoch", "rights  narrow", "rights  other", "catchup b: page", "host gets a gap of b"},
 			"the read has not come as far as its place", true,
 		},
 		{
 			"the rights change three times in one moment, and a page of the first change names a gap that a newer one replaces",
 			`{"steps": [{"do": "start"}, {"at": 1, "do": "gap", "role": "b"}, {"at": 2.25, "do": "rights", "rights": "other"}, {"at": 2.25, "do": "rights", "rights": "narrow"}, {"at": 2.25, "do": "rights", "rights": "other"}, {"at": 2.4, "do": "gap", "role": "b"}]}`, nil,
-			[]act{soft, {time.Second, saysHeld}, {2 * time.Second, func(c *scripted) { c.changed = readsAnew }}, {2600 * time.Millisecond, readsAnew}, {3 * time.Second, tellsTheGap}},
+			[]act{soft, {time.Second, saysHeld}, {2 * time.Second, onRights(readsAnew)}, {2600 * time.Millisecond, readsAnew}, {3 * time.Second, tellsTheGap}},
 			[]string{"rights  other", "catchup b epoch", "rights  narrow", "rights  other", "catchup b: page", "catchup b: page", "host gets a gap of b"},
 			"and not an older one that this session knows", false,
 		},
@@ -593,6 +613,50 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			[]act{soft, {time.Second, looks}, {6500 * time.Millisecond, releases}, {11600 * time.Millisecond, releases}, {12 * time.Second, looks}, {12050 * time.Millisecond, releases}},
 			[]string{"read b", "release b epoch", "read b", "release b epoch"},
 			"a release of b goes out while a read has no answer", true,
+		},
+		{
+			"a claim without an answer goes again after five seconds each time",
+			`{"slow": {"claim b": 60}, "steps": [{"do": "start"}]}`, nil,
+			[]act{{300 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {5400 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {10500 * time.Millisecond, claims(native.RoleClaimModeSoft)}},
+			[]string{"claim b soft", "claim b soft", "claim b soft"},
+			"a claim of b goes out while a claim has no answer", false,
+		},
+		{
+			"a claim without an answer goes again each second after five",
+			`{"slow": {"claim b": 60}, "steps": [{"do": "start"}]}`, nil,
+			[]act{{300 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {5400 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {6400 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {7400 * time.Millisecond, claims(native.RoleClaimModeSoft)}},
+			[]string{"claim b soft", "claim b soft", "claim b soft"},
+			"a claim of b goes out while a claim has no answer", true,
+		},
+		{
+			"the host asks again, and its claim goes beside one that is out for longer than five seconds",
+			`{"slow": {"claim b": 60}, "steps": [{"do": "start"}, {"at": 6, "do": "host_claim", "role": "b"}]}`, nil,
+			[]act{{300 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {5400 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {6050 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {11200 * time.Millisecond, claims(native.RoleClaimModeSoft)}},
+			[]string{"claim b soft", "claim b soft", "claim b soft"},
+			"a claim of b goes out while a claim has no answer", false,
+		},
+		{
+			"a page says claim_again just after the claim has gone again",
+			`{"slow": {"claim b": 1}, "steps": [{"do": "start"}, {"at": 20, "do": "lose_leases"}]}`,
+			[]rolemailruns.At{fault("claim b 2", "request_lost"), fault("claim b 3", "request_lost")},
+			[]act{soft, {20100 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {25200 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {25220 * time.Millisecond, readsMail}, {25330 * time.Millisecond, claims(native.RoleClaimModeSoft)}},
+			[]string{"claim b soft", "claim b soft", "claim b soft", "catchup b: claim_again", "claim b soft"},
+			"a claim of b goes out while a claim has no answer", false,
+		},
+		{
+			"a page says claim_again and then two claims go",
+			`{"slow": {"claim b": 1}, "steps": [{"do": "start"}, {"at": 20, "do": "lose_leases"}]}`,
+			[]rolemailruns.At{fault("claim b 2", "request_lost"), fault("claim b 3", "request_lost")},
+			[]act{soft, {20100 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {25200 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {25220 * time.Millisecond, readsMail}, {25330 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {25600 * time.Millisecond, claims(native.RoleClaimModeSoft)}},
+			[]string{"claim b soft", "claim b soft", "claim b soft", "catchup b: claim_again", "claim b soft"},
+			"a claim of b goes out while a claim has no answer", true,
+		},
+		{
+			"the host asks again, and the claim goes each second from then on",
+			`{"slow": {"claim b": 60}, "steps": [{"do": "start"}, {"at": 6, "do": "host_claim", "role": "b"}]}`, nil,
+			[]act{{300 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {5400 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {6050 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {7050 * time.Millisecond, claims(native.RoleClaimModeSoft)}, {8050 * time.Millisecond, claims(native.RoleClaimModeSoft)}},
+			[]string{"claim b soft", "claim b soft", "claim b soft"},
+			"a claim of b goes out while a claim has no answer", true,
 		},
 	} {
 		t.Run(order.name, func(t *testing.T) {
