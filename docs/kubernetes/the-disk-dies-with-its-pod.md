@@ -311,7 +311,8 @@ When such a reader answers clean, the daemon asks that pod's launcher for the al
 A launcher that cannot affirm that scope makes the read fail.
 A nonbreaking round keeps the pod for a failed read; breaking drift follows the replacement rule below.
 The all-head read also counts commits a fetch left visible, so it can keep a pod for those commits.
-The read is sent the same merged heads as the read of the close of a left pod, and leaves each and its ancestors out ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+The read is sent the same confirmed own-repository merged heads as the read of the close of a left pod, and leaves each and its ancestors out ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
+A first read that carries 64-digit merged heads is repeated once without them only after that reader's exact merged-head-width refusal in the read's own result frame.
 A read whose merged heads the daemon cannot read from its store is not made, and has failed.
 Which commits a branch or tag reaches is Git's answer, not jj's alone:
 jj records a commit that `.git/shallow` listed when jj first read it with no parent, and keeps that record after Git fetches the history under it, so after a role's `git fetch --depth=1 origin main` jj reads every older commit of `main` as one no branch reaches.
@@ -323,10 +324,11 @@ That weighing comes before the daemon's read of `origin` below, whose tips name 
 The pod ordinarily fetches only the default branch and the issue's branches; its configuration does not fetch origin tags.
 A tag a role fetches into the clone with Git can count as local work even while origin holds it, since jj sees the tag but does not record origin as its source.
 A tag a role pushes directly to origin (`git push origin <commit>:refs/tags/preserve/<issue>/<name>`, which writes no ref in the clone), or a branch outside the clone's refspecs, is also absent from the clone's view of origin.
-So where a read lists work, the daemon reads `origin`'s branches and tags of the pod's repository as they stand (`workspace.NewOriginTips`:
-one git protocol v2 `ls-refs` request, limited to `refs/heads/` and `refs/tags/`, with the implement App's read lease of the repository, under `git_base_url` and `git_ca_file` where set), and reads the workspace again leaving out, with its ancestors, each listed commit one of them names (`leaveOutOriginHeld`, `internal/runtime/sandbox/origin_held.go`).
+So where a read lists work, the daemon reads `origin`'s branches, tags and notes of the pod's repository as they stand (`workspace.NewOriginTips`:
+an authenticated GET discovers git protocol v2 capabilities, then one `ls-refs` POST echoes the origin's advertised object format and requests only `refs/heads/`, `refs/tags/` and `refs/notes/`, with the implement App's read lease of the repository, under `git_base_url` and `git_ca_file` where set), and reads the workspace again leaving out, with its ancestors, each listed commit one of them names (`leaveOutOriginHeld`, `internal/runtime/sandbox/origin_held.go`).
+Commits reached by origin's notes are held too, read in the repository's object format.
 It does so again for each commit the next read lists that `origin` names, while the read has room for more heads.
-The merged heads and the origin tips the daemon excludes share the request's limit of 100 heads.
+The merged heads in the workspace's object format and the origin tips the daemon excludes share the request's limit of 100 heads; a merged head in another object format takes no slot.
 If a bulk tag fetch keeps a pod past that limit, verify that origin still holds each affected commit before deleting its local tag with `git tag -d <name>`.
 If jj still lists the fetched commit as a side head, use `jj abandon 'commit_id(<commit-id>)'` only after checking that no unpushed work descends from it, then let the next workspace read decide.
 It weighs only the commits each read lists, the first 20, so a commit held only through a ref that names a commit no read lists, such as a descendant past the list or a commit the clone does not hold, stays work.
