@@ -1021,7 +1021,6 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 			hint.Labelled = payload.labelsTriageIssue()
 			hint.Lifecycle = payload.canChangeWork()
 			hint.Priority = payload.changesPriority()
-			hint.Links = payload.changesLinks()
 		}
 	}
 	return hint, true, nil
