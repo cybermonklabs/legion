@@ -68,13 +68,18 @@ func TestTwoNativeWaitingParentsKeepTheirAdmissionSlots(t *testing.T) {
 	client := typedPlanDispatchClient(t, cfg)
 	createIssue := func(title, parent string) string {
 		t.Helper()
-		body := map[string]any{"project": cfg.Project, "title": title, "labels": []string{"legion"}}
+		body := map[string]any{"project": cfg.Project, "title": title}
 		if parent != "" {
 			body["parent"] = parent
 		}
 		var issue scratchIssue
 		dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues", body, &issue)
 		return issue.Key
+	}
+	activate := func(issue string) {
+		t.Helper()
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue,
+			map[string]any{"status": "todo", "labels": []string{"legion"}}, nil)
 	}
 	selectPlan := func(issue, child string) {
 		t.Helper()
@@ -90,20 +95,20 @@ func TestTwoNativeWaitingParentsKeepTheirAdmissionSlots(t *testing.T) {
 		}
 	}
 	type parent struct {
-		issue, child, reason string
-		fixture              *acceptedTaskWaits
-		shim                 *shim
-		promptID             string
-		wait                 report.TaskWait
+		issue, child, childTitle, reason string
+		fixture                          *acceptedTaskWaits
+		shim                             *shim
+		promptID                         string
+		wait                             report.TaskWait
 	}
 	parents := [2]parent{
-		{issue: createIssue("First parent holding its own slot", ""), reason: "the first parent's check result"},
-		{issue: createIssue("Second parent holding its own slot", ""), reason: "the second parent's check result"},
+		{issue: createIssue("First parent holding its own slot", ""), childTitle: "Check the worker transition", reason: "the first parent's check result"},
+		{issue: createIssue("Second parent holding its own slot", ""), childTitle: "Audit repository readiness", reason: "the second parent's check result"},
 	}
 	var held outboxHold
 	for i := range parents {
 		p := &parents[i]
-		p.child = createIssue("Child following the parent's check", p.issue)
+		p.child = createIssue(p.childTitle, p.issue)
 		selectPlan(p.issue, p.child)
 		held.hold(p.issue, record.OutboxKindWaitDue)
 	}
@@ -173,7 +178,7 @@ func TestTwoNativeWaitingParentsKeepTheirAdmissionSlots(t *testing.T) {
 
 	for i := range parents {
 		p := &parents[i]
-		setDispatchStatus(t, board.base, p.issue, "todo")
+		activate(p.issue)
 		worker, sh, prompt := startNativeTaskWaitWorker(t, client, d, mounted, rt, p.issue, taskID)
 		view := readTypedPlan(t, client, p.issue)
 		if view.Project != cfg.Project || view.Status != "in_progress" || view.Parent != nil || view.Plan == nil || view.PositionalPlan() ||
@@ -202,7 +207,7 @@ func TestTwoNativeWaitingParentsKeepTheirAdmissionSlots(t *testing.T) {
 	}
 	t.Logf("initial admission slots: %+v", original)
 
-	setDispatchStatus(t, board.base, competitor, "todo")
+	activate(competitor)
 	view := readTypedPlan(t, client, competitor)
 	if view.Status != "todo" || !view.Admission.Eligible || view.Plan == nil || view.PositionalPlan() {
 		t.Fatalf("competitor %s did not enter Dispatch's eligible line: status %s, admission %+v, plan %+v", competitor, view.Status, view.Admission, view.Plan)
@@ -287,6 +292,15 @@ func TestTwoNativeWaitingParentsKeepTheirAdmissionSlots(t *testing.T) {
 		if err != nil || !stillHeld {
 			t.Fatalf("the original native launch lost its live session after waking %s: held %t, error %v", p.issue, stillHeld, err)
 		}
+		p.shim.send(shimwire.AgentStart{})
+		testwait.Eventually(t, "the same tester session to start its next turn for "+p.issue, func() bool {
+			worker, found, err := mounted.store.ReadClaim(ctx, bound.Claim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return found && worker.Session == bound.Session && worker.Generation == bound.ProcessGeneration && worker.State == supervise.StateWorking
+		})
+		p.shim.send(shimwire.AgentEnd{})
 		assertRetained("after waking " + p.issue)
 		t.Logf("delivered wait %s to %s in original slot %d of %s", p.wait.ID, message.TargetSession, original[p.issue].index, p.issue)
 	}
@@ -296,6 +310,7 @@ func TestTwoNativeWaitingParentsKeepTheirAdmissionSlots(t *testing.T) {
 	default:
 	}
 
+	assertRetained("immediately before the explicit stop")
 	setDispatchStatus(t, board.base, a.issue, "backlog")
 	testwait.Eventually(t, "a genuine stop to free the first parent's slot for the competitor", func() bool {
 		got := readSlots()

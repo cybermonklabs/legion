@@ -49,7 +49,7 @@ func TestNativeParentResumesBothWaitsInItsOriginalSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	listener := newNoticeListener()
-	sent := make(chan listenerwire.SendRequest, 32)
+	sent := make(chan acceptedWaitDelivery, 32)
 	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
 			var message listenerwire.SendRequest
@@ -58,7 +58,7 @@ func TestNativeParentResumesBothWaitsInItsOriginalSlot(t *testing.T) {
 				return
 			}
 			select {
-			case sent <- message:
+			case sent <- acceptedWaitDelivery{request: message, at: time.Now()}:
 			case <-r.Context().Done():
 				return
 			}
@@ -153,6 +153,24 @@ func TestNativeParentResumesBothWaitsInItsOriginalSlot(t *testing.T) {
 		})
 	}
 	awaitClaim(supervise.StateWorking)
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	architect, err := claim.NewToken(project, parent, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the admitted parent's architect to launch", func() bool {
+		return slices.ContainsFunc(rt.CallsOf("Spawn"), func(call fake.Call) bool { return call.Spec.Claim == architect })
+	})
+	grant := architectGrants(t, d, lastLaunch(t, rt, architect), parent)
+	status, body = d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
+		GrantID: grant(), Issue: parent, ArtifactID: dispatchPrimaryArtifact(t, board.base, parent), Version: 1,
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("register the admitted parent's spec = %d %s", status, body)
+	}
 	initialGrants := grants.of(parent)
 	if len(initialGrants) == 0 || !strings.HasPrefix(initialGrants[0], "legion:admission:") ||
 		slices.ContainsFunc(initialGrants, func(key string) bool { return key != initialGrants[0] }) {
@@ -226,9 +244,13 @@ func TestNativeParentResumesBothWaitsInItsOriginalSlot(t *testing.T) {
 waitNotice:
 	for {
 		select {
-		case message := <-sent:
+		case delivery := <-sent:
+			message := delivery.request
 			if !strings.Contains(message.Message, waitID) {
 				continue
+			}
+			if delivery.at.Before(deadline) {
+				t.Fatalf("native wait %s reached %s at %s before its deadline %s", waitID, session, delivery.at, deadline)
 			}
 			if message.TargetSession != session || message.IdempotencyKey == "" || message.Handoff == nil || *message.Handoff {
 				t.Fatalf("the native wait delivery lost its original non-handoff session or identity: %+v", message)
@@ -256,22 +278,33 @@ waitNotice:
 
 	setLink := func(blockers []string) {
 		t.Helper()
-		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"blocked_by": blockers}, nil)
+		var patch struct {
+			LastSeq int64 `json:"last_seq"`
+		}
+		dispatchCall(t, board.base, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"blocked_by": blockers}, &patch)
+		if patch.LastSeq == 0 {
+			t.Fatal("Dispatch did not return the exact link write sequence")
+		}
 		view := readTypedPlan(t, client, parent)
 		if view.Plan == nil || view.PositionalPlan() || !slices.Equal(view.Admission.BlockedBy, blockers) ||
 			slices.ContainsFunc(view.TaskWaits(), func(wait report.TaskWait) bool { return wait.EndedAt == nil && wait.Current }) {
 			t.Fatalf("expected only the native links %v: admission %+v, task waits %+v", blockers, view.Admission, view.TaskWaits())
 		}
-		testwait.Eventually(t, "the daemon to mirror the current native link relation", func() bool {
+		var visible record.VisibleBlockers
+		var found bool
+		if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool {
 			read, err := store.ReadOnly(ctx, pool, "read current native link wait", func(ctx context.Context, tx pgx.Tx) (map[string]record.VisibleBlockers, error) {
 				return record.NewStore().VisibleBlockers(ctx, tx, cfg.Project)
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			visible, found := read[parent]
-			return found && visible.Revision >= view.Revision && slices.Equal(visible.Keys, blockers)
-		})
+			visible, found = read[parent]
+			return found && visible.Revision >= patch.LastSeq && slices.Equal(visible.Keys, blockers)
+		}) {
+			t.Fatalf("daemon link mirror for %v at Dispatch write %d and view %d: blocker row %+v, found %t",
+				blockers, patch.LastSeq, view.Revision, visible, found)
+		}
 	}
 	setLink([]string{blocker})
 	assertRetained("while the native link wait stands with no declared wait")
@@ -281,6 +314,7 @@ waitNotice:
 	assertRetained("after the link clears and the same session resumes")
 	sh.send(shimwire.AgentEnd{})
 	awaitClaim(supervise.StateIdle)
+	assertRetained("before the explicit stop")
 
 	setDispatchStatus(t, board.base, parent, "backlog")
 	testwait.Eventually(t, "the real stop to release the original slot and admit the unrelated candidate", func() bool {

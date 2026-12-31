@@ -2145,6 +2145,18 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	managed := snapshot.Labeled || snapshot.Parent != nil
 	waitingForAdmission := !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && managed)
 	admittedWithBlockers := local.admitted && snapshot.Open && !snapshot.Admission.Eligible
+	if local.admitted && snapshot.Open && snapshot.Admission.Eligible && !snapshot.PositionalPlan() {
+		// Clearing the last link makes the issue eligible. Its stored blocker
+		// entry still needs the admission pass that publishes the empty list.
+		visible, err := store.ReadOnly(ctx, w.pool, "read the admitted task's visible blockers", func(ctx context.Context, tx pgx.Tx) (map[string]record.VisibleBlockers, error) {
+			return w.records.VisibleBlockers(ctx, tx, w.dispatchProject)
+		})
+		if err != nil {
+			return err
+		}
+		blockers := visible[snapshot.Issue]
+		admittedWithBlockers = blockers.Revision < snapshot.Revision && len(blockers.Keys) != 0
+	}
 	if local.stoppedBy == "" && (waitingForAdmission || admittedWithBlockers) {
 		w.wakeIssueReconcile(snapshot.Issue)
 	}
