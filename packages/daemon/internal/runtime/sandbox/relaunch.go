@@ -260,7 +260,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			replacement = volumeReset(s, pod)
 		}
 	}
-	if replacement != "" && l.runsCodex() && (spec.ResumeSessionFile != "" ||
+	if replacement != "" && l.runsCodexBridge() && (spec.ResumeSessionFile != "" ||
 		(spec.CodexHomeGeneration != 0 && spec.CodexHomeGeneration < spec.Generation)) {
 		return fail("keep the Codex session home", fmt.Errorf("its issue volume cannot be reused: %s", replacement))
 	}
@@ -296,10 +296,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	if !replace && l.runsCodex() {
 		_, otherImage := imageDrift(pod, r.image)
-		if !ownsKeptVolume(s) || otherImage {
+		needs := "the configured worker image"
+		if l.runsCodexBridge() {
+			needs += " and a kept issue volume"
+		}
+		if otherImage || l.runsCodexBridge() && !ownsKeptVolume(s) {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, &runtime.AwaitingPodRound{
 				Pod:    r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation),
-				Reason: fmt.Sprintf("pod %s needs the configured worker image and a kept issue volume before Codex can start", pod.Name),
+				Reason: fmt.Sprintf("pod %s needs %s before Codex can start", pod.Name, needs),
 			})
 		}
 	}
@@ -1335,7 +1339,7 @@ func (l launch) checkIssueVolume(s *sandbox) error {
 			return errors.New("a kept issue volume requires a non-virtual microVM")
 		}
 	}
-	if l.runsCodex() && l.virtual != nil && (s == nil || !ownsKeptVolume(s)) {
+	if l.runsCodexBridge() && l.virtual != nil && (s == nil || !ownsKeptVolume(s)) {
 		return errCodexVolume
 	}
 	return nil

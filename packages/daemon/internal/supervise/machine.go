@@ -3063,7 +3063,7 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 			"sessionRole", recorded.Role, "launchRole", next.Role)
 	}
 	switch {
-	case backend == runtime.BackendCodex && m.claim.SessionFile == "":
+	case backend == runtime.BackendCodex && spec.AgentProgram == "" && m.claim.SessionFile == "":
 		return runtime.Locator{}, wayFile, spec.Repository, errors.New("the recorded Codex thread needs its native transcript to resume")
 	case m.claim.SessionFile == "" && spec.AgentProgram != "":
 		return m.resumeByID(ctx, token, spec)
@@ -3078,7 +3078,7 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.resumeProcess(ctx, spec)
-	if backend == runtime.BackendCodex {
+	if backend == runtime.BackendCodex && spec.AgentProgram == "" {
 		return loc, wayFile, spec.Repository, err
 	}
 	switch {

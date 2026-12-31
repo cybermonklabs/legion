@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -126,7 +125,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
 	if s.runsAgentProgram(c, spec.Backend) {
-		spec.AgentProgram = shimwire.AgentProgramClaudeCode
+		spec.AgentProgram = runtime.Backends[runtime.Of(spec.Backend)].AgentProgram
 	}
 	return spec, nil
 }
@@ -147,7 +146,7 @@ func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrep
 }
 
 func (s specs) runsAgentProgram(c supervise.Claim, backend runtime.Backend) bool {
-	configured := c.Role != claim.RoleController && s.agentRole != nil && s.agentRole(c.Role) && backend == runtime.BackendClaude
+	configured := c.Role != claim.RoleController && s.agentRole != nil && s.agentRole(c.Role) && runtime.Backends[runtime.Of(backend)].AgentProgram != ""
 	ordered := s.agentRun != nil && s.agentRun(c.Token, c.Generation)
 	return supervise.TaskByCommand(c, configured, ordered)
 }

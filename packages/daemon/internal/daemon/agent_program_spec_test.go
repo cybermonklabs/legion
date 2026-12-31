@@ -31,9 +31,12 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) 
 	}{
 		{name: "the implementer the setting names", role: claim.RoleImplementer, backend: runtime.BackendClaude, named: true,
 			want: shimwire.AgentProgramClaudeCode},
+		{name: "the implementer the setting names, on Codex", role: claim.RoleImplementer, backend: runtime.BackendCodex, named: true,
+			want: shimwire.AgentProgramCodex},
 		{name: "control: a role the setting does not name", role: claim.RoleReviewer, backend: runtime.BackendClaude},
 		{name: "control: the setting is empty", role: claim.RoleImplementer, backend: runtime.BackendClaude},
-		{name: "control: a named role whose backend is not claude", role: claim.RoleImplementer, backend: runtime.BackendOmp, named: true},
+		{name: "control: the setting is empty, on Codex", role: claim.RoleImplementer, backend: runtime.BackendCodex},
+		{name: "control: a named role whose program the launcher does not order", role: claim.RoleImplementer, backend: runtime.BackendOmp, named: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -61,7 +64,7 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheImplementersSpec(t *testing.T) 
 			if commanded := strings.Contains(text, "run `dispatch start-task` before you act"); commanded != (tc.want != "") {
 				t.Errorf("the start's role text tells it to get its task by command %t, want %t", commanded, tc.want != "")
 			}
-			if tc.want != "" && (strings.Contains(text, "mcp__legion__legion") || strings.Contains(text, "call `read_record` before you act")) {
+			if tc.want != "" && (strings.Contains(text, "mcp__legion__legion") || strings.Contains(text, "`legion` tool") || strings.Contains(text, "call `read_record` before you act")) {
 				t.Error("the command agent's start still carries the old task-delivery instructions")
 			}
 		})

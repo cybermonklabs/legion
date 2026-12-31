@@ -34,9 +34,69 @@ func TestACPRolesNamesTheImplementerOfAClaudeKubernetesDeployment(t *testing.T) 
 	}
 }
 
+const codexPod = `    pod:
+      env: {LEGION_CODEX_BASE_URL: 'https://models.example/v1', LEGION_CODEX_MODEL: codex-example}
+      volumes: [{name: gateway, projected: {sources: [{service_account_token: {audience: model.example, path: token}}]}}]
+      volume_mounts: [{volume: gateway, mount_path: /var/run/operator}]
+`
+
+const codexACPImplementer = "worker_backends: {implementer: codex}\nacp_roles: [implementer]\n"
+
+func TestACPRolesTakesACodexImplementerWhoseVolumeGoesWithItsPod(t *testing.T) {
+	cfg, err := LoadForValidation(writeConfigFile(t, brokeredCodexKubernetes+codexPod+codexACPImplementer), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if !cfg.ACPRole(claim.RoleImplementer) || cfg.BackendFor(claim.RoleImplementer) != "codex" {
+		t.Errorf("the implementer runs %s, acp %v, want codex with the launcher's way", cfg.BackendFor(claim.RoleImplementer), cfg.ACPRole(claim.RoleImplementer))
+	}
+	if _, err := LoadForValidation(writeConfigFile(t, brokeredCodexKubernetes+codexPod+"worker_backends: {implementer: codex}\n"), noEnv); err == nil {
+		t.Error("LoadForValidation took a Codex implementer of the old way without a kept volume, which holds its conversation there")
+	}
+}
+
+func TestACPRolesNamesTheSettingThatACodexImplementerLacks(t *testing.T) {
+	without := func(line string) string {
+		body := brokeredCodexKubernetes + codexPod
+		if !strings.Contains(body, line) {
+			t.Fatalf("the fixture has no %q", line)
+		}
+		return strings.Replace(body, line, "", 1) + codexACPImplementer
+	}
+	for name, tc := range map[string]struct {
+		file string
+		want []string
+	}{
+		"no gateway": {
+			without("LEGION_CODEX_BASE_URL: 'https://models.example/v1', "),
+			[]string{"runtime.kubernetes.pod.env", "LEGION_CODEX_BASE_URL"},
+		},
+		"no model": {
+			without(", LEGION_CODEX_MODEL: codex-example"),
+			[]string{"runtime.kubernetes.pod.env", "LEGION_CODEX_MODEL"},
+		},
+		"no token for the gateway": {
+			without("      volume_mounts: [{volume: gateway, mount_path: /var/run/operator}]\n"),
+			[]string{"runtime.kubernetes.pod.volumes", "runtime.kubernetes.pod.volume_mounts", "/var/run/operator/token"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, tc.file), noEnv)
+			if err == nil {
+				t.Fatalf("LoadForValidation took the file, want a refusal naming %v", tc.want)
+			}
+			for _, setting := range tc.want {
+				if !strings.Contains(err.Error(), setting) {
+					t.Errorf("the refusal is %q, want it to name %q", err, setting)
+				}
+			}
+		})
+	}
+}
+
 func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 	for name, tc := range map[string]struct{ file, want string }{
-		"a role whose backend is not Claude Code": {
+		"a role whose program the launcher does not order": {
 			kubernetesFile + "acp_roles: [implementer]\n",
 			"worker_backends.implementer",
 		},

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 type Backend string
@@ -16,12 +17,16 @@ const (
 	BackendCodex  Backend = "codex"
 )
 
+// BackendInfo is what Legion knows of one backend. AgentProgram is the program that the launcher runs for
+// it where acp_roles names the role, and is empty for a backend that the launcher does not run.
 type BackendInfo struct {
 	Name       string
 	Roles      []claim.Role
 	Why        string
 	Runtimes   []string
 	PromptPart string
+
+	AgentProgram string
 }
 
 var Backends = map[Backend]BackendInfo{
@@ -33,6 +38,8 @@ var Backends = map[Backend]BackendInfo{
 			"Legion's live proofs cover the phase workers' loops on Claude Code",
 		Runtimes:   []string{"tmux", "kubernetes"},
 		PromptPart: "claude-mechanics.md",
+
+		AgentProgram: shimwire.AgentProgramClaudeCode,
 	},
 	BackendCodex: {
 		Name:       "Codex",
@@ -40,6 +47,8 @@ var Backends = map[Backend]BackendInfo{
 		Why:        "native Codex is enabled for the built-in implementation phase",
 		Runtimes:   []string{"tmux", "kubernetes"},
 		PromptPart: "codex-mechanics.md",
+
+		AgentProgram: shimwire.AgentProgramCodex,
 	},
 }
 
@@ -63,6 +72,11 @@ func BackendNames() []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// AgentBackends are the backends whose program the launcher runs, by name.
+func AgentBackends() []string {
+	return slices.DeleteFunc(BackendNames(), func(name string) bool { return Backends[Backend(name)].AgentProgram == "" })
 }
 
 func LookupBackend(backend Backend) (BackendInfo, error) {

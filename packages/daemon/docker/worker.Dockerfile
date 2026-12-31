@@ -386,6 +386,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
 COPY packages/daemon/docker/claude-code-acp/package.json packages/daemon/docker/claude-code-acp/package-lock.json /opt/claude-code-acp/
+COPY packages/daemon/docker/codex-acp/package.json packages/daemon/docker/codex-acp/package-lock.json /opt/codex-acp/
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     set -eu; \
     t=/tmp/toolchain; mkdir -p "$t" /out/bin /opt/node; \
@@ -412,9 +413,12 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     done; \
     (cd /opt/language-servers \
       && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --no-audit --no-fund); \
-    (cd /opt/claude-code-acp \
-      && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund); \
+    for adapter in claude-code-acp codex-acp; do \
+      (cd "/opt/$adapter" \
+        && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund); \
+    done; \
     test -s /opt/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js; \
+    test -s /opt/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js; \
     for tool in typescript-language-server tsc tsserver pyright pyright-langserver; do \
       ln -s "/opt/language-servers/node_modules/.bin/$tool" "/out/bin/$tool"; \
     done; \
@@ -770,6 +774,7 @@ COPY --from=plugin-deps /out/codegraph-node-version /in/codegraph-node-version.b
 COPY packages/daemon/docker/language-servers/package.json /in/language-servers/package.json
 COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
 COPY packages/daemon/docker/claude-code-acp/package.json /in/claude-code-acp/package.json
+COPY packages/daemon/docker/codex-acp/package.json /in/codex-acp/package.json
 RUN --network=none set -eu; \
     test -s /in/worker-notice-pins; \
     while IFS='=' read -r name pinned; do \
@@ -792,10 +797,11 @@ RUN --network=none set -eu; \
     typescript_version=$(pin language-servers typescript); tsls_version=$(pin language-servers typescript-language-server); pyright_version=$(pin language-servers pyright); \
     codegraph_version=$(pin codegraph @colbymchenry/codegraph); \
     acp_version=$(pin claude-code-acp @agentclientprotocol/claude-agent-acp); \
-    : "${typescript_version:?typescript pin not read from /in/language-servers/package.json}"; : "${tsls_version:?typescript-language-server pin not read from /in/language-servers/package.json}"; : "${pyright_version:?pyright pin not read from /in/language-servers/package.json}"; : "${codegraph_version:?@colbymchenry/codegraph pin not read from /in/codegraph/package.json}"; : "${acp_version:?@agentclientprotocol/claude-agent-acp pin not read from /in/claude-code-acp/package.json}"; \
-    printf 'omp_repo=%s\nomp_tag=%s\njj_repo=%s\njj_tag=%s\ngh_tag=%s\nstack_repo=%s\nstack_tag=%s\nwatchman_repo=%s\nwatchman_tag=%s\ncodegraph_node_tag=%s\ncodegraph_version=%s\ntypescript_version=%s\ntsls_version=%s\npyright_version=%s\nacp_version=%s\n' \
+    codex_acp_version=$(pin codex-acp @agentclientprotocol/codex-acp); \
+    : "${typescript_version:?typescript pin not read from /in/language-servers/package.json}"; : "${tsls_version:?typescript-language-server pin not read from /in/language-servers/package.json}"; : "${pyright_version:?pyright pin not read from /in/language-servers/package.json}"; : "${codegraph_version:?@colbymchenry/codegraph pin not read from /in/codegraph/package.json}"; : "${acp_version:?@agentclientprotocol/claude-agent-acp pin not read from /in/claude-code-acp/package.json}"; : "${codex_acp_version:?@agentclientprotocol/codex-acp pin not read from /in/codex-acp/package.json}"; \
+    printf 'omp_repo=%s\nomp_tag=%s\njj_repo=%s\njj_tag=%s\ngh_tag=%s\nstack_repo=%s\nstack_tag=%s\nwatchman_repo=%s\nwatchman_tag=%s\ncodegraph_node_tag=%s\ncodegraph_version=%s\ntypescript_version=%s\ntsls_version=%s\npyright_version=%s\nacp_version=%s\ncodex_acp_version=%s\n' \
       "$omp_repo" "$omp_tag" "$jj_repo" "$jj_tag" "$gh_tag" "$stack_repo" "$stack_tag" "$watchman_repo" "$watchman_tag" "$codegraph_node_tag" "$codegraph_version" \
-      "$typescript_version" "$tsls_version" "$pyright_version" "$acp_version" > /in/tags.env; \
+      "$typescript_version" "$tsls_version" "$pyright_version" "$acp_version" "$codex_acp_version" > /in/tags.env; \
     sed -n '1,/^ \*\/$/p' /in/agent-browser-installHook.js > /in/agent-browser-react-devtools-LICENSE; \
     grep -qx ' \*/' /in/agent-browser-react-devtools-LICENSE; grep -q 'MIT license' /in/agent-browser-react-devtools-LICENSE; \
     rm /in/agent-browser-installHook.js; \
@@ -854,6 +860,8 @@ COPY --from=toolchain /opt/language-servers/node_modules/pyright/dist/typeshed-f
 COPY --from=toolchain /opt/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/LICENSE /in/claude-agent-acp-LICENSE
 COPY --from=toolchain /opt/claude-code-acp/node_modules/@agentclientprotocol/sdk/LICENSE /in/acp-sdk-LICENSE
 COPY --from=toolchain /opt/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk/LICENSE.md /in/claude-agent-sdk-LICENSE.md
+COPY --from=toolchain /opt/codex-acp/node_modules/@agentclientprotocol/codex-acp/LICENSE /in/codex-acp-LICENSE
+COPY --from=toolchain /opt/codex-acp/node_modules/@agentclientprotocol/sdk/LICENSE /in/codex-acp-sdk-LICENSE
 COPY --from=virtual-git /out/opt/legion/virtual-git/source.txt /in/virtual-git-source
 COPY --from=plugin-deps --chmod=0644 /out/biome-LICENSE-MIT /in/biome-LICENSE-MIT
 RUN set -eu; mkdir -p /out; . /in/tags.env; \
@@ -943,7 +951,9 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "pyright: the LICENSE of the typeshed stubs it bundles, /opt/language-servers/node_modules/pyright/dist/typeshed-fallback" /in/pyright-typeshed-LICENSE \
       "claude-agent-acp ${acp_version}, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp: the LICENSE its npm package ships" /in/claude-agent-acp-LICENSE \
       "Agent Client Protocol SDK, /opt/legion/claude-code-acp/node_modules/@agentclientprotocol/sdk, which that adapter speaks: the LICENSE its npm package ships" /in/acp-sdk-LICENSE \
-      "Claude Agent SDK, /opt/legion/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk, which that adapter runs Claude Code through: the LICENSE.md its npm package ships" /in/claude-agent-sdk-LICENSE.md
+      "Claude Agent SDK, /opt/legion/claude-code-acp/node_modules/@anthropic-ai/claude-agent-sdk, which that adapter runs Claude Code through: the LICENSE.md its npm package ships" /in/claude-agent-sdk-LICENSE.md \
+      "codex-acp ${codex_acp_version}, /opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp: the LICENSE its npm package ships" /in/codex-acp-LICENSE \
+      "Agent Client Protocol SDK, /opt/legion/codex-acp/node_modules/@agentclientprotocol/sdk, which that adapter speaks: the LICENSE its npm package ships" /in/codex-acp-sdk-LICENSE
 
 FROM runtime-base AS webkit-check
 RUN install -d -m 0755 -o 1000 -g 1000 /out
@@ -1061,6 +1071,7 @@ RUN set -eu; \
 COPY --from=toolchain /opt/node /opt/node
 COPY --from=toolchain /opt/language-servers /opt/language-servers
 COPY --from=toolchain /opt/claude-code-acp /opt/legion/claude-code-acp
+COPY --from=toolchain /opt/codex-acp /opt/legion/codex-acp
 COPY --from=toolchain /opt/go /opt/go
 COPY --from=toolchain /opt/aws-cli /opt/aws-cli
 COPY --from=toolchain /opt/google-cloud-sdk /opt/google-cloud-sdk
@@ -1417,6 +1428,8 @@ RUN --network=none set -eu; \
     codex_version="$(/opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
     test "$codex_version" = "codex-cli $(cat /opt/legion/codex/version)"; \
     test -x /opt/legion/codex/bin/codex-code-mode-host; \
+    codex_acp_version="$(node /opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js --version)"; echo "$codex_acp_version"; \
+    test "$codex_acp_version" = "@agentclientprotocol/codex-acp $(jq -r '.dependencies["@agentclientprotocol/codex-acp"]' /opt/legion/codex-acp/package.json)"; \
     test -s /opt/legion/claude-envoy/legion/codex-role-server.js; \
     DISPATCH_HOST=codex DISPATCH_SESSION_ID=image-check HOME=/tmp \
       /opt/legion/codex-envoy/bin/dispatch --help >/dev/null

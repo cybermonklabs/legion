@@ -280,6 +280,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/agentrun",
         "//packages/daemon/internal/agentrun/agentruntest",
+        "//packages/daemon/internal/agentrun/codex",
         "//packages/daemon/internal/agentrun/journal",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/execfile",

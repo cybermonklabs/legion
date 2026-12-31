@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -53,11 +54,112 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 	for _, want := range []string{
 		"HOME=/home/legion", "CODEX_HOME=" + settings.Home, "CODEX_PATH=/opt/codex/bin/codex", "ENVOY_LAUNCHER_SOCKET=/tmp/a7/agent.sock",
-		`CODEX_CONFIG={"model":"openai/gpt-5.4-nano","approval_policy":"never","sandbox_mode":"danger-full-access","tools":{"experimental_request_user_input":{"enabled":false}}}`,
 	} {
 		if !slices.Contains(command.Environment, want) {
 			t.Errorf("the environment %q lacks %s", command.Environment, want)
 		}
+	}
+	const kept = `"approval_policy":"never","sandbox_mode":"danger-full-access","check_for_update_on_startup":false,` +
+		`"features":{"code_mode":true,"multi_agent_v2":{"enabled":true,"non_code_mode_only":false,"wait_agent_enabled":true}},` +
+		`"tools":{"experimental_request_user_input":{"enabled":false}}`
+	wantConfig(t, command.Environment, `{"model":"openai/gpt-5.4-nano",`+kept+`}`)
+
+	settings.Model, settings.Effort = "gpt-example", "xhigh"
+	settings.Gateway = codex.Gateway{URL: "https://models.example/v1", TokenFile: "/var/run/operator/token"}
+	program, err := codex.Prepare(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantConfig(t, program.Command().Environment, `{"model":"gpt-example","model_reasoning_effort":"xhigh","model_provider":"legion","model_providers":{"legion":{`+
+		`"name":"Legion Responses gateway","base_url":"https://models.example/v1","wire_api":"responses","requires_openai_auth":false,`+
+		`"auth":{"command":"/bin/cat","args":["/var/run/operator/token"],"refresh_interval_ms":300000}}},`+kept+`}`)
+}
+
+func wantConfig(t *testing.T, environment []string, want string) {
+	t.Helper()
+	for _, pair := range environment {
+		got, found := strings.CutPrefix(pair, "CODEX_CONFIG=")
+		if !found {
+			continue
+		}
+		var held, wanted any
+		if err := errors.Join(json.Unmarshal([]byte(got), &held), json.Unmarshal([]byte(want), &wanted)); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(held, wanted) {
+			t.Errorf("Codex is configured with\n%s\nwant\n%s", got, want)
+		}
+		return
+	}
+	t.Errorf("the environment %q configures nothing", environment)
+}
+
+func TestEachToolServerGetsTheEnvironmentOfTheRole(t *testing.T) {
+	t.Parallel()
+	_, settings := prepare(t)
+	settings.ToolServers = []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "envoy", Command: "/opt/bun", Args: []string{"server.js"},
+		Env: []acp.EnvVariable{{Name: "ENVOY_INBOUND", Value: "off"}, {Name: "HOME", Value: "/elsewhere"}}}}}
+	program, err := codex.Prepare(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	if _, err := program.Open(t.Context(), agentruntest.Connect(t, agent), ""); err != nil {
+		t.Fatal(err)
+	}
+	var opened struct {
+		Servers []acp.McpServer `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(agent.Requests()[1].Params, &opened); err != nil {
+		t.Fatal(err)
+	}
+	if len(opened.Servers) != 1 || opened.Servers[0].Stdio == nil {
+		t.Fatalf("the program got the tool servers %+v", opened.Servers)
+	}
+	got := map[string]string{}
+	for _, each := range opened.Servers[0].Stdio.Env {
+		if _, twice := got[each.Name]; twice {
+			t.Errorf("the tool server gets %s twice", each.Name)
+		}
+		got[each.Name] = each.Value
+	}
+	want := map[string]string{"ENVOY_INBOUND": "off", "HOME": "/elsewhere", "CODEX_HOME": settings.Home, "ENVOY_LAUNCHER_SOCKET": settings.Socket}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the tool server gets %v, want %v: Codex gives it nothing but what the request names", got, want)
+	}
+}
+
+func TestAConversationOfAnotherHomeIsCopiedWhenThisHomeHoldsNone(t *testing.T) {
+	t.Parallel()
+	const name = "sessions/2026/12/31/rollout-2026-12-31T00-41-25-" + conversation + ".jsonl"
+	for what, tc := range map[string]struct{ old, held, want string }{
+		"a home without the conversation": {old: "old\n", want: "old\n"},
+		"a home that went on with it":     {old: "old\n", held: "old\nnew\n", want: "old\nnew\n"},
+		"a file that went with its pod":   {},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			_, settings := prepare(t)
+			settings.Conversation = conversation
+			settings.ConversationFile = filepath.Join(t.TempDir(), "codex", "claim", "1", name)
+			put := func(file, content string) {
+				if content == "" {
+					return
+				}
+				if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, []byte(content), 0o600)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put(settings.ConversationFile, tc.old)
+			put(filepath.Join(settings.Home, name), tc.held)
+			if _, err := codex.Prepare(settings); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(filepath.Join(settings.Home, name))
+			if string(got) != tc.want || (err != nil) != (tc.want == "") {
+				t.Errorf("the home holds the conversation %q (%v), want %q", got, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -134,6 +236,10 @@ func TestEndingOfATurn(t *testing.T) {
 		"an overloaded model": {
 			failure: refused(-32603, "Internal error", `{"message":"Codex turn failed.","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":529}}}`),
 			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "529", Message: "Codex turn failed.", Retryable: &yes}},
+		},
+		"a rate limit": {
+			failure: refused(-32603, "Internal error", `{"message":"Codex turn failed.","codexErrorInfo":{"responseTooManyFailedAttempts":{"httpStatusCode":429}}}`),
+			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "429", Message: "Codex turn failed.", Retryable: &yes}},
 		},
 		"an error without a status": {
 			failure: refused(-32603, "Internal error", `{"message":"Codex turn failed.","codexErrorInfo":"other"}`),

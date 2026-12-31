@@ -1,6 +1,8 @@
 package codex
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -65,10 +67,40 @@ func (c *Codex) Place(id string, sought agentrun.Sought) (agentrun.Place, error)
 	return place, err
 }
 
-func (c *Codex) files(id string) ([]string, error) {
-	files, err := filepath.Glob(filepath.Join(c.settings.Home, "sessions", "*", "*", "*", "rollout-*-"+id+"*.jsonl"))
+func (c *Codex) files(id string) ([]string, error) { return Files(c.settings.Home, id) }
+
+const sessionsDir = "sessions"
+
+// Files are the files of a conversation in the home of a Codex, the oldest first.
+func Files(home, id string) ([]string, error) {
+	files, err := filepath.Glob(filepath.Join(home, sessionsDir, "*", "*", "*", "rollout-*-"+id+"*.jsonl"))
 	slices.Sort(files)
 	return files, err
+}
+
+func bringConversation(settings Settings) error {
+	if settings.ConversationFile == "" {
+		return nil
+	}
+	if held, err := Files(settings.Home, settings.Conversation); err != nil || len(held) != 0 {
+		return err
+	}
+	_, name, inside := strings.Cut(settings.ConversationFile, "/"+sessionsDir+"/")
+	if !inside || !filepath.IsLocal(name) {
+		return errors.New("it is not in the sessions of a home of Codex")
+	}
+	content, err := os.ReadFile(settings.ConversationFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	file := filepath.Join(settings.Home, sessionsDir, name)
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(file, content, 0o600)
 }
 
 func (r row) isMessage() bool {

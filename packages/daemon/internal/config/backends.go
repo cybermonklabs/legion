@@ -64,19 +64,20 @@ func (c Config) CheckCodex() error {
 		return nil
 	}
 	var env map[string]string
+	envKey := "runtime.tmux.pane_env"
 	switch {
 	case c.Runtime.Kubernetes != nil:
 		block := c.Runtime.Kubernetes
-		env = block.Pod.Env
+		env, envKey = block.Pod.Env, "runtime.kubernetes.pod.env"
 		sandbox := block.Sandbox
-		if !scoped && (!sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume) {
+		if !scoped && !c.ACPRole(claim.RoleImplementer) && (!sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume) {
 			return fmt.Errorf("%s: Kubernetes Codex needs a microVM with runtime.kubernetes.sandbox.microvm.keep_volume: true", field)
 		}
 		if err := c.CheckKubernetesCodexIdentity(); err != nil {
 			return fmt.Errorf("%s: %w", field, err)
 		}
 		if !codexGatewayProjection(block.Pod) {
-			return fmt.Errorf("%s: Kubernetes Codex needs a rotating service account token projected at %s", field, runtime.CodexPodTokenFile)
+			return fmt.Errorf("%s: Kubernetes Codex needs a rotating service account token projected at %s: name it in runtime.kubernetes.pod.volumes and mount it with runtime.kubernetes.pod.volume_mounts", field, runtime.CodexPodTokenFile)
 		}
 	case c.Runtime.Tmux != nil:
 		env = c.Runtime.Tmux.PaneEnv
@@ -90,7 +91,7 @@ func (c Config) CheckCodex() error {
 		}
 	}
 	if _, err := runtime.ResolveCodexModel(env[runtime.CodexURLVariable], env[runtime.CodexModelVariable]); err != nil {
-		return fmt.Errorf("%s: %w", field, err)
+		return fmt.Errorf("%s: %s: %w", field, envKey, err)
 	}
 	return nil
 }

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Codex's Envoy tool server can now register a Legion worker that its pod's launcher runs.
+  When the launcher's socket is in its environment (`ENVOY_LAUNCHER_SOCKET`), it takes the conversation's ID from the launcher, registers the role's claim, and serves the Envoy tools for that conversation.
+  When it cannot do that, it ends the worker's agent program, and says why, because Codex goes on without a tool server that failed.
+  Without that variable, nothing changes.
+time: 2026-12-31T01:32:14Z
+custom:
+    Issue: INFRA-8609

@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -125,8 +126,9 @@ func TestTheStartOfARunOfTheNewWayRunsTheAdapterWithNoShimAndNoResume(t *testing
 	if slices.Contains(start.Argv, "worker-shim") {
 		t.Errorf("the argv of a run of the new way starts a worker shim: %q", start.Argv)
 	}
-	if got := start.Argv[len(start.Argv)-len(agentAdapterArgv):]; !slices.Equal(got, agentAdapterArgv) {
-		t.Errorf("the argv ends with %q, want the adapter %q", got, agentAdapterArgv)
+	adapter := []string{"/usr/local/bin/node", "/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"}
+	if got := start.Argv[len(start.Argv)-len(adapter):]; !slices.Equal(got, adapter) {
+		t.Errorf("the argv ends with %q, want the adapter %q", got, adapter)
 	}
 	for _, word := range start.Argv {
 		if strings.Contains(word, "--prompt-file") || strings.Contains(word, "--model") {
@@ -240,5 +242,145 @@ func TestAnUnknownAgentConversationUsesTheMissingSessionRestart(t *testing.T) {
 	_, err = r.Resume(ctx, &prev, spec)
 	if !errors.Is(err, runtime.ErrSessionFileMissing) {
 		t.Fatalf("resume after an unknown conversation = %v, want ErrSessionFileMissing so supervision starts a new session", err)
+	}
+}
+
+const codexThread = "01a2c97f-6971-7421-a771-a933065b12fb"
+
+func codexAgentOptions(t *testing.T) Options {
+	t.Helper()
+	opts := goldenOptions()
+	sandboxed, keeps := opts.Sandbox, opts.IssueVolume
+	codexSandboxOptions(&opts)
+	opts.Sandbox, opts.IssueVolume = sandboxed, keeps
+	opts.ListenerBroker = true
+	return opts
+}
+
+func codexAgentSpec(t *testing.T) runtime.SpawnSpec {
+	t.Helper()
+	spec := childSpec(t)
+	delete(spec.Secrets, "ENVOY_TOKEN")
+	spec.Backend = runtime.BackendCodex
+	spec.AgentProgram = shimwire.AgentProgramCodex
+	return spec
+}
+
+func TestTheStartOfACodexRunOfTheNewWayOrdersItsProgramModelAndToolServer(t *testing.T) {
+	t.Parallel()
+	r, err := configure(codexAgentOptions(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ selector, model, effort string }{
+		"the model of the role":            {"openai/gpt-6.2-sol:xhigh", "gpt-6.2-sol", "xhigh"},
+		"the model of the pod environment": {"", "codex-example", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := codexAgentSpec(t)
+			spec.Model = tc.selector
+			l := launchOf(t, r, spec)
+			start := launcherCommand(l, r)
+			want := shimwire.LauncherAgentOrder{
+				Program: shimwire.AgentProgramCodex, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(spec.Role),
+				Directory: l.workspace, Executable: "/opt/legion/codex/bin/codex", Model: tc.model, Effort: tc.effort,
+				ModelGateway: &shimwire.LauncherModelGateway{URL: "https://models.example/v1", TokenFile: runtime.CodexPodTokenFile},
+				RoleTextFile: systemPromptPath(spec.Generation),
+				ToolServers: []shimwire.LauncherToolServer{{Name: "envoy", Command: "/usr/local/bin/bun",
+					Args: []string{"--no-env-file", "--config=/dev/null", "/opt/legion/codex-envoy/dist/envoy-channel.js", "--host", "codex"},
+					Env:  map[string]string{"ENVOY_INBOUND": "off"}}},
+				SkillInstaller: skillInstaller, ProviderEnvDir: ProvidersDir, NewTries: agentNewTries, Beside: [][]string{{envoyProgram}},
+			}
+			if start.Agent == nil || !reflect.DeepEqual(*start.Agent, want) {
+				t.Errorf("the order is\n%+v\nwant\n%+v", start.Agent, want)
+			}
+			adapter := []string{"/usr/local/bin/node", "/opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js"}
+			if got := start.Argv[len(start.Argv)-len(adapter):]; !slices.Equal(got, adapter) || slices.Contains(start.Argv, "worker-shim") || slices.Contains(start.Argv, "codex-bridge") {
+				t.Errorf("the argv is %q, want Codex's adapter without the shim and the bridge", start.Argv)
+			}
+			env := startEnv(start)
+			if env["OMP_SESSION_STORAGE"] != "sql" || env["OMP_SESSION_SQL_DSN_FILE"] == "" {
+				t.Errorf("the start names the sessions database %q by %q, want both: the launcher saves the conversation there", env["OMP_SESSION_STORAGE"], env["OMP_SESSION_SQL_DSN_FILE"])
+			}
+			for _, bridge := range append(slices.Clone(runtime.CodexRuntimeVariables), "CODEX_HOME") {
+				if value, set := env[bridge]; set {
+					t.Errorf("the start carries %s=%q of the old way", bridge, value)
+				}
+			}
+			if start.Files[runtime.SystemPromptFile] == "" {
+				t.Error("the start carries no role text")
+			}
+			if start.ResumeFile != "" || start.ResumeSession != "" || start.ResumeSessionID != "" || start.AgentExecutable != "" {
+				t.Errorf("the start names a session of the old way: %+v", start)
+			}
+			if err := start.Validate(); err != nil {
+				t.Errorf("the order was refused: %v", err)
+			}
+		})
+	}
+}
+
+func TestACodexConversationIsOrderedByItsIDAndTheFileOfTheOldWayGoesWithIt(t *testing.T) {
+	t.Parallel()
+	r, err := configure(codexAgentOptions(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := "/legion/scratch/state/implementer/codex/token/1/sessions/2026/12/31/rollout-2026-12-31T00-41-25-" + codexThread + ".jsonl"
+	for name, tc := range map[string]struct {
+		resume             func(*runtime.SpawnSpec)
+		conversation, file string
+	}{
+		"a new conversation":            {func(*runtime.SpawnSpec) {}, "", ""},
+		"a conversation of the new way": {func(s *runtime.SpawnSpec) { s.ResumeSession = codexThread }, codexThread, ""},
+		"a conversation of the old way": {func(s *runtime.SpawnSpec) { s.ResumeSessionID, s.ResumeSessionFile = codexThread, old }, codexThread, old},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := codexAgentSpec(t)
+			tc.resume(&spec)
+			start := launcherCommand(launchOf(t, r, spec), r)
+			if start.Agent == nil || start.Agent.Conversation != tc.conversation || start.Agent.ConversationFile != tc.file {
+				t.Errorf("the order names the conversation %+v, want %q of file %q", start.Agent, tc.conversation, tc.file)
+			}
+		})
+	}
+}
+
+func TestACodexRunOfTheNewWayNeedsNoKeptVolumeAndGoesOnInANewPod(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		sandboxed := o.Sandbox
+		codexSandboxOptions(o)
+		o.Sandbox, o.AgentRuns = sandboxed, &tellingAgentRuns{}
+	}))
+	spec := codexAgentSpec(t)
+	g.agentPrograms = []string{shimwire.AgentProgramCodex}
+	loc := g.spawn(spec)
+	if kept := g.sandbox(loc.Sandbox.Name); kept == nil || ownsKeptVolume(kept) {
+		t.Fatal("the rig's pod keeps its volume, so this test could not see the refusal of a pod that keeps none")
+	}
+	for _, replaced := range []bool{false, true} {
+		old := loc.Sandbox.PodUID
+		if err := g.r.Release(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &loc}); err != nil {
+			t.Fatal(err)
+		}
+		if replaced {
+			g.recreatePod(loc.Sandbox.Name, old)
+		} else {
+			g.launcher(spec.Claim)
+		}
+		spec = nextGeneration(spec, spec.Generation+1)
+		spec.ResumeSession = codexThread
+		next, err := g.r.Resume(g.ctx, &loc, spec)
+		if err != nil {
+			t.Fatalf("resume with the pod replaced %t: %v", replaced, err)
+		}
+		if (next.Sandbox.PodUID != old) != replaced {
+			t.Fatalf("the resume runs in pod %s after %s, want a new pod %t", next.Sandbox.PodUID, old, replaced)
+		}
+		if start := lastStart(t, g, spec.Claim); start.Agent == nil || start.Agent.Conversation != codexThread {
+			t.Fatalf("the resume orders %+v, want the conversation %s", start.Agent, codexThread)
+		}
+		loc = next
 	}
 }

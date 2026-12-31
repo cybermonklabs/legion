@@ -53,8 +53,10 @@ func ReplacedByCodex(name string) bool {
 	return name == CodexHomeVariable || name == "AGENT_SESSION_OMP_ID"
 }
 
+// CodexModel is the name of a model at the gateway, and how much it thinks, which is empty for the
+// model's own choice.
 type CodexModel struct {
-	id, effort string
+	ID, Effort string
 }
 
 var codexModelID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
@@ -76,7 +78,7 @@ func ResolveCodexModel(base, selector string) (CodexModel, error) {
 			return CodexModel{}, fmt.Errorf("%s has an unsupported Codex reasoning effort", CodexModelVariable)
 		}
 	}
-	return CodexModel{id: model, effort: effort}, nil
+	return CodexModel{ID: model, Effort: effort}, nil
 }
 
 var codexID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -258,8 +260,8 @@ func (i CodexInstall) Argv(legion, base string, model CodexModel, prompt, tokenF
 		fmt.Fprintf(&roots, "%s = true\n", codexTOMLString(root))
 	}
 	effort := ""
-	if model.effort != "" {
-		effort = "model_reasoning_effort = " + codexTOMLString(model.effort) + "\n"
+	if model.Effort != "" {
+		effort = "model_reasoning_effort = " + codexTOMLString(model.Effort) + "\n"
 	}
 	roleArgs := CodexRoleArgs(i.RoleEntry)
 	for index, arg := range roleArgs {
@@ -322,7 +324,7 @@ env_vars = [
   "PUBLIC_LEAK_CHECK", "LEGION_LEAK_CHECK_TAG", "LEGION_LEAK_CHECK_MANIFEST_SHA256", "LEGION_LEAK_CHECKER_MANIFEST_SHA256",
   "LEGION_LEAK_CHECKER_BYTECODE_SHA256", "LEGION_PRIVATE_NAME_RULES_FILE",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO",
-`, codexTOMLString(model.id), effort, codexTOMLString(prompt), roots.String(), codexTOMLString(base),
+`, codexTOMLString(model.ID), effort, codexTOMLString(prompt), roots.String(), codexTOMLString(base),
 		codexTOMLString(tokenFile), codexTOMLString(i.Bun), strings.Join(roleArgs, ", "))
 	return []string{"/bin/sh", "-c", codexStartup, "legion-codex", config, codexMarketplace, tokenFile, legion, "codex-bridge", "--", i.Binary, "app-server"}
 }

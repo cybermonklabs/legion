@@ -26,10 +26,12 @@ type codexInputs struct {
 
 func (l launch) runsCodex() bool { return runtime.Of(l.spec.Backend) == runtime.BackendCodex }
 
+func (l launch) runsCodexBridge() bool { return l.runsCodex() && l.spec.AgentProgram == "" }
+
 var errCodexVolume = errors.New("Codex requires a kept issue volume on a non-virtual microVM")
 
 func (r *Runtime) codexInputs(l launch) (codexInputs, error) {
-	if !keptVolume(l.kind, l.microVM, false) {
+	if l.runsCodexBridge() && !keptVolume(l.kind, l.microVM, false) {
 		return codexInputs{}, errCodexVolume
 	}
 	if !l.brokersDispatch(r) {
@@ -43,6 +45,10 @@ func (r *Runtime) codexInputs(l launch) (codexInputs, error) {
 	if _, token := codexProjectionAt(r.pod.VolumeMounts, r.pod.Volumes, runtime.CodexPodTokenFile); token == nil {
 		return codexInputs{}, fmt.Errorf("Codex requires a projected model gateway token at %s", runtime.CodexPodTokenFile)
 	}
+	inputs := codexInputs{base: base, model: model, legion: r.tools.Legion}
+	if !l.runsCodexBridge() {
+		return inputs, nil
+	}
 	root := filepath.Join(roleStateHome(l.slot()), "codex", string(l.spec.Claim))
 	home, err := runtime.CodexHome(root, l.spec)
 	if err != nil {
@@ -52,9 +58,9 @@ func (r *Runtime) codexInputs(l launch) (codexInputs, error) {
 	if err != nil {
 		return codexInputs{}, err
 	}
-	work := filepath.Join(root, "work")
-	writableRoots := codexCheckoutRoots(located, work)
-	return codexInputs{home: home, work: work, base: base, model: model, legion: r.tools.Legion, writableRoots: writableRoots}, nil
+	inputs.home, inputs.work = home, filepath.Join(root, "work")
+	inputs.writableRoots = codexCheckoutRoots(located, inputs.work)
+	return inputs, nil
 }
 
 func codexCheckoutRoots(located workspace.Workspace, work string) []string {

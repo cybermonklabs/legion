@@ -810,8 +810,21 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 	return "", nil
 }
 
-var agentAdapterArgv = []string{"/usr/local/bin/node",
-	"/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"}
+type agentProgram struct {
+	adapter []string
+	order   func(l launch, order *shimwire.LauncherAgentOrder)
+}
+
+var agentPrograms = map[string]agentProgram{
+	shimwire.AgentProgramClaudeCode: {
+		adapter: []string{"/usr/local/bin/node", "/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"},
+		order:   orderClaudeCode,
+	},
+	shimwire.AgentProgramCodex: {
+		adapter: []string{"/usr/local/bin/node", "/opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js"},
+		order:   orderCodex,
+	},
+}
 
 const (
 	skillInstaller = "/opt/legion/bin/activate-role"
@@ -820,37 +833,51 @@ const (
 )
 
 // runsEnvoyProgram reports whether Envoy's own program runs beside an agent of the new way. It delivers
-// the agent's messages then, and Claude Code's plugin must not: each message would come twice.
+// the agent's messages then, and the program's own Envoy tool server must not: each message would come twice.
 func (r *Runtime) runsEnvoyProgram() bool { return r.envoyURL != "" && len(r.natsURLs) > 0 }
 
 func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
-	slot := l.slot()
 	order := shimwire.LauncherAgentOrder{
 		Program: l.spec.AgentProgram, Issue: l.spec.Issue, Role: string(l.spec.Role), RoleType: cmp.Or(l.spec.RoleType, string(l.spec.Role)),
-		Directory:  l.workspace,
-		Executable: claudeCodeBinary(roleStateHome(slot), l.spec.Generation), Model: l.spec.Model,
-		RoleTextFile: systemPromptPath(l.spec.Generation), PluginDirs: []string{claudePluginDir},
+		Directory: l.workspace, RoleTextFile: systemPromptPath(l.spec.Generation),
 		SkillInstaller: skillInstaller, NewTries: agentNewTries,
 	}
-	if l.claude.resume {
-		order.Conversation = l.claude.session
-	}
+	agentPrograms[l.spec.AgentProgram].order(l, &order)
 	if r.mountsProviders() {
 		order.ProviderEnvDir = ProvidersDir
 	}
-	for _, name := range slices.Sorted(maps.Keys(l.claude.servers)) {
-		server := l.claude.servers[name]
-		env := maps.Clone(server.Env)
-		if r.runsEnvoyProgram() {
-			env["ENVOY_INBOUND"] = "off"
-		}
-		order.ToolServers = append(order.ToolServers,
-			shimwire.LauncherToolServer{Name: name, Command: server.Command, Args: server.Args, Env: env})
-	}
 	if r.runsEnvoyProgram() {
+		for i := range order.ToolServers {
+			env := map[string]string{}
+			maps.Copy(env, order.ToolServers[i].Env)
+			env["ENVOY_INBOUND"] = "off"
+			order.ToolServers[i].Env = env
+		}
 		order.Beside = [][]string{{envoyProgram}}
 	}
 	return &order
+}
+
+func orderClaudeCode(l launch, order *shimwire.LauncherAgentOrder) {
+	order.Executable, order.Model = claudeCodeBinary(roleStateHome(l.slot()), l.spec.Generation), l.spec.Model
+	order.PluginDirs = []string{claudePluginDir}
+	if l.claude.resume {
+		order.Conversation = l.claude.session
+	}
+	for _, name := range slices.Sorted(maps.Keys(l.claude.servers)) {
+		server := l.claude.servers[name]
+		order.ToolServers = append(order.ToolServers,
+			shimwire.LauncherToolServer{Name: name, Command: server.Command, Args: server.Args, Env: server.Env})
+	}
+}
+
+func orderCodex(l launch, order *shimwire.LauncherAgentOrder) {
+	order.Executable, order.Model, order.Effort = codexInstall.Binary, l.codex.model.ID, l.codex.model.Effort
+	order.ModelGateway = &shimwire.LauncherModelGateway{URL: l.codex.base, TokenFile: runtime.CodexPodTokenFile}
+	order.Conversation = cmp.Or(l.spec.ResumeSession, l.spec.ResumeSessionID)
+	order.ConversationFile = l.spec.ResumeSessionFile
+	order.ToolServers = []shimwire.LauncherToolServer{{Name: "envoy", Command: codexInstall.Bun,
+		Args: runtime.CodexRoleArgs(codexInstall.Plugin+"/dist/envoy-channel.js", "--host", "codex")}}
 }
 
 func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
@@ -907,7 +934,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	agent := l.agentArgv(r.agent)
 	if l.spec.AgentProgram != "" {
-		agent = slices.Clone(agentAdapterArgv)
+		agent = slices.Clone(agentPrograms[l.spec.AgentProgram].adapter)
 	}
 	agentArgv := startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
 		agent, installLockWait(r.bootTimeout, r.registrationIntervals))

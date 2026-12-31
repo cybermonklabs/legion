@@ -141,6 +141,71 @@ func TestAClaudeAgentRunResumesTheRegisteredConversationWithoutATranscript(t *te
 	}
 }
 
+type codexSpecs struct {
+	*testSpecs
+	program string
+}
+
+func (s codexSpecs) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.testSpecs.SpawnSpec(ctx, c)
+	spec.Backend, spec.AgentProgram = runtime.BackendCodex, s.program
+	return spec, err
+}
+
+func newCodexRig(t *testing.T, program, file string) *byIDRig {
+	t.Helper()
+	c := byIDClaim(StateQueued, 2)
+	c.SessionRun.Backend, c.SessionFile = runtime.BackendCodex, file
+	return newByIDRig(t, c, func(h *harness) { h.deps.Specs = codexSpecs{h.specs, program} })
+}
+
+func TestACodexAgentRunResumesTheRegisteredConversationWithoutATranscript(t *testing.T) {
+	t.Parallel()
+	r := newCodexRig(t, "codex", "")
+	if err := r.handle(RequestSpawn{Claim: testToken}); err != nil {
+		t.Fatalf("the next start of a Codex conversation that registered no file = %v, want it resumed", err)
+	}
+	starts := r.starts(0)
+	if len(starts) != 1 || starts[0].Method != "Resume" || starts[0].Spec.ResumeSession != idSession {
+		t.Fatalf("registered conversation starts = %s, want one Resume of %s", startsText(starts), idSession)
+	}
+	if c := r.claim(); c.Session != idSession || c.Abandoned.Session != "" {
+		t.Fatalf("the registered conversation was forgotten: session %q, abandoned %q", c.Session, c.Abandoned.Session)
+	}
+}
+
+func TestACodexAgentRunWhoseEarlierTranscriptIsGoneOpensANewConversation(t *testing.T) {
+	t.Parallel()
+	const file = "/claim/2/sessions/rollout-" + idSession + ".jsonl"
+	r := newCodexRig(t, "codex", file)
+	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
+	if err := r.handle(RequestSpawn{Claim: testToken}); err != nil {
+		t.Fatalf("the start of a Codex conversation whose file is gone = %v, want a new conversation", err)
+	}
+	starts := r.starts(0)
+	if len(starts) != 2 || starts[0].Spec.ResumeSessionID != idSession || starts[0].Spec.ResumeSessionFile != file || starts[1].Method != "Spawn" {
+		t.Fatalf("the start made %s, want a Resume of %s at %s and then a Spawn", startsText(starts), idSession, file)
+	}
+	if c := r.claim(); c.Session != "" || c.Abandoned.Session != idSession {
+		t.Errorf("the claim records session %q and abandoned %q, want none and %s", c.Session, c.Abandoned.Session, idSession)
+	}
+	r.wantLost(SessionLossGone)
+}
+
+func TestACodexBehindItsBridgeKeepsAConversationItCannotResume(t *testing.T) {
+	t.Parallel()
+	for _, file := range []string{"", "/claim/2/sessions/rollout-" + idSession + ".jsonl"} {
+		r := newCodexRig(t, "", file)
+		r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()}, fake.SpawnResult{Err: noSuchSession()}, fake.SpawnResult{Err: noSuchSession()})
+		if err := r.handle(RequestSpawn{Claim: testToken}); err == nil {
+			t.Errorf("a start with the transcript %q was taken, want it refused", file)
+		}
+		if c := r.claim(); len(r.rt.CallsOf("Spawn")) != 0 || c.Session != idSession {
+			t.Errorf("a start with the transcript %q made %s and left the session %q, want no Spawn and %s kept", file, startsText(r.starts(0)), c.Session, idSession)
+		}
+	}
+}
+
 func TestAFreshSessionOfAClaudeAgentRunOpensANewConversation(t *testing.T) {
 	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) {

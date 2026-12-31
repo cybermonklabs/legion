@@ -666,6 +666,7 @@ type rig struct {
 	causelessLeakCheck    bool
 	deafLauncher          bool
 	resumesBySession      bool
+	agentPrograms         []string
 	readsWorkspace        bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
@@ -1780,6 +1781,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace,
 		CredentialWait: !g.legacyCredentialHello,
+		AgentPrograms:  g.agentPrograms,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	served := make(chan struct{})

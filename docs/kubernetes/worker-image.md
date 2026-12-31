@@ -1,7 +1,7 @@
 # Worker image
 
 Every Legion agent process under `runtime: kubernetes` runs from the public `ghcr.io/cybermonklabs/legion-worker` image.
-The image supports Oh My Pi, phase workers on Claude Code and the Codex implementer on a microVM with a kept issue volume.
+The image supports Oh My Pi, phase workers on Claude Code and the implementer on Codex.
 It carries:
 
 - the Oh My Pi fork build `.omp-pin` names
@@ -56,6 +56,7 @@ It carries:
 
 - Codex CLI at `/opt/legion/codex/bin/codex`, installed from the npm archive named by `.codex-pin` and verified against its integrity.
   The image carries the Codex Envoy and Dispatch plugin under `/opt/legion/codex-envoy` and the separate Legion role server under `/opt/legion/claude-envoy/legion/codex-role-server.js`.
+  The Agent Client Protocol adapter for Codex is under `/opt/legion/codex-acp`, installed from the lockfile in `packages/daemon/docker/codex-acp` without the adapter's own copy of Codex: the launcher runs it for an implementer that `acp_roles` names, and gives it the CLI above.
   A derived image that serves Codex workers needs these paths and Bun.
   [Native Codex worker replacement](../../scripts/e2e/docs/codex-worker-release.md) checks the packages and the retained native thread on a replacement pod.
 

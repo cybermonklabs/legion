@@ -123,7 +123,7 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 	if len(cfg.ACPRoles) > 0 || len(registry.Runs()) != 0 {
 		p.agentRegistry, p.agentRuns = registry, newTaskwayRuns()
 		p.agentProgramRole = func(role claim.Role) bool {
-			return role != claim.RoleController && cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude
+			return role != claim.RoleController && cfg.ACPRole(role) && runtime.Backends[cfg.BackendFor(role)].AgentProgram != ""
 		}
 		if len(cfg.ACPRoles) > 0 {
 			log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)

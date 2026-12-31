@@ -68,6 +68,7 @@ Recovery stays blocked until the operator restores compatible storage settings.
 For other kept volumes, Legion does not reuse a volume whose Sandbox carries the reset mark `legion.dev/volume-reset` (below) or has a different disk shape.
 Their report says that unpushed work is lost, though the volume stays until one of the ends below deletes it.
 On these volumes, a Codex launch that needs its saved session home can neither replace the Sandbox nor reset the volume: it fails, and a later launch can do either.
+A Codex implementer that `acp_roles` names needs no such home, because the session database holds its conversation.
 The round's message still tells each role to push its work, because the ends below can delete the volume.
 
 **The ends that delete the volume.**
@@ -243,7 +244,7 @@ The next pod uses the kept checkout, including where the virtual selector names 
 The claim template it renders there differs only in the scoped label, which is not one of the fields it compares, so it treats the volume as any other kept volume.
 Anywhere else, the disk it renders does not match the Sandbox's kept template, so a launch that starts the issue's next pod can replace the Sandbox, which deletes the volume with every file on it.
 So before such a rollback, have each role push the work it wants kept.
-A push saves only what it pushes: a Codex role's session home is on the issue's volume and goes with it.
+A push saves only what it pushes: a Codex role's session home is on the issue's volume and goes with it, unless `acp_roles` names the role.
 
 Before returning to a release with `codex_issues`, have each affected role push any work done under the older release while it can still launch.
 Remove the issue from `virtual.issues` if listed there, then restore its key in `codex_issues` when you pin the newer release.
