@@ -1420,12 +1420,15 @@ static _Atomic int loads;  // so many threads load one by its path: see dlopen_f
 
 // pthread_mutex_lock would do, but before glibc 2.34 it is in libpthread, and each program that a stage starts would have to
 // load that. Who holds it asks the loader for nothing that it does under its own lock, so that what a library does as it is
-// loaded can wait for it too. 0 in a signal handler of the thread that holds it.
-static int take_tables(void) {
+// loaded can wait for it too. But a dlsym can come from a walk over the loader's list (dl_iterate_phdr), for which the pass
+// waits: that one gives up. 0 then, and in a signal handler of the thread that holds it.
+static int take_tables(int gives_up) {
+    static const struct timespec limit = {2, 0};
     int me = (int)K0(SYS_gettid);
     for (int held = 0; !atomic_compare_exchange_strong(&at_tables, &held, me); held = 0) {
         if (held == me) return 0;
-        K4(SYS_futex, &at_tables, 128, held, NULL);  // FUTEX_WAIT_PRIVATE, while it has this value
+        // FUTEX_WAIT_PRIVATE, while it has this value
+        if (K4(SYS_futex, &at_tables, 128, held, gives_up ? &limit : NULL) == -ETIMEDOUT) return 0;
     }
     return 1;
 }
@@ -1598,7 +1601,7 @@ static void look_at_libraries(enum when when) {
     if (!listening()) return;
     int before = errno;
     int locks = in_stage;
-    if (locks && !take_tables()) return;
+    if (locks && !take_tables(when == IF_NEW)) return;
     asks_kept = 1;
     struct pass pass = {when, 0, 0, 0};
     dl_iterate_phdr(look_at_library, &pass);

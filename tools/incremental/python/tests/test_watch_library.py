@@ -1890,6 +1890,7 @@ def test_a_library_whose_table_cannot_be_opened_to_a_change_is_said(
 LOADS = """
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <link.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <sys/mman.h>
@@ -1910,6 +1911,13 @@ void begins_unheard(const char *name, int how) {
     void *(*real)(const char *, int) = dlvsym(dlopen("libc.so.6", RTLD_LAZY), "dlopen", "GLIBC_2.34");
     loaded = real(name, how);
 }
+static int asks(struct dl_phdr_info *info, size_t size, void *state) {
+    SIGNS[0] = 1;
+    usleep(500000);
+    got = dlsym(RTLD_DEFAULT, "nothing");
+    return 1;
+}
+void walks(void) { dl_iterate_phdr(asks, NULL); }
 int waits(void) { return SIGNS[0]; }
 void goes_on(void) { SIGNS[1] = 1; }
 static void *load(void *name) { return dlopen(name, RTLD_NOW); }
@@ -1994,6 +2002,28 @@ def test_a_library_that_asks_or_loads_in_its_start_waits_for_nobody_who_loads_an
     stage = f"""{loads}; print(loads.both(b'{first}', b"./other.so"))"""
     _, said = host(library, tmp_path, stage, LD_LIBRARY_PATH=str(tmp_path))
     assert said == "1\n"
+
+
+@uses("watch_begin", "dlsym")
+def test_who_asks_for_a_function_in_a_walk_over_the_libraries_waits_for_no_stage(
+    library: str, loads: str, tmp_path: pathlib.Path
+):
+    """The loader's list is locked meanwhile, and a stage that begins or ends waits for it."""
+    stage = f"""
+        import threading
+        {loads}
+        loads.may_wait(), loads.begins(b"inner.so", os.RTLD_NOW)
+        ends, waits = lib.watch_end, loads.waits
+        thread = threading.Thread(target=loads.walks)
+        thread.start()
+        while thread.is_alive() and not waits():
+            pass
+        print(thread.is_alive())
+        ends()
+        thread.join()
+        """
+    _, said = host(library, tmp_path, stage, LD_LIBRARY_PATH=str(tmp_path))
+    assert said == "True\n"
 
 
 @uses("watch_begin", "dlopen", "dlsym")

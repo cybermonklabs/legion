@@ -573,15 +573,20 @@ FAULTS = {
         "look_after_a_change",
     ),
     "the library asks for a name that an old libc.so.6 has not": (
-        "static int take_tables(void) {\n",
+        "static int take_tables(int gives_up) {\n",
         "extern int pthread_mutex_trylock(void *);\nstatic long other[16];\n"
-        "static int take_tables(void) {\n    pthread_mutex_trylock(other);\n",
+        "static int take_tables(int gives_up) {\n    pthread_mutex_trylock(other);\n",
         "has_what_the_library_asks_for",
     ),
     "who loads a library holds what its start or another load waits for": (
         "    void *answer = real_(file, mode);\n",
-        "    take_tables();\n    void *answer = real_(file, mode);\n    give_tables();\n",
+        "    take_tables(0);\n    void *answer = real_(file, mode);\n    give_tables();\n",
         "waits_for_nobody",
+    ),
+    "who asks for a function in a walk over the libraries waits for ever": (
+        "gives_up ? &limit : NULL",
+        "NULL",
+        "in_a_walk_over_the_libraries",
     ),
     "nobody is told that the next one can look at the libraries": (
         "    K3(SYS_futex, &at_tables, 129, 1);  // FUTEX_WAKE_PRIVATE\n",
