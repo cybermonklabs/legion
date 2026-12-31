@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -564,7 +565,18 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	nobody := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}})
 	classes := map[core.SightClassForTest]int{}
 	visits := apptest.VisitsOf(t, true, readsTheViewer)
-	for _, route := range apptest.ReadOnlyTable() {
+	table := apptest.ReadOnlyTable()
+	// Each composed sightUntilPrivate row takes a person alone, and that caller rule answers in front of the gate. This copy of a read
+	// that any signed-in caller may send meets the gate itself.
+	signedIn := slices.IndexFunc(table, func(route core.ApiRouteForTest) bool {
+		return route.Method == http.MethodGet && route.Sight == core.SightFilteredForTest && route.Caller.Kind == core.CallerSignedInForTest
+	})
+	if signedIn < 0 {
+		t.Fatal("the table holds no sightFiltered read for a signed-in caller")
+	}
+	untilPrivate := table[signedIn]
+	untilPrivate.Sight = core.SightUntilPrivateForTest
+	for _, route := range append(table, untilPrivate) {
 		if !readsTheViewer(route) {
 			continue
 		}
