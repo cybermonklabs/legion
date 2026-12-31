@@ -1523,6 +1523,14 @@ store account's word to `ListenerPermissions`, and so to `ListenerHostPermission
 every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user and replaces such a
 hub's VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+
+The release that adds the listener's endpoints for Dispatch adds to `DispatchPermissions` alone the
+five request subjects of its own machine id (`native.DispatchEndpoints`), to publish and, in the
+queue group `envoy-dispatch-endpoints` alone, to subscribe, and the publish of the answers under
+`_INBOX_envoy.dispatch.<machine id>.endpoints.`; it changes the rendered user of every hub with a
+`dispatchMachineId` user and replaces such a hub's VM once, with the outage below, and a hub
+without one keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
