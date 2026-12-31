@@ -230,15 +230,17 @@ func TestTheBaselineCarriesRightsAndRoleSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant := fmt.Sprintf("GRANT SELECT(c) ON TABLE public.t TO %s;\n", reader)
+	grant := func(columns string) string {
+		return fmt.Sprintf("GRANT SELECT(%s) ON TABLE public.t TO %s;\n", columns, reader)
+	}
 	for _, row := range []struct {
 		name, from, to, check string
 		words                 []string
 	}{
 		{"a revoke is missing", "REVOKE ALL ON FUNCTION public.f() FROM PUBLIC;\n", "", "schema", []string{"FUNCTION public.f()"}},
-		{"a grant is missing", grant, "", "schema", []string{"SELECT(c)"}},
-		{"a grant of a block with quoted names is missing", fmt.Sprintf("GRANT SELECT(note) ON TABLE public.t TO %s;\n", reader), "", "schema", []string{"SELECT(note)"}},
-		{"a grant is one too many", grant, grant + strings.Replace(grant, "(c)", "(secret)", 1), "schema", []string{"SELECT(secret)"}},
+		{"a grant is missing", grant("id, c, note"), grant("id, note"), "schema", []string{"SELECT(c)"}},
+		{"a grant of a block with quoted names is missing", grant("id, c, note"), grant("id, c"), "schema", []string{"SELECT(note)"}},
+		{"a grant is one too many", grant("id, c, note"), grant("id, c, note, secret"), "schema", []string{"SELECT(secret)"}},
 		{"a role setting is missing", setting[0] + ";\n", "", "settings", []string{"statement_timeout=30s"}},
 		{"a grant on a function is missing", "GRANT ALL ON FUNCTION public.f() TO " + app + ";\n", "", "schema", []string{"GRANT ALL ON FUNCTION public.f() TO " + app}},
 		{"a grant by default rights is missing", "GRANT SELECT,INSERT ON TABLE public.later TO " + app + ";\n", "", "schema", []string{"GRANT SELECT,INSERT ON TABLE public.later TO " + app}},

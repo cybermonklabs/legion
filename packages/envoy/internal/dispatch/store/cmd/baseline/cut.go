@@ -205,8 +205,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 	for _, statement := range guarded {
 		text.WriteString(statement + ";\n")
 	}
-	text.WriteString(rights)
-	text.WriteString(laterRights)
+	text.WriteString(joinedRights(rights + laterRights))
 	for _, statement := range judging {
 		text.WriteString(statement + ";\n")
 	}
