@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A failed result of an after_merge check, recorded on an open task-form issue after Dispatch finalized a protected merge of its pull request or of the pull request it landed through, no longer reaches no one. Dispatch keeps the result as a defect of the issue and sends the issue architect one message that names the check, the result and its commit. A plan task can name the result as its fixes_defect, and the defect holds a verified close until that task is delivered or cancelled with a reason. A later outcome that judges the merge unprotected takes the merge back, as it does for task delivery.
+time: 2026-12-31T10:04:22Z
+custom:
+  Issue: INFRA-3570

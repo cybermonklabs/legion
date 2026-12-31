@@ -120,6 +120,24 @@ func TaskDefectNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *w
 	return messages, nil
 }
 
+// AppendCheckDefectNotice tells the issue's architect once that Dispatch keeps a failing result of
+// one of its after_merge checks as a defect of the open issue (OpenCheckDefectIDs). The caller
+// passes the result it has just recorded in tx; any other result sends nothing.
+func AppendCheckDefectNotice(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue, check, result, commit string) ([]model.Event, error) {
+	defects, err := OpenCheckDefectIDs(ctx, tx, issue, []string{result}, false)
+	if err != nil || !slices.Contains(defects, result) {
+		return nil, err
+	}
+	architect, err := CurrentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return nil, err
+	}
+	body := fmt.Sprintf("Dispatch recorded a defect: check `%s` failed after the merge, in result `%s` at commit `%s`. "+
+		"Its fix is the next change of this issue: a task whose fixes_defect is `%s`, which starts once every current task is done.",
+		check, result, commit, result)
+	return AppendTaskNotices(ctx, tx, broker, issue, []TaskNoticeMessage{{Session: architect, Body: body}})
+}
+
 func AppendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, notices []TaskNoticeMessage) ([]model.Event, error) {
 	return AppendTaskNoticeMessages(ctx, tx, broker, &issue, graphstore.LatestEvent, notices)
 }

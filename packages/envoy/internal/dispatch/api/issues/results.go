@@ -108,7 +108,7 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		}
 		s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	}
-	s.Publish(r.Context(), written.event)
+	s.Publish(r.Context(), append([]model.Event{written.event}, written.notices...)...)
 	s.StoreDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
 	core.WriteJSON(w, http.StatusCreated, checkResultRecorded{
@@ -351,10 +351,11 @@ func RefuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller, checkI
 const checkContendedRetryAfter = 1
 
 type recordedCheckResult struct {
-	result displaymodel.CheckResult
-	event  model.Event
-	check  ResolvedCheck
-	role   core.IssueActorRole
+	result  displaymodel.CheckResult
+	event   model.Event
+	notices []model.Event
+	check   ResolvedCheck
+	role    core.IssueActorRole
 }
 
 func (s *Server) recordResultWithFreshWords(ctx context.Context, request *resultRequest) (recordedCheckResult, error) {
@@ -554,14 +555,22 @@ func (s *Server) recordResultUnderOwnerLocks(
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		return recordedCheckResult{}, err
 	}
+	var notices []model.Event
+	if checkOpen && result.Verdict == "fail" && resolved.Attributes.When == core.CheckWhenAfterMerge {
+		notices, err = core.AppendCheckDefectNotice(ctx, tx, s.Deps.Events, check.IssueKey, check.BlockID, result.ID, result.CommitSHA)
+		if err != nil {
+			return recordedCheckResult{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return recordedCheckResult{}, err
 	}
 	return recordedCheckResult{
-		result: result,
-		event:  event,
-		check:  ResolvedCheck{CheckBlockRef: check, checkResolution: resolved},
-		role:   role,
+		result:  result,
+		event:   event,
+		notices: notices,
+		check:   ResolvedCheck{CheckBlockRef: check, checkResolution: resolved},
+		role:    role,
 	}, nil
 }
 

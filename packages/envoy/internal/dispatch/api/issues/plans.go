@@ -850,6 +850,11 @@ func refusePlanDefectsAndCancellations(
 				return nil, err
 			}
 			recorded = append(recorded, checks...)
+			open, err := core.OpenCheckDefectIDs(ctx, tx, issue, unbound, true)
+			if err != nil {
+				return nil, err
+			}
+			recorded = append(recorded, open...)
 		}
 		for _, task := range tasks {
 			if task.FixesDefect != "" && !slices.Contains(recorded, strings.ToLower(task.FixesDefect)) {

@@ -389,6 +389,11 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 	if err != nil {
 		return nil, err
 	}
+	openResults, err := OpenCheckDefectIDs(ctx, q, before.Key, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	lateResults = append(lateResults, openResults...)
 	if defects := closeDefectRule(workflow, lateResults); len(defects) > 0 {
 		blocks = append(blocks, closeBlock{code: apicode.CloseDefectOpen, keys: defects, count: len(defects),
 			reason: fmt.Sprintf("%s stays open: its defects %s still need tasks. Every task naming a defect must be delivered or cancelled with a recorded reason.", before.Key, strings.Join(defects, ", "))})
@@ -590,6 +595,54 @@ func RetainedCheckDefectIDs(ctx context.Context, q Queryer, issue string, named 
 		order by result.event_seq, result.id`, issue, named, model.IssueCloseVerified, closeOutcomeClosed, includeRetracted)
 	if err != nil {
 		return nil, fmt.Errorf("read the retained verified-close check failures of %s: %w", issue, err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// OpenCheckDefectIDs returns the failing results of the issue's after_merge checks that Dispatch keeps
+// as defects of the open issue: each recorded while the issue was open, on an issue whose workflow
+// has task slots, after Dispatch finalized a protected merge of one of the issue's pull requests or
+// of the pull request one of them landed through. As for task delivery (protectedTaskFinalization),
+// a later outcome of the same pull request that judges the merge otherwise takes that merge back.
+// A failure recorded after a verified close is RetainedCheckDefectIDs' instead. named limits the
+// answer to those results; includeRetracted keeps retracted results.
+func OpenCheckDefectIDs(ctx context.Context, q Queryer, issue string, named []string, includeRetracted bool) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		select result.id::text
+		from check_results result
+		join events recorded on recorded.issue_key = result.check_issue_key and recorded.seq = result.event_seq
+			and recorded.type = 'result.recorded' and recorded.payload->>'result_id' = result.id::text
+		left join lateral (
+			select event.type from events event
+			where event.issue_key = result.check_issue_key and event.seq < result.event_seq
+				and (event.type = 'issue.closed' or
+					(event.type = 'issue.updated' and event.payload->'changed' ? 'closed_at'))
+			order by event.seq desc limit 1
+		) boundary on true
+		where result.check_issue_key = $1 and result.verdict = 'fail' and recorded.payload->>'when' = $3
+			and ($2::uuid[] is null or result.id = any($2::uuid[]))
+			and ($4 or not exists (select 1 from check_result_retractions where result_id = result.id))
+			and (boundary.type is null or boundary.type = 'issue.updated')
+			and exists (select 1 from workflow_task_slots slot where slot.issue_key = result.check_issue_key)
+			and exists (
+				select 1 from events merged
+				where merged.type = 'pull_request.finalized' and merged.payload @> '{"state": "merged", "protected": true}'
+					and (merged.issue_key = result.check_issue_key and merged.seq < result.event_seq
+						or merged.created_at <= recorded.created_at and exists (
+							select 1 from pull_request_heads h
+							`+store.AttributedPullRequestMergeTargetJoin+`
+							where h.issue_key = result.check_issue_key and landed.issue_key = merged.issue_key
+								and lower(landed.repo) = lower(merged.payload->>'repository')
+								and merged.payload @> jsonb_build_object('number', landed.number, 'merge', landed.merge_commit_sha)))
+					and not exists (select 1 from events later
+						where later.issue_key = merged.issue_key and later.type = 'pull_request.finalized' and later.seq > merged.seq
+							and lower(later.payload->>'repository') = lower(merged.payload->>'repository')
+							and later.payload->'number' = merged.payload->'number' and later.payload @> '{"state": "merged"}'
+							and not later.payload @> jsonb_build_object('head', merged.payload->'head', 'merge', merged.payload->'merge',
+								'base', merged.payload->'base', 'protected', true)))
+		order by result.event_seq, result.id`, issue, named, CheckWhenAfterMerge, includeRetracted)
+	if err != nil {
+		return nil, fmt.Errorf("read the check failures kept as defects of open %s: %w", issue, err)
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
