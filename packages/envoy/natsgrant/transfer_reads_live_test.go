@@ -32,7 +32,7 @@ func TestAHostReachesNoAddressOfARecordOfAMove(t *testing.T) {
 	seeds := map[string]string{}
 	var users []testnats.GrantedUser
 	for name, grant := range map[string]natsgrant.Permissions{
-		"host": natsgrant.Host(machine), "listener": natsgrant.Listener(machine), "dispatch": natsgrant.Dispatch(machine), "edge": edgeGrant,
+		"host": natsgrant.Host(machine), "listener": natsgrant.Listener(machine, storeWords), "dispatch": natsgrant.Dispatch(machine, storeWords), "edge": edgeGrant,
 	} {
 		seed, public := testnats.User(t)
 		seeds[name] = seed

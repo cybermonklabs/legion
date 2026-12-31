@@ -11,11 +11,11 @@
  	return Permissions{
  		Publish: publish,
  		Subscribe: []string{
-@@ -135,7 +136,6 @@
- 	grant.Publish = append(grant.Publish, bus.DispatchSessionAccessSubject)
- 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
+@@ -156,7 +157,6 @@
+ 	grant.Publish = append(grant.Publish, WaitingItems()...)
+ 	grant.Publish = append(grant.Publish, bus.EdgeWaitingReplyPrefix+"*.>")
  	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 -	grant.Publish = append(grant.Publish, TransferReads()...)
- 	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">")
+ 	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">", bus.WaitingItemsReplyPrefix+">", bus.EdgeWaitingSubjects+" "+bus.EdgeWaitingQueue)
+ 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
  	return built(grant)
- }

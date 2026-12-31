@@ -2,6 +2,7 @@ import { type ApiError, apiErrorCodeIn } from "../../api/client";
 
 const CONFLICT_WORDS: Readonly<Record<string, string>> = {
   ADVANCES_REVISION: "Not saved because another person changed it",
+  ANSWER_NOT_CURRENT: "Not saved because a newer answer replaced the one it was for",
   PRIORITY_CHANGED: "Not saved because another person changed it",
   PRIORITY_EXISTS: "Not saved because a priority with that id already exists",
 };

@@ -48,13 +48,24 @@ func readTextVersionsUnwritten(t *testing.T, ctx context.Context, store *Store, 
 
 func seedTextVersionsEvents(t *testing.T, ctx context.Context, store *Store, count int, createdAt string) {
 	t.Helper()
-	if _, err := store.Pool.Exec(ctx, `
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the write of %d events: %v", count, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+		t.Fatalf("turn the triggers off: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
 		select 'CORE', n, 'project.created', '{"kind":"user","id":"alice"}', '{}', false, a.at, a.at
 		  from generate_series(1, $1::int) as n,
 		       lateral (select `+createdAt+` as at) a
 		 order by n`, count); err != nil {
 		t.Fatalf("write %d events: %v", count, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit %d events: %v", count, err)
 	}
 }
 
