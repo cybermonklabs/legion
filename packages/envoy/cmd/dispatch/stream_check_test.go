@@ -297,22 +297,17 @@ func streamCheckBus(t *testing.T, url string) (*natsgo.Conn, natsgo.JetStreamCon
 func waitForStreamHealthAndMetric(t *testing.T, p *dispatchProcess, missing []string, gauge int) {
 	t.Helper()
 	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", testnatsstream.NotificationsStream, gauge)
-	var last string
-	if !testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
+	testwait.UntilPolling(t, 100*time.Millisecond, fmt.Sprintf("missing_streams = %q and the stream metric = %d", missing, gauge), func() (withOutput[string], bool) {
 		status, health := p.health(t)
 		if status != http.StatusOK || !health.OK || health.NATS == nil || !*health.NATS || health.MissingStreams == nil || !slices.Equal(*health.MissingStreams, missing) {
-			last = fmt.Sprintf("/healthz: %d %+v", status, health)
-			return false
+			return readWith(fmt.Sprintf("/healthz: %d %+v", status, health), p.Output), false
 		}
 		body := p.call(t, http.MethodGet, "/metrics", "", http.StatusOK)
 		if !strings.Contains(string(body), line) {
-			last = fmt.Sprintf("/metrics lacks %q", line)
-			return false
+			return readWith(fmt.Sprintf("/metrics lacks %q", line), p.Output), false
 		}
-		return true
-	}) {
-		t.Fatalf("missing_streams = %q and stream metric = %d did not appear within 15 s; last %s:\n%s", missing, gauge, last, p.Output)
-	}
+		return readWith("both", p.Output), true
+	})
 }
 
 type streamCheckEvent struct {
