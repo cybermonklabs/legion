@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -138,50 +136,6 @@ func TestAnExhaustedWorkerIsServedTheOlderValueThatStandsForItBelowTheEntry(t *t
 	}
 	if unstated.State != "failed" {
 		t.Errorf("the operator's claim route stating no contract serves the exhausted implementer as %q, want the stored failed a deployed operator reads", unstated.State)
-	}
-}
-
-func TestTheStateLaneServesAnExhaustedClaimAsFailedBelowTheEntry(t *testing.T) {
-	t.Parallel()
-	claimMove := func(old, moved string) stateevent.FieldChange {
-		return stateevent.FieldChange{Field: stateevent.FieldClaim, Role: claim.RoleImplementer, Old: json.RawMessage(old), New: json.RawMessage(moved)}
-	}
-	entry, words := entryNumber(claimsExhaustedContract), entryNumber(claimWordsContract)
-	for _, tc := range []struct {
-		name  string
-		row   stateevent.FieldChange
-		below map[int][]stateevent.FieldChange
-	}{
-		{name: "a launch's budget running out", row: claimMove(`"launching"`, `"exhausted"`), below: map[int][]stateevent.FieldChange{
-			words - 1: {claimMove(`"launching"`, `"failed"`)},
-			words:     {claimMove(`"starting"`, `"failed to start"`)},
-			entry - 1: {claimMove(`"starting"`, `"failed to start"`)},
-			entry:     {claimMove(`"starting"`, `"exhausted"`)},
-		}},
-		{name: "a failed claim moved to exhausted", row: claimMove(`"failed"`, `"exhausted"`), below: map[int][]stateevent.FieldChange{
-			words - 1: {},
-			words:     {},
-			entry - 1: {},
-			entry:     {claimMove(`"failed to start"`, `"exhausted"`)},
-		}},
-		{name: "an exhausted claim's retry", row: claimMove(`"exhausted"`, `"queued"`), below: map[int][]stateevent.FieldChange{
-			words - 1: {claimMove(`"failed"`, `"queued"`)},
-			words:     {claimMove(`"failed to start"`, `"queued"`)},
-			entry - 1: {claimMove(`"failed to start"`, `"queued"`)},
-			entry:     {claimMove(`"exhausted"`, `"queued"`)},
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, contract := range slices.Sorted(maps.Keys(tc.below)) {
-				served, err := StateChangesAt([]stateevent.FieldChange{tc.row}, contract)
-				if err != nil {
-					t.Fatalf("at %d: %v", contract, err)
-				}
-				if got, want := jsonOf(t, served), jsonOf(t, tc.below[contract]); got != want {
-					t.Errorf("at %d the row %s is served %s, want %s", contract, jsonOf(t, tc.row), got, want)
-				}
-			}
-		})
 	}
 }
 

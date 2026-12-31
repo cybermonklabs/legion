@@ -92,7 +92,12 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 
 const terminalSource = "supervise"
 
+// An exhausted claim's fact is keyed as the failed claim it is stored as, so that a daemon of the previous
+// release, which reads the claim as failed, finds the fact applied at its boot and applies none again.
 func terminalEventID(c supervise.Claim, state supervise.ClaimState) string {
+	if state == supervise.StateExhausted {
+		state = supervise.StateFailed
+	}
 	return fmt.Sprintf("supervise:%s:%d:%s", c.Token, c.Generation, state)
 }
 
@@ -240,8 +245,10 @@ func (w *workflowRuntime) architectLaunchesFailing(c supervise.Claim) {
 		var queued bool
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
-				and payload->>'kind' = $3 and payload->>'role' = $4)`,
-				c.Issue, string(record.OutboxKindNotice), notice.Kind, string(notice.Role)).Scan(&queued); err != nil || queued {
+				and payload->>'kind' = $3 and payload->>'role' = $4 and payload->'failure'->>'detail' = $5
+				and (payload->'failure'->'launchFailures'->>'count')::int = $6)`,
+				c.Issue, string(record.OutboxKindNotice), notice.Kind, string(notice.Role), record.ArchitectLaunchesFailing,
+				notice.Failure.LaunchFailures.Count).Scan(&queued); err != nil || queued {
 				return err
 			}
 			row, err := record.NewOutboxRow(c.Issue, notice, w.clockNow())
@@ -260,11 +267,15 @@ func (w *workflowRuntime) architectLaunchesFailing(c supervise.Claim) {
 }
 
 func architectFailingNotice(c supervise.Claim, limits supervise.Limits) record.Notice {
+	cause := cmp.Or(string(c.PendingCause), string(supervise.CauseLaunchRefused))
+	if c.LastStartFailure != "" && !c.LastStartFailureAt.Before(c.LastDeathAt) {
+		cause = string(supervise.CauseLaunchRefused)
+	}
 	return record.Notice{Kind: "worker-died", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("The last %d launches of the architect of %s failed. The daemon keeps launching it at a capped interval until it starts or a stop ends it.",
 			c.Budgets.LaunchFailures, c.Issue),
 		Failure: &record.NoticeFailure{
-			Cause:        cmp.Or(string(c.PendingCause), string(supervise.CauseLaunchRefused)),
+			Cause: cause, Detail: record.ArchitectLaunchesFailing,
 			StartFailure: c.LastStartFailure, Death: c.LastDeathCause,
 			LaunchFailures: record.FailureBudget{Count: c.Budgets.LaunchFailures, Limit: limits.LaunchFailures},
 		},

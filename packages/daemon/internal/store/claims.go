@@ -650,8 +650,10 @@ func exhaustedAtOf(c supervise.Claim) *time.Time {
 	return instant(c.FailedAt)
 }
 
-func claimStateOf(state string, exhaustedAt *time.Time) supervise.ClaimState {
-	if state == string(supervise.StateFailed) && exhaustedAt != nil {
+// A released daemon that fails the claim again writes its own failed_at and leaves exhausted_at as it was, so
+// the mark names the failure it was written with only while the two times agree.
+func claimStateOf(state string, exhaustedAt, failedAt *time.Time) supervise.ClaimState {
+	if state == string(supervise.StateFailed) && exhaustedAt != nil && failedAt != nil && exhaustedAt.Equal(*failedAt) {
 		return supervise.StateExhausted
 	}
 	return supervise.ClaimState(state)
@@ -1580,7 +1582,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	if len(c.Readmissions) == 0 {
 		c.Readmissions = nil
 	}
-	c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), claimStateOf(state, exhaustedAt)
+	c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), claimStateOf(state, exhaustedAt, failedAt)
 	c.FailureCause, c.PendingCause = supervise.FailureCause(cause), supervise.FailureCause(pendingCause)
 	c.FailedAt = orZero(failedAt)
 	c.Generation, c.TreeEpoch, c.ServingGeneration = uint64(generation), uint64(treeEpoch), uint64(servingGeneration)

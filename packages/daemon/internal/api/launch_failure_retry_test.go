@@ -91,6 +91,17 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 		wantLaunchedAtOnce(t, h, token, spawns)
 	})
 
+	t.Run("a later failure a daemon of the previous release writes over the mark reads failed", func(t *testing.T) {
+		h, _, token := exhaustedWithinTheHour(t)
+		if _, err := h.store.Pool().Exec(h.ctx, `update claims set failed_at = failed_at + interval '1 minute', failure_cause = 'provider_error'
+			where token = $1`, string(token)); err != nil {
+			t.Fatal(err)
+		}
+		if read := h.stored(token); read.State != supervise.StateFailed {
+			t.Fatalf("a failure written after the exhausted one, with exhausted_at left as it was, reads %s, want failed", read.State)
+		}
+	})
+
 	t.Run("a worker the workflow's retry holds out of the pacing launches", func(t *testing.T) {
 		h, facts, token := exhaustedWithinTheHour(t)
 		spawns := len(h.runtime.CallsOf("Spawn"))

@@ -1,10 +1,8 @@
 package api
 
 import (
-	"encoding/json"
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -30,9 +28,10 @@ import (
 // below it the stored state `failed`. The claim views' value strip (withExhaustedClaimViews) and
 // the project release's (withExhaustedReleaseEnds, `failed` too) do it for the state and the issue
 // record, shapeAnswer's row does it for the agent actions' answer, the operator's claim routes do
-// it for the contract their caller states (`failed` to one that states none), and StateChangesAt
-// does it in stored states before it serves a claim's change as words, so the state lane serves an
-// older reader `failed`, or `failed to start`, and leaves out a move that then moves nothing.
+// it for the contract their caller states (`failed` to one that states none). The state lane takes no
+// new value: its baselines and queued changes outlive a rollback to a daemon that knows no
+// `exhausted`, so they hold an exhausted claim as the `failed` it is stored as, and the lane serves
+// it as `failed to start` (projection.SelectedClaimStates).
 const claimsExhaustedContract = 20261231051937
 
 var exhaustedClaims = []EnumeratedValue{{Value: string(supervise.StateExhausted), Since: claimsExhaustedContract}}
@@ -112,34 +111,4 @@ func withExhaustedReleaseEnds(state State, restore int) (State, bool) {
 	}
 	state.ProjectRelease = &served
 	return state, true
-}
-
-// withExhaustedClaimsFailed serves a caller below this entry the stored state `failed` where a
-// claim's change of the state lane names `exhausted`, and leaves out a change that then moves
-// nothing. It reads stored states, before StateChangesAt serves them as claim words.
-func withExhaustedClaimsFailed(changes []stateevent.FieldChange, contract int) []stateevent.FieldChange {
-	if contract >= entryNumber(claimsExhaustedContract) {
-		return changes
-	}
-	exhausted := func(value json.RawMessage) bool {
-		var state string
-		return json.Unmarshal(value, &state) == nil && state == string(supervise.StateExhausted)
-	}
-	failed, _ := json.Marshal(string(supervise.StateFailed))
-	served := make([]stateevent.FieldChange, 0, len(changes))
-	for _, change := range changes {
-		if change.Field == stateevent.FieldClaim && (exhausted(change.Old) || exhausted(change.New)) {
-			if exhausted(change.Old) {
-				change.Old = failed
-			}
-			if exhausted(change.New) {
-				change.New = failed
-			}
-			if string(change.Old) == string(change.New) {
-				continue
-			}
-		}
-		served = append(served, change)
-	}
-	return served
 }
