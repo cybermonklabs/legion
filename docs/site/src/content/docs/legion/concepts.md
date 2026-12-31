@@ -599,8 +599,8 @@ Where the base leaves the check advisory, the merger does not wait for it.
 When the check is required, the merger waits for it to pass or for the next read if GitHub did not answer.
 `Held by`, `Waiting for the queue cap:` and `Waiting for #` name a holder, a full queue and a lower stack layer respectively.
 A pull request already in the merge queue stays there.
-To see every settlement at the head commit through GitHub's REST API, use `check_name=merge-window&filter=all`.
-With `check_name=merge-window` alone, GitHub returns the latest result.
+To see every settlement at the head commit through GitHub's REST API, use `check_name=Legion%20merge%20order&filter=all`.
+With `check_name=Legion%20merge%20order` alone, GitHub returns the latest result.
 On an issue whose plan assigns no reviewer to the delivery and a base that requires an approving review,
 the merger also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
