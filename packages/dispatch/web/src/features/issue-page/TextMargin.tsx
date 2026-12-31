@@ -142,9 +142,11 @@ export function TextMargin({
       field?.focus();
       return reply.mutationKey;
     }
-    return (
-      reply.open(target, { mentionAgent }) ?? reply.open(thread.root.comment.id, { mentionAgent })
-    );
+    for (const post of [target, named, thread.key]) {
+      const key = reply.open(post, { mentionAgent });
+      if (key !== undefined) return key;
+    }
+    return undefined;
   };
   const quoteReply = (blocks: readonly string[]) => {
     const key = reply.isOpen ? reply.mutationKey : openReply(false);

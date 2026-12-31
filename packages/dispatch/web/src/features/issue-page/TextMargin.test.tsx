@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { api } from "../../api/client";
 import type { Comment } from "../../api/types";
 import { TextMargin } from "./TextMargin";
@@ -48,7 +49,12 @@ function comment(id: string, body: string, overrides: Partial<Comment> = {}): Co
 
 const root = comment("root-1", "Which ledger does this name?");
 
-function landingOn(reply: Comment): AddressedTextThread {
+const deletedRoot = comment("root-1", "", {
+  deleted_at: "2026-09-10T00:05:00Z",
+  deleted_by: { id: "bob", kind: "user" },
+});
+
+function landingOn(reply: Comment, rootComment = root): AddressedTextThread {
   return {
     artifactSlug: "spec",
     issueKey: "CORE-1",
@@ -60,7 +66,7 @@ function landingOn(reply: Comment): AddressedTextThread {
       lastReplyAt: reply.created_at,
       replies: [reply],
       resolved: false,
-      root: { comment: root, kind: "comment" },
+      root: { comment: rootComment, kind: "comment" },
     },
   };
 }
@@ -151,3 +157,48 @@ test("a second press of Reply names the agent that an edit added, while the box 
     view.unmount();
   }
 });
+
+for (const { deleted, name } of [
+  { deleted: "while the reader types", name: "keeps the open reply" },
+  { deleted: "before the address opens", name: "leaves Reply on the post" },
+]) {
+  test(`a root deleted ${deleted} ${name} that the address names`, async () => {
+    const user = userEvent.setup();
+    const createComment = spyOn(api, "createComment").mockResolvedValue(
+      comment("reply-2", "Then rename it.", { reply_to: root.id })
+    );
+    const reply = comment("reply-1", "The export ledger.", { reply_to: root.id });
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    });
+    const page = (rootComment: Comment) => (
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <Margin landing={landingOn(reply, rootComment)} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const typesFirst = deleted === "while the reader types";
+    const view = render(page(typesFirst ? root : deletedRoot));
+    try {
+      await user.click(screen.getByRole("button", { name: "Reply" }));
+      const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+      await user.type(field, "Then rename it.");
+      if (typesFirst) view.rerender(page(deletedRoot));
+      expect(screen.getByRole("textbox", { name: "Reply" })).toBe(field);
+      expect(field.value).toBe("Then rename it.");
+      expect(field).toHaveFocus();
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await waitFor(() =>
+        expect(createComment).toHaveBeenCalledWith(
+          "CORE-1",
+          { body: "Then rename it.", reply_to: "reply-1" },
+          keyedAttempt
+        )
+      );
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
+    }
+  });
+}

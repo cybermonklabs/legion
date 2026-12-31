@@ -516,7 +516,8 @@ export function ThreadCard({
   const replyMentions = carriedMentions.length === 0 ? undefined : carriedMentions;
   const replyMutationKey = reply?.mutationKey ?? callerReplyKey;
   const replyOpen = reply?.isOpen ?? true;
-  const replyDeleted = rootDeleted ?? postDeletion(replyParent);
+  const replyDeleted = postDeletion(replyParent);
+  const takesReply = rootDeleted === null || replyDeleted === null;
   const heldReply = useHeldSend(replyMutationKey);
   const unsentReply = useUnsentDrafts().useKept(
     (expanded && replyOpen) || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
@@ -524,7 +525,7 @@ export function ThreadCard({
   const decidedWithNoSend = rootDeleted === null && terminalSuggestion && heldReply === undefined;
   const showsReplyComposer = expanded && replyOpen && replyDeleted === null && !decidedWithNoSend;
   const canOpenReply =
-    (!replyOpen || onOpenReply !== undefined) && rootDeleted === null && !decidedWithNoSend;
+    (!replyOpen || onOpenReply !== undefined) && takesReply && !decidedWithNoSend;
   const replyClosed = useRef(false);
   const expandButton = useRef<HTMLButtonElement>(null);
   const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);
@@ -617,7 +618,7 @@ export function ThreadCard({
   const { sending: replySending } = useSending(replyMutationKey ?? NO_REPLY_SEND);
   useQuoteTarget(
     articleRef,
-    terminalSuggestion || rootDeleted !== null || replySending || onQuoteReply === null
+    terminalSuggestion || !takesReply || replySending || onQuoteReply === null
       ? null
       : onQuoteReply !== undefined
         ? { quote: onQuoteReply }
