@@ -408,14 +408,12 @@ func IsLegionReportSubject(topic string) bool {
 }
 
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
-// every GitHub notification (internal/dispatch/delivery): the family table's
-// (consumernames.DispatchDeliveryDurable), one of the two keys of Dispatch's selection store.
+// every GitHub notification (internal/dispatch/delivery).
 const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
 
 // DispatchJobDurable is the stream's durable consumer that an older Dispatch build binds, over a
 // deploy run's job events. This build binds it nowhere, and its delivery reconcile deletes it once
-// no process holds it. It is the family table's (consumernames.DispatchJobDurable), the other key
-// of Dispatch's selection store.
+// no process holds it.
 const DispatchJobDurable = consumernames.DispatchJobDurable
 
 // DispatchLegionStateDurable is the stream's durable consumer Dispatch's Legion state intake binds,

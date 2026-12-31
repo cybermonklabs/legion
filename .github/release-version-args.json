@@ -180,7 +180,6 @@
       "packages/envoy/cipherclient/",
       "packages/envoy/clock/",
       "packages/envoy/consumernames/",
-      "packages/envoy/consumernames/pgstore/",
       "packages/envoy/dispatchbody/",
       "packages/envoy/dispatchwire/",
       "packages/envoy/eventline/",
