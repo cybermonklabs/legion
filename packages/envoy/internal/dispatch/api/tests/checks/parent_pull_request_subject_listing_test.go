@@ -5,6 +5,7 @@ package checks_test
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -239,6 +240,176 @@ func TestAReadAtANamedCommitListsNoMergedForkRowMainCouldNotOrder(t *testing.T) 
 	if fork, parent := read(t, true); fork > mainFork || parent > mainParent {
 		t.Errorf("the read at H1 listed the fork's check runs %d times and the parent's %d times, main's rows %d and %d",
 			fork, parent, mainFork, mainParent)
+	}
+}
+
+// readThroughFork keys the parent's pull request acme-upstream/widgets#number as read through the
+// fork (read_via acme/widgets), with the fork as its head's repository, and credits it to r's issue.
+// Main named such a row by its read_via (HeadsAttributedTo's coalesce(read_via, repo)).
+func readThroughFork(t *testing.T, r *parentMatrixRig, number int) {
+	t.Helper()
+	r.Exec(t, `update pull_request_heads set head_repo = $2, head_repo_id = $3, read_via = $2, issue_key = $4 where repo = $1 and number = $5`,
+		matrixParent, matrixFork, apitest.TestRepositoryIDOf(matrixFork), r.Issue, number)
+}
+
+// TestAReadAtANamedCommitListsNoMergedRowMainNamedByItsReadVia: as
+// TestAReadAtANamedCommitListsNoMergedForkRowMainCouldNotOrder, but the second merged pull request
+// is the parent's acme-upstream/widgets#72, read through the fork. Main named #72 by its read_via,
+// so it matched #71 and #72 under the fork's scope, could not order them, took no row at H1, and
+// listed nothing. This branch keeps #72 under the parent and takes main's rows by the repository
+// main named them by (mainMatches): it lists the fork's check runs no more than main, none. The
+// control is main's rows: #71 and #72 under the fork, without #70.
+//
+// Mutant: main's rows are the rows whose own repository is the scope (f63ed7f7), so #71 alone is
+// main's, is in order, and the read at H1 lists the fork once.
+func TestAReadAtANamedCommitListsNoMergedRowMainNamedByItsReadVia(t *testing.T) {
+	t.Parallel()
+	const forkH0 = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+	check := apitest.CheckStatesBlock("unit", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`" ci_repo="`+matrixFork+`"`, "The fork runs the unit job.")
+	read := func(t *testing.T, branchRows bool) (fork, parent int) {
+		t.Helper()
+		r, github := newPreSwitchParentRig(t, check, true, map[string][]map[string]any{
+			matrixFork:   {apitest.CompletedRun(902, apitest.CheckStatesJob, "failure")},
+			matrixParent: {apitest.CompletedRun(901, apitest.CheckStatesJob, "success")},
+		})
+		testserver.SetDefaultRepository(t, r.Handler, apitest.CiJobProject, matrixFork)
+		apitest.WriteHead(t, r.Database, matrixFork, 71, apitest.EachHeadH1, "merged", r.Issue)
+		second := matrixFork
+		if branchRows {
+			second = matrixParent
+		}
+		apitest.WriteHead(t, r.Database, second, 72, forkH0, "merged", r.Issue)
+		// Both rows hold the current attribution rule and no merge time, so no read refreshes them
+		// (fillMergeTimes) and neither main nor this read can order them.
+		r.Exec(t, `update pull_request_heads set merged_at = null where number in (71, 72)`)
+		credited := 1
+		if branchRows {
+			readThroughFork(t, r, 72)
+			apitest.WriteHead(t, r.Database, matrixParent, 70, apitest.EachHeadH1, "open", r.Issue)
+			r.Exec(t, `update pull_request_heads set head_repo = $2, head_repo_id = $3, issue_key = $4 where repo = $1 and number = 70`,
+				matrixParent, matrixFork, apitest.TestRepositoryIDOf(matrixFork), r.Issue)
+			credited = 2
+		}
+		assertCreditedAtH1(t, r, credited)
+		_, made := subjectLineAtH1(t, r, github, "unit", "?at="+apitest.EachHeadH1)
+		return githubRequestsTo(made, "/repos/"+matrixFork+"/commits/"+apitest.EachHeadH1+"/check-runs"),
+			githubRequestsTo(made, "/repos/"+matrixParent+"/commits/"+apitest.EachHeadH1+"/check-runs")
+	}
+	mainFork, mainParent := read(t, false)
+	if mainFork != 0 || mainParent != 0 {
+		t.Fatalf("control: main's rows listed the fork %d times and the parent %d times, want 0 and 0", mainFork, mainParent)
+	}
+	if fork, parent := read(t, true); fork > mainFork || parent > mainParent {
+		t.Errorf("the read at H1 listed the fork's check runs %d times and the parent's %d times, main's rows %d and %d",
+			fork, parent, mainFork, mainParent)
+	}
+}
+
+// TestAForkScopedReadListsTheForkWhereMainNamedTheMergedRowByItsReadVia: a check whose ci_repo
+// names the fork, at H1, where the parent's pull request acme-upstream/widgets#70, with the fork as
+// its head's repository, is open, the parent's acme-upstream/widgets#71, read through the fork, is
+// merged at H1, and the listener holds no record. Main named #71 by its read_via, so it matched #71
+// alone under the fork's scope, decided the check at it, and listed the fork's check runs once. This
+// branch decides the check at the open #70, takes #71 as main's row (mainMatches), and lists the
+// fork once, as main did (mainScopedListings), in the issue's read and in the read at H1, with
+// main's answer. The control is main's rows: #71 under the fork, without #70.
+//
+// Mutant: main's rows are the rows whose own repository is the scope (f63ed7f7), so the issue's
+// read finds no row of main's, lists nothing, and answers from the absent record.
+func TestAForkScopedReadListsTheForkWhereMainNamedTheMergedRowByItsReadVia(t *testing.T) {
+	t.Parallel()
+	check := apitest.CheckStatesBlock("unit", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`" ci_repo="`+matrixFork+`"`, "The fork runs the unit job.")
+	read := func(t *testing.T, branchRows bool, query string) (line string, fork, parent int) {
+		t.Helper()
+		r, github := newPreSwitchParentRig(t, check, true, map[string][]map[string]any{
+			matrixFork:   {apitest.CompletedRun(902, apitest.CheckStatesJob, "failure")},
+			matrixParent: {apitest.CompletedRun(901, apitest.CheckStatesJob, "success")},
+		})
+		testserver.SetDefaultRepository(t, r.Handler, apitest.CiJobProject, matrixFork)
+		credited := 1
+		if branchRows {
+			apitest.WriteHead(t, r.Database, matrixParent, 71, apitest.EachHeadH1, "merged", r.Issue)
+			readThroughFork(t, r, 71)
+			apitest.WriteHead(t, r.Database, matrixParent, 70, apitest.EachHeadH1, "open", r.Issue)
+			r.Exec(t, `update pull_request_heads set head_repo = $2, head_repo_id = $3, issue_key = $4 where repo = $1 and number = 70`,
+				matrixParent, matrixFork, apitest.TestRepositoryIDOf(matrixFork), r.Issue)
+			credited = 2
+		} else {
+			apitest.WriteHead(t, r.Database, matrixFork, 71, apitest.EachHeadH1, "merged", r.Issue)
+		}
+		assertCreditedAtH1(t, r, credited)
+		line, made := subjectLineAtH1(t, r, github, "unit", query)
+		return line, githubRequestsTo(made, "/repos/"+matrixFork+"/commits/"+apitest.EachHeadH1+"/check-runs"),
+			githubRequestsTo(made, "/repos/"+matrixParent+"/commits/"+apitest.EachHeadH1+"/check-runs")
+	}
+	for _, at := range []string{"", "?at=" + apitest.EachHeadH1} {
+		name := "the issue's read"
+		if at != "" {
+			name = "the read at H1"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			mainLine, mainFork, mainParent := read(t, false, at)
+			if mainFork != 1 || mainParent != 0 {
+				t.Fatalf("control: main's rows listed the fork %d times and the parent %d times, want 1 and 0", mainFork, mainParent)
+			}
+			line, fork, parent := read(t, true, at)
+			if fork != mainFork || parent != mainParent {
+				t.Errorf("the read listed the fork's check runs %d times and the parent's %d times, main's rows %d and %d",
+					fork, parent, mainFork, mainParent)
+			}
+			if line != mainLine {
+				t.Errorf("the check reads %q, main's rows read %q", line, mainLine)
+			}
+		})
+	}
+}
+
+// TestAParentScopedReadRefreshesNoMergeTimeOfRowsMainNamedByTheirReadVia: a check whose ci_repo
+// names the parent, where the parent's pull requests acme-upstream/widgets#71 and #72, read through
+// the fork, are merged with no merge time and judged by an older attribution rule, so a read that
+// orders them refreshes them from GitHub (fillMergeTimes). Main named both rows by their read_via,
+// matched neither under the parent's scope, and refreshed nothing. This branch matches both by their
+// own repository, and refreshes merge times only where main matched two or more rows
+// (mergedInOrderAsMain, by mainMatches): it asks GitHub for no pull request main did not. The
+// control is main's rows: #71 and #72 under the fork.
+//
+// Mutant: main's rows are the rows whose own repository is the scope (f63ed7f7), so both are main's
+// and the read refreshes them.
+func TestAParentScopedReadRefreshesNoMergeTimeOfRowsMainNamedByTheirReadVia(t *testing.T) {
+	t.Parallel()
+	const forkH0 = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+	check := apitest.CheckStatesBlock("unit", apitest.CiCheckOrdinary+` ci_check="`+apitest.CheckStatesJob+`" ci_repo="`+matrixParent+`"`, "The parent runs the unit job.")
+	read := func(t *testing.T, branchRows bool) (refreshes int) {
+		t.Helper()
+		r, github := newPreSwitchParentRig(t, check, true, map[string][]map[string]any{
+			matrixFork:   {apitest.CompletedRun(902, apitest.CheckStatesJob, "failure")},
+			matrixParent: {apitest.CompletedRun(901, apitest.CheckStatesJob, "success")},
+		})
+		testserver.SetDefaultRepository(t, r.Handler, apitest.CiJobProject, matrixFork)
+		repo := matrixFork
+		if branchRows {
+			repo = matrixParent
+		}
+		apitest.WriteHead(t, r.Database, repo, 71, apitest.EachHeadH1, "merged", r.Issue)
+		apitest.WriteHead(t, r.Database, repo, 72, forkH0, "merged", r.Issue)
+		r.Exec(t, `update pull_request_heads set merged_at = null, attribution_rule = 0 where number in (71, 72)`)
+		if branchRows {
+			readThroughFork(t, r, 71)
+			readThroughFork(t, r, 72)
+		}
+		assertCreditedAtH1(t, r, 1)
+		_, made := subjectLineAtH1(t, r, github, "unit", "")
+		for _, request := range made {
+			if strings.Contains(request.Path, "/pulls/7") {
+				refreshes++
+			}
+		}
+		return refreshes
+	}
+	mainRefreshes := read(t, false)
+	if refreshes := read(t, true); refreshes > mainRefreshes {
+		t.Errorf("the read asked GitHub for the merged pull requests in %d requests, main's rows in %d", refreshes, mainRefreshes)
 	}
 }
 

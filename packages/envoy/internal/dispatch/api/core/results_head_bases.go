@@ -121,17 +121,17 @@ func (c *ComparisonReader) headBases(ctx context.Context, check displaymodel.Che
 }
 
 // mainScopedListings is, for a check scoped to repository scope, the listings main made at the same
-// rows: main matched a scope by a row's own repository alone, where this read also matches a row by
-// its head's repository (repositoryHeads), such as an installed parent's open pull request whose head
-// is the fork's commit. Main's subjects were the open rows kept under the scope, else the newest
-// merged one there, as pullRequestBases chooses, and, in a read at a named commit, each of those rows
-// at that commit (issueCIHeads' withNamedCommit) where main had an order. It is nil where both reads
-// match the same rows, as the read's own listings are main's there. A read lists a repository by
-// these listings only where the listener holds no whole record of it (DeriveCIResults), so it asks
-// GitHub no more than main.
+// rows: main matched a scope by the repository it named a row by (mainMatches), where this read also
+// matches a row by its head's repository (repositoryHeads), such as an installed parent's open pull
+// request whose head is the fork's commit. Main's subjects were the open rows it matched, else the
+// newest merged one, as pullRequestBases chooses, and, in a read at a named commit, each of those
+// rows at that commit (issueCIHeads' withNamedCommit) where main had an order. It is nil where both
+// reads match the same rows, as the read's own listings are main's there. A read lists a repository
+// by these listings only where the listener holds no whole record of it (DeriveCIResults), so it
+// asks GitHub no more than main.
 func (c *ComparisonReader) mainScopedListings(ctx context.Context, heads []delivery.AttributedHead, scope string) ciListings {
 	own := slices.DeleteFunc(slices.Clone(heads), func(head delivery.AttributedHead) bool {
-		return !strings.EqualFold(head.Repo, scope)
+		return !mainMatches(head, scope)
 	})
 	if len(own) == len(heads) || len(own) == 0 {
 		return nil
@@ -148,6 +148,15 @@ func (c *ComparisonReader) mainScopedListings(ctx context.Context, heads []deliv
 		}
 	}
 	return listings
+}
+
+// mainMatches is whether main's read scoped to repository scope matched row: main named a row by
+// its read_via, else its own repository (HeadsAttributedTo's coalesce(read_via, repo)), and kept the
+// fork's row of a pull request whose CI repair names the fork alone under the fork. Both are the
+// row's ordinary CI repository (ciOrdinaryRepo). Example: a parent's merged pull request read through
+// the fork (read_via acme/widgets) was main's row of acme/widgets.
+func mainMatches(row delivery.AttributedHead, scope string) bool {
+	return strings.EqualFold(ciOrdinaryRepo(row), scope)
 }
 
 func (c *ComparisonReader) noHeadBases(ctx context.Context, issueKey, unread string) comparison {
@@ -176,24 +185,24 @@ func (c *ComparisonReader) mergedInOrder(ctx context.Context, heads []delivery.A
 }
 
 // mergedInOrderAsMain is mergedInOrder for a read scoped to repository scope (none: mergedInOrder).
-// Main matched a scope by a row's own repository alone, and refreshed the merge times of those rows
-// only where it matched two or more. A row this read adds by its head's repository
-// (repositoryHeads), such as a closed parent's pull request whose head is the fork's commit, and a
-// row main matched alone, are ordered by the merge time the row holds or one this read already
-// refreshed, and are not refreshed here: where neither holds one, the rows are not in order. So
-// the read asks GitHub for no merge time main did not ask for.
+// Main matched a scope by the repository it named a row by (mainMatches), and refreshed the merge
+// times of those rows only where it matched two or more. A row this read adds by its head's
+// repository (repositoryHeads), such as a closed parent's pull request whose head is the fork's
+// commit, and a row main matched alone, are ordered by the merge time the row holds or one this read
+// already refreshed, and are not refreshed here: where neither holds one, the rows are not in order.
+// So the read asks GitHub for no merge time main did not ask for.
 func (c *ComparisonReader) mergedInOrderAsMain(ctx context.Context, heads []delivery.AttributedHead, scope string) bool {
 	if scope == "" || len(heads) < 2 {
 		return c.mergedInOrder(ctx, heads)
 	}
 	mainRows := 0
 	for _, head := range heads {
-		if strings.EqualFold(head.Repo, scope) {
+		if mainMatches(head, scope) {
 			mainRows++
 		}
 	}
 	for _, head := range heads {
-		if mainRows >= 2 && strings.EqualFold(head.Repo, scope) {
+		if mainRows >= 2 && mainMatches(head, scope) {
 			continue
 		}
 		row := head.MergeTime()

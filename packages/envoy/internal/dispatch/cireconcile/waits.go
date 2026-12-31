@@ -195,14 +195,3 @@ func (r *Reconciler) headUnrecorded(head unreadHead, now time.Time, marks bool) 
 func (r *Reconciler) headStamped(head unreadHead, now time.Time) {
 	remember(&r.headWaits, head.waitKey(), headWait{readAt: now, stamped: true, own: head.scopedKey == ""})
 }
-
-// forgetOwnWaits drops the waits of the row's own read at head that hold no failure, whichever
-// repository it listed, as main dropped the wait of the row whose record expired.
-func (r *Reconciler) forgetOwnWaits(head unreadHead) {
-	for key, wait := range r.headWaits {
-		if wait.own && key.repo == head.repo && key.number == head.number && key.sha == head.sha &&
-			wait.failures == 0 && wait.workflowFailures == 0 {
-			delete(r.headWaits, key)
-		}
-	}
-}

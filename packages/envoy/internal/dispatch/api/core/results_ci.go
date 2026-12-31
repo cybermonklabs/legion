@@ -1317,15 +1317,16 @@ func (set *ciHeadSet) add(row delivery.AttributedHead) {
 }
 
 // withNamedCommit adds every row at the named commit at to the set. Where a read scoped to scope
-// matches rows main did not (mainListings), a row main matched lists its repository only where main
-// listed it at that commit, as main took the rows at a named commit only where it had their order
-// (mainScopedListings); elsewhere the row is a subject head whose record is read as stored.
+// matches rows main did not (mainListings), a row main matched (mainMatches) lists its repository
+// only where main listed it at that commit, as main took the rows at a named commit only where it
+// had their order (mainScopedListings); elsewhere the row is a subject head whose record is read as
+// stored.
 func (set ciHeadSet) withNamedCommit(attributed []delivery.AttributedHead, at, scope string) ciHeadSet {
 	for _, row := range attributed {
 		if row.HeadSHA != at {
 			continue
 		}
-		if head := row.Newest(); set.mainListings != nil && strings.EqualFold(row.Repo, scope) &&
+		if head := row.Newest(); set.mainListings != nil && mainMatches(row, scope) &&
 			!set.mainListings.lists(ciHeadKeyOf(head.CommitRepo(), head.HeadSHA), ciOrdinaryRepo(row)) {
 			set.heads = withCIHead(set.heads, head)
 			continue

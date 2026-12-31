@@ -775,3 +775,73 @@ func TestACIReconcileKeepsAForkReadsWaitWhenTheOwnReadMovesToTheParent(t *testin
 		t.Errorf("the branch kept records %v, want both", records)
 	}
 }
+
+// When a row's CI record expires, the pass drops the wait of the row's own read that holds no
+// failure, as main dropped the wait of the row whose record expired (leaveExpired): the wait of the
+// repository the own read lists now, read_via for a whole read through it, else the row's ordinary
+// CI record repository. A wait of the repository of main's other row stays. Each case seeds a due
+// row of an installed parent's pull request whose head is the fork's commit, plants the wait a read
+// that left no record leaves (headUnrecorded), and leaves the row unread:
+//   - the CI repair names the fork alone (only_fork): the own read lists the fork, main's fork-keyed
+//     row, so the fork's wait goes;
+//   - only_fork has ended: the own read lists the parent, main's parent-keyed row, so the parent's
+//     wait goes and the fork's, the wait of main's fork-keyed row, stays;
+//   - a whole read through read_via: the own read lists the fork, on main's one row, so the fork's
+//     wait goes.
+//
+// Mutants: every wait of the row's own reads goes (forgetOwnWaits, f63ed7f7), which drops the fork's
+// wait after only_fork ended; only the wait of the row's ordinary record repository goes
+// (head.waitKey()), which keeps the wait of the whole read through read_via.
+func TestAnExpiredCIRecordDropsTheWaitOfTheRepositoryTheOwnReadLists(t *testing.T) {
+	t.Parallel()
+	const parent, number = "acme-upstream/widgets", 22425
+	sha := fmt.Sprintf("%040x", number)
+	fork := strings.ToLower(gitHubRepository)
+	forkRepair := func(onlyFork bool) string {
+		return fmt.Sprintf(`update pull_request_heads set head_repo = $3, head_repo_id = $4, pull_request_id = $2,
+			ci_fork_repair = jsonb_build_object('repo', lower($3), 'spelling', $3::text, 'sha', head_sha, 'pull_id', $2::bigint, 'only_fork', %t)
+			where repo = $1 and number = $2`, onlyFork)
+	}
+	for _, row := range []struct {
+		name          string
+		setup         string
+		dropped, kept string
+	}{
+		{name: "the CI repair names the fork alone", setup: forkRepair(true), dropped: fork},
+		{name: "only_fork has ended", setup: forkRepair(false), dropped: "acme-upstream/widgets", kept: fork},
+		{
+			name: "a whole read through read_via",
+			setup: `update pull_request_heads set head_repo = $3, head_repo_id = $4, read_via = $3, ci_read_whole_sha = head_sha
+				where repo = $1 and number = $2`,
+			dropped: fork,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			h.seedHead(parent, number, sha, "open", h.databaseTime(time.Hour))
+			h.exec(row.setup, parent, number, gitHubRepository, repositoryID)
+			h.exec(`update pull_request_heads set ci_read_sha = head_sha, ci_record_expires_at = now() - interval '1 minute'
+				where repo = $1 and number = $2`, parent, number)
+			keyOf := func(read string) waitKey { return waitKey{repo: parent, number: number, sha: sha, read: read} }
+			for _, read := range []string{row.dropped, row.kept} {
+				if read != "" {
+					remember(&h.reconciler.headWaits, keyOf(read), headWait{unrecorded: 1, readAt: h.ciClock.Now(), own: true})
+				}
+			}
+			due, err := h.reconciler.dueHeads(h.ctx, 10)
+			if err != nil || len(due) != 1 || due[0].repo != parent || due[0].number != number {
+				t.Fatalf("control: the due heads are %+v (%v), want %s#%d alone", due, err, parent, number)
+			}
+			if _, ok := h.reconciler.leaveExpired(h.ctx, due[0]); !ok {
+				t.Fatalf("control: the pass did not leave %s#%d unread", parent, number)
+			}
+			if _, held := h.reconciler.headWaits[keyOf(row.dropped)]; held {
+				t.Errorf("the wait of %s's read stayed, which main dropped with the row whose record expired", row.dropped)
+			}
+			if _, held := h.reconciler.headWaits[keyOf(row.kept)]; row.kept != "" && !held {
+				t.Errorf("the wait of %s's read went, which main kept on its fork-keyed row", row.kept)
+			}
+		})
+	}
+}
