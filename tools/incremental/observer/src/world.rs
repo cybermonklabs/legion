@@ -867,6 +867,10 @@ impl World {
     /// Waits for an earlier call of the unit that meets this one at this path ([`order`]). Says whether it did. Then the path can lead
     /// elsewhere, and another call can be the next to wait for.
     fn waits_for_earlier(&self, tid: i32, path: &[u8]) -> bool {
+        // Planted: no call waits for an earlier one.
+        if !path.is_empty() {
+            return false;
+        }
         let Some((mut earlier, changes)) = order::earlier() else { return false };
         let mut state = self.state();
         // Said first, so that a call of another unit does not wait here to hear it.
