@@ -83,6 +83,7 @@ func SameGitHubEvidence(a, b *GitHubReadiness) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
+	a, b = a.OnLastConflict(), b.OnLastConflict()
 	x, err := json.Marshal(a.withoutReadTimes())
 	if err != nil {
 		return false

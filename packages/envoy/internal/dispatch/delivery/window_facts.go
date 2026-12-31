@@ -663,7 +663,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			return p, nil
 		}
 		f.HeadSHA = *factsHead
-		if lastAnswerCounts {
+		if lastAnswerCounts || f.HeadSHA != "" {
 			f.GitHubReadiness = f.GitHubReadiness.OnLastConflict()
 		}
 		for _, fact := range f.Unread {
