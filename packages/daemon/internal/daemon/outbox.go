@@ -2347,7 +2347,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			if err != nil {
 				return err
 			}
-			next.CreatedAt = row.CreatedAt
 			return &finishedWith{successor: next, freshID: true}
 		}
 	}
