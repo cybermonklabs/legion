@@ -962,13 +962,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		write := target
 		if len(reanchors) > 0 {
-			scratch := newDocumentCopy()
-			scratchFragment := scratch.GetXmlFragment(fragmentName)
-			if err := scratch.TransactE(func(txn *crdt.Transaction) error {
-				if err := writeJudged(txn, scratchFragment, target); err != nil {
-					return err
-				}
-				writer := pmdoc.NewMarkWriter(scratchFragment)
+			if write, err = markedOnScratch(target, func(txn *crdt.Transaction, writer *pmdoc.MarkWriter) error {
 				for _, reanchor := range reanchors {
 					mark := pmdoc.Mark{Type: reanchor.mark.markType, Attrs: reanchor.attrs}
 					refused := writer.Mark(txn, reanchor.place, mark)
@@ -977,9 +971,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 					}
 					return reanchorError(reanchor.mark, refused)
 				}
-				var err error
-				write, err = pmdoc.ReadInTransaction(txn, scratchFragment)
-				return err
+				return nil
 			}); err != nil {
 				return err
 			}
@@ -1012,6 +1004,24 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	ledger.wroteReadBack(artifactID, read)
 	ledger.wroteWholeText(artifactID, whole)
 	return Stored{Markdown: canonical, Tree: written.tree}, nil
+}
+
+func markedOnScratch(target *pmdoc.Node, mark func(txn *crdt.Transaction, writer *pmdoc.MarkWriter) error) (*pmdoc.Node, error) {
+	scratch := newDocumentCopy()
+	fragment := scratch.GetXmlFragment(fragmentName)
+	var marked *pmdoc.Node
+	err := scratch.TransactE(func(txn *crdt.Transaction) error {
+		if err := writeJudged(txn, fragment, target); err != nil {
+			return err
+		}
+		if err := mark(txn, pmdoc.NewMarkWriter(fragment)); err != nil {
+			return err
+		}
+		var err error
+		marked, err = pmdoc.ReadInTransaction(txn, fragment)
+		return err
+	})
+	return marked, err
 }
 
 var anchorKinds = map[string]string{
@@ -1467,20 +1477,22 @@ func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string
 }
 
 func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
+	rendered, hasState, err := s.renderedRead(ctx, artifactID)
+	return rendered.markdown, rendered.offsets, hasState, err
+}
+
+func (s *Service) renderedRead(ctx context.Context, artifactID string) (rendered renderedDocument, hasState bool, err error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
 	case err != nil:
-		return "", nil, false, err
+		return renderedDocument{}, false, err
 	case read != nil:
-		return read.markdown, artifactBlockOffsets(read.blocks), true, nil
+		return renderedDocument{markdown: read.markdown, offsets: artifactBlockOffsets(read.blocks), unnamed: read.unnamed}, true, nil
 	case tree == nil:
-		return "", nil, false, nil
+		return renderedDocument{}, false, nil
 	}
-	rendered, err := renderDocumentTree(tree)
-	if err != nil {
-		return "", nil, false, err
-	}
-	return rendered.markdown, rendered.offsets, true, nil
+	rendered, err = renderDocumentTree(tree)
+	return rendered, err == nil, err
 }
 
 func artifactBlockOffsets(blocks []model.ArtifactBlock) []pmdoc.BlockOffset {
@@ -1594,6 +1606,7 @@ type renderedDocument struct {
 	markdown string
 	offsets  []pmdoc.BlockOffset
 	blocks   []model.ArtifactBlock
+	unnamed  bool
 	token    string
 	tokenErr error
 }
@@ -1639,7 +1652,8 @@ func assembleRenderedBlocks(tree pmdoc.ValidDocument, rows map[string][]pmdoc.Ta
 		}
 		blocks[index].Table = table
 	}
-	return renderedDocument{markdown: markdown, offsets: offsets, blocks: blocks, token: tokens.document, tokenErr: tokens.documentErr}, nil
+	return renderedDocument{markdown: markdown, offsets: offsets, blocks: blocks, unnamed: pmdoc.BlockIDRepairCount(tree.Node()) > 0,
+		token: tokens.document, tokenErr: tokens.documentErr}, nil
 }
 
 func blockTable(rows []pmdoc.TableRow) *model.BlockTable {
