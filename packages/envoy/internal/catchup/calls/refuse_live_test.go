@@ -178,18 +178,7 @@ func TestARefusalReadsNothingItNeedNotRead(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, native.SessionRefuseStatusNotHere, status, "the number is another session's copy")
 
-	ofProject := func(project string) uint64 {
-		t.Helper()
-		subject := contracts.DispatchIssueSubject(project, project+"-1", "issue.updated")
-		envelope, err := json.Marshal(contracts.Envelope{
-			EventID: "event-1", Source: "dispatch", SourceEventID: "s-1", Topic: subject, DedupeKey: "key-1", IssuedAt: 1, PayloadSummary: "an issue", TraceID: "trace-1",
-			Payload: `{"type":"issue.updated","issue_key":"` + project + `-1","actor":{"kind":"user","id":"alice"},"payload":{}}`,
-			Sender:  &contracts.EnvelopeSender{SessionID: sentFrom},
-		})
-		require.NoError(t, err)
-		return s.holdsOf(session, subject, project, string(envelope), nil).Seq
-	}
-	hidden, shown := ofProject("BETA"), ofProject("ALPHA")
+	hidden, shown := s.holdsEvent(session, "BETA").Seq, s.holdsEvent(session, "ALPHA").Seq
 	wider := fullScope
 	wider.Projects = []string{"ALPHA", "BETA"}
 	status, err = refuses(wider, hidden, true)
@@ -213,39 +202,32 @@ func TestARefusalReadsNothingItNeedNotRead(t *testing.T) {
 	require.Equal(t, Refused{Code: native.SessionCallRefusalOtherMailbox, MailboxID: mailIdentity}, *refused)
 }
 
-func TestARefusalGoesByTheProjectsOfItsAnswer(t *testing.T) {
+func TestARefusalGoesByTheListOfItsAnswer(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)
 	const session = "ses_a"
 	s.listsPrivate()
-	s.hasTheChannel("ALPHA")
 	s.signIn(session, ownTopic)
-	inTheChannel := func() uint64 {
-		return s.holdsOf(session, channelTopic, "", envelopeOn(channelTopic, sentFrom), nil).Seq
-	}
-	open, hidden := inTheChannel(), inTheChannel()
+	open, waits := s.holdsEvent(session, "ALPHA").Seq, s.holdsEvent(session, "ALPHA").Seq
 	status, err := s.refusalOf(s.replica, session, fullScope, session, open)
 	require.NoError(t, err)
-	require.Equal(t, native.SessionRefuseStatusRefused, status, "the channel is of the session's own project")
+	require.Equal(t, native.SessionRefuseStatusRefused, status, "an event of the session's own project")
 	told, refused := s.letters(), s.refused(session)
 
 	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], valueRead+native.MailboxStream)
 	slow := s.equips(s.startReplica(relay.URL()))
 	release, ctx := make(chan struct{}), s.context()
 	relay.HoldNext(release)
-	type answer struct {
-		status string
-		err    error
-	}
-	answers := make(chan answer, 1)
+	answers := make(chan error, 1)
 	go func() {
-		status, err := s.refusalWithin(ctx, slow, session, fullScope, session, hidden)
-		answers <- answer{status, err}
+		_, err := s.refusalWithin(ctx, slow, session, fullScope, session, waits)
+		answers <- err
 	}()
 	testwait.Until(t, "the get of the copy", func() (int, bool) { return relay.Sent(), relay.Sent() != 0 })
-	s.hasTheChannel("SECRET")
+	s.unfinishesList()
 	close(release)
-	require.Equal(t, answer{status: native.SessionRefuseStatusNotHere}, testwait.Receive(t, "the refusal", answers))
+	var again *lists.TryAgain
+	require.ErrorAs(t, testwait.Receive(t, "the refusal", answers), &again)
 	require.Equal(t, told, s.letters(), "nobody is told")
 	require.Equal(t, refused, s.refused(session))
 }

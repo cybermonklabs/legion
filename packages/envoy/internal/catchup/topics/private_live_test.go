@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/privatelist"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -76,7 +75,7 @@ func (h hub) awaits(private *Private, conn *nats.Conn, clock *clocktest.Fake, wa
 		clock.Advance(time.Second)
 	}
 	testwait.Until(h.t, what, func() (visible.PrivateList, bool) {
-		got := private.List(ctx, conn).PrivateList
+		got := private.List(ctx, conn)
 		return got, got.State == want.State && slices.Equal(got.Projects, want.Projects)
 	})
 }
@@ -92,19 +91,18 @@ func TestEachConnectionGoesByItsOwnReading(t *testing.T) {
 	h.finishList()
 	private := NewPrivate(newClock(), slog.New(slog.DiscardHandler))
 	first, second := h.connect(), h.connect()
-	list := func(conn *nats.Conn) privatelist.List { return private.List(testnats.Context(t), conn) }
+	list := func(conn *nats.Conn) visible.PrivateList { return private.List(testnats.Context(t), conn) }
 	t.Cleanup(private.Follow(first))
-	require.Equal(t, whole("AA"), list(first).PrivateList)
-	require.Equal(t, map[string][]string{"AA": nil}, list(first).Channels)
-	require.Equal(t, privatelist.List{}, list(second), "nobody follows it")
+	require.Equal(t, whole("AA"), list(first))
+	require.Equal(t, visible.PrivateList{}, list(second), "nobody follows it")
 
 	h.hide("BB")
 	stop := private.Follow(second)
-	require.Equal(t, whole("AA", "BB"), list(second).PrivateList)
-	require.Equal(t, whole("AA"), list(first).PrivateList, "no second has passed here")
+	require.Equal(t, whole("AA", "BB"), list(second))
+	require.Equal(t, whole("AA"), list(first), "no second has passed here")
 	stop()
-	require.Equal(t, privatelist.List{}, list(second), "nobody follows it any more")
-	require.Equal(t, whole("AA"), list(first).PrivateList)
+	require.Equal(t, visible.PrivateList{}, list(second), "nobody follows it any more")
+	require.Equal(t, whole("AA"), list(first))
 }
 
 func TestAMessageWrittenThreeSecondsAfterTheKeyIsJudgedByIt(t *testing.T) {
@@ -115,7 +113,7 @@ func TestAMessageWrittenThreeSecondsAfterTheKeyIsJudgedByIt(t *testing.T) {
 	private := NewPrivate(clock, slog.New(slog.DiscardHandler))
 	t.Cleanup(private.Follow(conn))
 	verdict := func() string {
-		return outcome(judged(t, every, private.List(testnats.Context(t), conn).PrivateList, "notifications.dispatch.issue.SECRET.>"))
+		return outcome(judged(t, every, private.List(testnats.Context(t), conn), "notifications.dispatch.issue.SECRET.>"))
 	}
 	require.Equal(t, "followed", verdict(), "a message from before the key")
 	h.hide("SECRET")
@@ -132,10 +130,8 @@ func TestAKeyWrittenByHandIsLogged(t *testing.T) {
 	t.Cleanup(private.Follow(conn))
 	h.awaits(private, conn, clock, partial, "Dispatch has not written the list yet")
 	require.Empty(t, logs.String())
-	byHand := func(subject, value string, names ...string) {
+	awaitLine := func(names ...string) {
 		t.Helper()
-		_, err := kvpublish.Put(testnats.Context(t), h.admin, subject, []byte(value))
-		require.NoError(t, err)
 		clock.AwaitArmedAt(t, "the next question", clock.Now().Add(time.Second))
 		clock.Advance(time.Second)
 		testwait.Until(t, "the line", func() (string, bool) {
@@ -144,9 +140,13 @@ func TestAKeyWrittenByHandIsLogged(t *testing.T) {
 			return logs.String(), !slices.ContainsFunc(names, func(name string) bool { return !strings.Contains(newest, "the key "+name+": ") })
 		})
 	}
-	byHand(syncedSubject, "2026-12-30T00:00:00Z", "synced")
-	byHand(privateSubjects+"BB", "no entry", "synced", "BB")
-	require.NotContains(t, logs.String(), "no entry")
+	_, err := kvpublish.Put(testnats.Context(t), h.admin, syncedSubject, []byte("by hand"))
+	require.NoError(t, err)
+	awaitLine("synced")
+	h.hide("BB")
+	require.NoError(t, kvpublish.Remove(testnats.Context(t), h.admin, privateSubjects+"BB"))
+	awaitLine("synced", "BB")
+	require.NotContains(t, logs.String(), "by hand")
 	h.hide("BB")
 	h.finishList()
 	h.awaits(private, conn, clock, whole("AA", "BB"), "Dispatch has written the list")

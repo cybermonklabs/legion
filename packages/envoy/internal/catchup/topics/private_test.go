@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/privatelist"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 func TestAStoreThatDoesNotAnswerLeavesACallHalfItsTime(t *testing.T) {
@@ -27,7 +28,7 @@ func TestAStoreThatDoesNotAnswerLeavesACallHalfItsTime(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 		defer cancel()
 		asked := time.Now()
-		require.Equal(t, privatelist.List{}, private.List(ctx, conn))
+		require.Equal(t, visible.PrivateList{}, private.List(ctx, conn))
 		require.Equal(t, 2*time.Second, time.Since(asked))
 	})
 }
@@ -37,7 +38,7 @@ func TestAFaultOfTheListIsLoggedOnce(t *testing.T) {
 	logs := &logtest.Buffer{}
 	private := NewPrivate(clock.Real(), slog.New(slog.NewTextHandler(logs, nil)))
 	synced := fmt.Errorf("the key synced: %w", privatelist.ErrProvenance)
-	unknown := fmt.Errorf("the key AA: %w", privatelist.ErrUnknownValue)
+	deleted := fmt.Errorf("the key AA: %w", privatelist.ErrProvenance)
 	for i, step := range []struct {
 		ended error
 		lines int
@@ -51,15 +52,11 @@ func TestAFaultOfTheListIsLoggedOnce(t *testing.T) {
 		{synced, 1, nil},
 		{nil, 1, nil},
 		{synced, 2, []string{"synced"}},
-		{fmt.Errorf("the key AA: %w", privatelist.ErrProvenance), 3, []string{"AA"}},
-		{unknown, 4, []string{"AA"}},
-		{unknown, 4, nil},
-		{errors.New("no answer"), 4, nil},
-		{unknown, 4, nil},
-		{errors.Join(synced, unknown), 5, []string{"synced", "AA"}},
-		{errors.Join(synced, unknown), 5, nil},
-		{nil, 5, nil},
-		{unknown, 6, []string{"AA"}},
+		{deleted, 3, []string{"AA"}},
+		{errors.Join(synced, deleted), 4, []string{"synced", "AA"}},
+		{errors.Join(synced, deleted), 4, nil},
+		{nil, 4, nil},
+		{deleted, 5, []string{"AA"}},
 	} {
 		private.ended(step.ended)
 		require.Equal(t, step.lines, strings.Count(logs.String(), "one of its keys is not as Dispatch writes it"), "after reading %d: %s", i, logs)

@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/internal/kvpublish"
-	"github.com/sjawhar/envoy/internal/privatelist"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -392,16 +391,23 @@ func (r *rig) listsPrivate(projects ...string) {
 	synced := "$KV." + bus.PrivateProjectsBucket + "." + bus.PrivateProjectsSyncedKey
 	_, err := kvpublish.Update(testnats.Context(r.t), r.admin, synced, []byte("2026-12-30T00:00:00Z"), testnats.LastSequence(r.t, r.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey))
 	require.NoError(r.t, err)
-	r.awaitPrivate("the list to be whole", func(list privatelist.List) bool {
+	r.awaitPrivate("the list to be whole", func(list visible.PrivateList) bool {
 		return list.State == visible.ListWhole && !slices.ContainsFunc(projects, func(project string) bool { return !slices.Contains(list.Projects, project) })
 	})
 }
 
-func (r *rig) awaitPrivate(what string, shows func(privatelist.List) bool) {
+func (r *rig) unfinishesList() {
+	r.t.Helper()
+	synced := "$KV." + bus.PrivateProjectsBucket + "." + bus.PrivateProjectsSyncedKey
+	require.NoError(r.t, kvpublish.Delete(testnats.Context(r.t), r.admin, synced, testnats.LastSequence(r.t, r.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)))
+	r.awaitPrivate("the list without synced", func(list visible.PrivateList) bool { return list.State == visible.ListPartial })
+}
+
+func (r *rig) awaitPrivate(what string, shows func(visible.PrivateList) bool) {
 	r.t.Helper()
 	ctx := testnats.Context(r.t)
 	for _, p := range r.replicas {
-		testwait.Until(r.t, what, func() (privatelist.List, bool) {
+		testwait.Until(r.t, what, func() (visible.PrivateList, bool) {
 			list := p.calls.settings.Private.List(ctx, p.conn)
 			if !shows(list) {
 				r.listClock.Advance(time.Second)

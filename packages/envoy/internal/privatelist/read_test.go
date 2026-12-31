@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/visible"
 )
 
@@ -23,7 +25,7 @@ const (
 	plainDelete = "NATS/1.0\r\nKV-Operation: DEL\r\n\r\n"
 )
 
-var partial = List{PrivateList: visible.PrivateList{State: visible.ListPartial}}
+var partial = visible.PrivateList{State: visible.ListPartial}
 
 type script struct {
 	t       *testing.T
@@ -45,10 +47,10 @@ func (s *script) RequestWithContext(context.Context, string, []byte) (*nats.Msg,
 	return &nats.Msg{Data: []byte(next)}, nil
 }
 
-func readScript(t *testing.T, answers ...string) (List, error) {
+func readScript(t *testing.T, answers ...string) (visible.PrivateList, error) {
 	t.Helper()
 	got, err := read(t.Context(), bus.JetStreamAPI{Requests: &script{t: t, answers: answers}}, time.Now, func(string, bus.StreamValue) {})
-	return got.List, err
+	return got.PrivateList, err
 }
 
 func state(t *testing.T, store string, last uint64, keys ...string) string {
@@ -117,7 +119,7 @@ func TestTheListIsWholeOnlyByWhatDispatchWrote(t *testing.T) {
 				require.Equal(t, partial, got)
 				return
 			}
-			require.Equal(t, visible.PrivateList{State: visible.ListWhole, Projects: row.projects}, got.PrivateList)
+			require.Equal(t, visible.PrivateList{State: visible.ListWhole, Projects: row.projects}, got)
 		})
 	}
 	for name, header := range map[string]string{
@@ -137,16 +139,14 @@ func TestAReadingNamesTheKeyOfEachFault(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		entries []entry
-		want    List
+		want    visible.PrivateList
 		faults  []error
 		keys    []string
 	}{
 		{"no_proof", []entry{{"OLD", plainDelete, ""}, {"PRJ", "", "123 committed"}, {"synced", conditional, ""}}, partial, []error{ErrProvenance}, []string{"OLD"}},
-		{"an_unknown_value", []entry{{"OLD", deleted, ""}, {"PRJ", "", "by hand"}, {"synced", conditional, ""}}, List{}, []error{ErrUnknownValue}, []string{"PRJ"}},
-		{"no_proof_and_an_unknown_value", []entry{{"OLD", plainDelete, ""}, {"PRJ", "", "by hand"}, {"synced", conditional, ""}}, partial, []error{ErrProvenance, ErrUnknownValue}, []string{"OLD", "PRJ"}},
-		{"no_synced_and_an_unknown_value", []entry{{"PRJ", "", "by hand"}}, partial, []error{ErrUnsynced, ErrUnknownValue}, []string{"PRJ"}},
+		{"no_synced", []entry{{"PRJ", "", "by hand"}}, partial, []error{ErrUnsynced}, nil},
 		{"no_synced_and_no_proof", []entry{{"OLD", plainDelete, ""}}, partial, []error{ErrUnsynced, ErrProvenance}, []string{"OLD"}},
-		{"two_of_each", []entry{{"NEW", "", "by hand"}, {"OLD", plainDelete, ""}, {"PRJ", "", "by hand"}, {"synced", "", "by hand"}}, partial, []error{ErrProvenance, ErrUnknownValue}, []string{"NEW", "OLD", "PRJ", "synced"}},
+		{"no_proof_of_two", []entry{{"OLD", plainDelete, ""}, {"PRJ", "", "by hand"}, {"synced", "", "by hand"}}, partial, []error{ErrProvenance}, []string{"OLD", "synced"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -157,7 +157,7 @@ func TestAReadingNamesTheKeyOfEachFault(t *testing.T) {
 			}
 			got, err := readScript(t, append([]string{state(t, "private-a", 9, keys...)}, values...)...)
 			require.Equal(t, row.want, got)
-			for _, fault := range []error{ErrProvenance, ErrUnknownValue, ErrUnsynced} {
+			for _, fault := range []error{ErrProvenance, ErrUnsynced} {
 				require.Equal(t, slices.Contains(row.faults, fault), errors.Is(err, fault), "%v in %v", fault, err)
 			}
 			for _, key := range keys {
@@ -172,7 +172,7 @@ func TestAProjectPurgedDuringTheReadingLeavesNoShortList(t *testing.T) {
 	got, err := readScript(t, state(t, "private-a", 9, "PRJ", "synced"), noMessage, state(t, "private-a", 9),
 		stored(t, "synced", 8, conditional, ""), state(t, "private-a", 9))
 	require.ErrorContains(t, err, prefix+"PRJ")
-	require.Equal(t, List{}, got)
+	require.Equal(t, visible.PrivateList{}, got)
 }
 
 func byFollower(t *testing.T, answer string) string {
@@ -217,39 +217,40 @@ func TestAReadingEndsAtTheLeaderThatItBeganWith(t *testing.T) {
 				require.Equal(t, []string{"PRJ"}, got.Projects)
 				return
 			}
-			require.Equal(t, List{}, got)
+			require.Equal(t, visible.PrivateList{}, got)
 		})
 	}
 }
 
-func TestPrivateProjectsUseTheCanonicalPrivacyEntry(t *testing.T) {
-	for _, row := range []struct {
-		name  string
-		value string
-		valid bool
-	}{
-		{"preparing", "123 preparing", true},
-		{"committed", "124 committed", true},
-		{"unknown_channels", "125 preparing", true},
-		{"empty_channels", "126 committed []", true},
-		{"channels", `127 preparing ["C0123456789"]`, true},
-		{"literal_private", "private", false},
-		{"cancelled", "128 cancelled", false},
-		{"zero_revision", "0 preparing", false},
-		{"null_channels", "129 preparing null", false},
-		{"malformed_channels", "130 committed [3]", false},
+func TestEachKeyIsAPrivateProjectWhateverItsValueSays(t *testing.T) {
+	t.Parallel()
+	reader := visible.Reader{Session: "ses_a", Projects: []string{"INFRA"}, RightsKnown: true, Member: visible.FullMember, ScopeOpensMail: true}
+	eventOf := func(project string) visible.Copy {
+		subject := contracts.DispatchIssueSubject(project, project+"-1", "issue.updated")
+		envelope, err := json.Marshal(map[string]string{
+			"topic": subject, "source": "dispatch",
+			"payload": `{"type":"issue.updated","issue_key":"` + project + `-1","actor":{"kind":"user","id":"alice"},"payload":{}}`,
+		})
+		require.NoError(t, err)
+		return visible.Copy{Subject: subject, Origin: subject, Text: frameprojects.Read(envelope), ProjectsKnown: true}
+	}
+	private, public := eventOf("PRJ"), eventOf("PUB")
+	for name, value := range map[string]string{
+		"preparing":     "123 preparing",
+		"committed":     "124 committed",
+		"unknown_word":  "x",
+		"zero_revision": "0 committed",
+		"channels":      `124 committed ["C0123456789"]`,
+		"nothing":       "",
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			got, err := readScript(t, state(t, "private-a", 9, "PRJ", "synced"), stored(t, "PRJ", 7, "", row.value),
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := readScript(t, state(t, "private-a", 9, "PRJ", "synced"), stored(t, "PRJ", 7, "", value),
 				stored(t, "synced", 8, conditional, ""), state(t, "private-a", 9))
-			if !row.valid {
-				require.ErrorIs(t, err, ErrUnknownValue)
-				require.ErrorContains(t, err, "the key PRJ")
-				require.Equal(t, List{}, got)
-				return
-			}
 			require.NoError(t, err)
-			require.Equal(t, []string{"PRJ"}, got.Projects)
+			require.Equal(t, whole("PRJ"), got)
+			require.Equal(t, visible.Withheld, visible.Judge(reader, got, private).Answer)
+			require.Equal(t, visible.Whole, visible.Judge(reader, got, public).Answer, "a message of another public project")
 		})
 	}
 }

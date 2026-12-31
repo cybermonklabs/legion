@@ -1,0 +1,18 @@
+# nats-privatelist-unknown-value-makes-the-list-unread: one key whose value has an unknown form makes the whole list unread, so the mail of every other public project waits.
+# package: ./internal/privatelist/
+# must fail: TestEachKeyIsAPrivateProjectWhateverItsValueSays/unknown_word
+# must fail: TestEachKeyIsAPrivateProjectWhateverItsValueSays/zero_revision
+# must fail: TestEachKeyIsAPrivateProjectWhateverItsValueSays/channels
+# must fail: TestEachKeyIsAPrivateProjectWhateverItsValueSays/nothing
+--- a/packages/envoy/internal/privatelist/read.go
++++ b/packages/envoy/internal/privatelist/read.go
+@@ -71,6 +71,9 @@
+ 			synced = synced || !value.Marker
+ 			continue
+ 		}
++		if revision, state, _ := strings.Cut(string(value.Data), " "); revision == "0" || state != "preparing" && state != "committed" {
++			return got, fmt.Errorf("the key %s: an unknown value", key)
++		}
+ 		whole.Projects = append(whole.Projects, key)
+ 	}
+ 	if !synced {

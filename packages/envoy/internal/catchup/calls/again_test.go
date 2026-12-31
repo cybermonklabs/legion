@@ -122,8 +122,8 @@ func TestMailGivenAgainFillsOnlyWhatIsLeft(t *testing.T) {
 		t.Parallel()
 		for _, silent := range []bool{false, true} {
 			p := newPage(t)
-			p.private.State = visible.ListUnread
-			p.holds(directTo(replacer, 1, 0), slackAt(2, 1), directTo(replacer, 3, 2))
+			p.private.State = visible.ListPartial
+			p.holds(directTo(replacer, 1, 0), eventAt(2, 1), directTo(replacer, 3, 2))
 			if silent {
 				p.stands[2] = single{found: chains.NoAnswer}
 			}

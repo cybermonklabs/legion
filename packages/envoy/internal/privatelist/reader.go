@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 const (
@@ -49,10 +50,10 @@ type outcome struct {
 }
 
 // New makes a Reader that has no list until Run runs. ended hears how each reading of the whole list ended: nil for a
-// whole list, ErrUnsynced or ErrProvenance for a partial one, and another error for none, such as ErrUnknownValue. One
-// error holds all faults that the reading found, and the key of each. stored may be nil. It hears each entry of the list,
-// synced and deletes among them, once for each stream number and stored time, also where the list does not count. Its
-// Header is the stored header block, byte for byte. A reading waits for both, and no two calls of them overlap.
+// whole list, ErrUnsynced or ErrProvenance for a partial one, and another error for none. One error holds all faults that
+// the reading found, and the key of each. stored may be nil. It hears each entry of the list, synced and deletes among
+// them, once for each stream number and stored time, also where the list does not count. Its Header is the stored header
+// block, byte for byte. A reading waits for both, and no two calls of them overlap.
 func New(conn *nats.Conn, c clock.Clock, ended func(error), stored func(bus.StreamValue)) *Reader {
 	if stored == nil {
 		stored = func(bus.StreamValue) {}
@@ -83,10 +84,11 @@ func (r *Reader) Run(ctx context.Context) {
 	}
 }
 
-// Now returns the list that counts at this moment. It never waits. The list is unread while it is behind a change that the
-// leader has shown, and once the last question that the leader answered went out more than 60 seconds ago. It goes by the
-// larger age of two clocks: the monotonic one stands still while the machine sleeps, and the wall clock can be set back.
-func (r *Reader) Now() List {
+// Now returns the list that counts at this moment. It never waits. Each key is a private project, whatever its value says.
+// The list is unread while it is behind a change that the leader has shown, and once the last question that the leader
+// answered went out more than 60 seconds ago. It goes by the larger age of two clocks: the monotonic one stands still while
+// the machine sleeps, and the wall clock can be set back. All who judge by the list share it, so nobody may change it.
+func (r *Reader) Now() visible.PrivateList {
 	connection, now := r.connection(), r.clock.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -94,7 +96,7 @@ func (r *Reader) Now() List {
 }
 
 // Await is Now, but waits, until ctx ends, for the first reading of this connection to end.
-func (r *Reader) Await(ctx context.Context) List {
+func (r *Reader) Await(ctx context.Context) visible.PrivateList {
 	for {
 		connection, now := r.connection(), r.clock.Now()
 		r.mu.Lock()
@@ -106,18 +108,18 @@ func (r *Reader) Await(ctx context.Context) List {
 		select {
 		case <-next:
 		case <-ctx.Done():
-			return List{}
+			return visible.PrivateList{}
 		}
 	}
 }
 
 func (r *Reader) connection() uint64 { return r.conn.Stats().Reconnects + 1 }
 
-func (r *Reader) counting(connection uint64, now time.Time) List {
+func (r *Reader) counting(connection uint64, now time.Time) visible.PrivateList {
 	if r.last.connection != connection || r.last.version != r.shown.version || ranOut(r.shown.asked, now) {
-		return List{}
+		return visible.PrivateList{}
 	}
-	return r.last.List
+	return r.last.PrivateList
 }
 
 func ranOut(asked, now time.Time) bool {

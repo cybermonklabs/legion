@@ -344,7 +344,7 @@ func (m *mailCall) viewer(ctx context.Context, r *reading) (copies.Viewer, error
 		}
 	}
 	private := m.settings.Private.List(ctx, m.conn)
-	return copies.Viewer{Reader: reader, Private: private.PrivateList, Channels: private.Channels, MayFollow: m.settings.MayFollow}, nil
+	return copies.Viewer{Reader: reader, Private: private, MayFollow: m.settings.MayFollow}, nil
 }
 
 func (r *reading) namesOthersThan(reader visible.Reader) bool {

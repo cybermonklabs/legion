@@ -54,8 +54,9 @@ The four share one module, which pins their dependency versions, and one image; 
   After the 60 seconds it leads to a new reading, since a stream that was restored from a backup keeps its identity and has a lower number.
   A restored stream that has come back to the same number shows by the time of its last message.
   A lost and restored connection has no list until it has read the whole one.
-  The list counts as whole only if its key `synced` and each deletion carry the condition header that Dispatch's writes have, and each project has a value that can be read.
-  A list with several faults has the stricter state, which is unfinished and not unread, since an unread list still lets out the mail of a session's own projects.
+  The list counts as whole only if its key `synced` and each deletion carry the condition header that Dispatch's writes have.
+  Every other key is a private project, whatever its value says, so no value can make the list unread.
+  A list without that proof is unfinished and not unread, since an unread list still lets out the mail of a session's own projects.
 
 - The packages of the read service that keep the sessions' lists and give out their mail are cut by what each may know.
   `internal/catchup/mailrules` decides, and imports no store, connection or clock.

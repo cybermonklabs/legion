@@ -4,7 +4,7 @@
 # must fail: TestAReadingEndsAtTheLeaderThatItBeganWith/the_same_number_at_another_time
 --- a/packages/envoy/internal/privatelist/read.go
 +++ b/packages/envoy/internal/privatelist/read.go
-@@ -108,7 +108,7 @@
+@@ -89,7 +89,7 @@
  		return reading{}, bus.ErrStreamIdentityChanged
  	case settled.State.LastSeq < last:
  		return reading{}, bus.ErrStreamWentBack
@@ -12,4 +12,4 @@
 +	case settled.State.LastSeq < got.last:
  		return reading{}, errors.New("privatelist: the list changed during the reading")
  	}
- 	got.List = whole
+ 	got.PrivateList = whole

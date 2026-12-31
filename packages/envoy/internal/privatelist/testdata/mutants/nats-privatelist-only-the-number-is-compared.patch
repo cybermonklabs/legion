@@ -5,12 +5,12 @@
 # must fail: TestAReadingCountsOnlyForWhatTheLeaderShowsAtItsEnd/the_same_number_at_another_time
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -114,7 +114,7 @@
+@@ -116,7 +116,7 @@
  func (r *Reader) connection() uint64 { return r.conn.Stats().Reconnects + 1 }
  
- func (r *Reader) counting(connection uint64, now time.Time) List {
+ func (r *Reader) counting(connection uint64, now time.Time) visible.PrivateList {
 -	if r.last.connection != connection || r.last.version != r.shown.version || ranOut(r.shown.asked, now) {
 +	if r.last.connection != connection || r.last.last != r.shown.last || ranOut(r.shown.asked, now) {
- 		return List{}
+ 		return visible.PrivateList{}
  	}
- 	return r.last.List
+ 	return r.last.PrivateList

@@ -3,12 +3,12 @@
 # must fail: TestARestoredConnectionHasNoListUntilItHasReadIt
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -111,7 +111,7 @@
+@@ -113,7 +113,7 @@
  	}
  }
  
 -func (r *Reader) connection() uint64 { return r.conn.Stats().Reconnects + 1 }
 +func (r *Reader) connection() uint64 { return min(r.conn.Stats().Reconnects, 0) + 1 }
  
- func (r *Reader) counting(connection uint64, now time.Time) List {
+ func (r *Reader) counting(connection uint64, now time.Time) visible.PrivateList {
  	if r.last.connection != connection || r.last.version != r.shown.version || ranOut(r.shown.asked, now) {

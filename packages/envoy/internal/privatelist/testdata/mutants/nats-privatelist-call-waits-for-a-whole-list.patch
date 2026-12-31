@@ -4,15 +4,7 @@
 # must fail: TestACallWaitsOnlyForTheFirstReadingOfItsConnection/no_store
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -11,6 +11,7 @@
- 
- 	"github.com/sjawhar/envoy/clock"
- 	"github.com/sjawhar/envoy/internal/bus"
-+	"github.com/sjawhar/envoy/internal/visible"
- )
- 
- const (
-@@ -100,7 +101,7 @@
+@@ -102,7 +102,7 @@
  		r.mu.Lock()
  		list, read, next := r.counting(connection, now), r.last.connection == connection, r.next
  		r.mu.Unlock()

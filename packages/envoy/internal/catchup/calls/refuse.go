@@ -187,7 +187,7 @@ func (c *refuseCall) visibility(ctx context.Context, own, at lists.State, entry 
 	}
 	private := c.settings.Private.List(ctx, c.conn)
 	return accessOf(copies.Judge(copies.Viewer{
-		Reader: reader, Private: private.PrivateList, Channels: private.Channels, Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
+		Reader: reader, Private: private, Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
 	}, entry)), nil
 }
 

@@ -17,9 +17,6 @@ import (
 type Viewer struct {
 	Reader  visible.Reader
 	Private visible.PrivateList
-	// Channels are the Slack channels of each private project. A project whose channels are not known stands in it with nil.
-	// Nothing names the channels of a public project.
-	Channels map[string][]string
 	// Move is the number of the session's newest move.
 	Move uint64
 	// MayFollow holds the patterns of what a program may follow, as in calls.Settings. It holds back no mail to the
@@ -34,7 +31,8 @@ type Judged struct {
 	Copy        native.SessionMailCopy
 }
 
-// Judge says what a page of v does with e now. A gap entry is no copy: it has no word here.
+// Judge says what a page of v does with e now. A gap entry is no copy: it has no word here. Nothing names the project of a
+// Slack channel, so a copy from Slack is one of no project.
 func Judge(v Viewer, e Entry) Judged {
 	out := native.SessionMailCopy{
 		Session: e.Session, Seq: e.Seq, Before: e.Header.MailboxBefore, LogID: e.Header.LogID, LogSeq: e.Header.LogSeq,
@@ -53,11 +51,10 @@ func Judge(v Viewer, e Entry) Judged {
 		return Judged{Disposition: "copy", Copy: out}
 	}
 
-	projects, known := projectsOf(v, e)
 	subject := e.Body.OriginSubject
 	verdict := visible.Judge(v.Reader, v.Private, visible.Copy{
 		Subject: subject, Origin: subject, Text: frameprojects.Read([]byte(e.Body.Body)),
-		Projects: projects, ProjectsKnown: known, TopicClosed: v.closes(subject),
+		Projects: projectsOf(e), ProjectsKnown: true, TopicClosed: v.closes(subject),
 	})
 	switch verdict.Answer {
 	case visible.Whole, visible.Cut:
@@ -87,28 +84,11 @@ func (v Viewer) closes(subject string) bool {
 	return !slices.ContainsFunc(v.MayFollow, func(pattern string) bool { return contracts.FilterCovers(pattern, subject) })
 }
 
-func projectsOf(v Viewer, e Entry) (projects []string, known bool) {
-	if e.Header.Kind == native.SessionMailCopyKindTooLarge && e.Body.OriginProject != "" {
-		projects = append(projects, e.Body.OriginProject)
+func projectsOf(e Entry) []string {
+	if e.Header.Kind != native.SessionMailCopyKindTooLarge || e.Body.OriginProject == "" {
+		return nil
 	}
-	event, slack := strings.CutPrefix(e.Body.OriginSubject, "notifications.slack.")
-	if !slack {
-		return projects, true
-	}
-	if v.Private.State != visible.ListWhole {
-		return projects, false
-	}
-	_, event, _ = strings.Cut(event, ".")
-	channel, _, _ := strings.Cut(event, ".")
-	known = true
-	for _, project := range v.Private.Projects {
-		channels := v.Channels[project]
-		known = known && channels != nil
-		if slices.Contains(channels, channel) {
-			projects = append(projects, project)
-		}
-	}
-	return projects, known
+	return []string{e.Body.OriginProject}
 }
 
 func without(text []byte, field string) []byte {

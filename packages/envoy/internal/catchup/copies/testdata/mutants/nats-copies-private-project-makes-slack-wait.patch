@@ -1,0 +1,23 @@
+# nats-copies-private-project-makes-slack-wait: the first private project, and a list that cannot be read, make each copy from Slack wait, and all mail behind it.
+# package: ./internal/catchup/copies/
+# must fail: TestACopyFromSlackIsOfNoProject/a_private_project
+# must fail: TestACopyFromSlackIsOfNoProject/a_private_project_and_a_thread
+# must fail: TestACopyFromSlackIsOfNoProject/a_private_project_and_a_text_that_was_too_large
+# must fail: TestACopyFromSlackIsOfNoProject/a_private_project_and_no_word_of_the_member
+# must fail: TestACopyFromSlackIsOfNoProject/a_private_project_and_a_full_member
+# must fail: TestACopyFromSlackIsOfNoProject/list_unread
+# must fail: TestACopyFromSlackIsOfNoProject/list_partial
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -52,9 +52,10 @@
+ 	}
+ 
+ 	subject := e.Body.OriginSubject
++	known := !strings.HasPrefix(subject, "notifications.slack.") || v.Private.State == visible.ListWhole && len(v.Private.Projects) == 0
+ 	verdict := visible.Judge(v.Reader, v.Private, visible.Copy{
+ 		Subject: subject, Origin: subject, Text: frameprojects.Read([]byte(e.Body.Body)),
+-		Projects: projectsOf(e), ProjectsKnown: true, TopicClosed: v.closes(subject),
++		Projects: projectsOf(e), ProjectsKnown: known, TopicClosed: v.closes(subject),
+ 	})
+ 	switch verdict.Answer {
+ 	case visible.Whole, visible.Cut:

@@ -85,7 +85,7 @@ func (f *follower) seconds(n int) {
 func (f *follower) awaitList(want visible.PrivateList, why string) {
 	f.t.Helper()
 	testwait.Until(f.t, why, func() (visible.PrivateList, bool) {
-		got := f.Now().PrivateList
+		got := f.Now()
 		return got, got.State == want.State && slices.Equal(got.Projects, want.Projects)
 	})
 }
@@ -130,12 +130,12 @@ func TestAChangeShowsWithinThreeSeconds(t *testing.T) {
 	h.hide("AA", "123 committed")
 	h.finishList()
 	f := h.follow(h.cluster.URL())
-	f.awaitList(whole("AA").PrivateList, "the first reading")
+	f.awaitList(whole("AA"), "the first reading")
 	h.hide("BB", "124 preparing")
 	f.seconds(3)
-	f.awaitList(whole("AA", "BB").PrivateList, "the change to show three seconds later")
+	f.awaitList(whole("AA", "BB"), "the change to show three seconds later")
 	f.stop()
-	require.Equal(t, List{}, f.Now(), "nobody asks any more")
+	require.Equal(t, visible.PrivateList{}, f.Now(), "nobody asks any more")
 }
 
 func TestALostAnswerHoldsUpNoLaterQuestion(t *testing.T) {
@@ -145,14 +145,14 @@ func TestALostAnswerHoldsUpNoLaterQuestion(t *testing.T) {
 	h.hide("AA", "123 committed")
 	h.finishList()
 	f := h.follow(h.cluster.URL())
-	f.awaitList(whole("AA").PrivateList, "the first reading")
+	f.awaitList(whole("AA"), "the first reading")
 	f.questions.silent.Store(true)
 	f.seconds(1)
 	testwait.Until(t, "a question to be lost", func() (int64, bool) { return f.questions.lost.Load(), f.questions.lost.Load() == 1 })
 	f.questions.silent.Store(false)
 	h.hide("BB", "124 preparing")
 	f.seconds(1)
-	f.awaitList(whole("AA", "BB").PrivateList, "the next question to show the change, while the lost one is open")
+	f.awaitList(whole("AA", "BB"), "the next question to show the change, while the lost one is open")
 }
 
 func TestALostValueEndsItsReadingAndTheNextQuestionBeginsAnother(t *testing.T) {
@@ -167,9 +167,9 @@ func TestALostValueEndsItsReadingAndTheNextQuestionBeginsAnother(t *testing.T) {
 	f := h.follow(relay.URL())
 	require.ErrorIs(t, testwait.Receive(t, "the reading that lost a value to end", f.endings), context.DeadlineExceeded)
 	require.Less(t, time.Since(began), bus.RequestTimeout, "the list is unread for as long")
-	require.Equal(t, List{}, f.Now())
+	require.Equal(t, visible.PrivateList{}, f.Now())
 	f.seconds(1)
-	f.awaitList(whole("AA").PrivateList, "the next reading")
+	f.awaitList(whole("AA"), "the next reading")
 }
 
 func TestAListCountsForAMinuteWithoutAnAnswer(t *testing.T) {
@@ -179,17 +179,17 @@ func TestAListCountsForAMinuteWithoutAnAnswer(t *testing.T) {
 	h.hide("AA", "123 committed")
 	h.finishList()
 	f := h.follow(h.cluster.URL())
-	f.awaitList(whole("AA").PrivateList, "the first reading")
+	f.awaitList(whole("AA"), "the first reading")
 	f.questions.silent.Store(true)
 	f.seconds(60)
 	testwait.Until(t, "sixty questions to be lost", func() (int64, bool) { return f.questions.lost.Load(), f.questions.lost.Load() == 60 })
-	require.Equal(t, whole("AA").PrivateList, f.Now().PrivateList, "a minute after the last answered question")
+	require.Equal(t, whole("AA"), f.Now(), "a minute after the last answered question")
 	f.clock.AwaitArmedAt(t, "the next question", f.clock.Now().Add(time.Second))
 	f.clock.Advance(time.Nanosecond)
-	require.Equal(t, List{}, f.Now(), "after more than a minute")
+	require.Equal(t, visible.PrivateList{}, f.Now(), "after more than a minute")
 	f.questions.silent.Store(false)
 	f.clock.Advance(time.Second)
-	f.awaitList(whole("AA").PrivateList, "the leader to answer again")
+	f.awaitList(whole("AA"), "the leader to answer again")
 }
 
 func TestAListBehindAShownChangeIsUnreadAtOnce(t *testing.T) {
@@ -221,7 +221,7 @@ func TestAListBehindAShownChangeIsUnreadAtOnce(t *testing.T) {
 			h.hide("BB", "124 preparing")
 			h.finishList()
 			f := h.follow(h.cluster.URL())
-			f.awaitList(whole("AA", "BB").PrivateList, "the first reading")
+			f.awaitList(whole("AA", "BB"), "the first reading")
 			f.values.silent.Store(true)
 			row.change(h)
 			f.seconds(1)
@@ -240,7 +240,7 @@ func TestARestoredListIsReadOnceTheLastReadingHasRunOut(t *testing.T) {
 	require.NoError(t, err)
 	h.hide("BB", "124 preparing")
 	f := h.follow(h.cluster.URL())
-	f.awaitList(whole("AA", "BB").PrivateList, "the first reading")
+	f.awaitList(whole("AA", "BB"), "the first reading")
 
 	h.restoreList(snapshot)
 	require.Equal(t, last, h.lastNumber())
@@ -251,9 +251,9 @@ func TestARestoredListIsReadOnceTheLastReadingHasRunOut(t *testing.T) {
 		answered := f.questions.answered.Load() - before
 		return answered, answered == 60
 	})
-	require.Equal(t, whole("AA", "BB").PrivateList, f.Now().PrivateList, "a lower number is no answer for a minute")
+	require.Equal(t, whole("AA", "BB"), f.Now(), "a lower number is no answer for a minute")
 	f.seconds(1)
-	f.awaitList(whole("AA").PrivateList, "the restored list to be read")
+	f.awaitList(whole("AA"), "the restored list to be read")
 	require.Zero(t, f.conn.Stats().Reconnects, "all of this on one connection")
 }
 
@@ -276,7 +276,7 @@ func TestARestoredListThatComesToTheSameNumberIsRead(t *testing.T) {
 			require.NoError(t, err)
 			last := h.hide("BB", "124 preparing")
 			f := h.follow(h.cluster.URL())
-			f.awaitList(whole("AA", "BB").PrivateList, "the first reading")
+			f.awaitList(whole("AA", "BB"), "the first reading")
 
 			h.restoreList(snapshot)
 			before := f.questions.answered.Load()
@@ -285,13 +285,13 @@ func TestARestoredListThatComesToTheSameNumberIsRead(t *testing.T) {
 				answered := f.questions.answered.Load() - before
 				return answered, answered == 1
 			})
-			require.Equal(t, whole("AA", "BB").PrivateList, f.Now().PrivateList, "a lower number is no answer yet")
+			require.Equal(t, whole("AA", "BB"), f.Now(), "a lower number is no answer yet")
 
 			for i, project := range row.after {
 				require.Equal(t, last+uint64(i), h.hide(project, "125 committed"))
 			}
 			f.seconds(3)
-			f.awaitList(whole(append([]string{"AA"}, row.after...)...).PrivateList, "what became private after the restore")
+			f.awaitList(whole(append([]string{"AA"}, row.after...)...), "what became private after the restore")
 			require.Zero(t, f.conn.Stats().Reconnects, "all of this on one connection")
 		})
 	}
@@ -305,15 +305,15 @@ func TestARestoredConnectionHasNoListUntilItHasReadIt(t *testing.T) {
 	h.finishList()
 	relay := testnats.StartUnansweredRelayOn(t, h.cluster.URLs()[0], "unused")
 	f := h.follow(relay.URL())
-	f.awaitList(whole("AA").PrivateList, "the first reading")
+	f.awaitList(whole("AA"), "the first reading")
 	relay.Drop()
 	testwait.Until(t, "the connection to stand again", func() (uint64, bool) {
 		reconnects := f.conn.Stats().Reconnects
 		return reconnects, reconnects > 0 && f.conn.IsConnected()
 	})
-	require.Equal(t, List{}, f.Now())
-	got := make(chan List, 1)
+	require.Equal(t, visible.PrivateList{}, f.Now())
+	got := make(chan visible.PrivateList, 1)
 	go func() { got <- f.Await(testnats.Context(t)) }()
 	f.seconds(1)
-	require.Equal(t, whole("AA").PrivateList, testwait.Receive(t, "the first reading of the new connection", got).PrivateList)
+	require.Equal(t, whole("AA"), testwait.Receive(t, "the first reading of the new connection", got))
 }

@@ -3,15 +3,7 @@
 # must fail: TestAReadingIsMadeAgainOnlyWhereThatCanHelp
 --- a/packages/envoy/internal/privatelist/reader.go
 +++ b/packages/envoy/internal/privatelist/reader.go
-@@ -11,6 +11,7 @@
- 
- 	"github.com/sjawhar/envoy/clock"
- 	"github.com/sjawhar/envoy/internal/bus"
-+	"github.com/sjawhar/envoy/internal/visible"
- )
- 
- const (
-@@ -144,7 +145,7 @@
+@@ -146,7 +146,7 @@
  	case at == version{}:
  		r.ends(outcome{connection: connection})
  		return false

@@ -58,8 +58,8 @@ func directTo(session string, seq, before uint64) copies.Entry {
 	return linkedOn(session, contracts.LegacyAgentSubject(session), seq, before)
 }
 
-func slackAt(seq, before uint64) copies.Entry {
-	return linkedOn(replacer, "notifications.slack.T1.C1.message", seq, before)
+func eventAt(seq, before uint64) copies.Entry {
+	return linkedOn(replacer, contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "issue.updated"), seq, before)
 }
 
 type paged struct {
@@ -335,8 +335,8 @@ func TestAPageHasMoreOrAWaitAndNeverBoth(t *testing.T) {
 	t.Run("a_copy_that_cannot_be_judged", func(t *testing.T) {
 		t.Parallel()
 		p := newPage(t)
-		p.private.State = visible.ListUnread
-		box := p.lists(replacer, recordAt(5), rowOn(5, 6, 7, 8), ofReplica(directTo(replacer, 6, 5), slackAt(7, 6), directTo(replacer, 8, 7)))
+		p.private.State = visible.ListPartial
+		box := p.lists(replacer, recordAt(5), rowOn(5, 6, 7, 8), ofReplica(directTo(replacer, 6, 5), eventAt(7, 6), directTo(replacer, 8, 7)))
 		page := p.reads()
 		require.Equal(t, []string{"ses_a 6"}, numbersOf(page))
 		require.Equal(t, uint64(6), page.Through[replacer].Seq)

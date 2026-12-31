@@ -7,8 +7,8 @@
  }
  
  func (p *Private) ended(err error) {
--	if err != nil && !errors.Is(err, privatelist.ErrProvenance) && !errors.Is(err, privatelist.ErrUnknownValue) {
-+	if !errors.Is(err, privatelist.ErrProvenance) && !errors.Is(err, privatelist.ErrUnknownValue) {
+-	if err != nil && !errors.Is(err, privatelist.ErrProvenance) {
++	if !errors.Is(err, privatelist.ErrProvenance) {
  		return
  	}
  	why := ""

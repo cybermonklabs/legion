@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/privatelist"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 // Private keeps the list of private projects of each storage connection that it follows.
@@ -24,8 +25,7 @@ type Private struct {
 }
 
 // NewPrivate follows no connection yet. Where the stored header of synced or of a delete does not show that Dispatch wrote it,
-// or nobody can read the value of a project, logger gets one line, and another only for another fault or after a whole list
-// in between.
+// logger gets one line, and another only for another fault or after a whole list in between.
 func NewPrivate(c clock.Clock, logger *slog.Logger) *Private {
 	return &Private{clock: c, logger: logger, readers: map[*nats.Conn]*privatelist.Reader{}}
 }
@@ -53,12 +53,12 @@ func (p *Private) Follow(conn *nats.Conn) (stop func()) {
 // of what it judges. It waits only while the first reading of a new connection is under way, and for at most half of the
 // time that ctx has left: a store that does not answer holds up only what needs the list, and not the whole call. The list
 // is unread for a connection that nobody follows.
-func (p *Private) List(ctx context.Context, conn *nats.Conn) privatelist.List {
+func (p *Private) List(ctx context.Context, conn *nats.Conn) visible.PrivateList {
 	p.mu.Lock()
 	reader := p.readers[conn]
 	p.mu.Unlock()
 	if reader == nil {
-		return privatelist.List{}
+		return visible.PrivateList{}
 	}
 	if deadline, limited := ctx.Deadline(); limited {
 		var cancel context.CancelFunc
@@ -69,7 +69,7 @@ func (p *Private) List(ctx context.Context, conn *nats.Conn) privatelist.List {
 }
 
 func (p *Private) ended(err error) {
-	if err != nil && !errors.Is(err, privatelist.ErrProvenance) && !errors.Is(err, privatelist.ErrUnknownValue) {
+	if err != nil && !errors.Is(err, privatelist.ErrProvenance) {
 		return
 	}
 	why := ""
