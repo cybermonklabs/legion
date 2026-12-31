@@ -34,7 +34,7 @@ func TestDocumentEditPreconditionRejectsStaleDocumentWithoutMutation(t *testing.
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Document precondition", "before")
 
 	stale := apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID)
-	writer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	writer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "before", "with": "writer"}},
 	}, "alice")
 	if writer.Code != http.StatusOK {
@@ -43,7 +43,7 @@ func TestDocumentEditPreconditionRejectsStaleDocumentWithoutMutation(t *testing.
 	current := apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID)
 	updatesBefore, versionsBefore, eventsBefore := apitest.DocumentMutationCounts(t, database, issue.PrimaryArtifactID)
 
-	rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":          []map[string]string{{"op": "replace", "find": "writer", "with": "late"}},
 		"precondition": map[string]string{"document": stale.Token},
 	}, "alice")
@@ -62,7 +62,7 @@ func TestDocumentEditPreconditionRejectsStaleDocumentWithoutMutation(t *testing.
 		t.Fatalf("rejected precondition mutated updates/versions/events: got %d/%d/%d, want %d/%d/%d", updatesAfter, versionsAfter, eventsAfter, updatesBefore, versionsBefore, eventsBefore)
 	}
 
-	fresh := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	fresh := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":          []map[string]string{{"op": "replace", "find": "writer", "with": "fresh"}},
 		"precondition": map[string]string{"document": current.Token},
 	}, "alice")
@@ -78,13 +78,13 @@ func TestDocumentEditPreconditionChecksEmptyBatch(t *testing.T) {
 	handler, database, _ := testserver.PreconditionTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Empty precondition", "before")
 	stale := apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID)
-	if changed := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	if changed := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
 	}, "alice"); changed.Code != http.StatusOK {
 		t.Fatalf("change document: status=%d body=%s", changed.Code, changed.Body.String())
 	}
 	updatesBefore, versionsBefore, eventsBefore := apitest.DocumentMutationCounts(t, database, issue.PrimaryArtifactID)
-	rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":          []any{},
 		"precondition": map[string]string{"document": stale.Token},
 	}, "alice")
@@ -96,7 +96,7 @@ func TestDocumentEditPreconditionChecksEmptyBatch(t *testing.T) {
 		t.Fatalf("stale empty precondition mutated updates/versions/events: got %d/%d/%d, want %d/%d/%d", updatesAfter, versionsAfter, eventsAfter, updatesBefore, versionsBefore, eventsBefore)
 	}
 	fresh := apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID)
-	accepted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	accepted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":          []any{},
 		"precondition": map[string]string{"document": fresh.Token},
 	}, "alice")
@@ -130,7 +130,7 @@ type documentEditResult struct {
 
 func guardedDocumentEdit(t *testing.T, handler http.Handler, artifactID, find, with, token string) documentEditResult {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops":          []map[string]string{{"op": "replace", "find": find, "with": with}},
 		"precondition": map[string]string{"document": token},
 	}, "alice")
@@ -181,14 +181,14 @@ func TestDocumentEditBlockPreconditionsAllowIndependentEdits(t *testing.T) {
 		t.Fatalf("blocks = %#v, want alpha and beta", blocks)
 	}
 
-	first := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	first := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":          []map[string]string{{"op": "replace", "find": "alpha", "with": "ALPHA"}},
 		"precondition": map[string]any{"blocks": []map[string]string{{"id": blocks[0].ID, "token": blocks[0].Token}}},
 	}, "alice")
 	if first.Code != http.StatusOK {
 		t.Fatalf("first independent edit: status=%d body=%s", first.Code, first.Body.String())
 	}
-	stale := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	stale := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":          []map[string]string{{"op": "replace", "find": "ALPHA", "with": "late"}},
 		"precondition": map[string]any{"blocks": []map[string]string{{"id": blocks[0].ID, "token": blocks[0].Token}}},
 	}, "alice")
@@ -199,7 +199,7 @@ func TestDocumentEditBlockPreconditionsAllowIndependentEdits(t *testing.T) {
 	if len(conflict.Mismatches) != 1 || conflict.Mismatches[0].Scope != "block" || conflict.Mismatches[0].BlockID != blocks[0].ID || conflict.Mismatches[0].Expected != blocks[0].Token || conflict.Mismatches[0].Current == nil || len(conflict.Current.Blocks) != 1 || conflict.Current.Blocks[0].ID != blocks[0].ID || conflict.Current.Blocks[0].Token != *conflict.Mismatches[0].Current {
 		t.Fatalf("stale block conflict = %#v", conflict)
 	}
-	second := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	second := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":          []map[string]string{{"op": "replace", "find": "beta", "with": "BETA"}},
 		"precondition": map[string]any{"blocks": []map[string]string{{"id": blocks[1].ID, "token": blocks[1].Token}}},
 	}, "alice")
@@ -219,14 +219,14 @@ func TestDocumentEditBlockPreconditionMustCoverEveryTouchedBlock(t *testing.T) {
 	if len(blocks) != 2 {
 		t.Fatalf("blocks = %#v, want guard and target", blocks)
 	}
-	writer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	writer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "old", "with": "changed"}},
 	}, "alice")
 	if writer.Code != http.StatusOK {
 		t.Fatalf("change target block: status=%d body=%s", writer.Code, writer.Body.String())
 	}
 
-	uncovered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	uncovered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":          []map[string]string{{"op": "replace", "find": "changed", "with": "late"}},
 		"precondition": map[string]any{"blocks": []map[string]string{{"id": blocks[0].ID, "token": blocks[0].Token}}},
 	}, "alice")
@@ -247,7 +247,7 @@ func TestDocumentEditContainerDeleteUsesItsOwnBlockToken(t *testing.T) {
 		t.Fatal("container document has no blocks")
 	}
 	parent := blocks[0]
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":          []map[string]string{{"op": "delete", "block": parent.ID}},
 		"precondition": map[string]any{"blocks": []map[string]string{{"id": parent.ID, "token": parent.Token}}},
 	}, "alice")
@@ -275,7 +275,7 @@ func TestDocumentPreconditionRejectsAnchorAddedAfterRead(t *testing.T) {
 		t.Fatalf("anchored block token = before %#v, after %#v; want a changed single block token", beforeBlocks, currentBlocks)
 	}
 
-	rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	rejected := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":          []map[string]string{{"op": "replace", "find": "brown", "with": "BROWN"}},
 		"precondition": map[string]string{"document": stale.Token},
 	}, "alice")
@@ -327,7 +327,7 @@ func TestDocumentEditPreconditionRejectsWriterAfterDurableAppendRace(t *testing.
 
 	conditionalDone := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		conditionalDone <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		conditionalDone <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops":          []map[string]string{{"op": "replace", "find": "writer", "with": "late"}},
 			"precondition": map[string]string{"document": stale.Token},
 		}, "alice")
@@ -367,7 +367,7 @@ func TestDocumentEditBlockPreconditionCoversAReplaceThatWritesBlocks(t *testing.
 				t.Fatalf("blocks = %#v, want guard and target", blocks)
 			}
 			target := blocks[1]
-			stale := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			stale := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops":          []map[string]string{{"op": "replace", "find": "target", "with": test.with}},
 				"precondition": map[string]any{"blocks": []map[string]string{{"id": target.ID, "token": "sha256:" + strings.Repeat("0", 64)}}},
 			}, "alice")
@@ -378,7 +378,7 @@ func TestDocumentEditBlockPreconditionCoversAReplaceThatWritesBlocks(t *testing.
 			if got := apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID); got.Markdown != "guard\n\ntarget\n" {
 				t.Fatalf("the refused edit left %q, want the document unchanged", got.Markdown)
 			}
-			applied := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			applied := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops":          []map[string]string{{"op": "replace", "find": "target", "with": test.with}},
 				"precondition": map[string]any{"blocks": []map[string]string{{"id": target.ID, "token": target.Token}}},
 			}, "alice")
@@ -401,7 +401,7 @@ func TestAMarkerDeleteGuardedOnItsParagraphAloneAfterANestedChangeIsRefusedThenS
 	deleteParent := map[string]string{"op": "delete", "find": "- Parent"}
 	parent := listedBlock(t, handler, artifact, "paragraph", "Parent")
 	nested := listedBlock(t, handler, artifact, "bullet_list", "- Child")
-	writer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+	writer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "Child", "with": "Child, changed by another writer"}},
 	}, "alice")
 	if writer.Code != http.StatusOK {
@@ -439,7 +439,7 @@ func TestAMarkerDeleteGuardedOnItsParagraphAloneAfterANestedListWasAddedIsRefuse
 	artifact := issue.PrimaryArtifactID
 	read := listedBlocks(t, handler, artifact)
 	parent := listedBlock(t, handler, artifact, "paragraph", "Parent")
-	writer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+	writer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "Parent", "with": "Parent\n\n- Child, added by another writer"}},
 	}, "alice")
 	if writer.Code != http.StatusOK {
@@ -538,7 +538,7 @@ func TestATextDeleteThatHoistsANestedListIsTakenUnderAGuardOnItsParagraph(t *tes
 			artifact := issue.PrimaryArtifactID
 			parent := listedBlock(t, handler, artifact, "paragraph", "Parent")
 			if test.change != "" {
-				writer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+				writer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
 					"ops": []map[string]string{{"op": "replace", "find": "Child", "with": test.change}},
 				}, "alice")
 				if writer.Code != http.StatusOK {
@@ -582,7 +582,7 @@ func blockGuardedEdit(t *testing.T, handler http.Handler, artifactID string, op 
 	for _, block := range guard {
 		blocks = append(blocks, map[string]string{"id": block.ID, "token": block.Token})
 	}
-	return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops":          []map[string]string{op},
 		"precondition": map[string]any{"blocks": blocks},
 	}, "alice")
@@ -623,7 +623,7 @@ func TestAMarkerDeleteIsGuardedOnTheWholeItemItRemoves(t *testing.T) {
 	parent := listedBlock(t, handler, artifact, "paragraph", "Parent")
 	nested := listedBlock(t, handler, artifact, "bullet_list", "- Child")
 
-	writer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+	writer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "Child", "with": "Child, changed by another writer"}},
 	}, "alice")
 	if writer.Code != http.StatusOK {
@@ -666,7 +666,7 @@ func TestADeleteThatRemovesATypedBlockIsRefusedUnlessItsGuardNamesItAsItStands(t
 	alpha := listedBlock(t, handler, artifact, "paragraph", "Alpha.")
 	lead := listedBlock(t, handler, artifact, "paragraph", "Lead")
 
-	writer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+	writer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
 		"ops": []map[string]string{
 			{"op": "replace", "find": "Beta.", "with": "Beta, changed by another writer."},
 			{"op": "replace", "find": "Delta.", "with": "Delta, changed by another writer."},

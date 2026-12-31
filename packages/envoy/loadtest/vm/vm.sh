@@ -10,7 +10,7 @@
 #   vm.sh up --config FILE [--run ID] [--loadgen PATH]
 #       Starts every container of the deployment by image digest, each on the machine the
 #       deployment file puts it on, with the CPU and memory limits of the specification below
-#       and nothing silently defaulted, gives NATS the buckets a listener copies before any
+#       and nothing silently defaulted, gives NATS the operator-managed buckets before any
 #       listener starts (nats_provision), installs loadgen and the stub embedder on the load
 #       machine, makes the database cloudsql.database names when the instance does not hold it
 #       yet, and waits until Dispatch answers /healthz. With no --run it makes the run
@@ -966,8 +966,8 @@ nats_provision() {
   # shellcheck disable=SC2016 # expanded by the NATS machine's sh
   on_vm "$vm" sh -c 'i=0; until "$1" -url "$2"; do i=$((i + 1)); [ "$i" -lt 60 ] || exit 1; sleep 1; done' \
     sh "$(remote_fixturebuckets)" "nats://127.0.0.1:$(port_of nats)" >/dev/null ||
-    die "fixturebuckets could not give NATS on the $vm VM the buckets a listener copies"
-  note "NATS on the $vm VM holds the buckets a listener copies (fixturebuckets)"
+    die "fixturebuckets could not give NATS on the $vm VM the operator-managed buckets"
+  note "NATS on the $vm VM holds the operator-managed buckets (fixturebuckets)"
 }
 
 

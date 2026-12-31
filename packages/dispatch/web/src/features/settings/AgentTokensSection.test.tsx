@@ -152,11 +152,85 @@ async function writeLabel(user: UserEvent, label: string): Promise<void> {
   await user.paste(label);
 }
 
-function scopeLabels(name: string): (string | null)[] {
-  return within(screen.getByRole("list", { name: `Scopes of ${name}` }))
-    .getAllByRole("listitem")
+function scopeLabels(name: string, { hidden = false } = {}): (string | null)[] {
+  return within(screen.getByRole("list", { hidden, name: `Scopes of ${name}` }))
+    .getAllByRole("listitem", { hidden })
     .map((item) => item.textContent);
 }
+
+test("a revoke sent again after a lost answer and refused by a 404 draws its token as it was", async () => {
+  const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([token]);
+  const answers = [
+    new NetworkError("/api/v2/me/agent-tokens/token-1", new TypeError("Failed to fetch")),
+    new ApiError(404, { code: "TOKEN_NOT_FOUND", error: "no such token" }),
+  ];
+  const revoke = spyOn(api, "revokeAgentToken").mockImplementation(async (id, bounds) => {
+    bounds.sent?.({ method: "DELETE", path: `/api/v2/me/agent-tokens/${id}` });
+    throw answers.shift();
+  });
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AgentTokensSection />
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Revoke architect" }));
+    await waitFor(() => expect(revoke).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    expect(
+      await screen.findByText(`Not saved: Agent token ${token.id} revoked — no such token`)
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Revoke architect" })).toBeInTheDocument();
+  } finally {
+    cleanup();
+    queryClient.clear();
+    listAgentTokens.mockRestore();
+    revoke.mockRestore();
+    confirm.mockRestore();
+  }
+});
+
+test("a revoke whose answer was lost and whose repeat is answered KEY_COMMITTED ends its token and reads the list again", async () => {
+  const ended = { ...token, revoked_at: "2026-12-30T00:00:00Z" };
+  const madeSince = { ...token, id: "33333333-3333-3333-3333-333333333333", name: "builder" };
+  const listAgentTokens = spyOn(api, "listAgentTokens")
+    .mockResolvedValueOnce([token])
+    .mockResolvedValue([madeSince, ended]);
+  const answers = [
+    new NetworkError("/api/v2/me/agent-tokens/token-1", new TypeError("Failed to fetch")),
+    new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }),
+  ];
+  const revoke = spyOn(api, "revokeAgentToken").mockImplementation(async (id, bounds) => {
+    bounds.sent?.({ method: "DELETE", path: `/api/v2/me/agent-tokens/${id}` });
+    throw answers.shift();
+  });
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AgentTokensSection />
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Revoke architect" }));
+    await waitFor(() => expect(revoke).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+    expect(await screen.findByRole("button", { name: "Revoke builder" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ended tokens (1)" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Revoke architect" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Not (saved|confirmed)/)).not.toBeInTheDocument();
+    expect(new Set(revoke.mock.calls.map(([, bounds]) => bounds.key)).size).toBe(1);
+  } finally {
+    cleanup();
+    queryClient.clear();
+    listAgentTokens.mockRestore();
+    revoke.mockRestore();
+    confirm.mockRestore();
+  }
+});
 
 test("Settings exposes a new personal token once, copies it, and revokes an existing token", async () => {
   const user = userEvent.setup();
@@ -1683,6 +1757,33 @@ test("a limited member must select projects and the dialog sends them with its e
   }
 });
 
+test("a press on a project in New token's list, drawn outside the dialog, picks it and leaves the dialog open", async () => {
+  const user = userEvent.setup();
+  answerRequests(
+    http.get("/api/v2/me", () => Response.json(meAnswer(["person", "approve"], "restricted"))),
+    http.get("/api/v1/projects", () => Response.json([coreProject]))
+  );
+  const restore = renderSection();
+  try {
+    const dialog = await openNewToken(user);
+    await user.click(await within(dialog).findByRole("button", { name: "Projects for new token" }));
+    const option = await screen.findByRole("option", { name: "CORE" });
+    expect(dialog.contains(option), "the list was drawn inside the dialog").toBe(false);
+    await user.click(option);
+    expect(screen.getByRole("option", { name: "CORE" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("dialog", { name: "New token" })).toBe(dialog);
+    await user.keyboard("{Escape}");
+    const backdrop = [...document.querySelectorAll<HTMLElement>("body *")].find((element) =>
+      element.classList.contains("bg-backdrop/50")
+    );
+    expect(backdrop, "the dialog drew no backdrop").toBeDefined();
+    await user.click(backdrop as HTMLElement);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New token" })).toBeNull());
+  } finally {
+    restore();
+  }
+});
+
 test("a mint project refusal leaves the dialog open without offering to retry the same input", async () => {
   const user = userEvent.setup();
   const create = spyOn(api, "createAgentToken").mockRejectedValue(
@@ -2638,7 +2739,8 @@ test("a refused scope change says so in its Edit dialog and keeps the reader's b
     );
     expect(within(refusal).getByRole("button", { name: "Retry" })).toBeDefined();
     expect(box("Approve and control credentials", "architect")).toBeChecked();
-    expect(scopeLabels("architect")).toEqual(["Act as you"]);
+    expect(screen.queryByRole("list", { name: "Scopes of architect" })).toBeNull();
+    expect(scopeLabels("architect", { hidden: true })).toEqual(["Act as you"]);
   } finally {
     restore();
     setAgentTokenScopes.mockRestore();

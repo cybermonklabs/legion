@@ -38,7 +38,6 @@ var (
 	fixtureStreams = []natslayout.ContextStream{{Subject: "envoyctx.deliver.>"}}
 	fixtureReaders = []natslayout.Reader{
 		{Stream: "KV_envoy_presence", Durable: "fanout-presence-0"},
-		{Stream: "KV_envoy_session_positions", Durable: "fanout-positions-0"},
 	}
 )
 
@@ -64,6 +63,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 		switch p.Kind {
 		case natsgrant.KindDispatch:
 			grant = natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
+		case natsgrant.KindDispatchListener:
+			grant = natsgrant.FamilyDeny(natsgrant.DispatchListener(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 		case natsgrant.KindListener:
 			grant = natsgrant.FamilyDeny(natsgrant.Listener(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 		case natsgrant.KindWebhookListener:
@@ -110,6 +111,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.RoleService()
 		case natsgrant.KindRoleStorage:
 			grant = natsgrant.RoleStorage()
+		case natsgrant.KindSessionMove:
+			grant = natsgrant.SessionMove()
 		case natsgrant.KindClickHouse:
 			grant = natsgrant.ClickHouse()
 		case natsgrant.KindFanout:
@@ -727,6 +730,9 @@ func verifierRows() []verifierRow {
 		{"catchup-live-pattern-export", firstHold, func(t *testing.T, in *Input) {
 			importStream(t, &in.Layout, natslayout.ClientsAccount, natslayout.CatchupStoreAccount, fixtureLive[1], natslayout.SameName())
 		}, RuleCatchupLiveExport, fixtureLive[1], false},
+		{"fanout-leader-get-into-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", "")
+		}, RuleFanoutCrossing, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", false},
 		{"fanout-direct-get-elsewhere", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, fanoutStreamGet, "")
 		}, RuleFanoutCrossing, fanoutStreamGet, false},
