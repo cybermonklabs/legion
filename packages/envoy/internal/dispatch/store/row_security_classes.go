@@ -804,7 +804,7 @@ var RowSecurityClasses = RowSecurityList{
 	"spec_check_results":           {Class: RowSecurityProject, Placed: projectsOwn},
 	"spec_check_run_reads":         {Class: RowSecurityProject, Placed: projectsOwn},
 	"spec_sources":                 {Class: RowSecurityProject, Placed: projectsOwn},
-	"user_issue_state":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true},
+	"user_issue_state":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, FixedKeys: "control: a fixed key on a table whose parent can change"},
 	"user_threads":                 {Class: RowSecurityProject, MeetsInOneRow: "the statement takes one person's threads, and a post gives its keys to one row of each person"},
 	"workflow_run_launch_seals":    {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "relationships", Activated: true},
 	"workflow_run_launches":        {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "relationships", Activated: true},
