@@ -541,9 +541,11 @@ for (const what of ["a new line", "an edit"] as const) {
       else rewrite(alice.view, key, "The words.");
       await waitFor(() => expect(sent).toHaveLength(before + 1));
       alice.view.unmount();
-      late.reject(new SendStoppedError());
-      state.answer = () => Promise.resolve({ id: "c1" });
-      await Bun.sleep(2_500);
+      await onFakeClock(async () => {
+        late.reject(new SendStoppedError());
+        state.answer = () => Promise.resolve({ id: "c1" });
+        await tick(2_500);
+      });
       expect(sent).toHaveLength(before + 1);
 
       const again = open("alice");
@@ -1727,15 +1729,16 @@ test("later words of a new post whose answer was lost go out once the person lea
         await waitFor(() =>
           expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.savedElsewhere)
         );
+        const tried = sent.length;
         state.answer = () => Promise.resolve({ id: "c9" });
         await rest(SHORT_WAIT_MS * 1.5);
         act(() => alice.view.result.current.type(key, "The post, and still more."));
         await rest(SHORT_WAIT_MS * 1.5);
-        expect(sent).toHaveLength(2);
+        expect(sent).toHaveLength(tried);
         expect(alice.view.result.current.live).toBe(key);
         act(() => alice.view.result.current.leave(key));
-        await waitFor(() => expect(sent).toHaveLength(3));
-        expect(sent[2]).toMatchObject({ method: "POST", words: "The post, and still more." });
+        await waitFor(() => expect(sent).toHaveLength(tried + 1));
+        expect(sent[tried]).toMatchObject({ method: "POST", words: "The post, and still more." });
         alice.view.unmount();
       } finally {
         restore();
@@ -2106,7 +2109,12 @@ function tabOf(nodes: ConversationNode[]) {
   const live = (key: string | null) => {
     page.current = { ...page.current, live: key };
   };
-  return { attach: () => store.attach(page), live, store };
+  const read = (next: ConversationNode[]) => {
+    const readAt = page.current.readAt + 1;
+    page.current = { ...page.current, readAt, treeNow: { current: assembleTree(next) } };
+    store.treeRead(readAt);
+  };
+  return { attach: () => store.attach(page), live, read, store };
 }
 
 for (const kind of ["post", "requirement"] as const) {
@@ -2124,14 +2132,26 @@ for (const kind of ["post", "requirement"] as const) {
     parent: "comment/top",
     text: "",
   };
-  const answer =
+  const answerAt = (revision: string) =>
     kind === "requirement"
-      ? { nodes: [{ address: "dispatch://requirement/n1", revision: "1", state: "proposed" }] }
+      ? { nodes: [{ address: "dispatch://requirement/n1", revision, state: "proposed" }] }
       : { id: "c1" };
+  const answer = answerAt("1");
+  const rowMade = (text: string, revision: string) =>
+    treeNode({
+      id: kind === "post" ? "c1" : "n1",
+      kind: kind === "post" ? "comment" : kind,
+      made_at: "2026-12-30T10:01:00Z",
+      parent: { first_line: "A post.", id: "top", kind: "comment", supertag: "" },
+      revision,
+      text,
+    });
   const heard = () =>
     window.dispatchEvent(new StorageEvent("storage", { key: keptLinesEntry("alice", KEY) }));
   const words = ({ store }: ReturnType<typeof tabOf>) =>
     store.snapshot().lines.map((each) => each.text);
+  const neverStored = ({ store }: ReturnType<typeof tabOf>) =>
+    store.snapshot().lines.filter(({ stored }) => stored === undefined);
   const begin = ({ live, store }: ReturnType<typeof tabOf>) => {
     store.open(line);
     live(line.key);
@@ -2144,13 +2164,15 @@ for (const kind of ["post", "requirement"] as const) {
   for (const asleep of [false, true]) {
     for (const send of ["got no answer", "is on its way and gets no answer"] as const) {
       for (const isOpen of [false, true]) {
-        test(`a new ${kind} whose save ${send}, ${isOpen ? "open again" : "closed"} in its tab, is gone there and is not sent again once the person deletes it in a second tab, ${asleep ? "also when the first tab sleeps meanwhile" : "with both tabs awake"}`, () =>
+        test(`a new ${kind} whose save ${send}, ${isOpen ? "open again in its tab, stays there until it is left" : "closed in its tab, is gone there"} and is not sent again once the person deletes it in a second tab, ${asleep ? "also when the first tab sleeps meanwhile" : "with both tabs awake"}`, () =>
           onFakeClock(async () => {
             const held = Promise.withResolvers<unknown>();
             const { restore, sent, state } = server(() => held.promise);
             const [first, second] = [tabOf([top]), tabOf([top])];
             const closes = [first.attach(), second.attach()];
             const entry = keptLinesEntry("alice", KEY);
+            const lastHeard = asleep ? "Begun." : "";
+            const stands = isOpen ? [lastHeard] : [];
             try {
               begin(first);
               if (!isOpen) first.live(null);
@@ -2177,7 +2199,15 @@ for (const kind of ["post", "requirement"] as const) {
                 kept: localStorage.getItem(entry),
                 second: words(second),
                 sent: sent.length,
-              }).toEqual({ first: [], kept: null, second: [], sent: 1 });
+              }).toEqual({ first: stands, kept: null, second: [], sent: 1 });
+              first.live(null);
+              first.store.leave(line.key);
+              await tick(40_000);
+              expect({
+                first: words(first),
+                kept: localStorage.getItem(entry),
+                sent: sent.length,
+              }).toEqual({ first: [], kept: null, sent: 1 });
 
               first.store.open({ ...line, key: "line:other", parent: "comment/top" });
               first.store.type("line:other", "Another row.");
@@ -2309,6 +2339,37 @@ for (const kind of ["post", "requirement"] as const) {
       }));
   }
 
+  for (const typesOn of [true, false]) {
+    test(`a new ${kind} that was never sent and is deleted in a second tab ${typesOn ? "stays with the letter typed before its own tab hears of that, and is saved once" : "stays in its own tab until it is left there, which sends nothing"}`, () =>
+      onFakeClock(async () => {
+        const { restore, sent } = server(() => Promise.resolve(answer));
+        const [first, second] = [tabOf([top]), tabOf([top])];
+        const closes = [first.attach(), second.attach()];
+        try {
+          first.store.open(line);
+          first.live(line.key);
+          first.store.type(line.key, "Begun.");
+          heard();
+          expect(words(second)).toEqual(["Begun."]);
+          second.store.type(line.key, "");
+          second.store.remove(line.key);
+          if (typesOn) first.store.type(line.key, "Begun. M");
+          heard();
+          expect([words(first), words(second)]).toEqual(
+            typesOn ? [["Begun. M"], ["Begun. M"]] : [["Begun."], []]
+          );
+          first.live(null);
+          first.store.leave(line.key);
+          await tick(50, 10);
+          expect(sent.map((each) => each.words)).toEqual(typesOn ? ["Begun. M"] : []);
+          if (!typesOn) expect(words(first)).toEqual([]);
+        } finally {
+          for (const close of closes) close();
+          restore();
+        }
+      }));
+  }
+
   test(`a new ${kind} that a second tab deletes while its send is out does not come back when its own tab writes in another row, and stays when its own tab writes in it`, () =>
     onFakeClock(async () => {
       for (const writes of ["line:other", line.key]) {
@@ -2402,6 +2463,54 @@ for (const kind of ["post", "requirement"] as const) {
     }
   });
 
+  for (const heardEarly of [false, true]) {
+    test(`words typed in an open saved ${kind} go out once when a second tab saves them, also when the first tab hears ${heardEarly ? "of the save before its answer" : "only that the row was put away"}, and it keeps the field for the next words`, async () => {
+      const { restore, sent, state } = server(() => Promise.resolve(answer));
+      const first = tabOf([top]);
+      const closes = [first.attach()];
+      try {
+        begin(first);
+        await Bun.sleep(5);
+        expect(first.store.snapshot().lines[0]?.stored).toBeDefined();
+        const second = tabOf([top]);
+        closes.push(second.attach());
+        first.store.type(line.key, "Begun. More.");
+        heard();
+        const saved = Promise.withResolvers<unknown>();
+        state.answer = () => saved.promise;
+        second.store.leave(line.key);
+        if (heardEarly) heard();
+        saved.resolve(answerAt("2"));
+        await Bun.sleep(5);
+        second.store.drop([line.key]);
+        expect(localStorage.getItem(keptLinesEntry("alice", KEY))).toBeNull();
+        heard();
+        expect(words(first), "the open field is gone").toEqual(["Begun. More."]);
+        first.live(null);
+        first.store.leave(line.key);
+        await Bun.sleep(5);
+        expect(sent.map((each) => each.words)).toEqual(["Begun.", "Begun. More."]);
+
+        first.live(line.key);
+        first.store.type(line.key, "Begun. More. The end.");
+        first.live(null);
+        state.answer = () => Promise.resolve(answerAt("3"));
+        first.store.leave(line.key);
+        first.read([top, rowMade("Begun. More.", "2")]);
+        await Bun.sleep(5);
+        expect(sent.map((each) => each.words)).toEqual([
+          "Begun.",
+          "Begun. More.",
+          "Begun. More. The end.",
+        ]);
+        expect(first.store.snapshot().lines.map(({ failed }) => failed)).toEqual([undefined]);
+      } finally {
+        for (const close of closes) close();
+        restore();
+      }
+    });
+  }
+
   test(`a new ${kind} that is open again while its save has no answer stays in its tab when a second tab, loaded meanwhile, gets the answer first`, async () => {
     const [own, others] = [Promise.withResolvers<unknown>(), Promise.withResolvers<unknown>()];
     const { restore, sent, state } = server(() => own.promise);
@@ -2429,4 +2538,176 @@ for (const kind of ["post", "requirement"] as const) {
       restore();
     }
   });
+
+  for (const loaded of ["for the first time", "again"] as const) {
+    test(`a new ${kind} that is open again while it waits for its next try keeps its field when a second tab, loaded ${loaded}, stores the row, and the words typed next are saved once the row is left`, () =>
+      onFakeClock(async () => {
+        const { restore, sent, state } = server(lost);
+        const first = tabOf([top]);
+        const closes = [first.attach()];
+        try {
+          begin(first);
+          await tick(5);
+          expect(first.store.snapshot().lines[0]?.failed).toBeDefined();
+          if (loaded === "again") closes.push(tabOf([top]).attach());
+          state.answer = () => Promise.resolve(answer);
+          closes.push(tabOf([top]).attach());
+          await tick(20, 10);
+          heard();
+          expect(words(first), "the open row is gone").toEqual(["Begun."]);
+          const before = sent.length;
+          await tick(40_000);
+          expect(sent, "the first tab tried again").toHaveLength(before);
+
+          first.store.type(line.key, "Begun. More");
+          heard();
+          first.live(null);
+          first.store.leave(line.key);
+          first.read([top, rowMade("Begun.", "1")]);
+          await tick(50, 10);
+          expect(sent.slice(before).map((each) => each.words)).toEqual(["Begun. More"]);
+          expect(new Set(sent.slice(0, before).map(({ key }) => key)).size).toBe(1);
+        } finally {
+          for (const close of closes) close();
+          restore();
+        }
+      }));
+  }
+
+  for (const own of ["comes after", "is lost after"] as const) {
+    test(`a new ${kind} that is open again while its save is on its way keeps its field when a second tab stores it first and the answer to its own save ${own} that, and the words typed next are saved once`, () =>
+      onFakeClock(async () => {
+        const held = Promise.withResolvers<unknown>();
+        const { restore, sent, state } = server(() => held.promise);
+        const first = tabOf([top]);
+        const closes = [first.attach()];
+        try {
+          begin(first);
+          state.answer = () => Promise.resolve(answer);
+          closes.push(tabOf([top]).attach());
+          await tick(20, 10);
+          heard();
+          if (own === "comes after") held.resolve(answer);
+          else held.reject(new SendStoppedError());
+          await tick(20, 10);
+          expect(words(first), "the open row is gone").toEqual(["Begun."]);
+          const before = sent.length;
+          await tick(40_000);
+          expect(sent, "the first tab tried again").toHaveLength(before);
+
+          first.store.type(line.key, "Begun. More");
+          first.live(null);
+          first.store.leave(line.key);
+          first.read([top, rowMade("Begun.", "1")]);
+          await tick(50, 10);
+          expect(sent.slice(before).map((each) => each.words)).toEqual(["Begun. More"]);
+          expect(new Set(sent.map(({ key }) => key)).size).toBe(2);
+        } finally {
+          for (const close of closes) close();
+          restore();
+        }
+      }));
+  }
+
+  for (const hears of ["after the page is left", "before the page is left"] as const) {
+    test(`a new ${kind} that was open when its page was left, and that a second tab stored, is not drawn again when the page opens: the tab heard of it ${hears}`, () =>
+      onFakeClock(async () => {
+        const { restore, state } = server(lost);
+        const first = tabOf([top]);
+        const leavePage = first.attach();
+        const closes: (() => void)[] = [];
+        try {
+          begin(first);
+          await tick(5);
+          if (hears === "after the page is left") leavePage();
+          state.answer = () => Promise.resolve(answer);
+          closes.push(tabOf([top]).attach());
+          await tick(20, 10);
+          heard();
+          if (hears === "before the page is left") {
+            expect(words(first)).toEqual(["Begun."]);
+            leavePage();
+          }
+          expect(neverStored(first)).toEqual([]);
+          first.live(null);
+          closes.push(first.attach());
+          await tick(40_000);
+          expect(neverStored(first)).toEqual([]);
+        } finally {
+          for (const close of closes) close();
+          restore();
+        }
+      }));
+  }
+
+  test(`a new ${kind} whose save is on its way when its page is left, and that a second tab stores first, is not drawn again when that save gets no answer`, () =>
+    onFakeClock(async () => {
+      const held = Promise.withResolvers<unknown>();
+      const { restore, state } = server(() => held.promise);
+      const first = tabOf([top]);
+      const leavePage = first.attach();
+      const closes: (() => void)[] = [];
+      try {
+        begin(first);
+        state.answer = () => Promise.resolve(answer);
+        closes.push(tabOf([top]).attach());
+        await tick(20, 10);
+        heard();
+        leavePage();
+        held.reject(new SendStoppedError());
+        await tick(20, 10);
+        first.live(null);
+        closes.push(first.attach());
+        await tick(40_000);
+        expect(neverStored(first)).toEqual([]);
+      } finally {
+        for (const close of closes) close();
+        restore();
+      }
+    }));
+
+  test(`a try that waits ends with the row it was for: an edit of the same saved ${kind} begun after a second tab put the row away goes out only when it is left`, () =>
+    onFakeClock(async () => {
+      const row = treeNode({
+        author: [READER],
+        id: "row",
+        kind: kind === "post" ? "comment" : kind,
+        made_at: "2026-12-30T10:01:00Z",
+        revision: "1",
+        text: "Stored words.",
+      });
+      const { restore, sent, state } = server(lost);
+      const [first, second] = [tabOf([top, row]), tabOf([top, row])];
+      const closes = [first.attach(), second.attach()];
+      const saved = first.store;
+      const shown = assembleTree([top, row]).rows.get(`${row.kind}/row`);
+      const opened = shown === undefined ? undefined : rowLine(shown);
+      if (opened === undefined) throw new Error("the row takes no edit");
+      try {
+        saved.open(opened);
+        first.live(opened.key);
+        saved.type(opened.key, "First edit.");
+        first.live(null);
+        saved.leave(opened.key);
+        await tick(5);
+        expect(sent).toHaveLength(1);
+        heard();
+        second.store.open({ ...line, key: "line:other" });
+        second.store.type("line:other", "Another row.");
+        second.store.type(opened.key, "Stored words.");
+        second.store.remove(opened.key);
+        heard();
+        expect(words(first)).toEqual(["Another row."]);
+
+        state.answer = () => Promise.resolve(answer);
+        saved.open(opened);
+        first.live(opened.key);
+        saved.type(opened.key, "Half a");
+        await tick(RETRY_MS[0] + 500);
+        expect(sent, "the old timer sent half of the next edit").toHaveLength(1);
+      } finally {
+        for (const close of closes) close();
+        restore();
+      }
+    }));
 }

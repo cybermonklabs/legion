@@ -199,6 +199,32 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 where the key belongs to that control.
 In an ask's card, the [Ask card](#ask-card) keys are the card's own.
 
+## Threads tab
+
+The **Threads** tab of an issue takes the Inbox's keys for its list and its open thread.
+With a thread open beside the list, they act on that thread.
+Otherwise they act on the **focused** row.
+
+| Keys | Action |
+| --- | --- |
+| `j` / `k` | Next / previous thread. In the two-column layout, the thread opens beside the list. In the single-item layout, only the focus moves until you open a thread |
+| `↓` / `↑` | Next / previous thread while the focus is in the list |
+| `Enter` | Open the focused row. On an open question, move the caret into its answer box |
+| `l` | Move the focus from the list into the open thread. Anywhere else on the page, `l` edits the labels |
+| `Space` / `Shift+Space` | Scroll the open thread down or up while the focus stays in the list |
+| `g g` / `Shift+G` | Scroll to the start or end of the open thread while the focus stays in the list |
+| `r` | Move the caret into the reply box of a comment or message thread |
+| `o` | Open the focused thread without moving the caret into an answer box. Does nothing on the thread that is already open |
+| `h` | Move the focus to **Snooze** on the open question |
+| `y` | Copy the thread's reference |
+| `f` | Move the focus to the **Search threads** box |
+| `Escape` | Leave the open thread, or a question's answer or Reply box, for the row, or the search box for the list. The words stay in the box. The reply box of any other thread keeps the caret. In the single-item layout, return to the list, unless the caret is in a text field |
+
+The keys of an open question, such as `n` to decline it, also work with the focus in the list.
+There `1`–`9` and `0` pick an option of the question, and open the focused question first when it is not open.
+On a thread without options, and with the focus outside the list and the question, `0`–`3` set the issue's priority.
+The other [Issue](#issue) keys work on this tab as they do on every other tab.
+
 ## Priority and status lists
 
 The open list of a priority control, on any page, and of the status on the default issue page. The
