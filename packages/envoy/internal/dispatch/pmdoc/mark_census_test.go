@@ -46,7 +46,7 @@ func TestTheMarksOfASparseDocumentAreTheWholeTreesMarks(t *testing.T) {
 		Walk(tree, func(node *Node) bool {
 			if node.Type == "text" && random.IntN(5) == 0 {
 				author := []string{"alice", "bartholomew"}[random.IntN(2)]
-				node.Marks = append(node.Marks, Mark{Type: "proofAsk", Attrs: decodeMarkAttrs("proofAsk", map[string]any{"by": author}, false)})
+				node.Marks = append(node.Marks, Mark{Type: "dispatchAsk", Attrs: decodeMarkAttrs("dispatchAsk", map[string]any{"by": author}, false)})
 				seen["without an id"]++
 			}
 			return true
