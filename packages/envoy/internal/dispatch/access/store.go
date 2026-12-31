@@ -344,11 +344,11 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 		state = switchCommitted
 	}
 	if event.ID == 0 {
-		says, err := newestSwitchSays(ctx, tx, key, state)
+		projects, err := readPrivacy(ctx, tx, map[string]int64{key: 0}, `named.key is not null`)
 		if err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
-		if says {
+		if says := projects[key]; says.Explained() && says.NewestState != switchPreparing {
 			return access, event, nil
 		}
 	}
