@@ -71,7 +71,7 @@ func withoutFlattenedCause(err error) string {
 		for _, one := range joined.Unwrap() {
 			whole, kept = append(whole, one.Error()), append(kept, withoutFlattenedCause(one))
 		}
-		if lines := strings.Join(whole, "\n"); lines == part.Error() {
+		if lines := strings.Join(whole, "\n"); lines == "" {
 			return strings.Replace(text, lines, strings.Join(kept, "\n"), 1)
 		}
 		break
