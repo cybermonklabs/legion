@@ -2134,8 +2134,8 @@ function refusedRequests(): readonly RefusedRequest[] {
       send: sent("POST", "/api/v3/issues/DSP-1/comments", keyed(), body),
     },
     {
-      what: "POST /api/v1/issues/DSP-1/artifacts/spec/edits with an Idempotency-Key",
-      send: sent("POST", "/api/v1/issues/DSP-1/artifacts/spec/edits", keyed(), body),
+      what: "POST /api/v2/artifacts/artifact-1/edits with an Idempotency-Key",
+      send: sent("POST", "/api/v2/artifacts/artifact-1/edits", keyed(), body),
       names: "api",
     },
     { what: "POST /healthz", send: sent("POST", "/healthz", json, body) },
@@ -2392,7 +2392,6 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   writePointer: "pointer",
   writeNodeState: "state",
   settleNode: "settle",
-  convertPremortem: "premortem-convert",
   createProject: "project",
   related: "related",
   deliveryRankAcross: "delivery-rank",

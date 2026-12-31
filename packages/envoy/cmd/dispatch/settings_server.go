@@ -78,7 +78,7 @@ var _ = declareSettingGroup(settingGroup{
 				"Dispatch uses its canonical origin when it needs to build links. The reference index, document " +
 				"reconciliation, spec form and API URL parameters share the same list of origins. " +
 				"On `GET /api/v1/references` the parameters are `to` and `from`. On `GET /api/v1/reference-targets` " +
-				"the parameter is `ref`. On `GET /api/v1/block-links` the parameters are `from` and `to`. " +
+				"the parameter is `ref`. On `GET /api/v2/block-links` the parameters are `from` and `to`. " +
 				"Each of these parameters accepts a dashboard URL at the canonical origin or at a served or former origin. " +
 				"Link matching ignores case in the scheme and host and treats the default port as an omitted port. Dispatch trims " +
 				"one trailing slash. Otherwise each entry must use the exact spelling a browser sends in `Origin`. " +

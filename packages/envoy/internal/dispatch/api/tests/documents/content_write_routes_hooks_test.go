@@ -3,7 +3,6 @@
 package documents_test
 
 import (
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -73,7 +71,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	removedV1, removedV2 := apitest.EmptyDocument(t, handler, issue.Key, "Removed at v1"), apitest.EmptyDocument(t, handler, issue.Key, "Removed at v2")
 	reviewed := apitest.UploadDocument(t, handler, owner, "reviewed.md", "Reviewed.\n").Artifact
 	plan := apitest.UploadDocument(t, handler, owner, "plan.md", "# Plan\n\nThe plan.\n").Artifact
-	premortem := apitest.UploadDocument(t, handler, owner, "premortem.md", apitest.ReadPremortemCapture(t).Document.Markdown).Artifact
 	decisions := apitest.SessionRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{
 		"name": "choices.md", "content": apitest.KeptDocument, "actor": apitest.SessionActor(),
 	})
@@ -93,7 +90,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	rewrites := apitest.UploadDocument(t, handler, owner, "rewrites.md",
 		questionBlocks("rewritten_v2", "instructed_v1", "instructed_v2")).Artifact
 	threads := apitest.UploadDocument(t, handler, owner, "threads.md", "Threads.\n\nA passage the comments quote.\n").Artifact
-	testserver.AwaitSettled(t, tour.Database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, premortem.ID, choices.ID, questions.ID, rewrites.ID, threads.ID)
+	testserver.AwaitSettled(t, tour.Database, removedV1.ID, removedV2.ID, reviewed.ID, plan.ID, choices.ID, questions.ID, rewrites.ID, threads.ID)
 	question := func(block string) string { return askOfBlock(t, handler, owner+"/asks", questions.ID, block) }
 	rewritten := func(block string) string { return askOfBlock(t, handler, owner+"/asks", rewrites.ID, block) }
 	followedV1, followedV2, snoozed := question("followed_v1"), question("followed_v2"), question("snoozed")
@@ -161,10 +158,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	reply := map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}, "attempt": 1, "body": "It can ship."}
 	followedThread := remark(t)
 	const threadFollower, askFollowerV1, askFollowerV2 = "session-probe-thread", "session-probe-follows-v1", "session-probe-follows-v2"
-	risks := make([]documents.PremortemEntry, 0, 11)
-	for risk := range 11 {
-		risks = append(risks, documents.PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this issue covers risk %d.", risk)})
-	}
 	snoozedUntil := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano)
 
 	probes := []contentWriteProbe{
@@ -180,10 +173,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", insert("Added at v1."))},
 		{"POST /api/v2/artifacts/{id}/edits", spec, http.StatusOK,
 			request(http.MethodPost, "/api/v2/artifacts/"+spec+"/edits", insert("Added at v2."))},
-		{"POST /api/v1/issues/{key}/artifacts/{slug}/edits", notes.ID, http.StatusOK,
-			request(http.MethodPost, owner+"/artifacts/"+notes.Slug+"/edits", insert("Added by the issue's slug."))},
-		{"POST /api/v1/projects/{key}/artifacts/{slug}/edits", projectNotes.ID, http.StatusOK,
-			request(http.MethodPost, "/api/v1/projects/TEST/artifacts/"+projectNotes.Slug+"/edits", insert("Added by the project's slug."))},
 		{"POST /api/v1/artifacts/{id}/rebuild", rebuiltV1, http.StatusOK,
 			request(http.MethodPost, "/api/v1/artifacts/"+rebuiltV1+"/rebuild", map[string]any{"markdown": "Rebuilt at v1.\n"})},
 		{"POST /api/v2/artifacts/{id}/rebuilds", rebuiltV2, http.StatusOK,
@@ -203,10 +192,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodDelete, "/api/v2/artifacts/"+removedV2.ID, nil)},
 		{"POST /api/v1/artifacts/{id}/versions", spec, http.StatusCreated,
 			request(http.MethodPost, "/api/v1/artifacts/"+spec+"/versions", map[string]string{"summary": "Named at v1"})},
-		{"POST /api/v1/issues/{key}/artifacts/{slug}/versions", notes.ID, http.StatusCreated,
-			request(http.MethodPost, owner+"/artifacts/"+notes.Slug+"/versions", map[string]string{"summary": "Named by the issue's slug"})},
-		{"POST /api/v1/projects/{key}/artifacts/{slug}/versions", projectNotes.ID, http.StatusCreated,
-			request(http.MethodPost, "/api/v1/projects/TEST/artifacts/"+projectNotes.Slug+"/versions", map[string]string{"summary": "Named by the project's slug"})},
 		{"POST /api/v2/artifacts/{id}/versions", spec, http.StatusCreated,
 			request(http.MethodPost, "/api/v2/artifacts/"+spec+"/versions", map[string]string{"summary": "Named at v2"})},
 		{"POST /api/v1/artifacts/{id}/approval-requests", spec, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
@@ -244,8 +229,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 				map[string]any{"state": "kept", "text_sha256": keptSum})},
 		{"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", choices.ID, http.StatusOK,
 			request(http.MethodPost, "/api/v1/artifacts/"+choices.ID+"/blocks/d1/keep", map[string]any{"text_sha256": keptSum})},
-		{"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert", premortem.ID, http.StatusOK,
-			request(http.MethodPost, owner+"/artifacts/"+premortem.Slug+"/premortem-convert", map[string]any{"prevented_by": risks, "dry_run": false})},
 
 		{"POST /api/v1/asks/{id}/answer", questions.ID, http.StatusOK,
 			request(http.MethodPost, "/api/v1/asks/"+question("answered")+"/answer", map[string]any{"selected": []string{"Postgres"}, "expected_edited_at": nil})},

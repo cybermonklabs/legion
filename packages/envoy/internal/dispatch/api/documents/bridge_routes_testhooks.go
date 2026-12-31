@@ -7,6 +7,4 @@ package documents
 
 type DocumentSocketForTest = DocumentSocket
 
-const PremortemConvertRouteForTest = premortemConvertRoute
-
 type ResidentRoomsForTest = residentRooms
