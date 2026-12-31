@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -87,27 +87,11 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credenti
 	}
 	reads := make([]core.InboxAskRead, len(shown.Asks))
 	for index, read := range shown.Asks {
-		ask := inboxAskOf(read)
+		ask := core.InboxAskOf(ctx, read)
 		if ask.Issue != nil {
 			ask.ApprovalGate = gates[ask.Issue.Key]
 		}
 		reads[index] = core.InboxAskRead{Ask: ask, Thread: shown.Threads.Of(ask.ID)}
 	}
 	return core.ShapeInboxAsks(reads, func(reach *displaymodel.AskReach) { shown.Threads.GiveReach(ctx, reach) }, reader), nil
-}
-
-func inboxAskOf(read asks.Shown) core.InboxAsk {
-	var ask core.InboxAsk
-	ask.Ask, ask.LastReply = read.Wire(), read.LastReply
-	if read.SnoozedUntil != nil {
-		ask.SnoozedUntil = new(apiform.Timestamp(*read.SnoozedUntil))
-	}
-	if issue := read.Issue; issue != nil {
-		ask.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Status: issue.Status, Assignee: issue.Assignee}
-		ask.Priority, ask.ResolvedPriority, ask.PriorityFrom = issue.Priority, issue.ResolvedPriority, issue.PriorityFrom
-	}
-	if read.Document != nil {
-		ask.Document = new(displaymodel.InboxDocument(*read.Document))
-	}
-	return ask
 }

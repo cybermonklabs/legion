@@ -58,9 +58,14 @@ A replayed issue or status change leaves out a parent or a priority source that 
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
-A replay of a status change leaves out of `changed` each issue that the present caller may not see, because a token for fewer projects can repeat the write of its person.
-A replayed refusal of such a write keeps its code, and its text names only issues that the present caller may see.
-Dispatch makes these cuts when it reads the stored answer, so the person's own repeat is still the first answer.
+A replay of a status change leaves out of `changed` each issue that the present caller may not see and each issue below one of those, as a first request by that caller does, because a token for fewer projects can repeat the write of its person.
+A replayed refusal of a write that answers an issue keeps its code.
+Where it names an issue that the present caller may not see, `PARENT_STATUS_CONFLICT` and `FOREIGN_CHILD_OPEN` list the other issues, `POSSIBLE_DUPLICATE` lists the other candidates, and each other code comes with no reason: the same request under a new key gives the reason that this caller may read.
+An issue below a hidden issue of the tree under the path's issue counts as hidden there too, as in `changed`.
+A refusal that says only that the parent, the fold target or the changed issue was not found keeps its text, because it tells no more than the key that the caller named.
+A refusal that says that an issue of `blocked_by` or `needs` was not found comes with no reason for each caller who may not see every issue, whichever issue it names and also where that issue does not exist.
+It names the first issue of a list that was not found, so its text would tell a caller for fewer projects that an issue before it exists.
+Dispatch makes these cuts when it reads the stored answer, so the person's own repeat is still the first answer, but for such a refusal of `blocked_by` or `needs` to a person who may not see every issue.
 A replay leaves out each related item and near copy that the caller may no longer read before it asks whether a delete ended the answer, so the delete of such an item ends nothing.
 A repeat of a write whose route declares `HidesRow`, each one a change of a comment, a message, an ask or a check result, asks again whether its credential may read the row, and answers as for an id that no row has where it may not, because the stored answer could show the row.
 A refusal stored before that check ran replays as it is, because it tells nothing about the row.
@@ -97,8 +102,28 @@ An invocation and all its steps expire together, 24 hours after its first step, 
 The key rows behind the steps outlive that moment, so that a handler that was admitted late, and the delivery it owes, can still finish.
 An id used again after that starts a new invocation, which cannot reach the steps of the old one.
 
+A refused step names every other step of its invocation that was answered with success, computations included, and every step that may have landed.
+Each has the state that the read gives it.
+The list is never cut.
+A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.
+Where the steps would take the refusal past that size, which takes several thousand of them, the key keeps the refusal without its steps, and a repeat reads them again: it also names a step that has landed since.
+Before a step changes something outside Dispatch's database, such as a revoke in the secrets broker or a stop of a session's turn, the server stores a recovery point for it.
+The route asks for that point with `core.BeforeOutsideWrite`, before the outside change.
+A stored success removes the point.
+A stored refusal removes it only where the same attempt stored it and knows that it changed nothing outside, because the refusal of a repeat tells nothing of what an earlier attempt did.
+So a refusal that says that the outcome is unknown keeps the point, and so does one that follows a decision or a stop that succeeded.
+The route calls `core.OutsideWriteMayStand` before each such refusal.
+A step whose process died, or that the broker did not answer, keeps its point: it may have landed.
+While nothing of it is committed in Dispatch's database, it reads as `recovered`, and the same step sent again under its key asks again and gets its answer.
+Where that answer is a refusal, the step reads as `answered` with the refusal's status, and a later refusal still names it.
+A sign-in's revoke that is sent again this way says `tokens_ended` 0, because the first request ended the tokens and its count is lost.
+Once a step's own write is committed, such as the record of the messages that a stop withdrew, it reads as `committed`, and the same step sent again gets `409 KEY_COMMITTED`.
+
 Set `DISPATCH_INVOCATIONS=on` only once every replica handles invocations, because a replica that ignores the headers runs each step as a plain key.
 The setting changes only what the served OpenAPI document declares: this build handles the headers while it is off.
 A client reads that declaration before its first write and keeps the mode it chose for the whole call, retries included, because a plain key and a step key with the same text are two requests.
 Once clients send invocations, the rollback floor must leave out every build that ignores the headers.
+It must also leave out each build that handles invocations and does not know the recovery point of a step that writes outside the database, such as `legion-envoy-v63.6.0`.
+Such a build takes the point for a committed write and answers `409 KEY_COMMITTED` for a step that may not have landed.
+So let clients send invocations only once every replica, and the oldest release that a rollback would bring back, knows that point.
 

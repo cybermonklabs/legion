@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -59,15 +60,10 @@ func (p *settingProblems) group(class string, err error, names ...string) {
 	}
 }
 
-func (p *settingProblems) file(err error) {
-	if err == nil {
-		return
+func (p *settingProblems) file(err *settingFileError) {
+	if err != nil {
+		p.add(err.name, err.class, err)
 	}
-	if fileErr, ok := errors.AsType[*settingFileError](err); ok {
-		p.add(fileErr.name, fileErr.class, fileErr)
-		return
-	}
-	p.invalid("configuration", err)
 }
 
 func (p *settingProblems) has(names ...string) bool {
@@ -151,13 +147,12 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		if row.Name == "DISPATCH_CLICKHOUSE_READ_PASSWORD" && clickHouseReadPasswordRead(env, &problems) {
 			continue
 		}
-		if row.Name == natscred.NkeySeedEnvVar && blankNATSCredential(env) == nil && !boot.NATSDisabled && !boot.NATSCredential.ServiceTokenFileSet && !boot.NATSCredential.ServiceGoogleAudienceSet {
+		if row.Name == natscred.NkeySeedEnvVar && boot.NATSSeedRead {
 			continue
 		}
 		if _, set := env.lookup(row.fileVariable()); set {
-			if _, _, err := fileSetting(env, row.Name); err != nil {
-				problems.file(err)
-			}
+			_, _, err := fileSetting(env, row.Name)
+			problems.file(err)
 		}
 	}
 	if !problems.has("DATABASE_URL") {
@@ -173,7 +168,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		problems.invalid("DISPATCH_FILE_STORE_BUCKET", files.CheckGCSBucket(bucket))
 	}
 	if boot.SpecRoots != "" {
-		_, err := api.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
+		_, err := documents.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
 		problems.invalid("DISPATCH_SPEC_ROOTS", err)
 	}
 	cfg := collectEnvoyConfig(env, &problems)

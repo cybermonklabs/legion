@@ -12,7 +12,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/answers", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/me/answers"),
 		Description: "The caller's own answers and replies on asks across issues and project documents, newest " +
 			"first: each item is an answer (an ask.answered event's answer, and whether it is still the ask's current " +
@@ -22,9 +22,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&server{Server: s}).askRoutes().ListMyAnswersV2(w, r, core.V2Query[askroutes.MyAnswersV2Query](r))
 		},
 		Resource: "answers", Kind: core.KindCollectionForAPI,
-		Query:    askroutes.MyAnswersV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.MyAnswerItem]{}},
-		List:     core.ListBoundsForAPI{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
-		Refusals: core.ListRefusals(),
+		Query:       askroutes.MyAnswersV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.MyAnswerItem]{}},
+		List:        core.ListBoundsForAPI{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
+		Refusals:    core.ListRefusals(),
+		RefusalForm: core.RefusalProblem,
 	}
 })

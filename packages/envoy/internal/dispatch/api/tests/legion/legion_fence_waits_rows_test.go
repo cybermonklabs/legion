@@ -15,11 +15,11 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -104,7 +104,7 @@ func fenceCloseAndWaitRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceR
 			}
 		}},
 		{route: "POST /api/v2/issues/{key}/workflow/prepared-pull-check", reads: true, request: checkPull, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
-			if answer := apitest.DecodeBody[api.PreparedPullCheckResultForTest](t, response); answer.Reason != "prepared" {
+			if answer := apitest.DecodeBody[apiMoveLegion.PreparedPullCheckResultForTest](t, response); answer.Reason != "prepared" {
 				t.Errorf("the admitted computation answered %q, want prepared", answer.Reason)
 			}
 		}},

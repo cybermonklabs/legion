@@ -36,6 +36,7 @@ const gapCommentMark = "gap-comment-mark"
 const gapAskMark = "gap-ask-mark"
 const gapUnsavedBlock = "browser-unsaved-block"
 const gapUnsavedText = "Reworded and never saved."
+const gapUnsavedCut = "The browser's marked"
 const gapSummary = "The version queued behind the failed commit"
 
 type gapOutcome struct {
@@ -664,9 +665,9 @@ type gapJoinDocs struct {
 	beforeJoin func(room string)
 }
 
-func (d gapJoinDocs) JoinMark(ctx context.Context, artifactID string, kind docs.MarkKind, id string) (docs.Anchored, error) {
+func (d gapJoinDocs) JoinMark(ctx context.Context, artifactID string, kind docs.MarkKind, id string, verified docs.Anchored) (docs.Anchored, error) {
 	d.beforeJoin(artifactID)
-	return d.API.JoinMark(ctx, artifactID, kind, id)
+	return d.API.JoinMark(ctx, artifactID, kind, id, verified)
 }
 
 func gapAnswerJoinedAfterDrop(t *testing.T, rig *refusedWriteRig, issue, artifact, kind string, commit func()) *httptest.ResponseRecorder {
@@ -744,6 +745,14 @@ func TestServedAnchorsOnAStoredMarkThatAFailedSaveChangedKeepWhatIsStored(t *tes
 			replaceLast(tree, reworded)
 			return nil
 		}},
+		{"shortened by a deletion alone", func(tree *pmdoc.Node) error {
+			text := tree.Children[len(tree.Children)-1].Children[0]
+			if text.Text != gapParagraph {
+				return fmt.Errorf("the marked text is %q, want %q", text.Text, gapParagraph)
+			}
+			text.Text = gapUnsavedCut
+			return nil
+		}},
 	} {
 		for _, kind := range []string{"comment", "ask"} {
 			t.Run(change.name+"/"+kind, func(t *testing.T) {
@@ -796,6 +805,13 @@ func TestServedAnchorsOnAStoredMarkThatAFailedSaveChangedKeepWhatIsStored(t *tes
 				}
 				if anchor.BlockID == nil || *anchor.BlockID != gapBlock || anchor.Quote != gapParagraph {
 					t.Errorf("the %s is on %s, want block %q and quote %q", kind, raw, gapBlock, gapParagraph)
+				}
+				var refreshed int
+				if err := rig.Database.Pool.QueryRow(context.Background(), `select count(*) from events where type = $1`, kind+".anchor_refreshed").Scan(&refreshed); err != nil {
+					t.Fatal(err)
+				}
+				if refreshed != 0 {
+					t.Errorf("the %s's anchor was refreshed %d times, want none: the change it read was never saved", kind, refreshed)
 				}
 			})
 		}
