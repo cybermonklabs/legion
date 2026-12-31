@@ -512,7 +512,7 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 		})
 	}
 
-	for _, row := range append(slices.DeleteFunc(slices.Clone(refusalRows), func(r refusalRow) bool { return !r.heldMessage }), rowNamed(t, "a controller's notice")) {
+	for _, row := range slices.DeleteFunc(slices.Clone(refusalRows), func(r refusalRow) bool { return !r.heldMessage }) {
 		for _, tc := range []struct {
 			name     string
 			question uint64
@@ -578,16 +578,16 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 		}
 	})
 
-	t.Run("a notice under the project's own key raises the controller's epoch", func(t *testing.T) {
+	t.Run("a message under the project's own key raises the controller's epoch", func(t *testing.T) {
 		t.Parallel()
-		r := rowNamed(t, "a controller's notice").served(t, serviceDelivers("ses_controller", 6))
+		r := toTheControllerRow.served(t, serviceDelivers("ses_controller", 6))
 		if _, err := r.runner.pool.Exec(t.Context(), `update outbox set issue = 'LEGION' where id = $1`, r.id); err != nil {
 			t.Fatal(err)
 		}
 		seen := watched(r)
 		r.run(t, 0)
 		if len(seen.events) != 0 || r.waits(t) {
-			t.Fatalf("the worker lane has %+v and the notice waits: %t; want no event for a key that is no issue's, and the row finished", seen.events, r.waits(t))
+			t.Fatalf("the worker lane has %+v and the message waits: %t; want no event for a key that is no issue's, and the row finished", seen.events, r.waits(t))
 		}
 		if got := epochOf(t, r.runner, claim.Token(r.role)); got != 6 {
 			t.Fatalf("the highest epoch of the controller is %d, want 6 from the answer", got)
@@ -810,6 +810,22 @@ func rowNamed(t *testing.T, name string) refusalRow {
 	return refusalRows[i]
 }
 
+// toTheControllerRow is a message someone sends the project's controller. The daemon sends its
+// controller no notice of its own; a message addressed to the controller goes out to its role.
+var toTheControllerRow = refusalRow{name: "a role message to the controller", kind: record.OutboxKind("role_message"), queue: queueToTheController}
+
+func queueToTheController(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+	listener.holds("legion-legion-controller", "ses_controller")
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "legion-legion-controller", Body: "LEGION-2 waits for its planner"}, time.Now()))
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: listener.publisher,
+		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	return runner, noticeRowID(t, pool), "notifications.role.legion-legion-controller"
+}
+
 func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 	t.Parallel()
 	for _, reply := range []roleReply{serviceCaller, serviceProject, serviceUnreadable} {
@@ -851,31 +867,29 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 		})
 	}
 
-	for _, name := range []string{"a merge-conflict notice", "a controller's notice"} {
-		t.Run(name+", refused at the question who holds the role", func(t *testing.T) {
-			t.Parallel()
-			r := rowNamed(t, name).served(t, serviceDelivers("ses_live", 0))
-			r.service.unread = &notify.SetupError{Fault: notify.FaultCaller, Role: r.role, Fix: "a row is missing"}
-			a := r.alerting(t)
-			a.at(5 * time.Minute)
-			a.at(66 * time.Minute)
-			a.wantOpened("after an hour of refused questions", 1)
-			if line := a.opened()[0]; line["oldestRole"] != r.role || line["roles"] != float64(1) || len(r.service.keys()) != 0 {
-				t.Fatalf("the alert is %v and the message went out under %v, want %s alone in it and no send", line, r.service.keys(), r.role)
-			}
-			r.service.unread = nil
-			r.service.answers(serviceDelivers(r.target, 0))
-			a.at(80 * time.Minute)
-			if r.waits(t) {
-				t.Fatal("the message waits, though its role's holder can be read")
-			}
-			a.wantClosed("once nothing waits", notify.FaultCaller)
-		})
-	}
+	t.Run("a merge-conflict notice, refused at the question who holds the role", func(t *testing.T) {
+		t.Parallel()
+		r := rowNamed(t, "a merge-conflict notice").served(t, serviceDelivers("ses_live", 0))
+		r.service.unread = &notify.SetupError{Fault: notify.FaultCaller, Role: r.role, Fix: "a row is missing"}
+		a := r.alerting(t)
+		a.at(5 * time.Minute)
+		a.at(66 * time.Minute)
+		a.wantOpened("after an hour of refused questions", 1)
+		if line := a.opened()[0]; line["oldestRole"] != r.role || line["roles"] != float64(1) || len(r.service.keys()) != 0 {
+			t.Fatalf("the alert is %v and the message went out under %v, want %s alone in it and no send", line, r.service.keys(), r.role)
+		}
+		r.service.unread = nil
+		r.service.answers(serviceDelivers(r.target, 0))
+		a.at(80 * time.Minute)
+		if r.waits(t) {
+			t.Fatal("the message waits, though its role's holder can be read")
+		}
+		a.wantClosed("once nothing waits", notify.FaultCaller)
+	})
 
 	t.Run("a repaired setup, and a message that then waits for its holder", func(t *testing.T) {
 		t.Parallel()
-		r := rowNamed(t, "a controller's notice").served(t, serviceCaller)
+		r := rowNamed(t, "a merge-conflict notice").served(t, serviceCaller)
 		a := r.alerting(t)
 		a.at(time.Minute)
 		a.at(50 * time.Minute)
@@ -916,9 +930,9 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 		a.wantOpened("while the message waits for its holder", 0)
 	})
 
-	t.Run("a notice whose role changes while it waits for the setup", func(t *testing.T) {
+	t.Run("a message whose role changes while it waits for the setup", func(t *testing.T) {
 		t.Parallel()
-		r := rowNamed(t, "a controller's notice").served(t, serviceCaller)
+		r := toTheControllerRow.served(t, serviceCaller)
 		row := claimedRow(t, r.runner, r.id)
 		since := time.Now().UTC().Truncate(time.Second)
 		for i, role := range []string{"legion-legion-legion-1-architect", "legion-legion-legion-2-architect"} {
@@ -938,7 +952,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 
 	t.Run("the way back to the listener", func(t *testing.T) {
 		t.Parallel()
-		r := rowNamed(t, "a controller's notice").served(t, serviceCaller)
+		r := toTheControllerRow.served(t, serviceCaller)
 		a := r.alerting(t)
 		a.at(time.Minute)
 		a.at(63 * time.Minute)
