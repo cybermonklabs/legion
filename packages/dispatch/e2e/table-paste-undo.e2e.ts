@@ -43,7 +43,7 @@ function drawnTables(editor: Locator): Promise<string[][][]> {
 }
 
 async function storedDescription(id: string): Promise<string> {
-  return (await listPriorities()).priorities?.find((row) => row.id === id)?.description ?? "";
+  return (await listPriorities()).find((row) => row.id === id)?.description ?? "";
 }
 
 function clipboardOf(page: Page) {

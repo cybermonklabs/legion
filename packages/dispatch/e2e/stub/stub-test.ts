@@ -161,6 +161,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       await answerTheLiveSocket(page);
       const recorded = await captureReads(page);
       await use(value);
+      await recorded.settled();
       await context.close();
       if (test.status === "skipped") {
         rmSync(scene, { force: true });
@@ -169,7 +170,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       }
       writeFileSync(
         recordingPath(test, ".har"),
-        written(normalise(recorded, new URL(baseURL ?? "").origin))
+        written(normalise(recorded.har, new URL(baseURL ?? "").origin))
       );
     },
   });
