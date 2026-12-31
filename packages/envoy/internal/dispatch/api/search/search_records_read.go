@@ -35,14 +35,16 @@ func realCallerSQL(alias string) string {
 }
 
 func searchRecordSeenSQL(alias, viewerParam string) string {
-	return searchRecordSeenWhereSQL(alias, viewerParam, false)
+	return searchRecordSeenWhereSQL(alias, viewerParam, "")
 }
 
-func searchRecordOfItsMakerSeenSQL(alias, viewerParam string) string {
-	return searchRecordSeenWhereSQL(alias, viewerParam, true)
+func searchRecordOfItsMakerSeenSQL(alias, viewerParam, callerKindParam, callerIDParam string) string {
+	ofCredential := alias + `.caller_kind in (` + store.QuoteLiteral(accesslog.KindToken) + `, ` + store.QuoteLiteral(accesslog.KindService) + `) and ` +
+		alias + `.caller_kind = ` + callerKindParam + `::text and ` + alias + `.caller_id = ` + callerIDParam + `::text`
+	return searchRecordSeenWhereSQL(alias, viewerParam, ofCredential)
 }
 
-func searchRecordSeenWhereSQL(alias, viewerParam string, orItsMaker bool) string {
+func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 	open := access.OpenClause(viewerParam)
 	kept := `coalesce(` + alias + `.filters->'projects', '[]'::jsonb)`
 	named := `(select key from jsonb_array_elements_text(` + kept + `) as projects (key)
@@ -63,7 +65,8 @@ func searchRecordSeenWhereSQL(alias, viewerParam string, orItsMaker bool) string
 		store.QuoteLiteral(accesslog.KindBrokerToken) + `) and ` + ownPerson
 	own := `coalesce(` + ofSession + ` or ` + alias + `.acting_session = (` + viewerParam + `::jsonb->>'session') or ` + ofPerson + `, false)`
 	noFilter := open
-	if orItsMaker {
+	if ofItsMaker != "" {
+		own = `(` + own + ` or (` + ofItsMaker + `))`
 		noFilter = `(` + open + ` or ` + own + `)`
 	}
 	return `((case when ` + alias + `.filters ? 'projects' or ` + alias + `.filters ? 'number_project'

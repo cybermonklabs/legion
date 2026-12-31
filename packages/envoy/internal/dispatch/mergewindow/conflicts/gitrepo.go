@@ -70,6 +70,8 @@ type repository struct {
 	maintainAt       atomic.Int64
 	maintaining      atomic.Bool
 	maintenance      sync.WaitGroup
+	maintenanceEnd   context.Context
+	maintenanceMu    *sync.RWMutex
 	dir              string
 	scratch          string
 	home             string
@@ -308,6 +310,8 @@ func (h *handler) repositoryByIdentity(repo string, identity int64) (*repository
 		httpOrigin:       strings.HasPrefix(h.origin, "http://"),
 		stall:            h.stall,
 		relay:            h.relay,
+		maintenanceEnd:   h.maintenanceEnd,
+		maintenanceMu:    &h.maintenanceMu,
 		haveCommits:      make(map[string]bool),
 		landings:         newMemoCache[landingKey, landing](landingCacheSize),
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
@@ -392,7 +396,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	g := gitRunner{repo: r, dir: r.dir, via: via}
 	stamp := fmt.Sprintf("%s%020d/", fetchedRefs, time.Now().UnixNano())
 	var stdin bytes.Buffer
-	stdin.Grow(len(unknown) * 50)
 	for _, sha := range unknown {
 		stdin.WriteString(sha)
 		stdin.WriteString("^{commit}\n")
@@ -657,6 +660,11 @@ func packCount(dir string) int {
 }
 
 func (r *repository) startMaintenance(ctx context.Context) {
+	r.maintenanceMu.RLock()
+	defer r.maintenanceMu.RUnlock()
+	if r.maintenanceEnd.Err() != nil {
+		return
+	}
 	if !r.maintaining.CompareAndSwap(false, true) {
 		slog.Info("merge window: a maintenance pass is due while another runs, so none starts", "repository", r.dir)
 		return
@@ -666,6 +674,7 @@ func (r *repository) startMaintenance(ctx context.Context) {
 		defer r.maintaining.Store(false)
 		maintainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), maintainTimeout)
 		defer cancel()
+		defer context.AfterFunc(r.maintenanceEnd, cancel)()
 		held, droppedStore, err := r.maintain(maintainCtx)
 		pass := MaintenancePass{Started: started, HeldSeconds: held.Seconds(), TotalSeconds: time.Since(started).Seconds(), DroppedStore: droppedStore}
 		if err != nil {
@@ -921,7 +930,6 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 	}
 
 	var step1Stdin bytes.Buffer
-	step1Stdin.Grow(len(needMerge) * 82)
 	for _, item := range needMerge {
 		step1Stdin.WriteString(item.change)
 		step1Stdin.WriteByte(' ')
@@ -969,7 +977,6 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 
 	if len(step3Items) > 0 {
 		var step3Stdin bytes.Buffer
-		step3Stdin.Grow(len(step3Items) * 126)
 		for _, s := range step3Items {
 			step3Stdin.WriteString(s.item.parent)
 			step3Stdin.WriteString(" -- ")

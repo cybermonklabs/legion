@@ -8,7 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -39,6 +41,13 @@ type Editor struct {
 	AsPerson    *model.Actor
 }
 
+func (editor Editor) of(ask asks.Ask) model.Actor {
+	if editor.AsPerson != nil && ofAnotherSession(ask, editor.Who) {
+		return *editor.AsPerson
+	}
+	return editor.Who
+}
+
 // Reworded is an ask with new words, those from before, and the events to publish.
 type Reworded struct {
 	Written
@@ -66,11 +75,7 @@ func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Edito
 		if err := RefuseEdit(current.Ask, edit, editor); err != nil {
 			return err
 		}
-		who := editor.Who
-		if ofAnotherSession(current.Ask, who) && editor.AsPerson != nil {
-			who = *editor.AsPerson
-		}
-		reworded.Ask, event, err = a.rewordHeld(joined, tx, ledger, lock, current.Ask, edit, who)
+		reworded.Ask, event, err = a.rewordHeld(joined, tx, ledger, lock, current.Ask, edit, editor.of(current.Ask))
 		reworded.Previous = current.Ask.Previous()
 		return err
 	}); err != nil {
@@ -92,6 +97,9 @@ func (a *Asks) RefuseRewording(ctx context.Context, q store.Queryer, ask asks.As
 // RefuseEdit refuses an edit that the stored ask does not take from the editor, before the words it
 // gives are read.
 func RefuseEdit(ask asks.Ask, edit Edit, editor Editor) error {
+	if err := apiform.RefuseLongWriter(editor.of(ask), graphstore.MaxAddressBytes); err != nil {
+		return err
+	}
 	switch {
 	case ask.State != asks.StateOpen:
 		return apicode.Refuse(apicode.AskNotOpen, "only open asks may be edited")

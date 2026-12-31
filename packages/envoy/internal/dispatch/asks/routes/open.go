@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -113,6 +114,32 @@ func (h *Routes) Create(w http.ResponseWriter, r *http.Request, owner Owner) {
 	if !ok {
 		return
 	}
+	h.answerCreated(w, r, opened, suggestions)
+}
+
+// ReplayCreated answers a repeat of Create whose first answer was lost: the ask as it reads now,
+// with what opened kept of the first answer.
+func (h *Routes) ReplayCreated(w http.ResponseWriter, r *http.Request, opened asking.Written, suggestions *displaymodel.Suggestions) {
+	if !h.mayRepeat(w, r, opened.Sent) {
+		return
+	}
+	caller, err := h.Kit.Caller(r)
+	var found asks.Answer
+	if err == nil {
+		found, err = h.Asks.Reads.Read(r.Context(), asks.Reader{Who: caller.Actor}, asks.Written(opened.Ask.ID))
+	}
+	if err == nil && len(found.Asks) == 0 {
+		err = NoAsk(opened.Ask.ID)
+	}
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	opened.Ask = found.Asks[0].Ask
+	h.answerCreated(w, r, opened, suggestions)
+}
+
+func (h *Routes) answerCreated(w http.ResponseWriter, r *http.Request, opened asking.Written, suggestions *displaymodel.Suggestions) {
 	h.Kit.Answer(w, http.StatusCreated, displaymodel.WithSuggestions(displaymodel.AskMentionResponse{
 		ShapedAsk: h.shaped(r, opened.Ask), People: opened.People, Under: opened.Under,
 	}, opened.Advice, suggestions))
@@ -125,6 +152,36 @@ func (h *Routes) CreateV2(w http.ResponseWriter, r *http.Request, owner Owner, i
 	if !ok {
 		return
 	}
+	h.answerCreatedV2(w, r, written, opened, suggestions)
+}
+
+// ReplayCreatedV2 is ReplayCreated for CreateV2.
+func (h *Routes) ReplayCreatedV2(w http.ResponseWriter, r *http.Request, opened asking.Written, suggestions *displaymodel.Suggestions) {
+	if !h.mayRepeat(w, r, opened.Sent) {
+		return
+	}
+	written := h.NewWritten(r)
+	if err := written.ReadBack(r.Context(), h.Asks.Reads, opened.Ask.ID); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
+	h.answerCreatedV2(w, r, written, opened, suggestions)
+}
+
+// mayRepeat is whether the caller of a repeat may write as sent, the actor that the first request
+// named, as open decides it with Writer, which charges nothing: the key charges the repeat. It
+// refuses another caller as open does, not as a replay. sent comes from the kept answer, since a
+// repeat that waited for the first request has no body left to read.
+func (h *Routes) mayRepeat(w http.ResponseWriter, r *http.Request, sent *model.Actor) bool {
+	_, _, err := h.Kit.Writer(r, sent)
+	if err != nil {
+		w.Header().Del(contracts.IdempotencyReplayedHeader)
+		h.Kit.Refuse(w, r, err)
+	}
+	return err == nil
+}
+
+func (h *Routes) answerCreatedV2(w http.ResponseWriter, r *http.Request, written *Written, opened asking.Written, suggestions *displaymodel.Suggestions) {
 	written.people = opened.People
 	row, err := written.Row(r)
 	if err != nil {
@@ -172,7 +229,7 @@ func (h *Routes) askOf(r *http.Request, owner Owner, input CreateAskInput) (aski
 	if err != nil {
 		return asking.NewAsk{}, err
 	}
-	ask.Owner, ask.Quote = owner.Owner, input.Anchor
+	ask.Owner, ask.Quote, ask.Sent = owner.Owner, input.Anchor, input.Actor
 	if input.AskedOf != nil {
 		login, err := h.Kit.MayBeAsked(r.Context(), *input.AskedOf, func() (string, error) {
 			return h.Asks.Reads.OwnerProject(r.Context(), owner.IssueKey, owner.ArtifactID)
