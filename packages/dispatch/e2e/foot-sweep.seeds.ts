@@ -5,7 +5,7 @@ import {
   setLiveSessions,
   setSessionLive,
 } from "./agents";
-import { createAsk, createIssue, createMessage, seedAgentStreamConversations } from "./api";
+import { createAsk, createComment, createIssue, seedAgentStreamConversations } from "./api";
 import { expectTimeout } from "./expect-timeout";
 import { seedFillers, seedRefusedMove, seedRefusedMoves } from "./foot-floats";
 import { seedApprovalPlace } from "./inbox-pane-scroll";
@@ -90,7 +90,7 @@ export const CONVERSATION_MESSAGES = 40;
 async function seedLongConversation(): Promise<string> {
   const issue = await createIssue({ project: "CORE", title: "A long conversation" });
   for (let index = 1; index <= CONVERSATION_MESSAGES; index += 1) {
-    await createMessage(issue.key, { body: `Conversation message ${index}` }, agent);
+    await createComment(issue.key, { body: `Conversation message ${index}` }, agent);
   }
   return issue.key;
 }

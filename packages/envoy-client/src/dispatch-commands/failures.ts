@@ -228,7 +228,7 @@ export function closeAccount(
   let account: string;
   if (refusedClose) {
     const remedy = error.status === 409 ? "fix what refused the close, then " : "";
-    account = `the reason was posted; the issue stayed open. Retrying this call posts its reason again, so ${remedy}retry with a reason that points at message ${closingNote.id} (${closingNote.ref})`;
+    account = `the reason was posted; the issue stayed open. Retrying this call posts its reason again, so ${remedy}retry with a reason that points at comment ${closingNote.id} (${closingNote.ref})`;
   } else if (uncertain) {
     account = `${posted}, and the close may or may not have taken effect. Read the issue's status before retrying: done means it closed; otherwise retry with a reason that points at comment ${closingNote.id}, since retrying this call posts its reason again`;
   } else {

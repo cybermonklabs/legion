@@ -9,7 +9,7 @@ import type {
 } from "@legion/contracts/dispatch-api-v2";
 
 import { ApiError, api, type WriteBounds, type WriteRequest, writeRequest } from "../../api/client";
-import type { Actor, DisplayTree } from "../../api/types";
+import type { Actor, CommentDelivery, DisplayTree } from "../../api/types";
 
 export type NodeAnswer = Omit<
   NonNullable<IssueTreeNode["answer"]>,
@@ -31,8 +31,9 @@ export type NodeResolution = Omit<NonNullable<IssueTreeNode["resolution"]>, "at"
 
 export type ConversationNode = Omit<
   IssueTreeNode,
-  "text_tree" | "answer" | "resolution" | "serves"
+  "text_tree" | "answer" | "failed_deliveries" | "resolution" | "serves"
 > & {
+  readonly failed_deliveries?: readonly CommentDelivery[];
   readonly text_tree?: DisplayTree;
   readonly answer?: NodeAnswer;
   readonly resolution?: NodeResolution;

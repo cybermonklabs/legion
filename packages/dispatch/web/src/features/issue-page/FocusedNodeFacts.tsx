@@ -31,6 +31,7 @@ import { markdownText } from "../ask-body/ask-text";
 import { latestAttempts, targetHasPost } from "../conversation/conversation-model";
 import { DeliveryRecipient } from "../conversation/DeliveryRecipient";
 import {
+  capabilitiesForTarget,
   type DeliveryOutcome,
   deliveryMode,
   deliveryOutcomeState,
@@ -44,7 +45,7 @@ import {
   withdrawnText,
   withGuidance,
 } from "../conversation/delivery";
-import { capabilitiesForTarget, ResendModes, takesMode } from "../conversation/TargetedMessageCard";
+import { ResendModes, takesMode } from "../conversation/TargetedMessageCard";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";

@@ -390,7 +390,7 @@ describe("dispatch issue-update closes with a reason", () => {
       expect(made()).toEqual([
         `GET ${issuePath}`,
         `POST ${dryRunPath}`,
-        `POST ${issuePath}/messages`,
+        `POST ${issuePath}/comments`,
         `PATCH ${issuePath}`,
       ]);
       expect(sent("POST", dryRunPath).body).toMatchObject({ dry_run: true, status: "done" });
@@ -408,7 +408,7 @@ describe("dispatch issue-update closes with a reason", () => {
     expect(made().slice(0, 3)).toEqual([
       `GET ${issuePath}`,
       `POST ${dryRunPath}`,
-      `POST ${issuePath}/messages`,
+      `POST ${issuePath}/comments`,
     ]);
     const patches = requests.slice(3);
     expect(patches.length).toBeGreaterThan(1);
@@ -449,7 +449,7 @@ describe("dispatch issue-update closes with a reason", () => {
       expect(made().slice(0, 3)).toEqual([
         `GET ${issuePath}`,
         `POST ${dryRunPath}`,
-        `POST ${issuePath}/messages`,
+        `POST ${issuePath}/comments`,
       ]);
       const patches = made().slice(3);
       if (status === 409) expect(patches).toHaveLength(1);
@@ -481,7 +481,7 @@ describe("dispatch issue-update closes with a reason", () => {
       `GET ${issuePath}`,
       "GET /api/v1/issues",
       `POST ${dryRunPath}`,
-      `POST ${issuePath}/messages`,
+      `POST ${issuePath}/comments`,
       `POST ${dryRunPath}`,
     ]);
     expect(requests[2]?.body).toMatchObject({
@@ -519,7 +519,7 @@ describe("dispatch issue-update closes with a reason", () => {
       `GET ${issuePath}`,
       "GET /api/v1/issues",
       `POST ${dryRunPath}`,
-      `POST ${issuePath}/messages`,
+      `POST ${issuePath}/comments`,
     ]);
     const closes = requests.slice(4);
     expect(closes.length).toBeGreaterThan(1);
