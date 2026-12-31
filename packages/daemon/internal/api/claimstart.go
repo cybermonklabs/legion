@@ -66,9 +66,6 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 func (s *server) retryHeldTask(w http.ResponseWriter, r *http.Request, m *supervise.Machine, c supervise.Claim, launch *claim.TaskLaunch,
 	issues []string, fresh bool, by supervise.Asker) (status int, notRestarted string, started, ok bool) {
 	token := c.Token
-	if s.stopped(w, r, "retry") {
-		return 0, "", false, false
-	}
 	retry := supervise.TaskRetry{Launch: launch, Generation: c.Generation, StoppedRow: c.StoppedStartRow,
 		Stopped: c.StopHolds(), Fresh: fresh, By: by}
 	if launch != nil {
