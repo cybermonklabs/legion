@@ -481,6 +481,93 @@ func TestALatticeSaveAnswerNamesARoleWhoseOwnRepositoryConfigChanged(t *testing.
 	}
 }
 
+// TestASupersededTaskCopysAnswerStillCarriesTheIssueSaveAndTheRoleConfigs: a newer pod superseded
+// only the task copy. A later ask from the task runs no task save, but the pod still owns the issue
+// workspace, so the issue save runs and covers scratch, and the answer names a role's changed config.
+func TestASupersededTaskCopysAnswerStillCarriesTheIssueSaveAndTheRoleConfigs(t *testing.T) {
+	t.Parallel()
+	dir, task := latticeTestWorkspaces(t)
+	const id = "5e2d1f0"
+	if err := os.WriteFile(filepath.Join(dir, ".jj/repo/config-id"), []byte(id), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rolesDir, homeMounts := t.TempDir(), t.TempDir()
+	write := func(home, body string) {
+		t.Helper()
+		path := filepath.Join(home, "jj", "repos", id, "config.toml")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	implementer := filepath.Join(rolesDir, RoleHomesDir, "implementer", RoleConfigHomeDir)
+	write(filepath.Join(homeMounts, ConfigHomeDir), "[user]\n")
+	write(implementer, "[user]\n")
+	var mu sync.Mutex
+	saves := map[string]int{}
+	run := latticeLoopRunner(func(c workspace.Command) workspace.Result {
+		mu.Lock()
+		defer mu.Unlock()
+		saves[c.Dir]++
+		if c.Dir == task {
+			return workspace.Result{ExitCode: 1, Stdout: `{"state":"SUPERSEDED"}`}
+		}
+		return workspace.Result{Stdout: `{"state":"RECORDED"}`}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cfg := Config{
+		Workspace: dir, WatchmanDir: testtmp.Dir(t, "lattice-superseded-roles/sock"), RolesDir: rolesDir,
+		Roles: []string{"implementer"}, roleHomeMounts: homeMounts, containerInit: func() bool { return true },
+	}
+	socket, done := serveLattice(ctx, cfg, "https://lattice.example.test", run, t.Logf)
+	defer func() { cancel(); <-done }()
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}
+	defer transport.CloseIdleConnections()
+	ask := func() (string, []string) {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]string{"cwd": task})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/save", strings.NewReader(string(payload)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := (&http.Client{Transport: transport}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var answer struct {
+			State      string
+			NotCovered []string
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+			t.Fatal(err)
+		}
+		return answer.State, answer.NotCovered
+	}
+	if state, _ := ask(); state != "local" {
+		t.Fatalf("the superseded task's first answer = %s, want local", state)
+	}
+	write(implementer, "[user]\nname = \"changed after the newer pod\"\n")
+	state, uncovered := ask()
+	mu.Lock()
+	taskSaves, issueSaves := saves[task], saves[dir]
+	mu.Unlock()
+	if state != "local" || !slices.Contains(uncovered, "implementer role's jj repository config") {
+		t.Errorf("the superseded task's later answer = %s, not covered %q; want local, naming the implementer's changed config", state, uncovered)
+	}
+	if slices.Contains(uncovered, latticeScratchPath) {
+		t.Errorf("the later answer names %s as not covered (%q); the issue save the pod still owns recorded it", latticeScratchPath, uncovered)
+	}
+	if taskSaves != 1 || issueSaves != 2 {
+		t.Errorf("saves of the task = %d and of the issue = %d; want 1 task save and an issue save for each ask", taskSaves, issueSaves)
+	}
+}
+
 // latticeRigSave is one save the rig's command started. Its snapshot reads the workspace when the
 // test closes capture, and the command returns when the test closes finish.
 type latticeRigSave struct{ capture, finish chan struct{} }
