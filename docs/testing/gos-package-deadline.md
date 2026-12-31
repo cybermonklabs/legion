@@ -21,8 +21,9 @@ A Legion issue pod does not run any of these packages whole: the shared issue pr
 
 CI runs each of these packages under `-race` as a test binary of its own (`.github/workflows/ci.yaml`); the parts that `packages/envoy/internal/dispatch/api/tests/parts.bzl` marks `plain` run a plain build of it.
 The target `//packages/envoy/internal/dispatch/api/tests/<subject>:<subject>_test` runs the package's first shard, and where the package has more than one, `<subject>_test_shard_2` onwards run the others.
-Each of these shards has a 300-second deadline, set in the package's `BUILD.bazel`, and the targets that run a group of a package's tests have the deadlines that `packages/envoy/internal/dispatch/api/tests/parts.bzl` gives them;
-the source-guard tests (`source_guards_test`, in `issues`), and two of the tests that grow a database to show that a read at a cut stays bounded (`cut_bounds_test`, in `issues`), run by name as targets of their own.
+Each shard has a 300-second deadline set in the package's `BUILD.bazel`.
+The deadlines for targets that run a group of tests come from `packages/envoy/internal/dispatch/api/tests/parts.bzl`.
+The source-guard tests (`source_guards_test`), two tests that measure reads at a cut (`cut_bounds_test`), and two list corpus cases that clone a Bazel snapshot (`speed_corpus_test`) run by name in their own targets in `issues`.
 `docs` runs under `-race` as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one test of these packages by name (`-run`) needs no deadline of its own.
 On a small machine, run one whole Postgres-backed package of the module at a time (`-p 1` with a pattern):

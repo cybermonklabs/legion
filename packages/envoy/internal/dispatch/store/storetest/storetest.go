@@ -866,11 +866,13 @@ var templates = struct {
 }{byKey: map[string]*templateDatabase{}}
 
 // templateDatabase is one template: once makes it, or finds it, name is its database, and err is
-// why it could not be made.
+// why it could not be made. kept marks a template the binary found and did not make, a Bazel
+// snapshot's (findSnapshotFilled), which Run leaves on the server as it leaves Open's.
 type templateDatabase struct {
 	once sync.Once
 	name string
 	err  error
+	kept bool
 }
 
 // templateEntry is the entry of key in templates, made where none is yet: the one place an entry
@@ -997,6 +999,13 @@ type Filled struct {
 	// From's template first where no caller has, and copies it once it is made. From names no
 	// Filled that copies this one. Nil copies Open's.
 	From *Filled
+	// Snapshot, where set, says a Bazel action makes this template once, before the tests, on a
+	// server whose data directory it then archives (BuildSnapshotFilled), and that a server restored
+	// from that archive holds it: where DISPATCH_TEST_BAZEL_FILLED is 1, makeFilled finds it there
+	// by its name and digest (findSnapshotFilled), runs no Fill, and Run leaves it on the server.
+	// Elsewhere it changes nothing: the first test that asks fills it, as it fills any Filled. A
+	// Snapshot Filled copies Open's template; it sets no From.
+	Snapshot bool
 }
 
 // OpenFilled is Open for a test that needs filled's rows: it returns a store on a new database
@@ -1102,8 +1111,12 @@ func makeOpen(end time.Time, bounded bool) (string, error) {
 // since each is made once. Once the Fill has returned, and before the template is closed to
 // connections, the template fails where the Fill still held a connection of its store's pools, or
 // those pools did not close (fillThroughStore), or where it left a session connected to the
-// template (noSessionLeftOpen).
+// template (noSessionLeftOpen). Where filled.Snapshot is set and DISPATCH_TEST_BAZEL_FILLED is 1,
+// it makes nothing: it answers the template a Bazel action made (findSnapshotFilled).
 func makeFilled(filled Filled, end time.Time, bounded bool) (string, error) {
+	if filled.Snapshot && os.Getenv(bazelFilledEnv) == "1" {
+		return findSnapshotFilled(filled, end, bounded)
+	}
 	// makeTemplate's timing includes this retry, so its resolve must not append another line for
 	// the same time. The resolve's human log and creation error are still returned unchanged.
 	fromKey, again := openKey, func() (string, error) { return resolveOpenTiming(end, bounded, false) }
@@ -1190,10 +1203,20 @@ func noSessionLeftOpen(key, template string, closed []int32, end time.Time, boun
 		return err
 	}
 	defer connection.Release()
+	return fillLeftNoSession(key, template, closed, connection, func(what string, holds func() bool) error {
+		return testwait.InHelper("storetest", what, holds)
+	})
+}
+
+// fillLeftNoSession is noSessionLeftOpen's check, read through connection and waiting through wait:
+// testwait in a test binary, a bound of its own in BuildSnapshotFilled. It waits until no session
+// on template is one of closed, then fails on any client session still there, which is one the
+// Fill of Filled key left open.
+func fillLeftNoSession(key, template string, closed []int32, connection sessionReader, wait func(what string, holds func() bool) error) error {
 	var sessions []templateSession
 	var readErr error
 	what := fmt.Sprintf("Postgres to end the backends of the %d connections that the pools of Filled %q closed, or its Fill took out of them and closed, as its Fill returned, on its template %s", len(closed), key, template)
-	if err := testwait.InHelper("storetest", what, func() bool {
+	if err := wait(what, func() bool {
 		sessions, readErr = templateSessions(context.Background(), connection, template)
 		return readErr != nil || !slices.ContainsFunc(sessions, func(session templateSession) bool {
 			return slices.Contains(closed, session.pid)
@@ -1284,9 +1307,15 @@ type templateSession struct {
 	application, state, query string
 }
 
+// sessionReader is a connection templateSessions reads through: an admin connection of a test
+// binary (*pgxpool.Conn), or the snapshot action's own (*pgx.Conn).
+type sessionReader interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 // templateSessions reads the client sessions connected to template, oldest first, each query cut
 // to leftOpenQueryShown characters.
-func templateSessions(ctx context.Context, connection *pgxpool.Conn, template string) ([]templateSession, error) {
+func templateSessions(ctx context.Context, connection sessionReader, template string) ([]templateSession, error) {
 	rows, err := connection.Query(ctx, `
 		select pid, coalesce(application_name, ''), coalesce(state, ''),
 			left(coalesce(query, ''), $2) || case when length(query) > $2 then '…' else '' end
@@ -1710,7 +1739,7 @@ func runPackage(most, fewest int, run func(processes int) int, eager bool, from 
 		templates.Lock()
 		names := make([]string, 0, len(templates.byKey))
 		for key, entry := range templates.byKey {
-			if entry.name != "" && key != openKey {
+			if entry.name != "" && key != openKey && !entry.kept {
 				names = append(names, entry.name)
 			}
 		}
