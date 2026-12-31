@@ -452,7 +452,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "slow_command_timeout_seconds", RequiredBy: "no",
-			Description: "How long the daemon's slow commands run: the cluster check, each operation of the pane-user probe (at most one minute), the read of an issue pod's workspace before a release or a launch's own replacement takes the pod, and each attempt of the boot's image probe, which takes `worker_boot_timeout_seconds` plus 60 seconds instead wherever that is larger. A pod update round's workspace read has at least 30 minutes, or this setting when it is longer.",
+			Description: "How long the daemon's slow commands run: the cluster check, each operation of the pane-user probe (at most one minute), each probe the plugin gate runs (with a pane user, a launch's whole gate gets one minute more), and each attempt of the boot's image probe, which takes `worker_boot_timeout_seconds` plus 60 seconds instead wherever that is larger.",
 			Positive:    &positiveKey{Value: 300, Duration: func(c *Config) *time.Duration { return &c.SlowCommandTimeout }},
 		},
 		{
