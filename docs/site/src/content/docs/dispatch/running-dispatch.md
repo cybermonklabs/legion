@@ -2143,16 +2143,6 @@ releases depend on no older server running at all: the one that adds each issue'
 until you clear parents from the top down, each time of an ancestor that still loads, and the last at most 32 links above it. That release was deployed with the
 running server stopped first, and no server older than it has run against the database since.
 
-The first release that runs both search fills only in the `worker` role needs steps of its own when you deploy it and when you roll back past it.
-Before you deploy it, take `DISPATCH_POOL_SIZE_LEASES`, or `poolSizes.leases` in an entry of `roles`, out of every process: it stops the boot above 0 in a process without `worker`, and below 52 in a process with it.
-Also before you deploy it, give the processes with `worker` and without `api` a `DISPATCH_CONNECTION_BUDGET` of at least 142 for each process.
-Where you set each process's environment by hand, set `DISPATCH_SEARCH_FILL` and `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` on the processes with `worker`, and keep them on those with `api` until you no longer plan a rollback, since an earlier release reads them there.
-Before you roll back past it, raise each `DISPATCH_CONNECTION_BUDGET` to what the earlier release needs, 81 for each process with `api` and without `worker` and 145 for each process with both, and leave `DISPATCH_POOL_SIZE_LEASES` out: an earlier process with `api` holds lease connections of its own, and refuses to start without room for them.
-These numbers are for the default pool sizes; with other sizes, take what the earlier release opens at those sizes.
-A budget is the number for one process times `DISPATCH_CONNECTION_PROCESSES`.
-With `roles`, then take the Deployments that run `api` back first, by hand, and then the others: an earlier release runs the fills in `api`, and `gcp:Dispatch` updates the Deployments that run `api` last.
-In the component's order, no process runs the fills until the earlier `api` processes serve, and a search at a past time that the keyword fill has not reached answers `409 AS_OF_SEARCH_NOT_FILLED` meanwhile.
-
 The release that moves live updates onto one WebSocket per tab and adds keyed writes (INFRA-258)
 is one of those changes: deploy it with no server of the earlier version running. An earlier
 server ignores a write's `Idempotency-Key`, so while both run a write whose answer was lost can be
@@ -2228,6 +2218,27 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
 ```
 
 The next announcer pass then makes the cutover.
+
+### Moving the search fills to `worker`
+
+One release moves both search fills to processes whose roles include `worker`; an earlier one runs them in `api`.
+Take these steps when you deploy that release and when you roll back past it.
+
+- Before the deploy, take `DISPATCH_POOL_SIZE_LEASES`, or `poolSizes.leases` in an entry of `roles`, out of every process, and leave it out for a rollback.
+  The new release refuses to start with it above 0 in a process without `worker`, and below 52 in a process with it.
+
+- Where you set a [connection budget](/legion/dispatch/server/database-limits/#connection-budget), give each process the larger of what the two releases open, both before the deploy and before a rollback.
+  At the default pool sizes that is 81 for a process with `api` and without `worker`, 142 for one with `worker` and without `api`, and at most 145 for one with both.
+
+- Where you set each process's environment by hand, set `DISPATCH_SEARCH_FILL` and `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` on the processes with `worker`.
+  Keep them on those with `api` until you no longer plan a rollback, since an earlier release reads them there.
+
+- Where you deploy each process by hand, start a new `worker` before you stop the last old `api`.
+  For a rollback, start an earlier `api` before you stop the last new `worker`.
+
+- With `roles`, roll back the Deployments that run `api` first, by hand, and then the others, since `gcp:Dispatch` updates the Deployments that run `api` last.
+
+In the other order, no process runs the fills for a while, and a search at a past time that the keyword fill has not reached answers `409 AS_OF_SEARCH_NOT_FILLED` meanwhile.
 
 ## The HTTP API
 
