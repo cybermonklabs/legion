@@ -10,7 +10,8 @@
 //!
 //! A directory that is at its own text has no link on its way, and that stays so until somebody takes a directory away there,
 //! moves something or makes a link. The work does none of that unseen, but what is outside the work can, as the client does
-//! between two units. So such a directory is looked at once in each tick of the clock, and at each begin and each end of a unit.
+//! between two units. So a unit that asks looks at such a directory once, unless another one did since this one began, and once more
+//! when it ends. Whoever changes something looks at it in each tick of the clock.
 //! If it is another one then, by its number, and no call of the work was to turn it, a stranger did that.
 //!
 //! One that is the same again by then can have been away, with another one in its place. Its two times say that: to move a directory
@@ -87,7 +88,9 @@ pub struct Names {
     /// Those to which the work gave other rights or another time, so that their times say nothing.
     stamped: HashSet<Vec<u8>>,
     /// How many units had begun or ended when the unit began that asks now.
-    pub since: usize,
+    since: usize,
+    /// Whether a look at a directory is good for as long as that unit runs, and not only for this tick.
+    is_for_unit: bool,
     pub swapped: Vec<Swapped>,
     /// Where a call was to change that, and whether a link can be there since. The recorder sees a call before the kernel makes
     /// it, so what a look finds there can be what was there before, and no such place is ever among the others again.
@@ -115,6 +118,14 @@ impl Names {
     /// Says how many units began or ended until now, before anybody asks.
     pub fn at(&mut self, now: usize) -> &mut Self {
         self.now = (now, mem::tick());
+        self
+    }
+
+    /// Whoever asks belongs to a unit that began when so many had begun or ended. It gets the place that a path had at its first question
+    /// about a directory. Where a stranger puts another one there or moves this one, the look when the unit ends says so.
+    pub fn for_unit(&mut self, since: Option<usize>) -> &mut Self {
+        self.is_for_unit = since.is_some();
+        self.since = since.unwrap_or(self.since);
         self
     }
 
@@ -250,7 +261,7 @@ impl Names {
 
     /// Whether a directory is at its own text by a look that is still good.
     fn is_known(&self, dir: &[u8]) -> bool {
-        self.plain.get(dir).is_some_and(|had| had.at == self.now)
+        self.plain.get(dir).is_some_and(|had| had.at == self.now || self.is_for_unit && had.at.0 >= self.since)
     }
 
     /// Whether the way to a directory goes through a link by now, though it is at its own text: where it was moved, and a link
