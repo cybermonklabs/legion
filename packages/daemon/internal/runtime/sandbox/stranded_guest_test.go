@@ -195,6 +195,85 @@ func TestANextLaunchWhoseTreeLabelTheAdoptedWarmPodRefusesDoesNotTryThatWarmPodA
 	}
 }
 
+// The launch that adopts a warm pod labels it with its tree (ensureSandbox), and where that fails it settles the warm
+// pod (settleRefusedAdoption) by the rule the issue's next launch keeps
+// (TestANextLaunchWhoseTreeLabelTheAdoptedWarmPodRefusesDoesNotTryThatWarmPodAgain): a label the API server refuses
+// deletes the warm pod, and the pool records no adoption of it; a label that only did not land keeps the warm pod
+// and its adoption, and the issue's next launch runs there.
+func TestTheLaunchThatAdoptedAWarmPodSettlesAFailedTreeLabelAsTheNextLaunchDoes(t *testing.T) {
+	t.Parallel()
+	captured := func(name string) func(*testing.T) error {
+		return func(t *testing.T) error { return capturedAnswer(t, name).statusError(t) }
+	}
+	for name, row := range map[string]struct {
+		answer func(*testing.T) error
+		kept   bool
+	}{
+		"an admission policy denies it": {answer: captured("admission-denied")},
+		"the daemon may not patch it":   {answer: captured("forbidden")},
+		"its own test failed":           {answer: captured("test-failed-resourceversion"), kept: true},
+		"too many requests": {answer: func(*testing.T) error {
+			return apierrors.NewTooManyRequests("the server has received too many requests and has asked us to try again later", 1)
+		}, kept: true},
+		"no answer": {answer: func(*testing.T) error {
+			return errors.New("read tcp 10.0.0.1:443: connection reset by peer")
+		}, kept: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newWarmRig(t, 1)
+			guest := g.awaitReadyGuests(1)[0]
+			answer := row.answer(t)
+			var failing atomic.Bool
+			var failed atomic.Int32
+			failing.Store(true)
+			launch, end := context.WithCancel(g.ctx)
+			defer end()
+			g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				patch := string(a.(k8stesting.PatchAction).GetPatch())
+				if !failing.Load() || !strings.Contains(patch, string(guest.UID)) || !strings.Contains(patch, labelPatchPath(labelTree)) {
+					return false, nil, nil
+				}
+				if failed.Add(1) == 3 {
+					end()
+				}
+				return true, nil, answer
+			})
+			g.homeOf(testTree, testTree)
+			g.launcher(rootToken)
+			_, err := g.r.Spawn(launch, rootSpec(t))
+			t.Logf("the launch that adopted the warm pod answered %v after %d failed labels", err, failed.Load())
+			if !errors.Is(err, answer) || failed.Load() == 0 {
+				t.Fatalf("the launch that adopted the warm pod = %v after %d failed labels, want it failed by the label's answer %v", err, failed.Load(), answer)
+			}
+			s := g.sandbox(guest.Name)
+			stands := s != nil && s.UID == guest.UID
+			if stands != row.kept || g.adoptionOf(testTree, guest.UID) != row.kept {
+				t.Fatalf("the warm pod whose tree label failed in the launch that adopted it = %+v, its adoption recorded %t; want it and its adoption kept: %t",
+					s, g.adoptionOf(testTree, guest.UID), row.kept)
+			}
+			if !row.kept {
+				g.eventually("the runtime's store to drop the deleted warm pod", func() bool {
+					objs, err := g.r.sandboxes.GetIndexer().ByIndex(poolIssueIndex, labelValue(testTree))
+					return err == nil && len(objs) == 0
+				})
+			}
+			failing.Store(!row.kept)
+			before := failed.Load()
+			g.launcher(rootToken)
+			loc, err := g.r.Spawn(g.ctx, rootSpec(t))
+			if err != nil || loc.Sandbox == nil {
+				t.Fatalf("the launch after the failed one = %+v, %v; want it running", loc.Sandbox, err)
+			}
+			next := g.sandbox(loc.Sandbox.Name)
+			if next == nil || (next.UID == guest.UID) != row.kept || failed.Load() != before {
+				t.Fatalf("the launch after the failed one runs in %+v after %d more failed labels; want it in warm pod %s: %t, and no failed label",
+					next, failed.Load()-before, guest.UID, row.kept)
+			}
+		})
+	}
+}
+
 // The pool makes a warm pod's name again once the name is free, so a launch that waited for the turn of the warm
 // pod its issue adopted can read another warm pod under that name. That one is no issue's, or another issue's by
 // the next moment: the launch writes nothing on it and fails as for a warm pod that is gone.
