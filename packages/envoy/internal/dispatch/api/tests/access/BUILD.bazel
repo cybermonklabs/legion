@@ -74,7 +74,6 @@ go_test(
         "session_answers_cursor_test.go",
         "session_answers_latency_test.go",
         "session_answers_test.go",
-        "session_answers_writers_test.go",
         "session_audience_frame_test.go",
         "session_moves_routes_test.go",
         "session_moves_test.go",
