@@ -172,7 +172,7 @@ func (s *server) withInvocationRefusalSteps(r *http.Request, member string, body
 	defer cancel()
 	steps, err := s.durableInvocationSteps(ctx, core.RequestKeyLogin(noted.Caller.Actor, noted.Caller.Human), input, noted.Generation)
 	if err != nil {
-		slog.ErrorContext(ctx, "dispatch: read durable invocation steps for a refusal", "error", err)
+		slog.ErrorContext(ctx, "dispatch: read durable invocation steps for a refusal", apirefusal.LogFields(err)...)
 		return nil, false
 	}
 	if excludeKey != "" {
