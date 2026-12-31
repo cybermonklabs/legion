@@ -84,6 +84,8 @@ type clientTestHooks struct {
 	beforeSubjectsKept     func()
 	replyWaitBegins        atomic.Pointer[func()]
 	beforeConfirmedPublish atomic.Pointer[func(requestCtx context.Context)]
+	beforeCoreSubscription atomic.Pointer[func()]
+	afterCoreSubscription  atomic.Pointer[func(*nats.Subscription)]
 }
 
 // WithAfterPublishTransport calls after with each topic's transport once a publish has chosen it.
@@ -216,6 +218,18 @@ func (c *Client) lifeEndGateForTest() {
 	}
 }
 
+func (h *clientTestHooks) beforeCoreSubscriptionForTest() {
+	if before := h.beforeCoreSubscription.Load(); before != nil {
+		(*before)()
+	}
+}
+
+func (h *clientTestHooks) afterCoreSubscriptionForTest(sub *nats.Subscription) {
+	if after := h.afterCoreSubscription.Load(); after != nil {
+		(*after)(sub)
+	}
+}
+
 type requeueHooks struct {
 	fault func() bool
 	hold  func(ctx context.Context) error
@@ -273,4 +287,16 @@ func (h requeueHooks) read(info *jetstream.ConsumerInfo) {
 	if h.reads != nil {
 		h.reads(info)
 	}
+}
+
+// BeforeCoreSubscriptionForTest holds a core subscription before registration replaces its predecessor.
+func (c *Client) BeforeCoreSubscriptionForTest(before func()) (restore func()) {
+	previous := c.beforeCoreSubscription.Swap(&before)
+	return func() { c.beforeCoreSubscription.Store(previous) }
+}
+
+// AfterCoreSubscriptionForTest holds a core subscription after binding and before SubscribeCore returns.
+func (c *Client) AfterCoreSubscriptionForTest(after func(*nats.Subscription)) (restore func()) {
+	previous := c.afterCoreSubscription.Swap(&after)
+	return func() { c.afterCoreSubscription.Store(previous) }
 }

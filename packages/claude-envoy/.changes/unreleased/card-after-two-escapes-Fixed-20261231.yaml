@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A card that two Escapes in a row took out of the conversation no longer stands there twice where Claude
+  Code then failed to say whether a line still stands.
+time: 2026-12-31T06:20:00Z
+custom:
+  Issue: INFRA-8612

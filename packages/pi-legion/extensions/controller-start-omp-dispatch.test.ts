@@ -184,7 +184,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     await settles("the peer card's turn to settle");
     const minted = await live.asPerson<{ readonly token: string }>(
       "POST",
-      "/api/v1/me/agent-tokens",
+      "/api/v2/me/agent-tokens",
       {
         name: "peer agent",
       }

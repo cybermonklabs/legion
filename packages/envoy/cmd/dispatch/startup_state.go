@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -112,6 +113,7 @@ type startupState struct {
 	issuerHealth           issuers
 	embedder               embed.Embedder
 	keepWarm               *embed.AzureClient
+	meaningVectorResidency *core.MeaningVectorResidency
 	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
 	built                  routes.AppContextOptions
@@ -126,6 +128,7 @@ type startupState struct {
 	outboxStopped   <-chan struct{}
 
 	listenerHub             *pglisten.Hub
+	logWaker                *events.LogWaker
 	wakes                   startupWakes
 	privateProjectsCompared <-chan error
 	registered              atomic.Pointer[processes.Registration]
@@ -174,8 +177,8 @@ type startupWakes struct {
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
-	searchItemsEvents                                 <-chan struct{}
-	fileText                                          api.FileTextWakes
+	searchItemsEvents, outboxEvents                   <-chan struct{}
+	fileText                                          documents.FileTextWakes
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}

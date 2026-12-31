@@ -33,9 +33,9 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 	}()
 
 	var registered api.OperatorClaim
-	idleRigEventually(t, "the implementer of "+issue.key+" idle on this daemon's contract, holding no task", func() bool {
+	idleRigEventually(t, "the implementer of "+issue.key+" idle on this daemon's contract, holding nothing but the task launch it took", func() bool {
 		registered = rig.api.claim(token)
-		return claimHeldIn(registered, supervise.StateIdle, rig.api.stored(token)) && registered.Pending == nil &&
+		return claimHeldIn(registered, supervise.StateIdle, rig.api.stored(token)) && rig.tookItsDelivery()(registered) &&
 			registered.PluginContract == api.DaemonAPIVersion()
 	})
 

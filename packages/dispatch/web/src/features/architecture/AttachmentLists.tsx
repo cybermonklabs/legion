@@ -338,7 +338,7 @@ function NotArchitecturalRow({
 }): ReactNode {
   const write = useListWrite(issue, project, registry);
   return (
-    <div className="space-y-1">
+    <div className="space-y-1 xl:any-pointer-coarse:space-y-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <RowHead issue={issue} />
         {issue.inherited_from !== null ? (
