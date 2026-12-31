@@ -95,7 +95,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
-		writeSignInRefusal(w, req, err)
+		identity.WriteError(w, req, apirefusal.V1, err)
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
@@ -347,7 +347,7 @@ func (r *router) requireLinkPerson(w http.ResponseWriter, req *http.Request) (st
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
 		core.ForgetEndedCaller(req.Context(), w.Header(), err)
-		writeSignInRefusal(w, req, err)
+		identity.WriteError(w, req, apirefusal.V1, err)
 		return "", auth.Principal{}, false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)

@@ -649,7 +649,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	if signIn {
 		principal, verified, err := r.principalOf(req, email)
 		if err != nil {
-			writeSignInRefusal(w, req, err)
+			identity.WriteError(w, req, apirefusal.V1, err)
 			return
 		}
 		if verified {
