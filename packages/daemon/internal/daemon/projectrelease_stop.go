@@ -568,17 +568,16 @@ func (r *outbox) bootLeaves(ctx context.Context, stop []store.ProjectReleaseClai
 		return bootForecast{}, fmt.Errorf("read which claims the project release stopped the next boot leaves stopped: %w", err)
 	}
 	for token, root := range roots {
-		waits, err := r.taskImportHoldsStart(ctx, token)
-		if err != nil {
-			return bootForecast{}, err
+		unknown, err := r.taskImportHoldsStart(ctx, token)
+		starts := false
+		if err == nil && unknown == "" {
+			starts, unknown, err = r.releasedArchitectStarts(ctx, root.issue, token, root.released, root.route)
 		}
-		if waits != "" {
-			forecast.unknown[token] = waits
-			continue
-		}
-		starts, unknown, err := r.releasedArchitectStarts(ctx, root.issue, token, root.released, root.route)
 		if err != nil {
-			return bootForecast{}, err
+			if ctx.Err() != nil {
+				return bootForecast{}, err
+			}
+			unknown = "the release could not read whether the next boot starts it: " + err.Error()
 		}
 		if unknown != "" {
 			forecast.unknown[token] = unknown
