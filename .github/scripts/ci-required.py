@@ -95,30 +95,52 @@ def git(*args):
     return subprocess.check_output(['git', *args]).decode('utf-8', 'surrogateescape')
 
 
-def listed_failures(commit):
-    """The KNOWN_FAILURES that the commit's ci-required.py lists, read without running that file."""
-    path = '.github/scripts/ci-required.py'
-    if not git('ls-tree', commit, '--', path):
+SELECTOR = '.github/scripts/ci-required.py'
+
+
+def known_failure_nodes(module):
+    return [node for node in module.body
+            if (isinstance(node, ast.Assign) and
+                any(isinstance(target, ast.Name) and target.id == 'KNOWN_FAILURES' for target in node.targets)) or
+            (isinstance(node, ast.AnnAssign) and node.value is not None and
+             isinstance(node.target, ast.Name) and node.target.id == 'KNOWN_FAILURES')]
+
+
+def listed_failures(module):
+    """The KNOWN_FAILURES that a selector's syntax tree assigns last, read without running the selector."""
+    nodes = known_failure_nodes(module)
+    if not nodes:
         return set()
-    unreadable = (f'{path} at {commit} must parse and assign KNOWN_FAILURES a set of label strings: '
-                  'the selector reads that list without running the file.')
     try:
-        body = ast.parse(git('show', f'{commit}:{path}')).body
-    except SyntaxError:
-        sys.exit(unreadable)
-    values = [node.value for node in body
-              if any(isinstance(target, ast.Name) and target.id == 'KNOWN_FAILURES'
-                     for target in (node.targets if isinstance(node, ast.Assign) else
-                                    [node.target] if isinstance(node, ast.AnnAssign) else []))]
-    if not values:
-        return set()
-    try:
-        labels = ast.literal_eval(values[-1])
+        labels = ast.literal_eval(nodes[-1].value)
     except (TypeError, ValueError):
-        sys.exit(unreadable)
+        labels = None
     if not (isinstance(labels, (set, dict)) and all(isinstance(label, str) for label in labels)):
-        sys.exit(unreadable)
+        sys.exit(f'KNOWN_FAILURES in {SELECTOR} must be a set of label strings: the selector reads it without '
+                 'running the file.')
     return set(labels)
+
+
+def selector_module(commit):
+    if not git('ls-tree', commit, '--', SELECTOR):
+        return None
+    try:
+        return ast.parse(subprocess.check_output(['git', 'show', f'{commit}:{SELECTOR}']))
+    except SyntaxError:
+        sys.exit(f'{SELECTOR} at {commit} does not parse.')
+
+
+def quarantined(base, head):
+    """KNOWN_FAILURES of the tested merge when the change edits that list alone, else nothing."""
+    if git('diff', '--name-only', '--no-renames', '-z', base, head, '--') != SELECTOR + '\0':
+        return set()
+    old, new = selector_module(base), selector_module(head)
+    if old is None or new is None:
+        return set()
+    listed = listed_failures(new)
+    for node in known_failure_nodes(old) + known_failure_nodes(new):
+        node.value = ast.Constant(None)
+    return listed if ast.dump(old) == ast.dump(new) else set()
 
 
 def build_service():
@@ -455,12 +477,12 @@ def select(base, head, mode='required'):
         check_demotions(previous - labels, new_tree.keys())
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())
-        listed = (required - labels).intersection(listed_failures(head)).difference(KNOWN_FAILURES)
+        listed = required.intersection(quarantined(base, head)).difference(KNOWN_FAILURES)
         labels.update(required)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
         for label in sorted(listed):
-            print(f'Omitted from required check (this change lists it in KNOWN_FAILURES): {label}', file=sys.stderr)
+            print(f'Omitted from required check (this change only adds it to KNOWN_FAILURES): {label}', file=sys.stderr)
         labels.difference_update(KNOWN_FAILURES, listed)
         for module in sorted(modules):
             print(f'Changed module: //{module}', file=sys.stderr)

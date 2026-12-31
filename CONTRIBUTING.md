@@ -26,7 +26,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A mapped package need not exist yet.
   Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
   Remove a label from `KNOWN_FAILURES` with its repair.
-  When one of the checks that every pull request runs fails on `main`, add its label to `KNOWN_FAILURES`: the selector also reads that list from the tested merge for those checks, unless the change selects the check itself, so the change that adds the label passes without it.
+  When one of the checks that the selector adds to every pull request fails on `main`, take it out in a change that only adds its label to `KNOWN_FAILURES` and changes nothing else: for such a change, the selector also reads that list from the tested merge, so the change passes without the check.
 
 - For some large selections, `prepare-packages` divides that work among `package-part` jobs.
   The required `ci` job checks their results against its own selection of the same merge.

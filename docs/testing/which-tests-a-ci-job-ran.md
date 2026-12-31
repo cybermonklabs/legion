@@ -16,7 +16,8 @@ For `tools`, `scripts/nats-census`, `scripts/red-at-base`, `packages/envoy/alert
 The commands run in the changed module with the workspace disabled, even when there are no Bazel test labels.
 The check fails if the package list is empty or either command fails.
 Remove a label from `KNOWN_FAILURES` with its repair.
-For the migration checks and the docs site's checks, which every pull request runs, the selector also reads `KNOWN_FAILURES` from the tested merge, unless the change selects the check itself, so the change that adds such a label passes without that check.
+The selector adds the two migration checks to every pull request, and the docs site's checks to every pull request that is not a draft when the step has the secret and an OIDC token.
+To take one of these added checks out while it fails on `main`, change only `KNOWN_FAILURES`: for a change that edits that list and nothing else, the selector also reads the list from the tested merge, so the change passes without the check.
 The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
 Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
 The check reports removed or renamed tests without blocking the change, except the two broker checks that `BROKER_LABELS` in the comparison base's `.github/scripts/ci-required.py` lists.
