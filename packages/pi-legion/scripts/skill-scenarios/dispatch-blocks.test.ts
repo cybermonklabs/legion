@@ -328,7 +328,7 @@ function uploadPreconditionModule(
   form?: (typeof UPLOAD_PRECONDITION_GLUE_SOURCES)[keyof typeof UPLOAD_PRECONDITION_GLUE_SOURCES]
 ): string {
   const module = plantedModule({
-    "internal/dispatch/api/core/requestkit/artifacts.go": [
+    "internal/dispatch/api/artifacts.go": [
       "package api",
       ...(declares ? ["", `import "${DISPATCH}/model"`] : []),
       "",
@@ -853,7 +853,7 @@ const DOCUMENT_TEXT_DECLARATIONS = {
 
 function documentTextModule(declaration?: keyof typeof DOCUMENT_TEXT_DECLARATIONS): string {
   return plantedModule({
-    "internal/dispatch/api/core/requestkit/artifacts.go": [
+    "internal/dispatch/api/artifacts.go": [
       "package api",
       ...(declaration === undefined ? [] : ["", 'import "fmt"']),
       "",
@@ -939,7 +939,7 @@ const ADMITTED_CALLER_DECLARATIONS = {
 
 function admittedCallerModule(declaration?: keyof typeof ADMITTED_CALLER_DECLARATIONS): string {
   return plantedModule({
-    "internal/dispatch/api/core/requestkit/request_keys.go": [
+    "internal/dispatch/api/request_keys.go": [
       "package api",
       "",
       'import "context"',
@@ -1015,7 +1015,7 @@ test("the prepared-upload glue takes the form whose upload readers the api packa
   const { declared, undeclared } = PREPARED_UPLOAD_GLUE.forms;
   const { prepare, read, other } = PREPARED_UPLOAD_DECLARATIONS;
   const module = (...declarations: string[]) =>
-    plantedModule({ "internal/dispatch/api/core/requestkit/artifacts.go": ["package api", "", ...declarations] });
+    plantedModule({ "internal/dispatch/api/artifacts.go": ["package api", "", ...declarations] });
   expect(selectParserBuild(ENVOY_MODULE, commit).forms.preparedUploadGlue).toBeNull();
   expect(preparedUploadGlue(module(prepare, read), commit)).toBe(declared.source);
   expect(preparedUploadGlue(module(), commit)).toBe(undeclared.source);
