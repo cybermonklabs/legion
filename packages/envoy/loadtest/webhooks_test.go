@@ -16,6 +16,7 @@ import (
 	"net/http/httptrace"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,66 +40,120 @@ import (
 
 const listenerContracts = "../internal/contracts"
 
+var listenerRoutePackages = []string{listenerContracts, "../internal/webhook", "../internal/mergestate"}
+
 func listenerRouteEvents(t *testing.T) []string {
 	t.Helper()
 	fset := token.NewFileSet()
-	files, err := gosource.ParseDir(fset, listenerContracts, gosource.AllNonTest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	consts := map[string]string{}
-	var kinds *ast.CompositeLit
-	for _, file := range files {
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				value, ok := spec.(*ast.ValueSpec)
+	files := map[string][]*ast.File{}
+	consts := map[string]map[string]string{}
+	tables := map[[2]string]*ast.CompositeLit{}
+	for _, dir := range listenerRoutePackages {
+		parsed, err := gosource.ParseDir(fset, dir, gosource.AllNonTest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[dir], consts[dir] = parsed, map[string]string{}
+		for _, file := range parsed {
+			for _, decl := range file.Decls {
+				gen, ok := decl.(*ast.GenDecl)
 				if !ok {
 					continue
 				}
-				for i, name := range value.Names {
-					if i >= len(value.Values) {
+				for _, spec := range gen.Specs {
+					value, ok := spec.(*ast.ValueSpec)
+					if !ok {
 						continue
 					}
-					if lit, ok := value.Values[i].(*ast.BasicLit); ok && gen.Tok == token.CONST && lit.Kind == token.STRING {
-						consts[name.Name], _ = strconv.Unquote(lit.Value)
-					}
-					if lit, ok := value.Values[i].(*ast.CompositeLit); ok && name.Name == "githubEventKinds" {
-						kinds = lit
+					for i, name := range value.Names {
+						if i >= len(value.Values) {
+							continue
+						}
+						switch lit := value.Values[i].(type) {
+						case *ast.BasicLit:
+							if gen.Tok == token.CONST && lit.Kind == token.STRING {
+								consts[dir][name.Name], _ = strconv.Unquote(lit.Value)
+							}
+						case *ast.CompositeLit:
+							tables[[2]string{dir, name.Name}] = lit
+						}
 					}
 				}
 			}
 		}
 	}
-	if kinds == nil {
+	if tables[[2]string{listenerContracts, "githubEventKinds"}] == nil {
 		t.Fatalf("%s holds no githubEventKinds: the listener's GitHub route names its events elsewhere now, so read them there", listenerContracts)
 	}
-	events := map[string]bool{}
-	for _, elt := range kinds.Elts {
-		kv, ok := elt.(*ast.KeyValueExpr)
-		if !ok {
-			t.Fatalf("githubEventKinds holds an element that is no key and value at %s", fset.Position(elt.Pos()))
-		}
-		switch key := kv.Key.(type) {
-		case *ast.BasicLit:
-			event, _ := strconv.Unquote(key.Value)
-			events[event] = true
+	isEvent := func(e ast.Expr) bool {
+		switch e := e.(type) {
 		case *ast.Ident:
-			event, ok := consts[key.Name]
-			if !ok {
-				t.Fatalf("githubEventKinds names the event %s, which is no string constant of the package", key.Name)
-			}
+			return e.Name == "event"
+		case *ast.SelectorExpr:
+			input, ok := e.X.(*ast.Ident)
+			return ok && input.Name == "input" && e.Sel.Name == "Event"
+		}
+		return false
+	}
+	events := map[string]bool{}
+	take := func(dir string, e ast.Expr) {
+		var event string
+		var ok bool
+		switch e := e.(type) {
+		case *ast.BasicLit:
+			unquoted, err := strconv.Unquote(e.Value)
+			event, ok = unquoted, err == nil
+		case *ast.Ident:
+			event, ok = consts[dir][e.Name]
+		case *ast.SelectorExpr:
+			event, ok = consts[listenerContracts][e.Sel.Name]
+		}
+		if !ok {
+			t.Fatalf("the listener's GitHub route names an event that is neither a string nor a constant at %s", fset.Position(e.Pos()))
+		}
+		if event != "" {
 			events[event] = true
-		default:
-			t.Fatalf("githubEventKinds names an event that is neither a string nor a constant at %s", fset.Position(kv.Pos()))
 		}
 	}
-	for _, value := range consts {
-		if contracts.IsCILaneEvent(value) {
-			events[value] = true
+	for _, dir := range listenerRoutePackages {
+		for _, file := range files[dir] {
+			ast.Inspect(file, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.FuncDecl:
+					// Its event is the one that started a workflow run, not a delivery's.
+					return n.Name.Name != "CountedWorkflowEvent"
+				case *ast.BinaryExpr:
+					switch {
+					case n.Op != token.EQL && n.Op != token.NEQ:
+					case isEvent(n.X):
+						take(dir, n.Y)
+					case isEvent(n.Y):
+						take(dir, n.X)
+					}
+				case *ast.SwitchStmt:
+					if n.Tag == nil || !isEvent(n.Tag) {
+						return true
+					}
+					for _, clause := range n.Body.List {
+						for _, e := range clause.(*ast.CaseClause).List {
+							take(dir, e)
+						}
+					}
+				case *ast.IndexExpr:
+					table, ok := n.X.(*ast.Ident)
+					if !ok || !isEvent(n.Index) || tables[[2]string{dir, table.Name}] == nil {
+						return true
+					}
+					for _, elt := range tables[[2]string{dir, table.Name}].Elts {
+						kv, ok := elt.(*ast.KeyValueExpr)
+						if !ok {
+							t.Fatalf("%s holds an element that is no key and value at %s", table.Name, fset.Position(elt.Pos()))
+						}
+						take(dir, kv.Key)
+					}
+				}
+				return true
+			})
 		}
 	}
 	return slices.Sorted(maps.Keys(events))
@@ -222,6 +277,7 @@ var webhookActions = map[string]struct{ action, effect string }{
 	"push":                        {"", "published"},
 	"issues":                      {"opened", "published"},
 	"sub_issues":                  {"sub_issue_added", "published"},
+	"status":                      {"", "recorded"},
 }
 
 func testHead(repo string, number int) prHead {
@@ -231,7 +287,7 @@ func testHead(repo string, number int) prHead {
 func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
 	t.Parallel()
 	const secret = "the copy's webhook secret"
-	srv, spy := listenerRoute(t, secret, webhook.WithBodies(true))
+	srv, spy := listenerRoute(t, secret, webhook.WithBodies(true), webhook.WithStatusApp(webhookStatusApp))
 	poster := webhookPoster{client: srv.Client(), listener: srv.URL, secret: secret}
 	carriesBody := []string{"pull_request", "pull_request_review", "push"}
 	for seq, event := range slices.Sorted(maps.Keys(webhookBodies)) {
@@ -272,6 +328,22 @@ func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
 	d := webhookDraw{event: "check_run", action: "completed", head: testHead("acme/widgets", 7), at: time.Now(), run: 1, seq: 99}
 	if got, _ := other.post(context.Background(), d); got != "401" {
 		t.Errorf("the route answered a delivery signed with another secret %s, want 401", got)
+	}
+}
+
+func TestTheSendersStatusesNameTheAppTheCopysListenerTakesThemFrom(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join("cluster", "manifests", "listener.yaml")
+	manifest, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := regexp.MustCompile(`- name: ENVOY_MERGE_WINDOW_APP_ID\n\s+value: "([0-9]+)"`).FindStringSubmatch(string(manifest))
+	if app == nil {
+		t.Fatalf("%s sets no ENVOY_MERGE_WINDOW_APP_ID, so the copy's listener takes no commit status", path)
+	}
+	if app[1] != webhookStatusApp {
+		t.Errorf("the sender's commit statuses name the App %s, and the copy's listener takes them from %s alone", webhookStatusApp, app[1])
 	}
 }
 

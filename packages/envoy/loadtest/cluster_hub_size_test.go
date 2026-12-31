@@ -24,8 +24,8 @@ import (
 var copyHubSizeExceptions = map[string]string{
 	"diskSizeGb": "the copy's claims hold the run's own writes, not production's retention, for which production's claim is ⌈maxFileStoreGb / 0.9⌉. " +
 		"At multiple 1 the topology's measured loads write workflow_job 27.01/s × 10,615 B and workflow_run 3.10/s × 24,963 B, 364,140 B/s rounded up; " +
-		"a run writes them at --background-multiple M over its pre-window phase T and at --rate-multiple R over the window's 30 s warm-up and its --duration W, " +
-		"so cluster.sh sizes each claim ⌈364,140 × (R × (30 + W) + M × T) / 0.8⌉ bytes in whole GiB under the store watch's 80% stop line, " +
+		"a run writes them at --background-multiple M over its pre-window phase T and at --rate-multiple R over the window's --warmup w (default 30 s) and its --duration W, " +
+		"so cluster.sh sizes each claim ⌈364,140 × (R × (w + W) + M × T) / 0.8⌉ bytes in whole GiB under the store watch's 80% stop line, " +
 		"never below 20 GiB for NATS's own state, the KV buckets and the Raft logs; up alone makes the 31 GiB default (R = M = 10, T = W = 1 h: 24.5 GiB of writes); " +
 		"tenfold sizes the claims from its own inputs, --nats-volume asks either for larger ones, up refuses claims the namespace's quota cannot hold beside the Postgres claim, " +
 		"and replay-mix refuses a run its copy's claims cannot hold. " +
@@ -33,8 +33,9 @@ var copyHubSizeExceptions = map[string]string{
 }
 
 const (
-	copyHubRunMultiple = 10
-	copyHubRunSeconds  = 3600 + 30 + 3600
+	copyHubRunMultiple   = 10
+	copyHubWarmupSeconds = 30
+	copyHubRunSeconds    = 3600 + copyHubWarmupSeconds + 3600
 )
 
 var copyHubStopShare = big.NewRat(4, 5)
@@ -201,8 +202,8 @@ func TestTheCopysHubFileStoreHoldsTheTopologysStreams(t *testing.T) {
 
 // TestTheCopysHubClaimsHoldARunAtTenTimes: cluster.sh sizes each run's hub claims, a named exception
 // (copyHubSizeExceptions), from the topology's measured loads at multiple 1 (HUB_WRITE_BYTES_PER_SECOND,
-// each load's rate times its size, rounded up) and the window's warm-up (HUB_WARMUP_SECONDS, the
-// -warmup replay-mix gives loadgen run); its default claim, up alone's, holds the run of
+// each load's rate times its size, rounded up) and the window's warm-up (--warmup, by default
+// REPLAY_WARMUP_SECONDS); its default claim, up alone's, holds the run of
 // copyHubRunMultiple over copyHubRunSeconds under the store watch's stop line; and that default is
 // not production's ⌈max_file_store / 0.9⌉, or the exception names nothing.
 func TestTheCopysHubClaimsHoldARunAtTenTimes(t *testing.T) {

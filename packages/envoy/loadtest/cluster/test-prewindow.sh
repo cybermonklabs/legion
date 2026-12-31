@@ -626,6 +626,12 @@ for bad in "--phase-duration 5m|--phase-duration belongs to --background-multipl
   run_cluster replay-mix --namespace "$ns" bad --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" "${flags[@]}"
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "replay-mix took ${bad%%|*}, or refused it otherwise than '${bad#*|}': exit $RC: $(tail -n 3 "$tmp/out")"
 done
+local other_day=$tmp/mix-2026-11-29.json
+jq '.source = {from: "2026-11-29T04:00:00Z", to: "2026-11-30T04:00:00Z"}' "$replay_mix_file" >"$other_day"
+run_cluster replay-mix --namespace "$ns" bad --mix "$agents_mix_file" --rate-multiple 12.5 --session-multiple 12.5 --mix-hour peak --duration 1m "${embed_args[@]}" \
+  --schedule "$replay_schedule_file" --background-multiple 10 --phase-duration 5m --embed-pending 1500 --phase-mix "$other_day" --webhook-rates "$rates"
+{ ((RC != 0)) && grep -F -- "--webhook-rates" "$tmp/out" | grep -qF -- "--phase-mix '$other_day'"; } ||
+  fail "replay-mix took --webhook-rates of another day than --phase-mix's: exit $RC: $(tail -n 3 "$tmp/out")"
 [ ! -d "$run_dir/steps/bad" ] || fail "a refused replay-mix made its step directory"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window runs exited $RC: $(cat "$tmp/out")"
@@ -637,6 +643,9 @@ for bad in "--background-multiple 2 --phase-duration 1m --embed-pending 1500|who
   run_cluster replay-mix --namespace "$ns" bad --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" "${flags[@]}"
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "replay-mix took ${bad%%|*}: exit $RC: $(tail -n 3 "$tmp/out")"
 done
+run_cluster replay-mix --namespace "$ns" bad --mix "$agents_mix_file" --rate-multiple 12.5 --session-multiple 12.5 --mix-hour peak --duration 1m "${embed_args[@]}" --schedule "$replay_schedule_file"
+{ ((RC != 0)) && grep -F -- '--github-fake' "$tmp/out" | grep -qF forward-merge; } ||
+  fail "replay-mix took a mix that holds the forward-merge route on a copy with no GitHub fake: exit $RC: $(tail -n 3 "$tmp/out")"
 [ ! -d "$run_dir/steps/bad" ] || fail "a refused replay-mix made its step directory"
 cp -- "$run_dir/state.json" "$tmp/prewindow-all-state.json" || fail "could not keep the run's state.json"
 jq '.layout = "split"' "$tmp/prewindow-all-state.json" >"$run_dir/state.json" || fail "could not mark the run's layout split in state.json"
@@ -652,7 +661,7 @@ FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" nf --mix "$replay
 { [ ! -d "$run_dir/steps/nf" ] && ! grep -qE '^replay-mix-nf ' "$fake/runner-starts"; } || fail "replay-mix started something of a run on a seed's copy with no GitHub fake"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the refused pre-window runs exited $RC: $(cat "$tmp/out")"
-pass "replay-mix refuses before the step is made each malformed phase or sender flag, a phase on layout all, a sender with no GitHub fake, a pre-window phase on a split copy with no GitHub fake, and a seed's run with no --merges-per-day or no --github-fake"
+pass "replay-mix refuses before the step is made each malformed phase or sender flag, a phase on layout all, rates of another day than the mix's or the phase's mix, a sender or a mix with the forward-merge route with no GitHub fake, a pre-window phase on a split copy with no GitHub fake, and a seed's run with no --merges-per-day or no --github-fake"
 }
 
 part_prewindow_stop_pods() {
@@ -665,6 +674,8 @@ jq -n '{items: [
 jq '.items |= map(.metadata.uid = (if .metadata.name == "dispatch-old" then "00000000-0000-4000-a000-000000000003" else "00000000-0000-4000-a000-000000000004" end))' \
   "$fake/stop-old.json" >"$fake/stop-replacement.json"
 printf '0\n' >"$fake/stop-clock"
+jq -n '{kind: "List", items: [("dispatch", "dispatch-rooms") | {kind: "Deployment", metadata: {name: .}}]}' |
+  kubectl -n "$ns" apply --server-side -f - || fail "the setup could not apply the Deployments that step 4 scales"
 # shellcheck disable=SC2016 # expanded by the command under test
 fault='dispatch_replicas() { printf "dispatch 1\ndispatch-rooms 1\ndispatch-worker 1\n"; }
 copy_is_ours() { return 0; }

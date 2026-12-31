@@ -183,7 +183,7 @@ func (c *campaign) readCatalogSnapshot(ctx context.Context, source, name string)
 	return store.object(ctx, &http.Client{Timeout: campaignStoreTimeout}, c.storage, tokens, store.snapshots()+name)
 }
 
-var campaignFileFlags = []string{"--mix", "--mix-top-up", "--search-profile", "--schedule", "--reuse-copy", "--chat-sample", "--gateway-sample", "--merge-window-sample", "--identity-sample", "--broker-sample",
+var campaignFileFlags = []string{"--mix", "--phase-mix", headroomMixFlag, "--mix-top-up", "--search-profile", "--schedule", "--reuse-copy", "--chat-sample", "--gateway-sample", "--merge-window-sample", "--identity-sample", "--broker-sample",
 	"--embed-sample", "--legion-sample", "--file-store-sample", "--github-fake-graphql-costs", "--webhook-rates", "--background-base", "--hot-set-relations", "--graph-kinds",
 	"--embed-query-delays", "--before-multiply-sql", "--neighbour-profile", "--neighbour-schema", "--instance-file", "--command-file", "--check-input", "--mark-sql", "--guard-sql",
 	"--seed-manifest", "--prepare-record", "--production-flags", "--public-projects", "--ci-backfill-check"}
@@ -216,27 +216,32 @@ func keepArgFiles(dir string, args []string) error {
 			into = fmt.Sprintf("%s-%d", flag, n)
 		}
 		i++
+		factor, path := "", args[i]
+		if args[i-1] == headroomMixFlag {
+			factor, path, _ = strings.Cut(args[i], "=")
+			factor += "="
+		}
 		var b []byte
 		var err error
 		if kind, sample := strings.CutSuffix(flag, "-sample"); sample {
 			var filtered stubSample
-			if filtered, err = filterStandInSample(kind, args[i]); err == nil {
+			if filtered, err = filterStandInSample(kind, path); err == nil {
 				b, err = json.Marshal(filtered)
 			}
 		} else {
-			b, err = os.ReadFile(args[i])
+			b, err = os.ReadFile(path)
 		}
 		if err != nil {
-			return fmt.Errorf("--%s %s, which every Job that takes it carries: %w", flag, args[i], err)
+			return fmt.Errorf("--%s %s, which every Job that takes it carries: %w", flag, path, err)
 		}
-		dst := filepath.Join(dir, into, filepath.Base(args[i]))
+		dst := filepath.Join(dir, into, filepath.Base(path))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
 		}
 		if err := os.WriteFile(dst, b, 0o644); err != nil {
 			return err
 		}
-		args[i] = dst
+		args[i] = factor + dst
 	}
 	return nil
 }

@@ -50,13 +50,17 @@ func standInMeasure(key string, s standIn, in judgeInput) measure {
 	if fewFailed {
 		failedPublishes = 0
 	}
+	abandoned := served.Abandoned
+	if s.AnswerTime == standInListener {
+		abandoned = 0
+	}
 	var lost []string
 	for _, c := range []struct {
 		n    int64
 		what string
 	}{
 		{served.Refused, "requests it refused"},
-		{served.Abandoned, "calls whose caller left before an answer was written"},
+		{abandoned, "calls whose caller left before an answer was written"},
 		{failedPublishes, "messages it failed to publish"},
 	} {
 		if c.n > 0 {
@@ -78,6 +82,9 @@ func standInMeasure(key string, s standIn, in judgeInput) measure {
 	answered := float64(served.Answered)
 	m.Value, m.State = &answered, measurePass
 	m.Reason = fmt.Sprintf("%d answers, no refusal, abandoned call or failed publish", served.Answered)
+	if s.AnswerTime == standInListener {
+		m.Reason = fmt.Sprintf("%d answers, no refusal; %d callers left while the listener worked", served.Answered, served.Abandoned)
+	}
 	if fewFailed {
 		m.Reason = fmt.Sprintf("%d answers, no refusal or abandoned call; the bus took %d of the %d messages it published, at least %.0f%% of them",
 			served.Answered, served.Published, served.Published+served.FailedPublishes, mixUnmeasuredBelow*100)

@@ -11,7 +11,8 @@ import (
 // which passes on the answers of a stand-in alive at the window's start and end with no refusal, no
 // abandoned call and at least 95% of its publishes taken, and is unmeasured, saying why, where the
 // step read nothing it served, it was not alive, it refused, a caller left before its answer or
-// more of its publishes failed;
+// more of its publishes failed; a caller that left the front of the real listener waited for that
+// listener, so the line counts it;
 // where its sample is of a day other than the mix's, the UTC date where the mix's day runs 04:00Z to
 // 04:00Z among them. A stand-in that served nothing is unmeasured, even in a low-rate window:
 // no answered call measured its replacement service. An unmeasured stand-in's line is named by
@@ -28,6 +29,9 @@ func TestEachStandInTheRunStartedHasAGatedLine(t *testing.T) {
 			Source: "the access log", Answers: answers, P50Seconds: 0.5, P95Seconds: 1, Served: served}
 	}
 	alive := func(answered int64) *standInServed { return &standInServed{Alive: true, Answered: answered} }
+	fronting := func(served *standInServed) *standIn {
+		return &standIn{AnswerTime: standInListener, Sessions: &rosterSessions{}, Served: served}
+	}
 	utcDate := sampleOf(1440, alive(310))
 	utcDate.From, utcDate.To = "", ""
 	dayBefore := sampleOf(1440, alive(310))
@@ -43,6 +47,9 @@ func TestEachStandInTheRunStartedHasAGatedLine(t *testing.T) {
 		{"not alive at an end of the window", sampleOf(1440, &standInServed{Answered: 5}), measureUnmeasured, "did not answer"},
 		{"a refusal", sampleOf(1440, &standInServed{Alive: true, Answered: 9, Refused: 1}), measureUnmeasured, "1 requests it refused"},
 		{"an abandoned call", sampleOf(1440, &standInServed{Alive: true, Answered: 9, Abandoned: 2}), measureUnmeasured, "2 calls whose caller left"},
+		{"a caller that left while the real listener worked", fronting(&standInServed{Alive: true, Answered: 9, Abandoned: 2}), measurePass, "9 answers, no refusal; 2 callers left"},
+		{"a refusal in front of the real listener", fronting(&standInServed{Alive: true, Answered: 9, Refused: 1, Abandoned: 2}), measureUnmeasured, "1 requests it refused, beside"},
+		{"a front that only lost its callers", fronting(&standInServed{Alive: true, Abandoned: 2}), measureUnmeasured, "served nothing"},
 		{"a failed publish", sampleOf(1440, &standInServed{Alive: true, Answered: 9, FailedPublishes: 3}), measureUnmeasured, "3 messages it failed to publish"},
 		{"under 95% of its publishes taken", sampleOf(1440, &standInServed{Alive: true, Answered: 9, FailedPublishes: 6, Published: 94}), measureUnmeasured, "6 messages it failed to publish"},
 		{"95% of its publishes taken", sampleOf(1440, &standInServed{Alive: true, Answered: 9, FailedPublishes: 5, Published: 95}), measurePass, "95 of the 100 messages"},

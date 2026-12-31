@@ -39,18 +39,18 @@ import (
 )
 
 const (
-	failoverPostgresEnv   = "DISPATCH_TEST_POSTGRES"
-	failoverTestInstance  = "scratch-run"
-	failoverTestEarlier   = "scratch-before"
-	failoverTestProject   = "LGA"
-	failoverTestListener  = "listener-token-of-the-failover-test"
-	failoverTestCommit    = "1111111111111111111111111111111111111111"
-	failoverTestOutage    = 2 * time.Second
-	failoverTestIssues    = 15
-	failoverCleanupTime   = 5 * time.Second
-	failoverStopWait      = time.Second
-	failoverUnruledMethod = http.MethodDelete
-	failoverLoadgenEnv    = "FAILOVER_LOADGEN"
+	failoverPostgresEnv  = "DISPATCH_TEST_POSTGRES"
+	failoverTestInstance = "scratch-run"
+	failoverTestEarlier  = "scratch-before"
+	failoverTestProject  = "LGA"
+	failoverTestListener = "listener-token-of-the-failover-test"
+	failoverTestCommit   = "1111111111111111111111111111111111111111"
+	failoverTestOutage   = 2 * time.Second
+	failoverTestIssues   = 15
+	failoverCleanupTime  = 5 * time.Second
+	failoverStopWait     = time.Second
+	failoverUnruledPath  = "/api/v2/issues/" + failoverTestProject + "-1/claim"
+	failoverLoadgenEnv   = "FAILOVER_LOADGEN"
 )
 
 type localInstance struct {
@@ -253,6 +253,43 @@ func failoverDrillMix(keys []string) mixDocument {
 			route(http.MethodPost, "/api/v1/issues/{key}/asks", 1, issues),
 			route(http.MethodPost, "/api/v1/issues/{key}/messages", 1, issues),
 		}}
+}
+
+const failoverPersonalRoute = "/api/v1/me/issues/{key}/state"
+
+// plantPerson gives the copy a person with an inbox and a comment, and the drill's mix the requests of a person: one that
+// reads a person's nodes, whose key names the login as production's mix can, and one that writes as that person.
+func plantPerson(t *testing.T, d failoverDrill, web string) {
+	t.Helper()
+	a := newAPI(web, mixAgentToken, 1)
+	defer a.client.CloseIdleConnections()
+	issue := failoverTestProject + "-1"
+	if res := a.call(failoverContext(t), http.MethodPost, "/api/v1/issues/"+issue+"/comments", who{person: plantedLogin}, map[string]any{"body": "The queue drains."}); !res.ok() {
+		t.Fatalf("comment as the planted person: %d %s %v", res.status, res.body, res.err)
+	}
+	runSQL(t, d.instance, `insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through)
+		values ('`+plantedLogin+`', gen_random_uuid(), 'comment', '`+failoverTestProject+`', '`+issue+`', now())`)
+	path := filepath.Join(d.dir, "mix.json")
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mix mixDocument
+	if err := json.Unmarshal(text, &mix); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []mixRoute{
+		readRoute(http.MethodPut, failoverPersonalRoute, mixDay.Seconds(), spreadOf("key", []string{issue})),
+		readRoute(http.MethodGet, "/api/v1/people/{login}/nodes", mixDay.Seconds(), spreadOf("login", []string{plantedLogin})),
+	} {
+		for hour := range r.RequestsPerHour {
+			r.RequestsPerHour[hour] = time.Hour.Seconds()
+		}
+		r.CallerKinds = map[string]float64{mixPersonKind: r.RequestsPerDay}
+		r.Peers.CallerKinds = map[string]mixCount{mixPersonKind: {Requests: r.RequestsPerDay, Callers: 1}}
+		mix.Routes = append(mix.Routes, r)
+	}
+	d.asJSON(t, "mix.json", mix)
 }
 
 func startProxyStandIn(t *testing.T, instance localInstance) (address string, refuse func(time.Duration)) {
@@ -651,6 +688,7 @@ func TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost(t *testing.T) {
 	phase := failoverPhase(t)
 	d, earlier, webs, load := stageFailoverDrill(t, phase)
 	instance, dir, target := d.instance, d.dir, d.target
+	plantPerson(t, d, webs[0])
 
 	out := filepath.Join(dir, "out")
 	status, report, said := failoverLoadgen(t, d.run(t, out, webs, append(load, "-mix-hour", mixHourDay, "-duration", "30s")...)...)
@@ -662,6 +700,14 @@ func TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost(t *testing.T) {
 	passed := readFailoverTestRecord(t, out)
 	if passed.Verdict != failoverPassed || passed.Match.Total.Missing != 0 || passed.Match.Total.Matched == 0 {
 		t.Errorf("the run judged %s with %+v, want a pass with matched writes and none missing", passed.Verdict, passed.Match.Total)
+	}
+	personal := http.MethodPut + " " + failoverPersonalRoute
+	if at := slices.IndexFunc(passed.Match.Routes, func(r *matchRoute) bool { return r.Name == personal }); at < 0 || passed.Match.Routes[at].Matched == 0 {
+		t.Errorf("the run matched no %s, which it sends as the planted person: %+v", personal, passed.Match.Routes)
+	}
+	holdNoLogin(t, out)
+	if strings.Contains(said+report, plantedLogin) {
+		t.Error("the run printed the login of the person it sent as")
 	}
 	if passed.Earlier.Total.Missing == 0 || !passed.Double.shown() {
 		t.Errorf("the controls count %+v on the earlier copy and %+v with a doubled write, want missing writes and one doubled write", passed.Earlier.Total, passed.Double)
@@ -711,7 +757,7 @@ func TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost(t *testing.T) {
 	if err := os.CopyFS(fetched, os.DirFS(out)); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{journalAcknowledgedFile, journalUnacknowledgedFile} {
+	for _, name := range []string{journalAcknowledgedFile, journalUnacknowledgedFile, journalPeopleFile} {
 		shell(t, "gzip "+filepath.Join(fetched, name))
 	}
 	shell(t, "rm "+filepath.Join(fetched, failoverReportFile))
@@ -734,7 +780,7 @@ func TestAFailoverRunPassesAndFindsAWriteThatItsDatabaseLost(t *testing.T) {
 	}
 	addUnruledWrite(t, webs[0], unruled, passed.Match)
 	status, judged, said := match(unruled)
-	if status != failoverExitNotJudged || judged.Verdict != failoverNotJudged || judged.Match.Total.NotJudged != 1 || !strings.Contains(said, failoverUnruledMethod+" /api/v1/issues/") {
+	if status != failoverExitNotJudged || judged.Verdict != failoverNotJudged || judged.Match.Total.NotJudged != 1 || !strings.Contains(said, http.MethodDelete+" "+failoverUnruledPath) {
 		t.Errorf("a journal with a write of a route that has no rule exited %d with %s and %+v, want %d and one write not judged; it said:\n%s",
 			status, judged.Verdict, judged.Match.Total, failoverExitNotJudged, said)
 	}
@@ -809,7 +855,7 @@ func addUnruledWrite(t *testing.T, web, out string, match *matchResult) {
 	if res := a.call(t.Context(), http.MethodPost, claim, who{}, actor); !res.ok() {
 		t.Fatalf("claim: %d %s %v", res.status, res.body, res.err)
 	}
-	if res := a.call(t.Context(), failoverUnruledMethod, claim, who{}, actor); !res.ok() {
+	if res := a.call(t.Context(), http.MethodDelete, failoverUnruledPath, who{}, actor); !res.ok() {
 		t.Fatalf("release the claim: %d %s %v", res.status, res.body, res.err)
 	}
 	if err := journal.finish(); err != nil {

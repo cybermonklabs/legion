@@ -437,7 +437,7 @@ func TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut(t *testing.T) {
 			if up, ok := body.(mixUpload); !ok || up.Size <= 0 {
 				t.Errorf("%s is an upload, and its generator draws %#v, no file of a size", mount, body)
 			}
-			for _, field := range []string{"name", "actor", "file"} {
+			for _, field := range []string{"name", "actor", "summary", "delete_count", "file"} {
 				if !slices.Contains(form, field) {
 					t.Errorf("%s's multipart form sends %s, a field the route does not declare (%v)", mount, field, form)
 				}
@@ -446,7 +446,10 @@ func TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut(t *testing.T) {
 		}
 		schema, fields := requestBody(t, route.Method, route.Pattern)
 		if schema == nil {
-			t.Errorf("mixBodyGens writes a body for %s, which declares no JSON body", mount)
+			body, _ := gen(s, e, rand.New(rand.NewPCG(17, 19)), mixBodyIn{marker: markerTag(20261130, 1), session: sessionID(1)})
+			if raw, ok := body.(mixRawBody); !ok || raw.contentType == "" || len(raw.payload) == 0 {
+				t.Errorf("mixBodyGens writes the body %#v for %s, which declares no JSON body", body, mount)
+			}
 			continue
 		}
 		r := rand.New(rand.NewPCG(17, 19))
