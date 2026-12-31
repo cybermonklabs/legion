@@ -1028,16 +1028,26 @@ service_test rule {target}
             with self.subTest(package=package):
                 self.assertEqual(set(), related({package}, {client: '100644'}, set()))
 
-    def test_a_change_of_the_documents_that_the_stub_recordings_test_reads_selects_it(self):
+    def test_a_change_of_what_a_test_of_packages_dispatch_reads_selects_that_test(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
-        contracts, dispatch = 'packages/contracts', 'packages/dispatch'
+        contracts, dispatch, server = 'packages/contracts', 'packages/dispatch', 'packages/envoy/internal/dispatch'
         check = f'//{dispatch}:stub_recordings_test'
-        for package in (contracts, contracts + '/schemas', 'packages/envoy/internal/dispatch/githubapi'):
+        inputs = {
+            contracts: {'stub_recordings_test'},
+            contracts + '/schemas': {'stub_recordings_test'},
+            server + '/githubapi': {'stub_recordings_test'},
+            server + '/pmdoc/heavybodies': {'heavy_bodies_digests_test'},
+            server + '/refs': {'preview_links_seed_test', 'referenced_by_reading_test'},
+            'packages/envoy/scripts': {'pg_url_test'},
+            'scripts/e2e/lib': {'harness_restart_test'},
+        }
+        for package, names in inputs.items():
             with self.subTest(package=package):
-                self.assertEqual({check}, related({package}, {dispatch: '100644'}, set()))
+                self.assertEqual({f'//{dispatch}:{name}' for name in names},
+                                 related({package}, {dispatch: '100644'}, set()))
                 self.assertEqual(set(), related({package}, {}, set()))
-        for package in ('packages/contracts-old', 'packages/dispatch-client', 'packages', '',
-                        'packages/envoy/internal/dispatch', 'packages/envoy/internal/dispatch/githubapi-old'):
+        for package in ('packages/contracts-old', 'packages/dispatch-client', 'packages', '', server,
+                        server + '/githubapi-old', server + '/pmdoc', 'scripts/e2e'):
             with self.subTest(package=package):
                 self.assertEqual(set(), related({package}, {dispatch: '100644'}, set()))
         document = contracts + '/schemas/dispatch-openapi/paths.json'
@@ -1050,9 +1060,7 @@ service_test rule {target}
         rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (contracts, dispatch))
         rows += f'sh_test rule {check}\nsh_test rule //{dispatch}:other_test\n'
         self.comparison(rows)
-        labels = self.select(head, rows).stdout.splitlines()
-        self.assertIn(check, labels)
-        self.assertNotIn(f'//{dispatch}:other_test', labels)
+        self.assertEqual([check], self.select(head, rows).stdout.splitlines())
 
     def test_envoy_changes_select_the_broker_reference_checks(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
@@ -1828,21 +1836,22 @@ sh_test rule //pkg/new:moved
 
     def test_known_failures_cannot_hide_a_deleted_docs_site_build_without_the_build_service(self):
         self.write('.github/scripts/ci-required.py', selector_text('//docs/site:build'))
-        self.assert_a_listed_check_cannot_go('docs/site', '//docs/site:build', '//docs/site:typecheck')
+        self.assert_a_listed_check_cannot_go('docs/site', '//docs/site:build', '//docs/site:typecheck', listed=False)
 
-    def assert_a_listed_check_cannot_go(self, package, check, other):
+    def assert_a_listed_check_cannot_go(self, package, check, other, *, listed=True):
         self.write(package + '/BUILD.bazel')
         self.base = self.commit()
         self.write(package + '/BUILD.bazel', 'changed')
         head = self.commit()
         build = f'source file //{package}:BUILD.bazel\n'
         rows = build + f'sh_test rule {other}\nsh_test rule {check}\n'
-        self.comparison(rows)
+        small = rows if listed else build + f'sh_test rule {other}\n'
+        self.comparison(small)
         self.results(rows, path='present')
-        kept = self.select(head, rows)
+        kept = self.select(head, small)
         self.assertIn(f'{other}\n', kept.stdout)
         self.assertNotIn(check, kept.stdout)
-        self.assertIn(f'Omitted from required check (fails on main): {check}\n', kept.stderr)
+        self.assertEqual(listed, f'Omitted from required check (fails on main): {check}\n' in kept.stderr)
         survivors = build + f'sh_test rule {other}\n'
         self.results(survivors, path='present')
         rejected = self.select(head, survivors, fails=True)
@@ -2262,14 +2271,16 @@ sh_test rule //pkg/new:moved
         self.assertIn('unnamed_test', str(stop.exception.code))
 
     def test_any_related_test_that_related_tests_does_not_name_stops_the_selection(self):
-        source, line = SCRIPT.read_text(), 'targets[CLIENT] = RELATED_TESTS[CLIENT]'
-        self.assertEqual(1, source.count(line))
-        selector = self.root / 'selector.py'
-        selector.write_text(source.replace(line, line + " | {'unnamed_test'}"))
-        related = runpy.run_path(str(selector))['related_targets']
-        with self.assertRaises(SystemExit) as stop:
-            related({'packages/contracts'}, {}, set())
-        self.assertIn("['//packages/daemon/internal/dispatch:unnamed_test']", str(stop.exception.code))
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        dead_code = 'packages/envoy/checks/dead-code'
+        related.__globals__['dead_code_targets'] = lambda changed: {dead_code: {'deadcode_test'}}
+        self.assertEqual(set(), related(set(), {}, set()))
+        for package in (dead_code, 'pkg/unlisted'):
+            with self.subTest(package=package):
+                related.__globals__['dead_code_targets'] = lambda changed, package=package: {package: {'unnamed_test'}}
+                with self.assertRaises(SystemExit) as stop:
+                    related(set(), {}, set())
+                self.assertIn(f"['//{package}:unnamed_test']", str(stop.exception.code))
 
     def test_the_known_failures_reader_reads_the_selectors_own_form_without_running_it(self):
         listed = runpy.run_path(str(SCRIPT))['listed_failures']
