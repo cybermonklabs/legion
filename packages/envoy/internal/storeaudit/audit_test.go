@@ -36,7 +36,10 @@ func onAHubOfItsOwn(t *testing.T, name string, runs int, body func(t testing.TB,
 	t.Run(name, func(t *testing.T) {
 		t.Parallel()
 		waits := late{t}
-		body(waits, startHub(waits, processhub.FindBinaries(waits, moduleRoot), runs))
+		began := time.Now()
+		accounts := startHub(waits, processhub.FindBinaries(waits, moduleRoot), runs)
+		t.Logf("store audit probe: hub ready in %s", time.Since(began))
+		body(waits, accounts)
 	})
 }
 
@@ -51,7 +54,9 @@ func startHubRuns(t testing.TB, p process, accounts []*cluster) {
 	whole := grantOf(t, p)
 	var outcomes []outcome
 	for i, grant := range []natsgrant.Permissions{whole, less(whole, startStores)} {
+		began := time.Now()
 		accounts[i].fillStart(t)
+		t.Logf("store audit probe: %s start topology ready in %s", accounts[i].account, time.Since(began))
 		outcomes = append(outcomes, accounts[i].judge(t, p, run{hub: hubStart, grant: grant, starts: 1, window: mergeWindow}))
 	}
 	printOutcomes(t, p, outcomes)

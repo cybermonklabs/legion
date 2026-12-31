@@ -277,15 +277,20 @@ func (c *cluster) execute(t testing.TB, p process, r run) record {
 		delete(p.settings, bus.StreamsOperatorMadeEnvVar)
 	}
 	l := c.prepare(t, p)
+	t.Logf("store audit probe: %s prepared in %s", c.account, time.Since(began))
 	conn := c.connect(t, 0)
 	got := record{
 		Account: c.account, ServerSHA256: c.server, ProgramSHA256: sha256Of(t, l.binary), BuildTags: p.buildTags, Settings: p.settings,
 		FillWrites: c.fillWrites, Held: c.stores(t, conn),
 	}
 	rec := c.listen(t)
+	callout := time.Now()
 	c.startCallout(t, l, writeGrant(t, p, r.grant))
+	t.Logf("store audit probe: %s callout ready in %s", c.account, time.Since(callout))
 	for i := range r.starts {
+		observing := time.Now()
 		s, events, faults := c.observe(t, l, r, i, conn, got.Held)
+		t.Logf("store audit probe: %s observed and stopped process in %s", c.account, time.Since(observing))
 		heard := rec.read(t, p.user())
 		s.Asked, s.Writes, s.Connections = heard.asked, heard.writes, heard.connections
 		got.Starts = append(got.Starts, s)
@@ -296,12 +301,14 @@ func (c *cluster) execute(t testing.TB, p process, r run) record {
 			rec.next()
 		}
 	}
+	stopping := time.Now()
 	c.StopCallout(t)
 	if l.api != nil {
 		if exited, output := l.api.stop(t); exited {
 			got.Faults = append(got.Faults, "the API process beside "+p.name+" ended by itself; its last lines:\n"+processhub.LastLines(output, 20))
 		}
 	}
+	t.Logf("store audit probe: %s stopped companion processes in %s", c.account, time.Since(stopping))
 	got.Fill, got.Took = c.fill, span(time.Since(began))
 	return got
 }

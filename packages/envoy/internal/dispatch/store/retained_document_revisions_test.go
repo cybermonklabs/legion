@@ -7,6 +7,7 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -244,7 +245,9 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 	t.Parallel()
 	const release = 20261229080024
 	const document = "a1000000-0000-4000-8000-000000000006"
+	began := time.Now()
 	database := openMigratedTestStore(t, release)
+	t.Logf("retained document probe: opened the predecessor at %s", time.Since(began))
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
 		values ($1, 'KEYCASE-1', 'SEEDA', 'removed-document', 'Removed document', 'doc', '{"kind":"user","id":"carol"}')`, document)
@@ -257,11 +260,14 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 		from unnest(array[jsonb_build_object('artifact', jsonb_build_object('id', $1::text)), '{"artifact":{"id":"no document"}}', '{}'])
 			with ordinality removed(payload, place)`, document)
 
+	t.Logf("retained document probe: seeded the removed document at %s", time.Since(began))
 	migrateAbove(t, database, release, latestVersion)
+	t.Logf("retained document probe: migrated at %s", time.Since(began))
 	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)
 	if err := database.FillKeys(t.Context(), discardLog); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("retained document probe: filled keys at %s", time.Since(began))
 	retainedRevisionKeys(t, database, document, "", "deployment")
 }
 

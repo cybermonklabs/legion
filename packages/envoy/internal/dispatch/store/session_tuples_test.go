@@ -97,11 +97,14 @@ func requireSessionTupleProject(t *testing.T, database *Store, session, project 
 func TestSessionTuplesProof01LargeSessionCommitsBeforeAndAfterFill(t *testing.T) {
 	for _, filled := range []bool{false, true} {
 		t.Run(fmt.Sprint(filled), func(t *testing.T) {
+			began := time.Now()
 			database, _ := openSessionTuplesStore(t)
+			t.Logf("session tuples probe: opened the fixture at %s", time.Since(began))
 			if filled {
 				changeRow(t, database, `insert into key_fills(table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
 			}
 			sessionTupleSeed(t, database, "crowded", 14000, 0, 0)
+			t.Logf("session tuples probe: seeded 14000 tuples at %s", time.Since(began))
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
 			if _, err := RecordSessionUse(ctx, database.Pool, SessionUse{Session: "crowded", Person: "carol"}); err != nil {
@@ -116,9 +119,11 @@ func TestSessionTuplesProof01LargeSessionCommitsBeforeAndAfterFill(t *testing.T)
 			if !sessionTupleMarked(t, database, "crowded") {
 				t.Fatal("large first placement committed without its mark")
 			}
+			t.Logf("session tuples probe: committed both session uses at %s", time.Since(began))
 			if got := drainSessionTupleTest(t, database, "crowded", 100); got != 14000 {
 				t.Fatalf("walk updated %d tuples, want 14000", got)
 			}
+			t.Logf("session tuples probe: drained the walk at %s", time.Since(began))
 			requireSessionTupleProject(t, database, "crowded", "ALPHA")
 		})
 	}

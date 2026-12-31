@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -147,6 +148,14 @@ func compareHistory(ctx context.Context, log io.Writer, a1, a2, b string, bMigra
 		func() ([]finding, error) { return compareIndexUse(ctx, "B", b, "A1", a1) },
 	)...)
 	steps = append(steps, step{"versions", func() ([]finding, error) { return compareHistoryVersions(ctx, log, a1, b, baseline) }})
+	for i, s := range steps {
+		steps[i].run = func() ([]finding, error) {
+			began := time.Now()
+			findings, err := s.run()
+			_, _ = fmt.Fprintf(log, "baseline history probe: %s %s in %s\n", baseline.Name, s.name, time.Since(began))
+			return findings, err
+		}
+	}
 	var o outcome
 	err := o.checks(steps)
 	return o, err
