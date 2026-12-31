@@ -375,7 +375,7 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 					method, path string
 					body         any
 				}{
-					{http.MethodGet, "/api/v2/issues/" + issue.Key, nil},
+					{http.MethodGet, "/api/v2/issues/" + issue.Key + "/comments", nil},
 					{http.MethodPost, "/api/v2/issues/" + issue.Key + "/comments", map[string]any{"body": "an invocation read grants no comment write"}},
 				} {
 					refused := rig.Serve(caller.Presenting(t, target.method, target.path, limit.token, target.body))

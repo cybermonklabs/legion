@@ -876,6 +876,9 @@ func routeLayerTable() []routeLayer {
 		}, judge: (*server).judgesNothing},
 		{applies: everyRoute, wrap: (*server).gateCallerScopes, judge: (*server).judgeCallerScopes},
 		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			if route.Judge != nil && route.Decoded() {
+				next = s.HoldJudgeToQueries(route.Judge, mustV2Decoder(route).readQuery, next)
+			}
 			return s.RefuseLimitedToken(route, next)
 		}, judge: (*server).judgeLimitedToken},
 		{applies: everyRoute, wrap: func(_ *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {

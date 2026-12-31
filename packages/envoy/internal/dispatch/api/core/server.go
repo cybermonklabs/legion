@@ -1144,7 +1144,7 @@ func LimitedCallerRefusal(actor model.Actor, facts limitedTokenFacts, messages l
 func LimitedServiceRefusal(actor model.Actor, facts limitedTokenFacts, publisherRefusal, method string, values PathValues) error {
 	if isDispatchJudge(actor) && (!hasDispatchJudgeShape(actor.Credential) ||
 		(!facts.introspection && !judgeAdmits(facts.judge, method, values))) {
-		return &apicode.Refused{Code: apicode.Unauthorized, Message: "invalid bearer token"}
+		return judgeRefusal()
 	}
 	if LegionPublisher(actor) && (actor.Credential == nil || !actor.Credential.ReadOnly ||
 		(!facts.introspection && (method != http.MethodGet || facts.escapedPath || !facts.publisherReads))) {

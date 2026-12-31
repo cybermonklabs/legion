@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"sync"
 	"time"
@@ -26,6 +27,14 @@ func isDispatchJudge(actor model.Actor) bool {
 	return actor.Kind == "session" && actor.Service != nil && *actor.Service == oauthwire.DispatchJudge
 }
 
+// JudgeCalls says whether the Dispatch judge makes the request of ctx. The /api/v2 reads that admit
+// the judge ask it, and leave out what the judge's /api/v1 reads do not show, because its admission
+// to /api/v2 is to grant it no more than those.
+func JudgeCalls(ctx context.Context) bool {
+	actor, _ := resolvedActor(ctx)
+	return isDispatchJudge(actor)
+}
+
 func hasDispatchJudgeShape(credential *model.Credential) bool {
 	return credential != nil && credential.ReadOnly &&
 		credential.ProjectScope == ciphertoken.ProjectScopeNone && len(credential.Projects) == 0
@@ -36,6 +45,29 @@ func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool
 		return false
 	}
 	return admission.Slug == "" || path.PathValue("slug") == admission.Slug
+}
+
+func judgeRefusal() *apicode.Refused {
+	return Errorf(apicode.Unauthorized, "invalid bearer token")
+}
+
+// HoldJudgeToQueries refuses a request of the Dispatch judge whose query is none of admission's
+// Queries, or is one that decode refuses. decode is the route's own /api/v2 decoder, so the query
+// is judged as the handler reads it.
+func (s *Server) HoldJudgeToQueries(admission *JudgeAdmission, decode func(*http.Request) (*http.Request, error), next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !JudgeCalls(r.Context()) {
+			next(w, r)
+			return
+		}
+		decoded, err := decode(r)
+		if err != nil || !slices.Contains(admission.Queries, V2QueryValues(decoded).Encode()) {
+			noteLimitedCaller(r)
+			s.WriteHandlerError(w, r, judgeRefusal())
+			return
+		}
+		next(w, r)
+	}
 }
 
 type BrokerSocketKeptKey struct{}
