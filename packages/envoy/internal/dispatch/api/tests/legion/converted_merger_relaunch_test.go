@@ -372,21 +372,26 @@ func TestAPlansMergerTakesANewPlaceAfterACheckoutMismatch(t *testing.T) {
 // did not move: two writers must not work on one branch (ConvertedMergerMayLaunch asks PassStands
 // at each launch, as MergeEvidence does). That holds also when the daemon confirms launch 2 with no
 // session while the pass stands, and adds the session to that confirmed launch after the pass went
-// stale. A later head pushed to the pull request writes the stale decision (returnTaskHead); the
-// row is the state after the head came back to the reported commit.
+// stale; when the implementer's team has taken its task again, so that no attempt of that task has
+// a pass; and for a merger that the import recorded with no launch, at its launch 1. A later head
+// pushed to the pull request writes the stale decision (returnTaskHead); the row is the state after
+// the head came back to the reported commit.
 func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, decision, launch1 string
-		sessionLater            bool
-		want                    int
+		name, decision, launch1           string
+		sessionLater, retaken, unlaunched bool
+		want                              int
 	}{
 		{name: "moved/pass", decision: "pass", launch1: apitest.HeadCommit, want: http.StatusOK},
 		{name: "moved/stale", decision: "stale", launch1: apitest.HeadCommit, want: http.StatusConflict},
 		{name: "unchanged/pass", decision: "pass", launch1: apitest.LifecycleNextHead, want: http.StatusOK},
 		{name: "unchanged/stale", decision: "stale", launch1: apitest.LifecycleNextHead, want: http.StatusConflict},
+		{name: "unchanged/retaken", decision: "stale", launch1: apitest.LifecycleNextHead, retaken: true, want: http.StatusConflict},
 		{name: "session added/pass", decision: "pass", launch1: apitest.HeadCommit, sessionLater: true, want: http.StatusOK},
 		{name: "session added/stale", decision: "stale", launch1: apitest.HeadCommit, sessionLater: true, want: http.StatusConflict},
+		{name: "no launch/pass", decision: "pass", launch1: apitest.LifecycleNextHead, unlaunched: true, want: http.StatusOK},
+		{name: "no launch/stale", decision: "stale", launch1: apitest.LifecycleNextHead, unlaunched: true, want: http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -399,6 +404,15 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, pull)
 			team, attempt, work, merger := uuid.NewString(), uuid.NewString(), uuid.NewString(), "converted-"+uuid.NewString()
 			session := rig.Worker(t, "session-stale-implementer").Token
+			converted := map[string]any{"id": attempt, "task": merger, "team_run": team, "current": true, "legacy_task": "default"}
+			number := "2"
+			if tc.unlaunched {
+				number = "1"
+			} else {
+				converted["launches"] = []map[string]any{{"number": 1, "session": rig.Worker(t, "session-stale-merger").Token,
+					"binding_id": uuid.NewString(), "agent_key": "legion-stale-merger", "placement": report.Placement{Workspace: "issue",
+						PlaceKey: issue, Repository: repo, PullRequest: pull, Revision: tc.launch1}}}
+			}
 			importConvertedPlan(t, rig, team, []map[string]any{
 				{"id": "converted-work", "role": "implementer", "merges": true},
 				{"id": merger, "role": "merger", "merges": false, "repository": repo, "pull_request": pull},
@@ -410,17 +424,20 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 					"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": work, "launch": 1, "session": session,
 						"status": report.Applied, "summary": "Converted the work", "verdict": "pass", "commit": apitest.LifecycleNextHead,
 						"pull_request": map[string]any{"repository": repo, "number": pull}}},
-				{"id": attempt, "task": merger, "team_run": team, "current": true, "legacy_task": "default",
-					"launches": []map[string]any{{"number": 1, "session": rig.Worker(t, "session-stale-merger").Token,
-						"binding_id": uuid.NewString(), "agent_key": "legion-stale-merger", "placement": report.Placement{Workspace: "issue",
-							PlaceKey: issue, Repository: repo, PullRequest: pull, Revision: tc.launch1}}}},
+				converted,
 			})
-			apitest.WantStatus(t, "the daemon ends the converted merger's launch 1 at a handoff", rig.Call(t, http.MethodDelete,
-				"/runs/"+attempt+"/launches/1", rig.Daemon, nil), http.StatusOK)
+			if !tc.unlaunched {
+				apitest.WantStatus(t, "the daemon ends the converted merger's launch 1 at a handoff", rig.Call(t, http.MethodDelete,
+					"/runs/"+attempt+"/launches/1", rig.Daemon, nil), http.StatusOK)
+			}
+			var retaken string
 			decide := func() {
 				t.Helper()
 				apitest.SeedExec(t, rig.Database, "set the implementer's decision",
 					`update workflow_run_reports set task_decision = $2 where issue_key = $1 and task_decision = 'pass'`, issue, tc.decision)
+				if tc.retaken {
+					retaken = rig.Take(t, "converted-work", team)
+				}
 			}
 			if !tc.sessionLater {
 				decide()
@@ -431,7 +448,7 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 			worker, binding := rig.Worker(t, "session-stale-merger-2"), uuid.NewString()
 			confirm := func(stage, session string, want int) {
 				t.Helper()
-				apitest.WantStatus(t, stage, rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/2"+apitest.DurableReportBind, rig.Daemon,
+				apitest.WantStatus(t, stage, rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/"+number+apitest.DurableReportBind, rig.Daemon,
 					report.Binding{
 						TeamRun: team, Session: session, AgentKey: worker.Token, BindingID: binding, Repository: repo, PullRequest: pull,
 						Revision: apitest.LifecycleNextHead, ReadinessRevision: rig.LaunchRevision(t, attempt),
@@ -441,12 +458,14 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 				confirm("the converted merger's launch 2 with no session, while the implementer's pass stands", "", http.StatusOK)
 				decide()
 			}
-			confirm("the converted merger's launch 2 at the reported commit", worker.Token, tc.want)
+			confirm("the converted merger's launch "+number+" at the reported commit", worker.Token, tc.want)
 			if tc.decision != "stale" {
 				return
 			}
 			workflow := testserver.ReadDependencyWorkflow(t, rig).TaskWorkflow
-			if slot := apitest.TaskSlotIn(t, *workflow, "converted-work"); !slot.Ready {
+			if slot := apitest.TaskSlotIn(t, *workflow, "converted-work"); tc.retaken && (slot.Attempt == work || slot.Attempt != retaken) {
+				t.Fatalf("the implementer's slot after the retake is %+v, want its new attempt %s in place of %s", slot, retaken, work)
+			} else if !tc.retaken && !slot.Ready {
 				t.Fatalf("the implementer's slot with a stale pass is %+v, want it offered again", slot)
 			}
 		})
@@ -459,16 +478,16 @@ func TestAConvertedMergerWaitsWhileItsProducersPassIsStale(t *testing.T) {
 // fails at that head. While the merger's launch is live, the failure starts no separate fix of the
 // implementer's work, as for a generated merger (mergerHolds): the merger reads the failure, and
 // two workers must not write to one branch. When the daemon ends the merger's launch, the held
-// failure starts that fix (ReleaseMergerCI). The control is a merger whose launch the daemon ended
-// before the check failed: it holds nothing, and the failure starts the fix at once.
+// failure starts that fix (ReleaseMergerCI). When the merger instead returns the work with its own
+// failing report, as its role prompt says, Dispatch returns the implementer's task once from that
+// report, as for a generated merger (startMergerReturn). The control is a merger whose launch the
+// daemon ended before the check failed: it holds nothing, and the failure starts the fix at once.
 func TestALiveConvertedMergerHoldsItsProducersWork(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		live bool
-	}{
-		{name: "the merger's launch is live", live: true},
-		{name: "the merger's launch ended before the failure", live: false},
+	for _, tc := range []struct{ name, end string }{
+		{name: "the merger's launch is live", end: "retire"},
+		{name: "the live merger returns the work", end: "return"},
+		{name: "the merger's launch ended before the failure", end: "before"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -480,14 +499,16 @@ func TestALiveConvertedMergerHoldsItsProducersWork(t *testing.T) {
 			apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 			verification := testserver.CreateIssueDocument(t, f.Handler, issue, "verification.md",
 				apitest.CheckStatesBlock("startup", apitest.CiCheckOrdinary+` ci_check="CI / Startup" branches="checked"`, "Check the startup banner."))
-			work, merger := uuid.NewString(), uuid.NewString()
-			importConvertedSettlement(t, f, work, merger, uuid.NewString(), f.Worker(t, "session-held-implementer"), f.Worker(t, "session-held-merger"))
+			work, merger, binding := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			worker := f.Worker(t, "session-held-merger")
+			importConvertedSettlement(t, f, work, merger, binding, f.Worker(t, "session-held-implementer"), worker)
+			m := boundMergerFixture{TaskSettlementFixture: f, work: work, merger: merger, binding: binding, mergerWorker: worker}
 			end := func() {
 				t.Helper()
 				apitest.WantStatus(t, "the daemon ends the converted merger's launch 1", f.Call(t, http.MethodDelete,
 					"/runs/"+merger+"/launches/1", f.Daemon, nil), http.StatusOK)
 			}
-			if !tc.live {
+			if tc.end == "before" {
 				end()
 			}
 			set := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{
@@ -504,8 +525,16 @@ func TestALiveConvertedMergerHoldsItsProducersWork(t *testing.T) {
 					PullScopeOwed: f.ScopeMarks(t), Heads: []delivery.HeadStatesForTest{set}})); err != nil {
 				t.Fatal(err)
 			}
-			if tc.live {
-				boundMergerFixture{TaskSettlementFixture: f, work: work}.requireHeldFailure(t)
+			if tc.end != "before" {
+				m.requireHeldFailure(t)
+			}
+			if tc.end == "return" {
+				receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the converted merger's own return",
+					f.Submit(t, merger, binding, worker, m.returnFacts(t)), http.StatusOK))
+				m.requireOneReturn(t, receipt.ID)
+				return
+			}
+			if tc.end == "retire" {
 				end()
 			}
 			w := f.Workflow(t)
