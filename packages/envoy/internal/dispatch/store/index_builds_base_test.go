@@ -159,6 +159,7 @@ func TestOnBoundsCarriesEverySetting(t *testing.T) {
 		beforeSearchIndexStepCommit:    func(context.Context, pgx.Tx) error { return nil },
 		afterNonTransactionalStatement: func(context.Context, *pgx.Conn) error { return nil },
 		beforeBaseline:                 hook,
+		readRoleName:                   "dispatch_reader_copied",
 		inBaseline:                     hook,
 		retirementHooks:                retirementHooks{afterDrop: func(context.Context, string) {}},
 		searchIndexHooks:               searchIndexHooks{afterStatement: func(context.Context, string) error { return nil }},

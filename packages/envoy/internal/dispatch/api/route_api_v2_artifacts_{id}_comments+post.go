@@ -23,8 +23,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
-		IDs:      v2DocumentIDs(),
-		Replay:   core.ReplayRecovered(s, s.ReplayComment),
-		Refusals: core.CommentWriteRefusals(projectDocumentRefusals()...),
+		IDs:         v2DocumentIDs(),
+		Replay:      core.ReplayRecovered(s, s.ReplayComment),
+		Refusals:    core.CommentWriteRefusals(projectDocumentRefusals(core.AnchorDocumentMissingRefusal)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })
