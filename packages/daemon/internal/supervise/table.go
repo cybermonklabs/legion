@@ -2144,6 +2144,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	session.newCodexHome = fresh && direct && (asked.By == AskedByOperator || asked.By == AskedByController)
 	retried, isRetry := ev.(RequestRetry)
 	rowless := isRetry && retried.Row == 0
+	launchFailures, counted := m.claim.Budgets.LaunchFailures, isRetry && m.restartCounts(retried)
 	session.liftsStop = direct || rowless
 	if rowless && m.claim.StoppedStartRow != 0 {
 		m.log.Info("supervise: a retry asked after the stop lifts the stop of this claim",
@@ -2159,6 +2160,10 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 			budgets = m.claim.Budgets.OneAttemptLeft(m.deps.Limits)
 			m.log.Info("supervise: retrying with one attempt left of each budget the failure spent",
 				"failed", m.claim.Budgets, "budgets", budgets, "cause", m.claim.FailureCause)
+		} else if counted {
+			budgets.LaunchFailures = launchFailures + 1
+			m.log.Info("supervise: the start of a root architect whose claim failed for a cause no failure budget counts counts toward its launch budget",
+				"launchFailures", budgets.LaunchFailures, "limit", m.deps.Limits.LaunchFailures, "failure", m.claim.Failure)
 		}
 		m.claim.Budgets, m.claim.PendingCause = budgets, ""
 		m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}

@@ -26,6 +26,7 @@ go_library(
         "plugin.go",
         "podstart.go",
         "providererror.go",
+        "ran_out.go",
         "readprocess.go",
         "rebuild.go",
         "relaunch.go",

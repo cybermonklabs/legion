@@ -1231,7 +1231,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	}
 	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	if m.chargeLaunch(runtime.OutcomeLaunchFailed) {
-		return m.failLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
+		return m.failLaunch(ctx, err, fmt.Sprintf("%s: %v", LaunchFailuresRanOut, err))
 	}
 	return errors.Join(err, m.persist(ctx))
 }
@@ -2657,7 +2657,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch failed", err,
 			"generation", m.claim.Generation, "launchFailures", m.claim.Budgets.LaunchFailures, "limit", m.deps.Limits.LaunchFailures)
 		if m.launchExhausted(starting, spent) {
-			return m.failLaunch(ctx, err, fmt.Sprintf("launch failures ran out: %v", err))
+			return m.failLaunch(ctx, err, fmt.Sprintf("%s: %v", LaunchFailuresRanOut, err))
 		}
 		if until, full := m.launchFailuresFull(); full {
 			return errors.Join(err, m.waitOutLaunchFailures(starting, until, noEnd, true, l.exempt))
@@ -3393,7 +3393,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 		m.sessionEnded(diedEnding(slices.Contains(unready, m.claim.State), m.claim.LastDeathCause))
 	}
 	if m.chargeDeath(o) {
-		return m.fail(ctx, failureCause(o), "deaths with work outstanding ran out")
+		return m.fail(ctx, failureCause(o), DeathsRanOut)
 	}
 	if Charges(o) {
 		m.claim.PendingCause = ""
@@ -3406,7 +3406,7 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	if !m.claim.DeathCharged && cause != runtime.DeathMissingCheckout {
 		m.claim.DeathCharged = true
 		if m.chargeDeath(m.endOutcome(runtime.OutcomeProcessDied, "died")) {
-			return m.persistFailedClaim(ctx, CauseDied, "deaths with work outstanding ran out")
+			return m.persistFailedClaim(ctx, CauseDied, DeathsRanOut)
 		}
 	}
 	return m.queueEndedTaskProcess(ctx)
@@ -3586,7 +3586,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 }
 
 func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) error {
-	why = storetext.FarSideError(why)
+	why = storetext.FarSideError(m.rootFailureRanOut(ctx, why))
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, endFailed(why))
 	if loc != nil {
