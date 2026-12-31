@@ -823,10 +823,9 @@ function DrawnBar({
       aria-label={label}
       className={
         phone === undefined
-          ? // biome-ignore lint/plugin/literal-style: this layer is the list's own, below every design layer: the bar lies over the rows that scroll under it
+          ? // biome-ignore lint/plugin/literal-style: the bar lies over the head of a table, whose own layers are 20 and 30, over the design's layer for a bar of the page
             `fixed top-14 right-[var(--column-end,0.5rem)] left-[var(--column-start,0.5rem)] z-30 mx-auto flex w-fit max-w-[calc(100%_-_var(--column-start,0.5rem)_-_var(--column-end,0.5rem))] flex-col gap-2 rounded-lg border text-sm shadow-xl outline-none focus-visible:ring-2 sm:top-auto sm:bottom-4 ${BAR_BOX[size]} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
-          : // biome-ignore lint/plugin/literal-style: this layer is the list's own, below every design layer: the bar lies over the rows that scroll under it
-            `sticky top-0 z-30 flex h-11 min-w-0 shrink-0 items-center text-sm outline-none focus-visible:ring-2 ${phone.lead === true ? "" : "gap-1"} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
+          : `sticky top-0 z-(--layer-page-bar) flex h-11 min-w-0 shrink-0 items-center text-sm outline-none focus-visible:ring-2 ${phone.lead === true ? "" : "gap-1"} ${card} ${textPrimaryOnCanvas} ${focusVisibleRing}`
       }
       data-control={CONTROL.selectionBar}
       {...(phone === undefined ? undefined : { [BAR_AT_TOP]: "" })}

@@ -768,8 +768,7 @@ function BarRow({
             data-plan-track-reason=""
           >
             <span
-              // biome-ignore lint/plugin/literal-style: this layer is the chart's own, below every design layer: a row's reason lies over the lines of the axis
-              className={`relative z-10 ${focused ? "bg-page-step-tint" : pagePaperBg} max-[761px]:bg-page-mark`}
+              className={`relative z-(--layer-rail-overlap) ${focused ? "bg-page-step-tint" : pagePaperBg} max-[761px]:bg-page-mark`}
             >
               <Reason bars={bars} waitsOn={waitsOn} when={when}>
                 {draw}

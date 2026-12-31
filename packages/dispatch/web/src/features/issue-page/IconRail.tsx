@@ -32,8 +32,7 @@ export function IconRail({
   return (
     <nav
       aria-label="App"
-      // biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the rail lies over the page that scrolls beside it
-      className={`fixed inset-y-0 left-0 z-10 flex w-14 flex-col overflow-y-auto py-2 ${iconRailBg} ${iconRailText}`}
+      className={`fixed inset-y-0 left-0 z-(--layer-page-bar) flex w-14 flex-col overflow-y-auto py-2 ${iconRailBg} ${iconRailText}`}
       data-testid="icon-rail"
       ref={rail}
     >

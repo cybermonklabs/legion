@@ -97,7 +97,6 @@ export function AskAsker({
       }
       onOpenChange={onOpenChange}
       open={open}
-      // biome-ignore lint/plugin/literal-style: this layer is the panel's own, below every design layer: a preview of a name in the panel lies over it
       panelClassName={`z-50 flex w-80 flex-col gap-3 overflow-y-auto rounded-lg border p-3 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
       panelLabel={tooltips ? askerTitle : agentText.author(ask.author)}
     >
