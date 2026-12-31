@@ -9,6 +9,7 @@ import { correction, DELETION, EDITED_AT } from "../../__tests__/correction-feed
 import { newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment } from "../../api/types";
 import { comment } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -390,7 +391,7 @@ test("a carried-only thread receives corrections and loses deleted words even wh
   };
   const stub = stubLists();
   const read = spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([root]));
-  const client = newQueryClient();
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const query = conversationCommentsQuery("CORE-1");
   const view = render(
     tab({ "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 } }, true, client)
