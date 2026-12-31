@@ -66,6 +66,12 @@ const RoleTopicPrefix = "notifications.role."
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = "notifications.dispatch.issue."
 
+// DispatchRecordTopicPrefix begins each issue's plan and step records.
+const DispatchRecordTopicPrefix = "notifications.dispatch.record."
+
+// PrivatePrefix begins a private project's physical subject wrapper.
+const PrivatePrefix = "private."
+
 const DispatchServerStartedSubject = "notifications.dispatch.server.started"
 
 // NoProject is the project token of a message name that belongs to no project: an agent message
@@ -262,6 +268,14 @@ const SearchDegradedMeaningTimeout = "meaning_timeout"
 // built; runSearch marks the answer. An answer already marked for its meaning half keeps that
 // mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = "indexes_building"
+
+// SearchDegradedMeaningPartial marks the answer of a search of the present whose meaning half
+// left out a slice: a document or comment slice whose graph no search may walk yet, a slice whose
+// walk outran its share of the search's time, a failed reach read or a graph a rebuild swapped in
+// (the api package's meaningQueue.degraded, whose causes the search record keeps).
+// runMeaningSearch marks the answer, and SearchDegradedIndexesBuilding does not replace the mark.
+// Generated from SEARCH_DEGRADED_MEANING_PARTIAL.
+const SearchDegradedMeaningPartial = "meaning_partial"
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
 // GET /api/v1/search reads in a person's words and names in its answer's query.operators: a

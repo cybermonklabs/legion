@@ -4,6 +4,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -30,6 +31,15 @@ var ownerRunFunctions = []string{
 	"delivery_rank_queue_inputs",
 	"delivery_rank_setting_revision",
 	"delivery_rank_visibility_revision",
+	"events_session_projects_inserted",
+	"file_text_search_items_queue",
+	"issue_sessions_session_projects_inserted",
+	"meaning_vectors_document_marked",
+	"meaning_vectors_document_unmarked",
+	"meaning_vectors_owner_changed",
+	"meaning_vectors_owner_hidden",
+	"meaning_vectors_queue_repeats",
+	"meaning_vectors_queue_text_change",
 	"priority_members_recompute",
 }
 
@@ -121,7 +131,7 @@ func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 		t.Fatal("no migration has a function run as its owner, so nothing is compared")
 	}
 	for _, name := range functionsWithTheirCallersRights(t, database.Pool, slices.Collect(maps.Keys(given))) {
-		t.Errorf("%s has %s run as its owner, and a later migration replaces it without security definer: say it there, or security invoker", given[name], name)
+		t.Errorf("%s has %s run as its owner, and a later migration replaces it without those rights: end its new definition with security definer set search_path = pg_catalog, public, pg_temp, or say security invoker there", given[name], name)
 	}
 
 	control := []pgmigrate.Migration{
@@ -138,6 +148,111 @@ func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 	}
 	if lost := functionsWithTheirCallersRights(t, database.Pool, slices.Collect(maps.Keys(functionsGivenToTheirOwner(control)))); !slices.Equal(lost, []string{"probe_lost"}) {
 		t.Errorf("of three replaced functions %q count as lost, want probe_lost alone", lost)
+	}
+}
+
+// TestALateReplacementLeavesAFunctionToItsOwner: 20261222230008 replaces a function that 20261229080219 has run as its
+// owner. A database can hold the second migration before it runs the first one, or before an operator runs its down file.
+func TestALateReplacementLeavesAFunctionToItsOwner(t *testing.T) {
+	t.Parallel()
+	const replaced = `p.proname = 'meaning_vectors_owner_changed'`
+	database := openTestStore(t)
+	before := publicFunctionRights(t, database, replaced)
+	runLate := func(name string) string {
+		t.Helper()
+		execFixture(t, t.Context(), database, "run "+name+" after every migration", readMigrationText(t, name))
+		return publicFunctionRights(t, database, replaced)
+	}
+	const up, down = "20261222230008_meaning_vectors_hides_queue_no_repair.up.sql", "20261222230008_meaning_vectors_hides_queue_no_repair.down.sql"
+	for _, name := range []string{down, up} {
+		if after := runLate(name); after != before {
+			t.Errorf("%s, run after every migration, leaves the function %s, want %s", name, after, before)
+		}
+	}
+	execFixture(t, t.Context(), database, "forget the migration that gave the owner's rights", `delete from schema_migrations where version = 20261229080219`)
+	if after := runLate(up); after == before {
+		t.Errorf("control: without the migration that gives the owner's rights the function still stands as %s", after)
+	}
+}
+
+// TestTheFreshnessMigrationKeepsHowItsFunctionRuns: another migration can turn delivery_settings_changed over to its owner
+// before this one replaces it or after, so both files of this one keep the rights and the settings that they find.
+func TestTheFreshnessMigrationKeepsHowItsFunctionRuns(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, found := range []struct {
+		name, change string
+		asOwner      bool
+		settings     []string
+	}{
+		{"as its owner", "security definer set search_path = pg_catalog, public, pg_temp", true, []string{"search_path=pg_catalog, public, pg_temp"}},
+		{"as its caller", "security invoker reset all", false, []string{}},
+	} {
+		execFixture(t, t.Context(), database, "have the function run "+found.name, "alter function public.delivery_settings_changed() "+found.change)
+		for _, file := range []struct{ direction, sends string }{
+			{"down", "left(new.last_error, 1000)"},
+			{"up", "The last delivery reconcile failed."},
+		} {
+			execFixture(t, t.Context(), database, "run the "+file.direction+" file", readMigrationText(t, "20261230134816_delivery_freshness_error_text."+file.direction+".sql"))
+			var asOwner, public bool
+			var settings []string
+			var text string
+			if err := database.Pool.QueryRow(t.Context(), `select p.prosecdef, coalesce(p.proconfig, '{}'), p.prosrc,
+				exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) held where held.grantee = 0)
+				from pg_catalog.pg_proc p where p.oid = 'public.delivery_settings_changed()'::regprocedure`).Scan(&asOwner, &settings, &text, &public); err != nil {
+				t.Fatal(err)
+			}
+			if asOwner != found.asOwner || !slices.Equal(settings, found.settings) {
+				t.Errorf("the function ran %s, and after the %s file it runs as its owner: %t, with the settings %q; want %t and %q",
+					found.name, file.direction, asOwner, settings, found.asOwner, found.settings)
+			}
+			if public {
+				t.Errorf("PUBLIC may execute the function after the %s file", file.direction)
+			}
+			if !strings.Contains(text, file.sends) {
+				t.Errorf("after the %s file the function sends no %q:\n%s", file.direction, file.sends, text)
+			}
+		}
+	}
+}
+
+func TestTheFreshnessMigrationReplacesOnlyTheTextItKnows(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := t.Context()
+	body := func() (text string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select prosrc from pg_catalog.pg_proc
+			where oid = 'public.delivery_settings_changed()'::regprocedure`).Scan(&text); err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	replace := func(what, text string) {
+		t.Helper()
+		var definition string
+		if err := database.Pool.QueryRow(ctx, `select replace(pg_get_functiondef(oid), prosrc, $1) from pg_catalog.pg_proc
+			where oid = 'public.delivery_settings_changed()'::regprocedure`, text).Scan(&definition); err != nil {
+			t.Fatal(err)
+		}
+		execFixture(t, ctx, database, what, definition)
+	}
+	for _, direction := range []string{"down", "up"} {
+		file := readMigrationText(t, "20261230134816_delivery_freshness_error_text."+direction+".sql")
+		known := body()
+		changed := strings.Replace(known, "\n  return null;", "\n  perform 1;\n  return null;", 1)
+		if changed == known {
+			t.Fatalf("the body that the %s file replaces holds no return to put a line before:\n%s", direction, known)
+		}
+		replace("have another change add a line to the body", changed)
+		if _, err := database.Pool.Exec(ctx, file); err == nil || !strings.Contains(err.Error(), "the body of delivery_settings_changed() is not the one that") {
+			t.Errorf("the %s file on a body with one more line: %v, want it to say that the body is not the one it replaces", direction, err)
+		}
+		if after := body(); after != changed {
+			t.Errorf("the %s file wrote over a body with one more line:\n%s", direction, after)
+		}
+		replace("take the line out again", known)
+		execFixture(t, ctx, database, "run the "+direction+" file on the body it knows", file)
 	}
 }
 

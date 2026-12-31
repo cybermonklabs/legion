@@ -18,7 +18,7 @@ Each write records the highest epoch of the raises that had returned when it com
 ## The replay
 
 [`replay_test.go`](replay_test.go) keeps the model in step with the code: `fenceCodeAgrees` is its `go_test` property.
-Its Bazel target, `fencemodel_test`, is an inner test of `formal_model_dispatch_fence` (tagged `ci-inner` and `manual`, [`defs.bzl`](defs.bzl)); the `ci` job tests with `--test_tag_filters=-manual`, so the replay runs only inside the model's run.
+Its Bazel target, `fencemodel_test`, is the inner test binary of `formal_model_dispatch_fence` (a `go_test_binary` tagged `ci-inner`, [`defs.bzl`](defs.bzl)); it is no test target, so the replay runs only inside the model's run.
 `TestTheFenceCodeAgreesWithItsModel` generates traces of `fence.qnt` with the pinned Quint and replays each step against the fence's code on PostgreSQL.
 The raise's request runs `RaiseFence`, as the raise route calls it; the first check is the API's request check, which the model's guard follows, and the test opens the write the model's check passed.
 A write's transaction writes a row and commits under `TransactionStep` in the store pool's fence slot (`store.WithFenceStep`), and its hook holds a passed step between the gate and its `COMMIT` until the model finishes the write.

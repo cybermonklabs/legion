@@ -22,8 +22,11 @@ export async function coveredPresses(page: Page, roots: string): Promise<string[
 
 export const wordsUnder = (note: Locator): Promise<string[]> =>
   note.evaluate((element, nothingRead) => {
+    element.scrollIntoView({ behavior: "instant", block: "nearest" });
     const box = element.getBoundingClientRect();
     if (box.width === 0 || box.height === 0) return [`${nothingRead} the note draws no box`];
+    const out = Math.max(-box.left, -box.top, box.right - innerWidth, box.bottom - innerHeight);
+    if (out > 1) return [`${nothingRead} the note stands outside the window`];
     const found: string[] = [];
     let read = 0;
     const range = document.createRange();
@@ -109,7 +112,8 @@ export function pressFaults(control: Locator, neighbours: string): Promise<strin
           `its press area is ${size} round a face of ${Math.round(face.width)} by ${Math.round(face.height)} px`
         );
       }
-      for (const x of [own.left + 1, own.left + own.width / 2, own.right - 1]) {
+      const edge = element.clientLeft + 1;
+      for (const x of [own.left + edge, own.left + own.width / 2, own.right - edge]) {
         for (const y of [own.top + 1, own.top + own.height / 2, own.bottom - 1]) {
           const hit = document.elementFromPoint(x, y);
           if (hit === null || !element.contains(hit)) {

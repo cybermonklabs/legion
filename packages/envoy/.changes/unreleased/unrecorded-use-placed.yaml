@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A request whose session's use cannot be recorded is refused, to be tried again, while the session's record places it in
+  no project and its token is held to one private project. Before, the request went on once the record listed that
+  project, and `envoy-dispatch issue-records` could then name the private project's agent.
+time: 2026-12-31T03:55:00Z
+custom:
+  Issue: unrecorded-use-placed

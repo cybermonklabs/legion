@@ -21,12 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
@@ -60,7 +59,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	t.Cleanup(dispatchapi.Register(mux, t.Context(), deps).Wait)
-	mux.HandleFunc("GET "+listenerclient.SessionsRoute, func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+listenerSessionsRoute, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+listenerToken {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -81,7 +80,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 		}
 		mux.ServeHTTP(w, r)
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/asks") {
-			if err := textversions.FillToHorizonUnpaced(r.Context(), database, horizon, versions.HeadForm); err != nil {
+			if err := filltest.ToHorizonUnpaced(r.Context(), database, horizon, versions.HeadForm); err != nil {
 				t.Errorf("keyword fill after %s: %v", r.URL.Path, err)
 			}
 		}

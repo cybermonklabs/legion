@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,9 +13,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -143,6 +149,39 @@ func TestTheLoadSignalCountsOtherTransactions(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSignal(2, "after the same-login idle transaction ends")
+
+	for _, session := range []struct {
+		what, application string
+		lock              func(pgx.Tx) (bool, error)
+	}{
+		{"a meaning graph build", store.MaintenanceIndexBuildApplication, func(tx pgx.Tx) (bool, error) {
+			_, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1)`, store.MeaningGraphBuildsKey)
+			return err == nil, err
+		}},
+		{"a step of the search index compaction", store.SearchIndexStepApplicationName, func(tx pgx.Tx) (bool, error) {
+			return duty.TryTransactionLease(ctx, tx, "search-index-compaction")
+		}},
+	} {
+		tx := holdSignalTransaction(t, idle)
+		name := func(application string) {
+			t.Helper()
+			if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, application); err != nil {
+				t.Fatal(err)
+			}
+		}
+		name(session.application)
+		assertSignal(3, "with a transaction that has the name of "+session.what+" and not its lock")
+		if took, err := session.lock(tx); err != nil || !took {
+			t.Fatalf("take the lock of %s: %t, %v", session.what, took, err)
+		}
+		assertSignal(2, "with "+session.what)
+		name("another client")
+		assertSignal(3, "with a transaction that has the lock of "+session.what+" and not its name")
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		assertSignal(2, "after the transaction with the lock of "+session.what+" ends")
+	}
 }
 
 func startSignalStatement(t *testing.T, conn *pgxpool.Conn, stmt string) func() {
@@ -207,14 +246,21 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 
 			readHigh := make(chan struct{}, 2)
 			readLow := make(chan struct{}, 1)
+			pauses := &logtest.Buffer{}
+			awaitPauseLine := func(line string) {
+				t.Helper()
+				testwait.Eventually(t, "the fill's pause to log "+line, func() bool { return strings.Contains(pauses.String(), line) })
+			}
 			fill := startFillWith(t, fillDB, nil, true, func(cfg *Config) {
-				cfg.PauseBackends = bound
+				pauseOn := func(signal LoadSignal) func(context.Context) error {
+					return NewPause(signal, bound, clock.Real(), slog.New(slog.NewJSONHandler(pauses, nil)), testPauseLines)
+				}
 				if oldSignal {
-					cfg.LoadSignal = &localWaitSignal{pool: fillDB.Pool, high: bound}
+					cfg.Pause = pauseOn(&localWaitSignal{pool: fillDB.Pool, high: bound})
 					return
 				}
-				read := cfg.LoadSignal
-				cfg.LoadSignal = loadSignalFunc(func(ctx context.Context) (int, error) {
+				read := NewLoadSignal(fillDB.Pool)
+				cfg.Pause = pauseOn(loadSignalFunc(func(ctx context.Context) (int, error) {
 					count, err := read.Read(ctx)
 					if err == nil {
 						switch {
@@ -231,17 +277,17 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 						}
 					}
 					return count, err
-				})
+				}))
 			})
 			if oldSignal {
 				textversionstest.AwaitRows(t, database, []int64{event.id}, nil)
-				if fill.Logged(t, pausedMessage) {
-					t.Fatalf("local pool wait paused the fill on another pool's load:\n%s", fill.Log())
+				if log := pauses.String(); log != "" {
+					t.Fatalf("local pool wait paused the fill on another pool's load:\n%s", log)
 				}
 				return
 			}
 
-			fill.AwaitLine(t, pausedMessage)
+			awaitPauseLine(testPauseLines.Paused)
 			for range 2 {
 				testwait.Receive(t, "the fill to read database load above its bound", readHigh)
 			}
@@ -255,7 +301,7 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 				}
 			}
 			testwait.Receive(t, "the fill to read database load below its bound as the other pool's transactions end", readLow)
-			fill.AwaitLine(t, continuesMessage)
+			awaitPauseLine(testPauseLines.Continues)
 			textversionstest.AwaitRows(t, database, []int64{event.id}, nil)
 		})
 	}

@@ -3,11 +3,11 @@ package core
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -32,6 +32,7 @@ type Successor struct {
 	Path    map[string]string
 	Deleted bool
 	None    string
+	Threads string
 }
 
 func SuccessorIs(method, target string, bindings ...string) Successor {
@@ -55,6 +56,12 @@ func DeletedFor(method, target string, bindings ...string) Successor {
 
 func (next Successor) WhenNone(pattern string) Successor {
 	next.None = pattern
+	return next
+}
+
+// ThreadsAt names the route that answers ?order=activity of a list whose other forms next answers.
+func (next Successor) ThreadsAt(pattern string) Successor {
+	next.Threads = pattern
 	return next
 }
 
@@ -116,7 +123,7 @@ const (
 type RequestBody struct {
 	Kind        BodyKind
 	Type        any
-	Arms        map[string]any
+	Arms        map[string]reflect.Type
 	Optional    bool
 	Opaque      string
 	TextChecked bool
@@ -269,7 +276,6 @@ type RouteRow struct {
 	CacheControl           string
 	DocumentOwner          documentOwnerKind
 	StatusChangeForm       bool
-	AnswersLatency         bool
 	RefusesCut             bool
 	AbsentFields           []asof.AbsentField
 	Freshness              Freshness
@@ -318,9 +324,6 @@ func (route ApiRoute) ShapeForAPI() RouteShape {
 	if !route.Columns {
 		return shape
 	}
-	if route.RefusalFormForAPI() == apirefusal.V2Problem && slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.ArtifactDeleted }) {
-		shape.Refusals = append(slices.Clone(shape.Refusals), RouteAnswer{Status: apicode.ArtifactDeleted.Status(), Body: ArtifactDeletedBody{}})
-	}
 	shape.Params = route.Query
 	switch route.Body.Kind {
 	case BodyJSON, BodyUpload:
@@ -348,4 +351,49 @@ func DocumentOwnerOf(pattern string) documentOwnerKind {
 		return DocumentOwnerProject
 	}
 	return DocumentOwnerNone
+}
+
+func V1Route(s *Server, declaration RouteDecl) ApiRoute {
+	row := RouteRow{
+		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight, OwnerRules: declaration.OwnerRules,
+		Description: declaration.Description,
+		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
+		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, HidesRow: declaration.HidesRow, BodyLimit: declaration.BodyLimitForAPI(),
+		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
+		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
+		StatusChangeForm: declaration.StatusChangeForm,
+		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
+		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
+		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
+	}
+	if declaration.Describe != nil {
+		row.Description = declaration.Describe(s)
+	}
+	switch {
+	case declaration.HandlerKey != "":
+		row.Handler = s.Deps.BoundHandlers[declaration.HandlerKey]
+	case declaration.Handler != nil:
+		row.Handler = s.bound(declaration.Handler)
+	}
+	if strings.Contains(row.Pattern, "{session_id}") {
+		row.SessionPath = "session_id"
+	}
+	if declaration.Replay != nil {
+		row.Replay = declaration.Replay(s)
+	}
+	row.RefuseKey = declaration.RefuseKey
+	if authorize := declaration.AuthorizeStoredSuccess; authorize != nil {
+		row.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+			return authorize(s, w, r, stored)
+		}
+	}
+	row.DocumentOwner = DocumentOwnerOf(row.Pattern)
+	if declaration.ResolvesQueryIDPrefix {
+		row.Refusals = []apicode.Refusal{RefPrefixAmbiguousRefusal}
+	}
+	return ApiRoute{
+		RouteRow: row, Version: ApiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope,
+		HandlerKey: declaration.HandlerKey,
+	}
 }

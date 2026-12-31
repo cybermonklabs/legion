@@ -101,7 +101,7 @@ import { asUser } from "./users";
 
 const PHONE_FORM_MAX = 760;
 
-const LINE_AT_REST = 26;
+const LINE_AT_REST = 24;
 const LINE_AT_MOST = 150;
 
 const CONTROL_LEAST = 24;
@@ -311,6 +311,18 @@ function owedRing(page: Page, ring: RingClass): Promise<Ring> {
   }, ring);
 }
 
+async function expectSentDrawnUnder(
+  page: Page,
+  id: string,
+  parent: string | null,
+  what: string
+): Promise<void> {
+  await expectSentLanded(page, id);
+  await unfoldEveryBranch(page);
+  await openEveryDeeperBranch(page);
+  await expect.poll(() => parentOfRow(page, id), { message: what }).toBe(parent);
+}
+
 // SLOW(>=2s): a thread four levels deep unfolded press by press, three writes from the box each
 // If this test fails because it is brittle, delete it.
 test("a reply is drawn under the entry it answers, and every node takes a reply @phone", async ({
@@ -367,21 +379,16 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
     }
     await expect(rowAct(await focusRow(page, seeded.openAsk), "answer")).toBeVisible();
 
-    const drawnUnder = async (id: string, parent: string | null, what: string) => {
-      await expectSentLanded(page, id);
-      await unfoldEveryBranch(page);
-      await openEveryDeeperBranch(page);
-      await expect.poll(() => parentOfRow(page, id), { message: what }).toBe(parent);
-    };
-
     await replyFromRow(page, seeded.resolvedAsk, "A reply on the resolved question.");
-    await drawnUnder(
+    await expectSentDrawnUnder(
+      page,
       (await commentWithBody(seeded.key, undefined, "A reply on the resolved question.")).id,
       seeded.resolvedAsk,
       "the reply on the resolved ask is not drawn under it"
     );
     await replyFromRow(page, seeded.first, "A reply to the first answer.");
-    await drawnUnder(
+    await expectSentDrawnUnder(
+      page,
       (await commentWithBody(seeded.key, undefined, "A reply to the first answer.")).id,
       seeded.first,
       "the reply to a reply is not drawn under it"
@@ -390,7 +397,8 @@ test("a reply is drawn under the entry it answers, and every node takes a reply 
     const instead = composer(page).getByRole("button", { name: CONTROL_LABELS.write_on_issue });
     await expect(instead, "the box still holds a target after the reply landed").toHaveCount(0);
     await sendFromComposer(page, "A comment on the issue from the composer.");
-    await drawnUnder(
+    await expectSentDrawnUnder(
+      page,
       (await commentWithBody(seeded.key, undefined, "A comment on the issue from the composer."))
         .id,
       null,
@@ -439,10 +447,12 @@ test("a reply on a resolved ask is drawn under the ask", async ({ browser }) => 
     expect(reply, "Dispatch did not store the reply with the question's ask_id").toMatchObject({
       ask_id: seeded.resolvedAsk,
     });
-    await expectSentLanded(page, reply.id);
-    await unfoldEveryBranch(page);
-    await openEveryDeeperBranch(page);
-    await expect.poll(() => parentOfRow(page, reply.id)).toBe(seeded.resolvedAsk);
+    await expectSentDrawnUnder(
+      page,
+      reply.id,
+      seeded.resolvedAsk,
+      "the reply on the resolved ask is not drawn under it"
+    );
     await expect(nodeRow(page, reply.id).first()).toContainText(
       "Still worth a word after it was resolved."
     );
@@ -601,7 +611,7 @@ test("a send with the keyboard leaves the focus on the reader's row of the outli
 test.skip("what the reader sends from the box past the first 50 rows is drawn, in view and focused @owed", {
   annotation: {
     description:
-      "Owed on part T (decision 127): the outline draws a node's first 50 children and a control for the rest only once T pages it, so this reading is skipped until then.",
+      "Owed on INFRA-1196: on main an outline of more than 50 top-level rows draws no control for the rest.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -970,8 +980,7 @@ const GRAPH = "Graph";
 // If this test fails because it is brittle, delete it.
 test.skip("what the reader sends from the box as a reply written in Graph is drawn in Graph, in view and focused @owed", {
   annotation: {
-    description:
-      "Owed on part T (decision 127): Graph and its Reply come with part T, so this reading is skipped until T is under this part's head.",
+    description: "Owed on INFRA-1196: on main the issue page's presets bar draws no display menu.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1659,7 +1668,7 @@ test("the end of the outline on screen for a second marks the issue read", async
 test.skip("the end of the outline on screen for a second marks the issue read, and not where a control that shows more rows ends it @owed", {
   annotation: {
     description:
-      "Owed on part T (decision 127): the outline ends in a control that shows more rows only once T pages it, so this reading is skipped until T is under this part's head.",
+      "Owed on INFRA-1196: on main an outline of more than 50 top-level rows ends in no control that shows more rows.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -1895,8 +1904,7 @@ test("r on a statement writes a comment on its text", async ({ browser }) => {
 // If this test fails because it is brittle, delete it.
 test.skip("r on a statement writes a comment on its text, and its target line names the first author its node lists @owed", {
   annotation: {
-    description:
-      "Owed on part T (decision 127): a statement's node carries its author only once T's tree read gives it the first person its node lists, so this reading is skipped until T is under this part's head.",
+    description: "Owed on INFRA-1196: on main a statement's row names no author.",
     type: "owed",
   },
 }, async ({ browser }) => {
@@ -2171,7 +2179,7 @@ test("the outline marks the current point of the conversation on one row, and th
 test.skip("the current point stays on the newest act past a result recorded after it, and rings the control for the rest that it stands behind @owed", {
   annotation: {
     description:
-      "Owed on part T (decision 127): the outline T moves onto its tree read draws a control for the rest of a node's children past its first 50, and the half of the current point that reads a result after the newest act waits on T's outline as well, so this reading is skipped until T is under this part's head.",
+      "Owed on INFRA-1196: on main an outline of more than 50 top-level rows draws no control for the rest.",
     type: "owed",
   },
 }, async ({ browser }) => {

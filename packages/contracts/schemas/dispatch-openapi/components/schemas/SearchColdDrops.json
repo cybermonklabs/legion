@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "count": {
+      "type": "integer"
+    },
+    "sample": {
+      "items": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "count",
+    "sample"
+  ],
+  "type": "object"
+}
