@@ -547,11 +547,22 @@ fn opened_to_run(asked: &Asked) -> Result<Store> {
     Store::open_to_run(&asked.store)
 }
 
+/// The store that was opened last to be read alone, with the records of each version, for the next call that reads the same
+/// one ([`with_store_there`]). A host asks about one unit after another, and each file of records is read once for all.
+static READ: Mutex<Option<OnlyRead>> = Mutex::new(None);
+
+/// A store that no engine ever has.
+struct OnlyRead(Store);
+
+// SAFETY: as [`StillOpen`]: all owners of what is in the store are in it, since [`with_store_there`] gives out only what can
+// go to another thread, which no `Rc` can, and the mutex gives it to one thread at a time.
+unsafe impl Send for OnlyRead {}
+
 /// Gives the store at `dir` to `with`, to be read alone: the one that the last run of this process left ([`KEPT`]), where
 /// `dir` names it now ([`Store::is_at`]), it takes what came since ([`Store::again`]) and it has the records of each version
-/// that are in it, as one opened to be read has them; else one opened to be read ([`Store::open_there`]), as before. None
-/// where no store is there.
-fn with_store_there<T>(dir: &Path, with: impl FnOnce(&Store) -> T) -> Result<Option<T>> {
+/// that are in it, as one opened to be read has them; else the one that was read last ([`READ`]), where that is so of it;
+/// else one opened to be read ([`Store::open_there`]). None where no store is there.
+fn with_store_there<T: Send>(dir: &Path, with: impl FnOnce(&Store) -> T) -> Result<Option<T>> {
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     if kept.as_ref().is_some_and(|one| one.store.is_at(dir)) {
         if !kept.as_mut().is_some_and(|one| one.store.again().is_ok()) {
@@ -562,7 +573,13 @@ fn with_store_there<T>(dir: &Path, with: impl FnOnce(&Store) -> T) -> Result<Opt
         }
     }
     drop(kept);
-    Ok(Store::open_there(dir)?.map(|store| with(&store)))
+    let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+    let serves = |one: &mut OnlyRead| one.0.is_at(dir) && one.0.again().is_ok();
+    if !read.as_mut().is_some_and(serves) {
+        *read = None;
+        *read = Store::open_there(dir)?.map(OnlyRead);
+    }
+    Ok(read.as_ref().map(|one| with(&one.0)))
 }
 
 /// All that a call says, as the program gets it from its command line and from the first line of its plug-in.
@@ -1076,6 +1093,8 @@ fn settle(
     drop(told);
     if let Some(kept) = kept {
         *KEPT.lock().unwrap_or_else(PoisonError::into_inner) = Some(kept);
+        // It serves who reads from now on, so the other one is only memory.
+        *READ.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
     Ok(given?)
 }
@@ -1113,21 +1132,21 @@ fn noted(
     units: Vec<String>,
 ) -> PyResult<HashMap<String, String>> {
     let found = py.detach(|| {
-        let Some(store) = Store::open_there(&store)? else {
-            return Ok(HashMap::new());
-        };
-        let of = |unit: &String| {
-            let record = store.records(unit).first()?;
-            let mut notes = record.notes.iter().flat_map(|list| list.iter());
-            notes.find_map(|note| match store.facts.question(*note) {
-                Question::Own(own, text) if *own == kind => Some(text.clone()),
-                _ => None,
-            })
-        };
-        Ok(units
-            .into_iter()
-            .filter_map(|unit| of(&unit).map(|text| (unit, text)))
-            .collect())
+        let found = with_store_there(&store, |store| {
+            let of = |unit: &String| {
+                let record = store.records(unit).first()?;
+                let mut notes = record.notes.iter().flat_map(|list| list.iter());
+                notes.find_map(|note| match store.facts.question(*note) {
+                    Question::Own(own, text) if *own == kind => Some(text.clone()),
+                    _ => None,
+                })
+            };
+            let units = units.into_iter();
+            units
+                .filter_map(|unit| of(&unit).map(|text| (unit, text)))
+                .collect::<HashMap<_, _>>()
+        })?;
+        Ok(found.unwrap_or_default())
     });
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
@@ -1145,9 +1164,9 @@ fn packed<'py>(
     without: Vec<String>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     let without: Vec<&str> = without.iter().map(String::as_str).collect();
-    let found = py.detach(|| match Store::open_there(&store)? {
-        Some(store) => store.packed_without(&unit, &without),
-        None => Ok(None),
+    let found = py.detach(|| {
+        with_store_there(&store, |store| store.packed_without(&unit, &without))
+            .and_then(|found| found.unwrap_or(Ok(None)))
     });
     let Some(one) = found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))?
     else {
@@ -1167,9 +1186,9 @@ fn packed<'py>(
 /// content ([`Store::outputs_named`]). Empty where there is no store.
 #[pyfunction]
 fn outputs_named(py: Python, store: PathBuf, name: String) -> PyResult<Vec<(String, PathBuf)>> {
-    let found = py.detach(|| match Store::open_there(&store)? {
-        Some(store) => Ok(store.outputs_named(&name)?.into_iter().collect()),
-        None => Ok(Vec::new()),
+    let found = py.detach(|| {
+        let found = with_store_there(&store, |store| store.outputs_named(&name))?;
+        Ok(found.transpose()?.unwrap_or_default().into_iter().collect())
     });
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
@@ -1319,9 +1338,7 @@ fn answers_now(
     let found = py.detach(|| {
         let key = match (key, store) {
             (Some(key), _) => Some(key),
-            (None, Some(store)) => Store::open_there(&store)?
-                .map(|store| store.key())
-                .transpose()?,
+            (None, Some(store)) => with_store_there(&store, Store::key)?.transpose()?,
             (None, None) => None,
         };
         let root = root
@@ -1342,17 +1359,17 @@ fn answers_now(
 #[pyfunction]
 fn given_by_hand(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, u64>> {
     let found = py.detach(|| {
-        let Some(store) = Store::open_there(&store)? else {
-            return Ok(HashMap::new());
-        };
-        let of = |unit: &String| {
-            let record = store.records(unit).first()?;
-            (record.observed_by == Some(Observer::User)).then_some(record.at_ms)
-        };
-        Ok(units
-            .into_iter()
-            .filter_map(|unit| of(&unit).map(|at| (unit, at)))
-            .collect())
+        let found = with_store_there(&store, |store| {
+            let of = |unit: &String| {
+                let record = store.records(unit).first()?;
+                (record.observed_by == Some(Observer::User)).then_some(record.at_ms)
+            };
+            let units = units.into_iter();
+            units
+                .filter_map(|unit| of(&unit).map(|at| (unit, at)))
+                .collect::<HashMap<_, _>>()
+        })?;
+        Ok(found.unwrap_or_default())
     });
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
@@ -1367,22 +1384,22 @@ fn outputs_in_place(
     units: Vec<String>,
 ) -> PyResult<HashMap<String, bool>> {
     let found = py.detach(|| {
-        let Some(store) = Store::open_there(&store)? else {
-            return Ok(HashMap::new());
-        };
-        let world = World::new(root);
-        let of = |unit: &String| {
-            let record = store.records(unit).first()?;
-            let has = |kept: &Kept| match kept {
-                Kept::Path(path, content) => matches!(world.has(path, content), Ok(true)),
-                Kept::Text(_) => true,
+        let found = with_store_there(&store, |store| {
+            let world = World::new(root);
+            let of = |unit: &String| {
+                let record = store.records(unit).first()?;
+                let has = |kept: &Kept| match kept {
+                    Kept::Path(path, content) => matches!(world.has(path, content), Ok(true)),
+                    Kept::Text(_) => true,
+                };
+                Some(record.outputs.values().all(has))
             };
-            Some(record.outputs.values().all(has))
-        };
-        Ok(units
-            .into_iter()
-            .filter_map(|unit| of(&unit).map(|is| (unit, is)))
-            .collect())
+            let units = units.into_iter();
+            units
+                .filter_map(|unit| of(&unit).map(|is| (unit, is)))
+                .collect::<HashMap<_, _>>()
+        })?;
+        Ok(found.unwrap_or_default())
     });
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
