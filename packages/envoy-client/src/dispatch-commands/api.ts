@@ -115,29 +115,19 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/artifacts/{id}/restores", commands: ["artifact-restore"] },
   { method: "POST", pattern: "/api/v1/markdown/round-trip", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/markdown/file-round-trip", commands: ["artifact"] },
-  { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
+  { method: "POST", pattern: "/api/v2/projects", commands: ["project"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
   { method: "POST", pattern: "/api/v1/delivery-rank", commands: ["delivery-rank", "next-issue"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   {
     method: "POST",
-    pattern: "/api/v1/projects/{key}/architecture-sources/sync",
-    commands: ["architecture-sync"],
-  },
-  {
-    method: "POST",
-    pattern: "/api/v1/projects/{key}/architecture-source/sync",
-    commands: ["architecture-sync"],
-  },
-  {
-    method: "POST",
-    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
+    pattern: "/api/v2/projects/{key}/architecture-syncs",
     commands: ["architecture-sync"],
   },
 ];
 
 const READ_ONLY_PROJECT_FIELDS = Object.values(DISPATCH_SETTINGS).flatMap((entry) =>
-  entry.shape === "readonly" && "projectField" in entry ? [entry.projectField] : []
+  entry.shape === "readonly" && entry.list === "projects" ? [entry.field] : []
 );
 
 const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTINGS).flatMap(
@@ -147,7 +137,9 @@ const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTI
       method,
       pattern: entry.write,
       commands: ["config"],
-      ...("projectField" in entry ? { fieldsNoCommandWrites: READ_ONLY_PROJECT_FIELDS } : {}),
+      ...("list" in entry && entry.list === "projects"
+        ? { fieldsNoCommandWrites: READ_ONLY_PROJECT_FIELDS }
+        : {}),
     }));
   }
 );
@@ -166,9 +158,29 @@ const V1_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
   methods.map((method) => ({ method, pattern, commands: ["config"] }))
 );
 
+const V1_PROJECT_WRITE_ROUTES: readonly WriteRoute[] = [
+  { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
+  {
+    method: "POST",
+    pattern: "/api/v1/projects/{key}/architecture-sources/sync",
+    commands: ["architecture-sync"],
+  },
+  {
+    method: "POST",
+    pattern: "/api/v1/projects/{key}/architecture-source/sync",
+    commands: ["architecture-sync"],
+  },
+  {
+    method: "POST",
+    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
+    commands: ["architecture-sync"],
+  },
+];
+
 export const WRITE_ROUTES: readonly WriteRoute[] = [
   ...SETTING_WRITE_ROUTES,
   ...V1_SETTING_WRITE_ROUTES,
+  ...V1_PROJECT_WRITE_ROUTES,
   ...NAMED_WRITE_ROUTES,
 ];
 

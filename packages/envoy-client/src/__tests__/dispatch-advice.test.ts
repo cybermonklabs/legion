@@ -151,8 +151,8 @@ async function executeWrite(
         201
       );
     }
-    if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-      return new Response("[]", { headers: { "Content-Type": "application/json" } });
+    if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
+      return response({ items: [], total: 0, limit: 200, offset: 0 });
     }
     if (target.pathname === "/api/v1/issues/DSP-42/artifacts" && method === "GET") {
       return response([]);
@@ -1056,8 +1056,8 @@ describe("the related-item check", () => {
             }),
           });
         }
-        if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-          return response([]);
+        if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
+          return response({ items: [], total: 0, limit: 200, offset: 0 });
         }
         throw new Error(`unexpected request: ${method} ${target.pathname}`);
       };
@@ -1555,8 +1555,8 @@ describe("a document write that superseded a person's approval", () => {
             withAdvice({ applied: 1, version: { number: 2 }, token: "sha256:edited" }, staled)
           );
         }
-        if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-          return new Response("[]", { headers: { "Content-Type": "application/json" } });
+        if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
+          return response({ items: [], total: 0, limit: 200, offset: 0 });
         }
         throw new Error(`unexpected request: ${method} ${target.pathname}`);
       };
@@ -1708,8 +1708,8 @@ describe("a document write that superseded a person's approval", () => {
             withAdvice({ applied: 1, version: { number: 2 }, token: "sha256:edited" }, staled)
           );
         }
-        if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-          return new Response("[]", { headers: { "Content-Type": "application/json" } });
+        if (target.pathname === "/api/v2/projects/DSP/architecture-sources" && method === "GET") {
+          return response({ items: [], total: 0, limit: 200, offset: 0 });
         }
         throw new Error(`unexpected request: ${method} ${target.pathname}`);
       };

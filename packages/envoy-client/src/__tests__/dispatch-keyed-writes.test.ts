@@ -326,9 +326,9 @@ describe("DispatchClient's writes", () => {
       json(posted),
       json(routeAnswer("PATCH /api/v1/issues/{key}", { key: "DSP-1", status: "testing" })),
       json(
-        routeAnswer("POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync", {
-          project: "DSP",
-          repo: "acme/infra",
+        routeAnswer("POST /api/v2/projects/{key}/architecture-syncs", {
+          items: [],
+          total: 0,
         })
       ),
       json(
@@ -344,7 +344,7 @@ describe("DispatchClient's writes", () => {
     await dispatch.comment("DSP-1", comment);
     await dispatch.comment("DSP-1", comment);
     await dispatch.updateIssue("DSP-1", { status: "testing", actor });
-    await dispatch.syncArchitectureSource("DSP", "acme/infra");
+    await dispatch.syncArchitectureSources("DSP", "acme/infra");
     await dispatch.writeHandoff("DSP-1", "implement", { actor, body: '{"schemaVersion":1}' });
     await dispatch.getIssue("DSP-1");
     await dispatch.followAsk("ask-1", "session-1", actor);
