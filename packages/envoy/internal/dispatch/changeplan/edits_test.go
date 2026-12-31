@@ -20,20 +20,37 @@ const (
 
 func TestADocumentChangeIsASuggestionUnlessTheWordsAskForADirectEdit(t *testing.T) {
 	t.Parallel()
+	summarySpec := "# Board columns\n\n## Summary\n\nThe board shows columns.\n\nFast to read.\n"
+	unsaid := map[string]float64{none: 0.86, "suggest": 0.09, "direct": 0.05}
+	direct := map[string]float64{"direct": 0.96, none: 0.03, "suggest": 0.01}
 	for name, tc := range map[string]struct {
-		words  string
-		direct float64
-		want   string
+		markdown string
+		words    string
+		how      map[string]float64
+		block    string
+		want     string
 	}{
-		"the words ask for no edit":      {specWords, 0, specAtEnd},
-		"the planner is in doubt":        {specWords, 0.8, specAtEnd},
-		"the planner is almost sure":     {specWords, 0.9, specAtEnd},
-		"the planner is sure of an edit": {"Edit the spec of DEMO-7 directly: add at its end “" + columnSentence + "”", 0.95, specEditedAtEnd},
+		"a sentence added at the end": {specMarkdown, specWords, unsaid, "", specAtEnd},
+		"a sentence added under a heading": {summarySpec, "In the spec of DEMO-7, add this sentence under the Summary heading: “" + columnSentence + "”",
+			unsaid, "", specAtEnd},
+		"a sentence replaced": {specMarkdown, "In the spec of DEMO-7, replace “Fast to read.” with “Fast to read and to scan.”", unsaid, "block:3",
+			scanSuggested},
+		"the planner is in doubt of an edit": {specMarkdown, "Edit the spec of DEMO-7 directly: add at its end “" + columnSentence + "”",
+			map[string]float64{"direct": 0.9, none: 0.1}, "", specAtEnd},
+		"the text changed now": {specMarkdown, "Change the text now: in the spec of DEMO-7, add this sentence at its end: “" + columnSentence + "”",
+			direct, "", specEditedAtEnd},
+		"an edit made directly": {specMarkdown, "Edit the spec of DEMO-7 directly, no suggestion: add this sentence at its end: “" + columnSentence + "”",
+			direct, "", specEditedAtEnd},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			source := hearing(documented(specEntry), "")
-			source.scores = map[string]float64{"edit:direct": tc.direct}
+			source := hearing(documentedAs(tc.markdown, specEntry), "")
+			source.scores = map[string]float64{"edit:direct": 0.95}
+			source.odds = map[string]map[string]float64{"edit:direct": tc.how}
+			if tc.block != "" {
+				source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:where"] = tc.block, "change", none
+				source.titles = scanWritten
+			}
 			_, got := plannedListed(t, source, Request{Words: tc.words, Issue: "DEMO-7", Project: "DEMO"})
 			if !slices.Equal(got, []string{tc.want}) {
 				t.Fatalf("plan = %s, want %s", got, tc.want)
@@ -77,14 +94,14 @@ func TestEachPlaceOfASuggestionIsARowAndADirectEditOfThemIsOne(t *testing.T) {
 	t.Parallel()
 	written := `{"blocks":{"2":"The board shows its columns.","4":"Quick to read."},"summary":"Rewords two sentences."}`
 	for name, tc := range map[string]struct {
-		direct float64
+		direct string
 		want   []string
 	}{
-		"suggested": {0, []string{
+		"suggested": {none, []string{
 			`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"The board shows columns."},"body":"Rewords two sentences.","suggestion":{"replace_with":"The board shows its columns."}}`,
 			`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Fast to read."},"body":"Rewords two sentences.","suggestion":{"replace_with":"Quick to read."}}`,
 		}},
-		"edited directly": {1, []string{
+		"edited directly": {"direct", []string{
 			`POST artifacts/a-spec/edits {"ops":[{"find":"The board shows columns.","op":"replace","with":"The board shows its columns."},{"find":"Fast to read.","op":"replace","with":"Quick to read."}]}`,
 		}},
 	} {
@@ -92,7 +109,7 @@ func TestEachPlaceOfASuggestionIsARowAndADirectEditOfThemIsOne(t *testing.T) {
 			t.Parallel()
 			source := hearing(documented(specEntry), "")
 			source.choices["edit:do:1"], source.choices["edit:do:3"], source.choices["edit:where"] = "change", "change", none
-			source.scores = map[string]float64{"edit:direct": tc.direct, "edit:several": 1}
+			source.choices["edit:direct"], source.scores = tc.direct, map[string]float64{"edit:several": 1}
 			source.titles = written
 			if got := filledRows(t, source, Request{Words: "reword both sentences of the spec of DEMO-7", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, tc.want) {
 				t.Fatalf("rows = %s, want %s", got, tc.want)
@@ -180,18 +197,17 @@ func TestAMoveAsksWhereTheLikelyBlockGoesAndNotWhereAnyBlockGoes(t *testing.T) {
 func TestANewItemOfAListGoesRightAfterTheItemBeforeIt(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		direct float64
+		direct string
 		want   string
 	}{
-		"suggested": {0, `POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Write the changelog."},"body":"Adds a smoke test step before tagging.",` +
+		"suggested": {none, `POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Write the changelog."},"body":"Adds a smoke test step before tagging.",` +
 			`"suggestion":{"replace_with":"Write the changelog.\n4. Run the export smoke test."}}`},
-		"edited directly": {1, `POST artifacts/a-spec/edits {"ops":[{"after":"Write the changelog.","markdown":"4. Run the export smoke test.","op":"insert"}]}`},
+		"edited directly": {"direct", `POST artifacts/a-spec/edits {"ops":[{"after":"Write the changelog.","markdown":"4. Run the export smoke test.","op":"insert"}]}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			source := hearing(documentedAs(checklistMarkdown, specEntry), "")
-			source.choices["edit:where"] = "before:4"
-			source.scores = map[string]float64{"edit:direct": tc.direct}
+			source.choices["edit:where"], source.choices["edit:direct"] = "before:4", tc.direct
 			source.titles = `{"insert":"4. Run the export smoke test.","summary":"Adds a smoke test step before tagging."}`
 			_, got := plannedListed(t, source, Request{Words: "add a step to run the export smoke test before tagging", Issue: "DEMO-7", Project: "DEMO"})
 			if !slices.Equal(got, []string{tc.want}) {
