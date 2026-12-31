@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -30,12 +31,28 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 		t.Run(corpus.name, func(t *testing.T) {
 			counts := corpusCounts{texts: len(corpus.texts)}
 			var failures []string
+			start := time.Now()
+			var classify, extract, expect, display, decode time.Duration
+			distinct := make(map[string]struct{}, len(corpus.texts))
+			t.Cleanup(func() {
+				t.Logf("corpus timings: distinct=%d total=%s classify=%s extract=%s expect=%s display=%s decode=%s",
+					len(distinct), time.Since(start), classify, extract, expect, display, decode)
+			})
 			for _, whole := range corpus.texts {
-				if tree, err := pmdoc.ParseRendering(whole); err != nil || len(tree.Children) != 1 || !pmdoc.IsTypedBlock(tree.Children[0].Type) {
+				distinct[whole] = struct{}{}
+				phase := time.Now()
+				tree, err := pmdoc.ParseRendering(whole)
+				classify += time.Since(phase)
+				if err != nil || len(tree.Children) != 1 || !pmdoc.IsTypedBlock(tree.Children[0].Type) {
 					continue
 				}
 				counts.cut++
-				content, held := core.BlockTextContentForTest(whole, false, ""), heldByItsOneBlock(t, whole)
+				phase = time.Now()
+				content := core.BlockTextContentForTest(whole, false, "")
+				extract += time.Since(phase)
+				phase = time.Now()
+				held := heldByItsOneBlock(t, whole)
+				expect += time.Since(phase)
 				if content == "" {
 					counts.empty++
 					if same, _ := sameNodes(decodedTree(t, held), decodedTree(t, blockHoldingNothing)); !same {
@@ -43,8 +60,12 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 					}
 					continue
 				}
+				phase = time.Now()
 				got := treeContent(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest))
+				display += time.Since(phase)
+				phase = time.Now()
 				read, item := decodedTree(t, got), decodedTree(t, held)
+				decode += time.Since(phase)
 				if same, byRuns := sameNodes(read, item); same && byRuns {
 					counts.byRuns++
 					continue
