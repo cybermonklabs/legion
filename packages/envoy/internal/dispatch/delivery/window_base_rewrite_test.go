@@ -309,7 +309,8 @@ func TestARepairRecordsAParkedPushAtItsPushTime(t *testing.T) {
 	}
 	envelope, _ := pushEnvelopeOf(t, "acme", "widgets", "refs/heads/main", windowTestPush("base-1", "base-0", "true", now.Add(-5*time.Minute)))
 	in := &Intake{pool: r.pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	_, err := in.route(ctx, nil, &envelope)
+	_, failures := in.route(ctx, nil, &envelope)
+	err := joined(failures)
 	var window *windowDeliveryError
 	if !errors.As(err, &window) {
 		t.Fatalf("route the forced push while its record is refused: %v; want the window's delivery error", err)

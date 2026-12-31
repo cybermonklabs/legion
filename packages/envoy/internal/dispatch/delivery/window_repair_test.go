@@ -645,7 +645,8 @@ func TestAPushTimeFarAheadOfTheClockCountsAsNoTime(t *testing.T) {
 					create trigger refused before insert on merge_window_base_force_pushes for each row execute function refuse_force_push()`); err != nil {
 					t.Fatal(err)
 				}
-				_, err := in.route(ctx, nil, &envelope)
+				_, failures := in.route(ctx, nil, &envelope)
+				err := joined(failures)
 				var window *windowDeliveryError
 				if !errors.As(err, &window) {
 					t.Fatalf("route the push while its record is refused: %v; want the window's delivery error", err)
