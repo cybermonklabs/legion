@@ -23,8 +23,5 @@ func combineSkip(prior string, names []string) string {
 		quoted[i] = regexp.QuoteMeta(name)
 	}
 	pattern := "^(?:" + strings.Join(quoted, "|") + ")$"
-	if prior != "" {
-		return prior + "|" + pattern
-	}
 	return pattern
 }
