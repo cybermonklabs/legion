@@ -18,12 +18,15 @@ import type { UserTurnRefusal } from "./accept-user-turn";
 import {
   acceptUnlessStopped,
   CLAUDE_STOP_NOT_KNOWN,
+  isBeforeStop,
   OMP_STOP_NOT_KNOWN,
   readAttempt,
   readStopOutcome,
   STOP_NOT_SAVED,
   STOP_NOT_SAVED_COMMAND,
+  STOP_WITHDREW,
   type StopOutcome,
+  tellUnmarkedWithdrawn,
   untoldWithdrawals,
 } from "./stop-told";
 
@@ -42,21 +45,23 @@ interface ShownDelivery {
   readonly withdrawn_at?: string;
 }
 
-const thread = (delivery: ShownDelivery, body = "Ship it?") => ({
+const thread = (
+  delivery: ShownDelivery,
+  body = "Ship it?",
+  retries: readonly ShownDelivery[] = []
+) => ({
   message: {
     id: MESSAGE,
     body,
-    deliveries: [
-      {
-        attempt: 1,
-        session_id: SESSION,
-        state: "sent",
-        error: null,
-        accepted_at: null,
-        reply_id: null,
-        ...delivery,
-      },
-    ],
+    deliveries: [delivery, ...retries].map((sent, index) => ({
+      attempt: index + 1,
+      session_id: SESSION,
+      state: "sent",
+      error: null,
+      accepted_at: null,
+      reply_id: null,
+      ...sent,
+    })),
   },
   replies: null,
 });
@@ -95,6 +100,9 @@ const kindOf = async (delivery: ShownDelivery) =>
 test("reads a withdrawal, and an attempt that this session failed, as a Stop's", async () => {
   expect(await kindOf({ withdrawn_at: AT })).toBe("withdrawn");
   expect(await kindOf({ withdrawn_at: AT, state: "failed", accepted_at: AT })).toBe("withdrawn");
+  expect(await kindOf({ state: "failed", accepted_at: AT, error: STOP_WITHDREW })).toBe(
+    "withdrawn"
+  );
   expect(await kindOf({ state: "failed", accepted_at: AT, error: "any words" })).toBe(
     "stop-not-known"
   );
@@ -335,6 +343,18 @@ const throwing = (error: Error) => () => {
 };
 
 const PRESSED = 1_000_000;
+
+test.each([
+  ["without a Stop", PRESSED, undefined, false],
+  ["without a send time or a Stop", undefined, undefined, false],
+  ["without a send time, after a Stop", undefined, PRESSED, true],
+  ["before the Stop", PRESSED - 1, PRESSED, true],
+  ["at the Stop", PRESSED, PRESSED, true],
+  ["at the clock margin", PRESSED + 2_000, PRESSED, true],
+  ["after the clock margin", PRESSED + 2_001, PRESSED, false],
+] as const)("a message made %s is compared with the Stop", (_, madeAt, stoppedAt, expected) => {
+  expect(isBeforeStop(madeAt, stoppedAt)).toBe(expected);
+});
 
 test("a correction of an attempt that the session took is read only where a Stop came after it, and the read decides", async () => {
   const correction = async (issuedAt: number, shown: ShownDelivery, stoppedAt?: number) => {
@@ -603,6 +623,66 @@ test("a person who heard of the withdrawal is told nothing more", async () => {
     expect(run.notices).toEqual([]);
     expect(run.saved).toEqual([...saves]);
   }
+});
+
+test("a withdrawn attempt that was sent again is told as withdrawn, whatever became of the Retry", async () => {
+  for (const [shown, retry, body] of [
+    [{}, { withdrawn_at: AT }, "Ship it?"],
+    [{ accepted_at: AT }, { state: "failed", error: OMP_STOP_NOT_KNOWN }, "/review"],
+    [{}, { reply_id: "reply" }, "Ship it?"],
+    [{}, { session_id: "ses_other" }, "Ship it?"],
+  ] as const) {
+    const run = start(completions({ outcome: withdrawn }), () => thread(shown, body, [retry]));
+    await run.settle();
+    expect(run.notices).toEqual([STOP_WITHDREW]);
+    expect(run.saved).toEqual([]);
+  }
+});
+
+test("a withdrawn attempt that was sent again and has ended at Dispatch is told nothing more", async () => {
+  for (const shown of [
+    { state: "failed", accepted_at: AT, error: STOP_WITHDREW },
+    { state: "failed", error: "another error" },
+    { reply_id: "reply" },
+  ]) {
+    const run = start(completions({ outcome: withdrawn }), () => thread(shown, "Ship it?", [{}]));
+    await run.settle();
+    expect(run.notices).toEqual([]);
+    expect(run.saved).toEqual([]);
+  }
+});
+
+test("a Stop tells each attempt that it withdrew and Dispatch does not mark, once, whatever Dispatch says of another", async () => {
+  const sent = (id: string, number: number): DispatchDelivery => ({
+    resource: "message",
+    id,
+    attempt: number,
+    mode: "steer",
+    body: "Ship it?",
+    issueKey: null,
+    replyFields: {},
+  });
+  const told: (readonly [string, number, string])[] = [];
+  const failures: string[] = [];
+  await tellUnmarkedWithdrawn(
+    {
+      tell: async ({ id, attempt: number }, notice) => {
+        told.push([id, number, notice]);
+        if (id === "a" && number === 1) {
+          throw new DispatchServiceError("DELIVERY_ENDED", 409, "it has ended");
+        }
+      },
+      failed: (id) => failures.push(id),
+    },
+    [sent("a", 1), sent("a", 3), sent("a", 2), sent("a", 2), sent("b", 1), sent("c", 1)],
+    ["a", "b"]
+  );
+  expect(told).toEqual([
+    ["a", 1, STOP_WITHDREW],
+    ["a", 2, STOP_WITHDREW],
+    ["c", 1, STOP_WITHDREW],
+  ]);
+  expect(failures).toEqual(["a"]);
 });
 
 test("only a withdrawal of the last 72 hours that nothing took the place of is read", async () => {
