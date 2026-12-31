@@ -392,7 +392,7 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       expect(await topOf(below), "the row below went down by one line").toBe(belowTop + line);
 
       await field.press("Control+Enter");
-      await expect(question.getByRole("alert")).toContainText("Could not save your answer.");
+      await expect(question.getByRole("alert")).toContainText("Dispatch refused the answer");
       await expect(field).toHaveValue(words);
       expect(await wordsPlace(field), "the refusal moved the words").toEqual(grown);
       expect(await topOf(above), "the refusal moved the row above").toBe(aboveTop);
@@ -671,6 +671,72 @@ async function deleteThenUndo(page: Page, row: Locator): Promise<void> {
     .toMatch(/^(deleted|gone)$/);
   await page.keyboard.press("Control+z");
 }
+
+interface PostEvent {
+  readonly type: string;
+  readonly payload: {
+    readonly body?: string;
+    readonly mentions?: readonly { readonly target: string }[];
+  };
+}
+
+const WORDS_EVENTS = ["comment.created", "comment.edited"];
+
+async function postEvents(key: string): Promise<readonly object[]> {
+  const response = await fetch(new URL(`/api/v1/issues/${key}/events?limit=50`, baseUrl), {
+    headers: await userHeaders("alice"),
+  });
+  expect(response.status, `the issue's events: ${await response.clone().text()}`).toBe(200);
+  return ((await response.json()) as readonly PostEvent[])
+    .filter((each) => WORDS_EVENTS.includes(each.type))
+    .map(({ payload, type }) => ({
+      body: payload.body,
+      told: (payload.mentions ?? []).map((mention) => mention.target),
+      type,
+    }));
+}
+
+// SLOW(>=11s): eleven real seconds without a key, then a reload.
+test("tree-whole-post: a post that names a session and is broken off for more than ten seconds, and by a reload, reaches the session once and whole", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 1200 });
+  await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+  const key = await newIssue("A reply with a pause in the middle");
+  const post = await comment(key, `dispatch://${key}`, "The build is ready.");
+  const seeded = { body: "The build is ready.", told: [], type: "comment.created" };
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  await rowOf(page, `comment/${post}`).focus();
+  await page.keyboard.press("Enter");
+  const field = page.locator("[data-tree-line] textarea");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("@Architect");
+  await expect(page.getByRole("option", { name: /^Architect\b/u }).first()).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(field, "Enter took the session from the list").toHaveValue(
+    /^\[@Architect\]\(dispatch:\/\/\S+\)$/u
+  );
+  await page.keyboard.type(" Ship it only");
+  const half = await field.inputValue();
+  await page.waitForTimeout(11_000);
+  expect(await postEvents(key), "the pause sent half of the post").toEqual([seeded]);
+
+  await page.reload();
+  await expect(field, "the words are still there after the reload").toHaveValue(half);
+  await expect(field).toBeFocused();
+  await page.keyboard.type(" if the gate holds.");
+  await page.keyboard.press("Enter");
+  await expect
+    .poll(() => postEvents(key))
+    .toEqual([
+      seeded,
+      {
+        body: `${half} if the gate holds.`,
+        told: [`session:${sessionIds.planner}`],
+        type: "comment.created",
+      },
+    ]);
+});
 
 // SLOW(>=2s): one page load; the person deletes their own question and post from the menu, then Ctrl+Z each.
 test("tree-remake: Delete and Ctrl+Z open the person's own question and post again with every field they held, at their place", async ({

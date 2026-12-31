@@ -387,6 +387,26 @@ test("each row is one tab stop, and Enter on it turns its filter on", async () =
   }
 });
 
+test("an Enter held down on a row turns its filter on once", () => {
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
+      <Head look="contents" root={treeNode(KEY, "issue")} summary={undefined} />
+    </MemoryRouter>
+  );
+  try {
+    for (const filter of ["plan", "verification"] as const) {
+      const presses = (init: KeyboardEventInit) =>
+        rowFor(filter).dispatchEvent(
+          new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", ...init })
+        );
+      expect(presses({}), `${filter}: the first Enter`).toBe(true);
+      expect(presses({ repeat: true }), `${filter}: an Enter that repeats`).toBe(false);
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the checks are counted once each, by state, adding up to the number of checks", () => {
   const served = checkNode(1, "passed");
   const root = treeNode(KEY, "issue", {
