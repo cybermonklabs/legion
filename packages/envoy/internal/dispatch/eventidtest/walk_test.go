@@ -78,7 +78,7 @@ func TestWalkLeavesOutANestedTextThatTheVisitorHasRead(t *testing.T) {
 	deletes := 0
 	read := map[string]bool{}
 	if err := Walk(`do $$ begin execute 'delete from comments'; execute 'delete from asks'; execute 'delete from comments'; end $$`, Visitor{
-		SQLNode: func(kind string, _ json.RawMessage, _ string, _ int) error {
+		SQLNode: func(kind string, _ json.RawMessage, _ string) error {
 			if kind == "DeleteStmt" {
 				deletes++
 			}
