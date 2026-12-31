@@ -4490,7 +4490,7 @@ describe("what a start gives back", () => {
     }
   );
 
-  test("a loss is told once with each list that brings it, and no more by a page", async () => {
+  test("a loss that a page told is told again, once with each list that brings it", async () => {
     const world = new World(follows("alerts"));
     const process = await world.start();
     const line = `Messages to this session since ${NOON} may be missing. ${LATE_ONES} ${LOOK_UP}`;
