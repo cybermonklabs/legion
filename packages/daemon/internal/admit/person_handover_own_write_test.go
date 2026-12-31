@@ -187,7 +187,7 @@ func listPersonLabels(t *testing.T, pool *pgxpool.Pool, admission *Admission, re
 		if recovery {
 			pass = admission.Recover
 		}
-		if _, err := pass(ctx, tx, listed, 2, intake.DispatchConsumerPosition{AckFloorStream: 2, Idle: true}); err != nil {
+		if _, err := pass(ctx, tx, listed, intake.BarrierAt(heldSource, 2), consumerAt(admission, 2, true)); err != nil {
 			return err
 		}
 		return settle(ctx, tx)
