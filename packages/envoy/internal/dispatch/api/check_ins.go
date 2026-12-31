@@ -741,15 +741,17 @@ func (s *server) checkInReminderTx(ctx context.Context, id string, session model
 		return nil, checkins.Row{}, fmt.Errorf("read the issue of check-in %s: %w", id, err)
 	}
 	core.MarkReadCheckPassed(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(issueKey).Event(session))
+	})
 	var row checkins.Row
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if err := s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(issueKey).Event(session)); err != nil {
-			return err
-		}
+	if err == nil {
 		row, err = checkins.ScanRow(tx.QueryRow(ctx, `select `+checkins.RowColumns+` `+visibleCheckInReminder+` for update of ci`,
 			canonical, credential, provenSession))
-		return err
-	})
+		if err != nil {
+			tx.Rollback(ctx)
+		}
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = missing
 	}
