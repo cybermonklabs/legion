@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Two requests that end the same sign-in or machine login at the same moment no longer block each other.
+  Before, each could wait for a row that the other held. The database then ended one of the two, and that
+  request failed with a server error. It could happen when a used refresh token came again while its login
+  was being ended, when a sign-in was revoked while its login was retired or while a loss of access of the
+  person arrived, and when an account that no longer holds its address was ended
+  (`POST /v1/person-subjects/revoke`) while such a loss arrived.
+time: 2026-12-31T11:00:00Z
+custom:
+  Issue: INFRA-9351

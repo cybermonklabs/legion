@@ -29,6 +29,8 @@ type SignInTrade struct {
 	EndUnrecorded  bool
 	AskApprove     bool
 	NewCode        func() (string, error)
+	// CredentialSubject is the subject of the login that ends with the sign-in, where EndUnrecorded ends one.
+	CredentialSubject string
 }
 
 type PersonSignIn struct {
@@ -62,6 +64,9 @@ func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in SignInTrade) (SignInS
 		state.Ended = deleted.RowsAffected() > 0
 	}
 	if state.Ended {
+		if err := lockSignInEnds(ctx, tx, in.Person, in.Thumbprint, &in.CredentialSubject); err != nil {
+			return SignInState{}, err
+		}
 		if _, err := tx.Exec(ctx, endSignInTokensSQL, in.Person, in.Thumbprint); err != nil {
 			return SignInState{}, err
 		}
@@ -111,7 +116,24 @@ func RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in SignInTrade) (SignInS
 	return SignInState{}, ErrSignInSubjectChanged
 }
 
-var endSignInTokensSQL = oauthstore.EndTokensSQL(`(request #>> '{session,extra,person}', request #>> '{session,jwk_thumbprint}') = ($1, $2)`)
+const signInTokens = `(request #>> '{session,extra,person}', request #>> '{session,jwk_thumbprint}') = ($1, $2)`
+
+var endSignInTokensSQL = oauthstore.EndTokensSQL(signInTokens)
+
+// lockSignInEnds locks the live login with the key of a sign-in, of subject if that is not nil, and then
+// the live tokens of the sign-in and of the login together. The caller ends them one after the other, the
+// tokens of the sign-in first, so without it the caller and another end of the login, or a loss, which
+// locks a person's tokens by signature, could wait for each other.
+func lockSignInEnds(ctx context.Context, tx pgx.Tx, person, thumbprint string, subject *string) error {
+	var login *string
+	err := tx.QueryRow(ctx, `select id::text from launcher_credentials
+		where key_thumbprint = $1 and ($2::text is null or subject = $2) and revoked_at is null for no key update`, thumbprint, subject).Scan(&login)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	_, err = tx.Exec(ctx, oauthstore.LockTokensSQL(`(`+signInTokens+` or credential_id = $3)`), person, thumbprint, login)
+	return err
+}
 
 func (s *Store) PersonSignIns(ctx context.Context, person string) ([]PersonSignIn, error) {
 	rows, err := s.Pool.Query(ctx, `select id::text, person, thumbprint, machine_account, created_at, last_used_at, approve
@@ -131,10 +153,12 @@ func (s *Store) PersonSignIns(ctx context.Context, person string) ([]PersonSignI
 	return out, rows.Err()
 }
 
+// SubjectSignInsTx locks the live sign-ins of person that account made, and those with no recorded
+// account, in the order of their ids, and answers the ids.
 func SubjectSignInsTx(ctx context.Context, tx pgx.Tx, person string, account IssuerSubject) ([]string, error) {
 	rows, err := tx.Query(ctx, `select id::text from person_signins
 		where person = $1 and revoked_at is null and (subject is null or (issuer, subject) = ($2, $3))
-		order by id`, person, account.Issuer, account.Subject)
+		order by id for no key update`, person, account.Issuer, account.Subject)
 	if err != nil {
 		return nil, err
 	}
@@ -160,6 +184,9 @@ func RevokePersonSignInTx(ctx context.Context, tx pgx.Tx, id, person string) (st
 	}
 	if thumbprint == nil {
 		return "", 0, nil
+	}
+	if err := lockSignInEnds(ctx, tx, person, *thumbprint, nil); err != nil {
+		return "", 0, err
 	}
 	var ended int
 	if err := tx.QueryRow(ctx, `with tokens as (`+endSignInTokensSQL+` returning 1)
