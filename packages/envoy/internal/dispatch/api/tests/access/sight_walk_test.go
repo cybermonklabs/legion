@@ -32,6 +32,8 @@ var sightKnownLeaks = map[string][]string{
 	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 }
 
+const sightAgentRoutesHeldBy = "TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows reads an agent of a private project as its member and as an outsider"
+
 var sightEchoedProject = []string{"GET /api/v1/near-copy-checks", "GET /api/v2/related-check-stats"}
 
 var sightBlindExempt = map[string]string{
@@ -64,8 +66,6 @@ var sightBlindExempt = map[string]string{
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
 		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
-	"GET /api/v1/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
-		"before anything is read, and a member is a person, no project's row",
 	"GET /api/v2/members": "an administrator's alone: every other person, the control viewer among them, is refused 403 ADMIN_REQUIRED " +
 		"before anything is read, and a member is a person, no project's row",
 	"GET /api/v1/access/person": "a person's member kind, no project's row, read by the service accounts DISPATCH_ACCESS_ACCOUNTS names alone: " +
@@ -89,6 +89,18 @@ var sightBlindExempt = map[string]string{
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+	"GET /api/v1/agents/states":                                          "the walk's server has no listener to list an agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/pods":                                            "the walk's server has no listener to list an agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/{session_id}/messages":                           "HIDDEN's agent has no message in the walk's data; " + sightAgentRoutesHeldBy,
+	"GET /api/v2/agents/states":                                          "the walk's server has no listener to list an agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v2/agents/pods":                                            "the walk's server has no listener to list an agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v2/agents/{session_id}/messages":                           "HIDDEN's agent has no message in the walk's data; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/{session_id}/artifacts":                          "HIDDEN's agent has no file in the walk's data; " + sightAgentRoutesHeldBy,
+	"GET /api/v2/agents/{session_id}/artifacts":                          "HIDDEN's agent has no file in the walk's data; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/{session_id}/stream/history":                     "the walk's server has no agent conversation relay; " + sightAgentRoutesHeldBy,
+	"GET /api/v2/agents/{session_id}/stream/history":                     "the walk's server has no agent conversation relay; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "the walk's path names no file of HIDDEN's agent; " + sightAgentRoutesHeldBy,
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "the walk's path names no file of HIDDEN's agent; " + sightAgentRoutesHeldBy,
 	"GET /api/v1/deploys": "deploys of a repository's commits, which the walk's server does not record; " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
 	"GET /api/v2/deploys": "deploys of a repository's commits, which the walk's server does not record; " +
