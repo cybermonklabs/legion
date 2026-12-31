@@ -44,6 +44,7 @@ import { rememberBounded } from "./bounded-set"
 import type { ClaudeRecordRuntime } from "./claude-record-delivery"
 import { claudeMidTurnMessage } from "./claude-rows"
 import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
+import type { ModHolder } from "./mod-holder"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import {
   ComposerSendRefused,
@@ -222,6 +223,7 @@ export interface UserTurnMod<Effort> {
     readonly saveAttempt?: () => Promise<void>
     readonly attribute?: (uuid: string) => Promise<void>
     readonly recordRecovered: (uuid: string) => Promise<void>
+    readonly takenBy?: (holder: ModHolder) => void
   }) => Promise<DeliveredMessage>
   readonly recordedRow: (eventId: string) => Promise<string | undefined>
   readonly isUnread: (messageId: string) => Promise<boolean>

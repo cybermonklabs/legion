@@ -65,7 +65,7 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 		if resolved := apitest.AskEventCounts(t, handler, issue.Key, askID)["ask.resolved"]; resolved != 0 {
 			t.Fatalf("the issue holds %d ask.resolved events for the request after the refused close, want none", resolved)
 		}
-		inbox := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox?project=CLOSE", nil, "alice")
+		inbox := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?waiting_on=anyone&issue="+issue.Key, nil, "alice")
 		if inbox.Code != http.StatusOK || !strings.Contains(inbox.Body.String(), `"id":"`+askID+`"`) {
 			t.Fatalf("alice's Inbox after the refused close: status=%d body=%s, want it to list %s", inbox.Code, inbox.Body.String(), askID)
 		}
@@ -119,7 +119,7 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 	t.Run("row 7: the person and her own token resolve one each", func(t *testing.T) {
 		inBrowser := openRequest(t)
 		apitest.RequireTaken(t, "alice's resolve in her browser",
-			apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+inBrowser+"/resolve", closeOnV1("resolved", nil), "alice"), http.StatusOK)
+			apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+inBrowser+"/state", closeOnV2("resolved", nil), "alice"), http.StatusOK)
 		requireClosed(t, inBrowser, "resolved", model.Actor{Kind: "user", ID: "alice"})
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, []string{model.ScopePerson})
 		byToken := openRequest(t)
@@ -191,7 +191,7 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 
 	t.Run("row 9: a request A retracted is ASK_RESOLVED to B, not NOT_AUTHOR", func(t *testing.T) {
 		askID := openRequest(t)
-		apitest.RequireTaken(t, "A's retraction", onV1(askID, closeOnV1("retracted", apitest.SessionActor())), http.StatusOK)
+		apitest.RequireTaken(t, "A's retraction", onV2(askID, closeOnV2("retracted", apitest.SessionActor())), http.StatusOK)
 		apitest.RequireRefused(t, onV1(askID, closeOnV1("resolved", other)), http.StatusConflict, apicode.AskResolved.V1Name())
 		apitest.RequireRefused(t, onV2(askID, closeOnV2("retracted", other)), http.StatusConflict, apicode.AskResolved.Name())
 		requireClosed(t, askID, "retracted", asker)

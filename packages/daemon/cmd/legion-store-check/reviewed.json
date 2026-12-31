@@ -505,6 +505,16 @@
       "name": "claims_end_cause",
       "sha256": "cb7c4126f8a51692de30d4aa149930d2604632f9bee830e5f54d80c5af4dfda5",
       "effect": "adds"
+    },
+    {
+      "name": "claims_operator_tree",
+      "sha256": "ed6701f634202dea47de0a7106973d5e320de63835c7a76ca2c16ad5c3e4797a",
+      "effect": "adds"
+    },
+    {
+      "name": "claims_architect_exit",
+      "sha256": "6c5043951b1f82815addf3ed3a9acc23f7cf5451bb95af11037b6f3e2c17ab77",
+      "effect": "adds"
     }
   ],
   "maps": {
@@ -810,6 +820,7 @@
     "refresh-held",
     "report_read",
     "review-stuck",
+    "role_failure",
     "session-forgotten",
     "session-lost",
     "session-store-fault",

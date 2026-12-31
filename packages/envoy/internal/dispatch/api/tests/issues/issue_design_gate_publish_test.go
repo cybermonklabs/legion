@@ -110,11 +110,8 @@ func TestADesignGateRowOfTheDecisionsStepIsIgnored(t *testing.T) {
 	if rows := decisionsRows(); rows != 1 {
 		t.Fatalf("%s holds %d rows of the decisions step after the reads, want the one stored: no read deletes it", issue.Key, rows)
 	}
-	projects := apitest.DecodeBody[[]model.Project](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects", nil, "alice"))
-	for _, project := range projects {
-		if project.Key == "DROW" && !slices.Equal(project.GatedSteps, []string{model.GatedStepSpec}) {
-			t.Fatalf("the project list reads DROW's stored [decisions] as %v, want [spec]", project.GatedSteps)
-		}
+	if steps := string(testserver.V2ProjectMembers(t, handler, "DROW")["gated_steps"]); steps != `["`+model.GatedStepSpec+`"]` {
+		t.Fatalf("the project list reads DROW's stored [decisions] as %s, want [spec]", steps)
 	}
 
 	published := publishDesignGates(t, handler, issue.Key, []core.IssueDesignGateForTest{
