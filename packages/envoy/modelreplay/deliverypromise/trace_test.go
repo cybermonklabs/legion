@@ -24,7 +24,7 @@ var outcomes = []struct {
 	takes                    []string
 }{
 	{"deliveredTrace", "window", "delivered", nil},
-	{"retentionTrace", "absence", "retention", nil},
+	{"retentionTrace", "absence", "retention_planted", nil},
 	{"storeLossTrace", "restore", "store_loss", nil},
 	{"contextRetiredTrace", "absence", "context_retired", nil},
 	{"repositoryWithheldTrace", "authority", "repository_withheld", nil},
