@@ -1087,10 +1087,12 @@ fn outputs_named(py: Python, store: PathBuf, name: String) -> PyResult<Vec<(Stri
 /// Where `key` is given, a record whose maker says it in `by` is kept by the promise in `keeps` for its text, as `(newest,
 /// age_s)`, and goes where its text has none ([`Store::collect_by`]). The others are kept by `newest` and `age_s`.
 ///
-/// `in_use` names, for a unit, results that the caller still uses, each as outputs by name with their content: the newest
-/// complete record of the unit that has them stays, whatever its age and its text.
+/// `in_use` names, for a unit, results that the caller still uses ([`store::Used`]), each as a dict: `outputs`, by name with
+/// their content, or `None` where the caller can't tell which result it uses, and `by`, the texts of `key` of whoever uses it.
+/// The newest complete record of the unit that has the outputs stays, whatever its age and its text. Where none has them, or
+/// they are `None`, every record of the unit stays whose maker says one of the texts in `by`, or no text of the key.
 #[pyfunction]
-#[pyo3(signature = (store, age_s, newest = store::LOOKED_AT, key = None, keeps = HashMap::new(), in_use = HashMap::new()))]
+#[pyo3(signature = (store, age_s, newest = store::LOOKED_AT, key = None, keeps = HashMap::new(), in_use = None))]
 fn collect(
     py: Python,
     store: PathBuf,
@@ -1098,8 +1100,12 @@ fn collect(
     newest: usize,
     key: Option<String>,
     keeps: HashMap<String, (usize, u64)>,
-    in_use: store::InUse,
+    in_use: Option<Bound<PyAny>>,
 ) -> PyResult<(usize, usize)> {
+    let in_use: store::InUse = in_use
+        .map(|in_use| depythonize(&in_use))
+        .transpose()?
+        .unwrap_or_default();
     let keeps = key.map(|key| store::Keeps {
         key,
         of: keeps

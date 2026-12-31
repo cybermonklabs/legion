@@ -10,7 +10,7 @@ use incremental::message::{
     Answer, Asked, Asker, Before, Complete, Ended, Full, Given, Kept, Observer, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
-use incremental::store::{InUse, Keeps, LOOKED_AT, Maker, Store, Withdrawal};
+use incremental::store::{InUse, Keeps, LOOKED_AT, Maker, Store, Used, Withdrawal};
 use incremental::world::{Moment, NO_DIRECTORY, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -970,6 +970,15 @@ fn a_store_of_records_without_the_key_is_collected_as_without_a_key() {
 }
 
 /// The content of the output `all` of each record of the unit, the newest first.
+/// A result in use ([`Used`]): these outputs, or `None` where the caller can't tell which, of whoever says these texts.
+fn used(outputs: Option<&[(&str, &str)]>, by: &[&str]) -> Used {
+    Used {
+        outputs: outputs
+            .map(|all| all.iter().map(|(name, content)| ((*name).to_owned(), (*content).to_owned())).collect()),
+        by: by.iter().map(|text| (*text).to_owned()).collect(),
+    }
+}
+
 fn contents_of(scratch: &Scratch, unit: &str) -> Vec<String> {
     let records = scratch.store().records(unit).to_vec();
     let content = |record: &incremental::store::Record| match record.outputs.get("all") {
@@ -995,9 +1004,9 @@ fn a_record_in_use_stays_whatever_its_age_and_its_text_and_of_two_with_those_out
     assert_eq!(projects_of(&scratch, "u"), ["a", "a", "gone", "gone"]);
     let [z, x1, x0, y] = <[String; 4]>::try_from(contents_of(&scratch, "u")).unwrap();
     assert_eq!((x1 == x0, z == x1, y == x1), (true, false, false));
-    let one = |content: &str| BTreeMap::from([("all".to_owned(), content.to_owned())]);
+    let one = |content: &str| used(Some(&[("all", content)]), &[]);
     let in_use = InUse::from([
-        ("u".to_owned(), vec![one(&y), one(&x1), BTreeMap::new(), BTreeMap::from([("other".to_owned(), z.clone())])]),
+        ("u".to_owned(), vec![one(&y), one(&x1), used(Some(&[]), &["a", "gone"])]),
         ("not a unit".to_owned(), vec![one(&z)]),
     ]);
     let month = Duration::from_secs(30 * 24 * 60 * 60);
@@ -1021,6 +1030,55 @@ fn a_record_in_use_stays_whatever_its_age_and_its_text_and_of_two_with_those_out
     // The control: nothing in use, nothing stays.
     scratch.store().collect_by(Duration::ZERO, 1, None, &InUse::new()).unwrap();
     assert!(contents_of(&scratch, "u").is_empty());
+}
+
+/// Where the caller can't tell which record of a unit is the result in use, as where the lock of a project is in other bytes than
+/// those the record has or a writer has it open, every record of the unit stays that can be it: each one of a text that it names,
+/// and each one without the key. Those of the other texts are kept as by their promise alone.
+#[test]
+fn a_result_in_use_that_no_record_has_keeps_every_record_of_its_unit_for_those_texts() {
+    // Five records of one unit, each of another input, the newest first: "a" v, "b" z, "a" y, "a" x, and w without the key
+    let five = || {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        for (project, text) in [(None, "w"), (Some("a"), "x"), (Some("a"), "y"), (Some("b"), "z"), (Some("a"), "v")] {
+            scratch.write("in", text);
+            drive_by(&scratch, &mut plugin, project);
+        }
+        drop(plugin);
+        scratch
+    };
+    let all = contents_of(&five(), "u");
+    assert_eq!(projects_of(&five(), "u"), ["a", "b", "a", "a", ""]);
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+    let collect = |in_use: &InUse| {
+        let scratch = five();
+        assert_eq!(contents_of(&scratch, "u"), all);
+        scratch.store().collect_by(month, 1, Some(&keeps(&[("a", 1), ("b", 1)])), in_use).unwrap();
+        (projects_of(&scratch, "u"), contents_of(&scratch, "u"))
+    };
+
+    // The control: the newest of each text stays, and the record without the key goes with the newest of the others.
+    let control = collect(&InUse::new());
+    assert_eq!(control, (vec!["a".to_owned(), "b".to_owned()], vec![all[0].clone(), all[1].clone()]));
+    // Outputs that a record has keep that one alone.
+    let named = collect(&InUse::from([("u".to_owned(), vec![used(Some(&[("all", all[3].as_str())]), &["a"])])]));
+    assert_eq!(named.1, [all[0].clone(), all[1].clone(), all[3].clone()]);
+    // Outputs that no record has, and no outputs: every record of the unit of the text "a" stays, and the one without the key.
+    for outputs in [Some(&[("all", "no record has this")][..]), None] {
+        let in_doubt = collect(&InUse::from([("u".to_owned(), vec![used(outputs, &["a"])])]));
+        assert_eq!(in_doubt.0, ["a", "b", "a", "a", ""], "{outputs:?}");
+        assert_eq!(in_doubt.1, all, "{outputs:?}");
+    }
+    // Of no text: only the one without the key stays beside what the promises keep.
+    let of_nobody = collect(&InUse::from([("u".to_owned(), vec![used(None, &[])])]));
+    assert_eq!(of_nobody.1, [all[0].clone(), all[1].clone(), all[4].clone()]);
+    // An empty map of outputs keeps nothing.
+    assert_eq!(collect(&InUse::from([("u".to_owned(), vec![used(Some(&[]), &["a"])])])), control);
 }
 
 /// Two projects that share one store. A run writes at most one file of records for each maker: its own, where a unit of it

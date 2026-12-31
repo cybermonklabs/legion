@@ -1490,9 +1490,20 @@ pub struct Keeps {
     pub of: HashMap<String, (usize, Duration)>,
 }
 
-/// The results that the caller still uses, by unit: each one as some of its outputs, by name, with the content that
-/// [`Kept::Path`] says of each ([`Store::collect_by`]). The engine gives them no meaning of its own.
-pub type InUse = HashMap<String, Vec<BTreeMap<String, String>>>;
+/// A result that the caller still uses of a unit ([`Store::collect_by`]). The engine gives it no meaning of its own.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Used {
+    /// Some of its outputs, by name, with the content that [`Kept::Path`] says of each. `None`: the caller can't tell which
+    /// result of the unit it uses, so all of the unit stays that can be it.
+    pub outputs: Option<BTreeMap<String, String>>,
+    /// Who uses it: texts of the caller's key ([`Keeps`]). Where no record of the unit has the outputs, or they are `None`,
+    /// each record of the unit stays whose maker says one of these texts, and each one that says none.
+    #[serde(default)]
+    pub by: BTreeSet<String>,
+}
+
+/// The results that the caller still uses, by unit ([`Used`]).
+pub type InUse = HashMap<String, Vec<Used>>;
 
 impl Store {
     /// Removes the files of records that were refused when the store was opened. Another version may have written them.
@@ -1549,9 +1560,11 @@ impl Store {
     /// them out of the newest.
     ///
     /// Beside all that, it keeps for each result in `in_use` the newest record of its unit that has those outputs, whatever its
-    /// age and its text. Where two records have them, the older one is not kept by that. An unknown unit or output keeps
-    /// nothing, and so do a record that is not complete or did not end well, a record that was withdrawn, and an empty list
-    /// of outputs.
+    /// age and its text. Where two records have them, the older one is not kept by that. Where those that have them are not
+    /// complete, did not end well or were withdrawn, none is kept by that, and an empty map of outputs keeps nothing. Where no
+    /// record of the unit has them, or the caller can't tell which result it uses ([`Used::outputs`] is `None`), nobody knows
+    /// which record it is. Then every record of the unit stays whose maker says one of the texts of [`Used::by`], or no text
+    /// of the key, whatever it is: in doubt, a record stays. An unknown unit keeps nothing.
     pub fn collect_by(
         &mut self,
         age: Duration,
@@ -1616,19 +1629,36 @@ impl Store {
                 }
             }
             let mut kept_in_use = false;
-            for outputs in in_use.get(unit).into_iter().flatten().filter(|outputs| !outputs.is_empty()) {
-                let has = |record: &Record| {
-                    outputs.iter().all(|(name, content)| {
-                        matches!(record.outputs.get(name), Some(Kept::Path(_, its)) if its == content)
-                    })
+            for used in in_use.get(unit).into_iter().flatten() {
+                let found = match &used.outputs {
+                    Some(outputs) if outputs.is_empty() => continue,
+                    Some(outputs) => {
+                        let has = |record: &Record| {
+                            outputs.iter().all(|(name, content)| {
+                                matches!(record.outputs.get(name), Some(Kept::Path(_, its)) if its == content)
+                            })
+                        };
+                        let is_good = |record: &&Rc<Record>| {
+                            record.complete == Complete::Yes
+                                && record.ended == Ended::Done
+                                && !withdrawn.records.contains_key(record.first())
+                        };
+                        let with_them: Vec<&Rc<Record>> = all.iter().filter(|record| has(record)).collect();
+                        match with_them.iter().copied().find(is_good) {
+                            Some(record) => Some(vec![record]),
+                            // A record that has them and may not be used is the one in use all the same: nothing else stays
+                            None if !with_them.is_empty() => Some(Vec::new()),
+                            None => None,
+                        }
+                    }
+                    None => None,
                 };
-                let used = all.iter().find(|record| {
-                    record.complete == Complete::Yes
-                        && record.ended == Ended::Done
-                        && !withdrawn.records.contains_key(record.first())
-                        && has(record)
+                // In doubt, all that can be the result in use stays
+                let stays = found.unwrap_or_else(|| {
+                    let is_of = |record: &&Rc<Record>| text_of(record, keeps).is_none_or(|text| used.by.contains(text));
+                    all.iter().filter(is_of).collect()
                 });
-                if let Some(record) = used {
+                for record in stays {
                     goes.remove(&record.id);
                     kept_in_use = true;
                 }
