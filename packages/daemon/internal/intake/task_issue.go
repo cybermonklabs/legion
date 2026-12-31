@@ -74,6 +74,7 @@ type taskLifecyclePayload struct {
 	StatusRole        string   `json:"status_role"`
 	LegionLabelChange string   `json:"legion_label_change"`
 	Labels            []string `json:"labels"`
+	StatusRights      *bool    `json:"status_rights"`
 }
 
 func taskLifecyclePayloadOf(event dispatchEvent) (taskLifecyclePayload, error) {
@@ -94,8 +95,17 @@ func TaskIssueParked(status string) bool {
 }
 
 func (p taskLifecyclePayload) canChangeWork() bool {
-	return p.LegionLabelChange == "removed" ||
+	return p.LegionLabelChange == "removed" || p.explicitStop() ||
 		statusChanged("issue.updated", p.Changed) && (TaskIssueParked(p.Status) || p.Status == "todo")
+}
+
+func (p taskLifecyclePayload) explicitStop() bool {
+	return explicitStop("issue.updated", p.Changed, p.Status, p.StatusRights, p.LegionLabelChange)
+}
+
+func explicitStop(eventType string, changed []string, status string, rights *bool, labelChange string) bool {
+	return eventType == "issue.updated" && labelChange != "removed" && !statusChanged(eventType, changed) && status == "backlog" &&
+		rights != nil && *rights
 }
 
 func (p taskLifecyclePayload) changesPriority() bool {
@@ -498,6 +508,12 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 		return change, issue, nil
 	}
 	if !statusChanged(event.Type, payload.Changed) {
+		if issue.ExplicitStop {
+			change.Parked, change.Actor = true, record.StopActorDispatch
+			if controller := payload.StatusRole == "controller"; controller || personOf(actor) != "" {
+				change.Actor = record.StopActorOf(actor.Kind, actor.ID, controller)
+			}
+		}
 		return change, issue, nil
 	}
 	controller := payload.StatusRole == "controller"

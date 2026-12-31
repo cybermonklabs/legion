@@ -45,10 +45,12 @@ type Settings struct {
 	ToolServers []acp.McpServer
 }
 
-// Codex is Codex behind its adapter, for one run.
+// Codex is Codex behind its adapter, for one run. The runner calls its Update, Nested, Background and Ending
+// one at a time.
 type Codex struct {
 	settings Settings
 	roleText string
+	jobs     jobs
 }
 
 // Prepare reads the role's text and gives the program for one run.
@@ -62,7 +64,9 @@ func Prepare(settings Settings) (*Codex, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	return &Codex{settings: settings, roleText: string(text)}, nil
+	c := &Codex{settings: settings, roleText: string(text)}
+	c.jobs.knows, c.jobs.heard = c.knows, c.heard
+	return c, nil
 }
 
 // Skills names Codex's own directory of skills.
@@ -70,11 +74,22 @@ func (c *Codex) Skills() (host, directory string) {
 	return "codex", filepath.Join(c.settings.Home, "skills")
 }
 
+// Capabilities ask codex-acp for the sessions of subagents, so that the end of a subagent that works
+// on after its turn comes.
+func (c *Codex) Capabilities() acp.ClientCapabilities {
+	return acp.ClientCapabilities{Subagents: &acp.SubagentCapabilities{}}
+}
+
 type config struct {
-	Model    string `json:"model,omitempty"`
-	Approval string `json:"approval_policy"`
-	Sandbox  string `json:"sandbox_mode"`
-	Tools    tools  `json:"tools"`
+	Model    string   `json:"model,omitempty"`
+	Approval string   `json:"approval_policy"`
+	Sandbox  string   `json:"sandbox_mode"`
+	Tools    tools    `json:"tools"`
+	Features features `json:"features"`
+}
+
+type features struct {
+	Subagents bool `json:"multi_agent_v2"`
 }
 
 type tools struct {
@@ -86,9 +101,10 @@ type enabled struct {
 }
 
 // Command starts the adapter, which starts Codex. Codex uses each tool without a question, and the model
-// has no tool that asks a person.
+// has no tool that asks a person. Codex runs the second version of its subagents with each model: with the
+// first one, it gives the model only the first result of a subagent (jobs).
 func (c *Codex) Command() agentrun.Command {
-	settings, err := json.Marshal(config{Model: c.settings.Model, Approval: "never", Sandbox: "danger-full-access"})
+	settings, err := json.Marshal(config{Model: c.settings.Model, Approval: "never", Sandbox: "danger-full-access", Features: features{Subagents: true}})
 	if err != nil {
 		panic(err)
 	}
@@ -152,14 +168,24 @@ func (c *Codex) Takes(block acp.ContentBlock) bool {
 	}
 }
 
-// Update has nothing to say, because no turn begins or ends with an update.
-func (c *Codex) Update(acpclient.Update) agentrun.Signal { return agentrun.Signal{} }
+// Update gives the result of a background job that the model does not get from Codex, and says that Codex died.
+// No turn begins or ends with an update.
+func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
+	ended := c.jobs.read(update)
+	signal := agentrun.Signal{Ended: append(c.jobs.ended, ended...), Died: c.jobs.died, Lost: c.jobs.lost}
+	c.jobs.ended, c.jobs.died, c.jobs.lost = nil, false, nil
+	return signal
+}
 
-// Extension has nothing to say, for the same reason.
+// Background gives the commands and subagents that run. After the death of Codex, it gives those that nobody
+// was told of yet, also the ones that had ended, so its length is no count of the jobs that run.
+func (c *Codex) Background() []agentrun.Job { return c.jobs.background() }
+
+// Extension has nothing to say: codex-acp sends no notification of its own that starts or ends a turn.
 func (c *Codex) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
 
-// Nested is false: the launcher does not ask the adapter for the updates of subagents.
-func (c *Codex) Nested(acpclient.Update) bool { return false }
+// Nested says whether the update is one of a subagent's own session.
+func (c *Codex) Nested(update acpclient.Update) bool { return nested(update) }
 
 const codexUnavailable = 1001
 
@@ -176,6 +202,9 @@ func (c *Codex) Ending(response acp.PromptResponse, failure error) journal.Endin
 	switch {
 	case failure != nil:
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, turnError(failure)
+		if refused, answered := errors.AsType[*acp.RequestError](failure); answered && refused.Code == codexUnavailable {
+			c.jobs.die()
+		}
 	case response.StopReason == acp.StopReasonCancelled:
 		ending.Reason = launcherwire.EndReasonStopped
 	default:
