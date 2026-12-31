@@ -98,7 +98,7 @@ func (s *Server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *d
 	}
 	names, err := s.participantsSeen(ctx, viewer, original)
 	if err != nil {
-		slog.Warn("dispatch: read whom a concurrent edit refusal may name", "error", err)
+		slog.Warn("dispatch: read whom a concurrent edit refusal may name", apirefusal.LogFields(err)...)
 		return &filtered
 	}
 	for _, participant := range original.Participants {
@@ -293,8 +293,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var claimed *claimConflict
 	if errors.As(err, &claimed) {
+		holder := s.ClaimHolderInAnswer(r, claimed.claim.Actor, claimed.liveTitle)
 		WriteBody(w, r, apicode.IssueClaimed, 0, func(name string) any {
-			return IssueClaimedError{Claim: &claimed.claim, Code: name, Error: claimed.Error()}
+			return IssueClaimedError{Claim: &claimed.claim, Code: name, Error: claimed.saidOf(holder)}
 		})
 		return
 	}
@@ -335,21 +336,19 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	documentCode, documentError := docs.RefusalCode(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:
-		WriteError(w, r, documentCode, docs.ErrServiceUnavailable.Error())
+		WriteError(w, r, documentCode, unreadableDocumentWords(err))
 		return
 	case documentError && documentCode == apicode.DocumentUnloadable:
-		WriteError(w, r, documentCode, docs.ErrDocumentUnloadable.Error())
+		WriteError(w, r, documentCode, unreadableDocumentWords(err))
 		s.logHandlerError(r, slog.LevelWarn, "dispatch: API document history cannot load", err)
 		return
 	case documentError && documentCode == apicode.DocNewerContent:
 		var newer *docs.NewerContentError
-		message := docs.ErrDocNewerContent.Error()
 		var elements []string
 		if errors.As(err, &newer) {
-			message = newer.Error()
 			elements = newer.Elements
 		}
-		WriteError(w, r, documentCode, message)
+		WriteError(w, r, documentCode, unreadableDocumentWords(err))
 		s.Log().Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
 		return
 	}
@@ -580,6 +579,9 @@ func init() {
 		(*Server).WriteRoundTrip,
 		(*Server).RefuseKeyed,
 		AskKit.Refuse,
+		AskKit.LogUnread,
+		RefusalConversionFields,
+		(*Server).WriteBrokerUnanswered,
 		refuseFullQueue,
 		WriteError,
 		writeErrorAt,
@@ -654,4 +656,23 @@ type ambiguousIDError struct {
 	Candidates []refs.Candidate `json:"candidates"`
 	Code       string           `json:"code"`
 	Error      string           `json:"error"`
+}
+
+func unreadableDocumentWords(err error) string {
+	var newer *docs.NewerContentError
+	var outside *docs.OutsideSchemaError
+	switch code, _ := docs.RefusalCode(err); {
+	case code == apicode.DocNewerContent && errors.As(err, &newer):
+		return newer.Error()
+	case code == apicode.DocSchema && errors.As(err, &outside):
+		return outside.Error()
+	}
+	for _, own := range []error{
+		docs.ErrServiceUnavailable, docs.ErrDocumentUnloadable, docs.ErrDocNewerContent, docs.ErrDocSchema,
+	} {
+		if errors.Is(err, own) {
+			return own.Error()
+		}
+	}
+	return ""
 }

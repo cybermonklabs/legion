@@ -506,11 +506,23 @@ func closeNoNewLink(rig closeRig, url string) func(t *testing.T, path closePath,
 }
 
 func closeOwnPatchLinkRig(t *testing.T, _ closePath) closeRig {
-	const newURL = "https://github.com/acme/tools/pull/71"
+	const (
+		newURL     = "https://github.com/acme/tools/pull/71"
+		unknownURL = "https://github.com/acme/nobody/pull/9"
+	)
 	rig := closeLinkedNewerMerge(t, "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1", "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2")
 	noLink := closeNoNewLink(rig, newURL)
 	rig.check = func(t *testing.T, path closePath, answer *httptest.ResponseRecorder) {
 		noLink(t, path, answer)
+		if path == closeByPatch {
+			refused := apitest.DispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/issues/"+rig.issue, map[string]any{
+				"status": "done", "external_links": []map[string]string{{"url": "https://github.com/acme/tools/pull/70"}, {"url": newURL}, {"url": unknownURL}},
+			}, "alice")
+			if said := apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Error; refused.Code != http.StatusConflict ||
+				!strings.Contains(said, "the same write that saves "+newURL+" and "+unknownURL+": with it") {
+				t.Errorf("a close that also adds a link to an unknown pull request: %d %s, want 409 that names the two links it adds", refused.Code, refused.Body)
+			}
+		}
 		apitest.LinkPullRequests(t, rig.handler, rig.issue, "https://github.com/acme/tools/pull/70", newURL)
 		if stands := apitest.CheckOf(t, apitest.ReadResults(t, rig.handler, rig.issue), "k9").PassStands; stands.Answer != "no" {
 			t.Errorf("fresh comparison after saving the link stands %+v, want no", stands)
@@ -2414,8 +2426,12 @@ func closeUnusedRequestFactRig(storeFails, storedPass bool) func(t *testing.T, p
 		}
 		before := compares.Load()
 		rig.check = func(t *testing.T, path closePath, _ *httptest.ResponseRecorder) {
-			if got := compares.Load() - before; got != 1 {
-				t.Errorf("the %s compared main with %s %d times, want once", path, older, got)
+			wantCompares := int64(1)
+			if storeFails && !storedPass && path != closeByDryRun {
+				wantCompares = closeAttempts(path)
+			}
+			if got := int64(compares.Load() - before); got != wantCompares {
+				t.Errorf("the %s compared main with %s %d times, want %d, one in each attempt", path, older, got, wantCompares)
 			}
 			want := int64(0)
 			if !storeFails && path != closeByDryRun {

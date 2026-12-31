@@ -88,7 +88,7 @@ func comparedPassStands(check displaymodel.CheckBlock, compared comparison) disp
 	switch compared.reason {
 	case model.ReasonNoPullRequestOnBranches:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: compared.reason}
-	case model.ReasonRepositoryUnreadable:
+	case model.ReasonRepositoryUnreadable, model.ReasonNoGitHubReader:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown}
 	}
 	if named, ok := compared.namedCommit(); ok && check.When == docs.CheckWhenBeforeMerge {
@@ -357,7 +357,7 @@ func newestResultStands(check displaymodel.CheckBlock, compared comparison) disp
 		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
 	}
 	switch compared.reason {
-	case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
+	case model.ReasonRepositoryUnreadable, model.ReasonNoGitHubReader, model.ReasonReadFailed:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: "read_failed"}
 	case model.ReasonNotMerged, model.ReasonNoPullRequestOrBranch:
 		return displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: "no_result"}
@@ -464,7 +464,7 @@ func liveResultStands(check displaymodel.CheckBlock, compared comparison) displa
 		return answer
 	}
 	switch compared.reason {
-	case model.ReasonRepositoryUnreadable, model.ReasonReadFailed:
+	case model.ReasonRepositoryUnreadable, model.ReasonNoGitHubReader, model.ReasonReadFailed:
 		answer.Reason = "read_failed"
 		return answer
 	case model.ReasonNotMerged, model.ReasonNoPullRequestOrBranch:

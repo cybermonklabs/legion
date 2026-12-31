@@ -198,16 +198,16 @@ func CloseReadOfDeploysForTest(samples map[string]CloseDeploySampleForTest) *Clo
 const CloseOutcomeAlreadyClosedForTest = closeOutcomeAlreadyClosed
 
 type CloseRemoteFieldsForTest struct {
-	BranchRows     map[delivery.CloseBranchQuery]bool
-	FailedBranches map[[3]string]delivery.BranchAnswer
-	HoldRows       map[[3]string]delivery.HoldAnswer
-	Holds          map[[3]string]delivery.HoldAnswer
-	Observed       map[delivery.CloseBranchQuery]delivery.BranchAnswer
-	Predicates     map[[2]string]predicateAnswer
-	Records        map[ciRecordKey]ciRecordAnswer
-	Refreshed      map[mergeRow]bool
-	StorageOnly    bool
-	UnstoredMerges map[mergeRow]bool
+	BranchRows       map[delivery.CloseBranchQuery]bool
+	HoldRows         map[[3]string]delivery.HoldAnswer
+	Holds            map[[3]string]delivery.HoldAnswer
+	Observed         map[delivery.CloseBranchQuery]delivery.BranchAnswer
+	Predicates       map[[2]string]predicateAnswer
+	Records          map[ciRecordKey]ciRecordAnswer
+	Refreshed        map[mergeRow]bool
+	StorageOnly      bool
+	UnstoredBranches map[[3]string]delivery.BranchAnswer
+	UnstoredMerges   map[mergeRow]bool
 }
 
 type CloseRemoteForTest = closeRemote
@@ -375,8 +375,6 @@ var IssueListRowV2ResolveForTest = (*issueListRowV2).resolve
 
 var IssueMovedJoinForTest = IssueMovedJoin
 
-type IssuePatchAnswerForTest = IssuePatchAnswer
-
 var IssueProgressLateralAtCutForTest = IssueProgressLateralAtCut
 
 type IssuePullRequestForTest = IssuePullRequest
@@ -536,8 +534,18 @@ func NewCloseCheckReadForTest(f CloseCheckReadFieldsForTest) *CloseCheckRead {
 	return &CloseCheckRead{authorize: f.Authorize, copies: f.Copies, run: f.Run}
 }
 
+func HoldReadAnswerForTest(read holdRead) delivery.HoldAnswer { return read.answer }
+
+func holdReadsForTest(answers map[[3]string]delivery.HoldAnswer) map[[3]string]holdRead {
+	reads := make(map[[3]string]holdRead, len(answers))
+	for pair, answer := range answers {
+		reads[pair] = holdRead{answer: answer}
+	}
+	return reads
+}
+
 func NewCloseCopiesForTest(f CloseCopiesFieldsForTest) *closeCopies {
-	return &closeCopies{holds: f.Holds}
+	return &closeCopies{holds: holdReadsForTest(f.Holds)}
 }
 
 func NewCloseMissesForTest(f CloseMissesFieldsForTest) *closeMisses {
@@ -545,7 +553,7 @@ func NewCloseMissesForTest(f CloseMissesFieldsForTest) *closeMisses {
 }
 
 func NewCloseRemoteForTest(f CloseRemoteFieldsForTest) *closeRemote {
-	return &closeRemote{branchRows: f.BranchRows, failedBranches: f.FailedBranches, holdRows: f.HoldRows, holds: f.Holds, observed: f.Observed, predicates: f.Predicates, records: f.Records, refreshed: f.Refreshed, storageOnly: f.StorageOnly, unstoredMerges: f.UnstoredMerges}
+	return &closeRemote{branchRows: f.BranchRows, holdRows: f.HoldRows, holds: holdReadsForTest(f.Holds), observed: f.Observed, predicates: f.Predicates, records: f.Records, refreshed: f.Refreshed, storageOnly: f.StorageOnly, unstoredBranches: f.UnstoredBranches, unstoredMerges: f.UnstoredMerges}
 }
 
 func NewCloseRequestForTest(f CloseRequestFieldsForTest) *closeRequest {
@@ -729,6 +737,8 @@ type ResultsViewFieldsForTest struct {
 type RiskTextsForTest = RiskTexts
 
 func RosterCacheBuiltSentForTest(v *RosterCache) *time.Time { return &v.built.sent }
+
+func RosterCacheFetchedForTest(v *RosterCache) *RouteRoster { return &v.fetched }
 
 func RosterCacheFetchForTest(v *RosterCache) *rosterFetch { return v.fetch }
 

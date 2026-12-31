@@ -71,7 +71,7 @@ func (a eventApply) pullRequest(ctx context.Context, settings *DeliverySettings,
 		return false, failures
 	}
 	if settings != nil && isMerge(payload) {
-		wrote, err = a.attributor.storeMergedDelivery(ctx, a.clock, a.pool, a.github, *settings, payload, number, read)
+		wrote, err = a.storeMergedDelivery(ctx, *settings, payload, number, read)
 		if err != nil {
 			failures = append(failures, deployRepositoryError(err, repo, *settings))
 		}

@@ -43,21 +43,26 @@ type exactCloseRig struct {
 	head          *atomic.Pointer[string]
 	moves, unread *atomic.Bool
 	refUnread     *atomic.Bool
+	holdFails     *atomic.Bool
 	refAsks       *atomic.Int64
+	runs          *apitest.CheckRunsFake
 }
 
 func newExactCloseRig(t *testing.T) exactCloseRig {
 	t.Helper()
-	return newExactCloseRigOf(t, false)
+	return newExactCloseRigOf(t, false, nil)
 }
 
-func newExactCloseRigOf(t *testing.T, group bool) exactCloseRig {
+func newExactCloseRigOf(t *testing.T, group bool, runs *apitest.CheckRunsFake) exactCloseRig {
 	t.Helper()
 	merge := apitest.MergeCommit
-	rig := exactCloseRig{head: &atomic.Pointer[string]{}, moves: &atomic.Bool{}, unread: &atomic.Bool{}, refUnread: &atomic.Bool{}, refAsks: &atomic.Int64{}}
+	rig := exactCloseRig{head: &atomic.Pointer[string]{}, moves: &atomic.Bool{}, unread: &atomic.Bool{}, refUnread: &atomic.Bool{}, holdFails: &atomic.Bool{}, refAsks: &atomic.Int64{}, runs: runs}
 	rig.head.Store(&merge)
 	options, github := testserver.ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main",
 		func(base, head string) (int, string) {
+			if base == exactCloseLater && head == apitest.MergeCommit && rig.holdFails.CompareAndSwap(true, false) {
+				return http.StatusBadGateway, ""
+			}
 			if base == "main" || base == exactCloseLater && head == apitest.MergeCommit ||
 				(base == exactCloseLater || base == apitest.MergeCommit) && head == exactCloseChildMerge {
 				return http.StatusOK, "behind"
@@ -83,7 +88,8 @@ func newExactCloseRigOf(t *testing.T, group bool) exactCloseRig {
 				rig.head.Store(&moved)
 			}
 			fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, "refs/heads/"+r.PathValue("branch"), *rig.head.Load())
-		}})
+		}}, apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", Handler: runs.Serve})
+	options.StagedCI = runs != nil
 	rig.github = github
 	rig.handler, rig.database, _, rig.served = testserver.NewRegisteredTestServer(t, options)
 	rig.issue = testserver.IssueInRepository(t, rig.handler, "CLOSE", apitest.CloseCheckRepo, "A merged issue whose recovery the exact branch proves").Key
@@ -104,8 +110,12 @@ func newExactCloseRigOf(t *testing.T, group bool) exactCloseRig {
 
 func (rig exactCloseRig) prove(t *testing.T, issue string, number int, head, merge, trunk, merged string) {
 	t.Helper()
-	apitest.CloseCheckDocument(t, rig.handler, issue,
-		":::check{#"+trunk+" when=\"default_branch\"}\nThe trunk builds.\n:::\n\n"+apitest.CiCheckBlock(merged, `when="after_merge"`))
+	checks := ":::check{#" + trunk + " when=\"default_branch\"}\nThe trunk builds.\n:::\n\n" + apitest.CiCheckBlock(merged, `when="after_merge"`)
+	if rig.runs != nil {
+		checks += "\n" + apitest.CiCheckBlock("k3", apitest.CiCheckKept)
+		rig.runs.Set(head, apitest.CompletedRun(20, apitest.CiCheckRun, "success"))
+	}
+	apitest.CloseCheckDocument(t, rig.handler, issue, checks)
 	apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, number, head, issue, "main", merge)
 	apitest.VerifyFixturePullRepository(t, rig.database, apitest.CloseCheckRepo, number)
 	fail := apitest.RecordBranchResultAsPerson(t, rig.handler, issue, "alice",
@@ -285,7 +295,7 @@ func TestAGroupCloseAsksForTheExactBranchOfEachMember(t *testing.T) {
 		for _, moves := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, the branch loses the commit between the members: %t", path.name, moves), func(t *testing.T) {
 				t.Parallel()
-				rig := newExactCloseRigOf(t, true)
+				rig := newExactCloseRigOf(t, true, nil)
 				rig.moves.Store(moves)
 				answer := apitest.DispatchRequest(t, rig.handler, path.method, path.path(rig.issue),
 					map[string]any{path.field: "done", "include_children": true}, "alice")

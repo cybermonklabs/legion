@@ -21,9 +21,7 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	s, room, state, tx, ledger := st.service, st.room, st.state, st.tx, st.ledger
 	markdown, offsets, err := st.markdown, st.offsets, st.renderErr
 	reused := st.versioned == st.read && !st.reconciliation.changedTree()
-	if s.beforeSettleVersionRender != nil {
-		s.beforeSettleVersionRender(room, st.read, reused)
-	}
+	s.serviceSeams.runBeforeSettleVersionRender(room, st.read, reused)
 	if !reused {
 		markdown, offsets, err = renderTreeWithOffsets(st.versioned)
 	}
@@ -84,7 +82,7 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	for _, event := range st.published {
 		s.events.Publish(event)
 	}
-	st.reconciliation.logCopiedBlocks(s.logger, room)
+	st.reconciliation.logWritten(s, room)
 	for _, copy := range st.reconciliation.owedCopies {
 		s.scheduleSettle(copy)
 	}

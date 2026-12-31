@@ -101,8 +101,11 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	var starts map[string]int
 	drawn, err := r.drawDocument(index, func(number int, markdown string, schemaVersion int) error {
 		if r.form.HasTaskRunStarts() {
-			var err error
-			starts, err = versions.TaskRunStartsForWrite(ctx, tx, document.ID, number, markdown, &starts)
+			ids, err := versions.StoredPlanTaskIDs(markdown)
+			if err != nil {
+				return fmt.Errorf("version %d task run starts: %w", number, err)
+			}
+			starts, err = versions.TaskRunStartsForWrite(ctx, tx, document.ID, number, ids, &starts)
 			if err != nil {
 				return fmt.Errorf("version %d task run starts: %w", number, err)
 			}

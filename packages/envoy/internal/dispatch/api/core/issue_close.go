@@ -430,8 +430,14 @@ func CloseBlockers(ctx context.Context, q pgx.Tx, before model.Issue, checks []d
 	if err != nil {
 		return nil, err
 	}
+	openResults, err := OpenCheckDefectIDs(ctx, q, before.Key, checks, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	lateResults = append(lateResults, openResults...)
 	if defects := closeDefectRule(workflow, lateResults); len(defects) > 0 {
-		blocks = append(blocks, CloseBlock{code: apicode.CloseDefectOpen, keys: defects, count: len(defects),
+		ofChecks := slices.ContainsFunc(defects, func(defect string) bool { return slices.Contains(openResults, defect) })
+		blocks = append(blocks, CloseBlock{code: apicode.CloseDefectOpen, keys: defects, count: len(defects), ofChecks: ofChecks,
 			reason: fmt.Sprintf("%s stays open: its defects %s still need tasks. Every task naming a defect must be delivered or cancelled with a recorded reason.", before.Key, strings.Join(defects, ", "))})
 	}
 	asks, err := closeAskRule(ctx, q, before.Key)
@@ -521,7 +527,12 @@ func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending
 		if merge == nil || revision == "" {
 			continue
 		}
-		attempt := workflow.TaskResultAttempt(check)
+		// After a reopen the check of a merge an earlier generation delivered stays that
+		// generation's (MergeProductionCheck), and it is named by its own slot.
+		attempt := workflow.MergeProductionCheck(key, merge.ID)
+		if attempt != nil {
+			key = attempt.TaskKey
+		}
 		checksMerge := attempt != nil && attempt.Report != nil && attempt.Report.Commit == revision &&
 			slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == merge.ID })
 		switch {
@@ -633,6 +644,74 @@ func RetainedCheckDefectIDs(ctx context.Context, q Queryer, issue string, named 
 		return nil, fmt.Errorf("read the retained verified-close check failures of %s: %w", issue, err)
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// CheckDefectNoticeKeyPrefix begins the dedupe id of the notice that tells an issue's architect of a
+// check defect; the result's id completes it, so each defect is told once.
+const CheckDefectNoticeKeyPrefix = "check-defect:"
+
+// OpenCheckDefectIDs returns the failing results of the issue's after_merge checks that Dispatch keeps
+// as defects of the open issue: each recorded while the issue was open, on an issue whose workflow
+// has task slots, at a commit that the results comparison of checks places at the issue's
+// after-merge subject merge (model.CommitAtBasis), or that a task slot of the issue names in
+// fixes_defect. The second holds a defect whose fix is planned: the plan can change the subject
+// merge, as a child's planned fix does for the merge of its parent that delivered it. checks are
+// the issue's checks as its verified close reads them (CheckDefectChecks). A failure recorded after
+// a verified close is RetainedCheckDefectIDs' instead. named limits the answer to those results;
+// includeRetracted keeps retracted results.
+func OpenCheckDefectIDs(
+	ctx context.Context, q Queryer, issue string, checks []displaymodel.CheckBlock, named []string, includeRetracted bool,
+) ([]string, error) {
+	atBasis := failuresAtBasis(checks)
+	rows, err := q.Query(ctx, `
+		select result.id::text
+		from check_results result
+		join events recorded on recorded.issue_key = result.check_issue_key and recorded.seq = result.event_seq
+			and recorded.type = 'result.recorded' and recorded.payload->>'result_id' = result.id::text
+		left join lateral (
+			select event.type from events event
+			where event.issue_key = result.check_issue_key and event.seq < result.event_seq
+				and (event.type = 'issue.closed' or
+					(event.type = 'issue.updated' and event.payload->'changed' ? 'closed_at'))
+			order by event.seq desc limit 1
+		) boundary on true
+		where result.check_issue_key = $1 and result.verdict = 'fail' and recorded.payload->>'when' = $3
+			and (result.id = any($5::uuid[]) or exists (select 1 from workflow_task_slots fix
+				where fix.issue_key = result.check_issue_key and fix.fixes_defect = result.id))
+			and ($2::uuid[] is null or result.id = any($2::uuid[]))
+			and ($4 or not exists (select 1 from check_result_retractions where result_id = result.id))
+			and (boundary.type is null or boundary.type = 'issue.updated')
+			and exists (select 1 from workflow_task_slots slot where slot.issue_key = result.check_issue_key)
+		order by result.event_seq, result.id`, issue, named, CheckWhenAfterMerge, includeRetracted, atBasis)
+	if err != nil {
+		return nil, fmt.Errorf("read the check failures kept as defects of open %s: %w", issue, err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func failuresAtBasis(checks []displaymodel.CheckBlock) []string {
+	var failures []string
+	for _, check := range checks {
+		if check.When != CheckWhenAfterMerge {
+			continue
+		}
+		for _, result := range check.Results {
+			if result.Verdict == "fail" && result.CommitStands != nil && result.CommitStands.Answer == model.CommitAtBasis {
+				failures = append(failures, result.ID)
+			}
+		}
+	}
+	return failures
+}
+
+// CheckDefectChecks reads the issue's checks as its verified close compares them, the checks that
+// OpenCheckDefectIDs judges from. A closed issue answers none.
+func (s *Server) CheckDefectChecks(ctx context.Context, issue string) ([]displaymodel.CheckBlock, error) {
+	read, err := s.ReadVerifiedCloseState(ctx, issue)
+	if err != nil || read == nil {
+		return nil, err
+	}
+	return read.Checks, nil
 }
 
 func closeDefectRule(workflow *workflowstore.TaskWorkflow, resultReceipts []string) []string {
@@ -769,7 +848,41 @@ func (s *Server) verifiedCloseReader(ctx context.Context, issueKey string, input
 		repo = &inputs.basis.repo
 	}
 	reader := NewComparisonReader(s, NoCommitNamed, true, map[string]RepositoryAnswer{issueKey: {Repo: repo, answered: true}})
-	return store.WithoutBeforeCommit(ctx), reader, release, nil
+	return store.AsideFromRequest(ctx), reader, release, nil
+}
+
+// ReadVerifiedCloseState reads the checks of issueKey as its verified close compares them, for a reader
+// that closes nothing. It answers nil for a closed issue.
+func (s *Server) ReadVerifiedCloseState(ctx context.Context, issueKey string) (*VerifiedCloseCheckRead, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	if _, open, err := IssueStatus(ctx, issueKey, PooledOwnerRead(pool)); err != nil || !open {
+		return nil, err
+	}
+	inputs, checks, err := s.VerifiedCloseChecksOf(ctx, pool, issueKey)
+	if err != nil {
+		return nil, err
+	}
+	read := &VerifiedCloseCheckRead{Close: &CloseCheckRead{Inputs: inputs, Verified: true}}
+	if len(checks) == 0 {
+		return read, nil
+	}
+	ctx, reader, release, err := s.VerifiedCloseReader(ctx, issueKey, inputs)
+	defer release()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := DecideChecks(ctx, reader, issueKey, checks, nil); err != nil {
+		return nil, err
+	}
+	read.Checks = checks
+	read.Close.Containing = reader.ContainingMerges
+	read.Close.Branches = maps.Clone(reader.Live().Observed)
+	read.ExactCommits = reader.ExactCommits
+	read.Close.Deploys = CheckedDeployReads(checks, reader.Deploys)
+	return read, nil
 }
 
 // ReadVerifiedCloseState reads the checks of an open issue live, as the verified close decides them
@@ -793,9 +906,11 @@ func (s *Server) readVerifiedCloseChecks(ctx context.Context, issueKey string, a
 	}
 	read := &VerifiedCloseCheckRead{Close: &CloseCheckRead{Inputs: inputs, Verified: true, authorize: authorize}}
 	if len(checks) == 0 {
+		s.settleCheckDefectsOf(ctx, issueKey, nil)
 		return read, nil
 	}
-	ctx, reader, release, err := s.verifiedCloseReader(ctx, issueKey, inputs)
+	settleCtx := ctx
+	ctx, reader, release, err := s.VerifiedCloseReader(ctx, issueKey, inputs)
 	defer release()
 	if err != nil {
 		return nil, err
@@ -811,6 +926,7 @@ func (s *Server) readVerifiedCloseChecks(ctx context.Context, issueKey string, a
 	if _, err := DecideChecks(ctx, reader, issueKey, checks, nil); err != nil {
 		return nil, err
 	}
+	s.settleCheckDefectsOf(settleCtx, issueKey, checks)
 	read.Checks = checks
 	read.ExactCommits = maps.Clone(reader.ExactCommits)
 	read.Close.Deploys = CheckedDeployReads(checks, reader.Deploys)

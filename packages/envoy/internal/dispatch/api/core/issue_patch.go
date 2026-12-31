@@ -269,7 +269,7 @@ type issueWriteRead struct {
 	assignee                      *string
 	assigneeProvided              bool
 	parent                        *string
-	parentProvided                bool
+	parentNamed, parentProvided   bool
 	components                    *componentsInput
 	componentsProvided            bool
 	repo, dueDate                 *string
@@ -293,11 +293,20 @@ func (read issueWriteRead) ordinaryClose() bool {
 	return read.closes && read.fold == nil
 }
 
+func (read issueWriteRead) writesGraph(input UpdateIssueInput) bool {
+	return read.waits.Provided || read.changesBlockers || read.parentProvided || read.priorityProvided || input.RefuseOpenForeignChildren
+}
+
+func (read issueWriteRead) setsTreeFields(input UpdateIssueInput) bool {
+	return input.Advances != nil || read.componentsProvided || read.repoProvided
+}
+
+func (read issueWriteRead) dropsLegion(input UpdateIssueInput) bool {
+	return input.Labels != nil && !carriesLegion(read.labels)
+}
+
 func (read issueWriteRead) mayLockTrees(input UpdateIssueInput) bool {
-	return read.waits.Provided || read.changesBlockers || read.parentProvided || read.priorityProvided ||
-		read.componentsProvided || read.repoProvided || input.Advances != nil ||
-		input.Status != nil || input.CheckAdmission || input.RefuseOpenForeignChildren ||
-		input.Labels != nil && !carriesLegion(read.labels)
+	return read.writesGraph(input) || input.Status != nil || read.dropsLegion(input) || read.setsTreeFields(input) || input.CheckAdmission
 }
 
 // ReadIssueWrite reads and checks the fields of one issue write before the write takes a lock.
@@ -373,7 +382,7 @@ func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 	if read.assignee, read.assigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee, call.Key); err != nil {
 		return issueWriteRead{}, err
 	}
-	if read.parent, read.parentProvided, err = parseIssueParent(input.Parent); err != nil {
+	if read.parent, read.parentNamed, err = parseIssueParent(input.Parent); err != nil {
 		return issueWriteRead{}, err
 	}
 	if read.components, read.componentsProvided, err = parseIssueComponents(input.Components); err != nil {
@@ -394,12 +403,15 @@ func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 	if read.parent != nil {
 		read.parentKey = *read.parent
 	}
+	if read.parentProvided, err = movesSeenParent(ctx, q, call.Key, read.parent, read.parentNamed); err != nil {
+		return issueWriteRead{}, err
+	}
 	read.targets = read.waits
 	if input.NeedsAdd != nil {
 		read.targets = needsAddWaits(read.blockerAdds)
 	}
 	callerProject := call.Writer.CallerProject
-	if (callerProject != "" || ViewerHidesRows(ctx)) && (read.parentKey != "" || len(read.targets.targets) > 0) {
+	if (callerProject.Tied() || ViewerHidesRows(ctx)) && (read.parentKey != "" || len(read.targets.targets) > 0) {
 		if err := RefuseUnseenDependencies(ctx, q, callerProject, read.targets, read.parentKey); err != nil {
 			return issueWriteRead{}, err
 		}
@@ -519,7 +531,7 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, wr
 	if call.CloseRead != nil && call.CloseRead.Schema == pmdoc.ServedSchema() {
 		return nil, nil
 	}
-	edit, err := newCloseBasisEdit(call.Fields.ExternalLinks, write.repo, write.repoProvided, write.parent, write.parentProvided)
+	edit, err := newCloseBasisEdit(call.Fields.ExternalLinks, write.repo, write.repoProvided, write.parent, write.parentNamed)
 	if err != nil {
 		return nil, err
 	}
@@ -627,7 +639,7 @@ func (s *Server) PrepareIssueWrite(
 	mutation := GoingMutation(ctx)
 	restoreRank := mutation != nil && mutation.Rank != nil
 	waitsProvided, changesBlockers := read.waits.Provided, read.changesBlockers
-	blockerAdds, blockerRemoves, advances, status := read.blockerAdds, read.blockerRemoves, read.advances, read.status
+	advances, status := read.advances, read.status
 	priority, priorityProvided, assignee, assigneeProvided := read.priority, read.priorityProvided, read.assignee, read.assigneeProvided
 	parent, parentProvided, components, componentsProvided := read.parent, read.parentProvided, read.components, read.componentsProvided
 	repo, repoProvided, dueDate, dueDateProvided := read.repo, read.repoProvided, read.dueDate, read.dueDateProvided
@@ -667,7 +679,7 @@ func (s *Server) PrepareIssueWrite(
 	}
 	mayPark := input.Status != nil && ParkPlansStop(prior, status)
 	mayRemoveLegion := false
-	if input.Labels != nil && !carriesLegion(read.labels) {
+	if read.dropsLegion(input) {
 		var current []string
 		if err := tx.QueryRow(ctx, `select labels from issues where key = $1`, key).Scan(&current); err != nil &&
 			!errors.Is(err, pgx.ErrNoRows) {
@@ -682,16 +694,12 @@ func (s *Server) PrepareIssueWrite(
 	// label removal need not open or close its issue, so it takes it as a planned stop; without
 	// it a reparent under a closed descendant, whose owner the stop does not lock, could land
 	// between the stop's last read of its recipients and its commit.
-	changesGraph := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
-		input.RefuseOpenForeignChildren || mayStop ||
-		input.Status != nil && StatusWriteLocksDependencies(prior, !mayReopen, status)
-	dependencyWrite := changesGraph || input.CheckAdmission
-	setsTreeFields := input.Advances != nil || componentsProvided || repoProvided
+	changesGraph := read.writesGraph(input) || mayStop || input.Status != nil && StatusWriteLocksDependencies(prior, !mayReopen, status)
 	ruleStatus := input.Status != nil && s.Deps.ParentStatusRule.On()
 	var provenSessions bool
 	var project string
 	var trees *treelocks.Trees
-	readsProject := dependencyWrite || input.Status != nil || input.Rank != nil || restoreRank
+	readsProject := changesGraph || input.CheckAdmission || input.Status != nil || input.Rank != nil || restoreRank
 	if readsProject {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return IssueWriteResult{}, err
@@ -715,12 +723,10 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	if dependencyWrite || setsTreeFields {
+	if write, takesTrees := issueTreesOf(key, read, input, changesGraph); takesTrees {
 		if err := RefuseUnseenDependencies(ctx, tx, callerProject, targets, parentKey); err != nil {
 			return IssueWriteResult{}, err
 		}
-		write := issueTreesOf(key, read, changesGraph || setsTreeFields)
-		write.TreesAlone = !dependencyWrite
 		if trees, err = scope.lockDependencies(ctx, tx, key, write); err != nil {
 			return IssueWriteResult{}, err
 		}
@@ -855,6 +861,10 @@ func (s *Server) PrepareIssueWrite(
 	if s.AfterIssueLoad != nil {
 		s.AfterIssueLoad(ctx, key)
 	}
+	if read.parentNamed && parent == nil && before.Parent != nil && parentProvided != parentSeen(ctx, before.Parent) {
+		return IssueWriteResult{}, Errorf(apicode.ParentContended,
+			"%s changed while this request waited to lock it, so nothing was applied: read the issue and retry", key)
+	}
 	if fold != nil && before.Status == "done" {
 		if err := fold.verifyRetry(ctx, tx, key, call.Writer); err != nil {
 			return IssueWriteResult{}, err
@@ -952,13 +962,13 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
+	blockersMoved, err := blockerChangeOf(ctx, tx, callerProject, before, read)
+	if err != nil {
+		return IssueWriteResult{}, err
+	}
 	var needsChange *issueNeedsChange
 	if changesBlockers {
-		change, err := mergeNeeds(before.BlockedBy, blockerAdds, blockerRemoves)
-		if err != nil {
-			return IssueWriteResult{}, err
-		}
-		needsChange = &change
+		needsChange = &blockersMoved
 	}
 	labels, labelsAfter, labelsMerged, err := patchLabelsOf(call, read, before)
 	if err != nil {
@@ -1037,10 +1047,10 @@ func (s *Server) PrepareIssueWrite(
 	if assigneeProvided {
 		set("assignee", assignee)
 	}
-	if parentProvided {
+	if read.parentNamed {
 		var parentValue any
-		if parent != nil {
-			parentValue = *parent
+		if afterParent != nil {
+			parentValue = *afterParent
 		}
 		set("parent_key", parentValue)
 	}
@@ -1161,7 +1171,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 		}
 		if waitsProvided {
-			if err := writeBlockedBy(ctx, tx, trees, key, before.Project, callerProject, targets); err != nil {
+			if err := writeBlockedBy(ctx, tx, trees, key, before.Project, callerProject, targets, blockersMoved.Removed); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1599,10 +1609,6 @@ func (s *Server) PrepareIssueWrite(
 				if err != nil {
 					return fmt.Errorf("encode the checked admission reply: %w", err)
 				}
-				reply, err = ProjectAdmissionLinks(ctx, tx, reply)
-				if err != nil {
-					return err
-				}
 				admissionReply = reply
 				point := IssueAdmissionRecovery{Reply: string(reply), Issue: issue.Key, Project: issue.Project, Revision: issue.LastSeq}
 				for _, event := range appended {
@@ -1681,12 +1687,7 @@ func heldOwnRepoLabel(ctx context.Context, q Queryer, key string) (string, error
 	} else if err != nil {
 		return "", err
 	}
-	rows, err := q.Query(ctx, IssueExternalLinksStatement, key)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	links, err := ScanExternalLinks(rows)
+	links, err := issueExternalLinks(ctx, q, key)
 	if err != nil {
 		return "", err
 	}

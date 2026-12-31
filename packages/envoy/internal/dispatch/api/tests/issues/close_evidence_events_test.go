@@ -597,8 +597,8 @@ func TestAVerifiedCloseReleasesEachFailedNeededClosedCreditWrite(t *testing.T) {
 				if got := closeEvidenceWrites(t, rig); got != attempt {
 					t.Fatalf("after request %d the ordinary write was attempted %d times, want once per request", attempt, got)
 				}
-				if got := closeRequestGets(rig.Github, discovery) - fetched; got != 1 {
-					t.Fatalf("failed request %d fetched the held answer %d times, want once", attempt, got)
+				if got := closeRequestGets(rig.Github, discovery) - fetched; got != core.CloseCheckAttempts {
+					t.Fatalf("failed request %d fetched the held answer %d times, want one in each of its %d attempts", attempt, got, core.CloseCheckAttempts)
 				}
 				if (*api.ServerCommitPullsForTest(rig.Served)).Completions() != 0 || (*api.ServerCommitPullsForTest(rig.Served)).Refuses(apitest.CloseRepo, closeEvidenceHead, api.ServerResultsNowForTest(rig.Served)) {
 					t.Fatal("the failed needed write completed or retained its discovery claim")
@@ -696,7 +696,7 @@ func closeEvidenceTimerPass(t *testing.T, rig closeEvidenceRig) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	delivery.NewReconcile(rig.Database.Pool, (*api.ServerDepsForTest(rig.Served)).ResultsGitHubForAPI(), (*api.ServerDepsForTest(rig.Served)).Events, (*api.ServerDepsForTest(rig.Served)).Attributor).
-		FirstPassAtStart().TickEvery(time.Millisecond).
+		TickEvery(time.Millisecond).FirstPassAtStart().
 		Run(ctx, &apitest.StopAfterSweep{Leases: storetest.Leases(t, rig.Database.Pool), Stop: stop})
 }
 

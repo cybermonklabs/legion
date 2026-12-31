@@ -92,12 +92,18 @@ func (c *BranchCarry) ForgetUnread() {
 	maps.DeleteFunc(c.known, func(_ string, held cachedBranch) bool { return held.read != RepositoryReadable })
 }
 
+// RepositoryRead is what the last read of a repository's metadata learned. RepositoryUnseen means
+// GitHub, or a reader scoped to other repositories, refused the reader the repository
+// (RepositoryUnreadable); as the zero value it is also CachedDefaultBranch's answer for a
+// repository this process has not read. RepositoryNoReader means no read was made, since the
+// caller held no GitHub reader or its reader had no App key (githubapp.ErrNoAppKey).
 type RepositoryRead int
 
 const (
 	RepositoryUnseen RepositoryRead = iota
 	RepositoryReadable
 	RepositoryReadFailed
+	RepositoryNoReader
 )
 
 func (r RepositoryRead) String() string {
@@ -106,6 +112,8 @@ func (r RepositoryRead) String() string {
 		return "readable"
 	case RepositoryReadFailed:
 		return "read failed"
+	case RepositoryNoReader:
+		return "no reader"
 	default:
 		return "unseen"
 	}
@@ -175,13 +183,14 @@ func (c *Branches) ApplyCommitOnBranch(
 // StoreCommitOnBranch answers as ApplyCommitOnBranch does through carry, which keeps the
 // repository metadata it learns and records none of it, and stores the membership it took from
 // GitHub or from a merge in answers. Its observation says Stored only when that store succeeded.
+// With yesOnly it stores no answer that the branch does not hold the commit.
 func (c *Branches) StoreCommitOnBranch(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
-	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
+	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison, yesOnly bool,
 ) (answer BranchAnswer, asked *BranchComparison, observed BranchObservation) {
 	read := c.readCommitOnBranch(ctx, nil, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
 	observed = read.observed
-	if read.asked || read.learned {
+	if (read.asked || read.learned) && (read.onBranch || !yesOnly) {
 		observed = storeBranchRead(ctx, pool, repoFull, sha, read, now)
 	}
 	return read.answer, read.compared, observed
@@ -331,7 +340,7 @@ func (c *Branches) branchOf(
 		return held.branch, held.read, held.failed.seenBy(ctx)
 	}
 	var answer githubapp.RepositoryAnswer
-	read, failure := RepositoryUnseen, githubapp.ErrNoAppKey
+	read, failure := RepositoryNoReader, githubapp.ErrNoAppKey
 	if client != nil {
 		readAt := time.Now()
 		named, err := readRepository(ctx, client, repoFull)
@@ -345,7 +354,11 @@ func (c *Branches) branchOf(
 					now = now.Add(-BranchCommitStaleAfter)
 				}
 			}
-		case !cannotSeeRepository(err):
+		case errors.Is(err, githubapp.ErrNoAppKey):
+			read = RepositoryNoReader
+		case RepositoryUnreadable(err):
+			read = RepositoryUnseen
+		default:
 			accesslog.Logger(ctx).Warn("dispatch: read the default branch of a repository", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
 			read = RepositoryReadFailed
 		}

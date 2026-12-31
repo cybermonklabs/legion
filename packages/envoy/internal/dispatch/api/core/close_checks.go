@@ -134,7 +134,7 @@ func closeBasisChanged(key string) error {
 		"%s cannot be closed in the same write that changes the pull requests its checks are compared with; save the links, repository or parent first, then retry the close", key)
 }
 
-func closeProposalNotPassing(key string, read *CloseCheckRead, view *closeView, proposed storedDecision) error {
+func closeProposalNotPassing(ctx context.Context, q Queryer, key string, read *CloseCheckRead, proposed storedDecision) error {
 	var unpassed []string
 	for _, block := range read.run.blocks {
 		if answer := proposed.answers[block.BlockID]; answer != model.PassStandsYes {
@@ -144,18 +144,24 @@ func closeProposalNotPassing(key string, read *CloseCheckRead, view *closeView, 
 	if len(unpassed) == 0 {
 		return closeBasisChanged(key)
 	}
+	stored, err := issueExternalLinks(ctx, q, key)
+	if err != nil {
+		return err
+	}
 	return Errorf(apicode.IssueCloseBasisChanged,
 		"%s cannot be closed in the same write that saves %s: with it, these checks do not pass: %s. Save the change first, and close the issue once they pass.",
-		key, closeEditNames(read.edit, view.snapshot), listCheckAnswers(unpassed))
+		key, closeEditNames(read.edit, stored), listCheckAnswers(unpassed))
 }
 
-func closeEditNames(edit *delivery.CloseBasisEdit, snapshot delivery.CloseSnapshot) string {
+func closeEditNames(edit *delivery.CloseBasisEdit, stored []model.ExternalLink) string {
 	var names []string
 	if edit.Links != nil {
-		stored, proposed := linkedClosePulls(snapshot.Stored), linkedClosePulls(*snapshot.Proposed)
+		held := make(map[string]bool, len(stored))
+		for _, link := range stored {
+			held[linkIdentity(link.URL)] = true
+		}
 		for _, url := range *edit.Links {
-			repo, number, _ := openingPullURLParts(url)
-			if pull := repo + "#" + number; proposed[pull] && !stored[pull] {
+			if !held[linkIdentity(url)] {
 				names = append(names, url)
 			}
 		}
@@ -178,19 +184,11 @@ func closeEditNames(edit *delivery.CloseBasisEdit, snapshot delivery.CloseSnapsh
 	return JoinAnd(names)
 }
 
-func linkedClosePulls(facts delivery.CloseFacts) map[string]bool {
-	pulls := make(map[string]bool)
-	for _, linked := range facts.Linked {
-		for _, pull := range linked.Pulls {
-			pulls[fmt.Sprintf("%s#%d", strings.ToLower(linked.Repo), pull.Number)] = true
-		}
+func linkIdentity(url string) string {
+	if repo, number, pull := openingPullURLParts(url); pull {
+		return repo + "#" + number
 	}
-	for _, head := range facts.Heads {
-		if head.LinkedRepo != "" {
-			pulls[fmt.Sprintf("%s#%d", strings.ToLower(head.LinkedRepo), head.Number)] = true
-		}
-	}
-	return pulls
+	return url
 }
 
 func (s *Server) closeBasisMoves(key string, before closeCheckInputs, edit *delivery.CloseBasisEdit, statement closeStatement) (moves, recheck bool, err error) {
@@ -316,6 +314,7 @@ type closeRun struct {
 	blocks    []displaymodel.CheckBlock
 	answers   map[string]string
 	reasons   map[string]string
+	failures  []string
 	requested closeRequested
 	words     CheckWordsMemo
 	discovers bool
@@ -370,8 +369,8 @@ func closeRequestedOf(ctx context.Context, key string, reader *ComparisonReader)
 func (run *closeRun) queries(edit *delivery.CloseBasisEdit, copies closeCopies) delivery.CloseFactQueries {
 	queries := run.keys.queries(edit)
 	queries.Commits, queries.Depth = run.commits, mergeLandings
-	for key, answer := range copies.holds {
-		if answer == delivery.Holds {
+	for key, read := range copies.holds {
+		if read.answer == delivery.Holds {
 			queries.Held = append(queries.Held, delivery.CloseHoldQuery{Repo: key[0], Commit: key[1], Merge: key[2]})
 		}
 	}
@@ -429,14 +428,14 @@ func (s *Server) readCloseChecksUnderSchema(
 	if err := authorize(ctx); err != nil {
 		return nil, err
 	}
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	if projection == nil {
 		if projection, err = s.closeVerification(ctx, read.Inputs); err != nil {
 			read.Refusal = err
 			return read, nil
 		}
 	}
-	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, false, nil, nil, ResultsView{closeChecks: true, selected: &read.Inputs}, projection)
+	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, false, nil, nil, ResultsView{EveryResult: true, closeChecks: true, selected: &read.Inputs}, projection)
 	if reader != nil {
 		request := reader.Live().requestOf(ctx)
 		if err := read.authorizeWholeReads(ctx, request); err != nil {
@@ -477,6 +476,7 @@ func (s *Server) runCloseChecks(ctx context.Context, pool *store.Pool, key strin
 		read.run.answers[check.BlockID] = check.PassStands.Answer
 		read.run.reasons[check.BlockID] = closeCheckReason(check)
 	}
+	read.run.failures = failuresAtBasis(checks)
 	if read.run.requested, err = closeRequestedOf(ctx, key, reader); err != nil {
 		return nil, err
 	}
@@ -572,13 +572,13 @@ func (s *Server) readCloseChecksReadOnly(ctx context.Context, q Queryer, key str
 	if err != nil || read == nil || read.basisRefused || read.Inputs.artifact == "" {
 		return read, err
 	}
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	projection, err := s.closeVerification(ctx, read.Inputs)
 	if err != nil {
 		read.Refusal = err
 		return read, nil
 	}
-	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, true, nil, nil, ResultsView{selected: &read.Inputs}, projection)
+	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, true, nil, nil, ResultsView{EveryResult: true, selected: &read.Inputs}, projection)
 	if err != nil {
 		read.Refusal = err
 		return read, nil
@@ -717,13 +717,13 @@ func (s *Server) fillCloseMisses(ctx context.Context, key string, read *CloseChe
 	live, copies := read.run.live, &read.copies
 	for _, hold := range misses.holds {
 		pair := [3]string{hold.Repo, hold.Commit, hold.Merge}
-		answer, held := copies.holds[pair]
+		learned, held := copies.holds[pair]
 		if !held {
-			answer = live.Holds(ctx, hold.Repo, hold.Commit, hold.Merge)
-			keepAnswer(&copies.holds, pair, answer)
+			learned = live.Holds(ctx, hold.Repo, hold.Commit, hold.Merge)
+			keepAnswer(&copies.holds, pair, learned)
 			filled = true
 		}
-		if delivery.StoreCommitHoldAnswer(ctx, s.Deps.Store.Pool, hold.Repo, hold.Commit, hold.Merge, answer, s.ResultsNow()) {
+		if delivery.StoreCommitHoldAnswer(ctx, s.Deps.Store.Pool, hold.Repo, hold.Commit, hold.Merge, learned.answer, s.ResultsNow()) {
 			restate = true
 		}
 	}
@@ -735,7 +735,7 @@ func (s *Server) fillCloseMisses(ctx context.Context, key string, read *CloseChe
 		switch answer, stored := live.fillOnBranch(ctx, branch.Repo, branch.Branch, branch.Commit); {
 		case stored:
 			restate = true
-		case answer == delivery.BranchUnknown || answer == delivery.BranchUnseen:
+		case answer == delivery.BranchUnknown || answer == delivery.BranchUnseen || live.readOnly && answer == delivery.BranchDoesNotCarry:
 			keepAnswer(&copies.branches, pair, answer)
 			filled = true
 		}
@@ -771,6 +771,7 @@ func (s *Server) fillCloseMisses(ctx context.Context, key string, read *CloseChe
 type storedDecision struct {
 	answers  map[string]string
 	reasons  map[string]string
+	failures []string
 	wanted   closeKeySet
 	misses   closeMisses
 	unstored bool
@@ -808,6 +809,10 @@ func (d storedDecision) stale(answers map[string]string) error {
 	return ErrStaleCloseChecks
 }
 
+func (d storedDecision) placesAFailureBeyond(read []string) bool {
+	return slices.ContainsFunc(d.failures, func(failure string) bool { return !slices.Contains(read, failure) })
+}
+
 func (d storedDecision) passes() bool {
 	for _, answer := range d.answers {
 		if answer != model.PassStandsYes {
@@ -838,7 +843,7 @@ func (s *Server) decideFromStorage(ctx context.Context, key string, read *CloseC
 	for _, block := range blocks {
 		answers[block.BlockID], reasons[block.BlockID] = block.PassStands.Answer, closeCheckReason(block)
 	}
-	decided := storedDecision{answers: answers, reasons: reasons, wanted: *reader.asked, misses: facts.misses}
+	decided := storedDecision{answers: answers, reasons: reasons, failures: failuresAtBasis(blocks), wanted: *reader.asked, misses: facts.misses}
 	if !remote.storageOnly || decided.misses.any() || !decided.passes() {
 		decided.unstored = !decided.misses.any() && facts.unstored.any()
 		if requested == nil {
@@ -848,7 +853,7 @@ func (s *Server) decideFromStorage(ctx context.Context, key string, read *CloseC
 	return decided, nil
 }
 
-func (s *Server) decideCloseAgain(ctx context.Context, key string, read *CloseCheckRead, view *closeView) error {
+func (s *Server) decideCloseAgain(ctx context.Context, q Queryer, key string, read *CloseCheckRead, view *closeView) error {
 	if !view.snapshot.Found {
 		return ErrStaleCloseChecks
 	}
@@ -870,7 +875,7 @@ func (s *Server) decideCloseAgain(ctx context.Context, key string, read *CloseCh
 	if !stored.agrees(read.run.answers) {
 		return stored.stale(read.run.answers)
 	}
-	if !stored.passes() {
+	if !stored.passes() || read.Verified && stored.placesAFailureBeyond(read.run.failures) {
 		return ErrStaleCloseChecks
 	}
 	if view.snapshot.Proposed == nil || !hasMergedCloseHead(view.snapshot.Proposed.Heads) {
@@ -886,7 +891,7 @@ func (s *Server) decideCloseAgain(ctx context.Context, key string, read *CloseCh
 	case proposed.misses.any(), proposed.unread(stored.answers):
 		return proposed.stale(stored.answers)
 	}
-	return closeProposalNotPassing(key, read, view, proposed)
+	return closeProposalNotPassing(ctx, q, key, read, proposed)
 }
 
 func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key string, read *CloseCheckRead) (recheck bool, err error) {
@@ -922,7 +927,7 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key strin
 				return false, err
 			}
 		}
-		if err := s.decideCloseAgain(ctx, key, read, view); err != nil {
+		if err := s.decideCloseAgain(ctx, q, key, read, view); err != nil {
 			return false, err
 		}
 	}
@@ -1069,7 +1074,7 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 			}
 			switch {
 			case errors.Is(err, ErrStaleCloseChecks):
-				request.answersOf(key).forgetStale()
+				request.answersOf(key).startAttempt()
 				if read := reads[key]; counts.Refusal != nil && read != nil && read.Refusal != nil {
 					counts.Refusal = read.Refusal
 				}

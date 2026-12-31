@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -532,7 +533,7 @@ func writeDuringTheConfirmation(t *testing.T, rig testserver.CloseRig, write fun
 	(*api.ServerCloseConfirmingForTest(rig.Served)) = func(context.Context, string) func() {
 		if !started.Swap(true) {
 			var waits bool
-			written, waits = writeBesideAClose(t, rig, write, "%dispatch-issue-dependencies%", "%owner_lock(%")
+			written, waits = writeBesideAClose(t, rig, write, "%pg_advisory_xact_lock($1, pg_catalog.hashtext($2))%", "%owner_lock(%")
 			waited.Store(waits)
 		}
 		return nil
@@ -590,7 +591,7 @@ func TestTheWritersOfWhatACloseConfirmsWaitUntilItCommits(t *testing.T) {
 		response, waited := writeDuringTheConfirmation(t, rig, func(context.Context) error {
 			cancelled.Store(int64(rig.PutPlan(t, plan, map[string]any{
 				"tasks":         []any{apitest.CloseTask("keep", nil)},
-				"cancellations": []core.PlanTaskCancellationForTest{{Task: "drop", Reason: "The close delivers the change without it."}},
+				"cancellations": []report.PlanTaskCancellation{{Task: "drop", Reason: "The close delivers the change without it."}},
 			}).Code))
 			return nil
 		})

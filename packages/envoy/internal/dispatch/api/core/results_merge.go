@@ -160,10 +160,10 @@ func clearCutCredits(pulls []delivery.MergedPullRequest) {
 }
 
 type afterMergeSelection struct {
-	branch      string
-	merge       mergeAnswer
-	unread      string
-	storeFailed bool
+	branch string
+	merge  mergeAnswer
+	unread string
+	failed bool
 }
 
 func (c *ComparisonReader) afterMergeIn(ctx context.Context, issueKey, repo string, linked bool) afterMergeSelection {
@@ -179,12 +179,12 @@ func (c *ComparisonReader) afterMergeIn(ctx context.Context, issueKey, repo stri
 func (c *ComparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo string, linked bool) afterMergeSelection {
 	set := c.mergesIn(ctx, issueKey, repo, linked)
 	if !set.read {
-		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, storeFailed: true}
+		return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, failed: true}
 	}
 	if len(set.pulls) == 0 && !linked {
-		pulls, read := c.childContainingPulls(ctx, issueKey, repo)
-		if !read {
-			return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: model.ReasonReadFailed, storeFailed: true}
+		pulls, unread := c.childContainingPulls(ctx, issueKey, repo)
+		if unread != "" {
+			return afterMergeSelection{merge: mergeAnswer{state: mergeUnknown}, unread: unread, failed: true}
 		}
 		set.pulls = pulls
 	}
@@ -204,17 +204,17 @@ func childContainingMerges(ctx context.Context, q Queryer, issue, repository str
 	if err != nil || project == "" {
 		return nil, err
 	}
-	return workflowstore.ChildContainingMerges(TaskDependencyContext(ctx, project), q, issue, repository)
+	return workflowstore.ChildContainingMerges(TaskDependencyContext(ctx, TiedTo(project)), q, issue, repository)
 }
 
-func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo string) ([]delivery.MergedPullRequest, bool) {
+func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo string) ([]delivery.MergedPullRequest, string) {
 	c.asked.containingIn(issue, repo)
 	candidates, err := c.facts.ContainingMerges(ctx, issue, repo)
 	if err != nil {
-		return nil, false
+		return nil, model.ReasonReadFailed
 	}
 	if len(candidates) == 0 {
-		return nil, true
+		return nil, ""
 	}
 	keepAnswer(&c.ContainingMerges, [2]string{issue, repo}, candidates)
 	var pulls []delivery.MergedPullRequest
@@ -223,13 +223,16 @@ func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo
 		pull, held, err := c.facts.MergedRow(ctx, repo, candidate.Pull)
 		if err != nil || !held || pull.HeadSHA != candidate.Head || pull.MergeCommitSHA != candidate.Finalized.Revision {
 			c.incompleteMerge(ctx, repo, candidate.Pull)
-			return nil, false
+			return nil, model.ReasonReadFailed
 		}
 		carries := true
 		for _, input := range candidate.Inputs {
-			switch c.holds(ctx, pull.Repo, pull.MergeCommitSHA, input.Revision) {
+			switch read := c.holdOf(ctx, pull.Repo, pull.MergeCommitSHA, input.Revision); read.answer {
 			case delivery.HoldUnknown:
-				return nil, false
+				if read.noReader {
+					return nil, model.ReasonNoGitHubReader
+				}
+				return nil, model.ReasonReadFailed
 			case delivery.DoesNotHold:
 				carries = false
 			}
@@ -239,7 +242,7 @@ func (c *ComparisonReader) childContainingPulls(ctx context.Context, issue, repo
 		}
 	}
 	clearCutCredits(pulls)
-	return pulls, true
+	return pulls, ""
 }
 
 type afterMergeStep struct {
@@ -484,15 +487,26 @@ func landedCommit(pull delivery.MergedPullRequest) string {
 	return landed.MergeCommitSHA
 }
 
+type holdRead struct {
+	answer   delivery.HoldAnswer
+	noReader bool
+}
+
 func (c *ComparisonReader) holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {
-	return delivery.LandingHolds(commit, merge, func() delivery.HoldAnswer {
+	return c.holdOf(ctx, repo, commit, merge).answer
+}
+
+func (c *ComparisonReader) holdOf(ctx context.Context, repo, commit, merge string) holdRead {
+	var read holdRead
+	read.answer = delivery.LandingHolds(commit, merge, func() delivery.HoldAnswer {
 		c.asked.hold(repo, commit, merge)
 		key := [3]string{strings.ToLower(repo), commit, merge}
-		if answer, memoized := c.holdAnswers[key]; memoized {
-			return answer
+		var memoized bool
+		if read, memoized = c.holdAnswers[key]; !memoized {
+			read = c.facts.Holds(ctx, repo, commit, merge)
+			c.holdAnswers[key] = read
 		}
-		answer := c.facts.Holds(ctx, repo, commit, merge)
-		c.holdAnswers[key] = answer
-		return answer
+		return read.answer
 	})
+	return read
 }

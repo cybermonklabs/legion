@@ -30,7 +30,8 @@ type closeLockRetry struct {
 }
 
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
-	ctx = MarkDependencyWrites(WithCloseRequest(ctx, call.Key))
+	ctx, ended := MarkDependencyWrites(WithCloseRequest(ctx, call.Key))
+	defer ended()
 	call.firstRead = &firstIssueRead{}
 	retry := &closeLockRetry{}
 	if call.Close != nil {

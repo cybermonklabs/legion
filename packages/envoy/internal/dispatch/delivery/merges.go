@@ -370,17 +370,42 @@ func (a HoldAnswer) String() string {
 // as a yes is, since two commits never change. GitHub's 422 `not_available`, a diff it cannot
 // build, and its 404 `No common ancestor between`, two unrelated histories, are each such a no, which
 // CommitOnBranch answers as it answers `ahead`. A read that fails is stored nowhere and answers
-// HoldUnknown, so the next read asks GitHub again: a 403 or any other 404 (the
+// HoldUnknown with that read's error, so the next read asks GitHub again: a 403 or any other 404 (the
 // App cannot read the repository, or the repository does not hold one of the commits) as a rate
-// limit, a 5xx or a timeout does. The repository is lowercased in the key, as branch_commits keys
-// its own (readBranchCommit), since one repository reaches here under GitHub's spelling and under
-// the lowercased one an issue's repository is stored under. It also returns whether it stored the
-// answer, the answer the original database lookup held (HoldUnknown when it held none), and the
-// error behind a HoldUnknown answer.
+// limit, a 5xx or a timeout does, and a client with no reader as githubapp.ErrNoAppKey. A failed read
+// of commit_holds asks GitHub as a missing answer does; where the client then has no reader, the
+// store read's error answers instead of githubapp.ErrNoAppKey, since that read decided the answer.
+// The repository is lowercased in the key, as branch_commits keys its own (readBranchCommit), since
+// one repository reaches here under GitHub's spelling and under the lowercased one an issue's
+// repository is stored under. It also returns whether it stored the answer and the answer the
+// original database lookup held, or HoldUnknown when it held none.
 func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (answer HoldAnswer, stored bool, before HoldAnswer, err error) {
-	return c.commitHolds(ctx, pool, client, repoFull, commit, merge, now, readOnly)
+	before, storeErr := StoredCommitHold(ctx, pool, repoFull, commit, merge)
+	if storeErr != nil {
+		accesslog.Logger(ctx).Warn("dispatch: read whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(storeErr)...)...)
+	} else if before != HoldUnknown {
+		return before, false, before, nil
+	}
+	var holds bool
+	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+	if err == nil {
+		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
+	}
+	if err != nil {
+		if !cannotSeeRepository(err) {
+			accesslog.Logger(ctx).Warn("dispatch: ask whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(err)...)...)
+		}
+		if storeErr != nil && errors.Is(err, githubapp.ErrNoAppKey) {
+			return HoldUnknown, false, before, storeErr
+		}
+		return HoldUnknown, false, before, err
+	}
+	if readOnly {
+		return holdAnswerOf(holds), false, before, nil
+	}
+	return holdAnswerOf(holds), storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now), before, nil
 }
 
 // StoredCommitHold reads storage's answer of whether commit's history holds merge in repoFull,
@@ -407,32 +432,6 @@ func StoreCommitHoldAnswer(ctx context.Context, pool *store.Pool, repo, commit, 
 		return false
 	}
 	return storeCommitHolds(ctx, pool, repo, commit, merge, answer == Holds, now)
-}
-
-func (c *Branches) commitHolds(
-	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
-) (HoldAnswer, bool, HoldAnswer, error) {
-	before, err := StoredCommitHold(ctx, pool, repoFull, commit, merge)
-	if err != nil {
-		accesslog.Logger(ctx).Warn("dispatch: read whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(err)...)...)
-	} else if before != HoldUnknown {
-		return before, false, before, nil
-	}
-	var holds bool
-	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
-	if err == nil {
-		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
-	}
-	if err != nil {
-		if !cannotSeeRepository(err) {
-			accesslog.Logger(ctx).Warn("dispatch: ask whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(err)...)...)
-		}
-		return HoldUnknown, false, before, err
-	}
-	if readOnly {
-		return holdAnswerOf(holds), false, before, nil
-	}
-	return holdAnswerOf(holds), storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now), before, nil
 }
 
 func pairFailure(err error) bool {

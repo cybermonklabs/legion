@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -38,24 +39,35 @@ func NewCloseRig(t *testing.T, project string, routes ...apitest.GitHubRoute) Cl
 
 func NewTracedCloseRig(t *testing.T, project string, tracer pgx.QueryTracer, routes ...apitest.GitHubRoute) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, tracer, nil, routes...)
+	return newCloseRig(t, project, true, tracer, nil, routes...)
 }
 
 // NewRuledCloseRig is NewCloseRig with the parent-status rule on in the rig's project.
 func NewRuledCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	return newCloseRig(t, project, nil, []string{project})
+	return newCloseRig(t, project, true, nil, []string{project})
 }
 
-func newCloseRig(t *testing.T, project string, tracer pgx.QueryTracer, ruled []string, routes ...apitest.GitHubRoute) CloseRig {
+// NewCloseRigWithNoGitHubReader is NewCloseRig on a server that holds no GitHub reader: neither an
+// App key nor a broker-backed repository reader. Its Github is nil.
+func NewCloseRigWithNoGitHubReader(t *testing.T, project string) CloseRig {
+	t.Helper()
+	return newCloseRig(t, project, false, nil, nil)
+}
+
+func newCloseRig(t *testing.T, project string, reads bool, tracer pgx.QueryTracer, ruled []string, routes ...apitest.GitHubRoute) CloseRig {
 	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
-	options, github := ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
-		if base == "main" && head == apitest.MergeCommit {
-			return http.StatusOK, "behind"
-		}
-		return http.StatusOK, "diverged"
-	}, routes...)
+	var options TestServerOptions
+	var github *githubtest.Counter
+	if reads {
+		options, github = ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
+			if base == "main" && head == apitest.MergeCommit {
+				return http.StatusOK, "behind"
+			}
+			return http.StatusOK, "diverged"
+		}, routes...)
+	}
 	options.BrokerTokens, options.Tracer = apitest.StubBrokerTokens(t, broker), tracer
 	options.ParentStatusRuleProjects = ruled
 	handler, database, _, served := NewRegisteredTestServer(t, options)
@@ -145,7 +157,7 @@ func WantClosed(t *testing.T, response *httptest.ResponseRecorder, outcome strin
 func WantCloseRefused(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code, names ...string) issues.IssueCloseRefusalBodyForTest {
 	t.Helper()
 	body := apitest.DecodeBody[issues.IssueCloseRefusalBodyForTest](t, response)
-	if response.Code != code.Status() || body.Code == nil || *body.Code != code.Name() || body.Outcome != core.CloseOutcomeRefusedForTest ||
+	if response.Code != code.Status() || body.Code != code.Name() || body.Outcome != core.CloseOutcomeRefusedForTest ||
 		body.Reason == "" || body.Error != body.Reason {
 		t.Fatalf("the close answered %d %s, want %d %s, outcome refused, with a reason", response.Code, response.Body.String(), code.Status(), code.Name())
 	}
@@ -159,7 +171,7 @@ func WantCloseRefused(t *testing.T, response *httptest.ResponseRecorder, code ap
 
 func WantCloseError(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code) {
 	t.Helper()
-	body := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+	body := apitest.DecodeBody[apirefusal.ErrorBody](t, response)
 	if response.Code != code.Status() || body.Code != code.Name() {
 		t.Fatalf("the close answered %d %s, want %d %s", response.Code, response.Body.String(), code.Status(), code.Name())
 	}
@@ -188,9 +200,7 @@ func (rig CloseRig) ClosedMark(t *testing.T) *model.IssueCloseMark {
 
 func (rig CloseRig) PatchDone(t *testing.T, key string) {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("close %s: %d %s", key, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, rig.Handler, key, map[string]any{"status": "done"}, "alice")
 }
 
 func (rig CloseRig) RecordPositionalPass(t *testing.T, task, role string, place, number int, head string) {

@@ -42,13 +42,6 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node, sch
 	return RenderStamp{Token: &token, Renderer: &renderer, schema: schema.Digest()}
 }
 
-func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
-	if written, held := l.wholeTextOf(artifactID); held && written.markdown == markdown {
-		return written.stamp
-	}
-	return RenderStamp{}
-}
-
 var storedVersionSQL = `
 		select v.text, v.document_token, v.head_version, v.doc_update_row, v.renderer_version,
 			coalesce(v.declared, 0), coalesce(v.schema_digest, ''), s.version, s.row_xmin

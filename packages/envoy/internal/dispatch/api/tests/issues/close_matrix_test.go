@@ -23,6 +23,7 @@ const (
 	closeByStatusChange closePath = "status_change"
 	closeByDryRun       closePath = "dry_run"
 	closeByState        closePath = "state"
+	closeByVerifiedPost closePath = "verified_post"
 )
 
 var closePaths = []closePath{closeByPatch, closeByStatusChange, closeByDryRun, closeByState}
@@ -72,6 +73,14 @@ func (w closeWant) inEveryAttempt() closeWant {
 func (w closeWant) confirmedIn(confirmations int64) closeWant {
 	w.confirmations = confirmations
 	return w
+}
+
+// closeAttempts is how many times path reads an issue whose every read goes stale.
+func closeAttempts(path closePath) int64 {
+	if path == closeByStatusChange {
+		return 1 + core.CloseCheckAttempts
+	}
+	return core.CloseCheckAttempts
 }
 
 func onEveryPath(want closeWant) map[closePath]closeWant {
@@ -140,7 +149,37 @@ func TestTheCloseMatrixPart3(t *testing.T) {
 	runCloseMatrixPart(t, 3)
 }
 
-const closeMatrixParts = 3
+func TestTheCloseMatrixPart4(t *testing.T) {
+	t.Parallel()
+	runCloseMatrixPart(t, 4)
+}
+
+func TestTheCloseMatrixPart5(t *testing.T) {
+	t.Parallel()
+	runCloseMatrixPart(t, 5)
+}
+
+func TestTheCloseMatrixPart6(t *testing.T) {
+	t.Parallel()
+	runCloseMatrixPart(t, 6)
+}
+
+func TestTheCloseMatrixPart7(t *testing.T) {
+	t.Parallel()
+	runCloseMatrixPart(t, 7)
+}
+
+func TestTheCloseMatrixPart8(t *testing.T) {
+	t.Parallel()
+	runCloseMatrixPart(t, 8)
+}
+
+func TestTheCloseMatrixPart9(t *testing.T) {
+	t.Parallel()
+	runCloseMatrixPart(t, 9)
+}
+
+const closeMatrixParts = 9
 
 func runCloseMatrixPart(t *testing.T, part int) {
 	t.Helper()
@@ -216,15 +255,14 @@ func runCloseCase(t *testing.T, c closeCase, path closePath, want closeWant) {
 		apitest.CloseCheckStatus(t, rig.database, rig.issue, status, false)
 	}
 	wantConfirmations := want.confirmations
-	if want.oneAttempt || want.everyAttempt {
-		attempts := int64(1)
-		if want.everyAttempt {
-			attempts = 3
-		}
-		wantConfirmations = attempts
+	if want.oneAttempt {
+		wantConfirmations = 1
 		if path == closeByStatusChange {
 			wantConfirmations++
 		}
+	}
+	if want.everyAttempt {
+		wantConfirmations = closeAttempts(path)
 	}
 	if path == closeByDryRun {
 		wantConfirmations = 0
@@ -319,7 +357,7 @@ func closeMatrixRows() []closeRow {
 		}},
 		{"O2-d", []closeCase{
 			{name: "parent_readable", want: onEveryPath(closeTaken.atOnce()), build: closeStoredOnlyRepositoryRig(true)},
-			{name: "parent_unseen", want: byPath(closeChanged.inEveryAttempt(), closeChanged.inEveryAttempt(), closeTaken), build: closeStoredOnlyRepositoryRig(false)},
+			{name: "parent_unseen", want: byPath(closeNotPassing("k2 (unknown, not_placed)"), closeNotPassing("k2 (unknown, not_placed)"), closeTaken), build: closeStoredOnlyRepositoryRig(false)},
 		}},
 		{"O1-c", []closeCase{closeRequiredHeadsCase("stored_move", false, false, true, onEveryPath(closeTaken))}},
 		{"O1-d", []closeCase{{want: onEveryPath(closeTaken.atOnce()), build: closeColdDefaultBranchRig}}},

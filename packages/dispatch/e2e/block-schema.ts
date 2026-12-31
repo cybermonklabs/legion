@@ -155,25 +155,36 @@ async function writeStagedCreatableSince(version: number): Promise<void> {
   );
 }
 
+function throwFailures(results: readonly PromiseSettledResult<unknown>[]): void {
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : []
+  );
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, failures.map(String).join("\n"));
+}
+
 async function setCreateStaged(on: boolean, imageLinksOnly = false): Promise<void> {
-  for (const process of harnessProcessCount === 2 ? dispatchProcesses : (["a"] as const)) {
-    const path = "/api/v1/artifacts/_test/create-staged";
-    const { body, status } = await processHook(process, "PUT", path, {
-      body: { image_links_only: imageLinksOnly, on },
-    });
-    if (status !== 204) {
-      throw new Error(`PUT ${path} on ${process} answered ${status}: ${JSON.stringify(body)}`);
-    }
-  }
+  const path = "/api/v1/artifacts/_test/create-staged";
+  const processes = harnessProcessCount === 2 ? dispatchProcesses : (["a"] as const);
+  throwFailures(
+    await Promise.allSettled(
+      processes.map(async (process) => {
+        const { body, status } = await processHook(process, "PUT", path, {
+          body: { image_links_only: imageLinksOnly, on },
+        });
+        if (status !== 204) {
+          throw new Error(`PUT ${path} on ${process} answered ${status}: ${JSON.stringify(body)}`);
+        }
+      })
+    )
+  );
 }
 
 export async function whileStagedElementsAreCreated<T>(act: () => Promise<T>): Promise<T> {
-  try {
-    await setCreateStaged(true);
-    return await act();
-  } finally {
-    await setCreateStaged(false);
-  }
+  const acted = setCreateStaged(true).then(act);
+  const switchOff = () => setCreateStaged(false);
+  throwFailures(await Promise.allSettled([acted, acted.then(switchOff, switchOff)]));
+  return acted;
 }
 
 export async function createImageLinks(on: boolean): Promise<void> {

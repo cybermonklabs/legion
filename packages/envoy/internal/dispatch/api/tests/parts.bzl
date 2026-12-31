@@ -154,7 +154,9 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_1", "route_inventory_2"]
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 4)] +
+                 ["close_matrix_%d" % part for part in range(1, 10)] +
+                 ["close_%s_%d" % (subject, part) for subject in ["decisions", "evidence", "installs", "requests"] for part in range(1, 3)]
 } | {
     "access_cases_test": _part(
         ["access_cases"],
@@ -235,16 +237,44 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
     ),
+    "dependency_deadlocks_test": _part(
+        ["dependency_deadlocks"],
+        check = _SKIPS_CHECK,
+    ),
     "dependency_kinds_test": _part(
         ["dependency_kinds"],
         check = _SKIPS_CHECK,
     ),
-    "dependency_lock_test": _part(
-        ["dependency_lock"],
+    "dependency_private_issue_test": _part(
+        ["dependency_private_issue"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_private_links_and_imports_test": _part(
+        ["dependency_private_links_and_imports"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_races_test": _part(
+        ["dependency_races"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_random_writes_test": _part(
+        ["dependency_random_writes"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_repeats_test": _part(
+        ["dependency_repeats"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_status_races_test": _part(
+        ["dependency_status_races"],
         check = _SKIPS_CHECK,
     ),
     "dependency_tree_limit_test": _part(
         ["dependency_tree_limit"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_unrelated_trees_test": _part(
+        ["dependency_unrelated_trees"],
         check = _SKIPS_CHECK,
     ),
     "dispatch_cli_test": _part(
@@ -265,6 +295,14 @@ _PARTS = {
     "independent_attestation_test": _part(
         ["independent_attestation"],
         check = _SKIPS_CHECK,
+    ),
+    "kept_items_test": _part(
+        ["kept_items"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
     ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
@@ -301,6 +339,10 @@ _PARTS = {
     ),
     "plan_deliveries_test": _part(
         ["plan_deliveries"],
+        check = _SKIPS_CHECK,
+    ),
+    "private_projects_lists_test": _part(
+        ["private_projects_lists"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
@@ -389,6 +431,15 @@ _PARTS = {
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     ),
+    "bm25_project_access_test": _part(
+        [
+            "project_access",
+            "bm25_project_access",
+        ],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    ),
     "bm25_snapshot_grants_test": _part(
         ["snapshot_grants"],
         check = _SKIPS_CHECK,
@@ -412,6 +463,13 @@ _PARTS = {
         services = ["postgres17"],
         tags = _MEMORY + ["cpu:4"],
     ),
+    "builtin_project_access_test": _part(
+        ["project_access"],
+        check = _SKIPS_CHECK,
+        plain = True,
+        services = ["postgres17"],
+        tags = _MEMORY + ["cpu:4"],
+    ),
     "builtin_snapshot_grants_test": _part(
         ["snapshot_grants"],
         check = _SKIPS_CHECK,
@@ -423,6 +481,7 @@ _PARTS = {
         groups = ["continued_walk"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
+        plain = True,
         services = ["postgres17"],
         tags = _MEMORY + ["cpu:4"],
     ),
@@ -433,6 +492,11 @@ _PARTS = {
     ),
     "edit_time_rows_test": _part(
         ["edit_time_rows"],
+        check = _CASES_CHECK,
+        plain = True,
+    ),
+    "edit_time_test": _part(
+        ["edit_time"],
         check = _CASES_CHECK,
         plain = True,
     ),
@@ -501,16 +565,19 @@ _PARTS = {
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
-    "norace_test": _part(
-        [
-            "norace",
-            "issue_list_scale",
-        ],
+    "issue_list_scale_test": _part(
+        ["issue_list_scale"],
         check = _SKIPS_CHECK,
         env = {
             "DISPATCH_API_ISSUE_LIST_CORPORA": "production",
             "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
         },
+        plain = True,
+        tags = _ALONE,
+    ),
+    "norace_test": _part(
+        ["norace"],
+        check = _SKIPS_CHECK,
         plain = True,
     ),
     "on_request_test": _part(
@@ -576,12 +643,15 @@ _PARTS = {
 # out, so the package's go_test keeps the test. A test of every other group leaves it.
 _KEPT_BY_THE_GO_TEST = [
     "alone",
+    "bm25_project_access",
     "bm25_ranker",
     "continued_walk",
+    "edit_time",
     "edit_time_rig",
     "edit_time_rows",
     "either_ranker",
     "norace",
+    "project_access",
     "snapshot_grants",
     "source_guards",
     "term_list_walks",
@@ -634,7 +704,7 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         check = part.check,
         data = data or None,
         deadline = limit.deadline,
-        env = _ENV if name == "norace_test" and "issue_list_scale" not in groups else part.env,
+        env = part.env,
         env_inherit = part.env_inherit,
         services = part.services,
         shared = not own_build,

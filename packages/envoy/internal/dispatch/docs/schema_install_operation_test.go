@@ -833,7 +833,7 @@ func TestATaskCountAnInstallOvertakesIsCountedAgainInItsPass(t *testing.T) {
 	service, _ := taskProgressService(t, database)
 	counts, publishes := 0, 0
 	var failed []error
-	service.taskProgressTest = &taskProgressTest{
+	service.taskProgressTest = &taskProgressTest{taskProgressSeams: taskProgressSeams{
 		inCount: func(context.Context, []string) {
 			counts++
 			if counts == 1 {
@@ -848,7 +848,7 @@ func TestATaskCountAnInstallOvertakesIsCountedAgainInItsPass(t *testing.T) {
 				publishes++
 			}
 		},
-	}
+	}}
 	if drift := service.ReconcileTaskProgress(context.Background()); drift {
 		t.Error("the pass left drift")
 	}
@@ -870,7 +870,7 @@ func TestATaskCountAnInstallOvertakesBeforeItsCommitIsCountedAgainInItsPass(t *t
 	key := seedUncountedIssue(t, database, 1, oneOfTwo)
 	service, _ := taskProgressService(t, database)
 	counts, writes := 0, 0
-	service.taskProgressTest = &taskProgressTest{
+	service.taskProgressTest = &taskProgressTest{taskProgressSeams: taskProgressSeams{
 		inCount: func(context.Context, []string) { counts++ },
 		publishWritten: func(context.Context, uint32) {
 			writes++
@@ -878,7 +878,7 @@ func TestATaskCountAnInstallOvertakesBeforeItsCommitIsCountedAgainInItsPass(t *t
 				installRespellingSchema(t)
 			}
 		},
-	}
+	}}
 	if drift := service.ReconcileTaskProgress(context.Background()); drift {
 		t.Error("the pass left drift")
 	}

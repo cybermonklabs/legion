@@ -148,6 +148,33 @@ test("replaced sessions go with each trade until an admission", async () => {
   expect(trades.length).toBe(3);
 });
 
+test("a program that names its paths asks for the word member", async () => {
+  const words = ["full", "limited"] as const;
+  const { client, clock, trades } = await rig(
+    (count) =>
+      granted(count, {
+        envoy_path: "native",
+        authority: {
+          scope: "projects",
+          read_only: false,
+          approve_only: false,
+          projects: ["INFRA"],
+          binding_generation: 0,
+          on_behalf_of: "person:ada@example.com",
+          member: words[count - 1],
+        },
+      }),
+    { paths: ["native"] }
+  );
+  for (const word of words) {
+    const { authority } = await client.token();
+    expect(trades.at(-1)?.form.getAll("envoy_member")).toEqual(["true"]);
+    expect(authority?.member).toBe(word);
+    clock.now += 600_000;
+  }
+  expect(trades.length).toBe(2);
+});
+
 test("only the newest sixteen replaced sessions are named", async () => {
   const names = Array.from({ length: 17 }, (_, i) => `ses_${17 - i}`);
   const { client, trades } = await rig(granted, { replaces: names });

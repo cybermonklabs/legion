@@ -535,7 +535,6 @@ func (m *readRuleModel) run() {
 }
 
 func (m *readRuleModel) settle() {
-	testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return m.rig.consumerInfo().NumPending == 0 })
 	testwait.Until(m.t, "the rig to be quiet once the step's messages reached the intake", m.rig.quiet)
 }
 
@@ -662,13 +661,11 @@ func (m *readRuleModel) burstStep() {
 		holder := m.rig.lastStreamSeq() + 1
 		withheld := m.rig.withholdOf(holder)
 		m.publish(s, false, m.commit(s, 1)...)
-		testwait.Holds(3*time.Second, 20*time.Millisecond, func() bool {
-			parked := m.rig.parked()
-			if _, out := parked[holder]; out || held.fake.served() > before {
-				return true
-			}
-			info := m.rig.consumerInfo()
-			return info.NumPending == 0 && info.Delivered.Stream >= holder && info.NumAckPending == len(parked) && m.intakeIdle()
+		testwait.Until(m.t, "the message past the gap to be parked, read for or finished", func() (string, bool) {
+			parked, served, info := m.rig.parked(), held.fake.served(), m.rig.consumerInfo()
+			_, out := parked[holder]
+			return fmt.Sprintf("parked %v, %d reads served after %d, %+v", parked, served, before, info), out || served > before ||
+				info.NumPending == 0 && info.Delivered.Stream >= holder && info.NumAckPending == len(parked) && m.intakeIdle()
 		})
 		m.rig.clock.advance(ReadRetryAfter + time.Second)
 		before = held.fake.served()
@@ -678,16 +675,16 @@ func (m *readRuleModel) burstStep() {
 	default:
 		m.write(held)
 	}
-	testwait.Holds(3*time.Second, 20*time.Millisecond, decided)
+	testwait.Eventually(m.t, fmt.Sprintf("trigger %d to begin its read, defer it or park its holder", trigger), decided)
 	began := held.fake.served() > before
 	s := m.setting.store
 	for range fill {
 		m.publish(s, false, m.commit(s, 1)...)
 	}
-	testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
-		info := m.rig.consumerInfo()
-		return info.NumPending == 0 && info.Delivered.Stream >= m.rig.storedSeq() &&
-			(!began || !m.rig.intake.readsNow("INFRA") || info.NumAckPending >= stateMaxWaiting)
+	testwait.Until(m.t, "the messages that fill the runner to be delivered", func() (string, bool) {
+		info, stored, reads := m.rig.consumerInfo(), m.rig.storedSeq(), m.rig.intake.readsNow("INFRA")
+		return fmt.Sprintf("%d stored, a read in flight %t, %+v", stored, reads, info), info.NumPending == 0 && info.Delivered.Stream >= stored &&
+			(!began || !reads || info.NumAckPending >= stateMaxWaiting)
 	})
 	m.rig.clock.advance(ReadRetryAfter - left)
 	for i := range past {
@@ -697,7 +694,6 @@ func (m *readRuleModel) burstStep() {
 		}
 		m.publish(store, false, m.commit(store, 1)...)
 	}
-	testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return m.rig.consumerInfo().NumPending == 0 })
 	testwait.Until(m.t, "every message past the cap to be judged before the held answer goes", func() (string, bool) {
 		return m.rig.judgedOrWaiting("INFRA")
 	})
@@ -776,7 +772,7 @@ func (m *readRuleModel) stopsAnsweringStep() {
 	m.commit(s, 1)
 	m.publish(s, false, m.commit(s, 1)...)
 	budget := time.Duration(reads+2) * 1500 * time.Millisecond
-	m.rig.runUntil(func() bool { return d.fake.served()-before >= reads }, budget, budget)
+	m.rig.runUntil(func() bool { return d.fake.served()-before >= reads }, budget)
 }
 
 func (m *readRuleModel) writeStep() {
@@ -903,13 +899,17 @@ func (m *readRuleModel) finish() {
 	m.awaitCaughtUp(index)
 	caughtUp := time.Since(ended)
 	last := m.rig.lastStreamSeq()
-	if !m.rig.runUntil(m.rig.finishedThrough(last), readRuleSettle, readRuleSettle) {
+	if !m.rig.runUntil(m.rig.finishedThrough(last), readRuleSettle) {
 		m.record("end: take-over, so each message handed back with a delay comes back at once")
 		m.rig.stop()
+		began := time.Now()
 		m.startIntake()
-		if !m.rig.runUntil(m.rig.finishedThrough(last), readRuleFloor, readRuleFloor) {
+		if !m.rig.runUntil(m.rig.finishedThrough(last), readRuleFloor) {
 			m.fail(index, 3, "%s after a take-over once INFRA caught up, the durable has not acknowledged every message through stream sequence %d: %+v; hand-backs by stream sequence %v",
 				readRuleFloor, last, m.rig.consumerInfo(), m.rig.handBacksOf())
+		}
+		if took := time.Since(began); took > readRuleFloor {
+			m.fail(index, 3, "the durable acknowledged every message through stream sequence %d %s after a take-over once INFRA caught up, want within %s", last, took, readRuleFloor)
 		}
 	}
 	mostHandBacks := 0
@@ -928,10 +928,14 @@ func (m *readRuleModel) awaitCaughtUp(index int) {
 	d, s := m.setting, m.setting.store
 	nexts := 0
 	for {
+		began := time.Now()
 		if m.rig.runUntil(func() bool {
 			c := cursorOf(m.t, m.rig.database, "INFRA")
 			return c.stateID != nil && *c.stateID == s.id && c.lastSeq != nil && *c.lastSeq == int64(s.seq)
-		}, readRuleCatchUp, readRuleCatchUp) {
+		}, readRuleCatchUp) {
+			if took := time.Since(began); took > readRuleCatchUp {
+				m.fail(index, 2, "INFRA's cursor reached %s's store %s at %d after %s, want within %s", d.name, s.name, s.seq, took, readRuleCatchUp)
+			}
 			want, _ := json.Marshal(s.phase)
 			if got := currentValues(m.t, m.rig.database, "INFRA")["INFRA-1/phase"]; got != string(want) {
 				m.fail(index, 1, "INFRA's cursor reached %s's store %s at %d, and INFRA-1's phase is %s, want %s, the daemon's latest", d.name, s.name, s.seq, got, want)

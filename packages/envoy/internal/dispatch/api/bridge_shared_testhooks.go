@@ -151,6 +151,8 @@ type MessageRelayFieldsForTest struct {
 
 var MountRowForTest = mountRow
 
+var MountedPolicyForTest = mountedPolicy
+
 var MustV2DecoderForTest = mustV2Decoder
 
 func NewCommentRelayForTest(f CommentRelayFieldsForTest) *conversations.CommentRelay {
@@ -184,7 +186,7 @@ func NewPlannedStepForTest(f PlannedStepFieldsForTest) *plannedStep {
 }
 
 func NewServerForTest(f core.ServerFieldsForTest) *server {
-	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, Lifetime: f.Lifetime, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
+	return &server{Server: &core.Server{BroadcastResolveBudget: f.BroadcastResolveBudget, DeploysRefusal: f.DeploysRefusal, Deps: f.Deps, Lifetime: f.Lifetime, ServerQuestionsState: core.ServerQuestionsState{QuestionMapSeal: f.ServerQuestionsState.QuestionMapSeal}, ServerSearchState: core.ServerSearchState{CutStatementBound: f.ServerSearchState.CutStatementBound, SearchBound: f.ServerSearchState.SearchBound, SearchCutKeywordBudget: f.ServerSearchState.SearchCutKeywordBudget, SearchFallbackBudget: f.ServerSearchState.SearchFallbackBudget}, Telemetry: f.Telemetry}}
 }
 
 func NewSuggestionScheduleForTest(f SuggestionScheduleFieldsForTest) *suggestionSchedule {
@@ -224,7 +226,11 @@ var RegisterWithForTest = registerWith
 
 const RoomReadIntervalForTest = roomReadInterval
 
+const DefaultSocketCheckBoundForTest = defaultSocketCheckBound
+
 var RouteContextForTest = routeContext
+
+var RouteFactsOfForTest = routeFactsOf
 
 func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v.applies }
 
@@ -488,7 +494,7 @@ var ServerReadPrioritiesForTest = func(apiMoveServer *server, arg0 apiMoveContex
 	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadPriorities(arg0, arg1, arg2)
 }
 
-func ServerReadWorkersForTest(v *server) **duty.Work { return &v.ReadWorkers }
+func ServerReadWorkersForTest(v *server) *duty.Work { return &v.ReadWorkers }
 
 func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receiving }
 

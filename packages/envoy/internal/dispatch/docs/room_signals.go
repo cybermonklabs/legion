@@ -22,14 +22,9 @@ type RoomSignals struct {
 // commit has returned. It never blocks.
 func (s *Service) PublishRoomSignals(sent RoomSignals) {
 	for _, signal := range sent.signals {
-		switch signal.Change {
-		case roombus.ChangeHead:
-			countRoomSyncSends(s.metered.syncSends, documentHeadChannel, 1)
-			countRoomSyncSends(s.metered.syncSends, documentChangedChannel, 1)
-		case roombus.ChangeRemoved, roombus.ChangeRetired:
-			countRoomSyncSends(s.metered.syncSends, documentRemovedChannel, 1)
-		}
-		if signal.Change != roombus.ChangeHead {
+		if signal.Change == roombus.ChangeHead {
+			s.headCommitted(signal.Room, signal.Generation, int64(signal.Head))
+		} else {
 			s.Signalled(context.Background(), signal)
 		}
 		s.roomBus.PublishSignal(signal)
@@ -66,21 +61,16 @@ func headSignal(room string, generation, head int64) roombus.Signal {
 }
 
 func (p *PgVersioned) publishDocumentHead(room string, generation, head int64) {
-	p.countDocumentChange()
+	if p.headCommitted != nil {
+		p.headCommitted(room, generation, head)
+	}
 	p.roomBus.PublishSignal(headSignal(room, generation, head))
 }
 
 func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) (RoomSignals, error) {
-	if err := writeExec(ctx, tx, writeRoomStateWhat+" and announce the document's removal",
-		announceDocumentRemovedStatement, artifactID, artifactID); err != nil {
+	if err := writeExec(ctx, tx, writeRoomStateWhat+" of the removed document",
+		announceDocumentRemovedStatement, artifactID); err != nil {
 		return RoomSignals{}, err
 	}
 	return handRoomSignals(ctx, tx, roombus.Signal{Room: artifactID, Change: roombus.ChangeRemoved}), nil
-}
-
-func announceDocumentRetired(ctx context.Context, tx pgx.Tx, artifactID string) (RoomSignals, error) {
-	if err := writeExec(ctx, tx, "announce the document's retirement", announceDocumentRetiredStatement, artifactID); err != nil {
-		return RoomSignals{}, err
-	}
-	return handRoomSignals(ctx, tx, roombus.Signal{Room: artifactID, Change: roombus.ChangeRetired}), nil
 }

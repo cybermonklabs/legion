@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/poolguard"
@@ -42,7 +43,7 @@ type checkFacts interface {
 	MergedRow(ctx context.Context, repo string, number int) (delivery.MergedPullRequest, bool, error)
 	ContainingMerges(ctx context.Context, issue, repo string) ([]workflowstore.ContainingMerge, error)
 	Uncontained(ctx context.Context, repo string, pulls []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, error)
-	Holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer
+	Holds(ctx context.Context, repo, commit, merge string) holdRead
 	DefaultBranch(ctx context.Context, repo string) (string, delivery.RepositoryRead)
 	CISource(ctx context.Context, proved []provedCI) ciSource
 	AnnotateWords(context.Context, *displaymodel.CheckBlock) error
@@ -397,7 +398,7 @@ func (f *liveFacts) fillOnBranch(ctx context.Context, repo, branch, sha string) 
 	key := [3]string{strings.ToLower(repo), branch, sha}
 	answer, asked, observed := s.Branches.StoreCommitOnBranch(
 		ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), f.answers,
-		f.branchCarry(ctx), repo, branch, sha, s.ResultsNow(), request.branches[key])
+		f.branchCarry(ctx), repo, branch, sha, s.ResultsNow(), request.branches[key], f.readOnly)
 	if asked != nil && ctx.Err() == nil {
 		keepAnswer(&request.branches, key, asked)
 	}
@@ -771,17 +772,20 @@ func (f *liveFacts) Uncontained(ctx context.Context, repo string, pulls []delive
 	return kept, err
 }
 
-func (f *liveFacts) Holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {
+func (f *liveFacts) Holds(ctx context.Context, repo, commit, merge string) holdRead {
 	request := f.requestOf(ctx)
 	key := [3]string{strings.ToLower(repo), commit, merge}
 	s := f.server
-	if answer, held := request.holds[key]; held {
-		if answer != delivery.HoldUnknown {
-			return answer
+	if read, held := request.holds[key]; held {
+		if read.answer != delivery.HoldUnknown {
+			return read
 		}
 		stored, err := delivery.StoredCommitHold(ctx, s.Deps.Store.Pool, repo, commit, merge)
 		f.unread(ctx, commitHoldFact, err, "repo", key[0], "commit", commit, "merge", merge)
-		return stored
+		if stored != delivery.HoldUnknown || err != nil {
+			return holdRead{answer: stored}
+		}
+		return read
 	}
 	answer, stored, before, err := s.Branches.CommitHolds(ctx, s.Deps.Store.Pool, s.Deps.ResultsGitHubForAPI(), repo, commit, merge, s.ResultsNow(), f.readOnly)
 	f.unread(ctx, commitHoldFact, err, "repo", key[0], "commit", commit, "merge", merge)
@@ -789,7 +793,7 @@ func (f *liveFacts) Holds(ctx context.Context, repo, commit, merge string) deliv
 	if stored {
 		f.requestOf(ctx).storedShared = true
 	}
-	return keepAnswer(&request.holds, key, answer)
+	return keepAnswer(&request.holds, key, holdRead{answer: answer, noReader: errors.Is(err, githubapp.ErrNoAppKey)})
 }
 
 func (f *liveFacts) DefaultBranch(ctx context.Context, repo string) (string, delivery.RepositoryRead) {
@@ -1218,7 +1222,7 @@ func (f *liveFacts) headStoredAt(ctx context.Context, repo, sha, issueKey string
 }
 
 type closeCopies struct {
-	holds      map[[3]string]delivery.HoldAnswer
+	holds      map[[3]string]holdRead
 	branches   map[[3]string]delivery.BranchAnswer
 	defaults   map[string]defaultBranchAnswer
 	deploys    map[string]currentDeploysAnswer

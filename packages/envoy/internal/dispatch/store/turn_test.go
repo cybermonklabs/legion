@@ -237,7 +237,7 @@ func backendsAtAnAdvisoryLock(t *testing.T, database *Store, name string) int {
 	t.Helper()
 	var waiting int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-		where application_name = $1 and wait_event_type = 'Lock' and wait_event = 'advisory'`, name).Scan(&waiting); err != nil {
+		where datname = current_database() and application_name = $1 and wait_event_type = 'Lock' and wait_event = 'advisory'`, name).Scan(&waiting); err != nil {
 		t.Fatalf("count the backends at a lock: %v", err)
 	}
 	return waiting
@@ -643,20 +643,22 @@ func TestTheLimitCountsOverEveryLockAndTransactionOfARequest(t *testing.T) {
 func TestTheRequestPastTheQueuesLengthIsRefusedAndABackgroundWriterIsNot(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
-	process := newTurnProcess(t, database, "turn-full", refusingTurnLimits)
+	limits := refusingTurnLimits
+	limits.Wait = time.Minute
+	process := newTurnProcess(t, database, "turn-full", limits)
 	holder := process.begin(turnRequestContext(t), "the holder", issues[0])
 	var writers []<-chan turnWriteResult
-	for index := range refusingTurnLimits.Requests {
+	for index := range limits.Requests {
 		writers = append(writers, process.start(turnRequestContext(t), fmt.Sprintf("writer %d", index), lockEach(issues[0])))
 	}
-	process.awaitCounts("as many requests as may wait", turnCounts{inMemory: refusingTurnLimits.Requests, working: 1})
+	process.awaitCounts("as many requests as may wait", turnCounts{inMemory: limits.Requests, working: 1})
 	got := testwait.Receive(t, "one more request to be refused", process.start(turnRequestContext(t), "one more request", lockEach(issues[0])))
 	var refusal *TurnRefusedError
 	if !errors.As(got.err, &refusal) || !refusal.Full || refusal.Owner != issues[0] {
 		t.Fatalf("one more request got %v, want a refusal for a full queue that names %s", got.err, issues[0].Key)
 	}
 	writers = append(writers, process.start(turnBackground(t), "a background writer", lockEach(issues[0])))
-	process.awaitCounts("the background writer behind them", turnCounts{inMemory: refusingTurnLimits.Requests + 1, working: 1})
+	process.awaitCounts("the background writer behind them", turnCounts{inMemory: limits.Requests + 1, working: 1})
 	requireTurnCommit(t, holder)
 	commitEach(t, process, writers)
 	process.requireNobodyLeft()

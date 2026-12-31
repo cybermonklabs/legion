@@ -885,6 +885,38 @@ func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 	})
 }
 
+func TestAnAnswerKeptForARepeatedReadIsConfirmed(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*testing.T, *mergedFamily){
+		"its commit left the branch": func(t *testing.T, f *mergedFamily) { f.takeOffBranch(t, f.passes[0]) },
+		"its repository's default branch is not read any more": func(t *testing.T, f *mergedFamily) {
+			f.forgetDefaultBranch(t, apitest.CloseCheckRepo)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newMergedFamily(t, "abc")
+			issue := f.issues[0]
+			ctx := core.WithCloseRequest(t.Context(), issue)
+			var repeated *core.CloseCheckRead
+			for range 2 {
+				read, err := f.served.ReadCloseChecks(ctx, issue, nil, func(context.Context) error { return nil })
+				if err != nil {
+					t.Fatalf("read the checks of %s: %v", issue, err)
+				}
+				repeated = read
+			}
+			if err := f.confirm(t, issue, repeated); err != nil {
+				t.Fatalf("the repeated read, before the answer changes: %v", err)
+			}
+			change(t, f)
+			if err := f.confirm(t, issue, repeated); !errors.Is(err, core.ErrStaleCloseChecks) {
+				t.Errorf("the repeated read, whose kept answer changed: %v, want %v", err, core.ErrStaleCloseChecks)
+			}
+		})
+	}
+}
+
 func closeAcrossAChangedStoredBranchAnswer(t *testing.T, throughState bool) {
 	t.Helper()
 	const merge = "1111111111111111111111111111111111111111"

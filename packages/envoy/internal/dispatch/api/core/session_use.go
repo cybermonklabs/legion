@@ -10,7 +10,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -20,20 +21,24 @@ import (
 )
 
 const (
-	sessionUseTimeout = time.Second
-	sessionUseBegin   = `begin isolation level read committed; set local lock_timeout = '200ms'`
-	sessionTieRetry   = `select set_config('lock_timeout', ceil(extract(epoch from current_setting('transaction_timeout')::interval) * 800)::text, true)
+	sessionUseTimeout  = time.Second
+	sessionUseSettings = `set local lock_timeout = '200ms'`
+	sessionTieRetry    = `select set_config('lock_timeout', ceil(extract(epoch from current_setting('transaction_timeout')::interval) * 800)::text, true)
 		where current_setting('lock_timeout')::interval not between interval '1 ms' and current_setting('transaction_timeout')::interval * 0.8`
 )
 
 type missedRecord struct{ what, reason string }
 
 func heldToOneProject(caller ciphertoken.Caller) bool {
-	return (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
+	return (caller.ProjectScope == cipheroauth.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
+}
+
+func lostEveryProject(caller ciphertoken.Caller) bool {
+	return len(caller.Projects) == 0 && len(caller.RefusedProjects()) > 0
 }
 
 func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Caller) error {
-	use := store.SessionUse{Session: caller.Session, Person: caller.Person, Projects: caller.Projects, Broker: true}
+	use := store.SessionUse{Session: caller.Session, Person: caller.Person, Projects: caller.Projects, Lost: lostEveryProject(caller), Broker: true}
 	if heldToOneProject(caller) {
 		use.Project = caller.Projects[0]
 	}
@@ -49,7 +54,7 @@ func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, ses
 		use.Person = model.CanonicalLogin(*caller.Owner)
 	}
 	if caller.Credential != nil {
-		use.Projects = caller.Credential.Projects
+		use.Projects, use.Lost = caller.Credential.Projects, caller.Credential.LostProjects
 	}
 	return s.recordSessionUse(ctx, use)
 }
@@ -106,7 +111,7 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) err
 	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.recorded(use) {
 		return nil
 	}
-	ctx = store.WithSystemWork(store.WithoutBeforeCommit(asof.WithoutCut(ctx)))
+	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
 	settled, err := s.writeSessionUseBriefly(ctx, use)
 	if err != nil {
 		if s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) {
@@ -148,7 +153,7 @@ func (s *Server) mayGoUnrecorded(ctx context.Context, q store.Queryer, use store
 func (s *Server) writeSessionUseBriefly(ctx context.Context, use store.SessionUse) (bool, error) {
 	ctx, cancel := s.Clock().WithTimeout(ctx, sessionUseTimeout)
 	defer cancel()
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: sessionUseBegin})
+	tx, err := s.Deps.Store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, sessionUseSettings)
 	if err != nil {
 		return false, err
 	}
@@ -191,14 +196,14 @@ func (s *Server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.Sessi
 }
 
 func (s *Server) tieSession(ctx context.Context, pool *store.Pool, session, person string) error {
-	ctx = store.WithoutBeforeCommit(asof.WithoutCut(ctx))
-	err := writeSessionTie(ctx, pool, pgx.TxOptions{BeginQuery: sessionUseBegin}, session, person)
+	ctx = store.AsideFromRequest(asof.WithoutCut(ctx))
+	err := writeSessionTie(ctx, pool, sessionUseSettings, session, person)
 	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		return err
 	}
 	ctx, cancel := BoundedTransaction(ctx)
 	defer cancel()
-	err = writeSessionTie(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, session, person)
+	err = writeSessionTie(ctx, pool, "", session, person)
 	if stoppedBeforeCommit(ctx, err) {
 		return Errorf(apicode.TransactionTimeout,
 			"the session's person could not be recorded within %s, so the request was not applied; retry the request",
@@ -207,8 +212,8 @@ func (s *Server) tieSession(ctx context.Context, pool *store.Pool, session, pers
 	return err
 }
 
-func writeSessionTie(ctx context.Context, pool *store.Pool, options pgx.TxOptions, session, person string) error {
-	tx, err := pool.BeginTx(ctx, options)
+func writeSessionTie(ctx context.Context, pool *store.Pool, settings, session, person string) error {
+	tx, err := pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, settings)
 	if err != nil {
 		return err
 	}
@@ -237,7 +242,7 @@ func (records *sessionRecords) recorded(use store.SessionUse) bool {
 	records.order.MoveToFront(element)
 	last := element.Value.(*sessionRecord).use
 	return last.Session == use.Session && last.Person == use.Person && last.Project == use.Project &&
-		last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects)
+		last.Lost == use.Lost && last.Broker == use.Broker && slices.Equal(last.Projects, use.Projects)
 }
 
 func (records *sessionRecords) miss(what, reason string) int {

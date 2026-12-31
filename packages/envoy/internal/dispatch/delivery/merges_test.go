@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -344,8 +345,17 @@ func TestACommitHoldsAMergeIsReadOnceAndKeptForGood(t *testing.T) {
 	if got, stored, observed, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", before, merge, later, false); got != DoesNotHold || stored || observed != DoesNotHold {
 		t.Fatalf("CommitHolds(%s) a day later = %v, stored %t, before %v; want DoesNotHold read from storage", before, got, stored, observed)
 	}
-	if got, stored, observed, _ := branches.CommitHolds(ctx, pool, client, "acme/widgets", unread, merge, later, false); got != HoldUnknown || stored || observed != HoldUnknown {
-		t.Fatalf("CommitHolds(%s) again = %v, stored %t, before %v; want HoldUnknown, stored nowhere", unread, got, stored, observed)
+	if got, stored, observed, err := branches.CommitHolds(ctx, pool, client, "acme/widgets", unread, merge, later, false); got != HoldUnknown || stored || observed != HoldUnknown || err == nil {
+		t.Fatalf("CommitHolds(%s) again = %v, stored %t, before %v, %v; want HoldUnknown, stored nowhere, and the read's error", unread, got, stored, observed, err)
+	}
+	if got, _, _, err := branches.CommitHolds(ctx, pool, nil, "acme/widgets", unread, merge, later, false); got != HoldUnknown || !errors.Is(err, githubapp.ErrNoAppKey) {
+		t.Fatalf("CommitHolds(%s) with no reader = %v, %v; want HoldUnknown and %v", unread, got, err, githubapp.ErrNoAppKey)
+	}
+	failed, cancel := context.WithCancel(ctx)
+	cancel()
+	if got, _, _, err := branches.CommitHolds(failed, pool, nil, "acme/widgets", unread, merge, later, false); got != HoldUnknown ||
+		!errors.Is(err, context.Canceled) || errors.Is(err, githubapp.ErrNoAppKey) {
+		t.Fatalf("CommitHolds(%s) with a failed store read and no reader = %v, %v; want HoldUnknown and the store read's error", unread, got, err)
 	}
 	for commit, want := range map[string]int32{after: 1, before: 1, unread: 2} {
 		if got := reads[commit].Load(); got != want {

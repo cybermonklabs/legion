@@ -18,6 +18,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 
 	"github.com/sjawhar/envoy/githubrate"
 
@@ -79,9 +80,10 @@ type ResultsView struct {
 	Standing      bool   `json:"-" dispatch:"private"`
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
+	QueueWriters  bool   `json:"-" dispatch:"private"`
+	EveryResult   bool   `json:"-" dispatch:"private"`
 	closeChecks   bool
 	selected      *closeCheckInputs
-	QueueWriters  bool `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
@@ -136,7 +138,11 @@ func (s *Server) discoverIssueChecks(
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
-	recorded, err := LoadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID)
+	narrowed, selected := view.Standing || view.Check != "", CheckResultSelect
+	if narrowed {
+		selected = checkResultSelectWithoutObserved
+	}
+	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, selected)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
@@ -157,6 +163,7 @@ func (s *Server) discoverIssueChecks(
 		checks[index].Results = results
 	}
 	var reader *ComparisonReader
+	compared := make([]comparison, len(checks))
 	if !atCut {
 		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
@@ -188,11 +195,16 @@ func (s *Server) discoverIssueChecks(
 		if finishLearning != nil {
 			finishLearning()
 		}
-		if ciDerived, err := decideLearnedChecks(ctx, reader, issueKey, checks, gate); err != nil {
-			if !ciDerived {
+		if compared, err = decideLearnedChecks(ctx, reader, issueKey, checks, gate); err != nil {
+			if compared == nil {
 				return IssueCheckResults{}, nil, err
 			}
 			return IssueCheckResults{}, reader, err
+		}
+	}
+	if !view.EveryResult {
+		for index := range checks {
+			withholdUnseenResults(ctx, &checks[index], compared[index])
 		}
 	}
 	if view.Check != "" {
@@ -218,6 +230,14 @@ func (s *Server) discoverIssueChecks(
 			check.ComparedWith = check.ComparedWith[:0]
 			check.PassStands.Subjects = nil
 		}
+	}
+	if narrowed {
+		if err := loadObserved(ctx, s.Deps.Store.Pool, checks); err != nil {
+			return IssueCheckResults{}, reader, err
+		}
+	}
+	for index := range checks {
+		check := &checks[index]
 		for i := range check.Results {
 			trees.Text(&check.Results[i].ObservedTree, check.Results[i].Observed)
 		}
@@ -240,23 +260,26 @@ func ValidResultRunBranch(branch string) bool {
 	return branch != "" && branch != "HEAD" && !commitid.Valid(branch) && !strings.ContainsFunc(branch, unicode.IsSpace)
 }
 
-func DecideChecks(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) (ciDerived bool, err error) {
+// DecideChecks learns what checks need and answers each of them with reader. The comparisons are nil where
+// the CI results of a head could not be derived, so no check was answered.
+func DecideChecks(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) ([]comparison, error) {
 	reader.learn(ctx, checks)
 	return decideLearnedChecks(ctx, reader, issueKey, checks, gate)
 }
 
-func decideLearnedChecks(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) (ciDerived bool, err error) {
+func decideLearnedChecks(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) ([]comparison, error) {
 	headCI, err := deriveCIResults(ctx, reader, issueKey, checks, gate)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	reader.headCI = headCI
+	compared := make([]comparison, len(checks))
 	for index := range checks {
-		if err := reader.answer(ctx, &checks[index]); err != nil {
-			return true, err
+		if compared[index], err = reader.answer(ctx, &checks[index]); err != nil {
+			return compared, err
 		}
 	}
-	return true, nil
+	return compared, nil
 }
 
 func keepStandingResults(check *displaymodel.CheckBlock) {
@@ -516,7 +539,7 @@ func lineWordsFor(keys []string, origins text.Origins) LineWords {
 		quoted[index] = regexp.QuoteMeta(key)
 	}
 	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-` + text.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
+		`)-` + keyshape.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
 	return words
 }
 
@@ -613,7 +636,7 @@ func SessionOf(actor model.Actor) string {
 }
 
 func (s *Server) ReadIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader) (IssueCheckResults, *ComparisonReader, error) {
-	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, ResultsView{})
+	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, ResultsView{EveryResult: true})
 }
 
 func (s *Server) RequireIssueExists(ctx context.Context, key string) error {
