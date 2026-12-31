@@ -22,6 +22,8 @@ var columnWords = map[string]*regexp.Regexp{
 	"waiting_on_person": regexp.MustCompile(`(?i)\b(?:waits?|waiting) (?:on|for)\b`),
 }
 
+var groupWord = regexp.MustCompile(`(?i)\b(?:by|per|each|every) (?:the |its |their )?$`)
+
 func inNamedOrder(words string, columns []string) []string {
 	type named struct {
 		column string
@@ -30,12 +32,12 @@ func inNamedOrder(words string, columns []string) []string {
 	var found []named
 	for _, column := range columns {
 		if pattern, held := columnWords[column]; held {
-			if at := pattern.FindStringIndex(words); at != nil {
+			if at := pattern.FindStringIndex(words); at != nil && !groupWord.MatchString(words[:at[0]]) {
 				found = append(found, named{column, at[0]})
 			}
 		}
 	}
-	if len(found) == 0 {
+	if len(found) < 2 {
 		return columns
 	}
 	slices.SortStableFunc(found, func(x, y named) int { return x.at - y.at })
