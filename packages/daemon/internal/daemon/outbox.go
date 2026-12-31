@@ -3973,7 +3973,7 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
 		return nil
 	}
 	still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{Tree: payload.Tree, Reason: payload.Reason,
-		CutsTurn: payload.CutsTurn, Release: payload.Release})
+		Release: payload.Release})
 	if err != nil {
 		return err
 	}
