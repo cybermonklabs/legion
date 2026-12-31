@@ -598,9 +598,13 @@ func (l *taskCopiesLive) receiveRecovery(previous composedWorker, replacement co
 		case shimwire.GetState:
 			stream.answerState(frame.ID, false)
 		case shimwire.Prompt:
-			if frame.TaskLaunch != nil || !strings.HasPrefix(frame.DeliveryID, "relaunch:") ||
-				!strings.Contains(frame.Message, `the process died: "gone"`) {
-				l.t.Fatalf("D's replacement under launch %+v was not first told that its process died: %+v", bound.TaskLaunch, frame)
+			prior := bound.TaskLaunch
+			prior.Launch = previous.start.Launch
+			ended, err := st.ReadTaskLaunch(ctx, prior, bound.TeamRun)
+			if frame.TaskLaunch != nil || !strings.HasPrefix(frame.DeliveryID, "relaunch:") || frame.Message == "" ||
+				err != nil || ended.EndedAt == nil || ended.ProcessGeneration != previous.start.Generation {
+				l.t.Fatalf("D's replacement under launch %+v was not first sent a relaunch notice after launch %d's process ended: %+v; launch %d %+v (%v)",
+					bound.TaskLaunch, previous.start.Launch, frame, previous.start.Launch, ended, err)
 			}
 			stream.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
 			stream.send(shimwire.AgentStart{DeliveryID: frame.DeliveryID})

@@ -2,9 +2,11 @@
 // (packages/daemon/internal/daemon/owner_steps_client_live_test.go), which
 // scripts/e2e/owner-steps-client.sh runs. The test passes one call in
 // OWNER_STEPS_CLIENT_REQUEST, and the driver prints one JSON line with the
-// client's answer or its refusal. It has no task stop: an owner cancels a
-// task by registering a plan version with a `cancellations` entry. The pinned
-// historical client runs its own driver from its own tree instead of this one.
+// client's answer or its refusal. It calls the client as it is: it adds no
+// credential to the client's requests and lists none of its methods. It has
+// no task stop: an owner cancels a task by registering a plan version with a
+// `cancellations` entry. The pinned historical client runs its own driver
+// from its own tree instead of this one.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
@@ -58,25 +60,9 @@ const pluginDir = resolve(import.meta.dir, "../../packages/pi-legion");
 const claim = request.claim;
 const args = request.args;
 const reader = { claimToken: String(claim.claimToken), secret: String(claim.secret) };
-const presenting: typeof fetch = Object.assign(
-  (input: RequestInfo | URL, init?: RequestInit) => {
-    const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
-    const headers = new Headers(init?.headers);
-    const stateRead =
-      path === "/legion/v1/state" || /^\/legion\/v1\/issues\/[^/]+\/record$/.test(path);
-    if (stateRead && args.bare !== true && !headers.has("Authorization")) {
-      headers.set("Authorization", `Bearer ${reader.secret}`);
-      headers.set("Legion-Claim", reader.claimToken);
-    }
-    return fetch(input, { ...init, headers });
-  },
-  { preconnect: fetch.preconnect }
-);
 const client = createLegionDaemonClient(request.daemon, {
   pluginContract: daemonContract(manifest, pluginDir),
-  fetch: presenting,
 });
-const methods = Object.keys(client).sort();
 const told: unknown[] = [];
 
 const log = {
@@ -245,7 +231,7 @@ function refusalOf(message: string): { status: number | null; code: string | nul
 
 try {
   const answer = await call();
-  console.log(JSON.stringify({ ok: true, answer: answer ?? null, methods, told }));
+  console.log(JSON.stringify({ ok: true, answer: answer ?? null, told }));
 } catch (error) {
   const e = error as {
     name?: string;
@@ -262,7 +248,6 @@ try {
       status: e?.status ?? named.status,
       code: e?.code ?? named.code,
       message,
-      methods,
       told,
     })
   );

@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/hosttool"
 
@@ -102,6 +103,9 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		plan = l.document("plan.md", clientPlanOf(planned))
 		outcome := l.client(l.worker(claim.RoleArchitect), "register_plan", map[string]any{"issue": planned, "artifactId": plan, "version": 2}, clientCall{})
 		l.note("register_plan of version 2, which Dispatch does not hold, with the architect's grant: %s", outcome)
+		if err := refused(outcome, http.StatusConflict, "VERSION_NOT_IN_DISPATCH"); err != nil || !strings.Contains(outcome.Message, "at version 1, not 2") {
+			t.Fatalf("register_plan of version 2 before Dispatch holds it %s (%v), want 409 VERSION_NOT_IN_DISPATCH naming Dispatch's version 1", outcome, err)
+		}
 		if err := planTaken(outcome, 1, "a", "t"); err == nil {
 			t.Fatalf("control: the check of register_plan passed on %s", outcome)
 		} else {
@@ -145,8 +149,14 @@ func TestOwnerStepsClientLive(t *testing.T) {
 		if err := json.Unmarshal(read.Issue, &named); err != nil || named.Workers["implementer"].Claim.Session != implementer.worker.session {
 			t.Fatalf("the implementer's state read names the implementer session %+v (%v), want %s", named.Workers, err, implementer.worker.session)
 		}
-		l.note("after registration, Dispatch launched a's attempt %s (launch %d) to the implementer's own session %s in claim %s, holds t unstarted, and the implementer's own state read through the current client answered %s",
-			implementer.start.Run, implementer.start.Launch, implementer.worker.session, implementer.worker.token, state)
+		// Control: the daemon refuses a state read that presents no claim credential, so the read
+		// above was served on the credential the client itself sent.
+		status, body := l.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+		if status != http.StatusForbidden {
+			t.Fatalf("control: the daemon answered a state read with no claim credential HTTP %d %s, want 403", status, body)
+		}
+		l.note("after registration, Dispatch launched a's attempt %s (launch %d) to the implementer's own session %s in claim %s, holds t unstarted, and the implementer's own state read through the current client answered %s; control: a state read with no claim credential answered HTTP %d",
+			implementer.start.Run, implementer.start.Launch, implementer.worker.session, implementer.worker.token, state, status)
 	})
 
 	l.check("control-client-wrong-owner-refused", func() {
@@ -540,13 +550,49 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 		if fresh.OK || (fresh.Code != "RUN_REPORT_CONFLICT" && !strings.Contains(fresh.Message, "RUN_REPORT_CONFLICT")) || !strings.Contains(fresh.Message, held) {
 			t.Fatalf("the %s tool's changed report from an empty report store %s, want Dispatch's refusal RUN_REPORT_CONFLICT %q", host, fresh, held)
 		}
+		// The hosts format the refusal differently, so read the answer Dispatch itself kept for the
+		// refused report: its status, code and reason, and the session that sent it.
+		want := fmt.Sprintf("%d RUN_REPORT_CONFLICT %q by %s", http.StatusConflict, held, worker.worker.session)
+		if kept := l.reportRefusals(issue, worker.start.Run); len(kept) != 1 || kept[0] != want {
+			t.Fatalf("Dispatch kept the report refusals %q for %s run %s, want only %q", kept, issue, worker.start.Run, want)
+		}
 		attempt = attestationAttempt(t, readTypedPlan(t, l.reads, issue), worker.start.Run)
 		if attempt.Report.ID != first.ID || attempt.Report.Facts.Body != body || attempt.Report.Facts.Body == changed {
 			t.Fatalf("after the refused report Dispatch holds %+v; want the first receipt %s and its report alone", attempt.Report, first.ID)
 		}
 		worker.worker.endTurn()
-		l.note("control: the %s tool's same completion again and with another report each answered the first receipt %s from the plugin's report store; from an empty store the changed report %s; Dispatch holds the one report the first call wrote", host, first.ID, fresh)
+		l.note("control: the %s tool's same completion again and with another report each answered the first receipt %s from the plugin's report store; from an empty store the changed report %s, and Dispatch kept the refusal %s; Dispatch holds the one report the first call wrote", host, first.ID, fresh, want)
 	})
+}
+
+// reportRefusals reads the report refusals Dispatch kept for the run (workflow_run_report_refusals),
+// each as "<status> <code> <reason, quoted> by <session>".
+func (l *ownerStepsClientLive) reportRefusals(issue, run string) []string {
+	t := l.t
+	t.Helper()
+	conn, err := pgx.Connect(t.Context(), l.dispatch.database)
+	if err != nil {
+		t.Fatalf("connect to Dispatch's database: %v", err)
+	}
+	defer conn.Close(t.Context())
+	rows, err := conn.Query(t.Context(), `select status, code, reason, submitter_session from workflow_run_report_refusals
+		where issue_key = $1 and run_id = $2::uuid order by launch, request_key`, issue, run)
+	if err != nil {
+		t.Fatalf("read Dispatch's report refusals: %v", err)
+	}
+	var kept []string
+	for rows.Next() {
+		var status int
+		var code, reason, session string
+		if err := rows.Scan(&status, &code, &reason, &session); err != nil {
+			t.Fatalf("read Dispatch's report refusals: %v", err)
+		}
+		kept = append(kept, fmt.Sprintf("%d %s %q by %s", status, code, reason, session))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read Dispatch's report refusals: %v", err)
+	}
+	return kept
 }
 
 func (l *ownerStepsClientLive) olderClient() {
