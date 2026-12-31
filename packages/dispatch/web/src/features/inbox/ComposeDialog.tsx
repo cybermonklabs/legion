@@ -573,15 +573,6 @@ export function ComposeDialog({
           delivery={delivery}
           fieldRef={composition.field}
           held={out !== null}
-          issuePicker={
-            <AgentIssuePicker
-              box={broadcastBox}
-              issueKey={issueKey}
-              onPick={pickIssue}
-              sending={out !== null}
-              sendingNow={sendingNow}
-            />
-          }
           mode={
             commentOwner === undefined || preparedComment === undefined
               ? {
@@ -604,7 +595,15 @@ export function ComposeDialog({
           onDelivery={composition.setDelivery}
           onDeselect={(sessionId) => changeRecipients(recipients.filter((id) => id !== sessionId))}
           selected={selected}
-        />
+        >
+          <AgentIssuePicker
+            box={broadcastBox}
+            issueKey={issueKey}
+            onPick={pickIssue}
+            sending={out !== null}
+            sendingNow={sendingNow}
+          />
+        </BroadcastComposer>
         {outWrite?.status === "late" ? (
           <div className="flex flex-wrap items-center gap-3">
             <p className={`text-sm ${textMutedOnSurface}`} role="status">
