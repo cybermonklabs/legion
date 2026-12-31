@@ -887,6 +887,8 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   expect(changed?.scopes, "the scopes Dispatch lists for Eight days left").toEqual(["person"]);
   expect(changed?.expires_at).toBe(tokens.eightDays.expires_at);
 
+  // New token derives its expiry from the browser clock, while the server timestamps the mint.
+  await page.clock.setSystemTime(Date.now());
   const newToken = await openNewToken(page);
   await newToken.getByText("30 days", { exact: true }).click();
   await expect(newToken.getByRole("radio", { name: "30 days" })).toBeChecked();
