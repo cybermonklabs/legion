@@ -894,3 +894,42 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_line_said",
+    size = "small",
+    srcs = ["tests/envoy-channel-server.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'a Codex status line that waits behind a notice'"],
+    env = {"LEGION_CONTROL": "line_said"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_line_of",
+    size = "small",
+    srcs = ["tests/codex-new-thread.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=15000", "-t", "'hears again, itself'"],
+    env = {"LEGION_CONTROL": "line_of"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_quote_repeat",
+    size = "small",
+    srcs = ["tests/codex-pod-session.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=15000", "-t", "'a message that quotes what'"],
+    env = {"LEGION_CONTROL": "quote_repeat"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)

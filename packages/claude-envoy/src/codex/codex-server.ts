@@ -2205,7 +2205,7 @@ function startCodexThreadRuntime(
         deliver(
           item,
           marker === undefined ? undefined : key,
-          podSession === undefined ? session : undefined,
+          process.env["LEGION_CONTROL"] !== "line_of" && podSession === undefined ? session : undefined,
         ),
       )
       const started = await startChannelSession({

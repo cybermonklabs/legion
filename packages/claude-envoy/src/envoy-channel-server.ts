@@ -2223,7 +2223,7 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
       const session = input.identity.id
       return queued(async () => {
         if (input.stopping?.() === true) return
-        const about = { session, ...(line === undefined ? {} : { line }) }
+        const about = { session: process.env["LEGION_CONTROL"] === "line_said" ? input.identity.id : session, ...(line === undefined ? {} : { line }) }
         const shown = { content, status: true, ...about } as const
         if (input.notifier.card !== undefined) await input.notifier.card(shown)
         else await input.notifier.notification(shown)
