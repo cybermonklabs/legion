@@ -44,6 +44,7 @@ import {
 } from "./filters";
 import { blankPlaces, withFontlessPage } from "./fontless";
 import { nextFrames } from "./frames";
+import { untilRoutesSeeRequests } from "./held-press";
 import { firstWordPlace, openCardMore } from "./inbox-pane";
 import {
   asSession,
@@ -1943,6 +1944,57 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
         .poll(() => rowKeys(page), `the rows after Back at ${width} px`)
         .toEqual(agentKeys);
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it waits out the retries of a refused read, and the dwell that marks a thread read.
+test("a reply that a thread's failed read leaves out is not marked read, and when a later reply reads the thread again the focus on the Retry goes to the first comment @webkit @firefox", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const root = await createComment(issue.key, { body: "Mirror 1 caught up after the restart." });
+  const reply = (body: string) =>
+    createComment(issue.key, { body, reply_to: root.id }, asSession());
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const marks: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "PUT" && request.url().endsWith(`/me/threads/${root.id}/read`)) {
+        marks.push(request.postDataJSON().read_through);
+      }
+    });
+    await page.goto(threadsAt(issue.key, root.id));
+    const first = pane(page).locator(`[data-inbox-thread-turn="${root.id}"]`);
+    await expect(first).toBeVisible();
+
+    const read = (url: URL) => url.pathname === `/api/v1/comments/${root.id}`;
+    await page.route(read, (route) =>
+      route.fulfill({ json: { error: "unavailable" }, status: 503 })
+    );
+    await untilRoutesSeeRequests(page);
+    await reply("Mirror 2 is still behind.");
+    const retry = pane(page).getByRole("button", {
+      exact: true,
+      name: "Retry loading this thread",
+    });
+    await expect(retry).toHaveText("Retry");
+    await retry.focus();
+    await expect(retry).toBeFocused();
+    await page.waitForTimeout(DWELL_MS * 3);
+    await expect(pane(page).getByText("Mirror 2 is still behind.")).toHaveCount(0);
+    expect(marks, "nobody has seen the reply").toEqual([]);
+
+    await page.unroute(read);
+    const last = await reply("Mirror 2 caught up as well.");
+    await expect(pane(page).getByText("Mirror 2 caught up as well.")).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await expect(first).toBeFocused();
+    await expect.poll(() => marks).toEqual([last.created_at]);
   } finally {
     await alice.close();
   }
