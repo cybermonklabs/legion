@@ -50,6 +50,7 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
+  pressClearance,
   surfaceBg,
   textMutedOnSurface,
   textSecondaryOnCanvas,
@@ -170,7 +171,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     return (
       <QueryError
         message="Could not load the architecture."
-        onRetry={() => void tree.refetch()}
+        onRetry={() => tree.refetch()}
         retrying={tree.isFetching}
       />
     );
@@ -555,7 +556,9 @@ function SourceLine({
   const refreshing = refreshingRepo === source.repo;
   return (
     <div data-testid="architecture-source">
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11">
+      <p
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11 ${pressClearance}`}
+      >
         <span className={`font-medium ${textSecondaryOnCanvas}`}>
           {source.repo}/{source.branch}
         </span>

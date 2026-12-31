@@ -216,8 +216,8 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := core.SearchMeaningQueryArgumentsForTest(asof.WithCut(t.Context(), cut), *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: core.SearchDefaultLimitForTest,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), apitest.QueryVector(), (&apitest.FakeEmbedder{}).Identity())
+	args := searchMeaningArgumentsAtACut(t, database, cut, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: core.SearchDefaultLimitForTest,
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), true, (&apitest.FakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(core.SearchAsOfMeaningScopedQueryForTest(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
 	if err != nil {
 		t.Fatal(err)
@@ -226,10 +226,10 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args}
+	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args[:core.SearchWordsParamForTest-1]}
 	checkNearestCutClock(t, live.SQL, main.SQL, cutWalkRawCountsSQL)
 	raw := cutWalkRawCounts(t, database, cut, live)
-	cutReadsEachCase(t, database, filled, func(t *testing.T, database *store.Store, c cutReadsCase) {
+	cutReadsEachCase(t, database, func(t *testing.T, c cutReadsCase) {
 		checkNearestCutCase(t, database, c)
 		sampler := cutReadsSampler{database: database}
 		label := c.label()
@@ -730,6 +730,20 @@ func (s *cutScans) one(t *testing.T, label string) displaymodel.SearchResponse {
 	return scanned[0].response
 }
 
+func searchMeaningArgumentsAtACut(t testing.TB, database *store.Store, cut asof.Cut, parameters core.SearchParametersForTest, ranksFirst bool, identity string) []any {
+	t.Helper()
+	ctx := asof.WithCut(t.Context(), cut)
+	arguments := core.SearchMeaningQueryArgumentsForTest(ctx, parameters, apitest.QueryVector(), identity)
+	if !ranksFirst {
+		return arguments
+	}
+	var words json.RawMessage
+	if err := database.Pool.QueryRow(ctx, core.SearchAsOfWordsQueryForTest(store.TextVersions{Cut: cut.Time()}, parameters.Kinds), core.SearchAsOfWordsArgumentsForTest(parameters)...).Scan(&words); err != nil {
+		t.Fatalf("rank the texts that hold the words of %q: %v", parameters.Text, err)
+	}
+	return append(arguments, words)
+}
+
 func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, name string,
 	rawByProject map[string]map[string]map[string]int, parameters core.SearchParametersForTest) cutSearch {
 	t.Helper()
@@ -755,9 +769,9 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	if err != nil {
 		t.Fatalf("bind main's statement of %s to the cut: %v", query.Encode(), err)
 	}
-	args := core.SearchMeaningQueryArgumentsForTest(asof.WithCut(t.Context(), cut), parameters, apitest.QueryVector(), identity)
+	args := searchMeaningArgumentsAtACut(t, database, cut, parameters, core.SearchParametersRanksFirstAtACutForTest(parameters), identity)
 	search := cutSearch{name: name, query: query, pageSize: (*core.SearchParametersLimitForTest(&parameters)),
-		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args}}
+		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args[:core.SearchWordsParamForTest-1]}}
 	if _, found := rawByProject[(*core.SearchParametersProjectForTest(&parameters))]; !found {
 		rawByProject[(*core.SearchParametersProjectForTest(&parameters))] = cutWalkRawCounts(t, database, cut, search.live)
 	}
@@ -892,50 +906,12 @@ func (c cutReadsCase) label() string {
 	return fmt.Sprintf("changed=1/%d reader=%s", c.every, c.reader())
 }
 
-func cutReadsEachCase(t *testing.T, database *store.Store, filled storetest.Filled, run func(t *testing.T, database *store.Store, c cutReadsCase)) {
+func cutReadsEachCase(t *testing.T, database *store.Store, run func(t *testing.T, c cutReadsCase)) {
 	t.Helper()
-	few := cutReadsFewFilled(filled)
-	for _, every := range cutReadsChangeEveries {
-		for _, c := range cutReadsCasesOf(every) {
-			t.Run(c.Name(), func(t *testing.T) {
-				t.Parallel()
-				own := database
-				switch {
-				case c.few:
-					own = storetest.OpenFilled(t, few)
-				case c.every != 0:
-					own = storetest.OpenFilled(t, filled)
-				}
-				cutReadsCaseOwnChanges(t, own, c)
-				run(t, own, c)
-			})
-		}
-	}
-}
-
-// The reader's nodes and their triggers do not touch search_text_versions, so a case can clone
-// the nodes before applying the same changes that the serial schedule makes before writing them.
-func cutReadsCaseOwnChanges(t *testing.T, database *store.Store, c cutReadsCase) {
-	t.Helper()
-	for _, every := range cutReadsChangeEveries {
-		if every > 0 {
-			cutReadsChangeEvery(t, database, every, "")
-		}
-		if every == c.every {
-			return
-		}
-	}
-	t.Fatalf("cutReadsChangeEveries holds no %d, the change of case %s", c.every, c.Name())
-}
-
-func cutReadsFewFilled(corpus storetest.Filled) storetest.Filled {
-	return storetest.Filled{
-		Key:  corpus.Key + ", with the nodes of a reader who may see few (cutReadsFewFilled)",
-		From: &corpus,
-		Fill: func(ctx context.Context, database *store.Store) error {
-			return setCutReadsFewItems(ctx, database, true)
-		},
-	}
+	cutReadsSchedule(t, database, "", func(c cutReadsCase) bool {
+		t.Run(c.Name(), func(t *testing.T) { run(t, c) })
+		return true
+	})
 }
 
 func cutReadsSchedule(t *testing.T, database *store.Store, keepMessage string, visit func(c cutReadsCase) bool) {
@@ -985,15 +961,9 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMes
 
 func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 	t.Helper()
-	if err := setCutReadsFewItems(t.Context(), database, few); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func setCutReadsFewItems(ctx context.Context, database *store.Store, few bool) error {
 	if !few {
-		if _, err := database.Pool.Exec(ctx, `delete from graph_nodes where source_event = -7`); err != nil {
-			return fmt.Errorf("clear the reader's graph nodes: %w", err)
+		if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
+			t.Fatal(err)
 		}
 	} else {
 		for _, part := range []struct{ kind, from string }{
@@ -1003,15 +973,17 @@ func setCutReadsFewItems(ctx context.Context, database *store.Store, few bool) e
 			{"ask", "select id::text from public.asks"},
 			{"message", "select id::text from public.messages"},
 		} {
-			if _, err := database.Pool.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			if _, err := database.Pool.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 				select $1, s.id, $1, case when hashtext('visibility:' || s.id) % 10 = 0 then 'project' else 'author' end,
 				       'live', now(), '{"kind":"user","id":"carol"}'::jsonb, -7
 				  from (`+part.from+`) s on conflict (kind, id) do nothing`, part.kind); err != nil {
-				return fmt.Errorf("set the reader's %s visibility: %w", part.kind, err)
+				t.Fatal(err)
 			}
 		}
 	}
-	return testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze public.graph_nodes")
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func cutWalkLimit(kind string) int {
@@ -1415,10 +1387,32 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 	expected := slices.Clone(live.Args)
 	expected[cutArgOffset] = offset
 	for at := range expected {
+		if at == core.SearchWordsParamForTest-1 {
+			if sent, taken := cutWordsRead(t, routed.Args[at]), cutWordsRead(t, expected[at]); !slices.Equal(sent, taken) {
+				t.Errorf("%s: the route ranked the words' texts as %v, the head's statement takes %v", label, sent, taken)
+			}
+			continue
+		}
 		if !reflect.DeepEqual(routed.Args[at], expected[at]) {
 			t.Errorf("%s: the route sent $%d as %#v, the head's statement takes %#v", label, at+1, routed.Args[at], expected[at])
 		}
 	}
+}
+
+func cutWordsRead(t *testing.T, words any) []string {
+	t.Helper()
+	var held map[string][]json.RawMessage
+	if err := json.Unmarshal(words.(json.RawMessage), &held); err != nil {
+		t.Fatalf("decode the texts that hold the words: %v", err)
+	}
+	var rows []string
+	for name, group := range held {
+		for _, row := range group {
+			rows = append(rows, name+" "+string(row))
+		}
+	}
+	slices.Sort(rows)
+	return rows
 }
 
 func cutExpectedAbsent(t *testing.T, served *api.ServerForTest, cut asof.Cut, page displaymodel.SearchResponse) string {
@@ -2013,15 +2007,16 @@ func cutControlReadsExtraScan(t *testing.T, sampler cutReadsSampler, head explai
 	}
 	planted := head
 	for _, kind := range searchKindsAsked(core.SearchMeaningUnindexedKindsForTest) {
-		walk := cutWalkTest(kind)
+		window := "'" + searchMeaningArmKinds[kind] + "'"
+		walk := apitest.SearchTextsNearest + "(" + window
 		if count := strings.Count(planted.SQL, walk); count != 1 {
-			t.Fatalf("%s: the head's statement holds %d of the %s arm's walk test %q, want 1: the control has nothing to plant on", label, count, kind, walk)
+			t.Fatalf("%s: the head's statement holds %d of the %s arm's comparison %q, want 1: the control has nothing to plant on", label, count, kind, walk)
 		}
 		probe := "(" + cutReadsPlantedScan + ") >= 0"
 		if n := scans(kind); n > 1 {
 			probe = "(select sum(extra.count) from (" + strings.Repeat(cutReadsPlantedScan+" union all ", n-1) + cutReadsPlantedScan + ") extra) >= 0"
 		}
-		planted.SQL = strings.Replace(planted.SQL, walk, walk+" and "+probe, 1)
+		planted.SQL = strings.Replace(planted.SQL, walk, apitest.SearchTextsNearest+"(case when "+probe+" then "+window+" end", 1)
 	}
 	reads := sampler.armBlocks(t, planted)
 	problems := cutReadsCostProblems(t, reads, mainReads, label)
