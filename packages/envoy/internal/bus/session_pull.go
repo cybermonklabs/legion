@@ -41,6 +41,10 @@ const (
 	SessionPullDrainWait  = time.Second
 	sessionPullFlushBound = 10 * time.Second
 	sessionPullDrainPoll  = 10 * time.Millisecond
+
+	sessionPullUntakenWait     = 50 * time.Millisecond
+	sessionPullUntakenWaitMax  = time.Second
+	sessionPullUntakenReadWait = time.Second
 )
 
 var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard nothing from the server")
@@ -87,6 +91,10 @@ type SessionPull struct {
 	observer PullObserver
 	origin   PullOrigin
 	requests uint64
+
+	stands       func(context.Context) error
+	untakenSince time.Time
+	untakenWait  time.Duration
 }
 
 // PullOrigin names the relay run whose pull sends a session consumer's pull requests, as its
@@ -217,6 +225,10 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, opt
 		logger:  s.logger, heartbeat: s.pullHeartbeat,
 		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
 		observer: observer,
+		stands: func(ctx context.Context) error {
+			_, err := s.info(ctx, name)
+			return err
+		},
 	}
 	for _, option := range options {
 		option(p)
@@ -363,6 +375,22 @@ func (p *SessionPull) pull(ctx context.Context) error {
 	return nil
 }
 
+// Next hands over the consumer's next message, and sends the pull's next request once the one
+// before it was delivered in full or ended: it ended where the server answers that it expired or
+// that the consumer's leader changed (a 408, or a 409 Leadership Change), and where no server took
+// it (a 503). A server can answer 503 for a consumer it does not hold, and also for one it holds
+// while the consumer's leader changes: a new leader can answer reads of the consumer before it
+// takes pull requests, and the other servers hear that it takes them only over their routes. So at
+// a 503 the pull reads the consumer, for at most a second, and ends with ErrSessionConsumerNotFound
+// only where the read finds no consumer. Where the read finds it, or fails, as it can while the
+// consumer has no leader, the pull sends its next request after a wait that doubles from 50 ms up
+// to a second. Once its requests have gone untaken for two heartbeat intervals since the first
+// 503, it ends with ErrSessionPullStalled: a wait ends at that bound at the latest, and the pull
+// sends no request past it. A loss of the pull's connection during the read or the wait ends it
+// with ErrSessionPullReconnected. So does a loss that the pull finds before it sends its next
+// request once the connection that replaced the lost one has connected, where the server would
+// hold that request for a pull that has ended; the pull then does not send it. While NATS still
+// reconnects, nats.go refuses the request, and Next answers ErrReconnecting.
 func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 	for {
 		if p.remaining == 0 {
@@ -372,6 +400,9 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 			if p.beforeNextPull != nil {
 				p.beforeNextPull(p.sessionID)
 			}
+			if p.watch.conn.IsConnected() && p.watch.lostRequest() {
+				return SessionMessage{}, p.lostErr()
+			}
 			if err := p.pull(ctx); err != nil {
 				return SessionMessage{}, err
 			}
@@ -380,7 +411,11 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 		if err != nil {
 			return SessionMessage{}, err
 		}
-		switch status, description := pullStatus(msg); {
+		status, description := pullStatus(msg)
+		if status != pullStatusNoResponders {
+			p.untakenSince = time.Time{}
+		}
+		switch {
 		case status == "":
 			if p.remaining--; p.remaining == 0 {
 				p.request.Batch = min(2*p.request.Batch, sessionPullBatch)
@@ -389,9 +424,58 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 		case status == pullStatusExpired, status == pullStatusConflict && description == pullLeadershipChange:
 			p.remaining = 0
 		case status == pullStatusNoResponders:
-			return SessionMessage{}, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, p.name)
+			p.remaining = 0
+			if err := p.untaken(ctx); err != nil {
+				return SessionMessage{}, err
+			}
 		default:
 			return SessionMessage{}, fmt.Errorf("bus: pull of session consumer %s: %s %s", p.name, status, description)
+		}
+	}
+}
+
+func (p *SessionPull) untaken(ctx context.Context) error {
+	if p.untakenSince.IsZero() {
+		p.untakenSince, p.untakenWait = p.clock.Now(), sessionPullUntakenWait
+	}
+	bound, endBound := p.watch.bound(ctx)
+	asked, endAsk := p.clock.WithTimeout(bound, sessionPullUntakenReadWait)
+	read := p.stands(asked)
+	endAsk()
+	endBound()
+	if errors.Is(read, ErrSessionConsumerNotFound) {
+		return read
+	}
+	stalled := p.untakenSince.Add(2 * p.heartbeat)
+	again := p.clock.Now().Add(p.untakenWait)
+	if again.After(stalled) {
+		again = stalled
+	}
+	p.untakenWait = min(2*p.untakenWait, sessionPullUntakenWaitMax)
+	timer := p.clock.NewTimerAt(again)
+	defer timer.Stop()
+	for waited := false; ; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if p.watch.lost() {
+			return p.lostErr()
+		}
+		if untaken := p.clock.Now().Sub(p.untakenSince); untaken >= 2*p.heartbeat {
+			if read != nil {
+				return fmt.Errorf("%w: no server took a pull request of session consumer %s for %s, and the last read of the consumer failed: %v", ErrSessionPullStalled, p.name, untaken, read)
+			}
+			return fmt.Errorf("%w: no server took a pull request of session consumer %s for %s, while the server held the consumer", ErrSessionPullStalled, p.name, untaken)
+		}
+		if waited {
+			return nil
+		}
+		select {
+		case <-timer.C():
+			waited = true
+		case <-p.watch.life:
+		case <-p.watch.changed:
+		case <-ctx.Done():
 		}
 	}
 }
