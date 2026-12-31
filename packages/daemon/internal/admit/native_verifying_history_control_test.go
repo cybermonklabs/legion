@@ -105,3 +105,37 @@ func reconcileNative(t *testing.T, pool *pgxpool.Pool, admission *Admission, sum
 		t.Fatal(err)
 	}
 }
+
+func TestAnUnknownBarrierKeepsRecoveryWorkWhoseHistoryNeedsAReread(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	const root = "LEGION-896"
+	putIssue(t, pool, record.Issue{
+		Key: root, Tree: root, Project: testProject, Title: "verifying", Rank: "A", HandedOver: true,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Verifying,
+		OwnState: record.IssueVerifying, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 14,
+	})
+	summary := provenListing(dispatch.IssueSummary{
+		Key: root, ResolvedRepo: "acme/widgets", Title: "newer listing", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 19,
+	}, 19)
+	summary.TaskRootHistory = &intake.TaskRootHistoryRead{After: 13, Through: 19}
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		ctx, settle := intake.OpenSettlers(ctx, admission)
+		if _, err := admission.RecoverWithCatchUp(ctx, tx, []intake.DispatchIssue{summary}, intake.RecoveryBarrier{}, intake.DispatchConsumerPosition{}); err != nil {
+			return err
+		}
+		return settle(ctx, tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := issue(t, pool, root); got.Generation != 3 || got.LastDispatchSeq != 14 {
+		t.Fatalf("the history read crossed a newer cursor and changed %s: %+v", root, got)
+	}
+	if !admission.HoldsIssue(root) {
+		t.Fatal("the recovery listing was lost when both the stream barrier and the history needed a new read")
+	}
+}

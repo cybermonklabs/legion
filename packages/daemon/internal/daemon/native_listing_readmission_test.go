@@ -132,7 +132,7 @@ func (r *nativeReadmitRig) issue() record.Issue {
 func (r *nativeReadmitRig) readOwed() int64 {
 	r.queue.mu.Lock()
 	defer r.queue.mu.Unlock()
-	return r.queue.retryReads[nativeReadmitKey]
+	return r.queue.retryReads[nativeReadmitKey].Revision
 }
 
 // requireReadmitted holds G to the re-admission the listing at 5 owes: generation 2, opened at the

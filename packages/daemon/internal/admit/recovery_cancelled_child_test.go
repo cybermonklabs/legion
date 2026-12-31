@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -79,5 +80,52 @@ func TestARecoveryListingWakesTheParentOfACancelledChildWithNoRecord(t *testing.
 				t.Errorf("the recovery told of the wake %d times, want %d:\n%s", got, want, logs.String())
 			}
 		})
+	}
+}
+
+func TestReleaseWakesTheParentOfCancelledSiblingsWhilePaused(t *testing.T) {
+	t.Parallel()
+	const sibling = "LEGION-302"
+	const target = 5
+	pool := migratedPool(t)
+	logs := &testlog.Buffer{}
+	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(logs, nil)))
+	spWaiting(t, pool, spParent, phase.Testing, "children", "its children work", nil)
+	pauseTestProject(t, pool, fixedNow)
+
+	parent := spParent
+	var todos []intake.DispatchIssue
+	var cancelled []dispatch.IssueSummary
+	for _, child := range []string{spChild, sibling} {
+		spMirror(t, pool, child, "todo", parent, 2)
+		todos = append(todos, intake.DispatchIssue{Key: child, Parent: parent, Status: "todo", Seq: 2, Listed: true})
+		cancelled = append(cancelled, dispatch.IssueSummary{Key: child, Parent: &parent, Status: record.DoneStatus,
+			LastSeq: 3, CancelledCloseSeq: 3})
+	}
+	recoverHolding(t, pool, admission, todos, target)
+	for _, child := range todos {
+		if !admission.HoldsIssue(child.Key) || maybeIssue(t, pool, child.Key) != nil {
+			t.Fatalf("%s is not an unrecorded held Todo", child.Key)
+		}
+	}
+	if waiting := issue(t, pool, parent); !waiting.WaitsOnChildren() {
+		t.Fatalf("parent stopped waiting before either child's cancellation: %+v", waiting)
+	}
+	if err := store.TransactAdmission(t.Context(), testpg.ForProject(pool), func(_ context.Context, _ pgx.Tx) error {
+		admission.RefreshHeldListings(cancelled)
+		return nil
+	}); err != nil {
+		t.Fatalf("read the children's cancellations during the hold: %v", err)
+	}
+	version, _ := admission.HoldBarrier()
+	applyPosition(t, pool, admission, intake.DispatchConsumerPosition{CoveredThrough: target, HoldVersion: version, Source: heldSource})
+	if admission.Held() {
+		t.Fatal("the consumer's position did not release the cancelled siblings")
+	}
+	if waiting := issue(t, pool, parent); waiting.WaitsOnChildren() {
+		t.Fatalf("parent %s still waits after both cancelled siblings were released during the pause", parent)
+	}
+	if count := strings.Count(logs.String(), "a cancelled child ends its parent's wait"); count != 1 {
+		t.Fatalf("the released cancellations woke their parent %d times, want 1", count)
 	}
 }

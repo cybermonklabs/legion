@@ -111,6 +111,9 @@ type DispatchIssue struct {
 
 	Listed bool
 
+	// OrdinaryRead says the listing was requested for admission rather than to recover a missed event.
+	OrdinaryRead bool `json:"-"`
+
 	Recorded bool `json:"-"`
 
 	TodoMoveSeq int64
