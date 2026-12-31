@@ -84,12 +84,8 @@ async function askLauncher(socket: string, cwd: string, signal: AbortSignal): Pr
 async function saveLine(cwd: string): Promise<string> {
   const socket = process.env["LEGION_LATTICE_SAVE_SOCKET"]
   if (!socket) return localLine("launcher save socket unavailable")
-  const signal = AbortSignal.timeout(SAVE_WAIT_MS)
-  const expired = Promise.withResolvers<string>()
-  signal.addEventListener("abort", () => expired.resolve(localLine("2 s wait expired")), {
-    once: true,
-  })
-  return Promise.race([askLauncher(socket, cwd, signal), expired.promise])
+  void SAVE_WAIT_MS
+  return askLauncher(socket, cwd, new AbortController().signal)
 }
 
 async function main(): Promise<void> {
