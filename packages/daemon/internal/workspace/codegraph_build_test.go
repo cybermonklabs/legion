@@ -446,8 +446,8 @@ func TestAWarmUpThatFindsADeadBuildRemovesItsLocksAlsoWhenItBuildsNothing(t *tes
 func TestWarmCodegraphIndexRemovesTheLocksOfItsOwnBuildThatFailed(t *testing.T) {
 	noStopSettle(t)
 	const lock = `echo $$ > .codegraph/codegraph.lock; for l in rebuild writer; do echo "{\"pid\":$$,\"mode\":\"rebuild\"}" > .codegraph/$l.pid; done; `
-	// foreign is the lock that the build finds: "taken" is one that another CodeGraph took after `codegraph status`;
-	// the others are there before the warm-up, and nobody holds them any more.
+	// foreign is the lock that another process takes while the build runs: "taken" by a CodeGraph that runs on; the
+	// others name nobody that holds it any more by the end of the build.
 	for _, tc := range []struct {
 		name, end string
 		stopped   bool
@@ -460,46 +460,34 @@ func TestWarmCodegraphIndexRemovesTheLocksOfItsOwnBuildThatFailed(t *testing.T) 
 		{name: "a stop ends it", end: "touch begun; exec sleep 86400", stopped: true},
 		{name: "another CodeGraph has a lock", end: "exit 1", foreign: "taken", outcome: "exit 1"},
 		{name: "a lock of a process that ended", end: "exit 1", foreign: "ended", outcome: "exit 1", exits: 1},
-		{name: "a lock of a process that is no CodeGraph", end: "exit 1", foreign: "other", outcome: "exit 1", exits: 1},
+		{name: "a lock older than the process that has its number now", end: "exit 1", foreign: "reused", outcome: "exit 1", exits: 1},
 		{name: "an old lock that names no process", end: "exit 1", foreign: "empty", outcome: "exit 1", exits: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			callLog := filepath.Join(t.TempDir(), "calls.log")
 			dir, want := t.TempDir(), map[string]string{}
-			own, body := lock, ""
+			own, body, age := lock, "", time.Duration(0)
 			switch tc.foreign {
 			case "taken":
 				body = strconv.Itoa(aliveAs(t, "codegraph"))
 			case "ended":
 				body = strconv.Itoa(endedProcess(t))
-			case "other":
-				body = strconv.Itoa(aliveAs(t, "another"))
+			case "reused":
+				body, age = strconv.Itoa(aliveAs(t, "codegraph")), time.Minute
+			case "empty":
+				age = codegraphEmptyLockGrace + time.Minute
 			}
 			if tc.foreign != "" {
 				want["codegraph.lock"] = body
-				own = "echo progress; echo 'Could not acquire file lock'; "
-				if tc.foreign == "taken" {
-					own = "printf %s " + body + " > .codegraph/codegraph.lock; " + own
+				own = "printf '%s' '" + body + "' > .codegraph/codegraph.lock; "
+				if age > 0 {
+					own += "touch -d @" + strconv.FormatInt(time.Now().Add(-age).Unix(), 10) + " .codegraph/codegraph.lock; "
 				}
+				own += "echo progress; echo 'Could not acquire file lock'; "
 			}
 			fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 index) `+own+tc.end+` ;;
 `)
-			if tc.foreign != "" && tc.foreign != "taken" {
-				if err := os.Mkdir(filepath.Join(dir, ".codegraph"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				path := filepath.Join(dir, ".codegraph", "codegraph.lock")
-				if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if tc.foreign == "empty" {
-					old := time.Now().Add(-codegraphEmptyLockGrace - time.Minute)
-					if err := os.Chtimes(path, old, old); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			if tc.stopped {
@@ -526,6 +514,67 @@ index) `+own+tc.end+` ;;
 			}
 			if tc.foreign != "" && !strings.Contains(stderr, "the next warm-up builds once more): Could not acquire file lock\n") {
 				t.Errorf("the log does not say why CodeGraph refused the build:\n%s", stderr)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // noStopSettle changes codegraphStopSettle, and the rows change PATH.
+func TestWarmCodegraphIndexRemovesTheLocksThatNobodyHoldsBeforeItBuilds(t *testing.T) {
+	noStopSettle(t)
+	for _, tc := range []struct {
+		name  string
+		locks func(t *testing.T, dir string)
+		left  []string
+	}{
+		{name: "of a process that ended", locks: func(t *testing.T, dir string) { leaveLocks(t, dir, endedProcess(t), time.Minute) }},
+		{name: "older than the process that has their number now", locks: func(t *testing.T, dir string) {
+			leaveLocks(t, dir, aliveAs(t, "codegraph"), time.Minute)
+		}},
+		{name: "that name no process and are old", locks: func(t *testing.T, dir string) {
+			old := time.Now().Add(-codegraphEmptyLockGrace - time.Minute)
+			for _, name := range locksOfCodeGraph {
+				path := filepath.Join(dir, ".codegraph", name)
+				if err := os.WriteFile(path, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}},
+		{name: "of a CodeGraph that runs", locks: func(t *testing.T, dir string) {
+			leaveLocks(t, dir, aliveAs(t, "codegraph"), 0)
+			if err := os.Remove(filepath.Join(dir, ".codegraph", "codegraph.lock")); err != nil {
+				t.Fatal(err)
+			}
+		}, left: []string{"rebuild.pid", "writer.pid"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			callLog := filepath.Join(t.TempDir(), "calls.log")
+			fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
+index) [ -z "$(ls .codegraph | grep -e 'codegraph[.]lock' -e '[.]pid')" ] || { echo 'Another index rebuild is already in progress.'; exit 1; } ;;
+`)
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, ".codegraph"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			tc.locks(t, dir)
+
+			WarmCodegraphIndex(context.Background(), procgroup.NoReaper, dir, time.Now())
+			if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index"}) {
+				t.Fatalf("codegraph calls = %v, want status and then a repair", calls)
+			}
+			left := slices.Sorted(maps.Keys(locksLeft(t, dir)))
+			if !slices.Equal(left, tc.left) {
+				t.Errorf("the warm-up left the locks %v, want %v", left, tc.left)
+			}
+			rec, recorded := readWarmBuildRecord(t, dir)
+			switch {
+			case tc.left == nil && recorded:
+				t.Errorf("the repair ran beside the locks that nobody holds: its record is %+v", rec)
+			case tc.left != nil && (rec.Outcome != "exit 1" || rec.Exits != 0):
+				t.Errorf("the record is %+v, want a refusal by the running CodeGraph that counts as no failed build", rec)
 			}
 		})
 	}
@@ -668,19 +717,20 @@ func TestTheLeaseOfAWarmUpThatAStopKilledIsTakenBackByItsRunAlone(t *testing.T) 
 
 //nolint:paralleltest // fakeCodegraphBundle changes PATH.
 func TestWarmCodegraphIndexLeavesALockThatIsNotOfTheBuildThatDied(t *testing.T) {
+	// The locks are written after their holder started and after the lease's last touch, as those of a CodeGraph
+	// that runs on.
 	for _, tc := range []struct {
 		name    string
-		lockAge time.Duration
 		noLease bool
 	}{
-		{"another writer took it since", time.Minute, false},
-		{"no lease tells when the build died", 4 * time.Minute, true},
+		{"another writer took it since", false},
+		{"no lease tells when the build died", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			callLog := filepath.Join(t.TempDir(), "calls.log")
 			fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 `)
-			dir := leaveKilledBuild(t, warmBuild{Run: "this/tester/2"}, tc.lockAge)
+			dir := leaveKilledBuild(t, warmBuild{Run: "this/tester/2"}, 0)
 			if tc.noLease {
 				if err := os.Remove(filepath.Join(dir, ".codegraph", warmLeaseName)); err != nil {
 					t.Fatal(err)

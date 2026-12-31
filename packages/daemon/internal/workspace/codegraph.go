@@ -168,6 +168,13 @@ func warmCodegraphIndexOn(ctx context.Context, c clock.Clock, start procgroup.St
 		}
 		subcommand = "index"
 	}
+	if podGuard {
+		// CodeGraph takes a lock for its own while the process that the lock names runs. A process that started after
+		// the lock was written only has its number, as in each new role, so the warm-up removes such locks first.
+		if _, err := removeCodegraphLocks(dir, func(written time.Time, pid int) bool { return !codegraphLockHolds(written, pid) }); err != nil {
+			fmt.Fprintf(os.Stderr, "[legion] codegraph warm-up for %s could not remove the locks that nobody holds: %s\n", dir, err)
+		}
+	}
 	buildStarted := time.Now()
 	running := warmBuild{Subcommand: subcommand, Started: buildStarted, Outcome: warmOutcomeRunning, CodeGraph: version, Cap: codegraphMemoryCap, Exits: priorExits, Run: run}
 	if podGuard {
@@ -533,43 +540,58 @@ func codegraphLockHeldByLiveProcess(dir string) bool {
 		return false
 	}
 	defer lock.Close()
+	info, err := lock.Stat()
+	if err != nil {
+		return false
+	}
 	content, err := io.ReadAll(lock)
 	if err != nil {
 		return false
 	}
 	text := strings.TrimSpace(string(content))
 	if text == "" {
-		info, err := lock.Stat()
-		if err != nil {
-			return false
-		}
-		return time.Since(info.ModTime()).Abs() < codegraphEmptyLockGrace
+		return codegraphLockHolds(info.ModTime(), 0)
 	}
 	pid, err := strconv.Atoi(text)
 	if err != nil || pid <= 0 {
 		return false
 	}
-	return codegraphProcessRuns(pid)
+	return codegraphLockHolds(info.ModTime(), pid)
 }
 
-// codegraphLockHolds says whether a lock that another process wrote still holds: the process that it names runs
-// CodeGraph, or it names none and is younger than codegraphEmptyLockGrace, as the lock of a CodeGraph that starts.
+// codegraphHolderSlack is how much later than the write of a lock the process that the lock names may seem to have
+// started and still count as its writer: /proc gives the start in clock ticks, and the wall clock can step.
+const codegraphHolderSlack = time.Second
+
+// procTicksPerSecond is USER_HZ, the unit of the start times in /proc, which Linux fixes at 100.
+const procTicksPerSecond = 100
+
+// codegraphLockHolds says whether a lock that another process wrote can still be held. A lock that names a process
+// holds while that process runs and started before the lock was written. A process that started later only has the
+// number again, as the first processes of each new role do. A lock that names no process holds while it is younger
+// than codegraphEmptyLockGrace, as the lock of a CodeGraph that starts.
 func codegraphLockHolds(written time.Time, pid int) bool {
 	if pid <= 0 {
 		return time.Since(written).Abs() < codegraphEmptyLockGrace
 	}
-	return codegraphProcessRuns(pid)
-}
-
-func codegraphProcessRuns(pid int) bool {
 	if !fault.ProcProbeExists(syscall.Kill(pid, 0)) {
 		return false
 	}
-	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	age, known := processAge(pid)
+	return !known || age+codegraphHolderSlack >= time.Since(written)
+}
+
+// processAge says how long ago the process pid started, if /proc and the clock tell it.
+func processAge(pid int) (time.Duration, bool) {
+	ticks, err := memoryguard.ReadStartTime("/proc", pid)
 	if err != nil {
-		return true
+		return 0, false
 	}
-	return strings.Contains(string(cmdline), "codegraph")
+	var now unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &now); err != nil {
+		return 0, false
+	}
+	return time.Duration(now.Nano()) - time.Duration(ticks)*(time.Second/procTicksPerSecond), true
 }
 
 type codegraphResult struct {
