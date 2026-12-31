@@ -26,7 +26,7 @@ type TaskNoticeMessage struct {
 	Body      string `json:"-" dispatch:"private"`
 	sourceID  int64
 	sourceSeq int64
-	dedupeID  string
+	DedupeID  string `json:"-" dispatch:"private"`
 }
 
 type TaskFixNoticeSource struct {
@@ -63,7 +63,7 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 			}
 			messages = append(messages, TaskNoticeMessage{
 				Session: fix.LatestLaunch().Session, Body: body, sourceID: finding.Event.ID, sourceSeq: int64(finding.Event.Seq),
-				dedupeID: TaskFixFindingIntentKey(receipt.Run, receipt.ID, fix),
+				DedupeID: TaskFixFindingIntentKey(receipt.Run, receipt.ID, fix),
 			})
 		}
 		failures := workflow.UnresolvedCIFixFailures(receipt.Run, receipt.ID)
@@ -186,8 +186,8 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			EventOwner: MessageEventOwnerKey(message, target), Addressee: notice.Session,
 			Reason: model.IntentReasonDirect, Delivery: delivery, DedupeID: model.MessageIdempotencyKey(message.ID, delivery),
 		}
-		if notice.dedupeID != "" {
-			intent.DedupeID = notice.dedupeID
+		if notice.DedupeID != "" {
+			intent.DedupeID = notice.DedupeID
 		}
 		if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 			batch.Queue("insert task notice message", `
