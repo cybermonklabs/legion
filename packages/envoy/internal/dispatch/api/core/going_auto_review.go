@@ -324,7 +324,7 @@ func (s *Server) autoReviewHolds(ctx context.Context, q store.Queryer, row going
 			takesBack = true
 		}
 	}
-	beneath, err := autoReviewStoppedHeld(ctx, q, sight, stopped)
+	beneath, err := autoReviewStoppedWork(ctx, q, sight, stopped)
 	if err != nil || beneath == reviewAgentSession {
 		return beneath, err
 	}
@@ -388,7 +388,7 @@ func (s *Server) autoReviewWritten(ctx context.Context, tx store.Queryer, row go
 	if err != nil {
 		return "", err
 	}
-	beneath, err := autoReviewStoppedHeld(ctx, tx, sight, stopped)
+	beneath, err := autoReviewStoppedWork(ctx, tx, sight, stopped)
 	if err != nil || beneath == reviewAgentSession {
 		return beneath, err
 	}
@@ -444,23 +444,24 @@ func autoReviewStoredEffects(ctx context.Context, q store.Queryer, ids []int64) 
 	return stopped, takesBack, rows.Err()
 }
 
-func autoReviewStoppedHeld(ctx context.Context, q store.Queryer, sight []byte, stopped []string) (string, error) {
+func autoReviewStoppedWork(ctx context.Context, q store.Queryer, sight []byte, stopped []string) (string, error) {
 	if len(stopped) == 0 {
 		return "", nil
 	}
-	rows, err := q.Query(ctx, `select key from issues where key = any($1) and claimed_by ->> 'kind' = 'session' order by key`, stopped)
+	rows, err := q.Query(ctx, `select key from issues where key = any($1) and (claimed_by ->> 'kind' = 'session' or status = any($2))
+		order by key`, stopped, model.IssueStatusesInFlight)
 	if err != nil {
-		return "", fmt.Errorf("read the claims of the issues a stop reaches: %w", err)
+		return "", fmt.Errorf("read the claims and the statuses of the issues a stop reaches: %w", err)
 	}
-	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(held) == 0 {
+	working, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(working) == 0 {
 		return "", err
 	}
-	seen, err := autoReviewSeenIssues(ctx, q, sight, held)
+	seen, err := autoReviewSeenIssues(ctx, q, sight, working)
 	if err != nil {
 		return "", err
 	}
-	for _, key := range held {
+	for _, key := range working {
 		if seen[key] {
 			return reviewAgentSession, nil
 		}
