@@ -262,6 +262,11 @@ type window struct {
 	// stack is not up to date (staleAnswers), which a run reads of itself (judgeRun).
 	staleLandings map[landingChange]bool
 	running       []runningHold
+	// subjects and gitHubRefusals keep, for each pull request, what subject and gitHubRefuses
+	// answered for it (0 not yet asked, 1 yes, -1 no). Both answers depend only on facts the window
+	// holds from newWindow on, so each is worked out once; a world (world) changes those facts and
+	// starts with neither.
+	subjects, gitHubRefusals []int8
 }
 
 type runningHold struct {
@@ -546,10 +551,14 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 }
 
 func (w *window) subject(i int) bool {
-	p := w.prs[i]
 	if w.s.Bot != nil {
 		return true
 	}
+	return memoized(&w.subjects, len(w.prs), i, w.subjectByItsFacts)
+}
+
+func (w *window) subjectByItsFacts(i int) bool {
+	p := w.prs[i]
 	if !w.mayLandOnDefault(i) {
 		return false
 	}
@@ -701,11 +710,35 @@ func (w *window) refusedOutsideQueue(i int) bool {
 	if w.running[i].ok {
 		return w.botLeavesOut(i)
 	}
+	return memoized(&w.gitHubRefusals, len(w.prs), i, w.gitHubRefuses) || w.botLeavesOut(i)
+}
+
+// gitHubRefuses is whether GitHub's facts of pull request i, read outside the queue, refuse it with
+// a refusal no read can clear.
+func (w *window) gitHubRefuses(i int) bool {
 	p := outsideQueue(w.prs[i])
-	if r := GitHubAdmission(p, w.bases[p.BaseRef], w.s.Producer, w.s.Admission); !r.Ready && r.Unread == "" {
-		return true
+	r := GitHubAdmission(p, w.bases[p.BaseRef], w.s.Producer, w.s.Admission)
+	return !r.Ready && r.Unread == ""
+}
+
+// memoized answers of(i) from *answers, a slice of n answers it makes on first use, working it
+// out and keeping it on the first ask.
+func memoized(answers *[]int8, n, i int, of func(int) bool) bool {
+	if *answers == nil {
+		*answers = make([]int8, n)
 	}
-	return w.botLeavesOut(i)
+	switch (*answers)[i] {
+	case 1:
+		return true
+	case -1:
+		return false
+	}
+	yes := of(i)
+	(*answers)[i] = -1
+	if yes {
+		(*answers)[i] = 1
+	}
+	return yes
 }
 
 func outsideQueue(p PullRequest) PullRequest {

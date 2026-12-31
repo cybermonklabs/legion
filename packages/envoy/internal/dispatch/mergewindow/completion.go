@@ -306,6 +306,7 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 	v := *w
 	v.prs = slices.Clone(w.prs)
 	v.readiness = slices.Clone(w.readiness)
+	v.subjects, v.gitHubRefusals = nil, nil
 	if len(ranks) > 0 {
 		for i := range v.prs {
 			v.prs[i].Rank = ranks[i]
