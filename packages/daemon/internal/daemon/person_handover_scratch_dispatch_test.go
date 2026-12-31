@@ -1119,12 +1119,27 @@ func (r *personHandoverRig) notQueued(key, status string, lines int) {
 }
 
 func (r *personHandoverRig) admit(key string) func() string {
+	r.t.Helper()
+	r.queue(key)
+	return r.architectGrants(key)
+}
+
+// queue moves key to todo and waits for the daemon to admit it into a slot. The daemon records
+// the root and draws its experiments in the transaction that admits it.
+func (r *personHandoverRig) queue(key string) {
 	t := r.t
 	t.Helper()
 	setDispatchStatus(t, r.baseURL, key, "todo")
 	settled(t, r.d, "admit "+key+" into a slot", func(s api.State) bool {
 		return slices.Contains(s.Admission.Active, key)
 	})
+}
+
+// architectGrants waits for the daemon to launch the architect of the admitted key, registers
+// that launch, waits for Dispatch to show key in progress and returns the architect's grants.
+func (r *personHandoverRig) architectGrants(key string) func() string {
+	t := r.t
+	t.Helper()
 	architect := r.architectToken(key)
 	testwait.Eventually(t, "the daemon to launch the architect of "+key, func() bool {
 		for _, call := range r.rt.Calls() {

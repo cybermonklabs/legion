@@ -170,15 +170,26 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 	issues := make([]drawnIssue, len(experimentTitles))
 	created := make([]scratchIssue, len(experimentTitles))
 	grants := make([]func() string, len(experimentTitles))
+	documents := make([]string, len(experimentTitles))
+	// Each issue is admitted, and so drawn, before the next is created, so the seeded source
+	// draws in the order of creation. The later steps of each issue wait on the daemon, not on
+	// the other issues, so each step is taken for all ten before the next step.
 	for i, title := range experimentTitles {
 		created[i] = r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
-		grants[i] = r.admit(created[i].Key)
+		r.queue(created[i].Key)
 		issues[i].key = created[i].Key
 	}
 	for i, issue := range created {
-		document := r.uploadDocument(issue.Key, "plan.md", ownersPlan(issue.Key))
-		issues[i].answers = []planAnswer{r.givePlan(issue.Key, document, grants[i]), r.givePlan(issue.Key, document, grants[i])}
+		grants[i] = r.architectGrants(issue.Key)
+		documents[i] = r.uploadDocument(issue.Key, "plan.md", ownersPlan(issue.Key))
+	}
+	for i, issue := range created {
+		issues[i].answers = []planAnswer{r.givePlan(issue.Key, documents[i], grants[i]), r.givePlan(issue.Key, documents[i], grants[i])}
+	}
+	for i, issue := range created {
 		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
+	}
+	for _, issue := range created {
 		r.approve(issue.PrimaryArtifactID)
 	}
 	for i := range issues {

@@ -108,6 +108,10 @@ _ADMISSION_GRANT = [
     "TestProductionOutsideTaskUsesExecutingAdmission",
 ]
 
+_PLAN_EXPERIMENT = [
+    "TestTheExperimentSetsHowEachIssueIsDone",
+]
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -127,6 +131,7 @@ PART_TESTS = (
     + _RETRO_WAIT
     + _TASK_AGENTS
     + _ADMISSION_GRANT
+    + _PLAN_EXPERIMENT
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -461,6 +466,24 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_ADMISSION_GRANT),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_plan_experiment_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_PLAN_EXPERIMENT),
         ],
         deadline = 60,
         shared = True,
