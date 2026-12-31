@@ -202,10 +202,6 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	}
 }
 
-// A definition of a private project's ask answers a session that may not read the project as an id
-// that names nothing does, on both versions of the reply route: the session its side question went
-// to and any other one learn nothing, and no answer is kept. The same session's answer is kept
-// while the project is not private.
 func storeSideQuestion(t *testing.T, rig *testserver.PrivateProjectRig, source, sourceID, project, writer string) string {
 	t.Helper()
 	var id string
@@ -260,6 +256,10 @@ func TestASessionAnswersTheSideQuestionsOfTheProjectsItsPersonSees(t *testing.T)
 	}
 }
 
+// A definition of a private project's ask answers a session that may not read the project as an id
+// that names nothing does, on both versions of the reply route: the session its side question went
+// to and any other one learn nothing, and no answer is kept. The same session's answer is kept
+// while the project is not private.
 func TestAReplyToAPrivateProjectsDefinitionAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
