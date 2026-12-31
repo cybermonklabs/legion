@@ -26,6 +26,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.ListRefusals(core.EnvoyListenerRefusals(
 			apicode.Refusal{Condition: apicode.PodViewNotConfigured, Code: apicode.PodViewUnavailable},
 			apicode.Refusal{Condition: apicode.PodSeriesUnreadable, Code: apicode.PodViewUnavailable},
+			apicode.Refusal{Condition: apicode.AgentStatesNamesInvalid, Code: apicode.InvalidQuery},
 		)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })
