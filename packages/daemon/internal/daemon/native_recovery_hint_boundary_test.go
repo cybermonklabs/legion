@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/taskbranch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -178,7 +179,7 @@ func TestNativeRecoveryResumesOnTheAuthorizedTodoAcrossTheHintBoundary(t *testin
 			w := &workflowRuntime{bootStore: st, pool: pool, records: records, engine: engine, admission: admission,
 				handlers: []intake.Handler{engine, admission}, repositories: repos, defaultBranches: branches, dispatch: board,
 				dispatchProject: "LEGION", projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1)}
-			queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+			queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 				return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 			})
 			if err != nil {
@@ -333,14 +334,39 @@ func TestNativeChildRestoringItsParentReadsTheTodoEventOnce(t *testing.T) {
 			if err != nil {
 				t.Fatalf("reconcile the restoring edit: %v", err)
 			}
-			if got := readIssue(t, pool, nativeParkChild); got == nil || got.Priority != record.P1 || !got.Resolved.Known || got.Resolved.Priority != record.P1 {
+			got := readIssue(t, pool, nativeParkChild)
+			if got == nil || got.Priority != record.P1 || !got.Resolved.Known || got.Resolved.Priority != record.P1 {
 				t.Fatalf("child after reconciling the restoring edit = %+v, want own and resolved priority P1", got)
 			}
-			if !queue.work.priorityReads.newerThan(nativeParkChild, hint.Revision-1) {
-				t.Errorf("priority processing did not record revision %d for %s", hint.Revision, nativeParkChild)
+			if got.PrioritySeq != hint.Revision {
+				t.Errorf("%s holds the priority of revision %d, want %d", nativeParkChild, got.PrioritySeq, hint.Revision)
 			}
 			requireQueuedRootWake(t, queue, queued)
 		})
+	}
+}
+
+func TestNativeParentOnlyEditWakesQueuedRootWithoutReadingTheEventByID(t *testing.T) {
+	t.Parallel()
+	const queued, revision = "LEGION-214", 2
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	seedNativeParkTree(t, pool, records)
+	seedQueuedRootBelow(t, pool, records, queued, nativeParkChild)
+
+	hint := intake.IssueHint{Issue: nativeParkChild, Event: 1002, Revision: revision, Kind: "issue.updated", ParentChanged: true}
+	edit := nativeStatusMove(nativeParkChild, revision, dispatch.Actor{Kind: "user", ID: "smoke"}, "in_progress",
+		map[string]any{"parent": nativeParkRoot, "changed": []string{"parent"}})
+	board := &countedIssueEventBoard{Client: nativeParkBoard(map[int64]json.RawMessage{hint.Event: edit}), event: hint}
+	queue := nativeStopQueue(t, pool, records, board)
+	snapshot := nativeParkSnapshot("in_progress", revision)
+	queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
+
+	if err := queue.reconcile(t.Context(), hint); err != nil {
+		t.Fatalf("reconcile the parent-only edit: %v", err)
+	}
+	requireQueuedRootWake(t, queue, queued)
+	if board.reads != 0 {
+		t.Errorf("lookups by ID for the parent-only edit = %d, want 0", board.reads)
 	}
 }
 
@@ -383,14 +409,19 @@ func TestNativeReconciliationSharesTheTriageLabelAndParentEvent(t *testing.T) {
 		},
 	}}}
 
-	var applied intake.DispatchIssue
-	capture := taskLifecycleFactWrite(func(_ context.Context, _ pgx.Tx, fact intake.Fact) error {
-		applied, _ = fact.(intake.DispatchIssue)
-		return nil
-	})
 	pool, records := isolatedOutboxPool(t), record.NewStore()
+	var applied intake.DispatchIssue
+	recordRoot := taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
+		applied, _ = fact.(intake.DispatchIssue)
+		_, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
+			Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Status: "todo",
+			Generation: 1, Rank: "A", LastDispatchSeq: 1, HandedOver: true}, phase.Admitted)
+		return err
+	})
 	seedQueuedRootBelow(t, pool, records, queued, key)
-	queue := nativeStopQueue(t, pool, records, board, capture)
+	queue := nativeStopQueue(t, pool, records, board, recordRoot)
+	queue.work.engine = workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
+		quietLogger(), workflowtest.Core)
 	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Status: "triage", Labeled: true, Revision: 2}
 	queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
 	if err := queue.reconcile(t.Context(), hint); err != nil {
@@ -400,11 +431,127 @@ func TestNativeReconciliationSharesTheTriageLabelAndParentEvent(t *testing.T) {
 		t.Errorf("applied issue = %+v, want the triage root with the person's label", applied)
 	}
 	requireQueuedRootWake(t, queue, queued)
-	if !queue.work.priorityReads.newerThan(key, hint.Revision-1) {
-		t.Errorf("priority processing did not record revision %d for %s", hint.Revision, key)
+	if got := readIssue(t, pool, key); got == nil || got.Priority != record.P1 || got.PrioritySeq != hint.Revision {
+		t.Errorf("%s after the pass = %+v, want P1 of revision %d", key, got, hint.Revision)
 	}
 	if board.reads != 1 {
 		t.Errorf("lookups by ID of the triage label and parent edit = %d, want 1", board.reads)
+	}
+}
+
+func TestANoticeThatClaimsAParentChangeItsStoredEventLacksQueuesNoRoot(t *testing.T) {
+	t.Parallel()
+	const key, queued = "LEGION-214", "LEGION-215"
+	person := dispatch.Actor{Kind: "user", ID: "smoke"}
+	hint := intake.IssueHint{Issue: key, Revision: 2, Event: 1002, Kind: "issue.updated", ParentChanged: true}
+	board := &countedIssueEventBoard{event: hint, Client: &sharedEventBoard{nativeStopBoard: &nativeStopBoard{
+		events: map[int64]json.RawMessage{
+			1001: issueEvent(key, 1, "issue.created", person, map[string]any{"key": key, "status": "triage", "parent": nativeParkRoot, "labels": []string{}}),
+			1002: nativeStatusMove(key, 2, person, "triage", map[string]any{"parent": nativeParkRoot, "labels": []string{}, "changed": []string{"title"}}),
+		},
+	}}}
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	seedQueuedRootBelow(t, pool, records, queued, key)
+	queue := nativeStopQueue(t, pool, records, board)
+	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Status: "triage", Revision: 2}
+	queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
+	if err := queue.reconcile(t.Context(), hint); err != nil {
+		t.Fatal(err)
+	}
+	if board.reads != 1 {
+		t.Errorf("lookups by ID of the claimed parent edit = %d, want 1", board.reads)
+	}
+	queue.mu.Lock()
+	wake := queue.issues[queued]
+	queue.mu.Unlock()
+	if wake != nil {
+		t.Fatalf("a notice that claims a parent change Dispatch did not store queued a reread of root %s", queued)
+	}
+}
+
+type heldIssueReads struct {
+	dispatch.TaskIssueClient
+	held    string
+	release chan struct{}
+	mu      sync.Mutex
+	entered map[string]int
+}
+
+func (c *heldIssueReads) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	c.mu.Lock()
+	c.entered[issue]++
+	first := c.entered[issue] == 1
+	c.mu.Unlock()
+	if issue == c.held && first {
+		select {
+		case <-c.release:
+		case <-ctx.Done():
+			return dispatch.WorkflowSnapshot{}, ctx.Err()
+		}
+	}
+	return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound, Message: "the test board shows no workflow of " + issue}
+}
+
+func (c *heldIssueReads) reads(issue string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.entered[issue]
+}
+
+func TestAHeldReadOfOneIssueLeavesAnotherIssueFreeToRead(t *testing.T) {
+	t.Parallel()
+	const held, free = "LEGION-301", "LEGION-302"
+	queue := nativeStopQueue(t, isolatedOutboxPool(t), record.NewStore(), nil)
+	reads := &heldIssueReads{held: held, release: make(chan struct{}), entered: map[string]int{}}
+	t.Cleanup(func() {
+		select {
+		case <-reads.release:
+		default:
+			close(reads.release)
+		}
+	})
+	queue.client = reads
+	queue.ready = nil
+	settled := make(chan string, 3)
+	offer := func(issue string, revision int64) {
+		t.Helper()
+		hint := intake.IssueHint{Issue: issue, Kind: "issue.updated", Event: 1000 + revision, Revision: revision}
+		if !queue.offer(t.Context(), hint, func(error) { settled <- issue }) {
+			t.Fatalf("the issue worker refused the notice of %s at %d", issue, revision)
+		}
+	}
+	offer(held, 1)
+	testwait.Eventually(t, "the first read of "+held+" to start", func() bool { return reads.reads(held) == 1 })
+	offer(held, 2)
+	offer(free, 1)
+	if started := queue.engine.Series().Tasks; started != 2 {
+		t.Fatalf("the issue worker started %d reads while the first read of %s was held, want 2: that read and the read of %s, with the second read of %s waiting",
+			started, held, free, held)
+	}
+	select {
+	case issue := <-settled:
+		if issue != free {
+			t.Fatalf("%s settled while its read was held", issue)
+		}
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the read of %s did not run while the read of %s was held", free, held)
+	}
+	if got := reads.reads(held); got != 1 {
+		t.Fatalf("%s was read %d times while its first read was held, want its second read to wait", held, got)
+	}
+	close(reads.release)
+	for range 2 {
+		select {
+		case issue := <-settled:
+			if issue != held {
+				t.Fatalf("%s settled again, want the two notices of %s", issue, held)
+			}
+		case <-testwait.Context(t).Done():
+			t.Fatalf("the notices of %s did not settle once its read was released", held)
+		}
+	}
+	if got := reads.reads(held); got != 2 {
+		t.Fatalf("%s was read %d times, want 2", held, got)
 	}
 }
 
@@ -426,7 +573,7 @@ func TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact(t *t
 			Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: spec}},
 		artifacts: []dispatch.Artifact{{ID: artifact, Role: dispatch.ArtifactRoleVerification}},
 		blocks: []dispatch.DocumentBlock{{ID: "check-main", Type: record.CheckBlockType,
-			Attributes: map[string]string{"branches": claim.IssueBranch(key)}}},
+			Attributes: map[string]string{"branches": taskbranch.Of(key, "source", 0)}}},
 	}
 	board := &countedIssueEventBoard{event: hint, Client: dispatchBoard}
 	pool := isolatedOutboxPool(t)
@@ -465,5 +612,64 @@ func TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact(t *t
 	}
 	if board.reads != 1 {
 		t.Errorf("lookups by ID of the verification approval = %d, want 1", board.reads)
+	}
+}
+
+// On the issue, b needs and attests a, and only b merges, so a works on its own stable branch, the one
+// its id gives, and its work reaches the base through b. A person approves Verification version 1,
+// whose check c names that branch: the architect gets one notice that names c and a. Version 2 changes only check d, and
+// its approval tells the architect nothing new. Neither approval queues any other outbox row.
+func TestAVerificationBranchEntryIsToldToTheArchitectOnce(t *testing.T) {
+	t.Parallel()
+	const key, artifact = "LEGION-216", "verification"
+	person := dispatch.Actor{Kind: "user", ID: "smoke"}
+	approved := func(seq int64) json.RawMessage {
+		return issueEvent(key, seq, "artifact.approved", person, map[string]any{"artifact_id": artifact, "version": seq, "kind": "person"})
+	}
+	board := &sharedEventBoard{
+		nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{1001: approved(1), 1002: approved(2)}},
+		artifacts:       []dispatch.Artifact{{ID: artifact, Role: dispatch.ArtifactRoleVerification}},
+	}
+	check := func(id string, attributes map[string]string) dispatch.DocumentBlock {
+		return dispatch.DocumentBlock{ID: id, Type: record.CheckBlockType, Attributes: attributes}
+	}
+	pool := isolatedOutboxPool(t)
+	queue := nativeStopQueue(t, pool, record.NewStore(), board)
+	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Status: "in_progress", Labeled: true,
+		Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{
+			{ID: "a", Role: "implementer"},
+			{ID: "b", Role: "implementer", Needs: []string{"a"}, Attests: []string{"a"}, Merges: new(true)},
+		}},
+		Tasks: []dispatch.WorkflowTaskSlot{{ID: "a", Key: "default/a", Role: "implementer"}, {ID: "b", Key: "default/b", Role: "implementer"}}}
+	queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
+	branch := taskbranch.Of(key, "a", snapshot.Plan.Generation)
+	for index, words := range []string{"The first words of d.", "Changed words of d."} {
+		seq := int64(index + 1)
+		board.blocks = []dispatch.DocumentBlock{
+			check("c", map[string]string{"branches": branch}),
+			check("d", map[string]string{"run": words}),
+		}
+		snapshot.Revision = seq
+		if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: key, Revision: seq, Event: 1000 + seq, Kind: "artifact.approved"}); err != nil {
+			t.Fatalf("reconcile the approval of Verification version %d: %v", seq, err)
+		}
+	}
+	type queued struct{ kind, notice, role, reason string }
+	rows, err := pool.Query(t.Context(), `select kind, coalesce(payload->>'kind', ''), coalesce(payload->>'role', ''), coalesce(payload->>'reason', '')
+		from outbox where issue = $1 order by id`, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (queued, error) {
+		var q queued
+		return q, row.Scan(&q.kind, &q.notice, &q.role, &q.reason)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := queued{kind: string(record.OutboxKindNotice), notice: string(record.VerificationBranchEntryNotice), role: string(claim.RoleArchitect),
+		reason: `A person approved Verification version 1 for LEGION-216. Check "c" names branch "` + branch + `". Task "a" uses that branch and does not merge separately.`}
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("outbox rows of %s after both approvals = %+v, want only %+v", key, got, want)
 	}
 }

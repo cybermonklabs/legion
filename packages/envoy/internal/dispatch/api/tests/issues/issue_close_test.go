@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -191,14 +193,18 @@ func TestACloseRefusesAPersonsTokenAsItRefusesTheSignedInPerson(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, project, reason string
+		child                 bool
 		code                  apicode.Code
 	}{
 		{name: "an issue that may not close", project: "VCPR", code: apicode.CloseDeliveryMissing},
-		{name: "a close with a reason", project: "VCPS", reason: "Cancel the unfinished work.", code: apicode.CloseCallerForbidden},
+		{name: "a close with a reason of an issue with an open child", project: "VCPS", reason: "Cancel the unfinished work.", child: true, code: apicode.CloseChildOpen},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewCloseRig(t, tc.project)
+			if tc.child {
+				apitest.CreateChildIssue(t, rig.Handler, rig.Project, rig.Issue, "An open child\n")
+			}
 			refusal := func(caller testserver.TourCaller) map[string]any {
 				t.Helper()
 				body := map[string]any{"request_id": uuid.NewString(), "expected_revision": rig.Revision(t)}
@@ -221,6 +227,195 @@ func TestACloseRefusesAPersonsTokenAsItRefusesTheSignedInPerson(t *testing.T) {
 			}
 			if status, closed := rig.Status(t), rig.Events(t, "issue.closed"); status == "done" || closed != 0 {
 				t.Fatalf("after the refused closes the issue is %s with %d issue.closed events, want it open and none", status, closed)
+			}
+		})
+	}
+}
+
+func closeCheckResultRows(t *testing.T, rig testserver.CloseRig) (string, int) {
+	t.Helper()
+	var rows string
+	var failed int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `with recorded as (select * from check_results where issue_key = $1 or check_issue_key = $1)
+		select jsonb_build_object(
+			'results', coalesce((select jsonb_agg(to_jsonb(r) order by r.id::text) from recorded r), '[]'::jsonb),
+			'retractions', coalesce((select jsonb_agg(to_jsonb(x) order by x.result_id::text) from check_result_retractions x
+				where x.result_id::text in (select id::text from recorded)), '[]'::jsonb),
+			'supersessions', coalesce((select jsonb_agg(to_jsonb(s) order by s.later_result_id::text) from check_result_supersessions s
+				where s.later_result_id::text in (select id::text from recorded) or s.earlier_result_id::text in (select id::text from recorded)), '[]'::jsonb)
+		)::text, (select count(*) from recorded where verdict = 'fail')`, rig.Issue).Scan(&rows, &failed); err != nil {
+		t.Fatalf("read the check results of %s: %v", rig.Issue, err)
+	}
+	return rows, failed
+}
+
+// A person can close an issue whose check never passed: with a reason the close is a cancellation,
+// also for an issue with no parent, whose ordinary done is refused for its checks and whose
+// verified close is refused for its failed check. The cancellation keeps every check result, and a
+// repeat of its request returns the first close record. A session that is not the parent's
+// architect, the project daemon, a person's pod token and a personal token without the person
+// scope may not send the reason.
+func TestAPersonsReasonedCloseCancelsAnIssueWhoseCheckNeverPassed(t *testing.T) {
+	t.Parallel()
+	const reason = "The work ended; its failed check will not pass."
+	for _, tc := range []struct {
+		name, project string
+		parent, token bool
+	}{
+		{name: "the signed-in person, an issue with no parent", project: "VCRA"},
+		{name: "a personal token, an issue with no parent", project: "VCRB", token: true},
+		{name: "the signed-in person, an issue with a parent", project: "VCRE", parent: true},
+		{name: "a personal token, an issue with a parent", project: "VCRG", parent: true, token: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewCloseRig(t, tc.project)
+			if tc.parent {
+				parent := testserver.CreateProjectIssue(t, rig.Handler, rig.Project, "The parent of the closing issue", "A parent spec\n")
+				apitest.WantStatus(t, "give the issue a parent", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue,
+					map[string]any{"parent": parent}, "alice"), http.StatusOK)
+			}
+			rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+			rig.ProtectedMerge(t, 70)
+			rig.Record(t, "k1", "fail", apitest.HeadCommit)
+			caller := testserver.TourPerson("alice")
+			if tc.token {
+				caller = testserver.TourBearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))
+			}
+			if !tc.parent {
+				testserver.WantCloseError(t, closeCheckPatch(t, rig.Handler, rig.Issue, "done"), apicode.IssueChecksNotPassing)
+			}
+			testserver.WantCloseRefused(t, rig.Close(t, caller, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckFailed)
+
+			agent := testserver.NewBrokerCaller(t)
+			answer := apitest.LiveNamedToken(agent.Jkt)
+			answer.Projects, answer.Session = []string{rig.Project}, "session-not-the-parents-architect"
+			rig.BrokerSays("a-reasoned-close-agent-token", answer)
+			pod := apitest.PersonScopedTokenAnswer(agent.Jkt)
+			pod.PersonPod = true
+			rig.BrokerSays("a-reasoned-close-pod-token", pod)
+			records := rig.CloseRecords(t)
+			for _, refused := range []struct {
+				name   string
+				caller testserver.TourCaller
+			}{
+				{name: "a session that is not the parent's architect", caller: testserver.TourCaller{Token: "a-reasoned-close-agent-token", Broker: agent}},
+				{name: "the project daemon", caller: rig.Daemon},
+				{name: "a person's pod token", caller: testserver.TourCaller{Token: "a-reasoned-close-pod-token", Broker: agent}},
+				{name: "a personal token without the person scope", caller: testserver.TourBearer(testserver.PersonalTokenHolding(t, rig.Database))},
+			} {
+				body := map[string]any{"request_id": uuid.NewString(), "expected_revision": rig.Revision(t), "reason": reason}
+				response := rig.CloseWith(t, refused.caller, body)
+				if got := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusForbidden || got.Code != apicode.CloseCallerForbidden.Name() {
+					t.Fatalf("the reasoned close by %s answered %d %s, want 403 %s", refused.name, response.Code, response.Body.String(), apicode.CloseCallerForbidden.Name())
+				}
+			}
+			if rig.Status(t) == "done" || rig.CloseRecords(t) != records {
+				t.Fatalf("the refused reasoned closes left %s %s with %d close records, want it open with %d", rig.Issue, rig.Status(t), rig.CloseRecords(t), records)
+			}
+
+			results, failed := closeCheckResultRows(t, rig)
+			if failed == 0 {
+				t.Fatalf("before the reasoned close %s holds no failed check result: %s", rig.Issue, results)
+			}
+			request, expected := uuid.NewString(), rig.Revision(t)
+			record := testserver.WantClosed(t, rig.CloseWith(t, caller, map[string]any{"request_id": request, "expected_revision": expected, "reason": reason}),
+				core.CloseOutcomeClosedForTest)
+			if want := (core.IssueCloseActorForTest{Kind: "user", ID: "alice"}); record.Actor != want || record.RequestID != request ||
+				record.ExpectedRevision != int64(expected) || record.Reason != reason {
+				t.Fatalf("the reasoned close answered %+v, want actor %+v, request %s at revision %d and reason %q", record, want, request, expected, reason)
+			}
+			if status := rig.Status(t); status != "done" {
+				t.Fatalf("after the reasoned close %s is %s, want done", rig.Issue, status)
+			}
+			mark := rig.ClosedMark(t)
+			if mark == nil || mark.Disposition != model.IssueCloseCancelled || mark.RequestID == nil || *mark.RequestID != request || mark.Reason != reason ||
+				mark.Actor.Kind != "user" || mark.Actor.ID != "alice" {
+				t.Fatalf("the issue.closed marks %+v, want cancelled by alice under request %s with reason %q", mark, request, reason)
+			}
+			state := rig.CloseState(t, testserver.TourPerson("alice"))
+			if state.Disposition == nil || *state.Disposition != model.IssueCloseCancelled || state.CloseRequestID == nil || *state.CloseRequestID != request ||
+				state.Request == nil || state.Request.Reason != reason {
+				t.Fatalf("the close state is %+v, want the cancellation, its request %s and its close record with reason %q", state, request, reason)
+			}
+			if after, _ := closeCheckResultRows(t, rig); after != results {
+				t.Fatalf("the reasoned close changed the check results of %s:\nbefore %s\nafter  %s", rig.Issue, results, after)
+			}
+			again := testserver.WantClosed(t, rig.CloseWith(t, caller, map[string]any{"request_id": request, "expected_revision": expected, "reason": reason}),
+				core.CloseOutcomeClosedForTest)
+			if again.RequestID != request || again.Reason != reason || !again.AnsweredAt.Equal(record.AnsweredAt) {
+				t.Fatalf("the repeated reasoned close answered %+v, want the first close record %+v", again, record)
+			}
+			testserver.WantCloseError(t, rig.CloseWith(t, caller, map[string]any{"request_id": request, "expected_revision": expected, "reason": "A different reason."}),
+				apicode.CloseRequestReused)
+			if closed, stored := rig.Events(t, "issue.closed"), rig.CloseRecords(t); closed != 1 || stored != records+1 {
+				t.Fatalf("after the repeats %s has %d issue.closed events and %d close records, want 1 and %d", rig.Issue, closed, stored, records+1)
+			}
+		})
+	}
+}
+
+// A person's reason cancels unfinished work but does not pass over an open direct child: the close
+// is refused 409 CLOSE_CHILD_OPEN, for the signed-in person and for a personal token alike.
+func TestAPersonsReasonedCloseIsRefusedWhileADirectChildIsOpen(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, project string
+		token         bool
+	}{
+		{name: "the signed-in person", project: "VCRH"},
+		{name: "a personal token", project: "VCRK", token: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewCloseRig(t, tc.project)
+			rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+			rig.ProtectedMerge(t, 70)
+			rig.Record(t, "k1", "fail", apitest.HeadCommit)
+			child := apitest.CreateChildIssue(t, rig.Handler, rig.Project, rig.Issue, "An open child\n")
+			caller := testserver.TourPerson("alice")
+			if tc.token {
+				caller = testserver.TourBearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))
+			}
+			testserver.WantCloseRefused(t, rig.CloseWith(t, caller, map[string]any{
+				"request_id": uuid.NewString(), "expected_revision": rig.Revision(t), "reason": "The work ended; its failed check will not pass.",
+			}), apicode.CloseChildOpen, child.Key)
+			if status, closed := rig.Status(t), rig.Events(t, "issue.closed"); status == "done" || closed != 0 {
+				t.Fatalf("after the refused close %s is %s with %d issue.closed events, want it open and none", rig.Issue, status, closed)
+			}
+		})
+	}
+}
+
+// A person's reason does not make a close that nothing blocks a cancellation: the issue closes
+// verified, as it does without a reason, and the issue.closed holds no reason.
+func TestAPersonsReasonedCloseThatNothingBlocksClosesVerified(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, project string
+		token         bool
+	}{
+		{name: "the signed-in person", project: "VCRM"},
+		{name: "a personal token", project: "VCRN", token: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewCloseRig(t, tc.project)
+			rig.ProtectedMerge(t, 70)
+			caller := testserver.TourPerson("alice")
+			if tc.token {
+				caller = testserver.TourBearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))
+			}
+			request := uuid.NewString()
+			testserver.WantClosed(t, rig.CloseWith(t, caller, map[string]any{
+				"request_id": request, "expected_revision": rig.Revision(t), "reason": "The work is finished.",
+			}), core.CloseOutcomeClosedForTest)
+			if status := rig.Status(t); status != "done" {
+				t.Fatalf("after the reasoned close %s is %s, want done", rig.Issue, status)
+			}
+			mark := rig.ClosedMark(t)
+			if mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request || mark.Reason != "" {
+				t.Fatalf("the issue.closed marks %+v, want verified under request %s with no reason", mark, request)
 			}
 		})
 	}
@@ -324,7 +519,7 @@ func TestAVerifiedCloseRecordsAStaleRevisionAndRefusesItsIdChanged(t *testing.T)
 			t.Fatalf("the repeated stale close answered %d %s, want its first answer %s", again.Code, again.Body.String(), first.Body.String())
 		}
 	}
-	if record := apitest.DecodeBody[api.IssueCloseRefusalBodyForTest](t, first); record.RequestID != strings.ToLower(request) {
+	if record := apitest.DecodeBody[issues.IssueCloseRefusalBodyForTest](t, first); record.RequestID != strings.ToLower(request) {
 		t.Fatalf("the first answer has request_id %q, want %q", record.RequestID, strings.ToLower(request))
 	}
 	testserver.WantCloseError(t, rig.Close(t, rig.Daemon, request, current), apicode.CloseRequestReused)
@@ -401,6 +596,115 @@ func TestAVerifiedCloseRefusesEachChildNotDoneInIceboxParkedOrOfAnotherProject(t
 				t.Fatalf("%s after the refused close stands %s, want it open while %s is %s", rig.Issue, status, child.Key, tc.status)
 			}
 		})
+	}
+}
+
+// TestAReopenedTreeClosesFromTheBottomUpByVerifiedClose: in a project the parent-status rule
+// lists, a person's reopen of the closed C under the closed B and A moves B and A to in_progress.
+// While C is open, the daemon's verified close of B is refused for C, and that of A for B, though
+// A's own check already passes. C closes once its next change has merged and its check passes.
+// B's close then waits for B's own check, and A's close waits for B's close. Each status write of
+// B and A after the reopen is the rule's move to in_progress and then the daemon's verified close,
+// and the closes come C, then B, then A.
+func TestAReopenedTreeClosesFromTheBottomUpByVerifiedClose(t *testing.T) {
+	t.Parallel()
+	leaf := testserver.NewRuledCloseRig(t, "VCLTU")
+	middle, root := leaf, leaf
+	file := func(title, parent string) string {
+		t.Helper()
+		body := map[string]any{"project": leaf.Project, "title": title, "spec": "A spec\n", "force": true}
+		if parent != "" {
+			body["parent"] = parent
+		}
+		created := apitest.DispatchRequest(t, leaf.Handler, http.MethodPost, "/api/v1/issues", body, "alice")
+		return apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create "+title, created, http.StatusCreated)).Key
+	}
+	root.Issue = file("A: the root", "")
+	middle.Issue = file("B: the middle", root.Issue)
+	apitest.WantStatus(t, "put C under B", apitest.DispatchRequest(t, leaf.Handler, http.MethodPatch, "/api/v1/issues/"+leaf.Issue,
+		map[string]any{"parent": middle.Issue}, "alice"), http.StatusOK)
+	for _, key := range []string{leaf.Issue, middle.Issue, root.Issue} {
+		leaf.PatchDone(t, key)
+	}
+	var reopenedAfter int64
+	if err := leaf.Database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&reopenedAfter); err != nil {
+		t.Fatalf("read the last event: %v", err)
+	}
+	apitest.WantStatus(t, "reopen C", apitest.DispatchRequest(t, leaf.Handler, http.MethodPatch, "/api/v1/issues/"+leaf.Issue,
+		map[string]any{"status": "todo"}, "alice"), http.StatusOK)
+	for _, rig := range []testserver.CloseRig{middle, root} {
+		if status := rig.Status(t); status != "in_progress" {
+			t.Fatalf("premise: %s after the reopen of %s stands %s, want in_progress", rig.Issue, leaf.Issue, status)
+		}
+	}
+
+	apitest.PublishGatedSteps(t, leaf.Handler, leaf.Project, []string{model.GatedStepCriteria})
+	leaf.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+	middle.ApproveVerification(t, ":::check{#b1 when=\"default_branch\"}\nThe trunk carries the middle's document.\n:::\n")
+	root.ApproveVerification(t, ":::check{#a1 when=\"default_branch\"}\nThe trunk carries the root's document.\n:::\n")
+	root.Record(t, "a1", "pass", apitest.MergeCommit)
+	root.PassStands(t, "a1", model.PassStandsYes)
+	closeOf := func(rig testserver.CloseRig) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+	}
+	testserver.WantCloseRefused(t, closeOf(root), apicode.CloseChildOpen, middle.Issue)
+	testserver.WantCloseRefused(t, closeOf(middle), apicode.CloseChildOpen, leaf.Issue)
+
+	leaf.ProtectedMerge(t, 70)
+	leaf.Record(t, "k1", "pass", apitest.HeadCommit)
+	leaf.PassStands(t, "k1", model.PassStandsYes)
+	testserver.WantClosed(t, closeOf(leaf), core.CloseOutcomeClosedForTest)
+	testserver.WantCloseRefused(t, closeOf(middle), apicode.CloseCheckPending, "b1")
+	testserver.WantCloseRefused(t, closeOf(root), apicode.CloseChildOpen, middle.Issue)
+
+	middle.Record(t, "b1", "pass", apitest.MergeCommit)
+	middle.PassStands(t, "b1", model.PassStandsYes)
+	testserver.WantClosed(t, closeOf(middle), core.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, closeOf(root), core.CloseOutcomeClosedForTest)
+
+	rows, err := leaf.Database.Pool.Query(t.Context(), `
+		select issue_key, type, coalesce(payload ->> 'status', ''), actor ->> 'id', coalesce(payload -> 'close' ->> 'disposition', '')
+		from events
+		where id > $1 and issue_key = any($2) and (type = 'issue.closed' or (type = 'issue.updated' and payload -> 'changed' ? 'status'))
+		order by id
+	`, reopenedAfter, []string{leaf.Issue, middle.Issue, root.Issue})
+	if err != nil {
+		t.Fatalf("read the status writes: %v", err)
+	}
+	type statusWrite struct{ issue, kind, status, writer, disposition string }
+	writes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (statusWrite, error) {
+		var write statusWrite
+		err := row.Scan(&write.issue, &write.kind, &write.status, &write.writer, &write.disposition)
+		return write, err
+	})
+	if err != nil {
+		t.Fatalf("read the status writes: %v", err)
+	}
+	daemon := core.LegionDaemonSessionPrefixForTest + leaf.Project
+	var closes []string
+	for _, rig := range []testserver.CloseRig{middle, root} {
+		var got []string
+		for _, write := range writes {
+			if write.issue == rig.Issue {
+				got = append(got, strings.Join([]string{write.kind, write.status, write.writer, write.disposition}, " "))
+			}
+		}
+		want := []string{
+			strings.Join([]string{"issue.updated", "in_progress", core.ParentStatusRuleActorForTest.ID, ""}, " "),
+			strings.Join([]string{"issue.closed", "done", daemon, string(model.IssueCloseVerified)}, " "),
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("the status writes of %s since the reopen are %q, want %q", rig.Issue, got, want)
+		}
+	}
+	for _, write := range writes {
+		if write.kind == "issue.closed" {
+			closes = append(closes, write.issue)
+		}
+	}
+	if want := []string{leaf.Issue, middle.Issue, root.Issue}; !slices.Equal(closes, want) {
+		t.Errorf("the closes since the reopen came in the order %v, want %v", closes, want)
 	}
 }
 
@@ -573,7 +877,7 @@ func TestTheCloseStateNamesARefusalsJoiningPullRequestsOnlyAsItsReaderMayRead(t 
 	if state := rig.CloseState(t, actor); state.Request == nil || !strings.Contains(state.Request.Reason, joiner) {
 		t.Fatalf("the actor reads request %+v, want its reason naming %s", state.Request, joiner)
 	}
-	wantRestrictedReason := func(t *testing.T, state api.IssueCloseStateForTest) {
+	wantRestrictedReason := func(t *testing.T, state issues.IssueCloseStateForTest) {
 		t.Helper()
 		if state.Request == nil || state.Request.RequestID != requestID || state.Request.Code == nil ||
 			*state.Request.Code != apicode.CloseDeliveryMissing.Name() {
@@ -683,18 +987,25 @@ func TestAVerifiedCloseRefusesAnAttributedPullRequestStillOpen(t *testing.T) {
 			}
 		}
 	}
+	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/issues/{key}/close")
+	requestClose := func() *httptest.ResponseRecorder {
+		t.Helper()
+		response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+		contract.HoldStatusOrDefault(t, route, response)
+		return response
+	}
 	write("open", "")
-	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
+	testserver.WantCloseRefused(t, requestClose(), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
 	if rig.Status(t) == "done" {
 		t.Fatalf("the refused close closed %s", rig.Issue)
 	}
 	write("closed", "")
 	wantPublished("closed", 1)
 	write("open", "")
-	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
+	testserver.WantCloseRefused(t, requestClose(), apicode.ClosePullRequestOpen, apitest.CloseRepo+"#71")
 	write("merged", apitest.MergeCommit)
 	wantPublished("merged", 2)
-	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, requestClose(), core.CloseOutcomeClosedForTest)
 }
 
 func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
@@ -828,21 +1139,28 @@ func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
 				joiner = &other
 			}
 			apitest.SeedJoinedPulls(t, rig.Database, rig.Issue, joiner, true)
+			contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/issues/{key}/close")
+			requestClose := func(t *testing.T) *httptest.ResponseRecorder {
+				t.Helper()
+				response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+				contract.HoldStatusOrDefault(t, route, response)
+				return response
+			}
 			t.Run("pending without a plan", func(t *testing.T) {
-				testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing,
+				testserver.WantCloseRefused(t, requestClose(t), apicode.CloseDeliveryMissing,
 					"acme/widgets#1358", "merged through acme/widgets#1360")
 			})
 			plan := map[string]any{"tasks": []any{apitest.CloseTask("input", map[string]any{"merges": true})}}
 			apitest.WantStatus(t, "register the input task's plan", rig.PutPlan(t, uuid.NewString(), plan), http.StatusOK)
 			rig.SeedAttempt(t, "input", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":1358}`, apitest.CloseRepo))
 			t.Run("pending with a plan", func(t *testing.T) {
-				testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing,
+				testserver.WantCloseRefused(t, requestClose(t), apicode.CloseDeliveryMissing,
 					"input", "merged through acme/widgets#1360")
 			})
 			apitest.FinishJoinedPull(t, rig.Database)
 			if joiner != nil {
 				t.Run("terminal row without the owning issue's finalization", func(t *testing.T) {
-					testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing, "input")
+					testserver.WantCloseRefused(t, requestClose(t), apicode.CloseDeliveryMissing, "input")
 					tx, err := rig.Database.Pool.Begin(t.Context())
 					if err != nil {
 						t.Fatal(err)
@@ -858,7 +1176,7 @@ func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
 					if err := tx.Commit(t.Context()); err != nil {
 						t.Fatal(err)
 					}
-					testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing, "input")
+					testserver.WantCloseRefused(t, requestClose(t), apicode.CloseDeliveryMissing, "input")
 				})
 				now := time.Now().UTC()
 				terminal := apitest.WithTestPullIDs(delivery.PullRequestHead{
@@ -872,7 +1190,7 @@ func TestAVerifiedCloseFollowsTheJoinersMergeOutsideTheIssue(t *testing.T) {
 				}
 			}
 			t.Run("delivered", func(t *testing.T) {
-				testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+				testserver.WantClosed(t, requestClose(t), core.CloseOutcomeClosedForTest)
 			})
 		})
 	}
@@ -1047,6 +1365,56 @@ func TestAVerifiedCloseRequiresThePlannedTasksOwnProtectedMerge(t *testing.T) {
 				t.Fatalf("the refused close closed %s", rig.Issue)
 			}
 		})
+	}
+}
+
+// TestAVerifiedCloseUsesAMergeRecordedWhileItsIssueWasStopped has the planned task report its pull
+// request, a person stop the issue (a move to backlog, which stops its work), the pull request merge
+// into protected main while the issue is stopped, and a person resume it (a move to todo). The
+// merge is written as the webhook path writes it (delivery.UpsertPullRequestHead). The daemon's
+// verified close after the resume takes that saved merge as the task's delivery.
+func TestAVerifiedCloseUsesAMergeRecordedWhileItsIssueWasStopped(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCLSR")
+	plan := map[string]any{"tasks": []any{apitest.CloseTask("work", map[string]any{"merges": true})}}
+	apitest.WantStatus(t, "register the task plan", rig.PutPlan(t, uuid.NewString(), plan), http.StatusOK)
+	rig.SeedAttempt(t, "work", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
+	apitest.WriteHead(t, rig.Database, apitest.CloseRepo, 70, apitest.HeadCommit, "open", rig.Issue)
+	stopsWork := func(t *testing.T) bool {
+		t.Helper()
+		var stops bool
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select stops_work from workflow_task_issue_lifecycle
+			where issue_key = $1 order by seq desc limit 1`, rig.Issue).Scan(&stops); err != nil {
+			t.Fatalf("read the newest stop or resume of %s: %v", rig.Issue, err)
+		}
+		return stops
+	}
+	move := func(t *testing.T, status string, stops bool) {
+		t.Helper()
+		apitest.WantStatus(t, "a person's move of the issue to "+status, apitest.DispatchRequest(t, rig.Handler, http.MethodPatch,
+			"/api/v1/issues/"+rig.Issue, map[string]any{"status": status}, "alice"), http.StatusOK)
+		if got := stopsWork(t); got != stops {
+			t.Fatalf("after the move to %s the issue stops its work: %t, want %t", status, got, stops)
+		}
+	}
+
+	move(t, "backlog", true)
+	mergedAt := time.Now().UTC()
+	if err := delivery.UpsertPullRequestHead(t.Context(), rig.Database.Pool, nil, apitest.WithTestPullIDs(delivery.PullRequestHead{
+		Repo: apitest.CloseRepo, Number: 70, HeadSHA: apitest.HeadCommit, HeadRef: "legion/work", VerifiedHeadRepository: apitest.CloseRepo,
+		BaseRef: "main", State: "merged", IssueKey: &rig.Issue, AttributionSource: "title", AttributionComplete: true,
+		EventAt: &mergedAt, CheckedAt: &mergedAt, MergeCommitSHA: apitest.MergeCommit, MergedAt: &mergedAt,
+	})); err != nil {
+		t.Fatalf("record the merge of %s#70 while %s is stopped: %v", apitest.CloseRepo, rig.Issue, err)
+	}
+	if status := rig.Status(t); status != "backlog" || !stopsWork(t) {
+		t.Fatalf("after the merge %s stands %s, stopping its work %t; want it still stopped", rig.Issue, status, stopsWork(t))
+	}
+	move(t, "todo", false)
+
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	if mark := rig.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
+		t.Fatalf("issue.closed marks %+v, want a verified close on the merge recorded during the stop", mark)
 	}
 }
 
@@ -1280,6 +1648,30 @@ func TestACheckThatNamesNoBranchIsReadAtItsOwnPullRequestAtClose(t *testing.T) {
 	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 }
 
+// Check c names the issue's own branch, where task a works. a does not merge separately: b needs
+// and attests it, and only b merges, from its own branch. No pull request is ever on c's branch, so
+// after b merges with the other check passing, the close still waits for c.
+func TestABranchCheckWhoseBranchDoesNotMergeHoldsTheClose(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCloseRig(t, "VCLBE")
+	rig.ApproveVerification(t, apitest.CiCheckBlock("c", `branches="legion/`+rig.Issue+`"`)+"\n"+apitest.CiCheckBlock("whole", apitest.CiCheckOrdinary))
+	plan := map[string]any{"tasks": []any{
+		apitest.CloseTask("a", nil),
+		apitest.CloseTask("b", map[string]any{"needs": []string{"a"}, "attests": []string{"a"}, "merges": true}),
+	}}
+	apitest.WantStatus(t, "select b as a's only merge", rig.PutPlan(t, uuid.NewString(), plan), http.StatusOK)
+	rig.SeedAttempt(t, "b", uuid.NewString(), uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":70}`, apitest.CloseRepo))
+	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 70, apitest.HeadCommit, rig.Issue, "main", apitest.MergeCommit)
+	apitest.SeedExec(t, rig.Database, "name b's branch", `update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`,
+		apitest.CloseRepo, 70, "legion/"+rig.Issue+".b")
+	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, 70)
+	rig.Record(t, "whole", "pass", apitest.HeadCommit)
+	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, "c")
+	if state := rig.CloseState(t, rig.Daemon); len(state.Blockers) != 1 || !slices.Equal(state.Blockers[0].Keys, []string{"c"}) {
+		t.Fatalf("verified close blockers = %+v; want only c, whose branch no pull request is on", state.Blockers)
+	}
+}
+
 func TestAVerifiedCloseRefusesACheckWithNoStandingPass(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCloseRig(t, "VCLN")
@@ -1287,6 +1679,82 @@ func TestAVerifiedCloseRefusesACheckWithNoStandingPass(t *testing.T) {
 	rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
 	rig.ProtectedMerge(t, 70)
 	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, "k1")
+}
+
+// TestAVerifiedCloseHoldsTheLintJobAndTheManualCheckEachForItself closes an issue whose
+// Verification holds a check that the CI job lint decides and a check a tester runs by hand. Each
+// head is a protected merge with every other close condition met. At the first head lint failed
+// beside a manual pass, while the suite job ci passed there and lint passed at a commit no pull
+// request of the issue heads yet: the close stands refused for lint alone. At the next merged head
+// lint passed and no manual result is recorded: the close stands refused for the manual check
+// alone. A manual pass at that head closes the issue.
+func TestAVerifiedCloseHoldsTheLintJobAndTheManualCheckEachForItself(t *testing.T) {
+	t.Parallel()
+	const lint, manual = "lint", "manual"
+	rig := testserver.NewCloseRig(t, "VCLLM")
+	ci := apitest.NewCIRecordRig(t)
+	ci.Attach(rig.Database.Pool)
+	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+	rig.ApproveVerification(t, apitest.CiCheckBlock(lint, `negative_control="Break the linter." ci_check="`+lint+`"`)+"\n"+
+		apitest.CheckStatesBlock(manual, apitest.CiCheckOrdinary, "The tester opens the page at the head and reads its title."))
+	jobs := func(first int64, suite, linted string) []map[string]any {
+		return []map[string]any{apitest.CompletedRun(first, "ci", suite), apitest.CompletedRun(first+1, lint, linted)}
+	}
+	// stands is a check's one subject: the head it is read at, its answer and reason there, and the
+	// state of the CI job it names, read at that head.
+	type stands struct{ head, answer, reason, ci string }
+	step := func(t *testing.T, head string, want map[string]stands, code apicode.Code, held string) {
+		t.Helper()
+		read := apitest.ReadResults(t, rig.Handler, rig.Issue)
+		for id, want := range want {
+			check := apitest.CheckOf(t, read, id)
+			if len(check.PassStands.Subjects) != 1 {
+				t.Fatalf("%s stands %+v, want one subject, the head %s", id, check.PassStands, head)
+			}
+			subject := check.PassStands.Subjects[0]
+			got := stands{head: subject.Basis.Commit, answer: subject.Answer, reason: subject.Reason}
+			if subject.CI != nil {
+				got.ci = subject.CI.State
+			}
+			if want.head = head; got != want || check.PassStands.Answer != want.answer {
+				t.Fatalf("%s stands %+v at %+v (ci %+v), want %+v", id, check.PassStands, subject.Basis, subject.CI, want)
+			}
+		}
+		if state := rig.CloseState(t, rig.Daemon); len(state.Blockers) != 1 || state.Blockers[0].Rule != code.Name() ||
+			!slices.Equal(state.Blockers[0].Keys, []string{held}) {
+			t.Fatalf("the close blockers are %+v, want %s for %s alone", state.Blockers, code.Name(), held)
+		}
+		refusal := testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), code, held)
+		if other := map[string]string{lint: manual, manual: lint}[held]; strings.Contains(refusal.Reason, other+" (") {
+			t.Fatalf("the refusal %q names %s too", refusal.Reason, other)
+		}
+	}
+
+	apitest.DeliverCIRuns(t, ci, apitest.CloseRepo, apitest.NewHeadCommit, jobs(21, "success", "success"))
+	rig.ProtectedMerge(t, 70)
+	apitest.DeliverCIRuns(t, ci, apitest.CloseRepo, apitest.HeadCommit, jobs(11, "success", "failure"))
+	rig.Record(t, manual, "pass", apitest.HeadCommit)
+	step(t, apitest.HeadCommit, map[string]stands{
+		lint:   {answer: model.PassStandsNo, reason: model.PassSubjectReasonFail, ci: model.CIStateFail},
+		manual: {answer: model.PassStandsYes},
+	}, apicode.CloseCheckFailed, lint)
+
+	const nextMerge = "7777777777777777777777777777777777777777"
+	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 71, apitest.NewHeadCommit, rig.Issue, "main", nextMerge)
+	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, 71)
+	apitest.SeedExec(t, rig.Database, "merge the next head after the first", `update pull_request_heads set merged_at = merged_at + interval '1 hour'
+		where repo = $1 and number = 71`, apitest.CloseRepo)
+	step(t, apitest.NewHeadCommit, map[string]stands{
+		lint:   {answer: model.PassStandsYes, ci: model.CIStatePass},
+		manual: {answer: model.PassStandsNo, reason: model.PassSubjectReasonNoResult},
+	}, apicode.CloseCheckPending, manual)
+
+	rig.Record(t, manual, "pass", apitest.NewHeadCommit)
+	rig.PassStands(t, manual, model.PassStandsYes)
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	if mark := rig.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified {
+		t.Fatalf("issue.closed marks %+v, want a verified close", mark)
+	}
 }
 
 func TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks(t *testing.T) {
@@ -1579,9 +2047,15 @@ func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
 	})
 }
 
-func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testing.T) {
-	t.Parallel()
-	child := testserver.NewCloseRig(t, "VCLCJ")
+type childJoinedMerge struct {
+	child         testserver.CloseRig
+	terminalIssue string
+	childCommit   string
+	terminalPull  int
+}
+
+func newChildJoinedMerge(t *testing.T, child testserver.CloseRig) childJoinedMerge {
+	t.Helper()
 	parent := child
 	parent.Issue = apitest.IssueOfProject(t, child.Handler, child.Project, "The parent delivering the child's work", apitest.CloseDocumentCheck)
 	terminalIssue := apitest.IssueOfProject(t, child.Handler, child.Project, "The issue owning the protected pull", apitest.CloseDocumentCheck)
@@ -1605,36 +2079,44 @@ func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testin
 	apitest.SeedExec(t, child.Database, "record the child's exact repository placement", `update workflow_run_launches
 		set placement = $3 where issue_key = $1 and run_id = $2 and launch = 1`, child.Issue, childAttempt,
 		report.Placement{Repository: apitest.CloseRepo, Revision: childCommit})
-	const intermediatePull, terminalPull = 70, 72
+	const intermediatePull = 70
+	j := childJoinedMerge{child: child, terminalIssue: terminalIssue, childCommit: childCommit, terminalPull: 72}
 	deliveryAttempt := uuid.NewString()
 	parent.SeedAttempt(t, "deliver", deliveryAttempt, uuid.NewString(), fmt.Sprintf(`{"repository":%q,"number":%d}`, apitest.CloseRepo, intermediatePull))
 	input := report.TaskDependencyResult{Issue: child.Issue, TaskKey: "default/work", Attempt: childAttempt, Repository: apitest.CloseRepo, Revision: childCommit}
 	apitest.SeedExec(t, child.Database, "bind the parent's delivery to the accepted child revision", `update workflow_task_attempts
 		set task = jsonb_set(task, '{dependency_inputs}', $3::jsonb) where issue_key = $1 and id = $2`,
 		parent.Issue, deliveryAttempt, []report.TaskDependencyResult{input})
+	j.observe(t, terminalIssue, j.terminalPull, apitest.IntegrationCommit, "")
+	j.observe(t, parent.Issue, intermediatePull, apitest.HeadCommit, apitest.IntegrationCommit)
+	return j
+}
 
-	observe := func(issue string, number int, head, merge string) {
-		t.Helper()
-		at := time.Now().UTC()
-		pull := delivery.PullRequestHead{Repo: apitest.CloseRepo, Number: number, HeadSHA: head, HeadRef: "legion/" + issue,
-			BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
-			VerifiedHeadRepository: apitest.CloseRepo, EventAt: &at, CheckedAt: &at}
-		if merge != "" {
-			pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &at
-		}
-		if err := delivery.UpsertPullRequestHead(t.Context(), child.Database.Pool, api.ServerDepsForTest(child.Served).Events, apitest.WithTestPullIDs(pull)); err != nil {
-			t.Fatalf("record %s#%d for %s: %v", apitest.CloseRepo, number, issue, err)
-		}
+func (j childJoinedMerge) observe(t *testing.T, issue string, number int, head, merge string) {
+	t.Helper()
+	at := time.Now().UTC()
+	pull := delivery.PullRequestHead{Repo: apitest.CloseRepo, Number: number, HeadSHA: head, HeadRef: "legion/" + issue,
+		BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+		VerifiedHeadRepository: apitest.CloseRepo, EventAt: &at, CheckedAt: &at}
+	if merge != "" {
+		pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &at
 	}
-	observe(terminalIssue, terminalPull, apitest.IntegrationCommit, "")
-	observe(parent.Issue, intermediatePull, apitest.HeadCommit, apitest.IntegrationCommit)
+	if err := delivery.UpsertPullRequestHead(t.Context(), j.child.Database.Pool, api.ServerDepsForTest(j.child.Served).Events, apitest.WithTestPullIDs(pull)); err != nil {
+		t.Fatalf("record %s#%d for %s: %v", apitest.CloseRepo, number, issue, err)
+	}
+}
+
+func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testing.T) {
+	t.Parallel()
+	j := newChildJoinedMerge(t, testserver.NewCloseRig(t, "VCLCJ"))
+	child := j.child
 	check := "dispatch://" + child.Issue + "/artifact/verification-md#b-d1"
 	testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.IntegrationCommit)
 	testserver.WantCloseRefused(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), apicode.CloseCheckPending, "d1")
 
-	observe(terminalIssue, terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
+	j.observe(t, j.terminalIssue, j.terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
 	apitest.SeedExec(t, child.Database, "the protected merge contains the child's exact accepted commit", `insert into commit_holds
-		(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, apitest.CloseRepo, apitest.MergeCommit, childCommit)
+		(repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, apitest.CloseRepo, apitest.MergeCommit, j.childCommit)
 	apitest.WantBases(t, "the child's check uses the terminal pull's protected merge", apitest.ReadAfterMerge(t, child.Handler, child.Issue)["d1"],
 		apitest.BranchBasis("main", apitest.MergeCommit))
 	testserver.WantCloseRefused(t, child.Close(t, child.Daemon, uuid.NewString(), child.Revision(t)), apicode.CloseCheckPending, "d1")
@@ -1643,6 +2125,39 @@ func TestAVerifiedChildCloseUsesTheTerminalPullOfItsParentsJoinedMerge(t *testin
 	testserver.WantClosed(t, child.Close(t, child.Daemon, request, child.Revision(t)), core.CloseOutcomeClosedForTest)
 	if mark := child.ClosedMark(t); mark == nil || mark.Disposition != model.IssueCloseVerified || mark.RequestID == nil || *mark.RequestID != request {
 		t.Fatalf("the child's close mark = %+v, want verified for request %s", mark, request)
+	}
+}
+
+// With no GitHub reader, Dispatch cannot ask whether the parent's protected merge holds the child's
+// accepted commit, so the child's after_merge check compares with nothing because Dispatch holds
+// no reader, and not for a failed read, on the v1 results read and the v2 checks read alike. The
+// child's pass is unknown for that reason, and the check's pass_stands unknown for read_failed, as
+// a failed read leaves it.
+func TestAChildCheckOfAParentsJoinedMergeComparesNothingWithNoGitHubReader(t *testing.T) {
+	t.Parallel()
+	j := newChildJoinedMerge(t, testserver.NewCloseRigWithNoGitHubReader(t, "VCLCN"))
+	child := j.child
+	if api.ServerDepsForTest(child.Served).ResultsGitHubForAPI() != nil {
+		t.Fatalf("the fixture holds a GitHub reader, want the deployment that holds none")
+	}
+	j.observe(t, j.terminalIssue, j.terminalPull, apitest.IntegrationCommit, apitest.MergeCommit)
+	check := "dispatch://" + child.Issue + "/artifact/verification-md#b-d1"
+	pass := testserver.RecordAfterMerge(t, child.Handler, child.Issue, check, "tester", "pass", apitest.MergeCommit)
+	for _, read := range []struct {
+		route   string
+		results apitest.IssueResults
+	}{
+		{"GET /api/v1/issues/{key}/results", apitest.ReadResults(t, child.Handler, child.Issue)},
+		{"GET /api/v2/issues/{key}/checks", testserver.ReadChecksV2(t, child.Handler, child.Issue)},
+	} {
+		apitest.ComparedNothing(t, read.results, "d1", model.ReasonNoGitHubReader, model.PassStandsUnknown)
+		if stood := apitest.CheckOf(t, read.results, "d1").PassStands; stood.Reason != model.PassStandsReasonReadFailed {
+			t.Errorf("%s: the check answers pass_stands %+v, want unknown for %s", read.route, stood, model.PassStandsReasonReadFailed)
+		}
+		stands := apitest.StandsAt(t, read.results, "d1", pass, read.route+": the child's pass", model.CommitUnknown, false)
+		if stands.Reason != model.ReasonNoGitHubReader || stands.Repo != "" {
+			t.Errorf("%s: the child's pass stands %+v, want unknown for %s in the issue's own repository", read.route, stands, model.ReasonNoGitHubReader)
+		}
 	}
 }
 

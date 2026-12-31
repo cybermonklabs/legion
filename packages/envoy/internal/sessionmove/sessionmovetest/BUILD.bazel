@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "sessionmovetest",
+    srcs = ["signin.go"],
+    importpath = "github.com/sjawhar/envoy/internal/sessionmove/sessionmovetest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/sessionmove",
+        "//packages/envoy/listenerwire/native",
+    ],
+)

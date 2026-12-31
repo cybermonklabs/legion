@@ -1,6 +1,8 @@
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { drawnTree } from "./task-comments";
-import type { PaintMarkdown } from "./useRenderedMarkdown";
+import { drawAgentTimestamps } from "./agent-timestamps";
+import type { MarkdownEngine } from "./markdown-engine";
+import { drawnTree, type TaskCommentScope } from "./task-comments";
+import type { BeforeMarkdownAttach, PaintMarkdown } from "./useRenderedMarkdown";
 
 function unmarkedText(node: ProseMirrorNode): string | undefined {
   let text = "";
@@ -12,13 +14,14 @@ function unmarkedText(node: ProseMirrorNode): string | undefined {
   return text;
 }
 
-export const paintInlineMarkdown: PaintMarkdown = (
-  element,
-  parsed,
-  { serializer },
-  taskComments,
-  beforeAttach
-) => {
+export function paintInlineMarkdown(
+  element: HTMLElement,
+  parsed: ProseMirrorNode,
+  { serializer }: Pick<MarkdownEngine, "serializer">,
+  taskComments: TaskCommentScope,
+  beforeAttach?: BeforeMarkdownAttach,
+  localizeTimestamps = false
+): void {
   const line = document.createDocumentFragment();
   const drawn = drawnTree(parsed, taskComments);
   let first = true;
@@ -36,12 +39,16 @@ export const paintInlineMarkdown: PaintMarkdown = (
     first = false;
     const isCode = node.type.spec.code === true;
     const words = isCode ? undefined : unmarkedText(node);
-    if (words !== undefined) {
+    if (words !== undefined && !localizeTimestamps) {
       plain += words;
       return false;
     }
     putThePlainWordsIn();
-    const content = serializer.serializeFragment(node.content);
+    const content =
+      words === undefined
+        ? serializer.serializeFragment(node.content)
+        : document.createDocumentFragment();
+    if (words !== undefined) content.append(words);
     if (isCode) {
       const code = document.createElement("code");
       const language = node.attrs.language;
@@ -49,6 +56,7 @@ export const paintInlineMarkdown: PaintMarkdown = (
       code.appendChild(content);
       line.appendChild(code);
     } else {
+      if (localizeTimestamps) drawAgentTimestamps(content);
       line.appendChild(content);
     }
     return false;
@@ -59,4 +67,12 @@ export const paintInlineMarkdown: PaintMarkdown = (
   }
   beforeAttach?.(line);
   element.replaceChildren(line);
-};
+}
+
+export const paintAgentInlineMarkdown: PaintMarkdown = (
+  element,
+  parsed,
+  engine,
+  taskComments,
+  beforeAttach
+) => paintInlineMarkdown(element, parsed, engine, taskComments, beforeAttach, true);

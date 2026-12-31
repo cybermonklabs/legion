@@ -9,10 +9,8 @@
 // A write waits for no output: the Log queues the line, and one goroutine writes the queue to
 // standard error in the order of the lines' numbers, so a standard error that takes nothing holds
 // up no program that writes a line. A line that finds the queue full, by its count of entries or by
-// the bytes they hold, is lost, and its number is a gap.
-//
-// The package imports no package of this module, since the daemon, a Go module of its own,
-// imports it.
+// the bytes they hold, is lost, and its number is a gap. A line takes at most the first 4 KiB of each
+// text into the queue (logging.BoundText), so a caller whose text a line holds cannot fill it.
 package eventline
 
 import (
@@ -28,6 +26,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 // Program is a program that writes lines, as the stamp names it.
@@ -176,7 +176,7 @@ func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
 		queue:          make(chan queued, o.queueLength),
 		quit:           make(chan struct{}),
 	}
-	l.handler = NewHandler(w).WithAttrs([]slog.Attr{
+	l.handler = logging.NewCloudHandler(w).WithAttrs([]slog.Attr{
 		slog.String("program", string(program)),
 		slog.String("replica", replica),
 		slog.String("lifetime_id", l.lifetimeID),
@@ -221,7 +221,7 @@ func Stop() {
 // lines, so a record that must not wait for standard error either takes the lines' path: the
 // listener's census records. A record the queue has no room for is lost, which a record of a
 // sequence of its own shows as a gap there. The queue keeps a copy of r with its message and each
-// string value copied (ownedAttr). Before Start, h writes r at once.
+// string value copied, and bounded as in a line (ownedAttr). Before Start, h writes r at once.
 func Hand(h slog.Handler, r slog.Record) {
 	l := installed.Load()
 	if l == nil {
@@ -377,7 +377,7 @@ func lineRecord(event string, line uint64, attrs []slog.Attr) slog.Record {
 func ownedAttr(a slog.Attr) slog.Attr {
 	switch a.Value.Kind() {
 	case slog.KindString:
-		a.Value = slog.StringValue(strings.Clone(a.Value.String()))
+		a.Value = slog.StringValue(strings.Clone(logging.BoundText(a.Value.String())))
 	case slog.KindGroup:
 		members := slices.Clone(a.Value.Group())
 		for i, member := range members {
@@ -420,45 +420,4 @@ func attrBytes(a slog.Attr) int64 {
 		}
 	}
 	return n
-}
-
-// NewHandler is the handler every line is written through: one JSON object a line, at INFO, in
-// the form internal/logging's NewCloudHandler writes for Cloud Logging, whatever handler the
-// program writes its other logs with. Of slog's built-in keys, time is written in UTC with its
-// nanoseconds, level as severity in Cloud Logging's names, and msg as message. No line carries a
-// duration, so unlike NewCloudHandler it writes a time.Duration as slog does.
-func NewHandler(w io.Writer) slog.Handler {
-	return slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: cloudAttr})
-}
-
-func cloudAttr(groups []string, a slog.Attr) slog.Attr {
-	if len(groups) > 0 {
-		return a
-	}
-	switch a.Key {
-	case slog.TimeKey:
-		if a.Value.Kind() == slog.KindTime {
-			a.Value = slog.TimeValue(a.Value.Time().UTC())
-		}
-	case slog.LevelKey:
-		if level, ok := a.Value.Any().(slog.Level); ok {
-			return slog.String("severity", cloudSeverity(level))
-		}
-	case slog.MessageKey:
-		return slog.Attr{Key: "message", Value: a.Value}
-	}
-	return a
-}
-
-func cloudSeverity(level slog.Level) string {
-	switch {
-	case level < slog.LevelInfo:
-		return "DEBUG"
-	case level < slog.LevelWarn:
-		return "INFO"
-	case level < slog.LevelError:
-		return "WARNING"
-	default:
-		return "ERROR"
-	}
 }
