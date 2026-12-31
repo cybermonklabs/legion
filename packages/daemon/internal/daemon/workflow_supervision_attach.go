@@ -69,6 +69,7 @@ func (w *workflowRuntime) newOutbox(publisher notify.Roles, sup *supervisor, tre
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
 	runner.requestClose, runner.closeState = w.requestClose, w.closeState
 	runner.refreshSelectedClaims = w.refreshSelectedClaimStates
+	runner.noticeUnprovedEnd = w.noticeUnprovedTaskEnd
 	if w.stateRun != "" {
 		runner.queueWorkerEvent = w.queueWorkerEvent
 	}
