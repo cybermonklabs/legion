@@ -23,6 +23,7 @@ A merge or retro run sits under the generated task it serves, `generated/<role>/
 A right work step must span left's merge, and follow's read-only `follow-check` step must begin after left's merge and before right's, pass, and have no pull request or merge step.
 For a plan in task form, a step's `started_at` is the time Dispatch granted the task, and the daemon starts the worker later.
 So the right step must also have its worker running by left's merge: the later of its grant and the start of its session, which the header of its session file `<sessions>/<folder>/<time>_<session>.jsonl` gives, the earliest where there are several.
+That header is the file's first line, or its second where the first is the title slot Oh My Pi writes (`{"type":"title","v":1,…}`), as the daemon's `headerLine` reads it.
 A step whose session has no such file leaves the overlap unknown.
 The order checks after a merge keep the grant's time, since a worker starts no earlier than its grant.
 GitHub's merge timestamps have second precision: the judge cannot infer order within that second from a finer Dispatch timestamp alone.

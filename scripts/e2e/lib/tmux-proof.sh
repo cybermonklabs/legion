@@ -478,14 +478,21 @@ task_pull() {
 
 
 worker_began() {
-  local session file header stamps=''
+  local session file first second stamps=''
   session=$(jq -r '.session // empty' <<<"$1")
   [[ $session =~ ^[A-Za-z0-9-]+$ ]] || { printf 'the run names no session: %s\n' "$1"; return 1; }
   for file in "$profile_agent"/sessions/*/*_"$session".jsonl; do
     [ -f "$file" ] || continue
-    header=
-    IFS= read -r header <"$file" || [ -n "$header" ] || continue
-    stamps+=$(jq -r 'select(.type == "session" and (.timestamp | type) == "string") | .timestamp' <<<"$header" 2>/dev/null)$'\n'
+    first='' second=''
+    { IFS= read -r first && IFS= read -r second; } <"$file" || :
+    stamps+=$(jq -rn --arg first "$first" --arg second "$second" '
+      def line: try fromjson catch null;
+      def slot: type == "object" and .type == "title" and .v == 1 and (.title | type) == "string"
+        and (.updatedAt | type) == "string" and (.pad | type) == "string"
+        and ((has("source") | not) or .source == "auto" or .source == "user");
+      ($first | line) as $line
+      | if ($line | slot) then $second | line else $line end
+      | select(type == "object" and .type == "session" and (.timestamp | type) == "string") | .timestamp' 2>/dev/null)$'\n'
   done
   jq -c --arg stamps "$stamps" "$jq_time"'
     [$stamps | split("\n")[] | select(. != "")] as $stamps
@@ -520,7 +527,7 @@ pull() {
 
 
 
-jq_time='def t: (capture("^(?<s>[0-9T:-]+)(?<f>\\.[0-9]+)?Z$") // error("not a time this proof reads: \(.)")) | ((.s + "Z") | fromdateiso8601) + ((.f // "0") | tonumber);'
+jq_time='def t: (capture("^(?<s>[0-9T:-]+)(?<f>\\.[0-9]+)?Z$") // error("not a time this proof reads: \(.)")) | ((.s + "Z") | fromdateiso8601) + (("0" + (.f // "")) | tonumber);'
 
 
 

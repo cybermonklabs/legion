@@ -371,6 +371,27 @@ type CheckRun = {
 };
 type Event = { type: string; actor?: Close["actor"]; payload?: { closed_at: string } };
 
+const titleSlot = (line: unknown): boolean => {
+  if (typeof line !== "object" || line === null) return false;
+  const slot = line as Record<string, unknown>;
+  return (
+    slot.type === "title" &&
+    slot.v === 1 &&
+    typeof slot.title === "string" &&
+    typeof slot.updatedAt === "string" &&
+    typeof slot.pad === "string" &&
+    (!("source" in slot) || slot.source === "auto" || slot.source === "user")
+  );
+};
+
+const parsedLine = (line: string | undefined): unknown => {
+  try {
+    return JSON.parse(line ?? "");
+  } catch {
+    return undefined;
+  }
+};
+
 export async function sessionStarts(
   dir: string,
   sessions: Set<string>
@@ -384,13 +405,13 @@ export async function sessionStarts(
       const id = stem.slice(stem.indexOf("_") + 1);
       if (!stem.includes("_") || !sessions.has(id)) continue;
       const text = await readFile(join(dir, folder.name, name), "utf8").catch(() => "");
-      let header: { type?: unknown; timestamp?: unknown } = {};
-      try {
-        header = JSON.parse(text.split("\n", 1)[0] ?? "");
-      } catch {
-        continue;
-      }
-      if (header?.type !== "session" || typeof header.timestamp !== "string") continue;
+      const [first, second] = text.split("\n", 2);
+      const line = titleSlot(parsedLine(first)) ? parsedLine(second) : parsedLine(first);
+      const header = (typeof line === "object" && line !== null ? line : {}) as {
+        type?: unknown;
+        timestamp?: unknown;
+      };
+      if (header.type !== "session" || typeof header.timestamp !== "string") continue;
       const at = clock(header.timestamp, `the header of ${name}`);
       const earlier = starts[id];
       if (earlier === undefined || at < clock(earlier)) starts[id] = header.timestamp;

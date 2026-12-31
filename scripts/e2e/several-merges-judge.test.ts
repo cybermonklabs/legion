@@ -151,10 +151,12 @@ test("does not judge right's overlap without the start of its worker's session",
   expect(() => judge(e)).toThrow(Unknown);
 });
 
-test("reads each session's earliest Oh My Pi header one folder down", async () => {
+test("reads each session's earliest Oh My Pi header one folder down, past a first-line title slot", async () => {
   const dir = await mkdtemp(join(tmpdir(), "several-merges-sessions-"));
   const header = (id: string, timestamp: string) =>
     `${JSON.stringify({ type: "session", version: 3, id, timestamp, cwd: "/work" })}\n{"type":"message"}\n`;
+  const slot = (v: number, updatedAt: string) =>
+    `${JSON.stringify({ type: "title", v, title: "", updatedAt, pad: " ".repeat(64) })}\n`;
   await mkdir(join(dir, "--work--"));
   await mkdir(join(dir, "--other--"));
   await writeFile(
@@ -163,7 +165,7 @@ test("reads each session's earliest Oh My Pi header one folder down", async () =
   );
   await writeFile(
     join(dir, "--other--", "2026-12-22T16-10-03-000Z_agent-4.jsonl"),
-    header("agent-4", "2026-12-22T16:10:03.000Z")
+    slot(1, "2026-12-22T16:10:03.000Z") + header("agent-4", "2026-12-22T16:10:03.000Z")
   );
   await writeFile(
     join(dir, "--work--", "2026-12-22T16-10-01-000Z_agent-0.jsonl"),
@@ -174,10 +176,20 @@ test("reads each session's earliest Oh My Pi header one folder down", async () =
     '{"type":"message"}\n'
   );
   await writeFile(
+    join(dir, "--work--", "2026-12-22T16-10-02-000Z_agent-6.jsonl"),
+    `${slot(1, "2026-12-22T16:10:02.000Z")}{"type":"message"}\n`
+  );
+  await writeFile(
+    join(dir, "--work--", "2026-12-22T16-10-02-000Z_agent-7.jsonl"),
+    slot(2, "2026-12-22T16:10:02.000Z") + header("agent-7", "2026-12-22T16:10:02.000Z")
+  );
+  await writeFile(
     join(dir, "2026-12-22T16-10-00-000Z_agent-8.jsonl"),
     header("agent-8", "2026-12-22T16:10:00.000Z")
   );
-  expect(await sessionStarts(dir, new Set(["agent-4", "agent-5", "agent-8"]))).toEqual({
+  expect(
+    await sessionStarts(dir, new Set(["agent-4", "agent-5", "agent-6", "agent-7", "agent-8"]))
+  ).toEqual({
     "agent-4": "2026-12-22T16:10:03.000Z",
   });
 });
