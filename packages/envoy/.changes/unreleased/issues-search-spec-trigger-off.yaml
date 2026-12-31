@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A new version of an issue's spec no longer builds the search words of the whole issue inside the
+  edit. Search, the near-copy gate and the `search_items` worker make those words themselves. A
+  release that reads `issues.search` for its searches must not serve on this schema: run
+  `20261228201200_issues_search_spec_trigger_off.down.sql` before one serves again.
+  Upgrade through `legion-envoy-v62.6.0` or later first: its migration `20261229185600` repairs
+  search from `issues.search`, and must run while that column still holds the newest words.
+time: 2026-12-28T20:12:00Z
+custom:
+  Issue: issues-search-spec-trigger-off
