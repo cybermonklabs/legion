@@ -370,17 +370,32 @@ const fixtureDiffLine = "2026-12-30T19:48:24.8294500Z [0] +   'refs/tags/linux-g
 	"git --literal-pathspecs ls-tree: exit 128: remote: API rate limit exceeded for installation ID 7."
 
 // A failed test's diff of its fixture, after the test runner's process prefix, is no refusal: the
-// line is quoted, and the installation it names is a test's. Mutant: neither rule (the line is a
-// primary record of installation:7; fails). Either rule alone passes this test; each has its own:
-// TestADiffMarkAfterAProcessPrefixQuotesTheLine and TestAnInstallationIDBelowAMillionIsATestsValue.
+// line is quoted, and the installation it names is a test's. Each rule takes away a line alone: the
+// same quoted line naming a real installation is a quote, and the same line with no diff mark
+// naming a test's installation is a test's value. The same line with no diff mark naming a real
+// installation is a refusal. Mutants: neither rule (line 2243 is a primary record of
+// installation:7; fails); the process prefix not read before a diff's mark (the quoted line naming
+// 170684165 counts; fails); no test-value rule (the line with no diff mark naming 7 counts; fails).
 func TestAFixtureInAFailedTestsDiffIsNoRefusal(t *testing.T) {
-	got := scanLines(t, slices.Concat(runStep(`python3 -B "$GITHUB_WORKSPACE/dashboards/shard_tests.py" 0 1`), []string{
-		fixtureDiffLine,
-		"2026-12-30T19:48:24.8295677Z [0] fatal: Could not read from remote repository.",
-		"2026-12-30T19:48:24.8365622Z ##[error]Process completed with exit code 1.",
-	})...)
-	if len(got) != 0 {
-		t.Errorf("Scan = %q, want none", got)
+	realLine := strings.Replace(fixtureDiffLine, "installation ID 7.", "installation ID 170684165.", 1)
+	unquoted := func(line string) string { return strings.Replace(line, "[0] +   ", "[0]    ", 1) }
+	for _, c := range []struct {
+		name, line string
+		want       []string
+	}{
+		{"line 2243 of job 163520312835", fixtureDiffLine, nil},
+		{"the quoted line naming a real installation", realLine, nil},
+		{"the line with no diff mark naming a test's installation", unquoted(fixtureDiffLine), nil},
+		{"the line with no diff mark naming a real installation", unquoted(realLine), []string{"primary installation:170684165"}},
+	} {
+		got := scanLines(t, slices.Concat(runStep(`python3 -B "$GITHUB_WORKSPACE/dashboards/shard_tests.py" 0 1`), []string{
+			c.line,
+			"2026-12-30T19:48:24.8295677Z [0] fatal: Could not read from remote repository.",
+			"2026-12-30T19:48:24.8365622Z ##[error]Process completed with exit code 1.",
+		})...)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: Scan = %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 
