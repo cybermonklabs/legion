@@ -142,6 +142,8 @@ Run model checks through Bazel so the declared tools are available:
 bazel test --config=ci \
   //tests/models:formal_models_validate \
   //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch \
+  //packages/envoy/modelreplay/rolemove:formal_model_role_move_searches \
+  //packages/envoy/modelreplay/rolemove:formal_model_role_move_tests \
   //packages/envoy/modelreplay/roleservice:formal_model_role_service_searches \
   //packages/envoy/modelreplay/roleservice:formal_model_role_service_tests \
   //packages/envoy/internal/cipher/proxyrules:formal_model_airlock

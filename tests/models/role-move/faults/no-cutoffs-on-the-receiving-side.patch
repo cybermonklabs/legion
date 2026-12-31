@@ -1,0 +1,38 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -412,7 +412,7 @@
+     all {
+       now.moves < now.setting.moves, now.note.side != MOVING,
+       become({ ...opened(now, { ...now.note, number: n, started: true }), moves: now.moves + 1 }, acts,
+-        movers.union(Set({ number: n, leaves: now.note.side, at: "cut off the mail there", carries: NONE }))),
++        movers.union(Set({ number: n, leaves: now.note.side, at: "look", carries: NONE }))),
+     }
+ 
+   /// Any replica of the service gives a stop up at any moment.
+@@ -445,7 +445,7 @@
+ 
+   /// What an earlier mover copied counts as nothing.
+   def toCopy(p: Mover): Set[str] =
+-    named(now.box.get(p.leaves), own).exclude(hasEnded(p)).exclude(named(now.box.get(other(p.leaves)), e => own(e) and e.era >= p.number))
++    named(now.box.get(p.leaves), own).exclude(hasEnded(p)).exclude(named(now.box.get(other(p.leaves)), own))
+   /// The copies whose message has ended meanwhile.
+   def voids(p: Mover): Set[str] = named(now.box.get(other(p.leaves)), own).intersect(now.ended.union(hasEnded(p)))
+ 
+@@ -453,7 +453,7 @@
+   action copyMail(p: Mover): bool =
+     val there = other(p.leaves)
+     all {
+-      toCopy(p) != Set(), standing(now.mailCut.get(there)) == p.number,
++      toCopy(p) != Set(),
+       become(putIn(now, there, {
+         of: firstOf(now, toCopy(p)), at: if (there == SERVICE) MAILBOX else LANE, era: now.mailCut.get(there).number, by: "mover", ends: NO_MARK,
+       }), acts, movers),
+@@ -468,7 +468,6 @@
+   action writeHolder(p: Mover): bool =
+     val there = other(p.leaves)
+     all {
+-      standing(now.roleCut.get(there)) == p.number,
+       goes(p, p.at, wrote(now, there, p.carries), afterWrite(acts, there, "copy", "a mover")),
+     }
+ 

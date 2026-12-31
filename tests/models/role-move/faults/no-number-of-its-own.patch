@@ -1,0 +1,39 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -41,7 +41,7 @@
+   /// cutoff and note are the numbers that the process read. The note counts only where a cutoff can be lost.
+   type Act = { kind: str, of: str, side: str, cutoff: int, note: int, at: str }
+   /// carries is the holder that the mover has read on the leaving side and not written yet.
+-  type Mover = { number: int, leaves: str, at: str, carries: Holder }
++  type Mover = { number: int, leaves: str, at: str, carries: Holder, try: int }
+ 
+   /// last has the number of the newest note that ever named each side as the one that serves, and quiet is the newest
+   /// note without a start time: the best that an old note can say. place is up to where the messages at the listener are
+@@ -408,11 +408,11 @@
+ 
+   /// Step 1.
+   action beginMove: bool =
+-    val n = now.note.number + 1
++    val n = now.note.number
+     all {
+       now.moves < now.setting.moves, now.note.side != MOVING,
+-      become({ ...opened(now, { ...now.note, number: n, started: true }), moves: now.moves + 1 }, acts,
+-        movers.union(Set({ number: n, leaves: now.note.side, at: "cut off the mail there", carries: NONE }))),
++      become({ ...now, moves: now.moves + 1 }, acts,
++        movers.union(Set({ number: n, leaves: now.note.side, at: "cut off the mail there", carries: NONE, try: now.moves }))),
+     }
+ 
+   /// Any replica of the service gives a stop up at any moment.
+@@ -428,7 +428,10 @@
+   /// once, unless the cutoff can be lost: then "none stands" can be true again.
+   action cutOffMail(p: Mover, side: str, n: int, at: str): bool = all {
+     standing(now.mailCut.get(side)) <= n,
+-    goes(p, at, { ...now, mailCut: now.mailCut.set(side, { number: n, stands: true }) },
++    goes(p, at, {
++      ...now, mailCut: now.mailCut.set(side, { number: n, stands: true }),
++      box: now.box.setBy(side, b => b.foldl([], (l, e) => l.append({ ...e, era: if (e.era == n) n - 1 else e.era }))),
++    },
+       acts.filter(a => a.kind != "send" or a.side != side or canLose or storeTakes(a.cutoff, n))),
+   }
+   action cutOffRoles(p: Mover, side: str, n: int, at: str): bool = all {

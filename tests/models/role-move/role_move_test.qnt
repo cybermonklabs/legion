@@ -1,0 +1,89 @@
+// -*- mode: Bluespec; -*-
+/// Orders of steps that chance seldom meets. Each run ends with the property that the planted fault on it breaks, and each
+/// step before that can be taken with the fault too.
+module role_move_test {
+  import role_move(SETTINGS = Set()).* from "./role_move"
+
+  pure val PLAIN: Setting = {
+    name: "", serves: LISTENER, holder: "a", client: "new", mail: ["m1"], messages: Set("m2"), sessions: Set("b"),
+    acts: Set("send", "claim", "release", "end"), begins: 2, moves: 2, loses: Set(),
+  }
+  pure val LOSING: Setting = { ...PLAIN, loses: Set("roles") }
+
+  action rest: bool = become(now, acts, movers)
+  /// Where the rules refuse a step, the run goes on without it.
+  action ifItCan(a: bool): bool = any { rest, a }
+
+  /// A step of one of these movers. It copies ahead whatever it finds before it stops the group.
+  action goesOnce(those: Set[Mover]): bool = {
+    nondet p = those.oneOf()
+    if (p.at != "copy ahead" or p.carries != NONE) moverStep(p)
+    else if (toCopy(p) != Set()) copyMail(p)
+    else if (differs(p) and now.holder.get(p.leaves).who != NOBODY) readHolder(p)
+    else stop(p)
+  }
+  def newest: Set[Mover] = movers.filter(p => movers.forall(q => q.number <= p.number))
+
+  /// The mover that does not stand still goes on until it comes to a step, or until it has opened a side.
+  pure val OPENED = "it has opened a side"
+  def hasCome(still: str, at: str): bool = movers.forall(p => Set(still, at).contains(p.at))
+  run until(still: str, at: str): bool =
+    20.reps(_ => if (hasCome(still, at)) rest else goesOnce(movers.filter(p => p.at != still))).then(all { hasCome(still, at), rest })
+  /// The mover that stood still goes on as far as it can.
+  run wakes(steps: int): bool = steps.reps(_ => ifItCan(goesOnce(movers)))
+
+  action begins_(kind: str, who: str, side: str): bool = beginRole(kind, who, side, standing(now.roleCut.get(side)))
+  action writes(who: str): bool = { nondet a = acts.filter(a => a.of == who).oneOf() writeRole(a) }
+  action looks(who: str): bool = { nondet a = acts.filter(a => a.of == who).oneOf() look(a) }
+  action givesLast: bool = give(LISTENER, now.box.get(LISTENER).length() - 1)
+  run does(kind: str, who: str, side: str): bool = begins_(kind, who, side).then(writes(who)).then(looks(who))
+
+  /// The first mover stands still before it empties the mailbox, and a second one opens the service meanwhile.
+  run slowEmptyingTest =
+    begin(PLAIN).then(beginMove).then(until("", "empty")).then(beginMove).then(4.reps(_ => goesOnce(newest)))
+      .then(until("empty", OPENED)).then(wakes(1)).expect(noMessageIsLost)
+
+  /// The same, but the first mover stands still before its first cutoff.
+  run slowCutoffTest =
+    begin(PLAIN).then(beginMove).then(beginMove).then(goesOnce(newest)).then(until("cut off the mail there", OPENED))
+      .then(wakes(4)).expect(noMessageIsLost)
+
+  /// A send stands still from before the move until the mover has copied what is new.
+  run slowSendTest =
+    begin(PLAIN).then(beginSend("m2", LISTENER)).then(beginMove).then(until("", "cut off the mail here"))
+      .then({ nondet a = acts.oneOf() writeSend(a, true) }).then(until("", OPENED)).expect(noMessageIsLost)
+
+  /// A claim at the listener stands still over the whole move, and writes then.
+  run slowClaimTest =
+    begin(PLAIN).then(begins_("claim", "b", LISTENER)).then(beginMove).then(until("", OPENED))
+      .then(writes("b")).then(ifItCan(looks("b"))).expect(oneHolder)
+
+  /// The same, and the cutoff that would tell of it is lost.
+  run slowClaimAfterALossTest =
+    begin(LOSING).then(begins_("claim", "b", LISTENER)).then(beginMove).then(until("", OPENED)).then(lose("roles", LISTENER))
+      .then(writes("b")).then(ifItCan(looks("b"))).expect(oneHolder)
+
+  /// The first mover stands still before its cutoff of the holders. The one that the second mover wrote is lost.
+  run slowMoverAfterALossTest =
+    begin(LOSING).then(beginMove).then(goesOnce(newest)).then(beginMove).then(goesOnce(newest)).then(goesOnce(newest))
+      .then(until("cut off the roles there", OPENED)).then(does("claim", "b", SERVICE)).then(lose("roles", SERVICE))
+      .then(wakes(5)).expect(oneHolder)
+
+  /// The first mover stands still with the holder that it has read. The holder releases its role before a second move.
+  run slowCopyOfTheHolderTest =
+    begin({ ...PLAIN, mail: [] }).then(beginMove).then(until("", "copy ahead")).then(goesOnce(movers)).then(does("release", "a", LISTENER))
+      .then(beginMove).then(until("copy ahead", "look")).then(goesOnce(newest)).then(goesOnce(newest))
+      .then(goesOnce(newest)).then(until("copy ahead", OPENED)).then(wakes(1)).expect(oneHolder)
+
+  /// After a way back a new message comes while an older one still waits in the lane.
+  run newMessageAfterAWayBackTest =
+    begin({ ...PLAIN, serves: SERVICE }).then(beginMove).then(until("", OPENED)).then(beginSend("m2", LISTENER))
+      .then({ nondet a = acts.oneOf() writeSend(a, true) }).then(ifItCan(give(LISTENER, 1))).then(forward)
+      .then(ifItCan(givesLast)).expect(noMessageComesLate)
+
+  /// On a way back a message ends at the service after it was copied, and the holder reads the next one there.
+  run endAfterTheCopyTest =
+    begin({ ...PLAIN, serves: SERVICE, mail: ["m1", "m2"] }).then(beginMove).then(until("", "copy ahead"))
+      .then(goesOnce(movers)).then(goesOnce(movers)).then(endAtService(0)).then(give(SERVICE, 0)).then(until("", OPENED))
+      .then(forward).then(ifItCan(givesLast)).expect(noMessageComesLate)
+}
