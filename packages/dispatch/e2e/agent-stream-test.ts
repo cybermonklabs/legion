@@ -1,9 +1,7 @@
 import { answerAgentStream } from "./stack-bus";
 import { test } from "./test";
 
-export type AnswerAgentStream = (
-  ...args: Parameters<typeof answerAgentStream>
-) => Promise<void>;
+export type AnswerAgentStream = (...args: Parameters<typeof answerAgentStream>) => Promise<void>;
 
 export const agentStreamTest = test.extend<{ answerAgent: AnswerAgentStream }>({
   // biome-ignore lint/correctness/noEmptyPattern: the answers take no other fixture.

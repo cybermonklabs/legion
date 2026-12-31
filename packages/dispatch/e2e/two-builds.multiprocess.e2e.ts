@@ -1436,13 +1436,13 @@ for (const [pageProcess, assetProcess] of [
 ] as const) {
   for (const part of walkParts) {
     // SLOW(>=2s): a walk of about half the visits, one page load each, waiting on its own content.
-    agentStreamTest(`${part} render with their page from Dispatch ${pageProcess.toUpperCase()} and each asset from Dispatch ${assetProcess.toUpperCase()}`, async ({
-      answerAgent,
-      browser,
-    }) => {
-      test.setTimeout(walkTimeout);
-      await walk(browser, pageProcess, assetProcess, part, answerAgent);
-    });
+    agentStreamTest(
+      `${part} render with their page from Dispatch ${pageProcess.toUpperCase()} and each asset from Dispatch ${assetProcess.toUpperCase()}`,
+      async ({ answerAgent, browser }) => {
+        test.setTimeout(walkTimeout);
+        await walk(browser, pageProcess, assetProcess, part, answerAgent);
+      }
+    );
   }
 }
 
@@ -1845,42 +1845,42 @@ async function roll(
 }
 
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-agentStreamTest("a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A", async ({
-  answerAgent,
-  browser,
-}) => {
-  test.setTimeout(walkTimeout);
-  try {
-    await roll(
-      browser,
-      { a: { dist: given.dists.a, name: "A" }, b: { dist: given.dists.b, name: "B" } },
-      "a",
-      given.verdict.aToB,
-      answerAgent
-    );
-  } finally {
-    await startProcess("a");
+agentStreamTest(
+  "a tab of build A loads each of its lazy files from build B after a roll that stopped every process of A",
+  async ({ answerAgent, browser }) => {
+    test.setTimeout(walkTimeout);
+    try {
+      await roll(
+        browser,
+        { a: { dist: given.dists.a, name: "A" }, b: { dist: given.dists.b, name: "B" } },
+        "a",
+        given.verdict.aToB,
+        answerAgent
+      );
+    } finally {
+      await startProcess("a");
+    }
   }
-});
+);
 
 // SLOW(>=2s): a stop and a start of one Dispatch process, every lazy file of a build fetched, and
-agentStreamTest("a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B", async ({
-  answerAgent,
-  browser,
-}) => {
-  test.setTimeout(walkTimeout);
-  try {
-    await roll(
-      browser,
-      { a: { dist: given.dists.a, name: "A" }, b: { dist: given.dists.b, name: "B" } },
-      "b",
-      given.verdict.bToA,
-      answerAgent
-    );
-  } finally {
-    await startProcess("b");
+agentStreamTest(
+  "a tab of build B loads each of its lazy files from build A after a roll that stopped every process of B",
+  async ({ answerAgent, browser }) => {
+    test.setTimeout(walkTimeout);
+    try {
+      await roll(
+        browser,
+        { a: { dist: given.dists.a, name: "A" }, b: { dist: given.dists.b, name: "B" } },
+        "b",
+        given.verdict.bToA,
+        answerAgent
+      );
+    } finally {
+      await startProcess("b");
+    }
   }
-});
+);
 
 test("a missing asset answers 404 with a JSON body from each build's process, never HTML", async ({
   page,
@@ -2062,18 +2062,18 @@ test.describe(() => {
   }
 
   // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
-  agentStreamTest("a tab of build A loads each of its lazy files from the retention build R after a roll that stopped every process of A, beside the retention pair", async ({
-    answerAgent,
-    browser,
-  }) => {
-    await rollBesideRetention(browser, "a", answerAgent);
-  });
+  agentStreamTest(
+    "a tab of build A loads each of its lazy files from the retention build R after a roll that stopped every process of A, beside the retention pair",
+    async ({ answerAgent, browser }) => {
+      await rollBesideRetention(browser, "a", answerAgent);
+    }
+  );
 
   // SLOW(>=2s): Dispatch B started again on R, a stop and a start of one Dispatch process, every
-  agentStreamTest("a tab of the retention build R loads each of its lazy files from build A after a roll that stopped every process of R, beside the retention pair", async ({
-    answerAgent,
-    browser,
-  }) => {
-    await rollBesideRetention(browser, "b", answerAgent);
-  });
+  agentStreamTest(
+    "a tab of the retention build R loads each of its lazy files from build A after a roll that stopped every process of R, beside the retention pair",
+    async ({ answerAgent, browser }) => {
+      await rollBesideRetention(browser, "b", answerAgent);
+    }
+  );
 });

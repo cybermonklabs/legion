@@ -288,17 +288,16 @@ test.beforeEach(async ({ page }) => {
 
 for (const surface of ["comment", "ask", "message", "document", "agent"] as const) {
   // SLOW(>=2s): opens one surface as two readers and reads four highlighted snippets.
-  agentStreamTest(`a GitHub line link draws its lines in a ${surface} for a reader of a project that names its repository, and a link for another reader`, async ({
-    answerAgent,
-    browser,
-    page,
-  }) => {
-    const pinned = randomBytes(20).toString("hex");
-    await seedSnippets(pinned, { [PATH]: goFile(30) });
-    const written = await writeEverywhere(answerAgent, textAt(pinned));
-    await checkDrawn(await openSurface(page, surface, written), pinned);
-    await checkPlainForBob(browser, surface, written, pinned);
-  });
+  agentStreamTest(
+    `a GitHub line link draws its lines in a ${surface} for a reader of a project that names its repository, and a link for another reader`,
+    async ({ answerAgent, browser, page }) => {
+      const pinned = randomBytes(20).toString("hex");
+      await seedSnippets(pinned, { [PATH]: goFile(30) });
+      const written = await writeEverywhere(answerAgent, textAt(pinned));
+      await checkDrawn(await openSurface(page, surface, written), pinned);
+      await checkPlainForBob(browser, surface, written, pinned);
+    }
+  );
 }
 
 async function seedTwoFiles(pinned: string): Promise<readonly [string, string]> {
