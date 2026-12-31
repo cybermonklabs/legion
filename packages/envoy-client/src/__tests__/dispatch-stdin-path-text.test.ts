@@ -27,6 +27,12 @@ const STDIN_SPELLINGS = ["/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"] as const;
 const STDIN_OPERANDS: readonly string[] = ["-", ...STDIN_SPELLINGS];
 const PLAIN_PATH = "/dev/zero";
 const PLAIN_WORD = "plainword";
+const PAIR_WORD = "pairword";
+const KEPT_BESIDE: readonly ((path: string) => string)[] = [
+  (path) => `${path} appears in this text.`,
+  (path) => `The text was in ${path}`,
+  (path) => JSON.stringify(path),
+];
 const LOCAL_FILE = { command: "artifact", flag: "--path" } as const;
 
 const prose =
@@ -241,13 +247,6 @@ function placed(
   return before ? [...words, ...beside, ...given] : [...words, ...given, ...beside];
 }
 
-function spellingsBeside(beside: readonly string[]): string[] {
-  const named = beside.flatMap((word) =>
-    word.includes(HOLDS_A_STDIN_PATH) ? [word, HELD_STDIN_PATH] : [word]
-  );
-  return STDIN_SPELLINGS.filter((path) => !named.some((word) => word.includes(path)));
-}
-
 function besideValue(beside: readonly string[]): { flag?: string; value?: string } {
   const [first, second] = beside;
   if (first === undefined) return {};
@@ -257,6 +256,11 @@ function besideValue(beside: readonly string[]): { flag?: string; value?: string
     : { flag: first.slice(0, eq), value: first.slice(eq + 1) };
 }
 
+function swapped(json: string, from: string, to: string): string {
+  const inner = (text: string) => JSON.stringify(text).slice(1, -1);
+  return json.split(inner(from)).join(inner(to));
+}
+
 function refusalMismatch(
   literal: ReturnType<typeof parseWithFiles>,
   word: ReturnType<typeof parseWithFiles>,
@@ -264,7 +268,7 @@ function refusalMismatch(
   path: string,
   repeated: boolean
 ): string | undefined {
-  if (JSON.stringify(literal.reads) !== JSON.stringify(word.reads)) {
+  if (JSON.stringify(literal.reads) !== swapped(JSON.stringify(word.reads), PAIR_WORD, path)) {
     return `reads ${JSON.stringify(literal.reads)}, with a word ${JSON.stringify(word.reads)}`;
   }
   if (word.parsed.kind === "help") {
@@ -281,11 +285,11 @@ function refusalMismatch(
   if (refusals.length !== 1 || !(repeated || refusals[0]?.includes(path))) {
     return `refusals ${JSON.stringify(refusals)}`;
   }
-  const rest = literal.parsed.problems
-    .filter((problem) => !own(problem))
-    .map((problem) => problem.split(path).join(PLAIN_WORD));
+  const rest = literal.parsed.problems.filter((problem) => !own(problem));
   const expected =
-    word.parsed.kind === "refused" ? word.parsed.problems.filter((p) => !own(p)) : [];
+    word.parsed.kind === "refused"
+      ? word.parsed.problems.filter((p) => !own(p)).map((p) => p.split(PAIR_WORD).join(path))
+      : [];
   if (JSON.stringify(rest) !== JSON.stringify(expected)) {
     return `other problems ${JSON.stringify(rest)}, with a word ${JSON.stringify(expected)}`;
   }
@@ -293,6 +297,45 @@ function refusalMismatch(
   return literal.parsed.aboutAFlag === about
     ? undefined
     : `aboutAFlag ${literal.parsed.aboutAFlag}, expected ${about}`;
+}
+
+function pairsBeside(
+  pairs: readonly Pair[],
+  placings: readonly (typeof PLACINGS)[number][]
+): { readonly wrong: string[]; readonly refused: number; readonly kept: number } {
+  const wrong: string[] = [];
+  let refused = 0;
+  let kept = 0;
+  for (const pair of pairs) {
+    for (const [index, beside] of oneArgumentBeside(pair.words).entries()) {
+      const given = besideValue(beside);
+      const repeated =
+        given.flag === pair.flag &&
+        given.value !== undefined &&
+        STDIN_OPERANDS.includes(given.value);
+      for (const [turn, placing] of placings.entries()) {
+        const word = parseWithFiles(placed(pair.words, beside, pair.flag, PAIR_WORD, placing));
+        for (const path of STDIN_SPELLINGS) {
+          const argv = placed(pair.words, beside, pair.flag, path, placing);
+          const mismatch = refusalMismatch(parseWithFiles(argv), word, pair, path, repeated);
+          if (mismatch !== undefined) wrong.push(`${JSON.stringify(argv)}: ${mismatch}`);
+          refused += 1;
+        }
+        const shape = (index + turn) % KEPT_BESIDE.length;
+        const spelling = Math.floor((index + turn) / KEPT_BESIDE.length) % STDIN_SPELLINGS.length;
+        const value = (KEPT_BESIDE[shape] as (path: string) => string)(
+          STDIN_SPELLINGS[spelling] as string
+        );
+        const argv = placed(pair.words, beside, pair.flag, value, placing);
+        const actual = swapped(JSON.stringify(parseWithFiles(argv)), `'${value}'`, value);
+        if (actual !== swapped(JSON.stringify(word), PAIR_WORD, value)) {
+          wrong.push(`${JSON.stringify(argv)}: ${actual}`);
+        }
+        kept += 1;
+      }
+    }
+  }
+  return { wrong, refused, kept };
 }
 
 describe("a text flag whose whole value is a stdin path", () => {
@@ -379,35 +422,22 @@ describe("a text flag whose whole value is a stdin path", () => {
     ).toEqual([]);
   });
 
-  test("every pair of the spec's table and of this head refuses each stdin path beside any one other argument of its command, before or after it, as a separate value and after =: the parse is the parse with a word in its place plus one problem that names the path and the twin, or the same help", () => {
-    const known = new Set(specPairs.map(pairKey));
-    const pairs = [...specPairs, ...rule.filter((pair) => !known.has(pairKey(pair)))];
-    const wrong: string[] = [];
-    let checked = 0;
-    for (const pair of pairs) {
-      for (const [index, beside] of oneArgumentBeside(pair.words).entries()) {
-        const spellings = spellingsBeside(beside);
-        const given = besideValue(beside);
-        const repeated =
-          given.flag === pair.flag &&
-          given.value !== undefined &&
-          STDIN_OPERANDS.includes(given.value);
-        for (const [turn, placing] of PLACINGS.entries()) {
-          const path = spellings[(index + turn) % spellings.length] as string;
-          const argv = placed(pair.words, beside, pair.flag, path, placing);
-          const word = parseWithFiles(placed(pair.words, beside, pair.flag, PLAIN_WORD, placing));
-          const mismatch = refusalMismatch(parseWithFiles(argv), word, pair, path, repeated);
-          if (mismatch !== undefined) wrong.push(`${JSON.stringify(argv)}: ${mismatch}`);
-          checked += 1;
-        }
-      }
-    }
-    expect(wrong.slice(0, 20)).toEqual([]);
-    expect(wrong).toHaveLength(0);
-    expect(checked).toBeGreaterThan(300_000);
-  });
+  for (const [where, placings] of [
+    ["after", PLACINGS.filter(({ before }) => before)],
+    ["before", PLACINGS.filter(({ before }) => !before)],
+  ] as const) {
+    test(`every pair of the spec's table and of this head, given each stdin path ${where} any one other argument of its command, as a separate value and after =, parses as with a word in its place plus one problem that names the path and the twin, or as the same help; prose that starts or ends with a stdin path, or a quoted one, parses as the word does`, () => {
+      const known = new Set(specPairs.map(pairKey));
+      const pairs = [...specPairs, ...rule.filter((pair) => !known.has(pairKey(pair)))];
+      const { wrong, refused, kept } = pairsBeside(pairs, placings);
+      expect(wrong.slice(0, 20)).toEqual([]);
+      expect(wrong).toHaveLength(0);
+      expect(refused).toBeGreaterThan(400_000);
+      expect(kept * STDIN_SPELLINGS.length).toBe(refused);
+    });
+  }
 
-  test("any two arguments of a command that would each read stdin are refused with one problem that names both, and stdin is read at most once, in either order, as a separate value or after =", () => {
+  test("any two arguments of a command that would each read stdin, the same flag twice among them, are refused, with one problem that names both where they set different fields, and stdin is read at most once, in either order, as a separate value or after =", () => {
     const wrong: string[] = [];
     let checked = 0;
     for (const spec of dispatchToolSpecs) {
@@ -429,7 +459,6 @@ describe("a text flag whose whole value is a stdin path", () => {
       const field = (flag: string) => flag.replace(/(?:-json)?-file$/, "");
       for (const [first, one] of readers) {
         for (const [second, other] of readers) {
-          if (field(first) === field(second)) continue;
           for (const turn of [0, 1, 2, 3]) {
             const argv = [
               ...words,
@@ -444,7 +473,8 @@ describe("a text flag whose whole value is a stdin path", () => {
                 problem.includes(` and ${second} `)
             );
             const stdinReads = reads.filter((path) => STDIN_OPERANDS.includes(path));
-            if (both.length !== 1 || stdinReads.length > 1) {
+            const same = field(first) === field(second);
+            if (stdinReads.length > 1 || (same ? parsed.kind !== "refused" : both.length !== 1)) {
               wrong.push(`${JSON.stringify(argv)}: ${JSON.stringify({ parsed, reads })}`);
             }
             checked += 1;
@@ -481,49 +511,52 @@ describe("outside the text pairs, a stdin path parses like any other path", () =
     }
   });
 
-  test("every flag outside the pairs but a -file flag treats each stdin path as it treats /dev/zero beside any one other argument of its command, before or after it, as a separate value and after =", () => {
-    const pairs = new Set(rule.map(pairKey));
-    const wrong: string[] = [];
-    let checked = 0;
-    for (const spec of dispatchToolSpecs) {
-      const words = commandName(spec.name).split(" ");
-      const command = words.join(" ");
-      const besides = oneArgumentBeside(words);
-      for (const flag of commandFlags(spec.name)) {
-        if (flag.endsWith("-file") || pairs.has(`${command} ${flag}`)) continue;
-        const upload =
-          flag === "--image" || (command === LOCAL_FILE.command && flag === LOCAL_FILE.flag);
-        for (const [index, beside] of besides.entries()) {
-          const { flag: other, value } = besideValue(beside);
-          const read =
-            value !== undefined && (STDIN_OPERANDS.includes(value) || value === HOLDS_A_STDIN_PATH);
-          if (
-            upload &&
-            read &&
-            (other?.endsWith("-file") || other === "--image" || other === LOCAL_FILE.flag)
-          )
-            continue;
-          const spellings = spellingsBeside(beside);
-          for (const [turn, placing] of PLACINGS.entries()) {
-            const path = spellings[(index + turn) % spellings.length] as string;
-            const masked = (given: string) =>
-              JSON.stringify(parseWithFiles(placed(words, beside, flag, given, placing)))
-                .split(given)
-                .join("<value>");
-            if (masked(path) !== masked(PLAIN_PATH)) {
-              wrong.push(
-                `${JSON.stringify(placed(words, beside, flag, path, placing))}: ${masked(path)}`
+  for (const quoted of [false, true]) {
+    test(`every flag outside the pairs but a -file flag treats ${quoted ? "a stdin path written as a JSON string, the spellings in turn," : "each stdin path"} as it treats /dev/zero beside any one other argument of its command, before or after it, as a separate value and after =`, () => {
+      const pairs = new Set(rule.map(pairKey));
+      const shape = (path: string) => (quoted ? JSON.stringify(path) : path);
+      const wrong: string[] = [];
+      let checked = 0;
+      for (const spec of dispatchToolSpecs) {
+        const words = commandName(spec.name).split(" ");
+        const command = words.join(" ");
+        const besides = oneArgumentBeside(words);
+        for (const flag of commandFlags(spec.name)) {
+          if (flag.endsWith("-file") || pairs.has(`${command} ${flag}`)) continue;
+          const upload =
+            flag === "--image" || (command === LOCAL_FILE.command && flag === LOCAL_FILE.flag);
+          for (const [index, beside] of besides.entries()) {
+            const { flag: other, value } = besideValue(beside);
+            const read =
+              value !== undefined &&
+              (STDIN_OPERANDS.includes(value) || value === HOLDS_A_STDIN_PATH);
+            if (
+              upload &&
+              read &&
+              (other?.endsWith("-file") || other === "--image" || other === LOCAL_FILE.flag)
+            )
+              continue;
+            for (const [turn, placing] of PLACINGS.entries()) {
+              const plain = JSON.stringify(
+                parseWithFiles(placed(words, beside, flag, shape(PLAIN_PATH), placing))
               );
+              const rotated = STDIN_SPELLINGS[(index + turn) % STDIN_SPELLINGS.length] as string;
+              for (const path of quoted ? [rotated] : STDIN_SPELLINGS) {
+                const argv = placed(words, beside, flag, shape(path), placing);
+                const actual = JSON.stringify(parseWithFiles(argv));
+                const expected = swapped(plain, PLAIN_PATH, path);
+                if (actual !== expected) wrong.push(`${JSON.stringify(argv)}: ${actual}`);
+                checked += 1;
+              }
             }
-            checked += 1;
           }
         }
       }
-    }
-    expect(wrong.slice(0, 20)).toEqual([]);
-    expect(wrong).toHaveLength(0);
-    expect(checked).toBeGreaterThan(200_000);
-  });
+      expect(wrong.slice(0, 20)).toEqual([]);
+      expect(wrong).toHaveLength(0);
+      expect(checked).toBeGreaterThan(quoted ? 200_000 : 600_000);
+    });
+  }
 
   test("ask --option given a stdin path, before or after --question-file -, is a call that reads stdin once", () => {
     for (const path of STDIN_SPELLINGS) {
