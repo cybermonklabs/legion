@@ -354,6 +354,22 @@ func (s *Store) TreeCleanupBegun(ctx context.Context, project, issue string) (bo
 	return begun, nil
 }
 
+// TreeRootClosedDone reports whether the root of tree closed as done and lingers. The work of each other member
+// of the tree ended with that close (record.WorkEndRootDone); only what the linger keeps, a retro or a check,
+// goes on there.
+func (s *Store) TreeRootClosedDone(ctx context.Context, project, tree string) (bool, error) {
+	done, err := ReadOnly(ctx, s.pool, "read whether the root of the tree closed as done", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var done bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from issues r where r.key = $2 and lower(r.project) = $1
+			and r.linger_until is not null and (r.status = 'done' or r.dispatch_status = 'done'))`, project, tree).Scan(&done)
+		return done, err
+	})
+	if err != nil {
+		return false, fmt.Errorf("read whether the root of tree %s closed as done: %w", tree, err)
+	}
+	return done, nil
+}
+
 // rootWaitsForSlot holds for issues row r when r is a root that waits for its slot: a person moved it to todo, and
 // its tree opens again when it is admitted. A root in that wait keeps its tree's Sandboxes, also after the last
 // cleanup of its tree is confirmed; a root that leaves the wait (backlog, a close) does not.
