@@ -583,7 +583,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		wakePacer.SetBoot(bootID)
 	}
 	if wakePacer != nil && plan.agentRuns != nil {
-		plan.agentRuns.reportCapacityRefusals(wakePacer.ReportCapacityRefusal)
+		plan.agentRuns.reportCapacityRefusals(wakePacer.ReportReceivedCapacityRefusal)
 	}
 	starting, endStarting := context.WithCancel(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot))
 	defer endStarting()

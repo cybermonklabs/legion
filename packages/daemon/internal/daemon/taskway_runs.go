@@ -42,7 +42,7 @@ type taskwayRuns struct {
 	post        func(claim.Token, supervise.Event) bool
 	log         *slog.Logger
 	recorder    taskwayRunRecorder
-	capacity    func(string, int, time.Time)
+	capacity    func(string, int, time.Time, time.Time)
 	reports     *savedReports
 	now         func() time.Time
 	launches    taskwayLaunchReader
@@ -142,7 +142,7 @@ func (t *taskwayRuns) serve(agents *taskway.Agents, runs *taskway.Registry, post
 	t.agents, t.runs, t.post, t.recorder, t.now, t.log = agents, runs, post, recorder, now, log
 }
 
-func (t *taskwayRuns) reportCapacityRefusals(report func(string, int, time.Time)) {
+func (t *taskwayRuns) reportCapacityRefusals(report func(string, int, time.Time, time.Time)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.capacity = report
@@ -394,7 +394,8 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	if !ordered || run.PodUID != podUID {
 		return fmt.Errorf("the launcher in pod %s no longer holds the agent run of %s", podUID, token)
 	}
-	saved, err := recorder.SaveTurnEnd(ctx, token, ended, now())
+	received := now()
+	saved, err := recorder.SaveTurnEnd(ctx, token, ended, received)
 	if err != nil {
 		return err
 	}
@@ -402,7 +403,7 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	if status := end.Error.CapacityStatus(); saved && capacity != nil && current != nil &&
 		end.Reason == launcherwire.EndReasonFailed && status != 0 {
 		if live, ok := runs.AgentRun(token); ok && live.PodUID == podUID && live.Generation == ended.Generation && current() {
-			capacity(string(token), status, end.At)
+			capacity(string(token), status, end.At, received)
 		}
 	}
 	if shorten != nil {

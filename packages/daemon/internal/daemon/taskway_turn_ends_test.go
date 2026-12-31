@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 type savedEnd struct {
@@ -146,5 +147,42 @@ func TestATurnEndFromAnEarlierPodIsNotSavedAndCannotResetTheCurrentPodsNotices(t
 	}
 	if got := recorder.ends(); len(got) != 1 || shortened != 1 {
 		t.Fatalf("the current pod saved %+v and shortened %d notices, want one of each", got, shortened)
+	}
+}
+
+type delayedTurnEndRecorder struct {
+	endRecorder
+	afterSave func()
+}
+
+func (r *delayedTurnEndRecorder) SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time) (bool, error) {
+	saved, err := r.endRecorder.SaveTurnEnd(ctx, token, ended, at)
+	r.afterSave()
+	return saved, err
+}
+
+func TestAStoredLauncherRefusalKeepsItsReceiptTime(t *testing.T) {
+	t.Parallel()
+	origin := time.Unix(1000, 0).UTC()
+	now := origin
+	pacer := wakepace.NewPacer(wakepace.New(8, 1, nil), func() time.Time { return now }, func(time.Time, func()) {})
+	pacer.ReportCapacityRefusal("first", 429, origin)
+	pacer.ReportCapacityRefusal("second", 529, origin)
+	now = origin.Add(59 * time.Second)
+	arrival := now
+	recorder := &delayedTurnEndRecorder{afterSave: func() { now = now.Add(2 * time.Second) }}
+	runs, token := turnEndRuns(t, recorder, arrival)
+	runs.reportCapacityRefusals(pacer.ReportReceivedCapacityRefusal)
+	end := turnEnd(8, "ses-8", "provider-delayed", 1)
+	end.End.Reason, end.End.At = "failed", origin
+	end.End.Error = &shimwire.LauncherTurnError{Code: "429", Message: "provider capacity refused", ProviderCode: true}
+	if err := runs.TurnEnded(t.Context(), token, "pod-8", end, func() bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if saved := recorder.ends(); len(saved) != 1 || !saved[0].at.Equal(arrival) || !now.Equal(origin.Add(61*time.Second)) {
+		t.Fatalf("the 59-second launcher error did not reach storage before the delay: %+v, at %s", saved, now)
+	}
+	if hold := pacer.CapacityHold(); hold == nil || !hold.Until.Equal(origin.Add(2*time.Minute)) {
+		t.Fatalf("the accepted launcher refusal did not start a hold from the original receipt: %+v", hold)
 	}
 }

@@ -38,13 +38,14 @@ func TestTheDaemonsBuiltinImplementerSpecMakesAValidAgentOrder(t *testing.T) {
 func TestOnlyNewCurrentLauncherReceiptsReportProviderCapacity(t *testing.T) {
 	t.Parallel()
 	type refusal struct {
-		claim  string
-		status int
-		at     time.Time
+		claim    string
+		status   int
+		at       time.Time
+		received time.Time
 	}
 	refusals := make(chan refusal, 8)
-	st, token, start, answers := startBuiltinImplementerOrder(t, 7, func(claim string, status int, at time.Time) {
-		refusals <- refusal{claim, status, at}
+	st, token, start, answers := startBuiltinImplementerOrder(t, 7, func(claim string, status int, at, received time.Time) {
+		refusals <- refusal{claim, status, at, received}
 	})
 	generation := start.frame.Generation
 	if generation < 2 {
@@ -104,7 +105,7 @@ func TestOnlyNewCurrentLauncherReceiptsReportProviderCapacity(t *testing.T) {
 		}
 		select {
 		case got := <-refusals:
-			if tc.want == 0 || got.claim != string(token) || got.status != tc.want || !got.at.Equal(endedAt) {
+			if tc.want == 0 || got.claim != string(token) || got.status != tc.want || !got.at.Equal(endedAt) || got.received.IsZero() {
 				t.Errorf("%s reported %+v, want status %d for %s at %s (zero means no report)", tc.id, got, tc.want, token, endedAt)
 			}
 		default:
@@ -130,7 +131,7 @@ type implementerLauncherStart struct {
 	write *shimwire.Writer
 }
 
-func startBuiltinImplementerOrder(t *testing.T, generation uint64, capacity func(string, int, time.Time)) (*store.Store, claim.Token, implementerLauncherStart, <-chan shimwire.LauncherTurnEndedAnswer) {
+func startBuiltinImplementerOrder(t *testing.T, generation uint64, capacity func(string, int, time.Time, time.Time)) (*store.Store, claim.Token, implementerLauncherStart, <-chan shimwire.LauncherTurnEndedAnswer) {
 	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
