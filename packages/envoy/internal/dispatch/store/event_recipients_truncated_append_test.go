@@ -37,7 +37,7 @@ func TestAnAppendAfterAResetOfTheEventLogIsMarkedOnce(t *testing.T) {
 				defer tx.Rollback(ctx)
 				appended, err := broker.Append(ctx, tx, model.Event{
 					IssueKey: new("RST-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-					Payload: map[string]any{"body": "Which route reads this?"},
+					Payload: model.CommentEventPayload{Comment: model.Comment{Body: "Which route reads this?"}},
 				})
 				if err != nil {
 					t.Fatalf("append the comment routed to %s: %v", route, err)

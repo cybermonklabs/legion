@@ -111,7 +111,7 @@ func freshnessRows(t *testing.T, q store.Queryer) map[string]string {
 
 func storedExcerptsOf(t *testing.T, q store.Queryer, mains bool, target string) map[string]model.GraphExcerpt {
 	t.Helper()
-	read := StoredExcerpts
+	read := storedExcerptsOfEveryCitingDocument
 	if mains {
 		read = mainStoredExcerpts
 	}

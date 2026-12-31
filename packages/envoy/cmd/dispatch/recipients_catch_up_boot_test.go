@@ -57,6 +57,7 @@ func TestDispatchBootAndTickWriteTheRowsOfWhatAnOlderBuildPublished(t *testing.T
 	process := startDispatchProcess(t, databaseURLOf(t, database))
 	process.awaitLog(t, recipientsCatchUpBootLine)
 	process.waitHealthy(t)
+	process.awaitLinesQueuedSoFar(t)
 	if lines := process.logLines(recipientsCatchUpBootLine, "rows=1 "); len(lines) != 1 {
 		t.Fatalf("the boot logged the catch-up pass's line with one row written %d times; want once:\n%s", len(lines), process.Output.String())
 	}

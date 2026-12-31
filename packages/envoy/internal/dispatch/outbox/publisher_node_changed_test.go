@@ -127,8 +127,7 @@ func TestANodeChangedReachesTheClaimantTheSpecAndEachNodesAuthorForAPersonsActAl
 			if err != nil {
 				t.Fatalf("encode payload: %v", err)
 			}
-			event.Payload = nil
-			if err := json.Unmarshal(raw, &event.Payload); err != nil {
+			if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
 				t.Fatalf("decode payload: %v", err)
 			}
 			var holder string
@@ -166,8 +165,9 @@ func TestTheWriteReadsTheAuthorsOfChangedNodesAsTheOutboxDoes(t *testing.T) {
 		payload.Nodes = append(payload.Nodes, model.ChangedNode{Author: author})
 	}
 	want := []string{"session-first", "session-acting", "session-own"}
-	written := writtenEvent(t, model.Event{Type: model.NodeChangedEventType, Payload: payload}).Payload.NodeAuthors
-	if published := changedNodeAuthors(payload); !slices.Equal(written, want) || !slices.Equal(published, want) {
+	event := model.Event{Type: model.NodeChangedEventType, Payload: payload}
+	written := writtenEvent(t, event).Payload.NodeAuthors
+	if published := changedNodeAuthors(event); !slices.Equal(written, want) || !slices.Equal(published, want) {
 		t.Errorf("the write reads the authors %q and the outbox %q, want %q from both", written, published, want)
 	}
 }

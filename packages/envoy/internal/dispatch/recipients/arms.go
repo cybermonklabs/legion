@@ -58,8 +58,8 @@ type Event struct {
 	Payload              Payload
 }
 
-// Payload holds the fields of an event's payload that the arms read, each as the outbox's lookup
-// path reads it from the stored JSON: a field of another JSON type reads as absent.
+// Payload holds the fields of an event's payload that the arms read, each from the JSON that the
+// event's insert stores: a field of another JSON type reads as absent.
 type Payload struct {
 	ID, AskID, ReplyTo, InReplyTo, SessionID, ArtifactID, Target string
 	// AnchorArtifactID is anchor.artifact_id.
@@ -111,8 +111,12 @@ func DecodePayload(raw []byte) (Payload, error) {
 	if stringOf(actor["kind"]) == "session" {
 		payload.PreviousClaimant = stringOf(actor["id"])
 	}
-	for _, node := range listOf(fields["nodes"]) {
-		if author := actingSession(objectOf(objectOf(node)["author"])); author != "" && !slices.Contains(payload.NodeAuthors, author) {
+	for _, listed := range listOf(fields["nodes"]) {
+		node := objectOf(listed)
+		if kind := stringOf(node["kind"]); (kind == "ask" || kind == "comment") && stringOf(node["act"]) == "moved" {
+			continue
+		}
+		if author := actingSession(objectOf(node["author"])); author != "" && !slices.Contains(payload.NodeAuthors, author) {
 			payload.NodeAuthors = append(payload.NodeAuthors, author)
 		}
 	}
