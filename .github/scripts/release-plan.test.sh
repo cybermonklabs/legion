@@ -592,12 +592,44 @@ ROWS
     fail 'expected no rollback_target on a source older than every release to be refused at once, with its remedy'
 }
 
+# The workflow checkout is at $1 and the source at $2. No rollback_target.
+rollback_target_of_source_at() {
+  checkout "$1"
+  rm -rf -- "$work/source"
+  git clone -q "$origin" "$work/source"
+  git -C "$work/source" checkout -q --detach "$2"
+  rollback_target ''
+}
+
+# The source contains the newest published release of the workflow checkout and a newer one, as when a release turns
+# public between the two lookups.
+a_source_with_a_newer_release_is_compared_with_the_workflow_release() {
+  remote "1.0.0:$older:public" "2.0.0:$next:public"
+  rollback_target_of_source_at "$newer" "$next"
+  [ "$status" -eq 0 ] && [ "$(< "$work/output")" = version=1.0.0 ] ||
+    fail 'expected a source at next, with widget-v1.0.0 and widget-v2.0.0, to be compared with widget-v1.0.0 of the workflow checkout at newer'
+  remote "1.0.0:$initial:public" "1.2.0:$newer:public"
+  rollback_target_of_source_at "$older" "$newer"
+  [ "$status" -eq 0 ] && [ "$(< "$work/output")" = version=1.0.0 ] ||
+    fail 'expected a source at newer, with widget-v1.0.0 and widget-v1.2.0, to be compared with widget-v1.0.0 of the workflow checkout at older'
+}
+
+# With no published release, the rollback check has nothing to compare with and passes.
+no_published_release_gives_the_rollback_check_none() {
+  remote
+  rollback_target_of_source_at "$newer" "$older"
+  [ "$status" -eq 0 ] && [ "$(< "$work/output")" = version=0.0.0 ] ||
+    fail 'expected no published release to give version 0.0.0, which the rollback check passes'
+}
+
 scenarios=("$@")
 if [ "$#" -eq 0 ]; then
   scenarios=(
     only_public_releases_bound_the_notes
     previous_only_reads_the_published_ancestor
     a_test_image_names_its_rollback_target
+    a_source_with_a_newer_release_is_compared_with_the_workflow_release
+    no_published_release_gives_the_rollback_check_none
     only_a_public_release_ships_an_older_source
     superseded_plugin_has_no_resolved_version
     unrelated_release_reads_are_required
