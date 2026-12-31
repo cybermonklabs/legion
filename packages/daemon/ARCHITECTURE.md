@@ -673,7 +673,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A mint that finds its installation suspended takes that owner out of the kept list, as a fresh list would, so no later bundle reads or exchanges for it.
   So a new installation of an owner no pod names, an uninstall, a suspension no mint finds, a reinstall, or an uninstall of the controller's default owner reaches the bundles within about six minutes.
   An App on `token_command` keeps for the same five minutes the owners its command last released when asked for every installation, timed from the start of that run (`recordOwners` in `internal/appauth/tokencommand.go`), so the refresh runs that listing about once in five minutes for each App, and the boot's key proof takes the owners its logins read released.
-  It runs the listing again when a token GitHub refused is forgotten and when the controller's default owner is not in the list;
+  It runs the listing again when a token GitHub refused is forgotten and when the controller's default owner is not in the list, also where a listing that no caller waited for has just finished;
   an owner the broker answers it has no installation on leaves the kept list at once, as a suspended one does with a key.
   Each lease still runs the command for its own owner, so a failed run and a narrowing refusal reach the bundles as before;
   a new installation or an uninstall reaches them within about six minutes, an uninstall sooner where a lease of that owner runs first.

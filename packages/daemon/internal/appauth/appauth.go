@@ -529,8 +529,21 @@ func (m *Manager) forgetInstallation(role AppRole, owner string) {
 }
 
 func (m *Manager) staleListing(role AppRole) {
-	if app, err := m.app(m.entryRole(role)); err == nil {
-		delete(m.listings, app.AppID)
+	app, err := m.app(m.entryRole(role))
+	if err != nil {
+		return
+	}
+	delete(m.listings, app.AppID)
+	for key, run := range m.commands {
+		listed, err := m.app(m.entryRole(key.role))
+		if err != nil || listed.AppID != app.AppID || key != leaseScope(false, key.role, "") {
+			continue
+		}
+		select {
+		case <-run.done:
+			delete(m.commands, key)
+		default:
+		}
 	}
 }
 

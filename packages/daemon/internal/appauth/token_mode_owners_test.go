@@ -46,6 +46,12 @@ m=write
 [ -z "$LEGION_GITHUB_READ_ONLY" ] || m=read
 say() { printf '%%s|%%s|%%s|%%s|%%s\n' "$o" "$m" "$LEGION_GITHUB_ROLE" "$1" "$2" >>"$d/log.$a"; }
 if [ -e "$d/fail.$a" ]; then say fail 0; echo 'broker: unavailable' >&2; exit 3; fi
+if [ -n "$o" ] && grep -qx "$o" "$d/empty.$a" 2>/dev/null; then say fail 0; printf '{"installations":{}}'; exit 0; fi
+if [ -n "$o" ] && [ -e "$d/wrongapp.$a" ]; then
+  say lease 1
+  printf '{"installations":{"%%s":{"installation_id":999,"token":"ghs_%%s_%%s_wrong","expires_at":"%%s"}}}' "$o" "$(cat "$d/wrongapp.$a")" "$o" "$(cat "$d/expires")"
+  exit 0
+fi
 e=$(cat "$d/expires")
 if [ -z "$o" ]; then
   out= k=0
@@ -136,6 +142,7 @@ type keptRig struct {
 	dir        string
 	clock      *keptClock
 	github     *keptGitHub
+	server     *httptest.Server
 	tokens     *Manager
 	installed  *Installed
 	left       *LeftOut
@@ -161,13 +168,18 @@ func newKeptRig(t *testing.T, path string) *keptRig {
 		r.write("log."+app, "")
 	}
 	r.at(0)
-	server := r.github.serve()
-	r.tokens = New(config.GitHubApps{
+	r.server = r.github.serve()
+	r.tokens = r.manager()
+	return r
+}
+
+func (r *keptRig) manager() *Manager {
+	tokens := New(config.GitHubApps{
 		Implement: config.GitHubApp{AppID: keptImplement, TokenCommand: fmt.Sprintf(keptBroker, r.dir, keptImplement)},
 		Review:    config.GitHubApp{AppID: keptReview, TokenCommand: fmt.Sprintf(keptBroker, r.dir, keptReview)},
-	}, Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: r.clock.now, Stderr: io.Discard, Log: slog.New(slog.DiscardHandler)})
-	t.Cleanup(r.tokens.Close)
-	return r
+	}, Options{BaseURL: r.server.URL, HTTPClient: r.server.Client(), Now: r.clock.now, Stderr: io.Discard, Log: slog.New(slog.DiscardHandler)})
+	r.t.Cleanup(tokens.Close)
+	return tokens
 }
 
 func (r *keptRig) write(name, content string) {
@@ -244,14 +256,14 @@ func (c *keptCost) add(more keptCost) {
 func (c keptCost) runs() int { return c.implementLists + c.reviewLists + c.leases + c.failed }
 
 func (c keptCost) charged() int {
-	return c.minted + c.viewer + c.users + c.implementApps + c.reviewApps
+	return c.minted + c.implementLists + c.reviewLists + c.leases + c.viewer + c.users + c.implementApps + c.reviewApps
 }
 
 func (c keptCost) line(scenario, path string) string {
 	released := slices.Sorted(slices.Values(c.released))
 	return fmt.Sprintf("token-mode-cost scenario=%s path=%s lists=%d/%d leases=%d failed=%d minted=%d viewer=%d apps=%d/%d users=%d charged=%d total=%d released=%s",
 		scenario, path, c.implementLists, c.reviewLists, c.leases, c.failed, c.minted, c.viewer, c.implementApps, c.reviewApps, c.users,
-		c.charged(), c.charged()+c.failed, strings.Join(released, ","))
+		c.charged(), c.charged()+2*c.failed, strings.Join(released, ","))
 }
 
 func (r *keptRig) take() keptCost {
