@@ -8420,7 +8420,7 @@ function installReconcile(
     }
     const claimedAt = Date.parse(stringField(branch.findLast(isRoleClaimEntry), "timestamp") ?? "");
     for (const [topic, since] of Object.entries(saved?.follows ?? {})) {
-      if (!roleTopics.names(topic) || followed.has(topic) || drainingFollows.has(topic)) continue;
+      if (!roleTopics.names(topic) || followed.has(topic)) continue;
       vars.relay?.delivery.endFollowsAt([topic], claimedAt >= since ? claimedAt : Date.now());
       drainingFollows.add(topic);
     }
