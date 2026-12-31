@@ -52,8 +52,11 @@ func BrokerRoute(getenv func(string) string) error {
 	if strings.TrimSpace(getenv(IdentityVar)) == IdentityTokenFile {
 		return nil
 	}
-	_, err := sessionMachine(getenv, nil)
-	return err
+	var address brokerAddressError
+	if _, err := sessionMachine(getenv, nil); err != nil && !errors.As(err, &address) {
+		return err
+	}
+	return nil
 }
 
 func sessionMachine(getenv func(string) string, client *http.Client) (Source, error) {

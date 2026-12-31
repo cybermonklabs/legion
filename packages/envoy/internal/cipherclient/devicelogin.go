@@ -70,14 +70,18 @@ func NewDeviceLoginIdentity(path string, brokerURL cipheraddr.Address, client *h
 	return &DeviceLoginIdentity{path: path, broker: broker, http: client}, nil
 }
 
+type brokerAddressError string
+
+func (e brokerAddressError) Error() string { return string(e) }
+
 func deviceLoginBroker(address cipheraddr.Address) (cipheraddr.Address, error) {
 	raw := strings.TrimRight(strings.TrimSpace(address.Raw()), "/")
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Hostname() == "" || parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return cipheraddr.Address{}, errors.New(BrokerURLVar + " is not an http or https URL")
+		return cipheraddr.Address{}, brokerAddressError(BrokerURLVar + " is not an http or https URL")
 	}
 	if parsed.Scheme == "http" && !loopbackHost(strings.ToLower(parsed.Hostname())) {
-		return cipheraddr.Address{}, errors.New(BrokerURLVar + " is an http URL of a host off this machine's loopback: a device login sends its refresh token and access tokens to the broker, so it takes https, or http to 127.0.0.1, ::1 or localhost")
+		return cipheraddr.Address{}, brokerAddressError(BrokerURLVar + " is an http URL of a host off this machine's loopback: a device login sends its refresh token and access tokens to the broker, so it takes https, or http to 127.0.0.1, ::1 or localhost")
 	}
 	return cipheraddr.New(raw), nil
 }
