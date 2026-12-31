@@ -134,10 +134,8 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 		}
 	}
 	withdrawn := make(map[string]bool)
-	for i, index := range indexes {
-		if errs[i] == nil {
-			addWithdrawals(withdrawn, index)
-		}
+	for _, index := range indexes {
+		addWithdrawals(withdrawn, index)
 	}
 	var candidates []parentCandidate
 	for i, index := range indexes {
@@ -145,7 +143,7 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 			unverified = append(unverified, fmt.Errorf("%s parent index: %w", regions[i], errs[i]))
 		}
 		for _, entry := range index.Entries {
-			if !withdrawn[entry.Generation] && !codegraphbases.EntryWithdrawn(index, entry) {
+			if !withdrawn[entry.Generation] {
 				candidates = append(candidates, parentCandidate{region: regions[i], entry: entry})
 			}
 		}
@@ -221,9 +219,10 @@ func installParent(ctx context.Context, store parentStore, req Request, scratch,
 
 // addWithdrawals adds each generation the index withdraws, by either mark.
 // Parent selection skips a generation that any index it read withdraws, also
-// when the other bucket lists the generation as usable (ruling 196). An index
-// read with an error supplies no withdrawal to that set; installParent still
-// skips an entry that its own index withdraws.
+// when the other bucket lists the generation as usable (ruling 196), and also
+// when the rest of that index read failed (ruling 196b): a withdrawal can only
+// remove a choice. ReadParentCandidates returns only the entries and
+// withdrawals that parsed, so an index read that failed outright adds none.
 func addWithdrawals(withdrawn map[string]bool, index codegraphbases.Index) {
 	for _, generation := range index.Withdrawn {
 		withdrawn[generation] = true
