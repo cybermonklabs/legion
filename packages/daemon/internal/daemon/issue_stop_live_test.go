@@ -54,11 +54,11 @@ func (r *ownerStepsRig) openTaskGate() {
 	}
 }
 
-func (r *ownerStepsRig) taskLaunchOf(issue string, role claim.Role) claim.Token {
+func (r *ownerStepsRig) taskLaunchOf(issue string, role claim.Role, from int) claim.Token {
 	r.t.Helper()
 	var token claim.Token
 	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "the daemon's launch of the "+string(role)+" of "+issue, func() bool {
-		for _, call := range r.rt.Calls() {
+		for _, call := range r.rt.Calls()[from:] {
 			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue && call.Spec.Role == role {
 				token = call.Spec.Claim
 				return true
@@ -88,7 +88,7 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 		t.Fatalf("register_plan of %s's task-form plan = %d %s, want 200", root, status, body)
 	}
 	r.openTaskGate()
-	implementer := r.launched(r.taskLaunchOf(root, claim.RoleImplementer), root, claim.RoleImplementer, false)
+	implementer := r.launched(r.taskLaunchOf(root, claim.RoleImplementer, 0), root, claim.RoleImplementer, false)
 	if first := taskPhaseOf(t, implementer.take()); first != phase.Implementing {
 		t.Fatalf("%s's gate opened and its first task runs in %s, want %s", root, first, phase.Implementing)
 	}
@@ -161,7 +161,7 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 		t.Fatalf("%s after Dispatch refused its close stands at done, want it open: nothing closes before Dispatch does", root)
 	}
 	r.openTaskGate()
-	r.taskLaunchOf(root, claim.RoleImplementer)
+	r.taskLaunchOf(root, claim.RoleImplementer, 0)
 	if got := r.d.state().Issues[root]; got.Phase == phase.Done {
 		t.Fatalf("%s after its architect registered its gate again stands at done, want its own work running while its stopped child is open", root)
 	}
