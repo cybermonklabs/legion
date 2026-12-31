@@ -532,14 +532,13 @@ An agent wake's id is shared instead: it names the session and the message, so a
 
 The failed renewals of role claims are shared across the machine's pods as well.
 Each pod that records one also writes it to `envoy_listener` under the machine's key of that role and session (`renewal.<durable>.<digest>`, `bus.ListenerRenewalFailurePrefix` and `store.RenewalFailureDigest`), from a writer beside the requests, so no request waits on that bucket.
-The writer reads the key and writes at the revision it read, so a late write of an older failure never replaces a newer one another pod wrote, and it writes each failure the pod still holds again every 10 minutes, half the bucket's age, after it drops from the pod's own record each failure one live window old.
-A write that fails is logged at WARN (`listener renewal failure record not shared with the machine's other pods; writing it again`) and sent again with a backoff from 1 s to 30 s for as long as the pod holds the failure.
+A write that fails is logged at WARN (`listener renewal failure record not shared with the machine's other pods`) and is not sent again; the pod's next failed renewal of that role and session writes the key again.
 The guard that refuses a role to a second process of its live holder's session (`roleOwnSessionVerdict`) reads the pod's own record and then that key (`store.Registry.RenewalFailedFor`), so once the recording pod's write lands, a second process gets the same answer from each pod, whichever pod's renewals failed.
 While that write fails the recording pod logs the WARN above, and the other pods answer from their own records.
-A shared failure counts for one live window from the time it was recorded, on the reading pod's clock, and the bucket removes the key 20 minutes after its last write (`topology.ListenerStateMaxAge`), which the writer's rewrites keep ahead of for any live window.
+A shared failure counts for one live window from the time it was recorded, on the reading pod's clock, and the bucket removes the key 20 minutes after its last write (`topology.ListenerStateMaxAge`).
 A pod that cannot read the key, and a key whose record it cannot decode, refuse the claim with the bus-unavailable 503 and `Retry-After: 1`, since a failure on another pod may stand.
 A pod whose grant refuses the read (`bus.ErrPublishDenied`) answers from its own record alone and logs `listener renewal failure records are not granted` at WARN once; the grant that refuses the read refuses every pod's write too, so no pod's answer rests on a shared failure then.
-A refused read is known only once the request wait ends, so for a minute after one the pod answers from its own record without reading the key.
+A refused read is known only when its wait ends, and a claim's request budget (3.5 s) ends before the registry's request wait (10 s), so the first claim in each minute that reads the key waits out its budget and answers the bus-unavailable 503 with `Retry-After: 1`; for a minute after a refused read the pod answers from its own record without reading the key.
 A listener without the delivery lease's bucket, an edge listener among them, keeps the record in its own memory alone.
 
 ### When a session can see a message twice

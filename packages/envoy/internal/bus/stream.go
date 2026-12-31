@@ -261,7 +261,7 @@ func ListenerHandBackPrefix(durable string) string {
 
 // ListenerRenewalFailurePrefix begins each record in ListenerStateBucket of a failed renewal of a
 // role's claim that a listener binding durable (ListenerDurable) recorded: the key
-// `renewal.<durable>.<digest>` holds the newest failure of one role's claim for one session
+// `renewal.<durable>.<digest>` holds the last failure written of one role's claim for one session
 // (store.Registry's shared record of renewal failures), the digest the 32 hex digits
 // store.RenewalFailureDigest makes of the role and the session id, so a role or session id of any
 // spelling is one key token. Every pod of the machine writes these records and reads them, so the

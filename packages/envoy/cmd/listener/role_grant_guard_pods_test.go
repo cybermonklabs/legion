@@ -9,13 +9,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func machineRenewalFailures() []store.OpenOption {
-	return []store.OpenOption{store.WithSharedRenewalFailures(bus.ListenerDurable("test-machine"), contracts.SessionLiveWindow)}
+	return []store.OpenOption{store.WithSharedRenewalFailures(bus.ListenerDurable("test-machine"))}
 }
 
 func awaitMachineRenewalFailure(t *testing.T, pod *grantGuardRig, role, holder string) {
