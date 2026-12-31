@@ -570,7 +570,6 @@ export function modSession(options: ModSessionOptions): ModSession {
           eventId: name,
           ...(messageId === undefined ? {} : { messageId }),
           ...(recordName === undefined ? {} : { recordName }),
-          ...(sessionId === undefined ? {} : { sessionId }),
         },
         { timeoutMs: TAKE_BACK_TIMEOUT_MS },
       )
@@ -678,7 +677,6 @@ export function modSession(options: ModSessionOptions): ModSession {
       if (answer.waits !== true) return {}
       line = opened(recordName)
       line.endsBefore = endsBefore
-      if (taker !== undefined) line.taker = taker
       if (answer.as === "row") waitForRow(line, answer.uuid)
       endIfGivenUp(line)
       return { end: line.end.promise }

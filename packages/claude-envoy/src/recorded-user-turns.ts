@@ -238,7 +238,6 @@ export function createRecordedUserTurns<Effort>(
       if (taker?.isGivenUp !== true) return
       late ??= AbortSignal.timeout(options.lateRowMs ?? LATE_ROW_MS)
       if (!late.aborted) return
-      noteUnsure()
       throw new ModRequestGoneError(
         "the mod that took this message is gone, and the line is not there",
       )

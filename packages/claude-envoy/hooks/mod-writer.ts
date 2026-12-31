@@ -1521,7 +1521,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (committed?.token === token) return { cancelled: false, stop: await committed.stop }
       return { cancelled: false }
     },
-    takeBack({ eventId, messageId, recordName, sessionId = options.sessionId() }) {
+    takeBack({ eventId, messageId, recordName }) {
+      const sessionId = options.sessionId()
       const { key } = recordedName(sessionId, eventId, messageId, recordName)
       const isNamed = ({ name }: { readonly name?: WriteName }): boolean => name?.key === key
       const waiting = [...unwritten].find(isNamed)
