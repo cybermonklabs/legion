@@ -7,16 +7,19 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 // HeldAnswer is the answer a handler wrote before its caller decided to send it.
 type HeldAnswer struct {
-	outer   http.ResponseWriter
-	header  http.Header
-	status  int
-	body    bytes.Buffer
-	refusal string
+	HeldRefusal `dispatch:"private"`
+	outer       http.ResponseWriter
+	header      http.Header
+	status      int
+	body        bytes.Buffer
+	code        apicode.Code
+	callStatus  int
 }
 
 // HoldAnswer starts an answer to w's request with the headers that w has.
@@ -29,9 +32,11 @@ func (answer *HeldAnswer) Header() http.Header { return answer.header }
 // Unwrap gives http.ResponseController and accesslog.MarkClosedByClient the request's own writer.
 func (answer *HeldAnswer) Unwrap() http.ResponseWriter { return answer.outer }
 
-// HoldRefusal keeps the name of the refusal the handler wrote, so that it implements
-// accesslog.RefusalHolder: only the answer that goes out names it on the request's line.
-func (answer *HeldAnswer) HoldRefusal(name string) { answer.refusal = name }
+// RecordRefusalCode keeps the code of the refusal the handler wrote, so that it implements
+// apirefusal.CodeRecorder: only the answer that goes out hands its code to the request's writer.
+func (answer *HeldAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
+	answer.code, answer.callStatus = code, callStatus
+}
 
 func (answer *HeldAnswer) WriteHeader(status int) {
 	if answer.status == 0 {
@@ -70,7 +75,8 @@ func (answer *HeldAnswer) Send() {
 func (answer *HeldAnswer) sendHead() {
 	clear(answer.outer.Header())
 	maps.Copy(answer.outer.Header(), answer.header)
-	if answer.refusal != "" {
-		accesslog.NoteRefusal(answer.outer, answer.refusal)
+	answer.NoteRefusal(answer.outer)
+	if !answer.code.IsZero() {
+		apirefusal.RecordCode(answer.outer, answer.code, answer.callStatus)
 	}
 }
