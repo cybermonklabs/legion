@@ -79,8 +79,10 @@ var (
 	// find names. If find spells a link's markup and removes that link whole, give its current URL
 	// and title in find because another writer may have changed them. Replace a bare address whole
 	// so its text cannot disagree with its target. Move boundary spaces out of bold or italic spans
-	// when Markdown cannot represent the remainder.
-	FindCrossesSpan = both("FIND_CROSSES_SPAN", http.StatusBadRequest, "A replace or delete's find would change more than it names: for example it would lose a marked span's formatting, cut part of a link written as its own address, or remove a link whose URL or title differs from what find gives.")
+	// when Markdown cannot represent the remainder. Quote the text on one side of an image, a footnote
+	// reference or inline HTML: a find of the words around it matches across it, and the caller would
+	// not see that the edit removes it.
+	FindCrossesSpan = both("FIND_CROSSES_SPAN", http.StatusBadRequest, "A replace or delete's find would change more than it names: for example it would lose a marked span's formatting, cut part of a link written as its own address, remove a link whose URL or title differs from what find gives, or remove an image, a footnote reference or inline HTML that stands between its words and that it does not name.")
 )
 
 var (
