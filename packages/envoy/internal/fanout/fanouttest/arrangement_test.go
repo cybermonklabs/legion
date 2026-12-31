@@ -19,17 +19,17 @@ import (
 func TestSetSubjectNamesTheSetInTheTokenThatTellsWhoseMailItIs(t *testing.T) {
 	session := func(token string) bool { return token == "01a2" }
 	for subject, want := range map[string]string{
-		"notifications.agent.01a2":                                    "notifications.agent.01a2-3",
-		"notifications.agent.subagent~MDFhMg~child1":                  "notifications.agent.subagent~MDFhMi0z~child1",
-		"notifications.github.theorem-labs.ipr.pr.1.>":                "notifications.github.theorem-labs-3.ipr.pr.1.>",
-		"github.theorem-labs.agent-infra.pr.12973.>":                  "github.theorem-labs-3.agent-infra.pr.12973.>",
-		"notifications.slack.*.C0C9V89H79U.message":                   "notifications.slack.*.C0C9V89H79U-3.message",
-		"notifications.dispatch.issue.INFRA.INFRA-4518.comment.>":     "notifications.dispatch.issue.INFRAS3.INFRAS3-4518.comment.>",
-		"notifications.dispatch.issue.GTM-12.>":                       "notifications.dispatch.issue.GTMS3-12.>",
-		"notifications.dispatch.issue.INFRA.>":                        "notifications.dispatch.issue.INFRAS3.>",
-		"notifications.legion.wake":                                   "notifications.legion.wake-3",
-		"notifications.envoy.takeover.xv6-linux.01a2.2748b4dee7d7b5a": "notifications.envoy.takeover.xv6-linux.01a2-3.2748b4dee7d7b5a",
-		"notifications.envoy.kept.cursor.legion-tester":               "notifications.envoy.kept.cursor.legion-tester-3",
+		"notifications.agent.01a2":                                       "notifications.agent.01a2-3",
+		"notifications.agent.subagent~MDFhMg~child1":                     "notifications.agent.subagent~MDFhMi0z~child1",
+		"notifications.github.example-owner.example-repo.pr.1.>":         "notifications.github.example-owner-3.example-repo.pr.1.>",
+		"github.example-owner.other-repo.pr.7.>":                         "github.example-owner-3.other-repo.pr.7.>",
+		"notifications.slack.*.C0EXAMPLE01.message":                      "notifications.slack.*.C0EXAMPLE01-3.message",
+		"notifications.dispatch.issue.INFRA.INFRA-1.comment.>":           "notifications.dispatch.issue.INFRAS3.INFRAS3-1.comment.>",
+		"notifications.dispatch.issue.DEMO-1.>":                          "notifications.dispatch.issue.DEMOS3-1.>",
+		"notifications.dispatch.issue.INFRA.>":                           "notifications.dispatch.issue.INFRAS3.>",
+		"notifications.legion.wake":                                      "notifications.legion.wake-3",
+		"notifications.envoy.takeover.example-host.01a2.0123456789abcde": "notifications.envoy.takeover.example-host.01a2-3.0123456789abcde",
+		"notifications.envoy.kept.cursor.example-role":                   "notifications.envoy.kept.cursor.example-role-3",
 	} {
 		if got, err := setSubject(subject, 3, 16, session); err != nil || got != want {
 			t.Errorf("set 3 of %s: %s, %v; want %s", subject, got, err, want)
@@ -44,7 +44,7 @@ func TestSetSubjectNamesTheSetInTheTokenThatTellsWhoseMailItIs(t *testing.T) {
 }
 
 func TestTheNamesOfASetsSessionsAndSoTheirSlicesStayFixed(t *testing.T) {
-	const session = "01a2333a-d65a-719a-a38d-8eef7e658aa3"
+	const session = "01a20000-0000-7000-8000-000000000001"
 	if got := SetName(session, 0, 1); got != session {
 		t.Errorf("the only set's session is %s, want the day's own name", got)
 	}
@@ -64,7 +64,7 @@ func TestTheNamesOfASetsSessionsAndSoTheirSlicesStayFixed(t *testing.T) {
 
 func TestSetSubjectKeepsBothFormsOfAnIssuesTopicTogether(t *testing.T) {
 	never := func(string) bool { return false }
-	const canonical = "notifications.dispatch.issue.GTM.GTM-12.comment.added"
+	const canonical = "notifications.dispatch.issue.DEMO.DEMO-1.comment.added"
 	twin, ok := contracts.LegacyTwin(canonical)
 	if !ok {
 		t.Fatalf("%s has no older form", canonical)
