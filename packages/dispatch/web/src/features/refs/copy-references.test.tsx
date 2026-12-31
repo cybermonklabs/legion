@@ -270,6 +270,45 @@ test("formatted agent prose localizes in a preview while filenames and separate 
   }
 });
 
+test.each(["body", "preview"])(
+  "an agent timestamp beside a footnote localizes and copies as written in the %s",
+  async (surface) => {
+    const literal = "2026-03-08T06:30:00Z";
+    const markdown = `Deployed at ${literal}[^1].\n\n[^1]: Note.`;
+    const source = textSourceOf("message", COMMENT_ID, undefined, undefined, "session");
+    const footnote = 'sup[data-type="footnote_reference"]';
+    const view = page(
+      surface === "body" ? (
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} source={source} />
+      ) : (
+        <MarkdownPreview taskComments={WHOLE_TEXT} lines={2} markdown={markdown} source={source} />
+      )
+    );
+    try {
+      const sentence = await waitFor(() => {
+        const element =
+          surface === "body"
+            ? (view.container.querySelector(`p ${footnote}`)?.closest("p") ?? null)
+            : view.container.querySelector("[data-markdown-preview]");
+        if (element === null) throw new Error(`The ${surface} did not render.`);
+        expect(element.querySelector(footnote)?.textContent).toBe("1");
+        return element;
+      });
+      const time = sentence.querySelector("time");
+      expect(time?.dateTime).toBe(literal);
+      expect(time?.nextElementSibling).toBe(sentence.querySelector(footnote));
+      expect(sentence.textContent).not.toContain(literal);
+
+      const copied = copy(whole(sentence));
+      expect(copied.prevented).toBe(true);
+      expect(copied.text).toContain(`Deployed at ${literal}`);
+      expect(markup(copied.html).querySelector("time")?.textContent).toBe(literal);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
 test("a search preview keeps partial timestamp highlights and localizes a whole highlighted timestamp", async () => {
   const instant = "2026-03-08T06:30:00Z";
   const literal = "2026-03-08 06:30:00 UTC";

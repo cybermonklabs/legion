@@ -11,7 +11,7 @@ const PROSE_END = /^(?:[.!?:])?(?:$|[\s)\]}"'”’,;…])/u;
 const HTML_TEXT = /<\/?[A-Za-z]|<[!?]/u;
 const RAW_HTML = '[data-type="html"]';
 const PROSE_BLOCK = "p, li, h1, h2, h3, h4, h5, h6, td, th";
-const SKIP = `a, code, pre, time, [${TIME_LINK_ATTRIBUTE}], ${RAW_HTML}`;
+const SKIP = `a, code, pre, time, [${TIME_LINK_ATTRIBUTE}], ${RAW_HTML}, sup[data-type="footnote_reference"]`;
 
 export interface TimestampMatch {
   readonly canonicalDate?: true;
