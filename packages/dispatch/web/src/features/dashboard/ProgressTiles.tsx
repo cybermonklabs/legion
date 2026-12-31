@@ -10,7 +10,7 @@ import {
   pageQuietText,
   pageSegmentDoneBg,
 } from "../../theme/shell-classes";
-import { linkOrRow, useFirstNewRow } from "../issue-page/first-new-row";
+import { controlOrRow, useFirstNewRow } from "../issue-page/first-new-row";
 import { PageButton } from "../issue-page/PageButton";
 import { authorText, pageChrome, pressLine } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
@@ -19,8 +19,8 @@ import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
 import { childrenTile, metTile, passedTile, questionsTile, tileList } from "./tiles";
 
-const buttonPressArea =
-  "any-pointer-coarse:[&>button]:relative any-pointer-coarse:[&>button]:before:absolute any-pointer-coarse:[&>button]:before:top-1/2 any-pointer-coarse:[&>button]:before:left-1/2 any-pointer-coarse:[&>button]:before:size-full any-pointer-coarse:[&>button]:before:min-h-11 any-pointer-coarse:[&>button]:before:min-w-11 any-pointer-coarse:[&>button]:before:-translate-1/2";
+const buttonInTile =
+  "[&>button]:shrink any-pointer-coarse:[&>button]:relative any-pointer-coarse:[&>button]:before:absolute any-pointer-coarse:[&>button]:before:top-1/2 any-pointer-coarse:[&>button]:before:left-1/2 any-pointer-coarse:[&>button]:before:size-full any-pointer-coarse:[&>button]:before:min-h-11 any-pointer-coarse:[&>button]:before:min-w-11 any-pointer-coarse:[&>button]:before:-translate-1/2";
 
 type TileKey = keyof typeof DASHBOARD_WORDS.tiles;
 
@@ -152,7 +152,7 @@ function TileList({
   const { left, shown } = tileList(tile.entries, pages);
   const { list, moreLeft } = useFirstNewRow<HTMLUListElement>(
     shown.map((entry) => entry.ref),
-    linkOrRow,
+    controlOrRow,
     () => toggle.current
   );
   return (
@@ -183,9 +183,9 @@ function TileList({
         })}
       </ul>
       {left > 0 ? (
-        <div className={`flex ${pressLine} ${buttonPressArea}`}>
+        <div className={`flex ${pressLine} ${buttonInTile}`}>
           <PageButton
-            count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: left }}
+            count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: `${left}` }}
             onClick={() => setPages((count) => count + 1)}
             ref={moreLeft}
           >

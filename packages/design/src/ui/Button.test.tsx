@@ -280,15 +280,20 @@ test("a button draws its icon before its label, hidden from assistive technology
   expect(icon?.getAttribute("aria-hidden")).toBe("true");
 });
 
-test("a button draws a count after its label in parentheses, with the number's text, the unit and the marks it is given", () => {
+test("a button draws a count after its label, with the number's text, the unit and the marks it is given, and its label as a text of its own", () => {
   render(
-    <Button count={{ marks: { "data-history-left": "" }, unit: "left", value: "1234+" }}>
-      Show more
+    <Button count={{ marks: { "data-rows-left": "" }, unit: "left", value: "1234" }}>
+      Show the next five
     </Button>
   );
-  const button = screen.getByRole("button");
-  expect(button.textContent).toBe("Show more (1234+ left)");
-  expect(button.querySelector("[data-history-left]")?.textContent).toBe("1234+");
+  const button = screen.getByRole("button", { name: "Show the next five · 1234 left" });
+  expect(button.querySelector("[data-rows-left]")?.textContent).toBe("1234");
+  expect([...(button.firstElementChild?.childNodes ?? [])].map((one) => one.textContent)).toEqual([
+    "Show the next five",
+    " · ",
+    "1234",
+    " left",
+  ]);
 });
 
 test("a link button takes a second line in a narrow place only where it is told to wrap", () => {

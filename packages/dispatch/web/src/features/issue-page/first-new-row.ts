@@ -3,10 +3,11 @@ import { type RefCallback, type RefObject, useCallback, useLayoutEffect, useRef 
 import { focusLost, ownStopOf } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { ENTRY_CONTROLS } from "../shell/roving";
 import { bringOnScreen } from "./identity-block";
 
-export function linkOrRow(row: HTMLElement): HTMLElement {
-  return row.querySelector<HTMLElement>("a[href]") ?? ownStopOf(row);
+export function controlOrRow(row: HTMLElement): HTMLElement {
+  return row.querySelector<HTMLElement>(ENTRY_CONTROLS) ?? ownStopOf(row);
 }
 
 export function lastRowOf(list: HTMLElement | null): HTMLElement | null {

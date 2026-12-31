@@ -26,7 +26,7 @@ import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { agentRoleWord } from "../agent-role";
-import { linkOrRow, useFirstNewRow } from "../first-new-row";
+import { controlOrRow, useFirstNewRow } from "../first-new-row";
 import { PageButton } from "../PageButton";
 import { pageChrome, pressLine } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
@@ -428,7 +428,7 @@ export function ThreadList({
   const newThread = useRef<HTMLButtonElement>(null);
   const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(
     view.rows?.map((record) => record.id) ?? [],
-    linkOrRow,
+    controlOrRow,
     () => newThread.current
   );
   return (

@@ -5,7 +5,7 @@ import { type ReactNode, useRef, useState } from "react";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusOnMount } from "../../components/focus-place";
-import { linkOrRow, useFirstNewRow } from "./first-new-row";
+import { controlOrRow, useFirstNewRow } from "./first-new-row";
 import { ShowNext } from "./threads/ShowNext";
 
 function Pages({
@@ -23,7 +23,11 @@ function Pages({
   const [reading, setReading] = useState(false);
   const rows = pages.slice(0, shown).flat();
   const stays = useRef<HTMLButtonElement>(null);
-  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(rows, linkOrRow, () => stays.current);
+  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(
+    rows,
+    controlOrRow,
+    () => stays.current
+  );
   const next = () => {
     setReading(false);
     setShown((before) => before + 1);

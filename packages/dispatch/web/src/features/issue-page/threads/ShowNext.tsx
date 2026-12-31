@@ -19,11 +19,12 @@ export function ShowNext({
   return (
     <div className={`flex ${pressLine}`}>
       <PageButton
-        count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: left }}
+        count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: `${left}` }}
         onClick={onShow}
         pending={busy}
         ref={ref}
         variant="secondary"
+        wrap
       >
         {DASHBOARD_WORDS.next_twenty}
       </PageButton>

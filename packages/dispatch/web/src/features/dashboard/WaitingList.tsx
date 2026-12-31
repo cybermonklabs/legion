@@ -292,10 +292,11 @@ export function WaitingList({
       {left > 0 ? (
         <div className={`flex ${pressLine}`}>
           <PageButton
-            count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: left }}
+            count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: `${left}` }}
             onClick={onMore}
             ref={moreLeft}
             variant="secondary"
+            wrap
           >
             {DASHBOARD_WORDS.next_five}
           </PageButton>

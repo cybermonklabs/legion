@@ -215,13 +215,18 @@ type ButtonCount =
   | (CountFace & { readonly place: "before" });
 
 function CountWords({ count, label }: { readonly count: ButtonCount; readonly label: string }) {
-  const [before, after] =
-    count.place === "before" ? ["", ` ${label}`] : [`${label} (`, ` ${count.unit})`];
-  return (
+  const value = <span {...count.marks}>{count.value}</span>;
+  return count.place === "before" ? (
     <span>
-      {before}
-      <span {...count.marks}>{count.value}</span>
-      {after}
+      {value}
+      {` ${label}`}
+    </span>
+  ) : (
+    <span>
+      {label}
+      {" · "}
+      {value}
+      {` ${count.unit}`}
     </span>
   );
 }
