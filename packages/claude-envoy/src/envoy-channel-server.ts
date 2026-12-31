@@ -115,6 +115,7 @@ import {
   holderStateOf,
   isBusUnanswered,
   mayActOnRoleRecord,
+  mayHaveReachedListener,
   mergeInterestSources,
   newClientInstanceID,
   roleHeldBy,
@@ -2211,7 +2212,7 @@ const START_CLOSED = "the NATS connection closed before its subscriptions reache
 interface LostConnection {
   readonly closeError: unknown
   dialError: unknown
-  isRelayConfirmed: boolean
+  confirmedSubscription: ChannelTopicSubscription | undefined
 }
 
 function lostConnectionReason(lost: LostConnection): string {
@@ -2359,6 +2360,7 @@ interface ChannelSessionStateOf<Routing, RecordRouting, Records, RecordDelivery>
   ledgerBound: string | undefined
   stateWriter: ReplayStateWriter | undefined
   handoffDeliveryPending: boolean
+  handoffRegistrationPending: boolean
   unopened: RestoredDelivery | undefined
   isForkUnsaved: boolean
   saveRefused: PromiseWithResolvers<string>
@@ -2404,6 +2406,7 @@ function newChannelSessionState(
     ledgerBound: undefined,
     stateWriter: undefined,
     handoffDeliveryPending: false,
+    handoffRegistrationPending: false,
     unopened: undefined,
     isForkUnsaved: false,
     saveRefused: Promise.withResolvers<string>(),
@@ -3531,6 +3534,18 @@ function installRelay(
     sessionStderr(`envoy: session id changed ${from} -> ${sessionID}; re-registered\n`)
   }
 
+  const confirmReplacementRelay = (loss: LostConnection): Promise<string | undefined> => {
+    const subscription = vars.relay?.subscription
+    return withTimeout(
+      vars.connection.flush(),
+      options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
+      "flushing NATS",
+    ).then(() => {
+      loss.confirmedSubscription = subscription
+      return undefined
+    }, natsFailureReason)
+  }
+
   const register = async (sent: RegistrationSend): Promise<SubscribeResult | undefined> => {
     if (vars.shuttingDown) return
     const opening = vars.startOpening
@@ -3560,20 +3575,21 @@ function installRelay(
       if (vars.shuttingDown) return
     }
     const loss = vars.unsettledLoss
-    if (loss !== undefined && !loss.isRelayConfirmed && vars.connectionLost === undefined) {
-      await withTimeout(
-        vars.connection.flush(),
-        options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
-        "flushing NATS",
-      ).then(
-        () => {
-          loss.isRelayConfirmed = true
-        },
-        () => undefined,
-      )
+    let unconfirmed: string | undefined
+    if (
+      loss !== undefined &&
+      vars.relay?.subscription !== undefined &&
+      loss.confirmedSubscription !== vars.relay.subscription &&
+      vars.connectionLost === undefined
+    ) {
+      unconfirmed = await confirmReplacementRelay(loss)
       if (vars.shuttingDown) return
     }
-    const settlesLoss = loss?.isRelayConfirmed === true
+    const subscription = vars.relay?.subscription
+    const settlesLoss =
+      loss !== undefined &&
+      subscription !== undefined &&
+      loss.confirmedSubscription === subscription
     const title = sessionTitleOf({ options, identity })
     stampSessionTitle(title)
     const sessionID = identity.id
@@ -3582,11 +3598,18 @@ function installRelay(
     const relayMissing =
       lost !== undefined
         ? lostConnectionReason(lost)
-        : stopped === undefined
-          ? undefined
-          : natsFailureReason(stopped.error)
+        : stopped !== undefined
+          ? natsFailureReason(stopped.error)
+          : loss !== undefined && (!settlesLoss || vars.connection.isClosed())
+            ? (unconfirmed ?? "the replacement connection's relay subscription is not confirmed")
+            : undefined
     const asking =
       relayMissing === undefined && vars.relay?.sessionID === sessionID ? vars.relay : undefined
+    const relayStillLive = (): boolean =>
+      vars.relay === asking &&
+      vars.relay?.subscription === subscription &&
+      vars.connectionLost === undefined &&
+      !vars.connection.isClosed()
     return registerWithRelay({
       relay:
         asking === undefined
@@ -3600,7 +3623,7 @@ function installRelay(
       followed: () => followedTopics.topics(),
       roles: heldRoles({ vars }),
       outage: inboundOutage,
-      counts: sent.counts,
+      counts: () => sent.counts() && relayStillLive(),
       send: (topics, deliveryRequest) =>
         options.client.subscribe({
           sessionID,
@@ -3618,8 +3641,10 @@ function installRelay(
           fenced: sent.fenced,
         }),
       answered: (result) => {
-        if (asking !== undefined) takeDeliveryAnswer(sessionID, asking, result)
+        if (asking === undefined || !relayStillLive() || vars.shuttingDown || sent.fenced()) return
+        takeDeliveryAnswer(sessionID, asking, result)
         if (settlesLoss && vars.unsettledLoss === loss) vars.unsettledLoss = undefined
+        vars.handoffRegistrationPending = false
         reportSessionChange(sessionID)
       },
       drop: (topics, reason) => {
@@ -3638,7 +3663,8 @@ function installRelay(
         })
       },
       log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
-      stopping: () => vars.shuttingDown || sent.fenced(),
+      stopping: () =>
+        vars.shuttingDown || sent.fenced() || (asking !== undefined && !relayStillLive()),
     })
   }
 
@@ -3647,6 +3673,7 @@ function installRelay(
     openRelay,
     subscribeRelay,
     resubscribeRelay,
+    confirmReplacementRelay,
     closeRelay,
     renewRelayEpoch,
     followedTopics,
@@ -3982,8 +4009,8 @@ function installRoleRecord(
     logRoleClaimWarnings(warnOnStderr, persisted.role, sessionID, claim.warnings)
     holdRole({ identity, vars, followedTopics, role: persisted.role })
     const currentFile = roleStateFile(options.stateDirectory, identity.id)
-    if (previousFile !== currentFile) await removeRoleRecord(previousFile)
     await writeRoleRecord(currentFile, persisted.role)
+    if (previousFile !== currentFile) await removeRoleRecord(previousFile)
     return "settled"
   }
 
@@ -4095,7 +4122,8 @@ function installSessionAdoption(
     closeRelay,
     followedTopics,
   } = scope
-  const handoffPaused = (): boolean => vars.shuttingDown || vars.unsettledLoss !== undefined
+  const handoffPaused = (): boolean =>
+    vars.shuttingDown || vars.connectionLost !== undefined || vars.unsettledLoss !== undefined
   const commitHandoff = async (
     previous: string,
     next: string,
@@ -4113,18 +4141,23 @@ function installSessionAdoption(
         "flushing NATS",
       )
       if (handoffPaused()) {
-        followedTopics.unfollow([nextSubject])
+        if (!userTopics.has(nextSubject)) followedTopics.unfollow([nextSubject])
         return
       }
-      await deregister(previous)
+      try {
+        await deregister(previous)
+      } catch (error) {
+        if (mayHaveReachedListener(error)) deregistered()
+        throw error
+      }
       deregistered()
       if (vars.shuttingDown) {
-        followedTopics.unfollow([nextSubject])
+        if (!userTopics.has(nextSubject)) followedTopics.unfollow([nextSubject])
         return
       }
       publishDeparture?.()
     } catch (error) {
-      followedTopics.unfollow([nextSubject])
+      if (!userTopics.has(nextSubject)) followedTopics.unfollow([nextSubject])
       throw error
     }
     const leaving = vars.recorded
@@ -4144,6 +4177,7 @@ function installSessionAdoption(
       vars.stateWriter = undefined
     }
     identity.set(next)
+    vars.unsettledLoss = undefined
     noteRoleTransfer({ vars, previous })
     vars.unreportedHandoffFrom ??= previous
     vars.shortRegistryKeys = undefined
@@ -4368,6 +4402,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     closingRelays,
     subscribeRelay,
     resubscribeRelay,
+    confirmReplacementRelay,
     closeRelay,
     renewRelayEpoch,
     followedTopics,
@@ -4393,6 +4428,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
   let endHeartbeats = (): void => undefined
   const endTraffic = (): void => {
     vars.shuttingDown = true
+    vars.unsettledLoss = undefined
     endHeartbeats()
     registrations.stop()
     closeRelay()
@@ -4440,17 +4476,29 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     const run = heartbeatRun
     const settleHeartbeat = registrations.heartbeatBegan()
     let registrationReachedNothing = false
-    let isPreviousDeregistered = false
+    let mayHaveDeregistered = false
     try {
       const handoffFailure = await serialized(async () => {
         if (vars.shuttingDown) return
-        const failure = await adoptHandoff(() => {
-          isPreviousDeregistered = true
-        }).catch((error: unknown) => ({ error }))
+        const previous = identity.id
+        const failure = vars.handoffRegistrationPending
+          ? undefined
+          : await adoptHandoff(() => {
+              mayHaveDeregistered = true
+            }).catch((error: unknown) => {
+              if (
+                mayHaveDeregistered &&
+                identity.id === previous &&
+                vars.relay?.sessionID === previous
+              ) {
+                vars.handoffRegistrationPending = true
+              }
+              return { error }
+            })
         await resubscribeRelay()
         return failure
       })
-      if (handoffFailure !== undefined && !isPreviousDeregistered) throw handoffFailure.error
+      if (handoffFailure !== undefined && !mayHaveDeregistered) throw handoffFailure.error
       try {
         await registrations.register()
       } catch (error) {
@@ -4548,8 +4596,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
   function connectionClosed(closed: ChannelConnection, closeError: unknown): void {
     if (vars.shuttingDown || closed !== vars.connection || lostConnections.has(closed)) return
     lostConnections.add(closed)
-    vars.connectionLost = { closeError, dialError: undefined, isRelayConfirmed: false }
-    vars.unsettledLoss = vars.connectionLost
+    vars.connectionLost = { closeError, dialError: undefined, confirmedSubscription: undefined }
+    vars.unsettledLoss = vars.relay?.sessionID === identity.id ? vars.connectionLost : undefined
     if (vars.relay !== undefined) vars.relay.subscription = undefined
     sessionStderr(
       `envoy-channel: the NATS connection closed for good (${lostConnectionReason(vars.connectionLost)}); ${options.reopen === undefined ? "nothing dials a new one" : "dialing a new one"}\n`,
@@ -4596,21 +4644,13 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     if (vars.relay !== undefined && !vars.handoffDeliveryPending) subscribeRelay(vars.relay)
     watchConnection(live)
     const reconnected = await serialized(async () => {
-      await withTimeout(
-        live.flush(),
-        options.handoffFlushTimeoutMs ?? HANDOFF_FLUSH_TIMEOUT_MS,
-        "flushing NATS",
-      ).then(
-        () => {
-          lost.isRelayConfirmed = true
-        },
-        (error: unknown) => {
-          sessionStderr(
-            `envoy-channel: could not confirm the relay subscription on the new NATS connection — ${natsFailureReason(error)}\n`,
-          )
-        },
-      )
-      if (vars.shuttingDown || live !== vars.connection || live.isClosed()) return false
+      const unconfirmed = await confirmReplacementRelay(lost)
+      if (unconfirmed !== undefined) {
+        sessionStderr(
+          `envoy-channel: could not confirm the relay subscription on the new NATS connection — ${unconfirmed}\n`,
+        )
+      }
+      if (vars.shuttingDown || vars.connectionLost !== lost || live.isClosed()) return false
       vars.connectionLost = undefined
       vars.relay?.delivery.beginEpoch()
       return true

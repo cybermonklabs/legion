@@ -4,7 +4,11 @@ import { join } from "node:path"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { type HostRecord, projectRecords } from "@legion/envoy-client/host/records"
 import { savedFollows } from "@legion/envoy-client/host/saved-follows"
-import { EnvoyUnreachedError, type SubscribeInput } from "@legion/envoy-client/transport"
+import {
+  EnvoyUnansweredError,
+  EnvoyUnreachedError,
+  type SubscribeInput,
+} from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
@@ -17,6 +21,7 @@ import {
   type OpenHostRecords,
   startChannelSession,
 } from "../src/envoy-channel-server"
+import { withHostFileLock } from "../src/host-file-records"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import {
@@ -891,7 +896,7 @@ test("a /clear read while a replacement connection's flush fails moves only afte
     }).toEqual({
       afterFailedFlush: { id: SESSION, deregistered: [] },
       afterUnconfirmed: { id: SESSION, deregistered: [] },
-      acceptedUnconfirmed: expect.arrayContaining([{ sessionID: SESSION, relayConfirmed: false }]),
+      acceptedUnconfirmed: [],
       afterRejection: { id: SESSION, deregistered: [] },
     })
 
@@ -904,6 +909,80 @@ test("a /clear read while a replacement connection's flush fails moves only afte
     })
   } finally {
     replacement.failFlush.resolve()
+    await session.shutdown()
+  }
+})
+
+test("a late registration reply from a closed replacement does not settle a second connection loss", async () => {
+  const SESSION = "ses_clear_second_loss"
+  const NEXT = "ses_clear_second_loss_next"
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 799)
+  const watched = handoffTrigger()
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const first = new FakeNats()
+  const second = new AnsweredNats()
+  const third = new AnsweredNats()
+  const notifier = new FakeNotifier()
+  const secondRegistration = Promise.withResolvers<void>()
+  const replyToSecond = Promise.withResolvers<void>()
+  const thirdDial = Promise.withResolvers<void>()
+  const giveThird = Promise.withResolvers<void>()
+  const thirdRegistration = Promise.withResolvers<void>()
+  const deleted: string[] = []
+  let dials = 0
+  const session = await startChannelSession(
+    sessionOptions(identity, directory, {
+      connection: first,
+      notifier,
+      handoffPid: 799,
+      watchHandoff: watched.watchHandoff,
+      scheduleRetry: () => () => undefined,
+      reopen: async () => {
+        dials += 1
+        if (dials === 1) return { connection: second }
+        thirdDial.resolve()
+        await giveThird.promise
+        return { connection: third }
+      },
+      client: recordingClient([], {
+        subscribe: async ({ sessionID }) => {
+          if (sessionID === SESSION && second.hasFlushed(deliverSubject(SESSION))) {
+            secondRegistration.resolve()
+            await replyToSecond.promise
+          }
+          if (sessionID === SESSION && third.hasFlushed(deliverSubject(SESSION))) {
+            thirdRegistration.resolve()
+          }
+          return noInterest(sessionID)
+        },
+        unregisterSession: async ({ sessionID }) => {
+          deleted.push(sessionID)
+        },
+      }),
+    }),
+  )
+  try {
+    await first.closeForGood(serverRefusal("Authorization Violation"))
+    await settled("the second connection's registration request", secondRegistration.promise)
+    await second.closeForGood(serverRefusal("Authorization Violation"))
+    await writeSessionHandoff(handoff, NEXT)
+    const heartbeat = watched.changed()
+    replyToSecond.resolve()
+    await settled("the late reply and the heartbeat after it", heartbeat)
+    await settled("the third dial", thirdDial.promise)
+    expect({ id: identity.id, deleted }).toEqual({ id: SESSION, deleted: [] })
+    expect(notices(notifier, "Envoy inbound restored")).toEqual([])
+
+    giveThird.resolve()
+    await settled("the third connection registering the old session", thirdRegistration.promise)
+    await settled("a heartbeat after the third connection's reply", watched.changed())
+    await settled("the heartbeat after settlement", watched.changed())
+    expect({ id: identity.id, deleted }).toEqual({ id: NEXT, deleted: [SESSION] })
+    expect(notices(notifier, "Envoy inbound restored")).toHaveLength(1)
+  } finally {
+    replyToSecond.resolve()
+    giveThird.resolve()
     await session.shutdown()
   }
 })
@@ -1017,6 +1096,71 @@ class SavingStore {
     return { kind: "found", value: { records, view: view.value } }
   }
 }
+
+test("a /clear uses the replacement connection when the old session never opened a relay", async () => {
+  const SESSION = "ses_clear_without_relay"
+  const NEXT = "ses_clear_without_relay_next"
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 796)
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const watched = handoffTrigger()
+  const first = new FakeNats()
+  const replacement = new AnsweredNats()
+  const openedReplacement = Promise.withResolvers<void>()
+  const before = codexSessionsBefore(directory)
+  const departure = join(codexInboxDirectory(directory, NEXT), "before.json")
+  const deleted: string[] = []
+  const registered: string[] = []
+  const nextStore = new SavingStore(NEXT, true)
+  const session = await startChannelSession(
+    optionsWithRecords(identity, directory, {
+      connection: first,
+      handoffPid: 796,
+      watchHandoff: watched.watchHandoff,
+      scheduleRetry: () => () => undefined,
+      reopen: async () => {
+        openedReplacement.resolve()
+        return { connection: replacement }
+      },
+      client: recordingClient([], {
+        subscribe: async ({ sessionID }) => {
+          registered.push(sessionID)
+          return noInterest(sessionID)
+        },
+        unregisterSession: async ({ sessionID }) => {
+          deleted.push(sessionID)
+        },
+      }),
+      hostRecords: {
+        file: (sessionId) => join(directory, `${sessionId}.records`),
+        open: async (input) =>
+          input.binding.sessionId === SESSION
+            ? { kind: "unavailable", reason: "the old session's store is offline" }
+            : nextStore.open(input),
+        leaves: before.note,
+      },
+    }),
+  )
+  try {
+    expect(registered).toEqual([])
+    await first.closeForGood(serverRefusal("Authorization Violation"))
+    await settled("the replacement dial", openedReplacement.promise)
+    await settled("a heartbeat after the replacement dial", watched.changed())
+    await writeSessionHandoff(handoff, NEXT)
+    await withHostFileLock(departure, async () => {
+      await settled("the handoff that encounters the publication lock", watched.changed())
+      expect({ id: identity.id, registered, deleted }).toEqual({
+        id: SESSION,
+        registered: [],
+        deleted: [SESSION],
+      })
+    })
+    await settled("the handoff after releasing the lock", watched.changed())
+    expect({ id: identity.id, registered }).toEqual({ id: NEXT, registered: [NEXT] })
+  } finally {
+    await session.shutdown()
+  }
+})
 
 async function stopDuringHandoff(
   heldAt: Exclude<HandoffStep, "Codex departure note">,
@@ -1150,6 +1294,7 @@ test("a /clear restores the old registration when the Codex departure note canno
   const identity = new SessionIdentity(SESSION, "/tmp")
   const before = codexSessionsBefore(directory)
   const destination = join(codexInboxDirectory(directory, NEXT), "before.json")
+  const nextSubject = `notifications.agent.${NEXT}`
   const registered = new Set<string>()
   let obstructPublish = true
   const session = await startChannelSession(
@@ -1179,6 +1324,8 @@ test("a /clear restores the old registration when the Codex departure note canno
   )
   try {
     expect([...registered]).toEqual([SESSION])
+    expect((await session.follow([nextSubject])).added).toContain(nextSubject)
+    expect(session.topics()).toContain(nextSubject)
     await writeSessionHandoff(handoff, NEXT)
     await settled("the heartbeat whose departure file could not be placed", watched.changed())
     expect({ id: identity.id, obstructPublish, registered: [...registered] }).toEqual({
@@ -1186,6 +1333,7 @@ test("a /clear restores the old registration when the Codex departure note canno
       obstructPublish: false,
       registered: [SESSION],
     })
+    expect(session.topics()).toContain(nextSubject)
 
     await rmdir(destination)
     expect(await before.of(NEXT)).toEqual([])
@@ -1197,6 +1345,139 @@ test("a /clear restores the old registration when the Codex departure note canno
         before: [{ sessionId: SESSION, leftAt: expect.any(Number) }],
       },
     )
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a contended Codex departure retries restoring the old registration before another move", async () => {
+  const SESSION = "ses_clear_publication_locked"
+  const NEXT = "ses_clear_publication_locked_next"
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 797)
+  const watched = handoffTrigger()
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const before = codexSessionsBefore(directory)
+  const destination = join(codexInboxDirectory(directory, NEXT), "before.json")
+  const registry: string[] = []
+  const retries: (() => void)[] = []
+  let rejectRestore = false
+  const session = await startChannelSession(
+    optionsWithRecords(identity, directory, {
+      handoffPid: 797,
+      watchHandoff: watched.watchHandoff,
+      scheduleRetry: (run) => {
+        retries.push(run)
+        return () => undefined
+      },
+      client: recordingClient([], {
+        subscribe: async ({ sessionID }) => {
+          if (sessionID === SESSION && rejectRestore) {
+            registry.push(`refused ${sessionID}`)
+            throw new Error("the listener refused the old registration")
+          }
+          registry.push(`registered ${sessionID}`)
+          return noInterest(sessionID)
+        },
+        unregisterSession: async ({ sessionID }) => {
+          registry.push(`deleted ${sessionID}`)
+        },
+      }),
+      hostRecords: {
+        file: (sessionId) => join(directory, `${sessionId}.records`),
+        open: new SavingStore(SESSION, true).open,
+        leaves: before.note,
+      },
+    }),
+  )
+  try {
+    await settled("startup registrations before the handoff", watched.changed())
+    expect(registry.splice(0)).toContain(`registered ${SESSION}`)
+    await writeSessionHandoff(handoff, NEXT)
+    await withHostFileLock(destination, async () => {
+      await settled("a contended publish with successful restoration", watched.changed())
+      expect(registry.splice(0)).toEqual([`deleted ${SESSION}`, `registered ${SESSION}`])
+      expect(await before.of(NEXT)).toEqual([])
+      expect(retries).toHaveLength(1)
+
+      rejectRestore = true
+      const retry = retries[0]
+      if (retry === undefined) throw new Error("publication failure scheduled no retry")
+      retry()
+      await settled("the scheduled retry and its queued heartbeat", watched.changed())
+      expect(registry.splice(0)).toEqual([
+        `deleted ${SESSION}`,
+        `refused ${SESSION}`,
+        `refused ${SESSION}`,
+      ])
+      expect(retries).toHaveLength(2)
+    })
+
+    rejectRestore = false
+    await settled("restoration after the lock is released", watched.changed())
+    expect({
+      id: identity.id,
+      operations: registry.splice(0),
+      departures: await before.of(NEXT),
+    }).toEqual({ id: SESSION, operations: [`registered ${SESSION}`], departures: [] })
+
+    await settled("the move after restoration was accepted", watched.changed())
+    expect({
+      id: identity.id,
+      operations: registry,
+      departures: await before.of(NEXT),
+    }).toEqual({
+      id: NEXT,
+      operations: [`deleted ${SESSION}`, `registered ${NEXT}`],
+      departures: [{ sessionId: SESSION, leftAt: expect.any(Number) }],
+    })
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a /clear restores the old registration when the listener applied the DELETE but lost its reply", async () => {
+  const SESSION = "ses_clear_delete_unanswered"
+  const NEXT = "ses_clear_delete_unanswered_next"
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, 798)
+  const watched = handoffTrigger()
+  const identity = new SessionIdentity(SESSION, "/tmp")
+  const registered = new Set<string>()
+  let loseReply = true
+  const session = await startChannelSession(
+    sessionOptions(identity, directory, {
+      handoffPid: 798,
+      watchHandoff: watched.watchHandoff,
+      scheduleRetry: () => () => undefined,
+      client: recordingClient([], {
+        subscribe: async ({ sessionID }) => {
+          registered.add(sessionID)
+          return noInterest(sessionID)
+        },
+        unregisterSession: async ({ sessionID }) => {
+          registered.delete(sessionID)
+          if (loseReply) {
+            loseReply = false
+            throw new EnvoyUnansweredError("the DELETE lost its reply")
+          }
+        },
+      }),
+    }),
+  )
+  try {
+    expect([...registered]).toEqual([SESSION])
+    await writeSessionHandoff(handoff, NEXT)
+    await settled("the heartbeat whose DELETE lost its reply", watched.changed())
+    expect({ id: identity.id, registered: [...registered] }).toEqual({
+      id: SESSION,
+      registered: [SESSION],
+    })
+    await settled("the handoff after restoring the old registration", watched.changed())
+    expect({ id: identity.id, registered: [...registered] }).toEqual({
+      id: NEXT,
+      registered: [NEXT],
+    })
   } finally {
     await session.shutdown()
   }

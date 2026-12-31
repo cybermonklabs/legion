@@ -29,8 +29,9 @@ export function codexSessionsBefore(stateDirectory: string): CodexSessionsBefore
   return {
     of,
     async note(previous, next, move) {
-      const source = fileOf(previous)
       const destination = fileOf(next)
+      const ofNow = (sessionId: string): readonly SessionBefore[] =>
+        recent(readKeptFileSync(fileOf(sessionId), parse))
       const contents = (from: readonly SessionBefore[], onto: readonly SessionBefore[]): string => {
         const left = [{ sessionId: previous, leftAt: Date.now() }, ...from, ...onto].filter(
           ({ sessionId }) => sessionId !== next,
@@ -44,14 +45,7 @@ export function codexSessionsBefore(stateDirectory: string): CodexSessionsBefore
       const staged = contents(await of(previous), await of(next))
       return await withStagedStateFile(destination, staged, (place) =>
         move(() =>
-          withHostFileLockSync(destination, () =>
-            place(
-              contents(
-                recent(readKeptFileSync(source, parse)),
-                recent(readKeptFileSync(destination, parse)),
-              ),
-            ),
-          ),
+          withHostFileLockSync(destination, () => place(contents(ofNow(previous), ofNow(next)))),
         ),
       )
     },

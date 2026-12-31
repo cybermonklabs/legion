@@ -344,6 +344,60 @@ test("a role move whose first claim fails keeps the old holder until its mail ca
   }
 })
 
+test("a failed write of the new role record keeps the predecessor for the next transfer attempt", async () => {
+  const OLD = "ses_role_record_old"
+  const NEXT = "ses_role_record_next"
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity(OLD, "/tmp")
+  const handoff = sessionHandoffFile(stateDirectory, 796)
+  const watched = handoffTrigger()
+  const oldFile = roleStateFile(stateDirectory, OLD)
+  const nextFile = roleStateFile(stateDirectory, NEXT)
+  const predecessors: (string | undefined)[] = []
+  let refuseWrite = true
+  let holder = OLD
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, {
+      handoffPid: 796,
+      watchHandoff: watched.watchHandoff,
+      writePersistedRole: async (file, record) => {
+        if (file === nextFile && refuseWrite) throw new Error("the new role record cannot be saved")
+        await writePersistedRole(file, record)
+      },
+      client: recordingClient([], {
+        setRole: async ({ sessionID, previousSessionID }) => {
+          predecessors.push(previousSessionID)
+          holder = sessionID
+          return { claimed: true, interest: noInterest(sessionID), warnings: [] }
+        },
+        getRole: async (role) => ({ role, holder, last_seen: 1, state: "live" }),
+      }),
+    }),
+  )
+  try {
+    await session.rememberRole("reviewer")
+    await writeSessionHandoff(handoff, NEXT)
+    await settled("the failed write of the new role record", watched.changed())
+    expect({
+      holder,
+      role: session.role(),
+      before: (await readPersistedRole(oldFile))?.session_id,
+      after: (await readPersistedRole(nextFile))?.session_id,
+    }).toEqual({ holder: NEXT, role: "not known", before: OLD, after: undefined })
+
+    refuseWrite = false
+    await settled("the retry of the role transfer", watched.changed())
+    expect({
+      predecessors,
+      role: session.role(),
+      before: await readPersistedRole(oldFile),
+      after: (await readPersistedRole(nextFile))?.session_id,
+    }).toEqual({ predecessors: [OLD, OLD], role: "held", before: undefined, after: NEXT })
+  } finally {
+    await session.shutdown()
+  }
+})
+
 test("a record another process wrote is pressed while this process holds no role", async () => {
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_old", "/tmp")

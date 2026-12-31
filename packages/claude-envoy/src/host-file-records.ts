@@ -53,6 +53,8 @@ export interface HostFileRecords extends ConfirmedHostRecords {
 }
 
 const OPEN = constants.O_NONBLOCK | constants.O_NOFOLLOW
+const LOCK_EX = 2
+const LOCK_NB = 4
 let calls: { flock(fd: number, operation: number): number; errno(): number } | undefined
 
 function lockCalls(): NonNullable<typeof calls> {
@@ -142,12 +144,15 @@ export function withHostFileLock<T>(
     : steps.run(() => lockedStep(path, operation, steps.check, makeDirectory))
 }
 
-export function withHostFileLockSync<T>(path: string, operation: () => T): T {
+export function withHostFileLockSync<T>(
+  path: string,
+  operation: () => Exclude<T, PromiseLike<unknown>>,
+): T {
   const fd = openSync(`${path}.lock`, constants.O_RDWR | constants.O_CREAT | OPEN, 0o600)
   try {
     if (!fstatSync(fd).isFile()) throw new Error("Host record lock is not a regular file")
     const system = lockCalls()
-    if (system.flock(fd, 2 | 4) !== 0) {
+    if (system.flock(fd, LOCK_EX | LOCK_NB) !== 0) {
       throw new Error(`could not lock ${path} for publication (errno ${system.errno()})`)
     }
     return operation()
@@ -183,7 +188,7 @@ async function lockedStep<T>(
     const system = lockCalls()
     for (;;) {
       check()
-      if (system.flock(lock.fd, 2 | 4) === 0) break
+      if (system.flock(lock.fd, LOCK_EX | LOCK_NB) === 0) break
       const errno = system.errno()
       if (errno !== 4 && errno !== 11 && !(process.platform === "darwin" && errno === 35))
         throw new Error(`Host record advisory lock failed with errno ${errno}`)
