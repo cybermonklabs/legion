@@ -1,10 +1,18 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -316,6 +324,7 @@ func TestAHistoryStoppedRootKeepsItsCurrentApprovalForThePersonsTodo(t *testing.
 			if err := r.pool.QueryRow(t.Context(), `select exists (select from issues where key = $1)`, root.Key).Scan(&recorded); err != nil || recorded {
 				t.Fatalf("the fixture has a local issue before the daemon starts: recorded=%t err=%v", recorded, err)
 			}
+			recordOutboxWrites(t, r.pool)
 
 			starts := make(chan record.SuperviseRequest, 2)
 			r.tune = func(o *overrides) {
@@ -330,18 +339,8 @@ func TestAHistoryStoppedRootKeepsItsCurrentApprovalForThePersonsTodo(t *testing.
 			}
 			r.boot()
 			if !tc.approvalAfterTodo {
-				if status := r.mirrored(root.Key, parked.LastSeq); status != parked.Status {
-					t.Fatalf("the daemon mirrored %s before the person's Todo, want %s", status, parked.Status)
-				}
+				requireNoHistoryRootAdmission(t, r, root.Key, parked.Status)
 				r.notQueued(root.Key, parked.Status, 0)
-				if err := r.pool.QueryRow(t.Context(), `select exists (select from issues where key = $1)`, root.Key).Scan(&recorded); err != nil || recorded {
-					t.Fatalf("the history-stopped root has a local row before the person's Todo: recorded=%t err=%v", recorded, err)
-				}
-				select {
-				case start := <-starts:
-					t.Fatalf("the approval started an architect before the person's Todo: %+v", start)
-				default:
-				}
 				todo = r.setStatus(root.Key, "todo")
 			}
 			resume := r.newestEvent(root.Key, "issue.updated", func(event scratchEvent) bool { return event.Seq == todo.LastSeq })
@@ -350,9 +349,6 @@ func TestAHistoryStoppedRootKeepsItsCurrentApprovalForThePersonsTodo(t *testing.
 			}
 			if tc.approvalAfterTodo && approved.Seq <= resume.Seq {
 				t.Fatalf("premise: approval %d should follow the person's Todo %d", approved.Seq, resume.Seq)
-			}
-			if !tc.approvalAfterTodo {
-				r.applied(resume)
 			}
 			var start record.SuperviseRequest
 			select {
@@ -385,4 +381,208 @@ func TestAHistoryStoppedRootKeepsItsCurrentApprovalForThePersonsTodo(t *testing.
 			}
 		})
 	}
+	t.Run("boot isolates a stale Todo from other roots", checkHistoryRootAdmissionRead)
+}
+
+func requireNoHistoryRootAdmission(t *testing.T, r *personHandoverRig, key, status string) {
+	t.Helper()
+	if got := r.issue(key); got.Status != status {
+		t.Fatalf("Dispatch shows %s at %s, want %s", key, got.Status, status)
+	}
+	if row := readIssue(t, r.pool, key); row != nil {
+		t.Fatalf("the daemon recorded %s despite its Dispatch status %s: %+v", key, status, row)
+	}
+	requireNoHistoryRootStart(t, r, key)
+}
+
+func requireNoHistoryRootStart(t *testing.T, r *personHandoverRig, key string) {
+	t.Helper()
+	var slotted, reserved bool
+	var starts int
+	if err := r.pool.QueryRow(t.Context(), `select
+		exists (select from slots where issue = $1),
+		exists (select from admission_slot_reservations where issue = $1),
+		(select count(*) from outbox_written where issue = $1 and kind = $2 and payload->>'op' = 'start')`,
+		key, string(record.OutboxKindSupervise)).Scan(&slotted, &reserved, &starts); err != nil {
+		t.Fatalf("read the admission of %s: %v", key, err)
+	}
+	if slotted || reserved || starts != 0 {
+		t.Fatalf("%s had slot=%t, reservation=%t, %d start writes, want none", key, slotted, reserved, starts)
+	}
+	for _, call := range r.rt.Calls() {
+		if call.Spec.Issue == key && (call.Method == "Spawn" || call.Method == "Resume") {
+			t.Fatalf("%s launched a worker: %+v", key, call)
+		}
+	}
+}
+
+func checkHistoryRootAdmissionRead(t *testing.T) {
+	r := newPersonHandoverRig(t, 4)
+	makeRoot := func(title, blocker string) (scratchIssue, scratchEvent) {
+		t.Helper()
+		root := r.create(asSession, title, map[string]any{"labels": []string{dispatch.LegionLabel}})
+		r.setStatus(root.Key, "todo")
+		r.setStatus(root.Key, "backlog")
+		review := r.approve(root.PrimaryArtifactID)
+		approved := r.newestEvent(root.Key, "artifact.approved", func(event scratchEvent) bool {
+			return event.Actor == review.Actor && event.version() == review.Version
+		})
+		if blocker != "" {
+			r.patch(root.Key, asPerson, map[string]any{"blocked_by": []string{blocker}})
+		}
+		todo := r.setStatus(root.Key, "todo")
+		resume := r.newestEvent(todo.Key, "issue.updated", func(event scratchEvent) bool { return event.Seq == todo.LastSeq })
+		if resume.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || resume.status() != "todo" || resume.Seq <= approved.Seq {
+			t.Fatalf("expected a direct person Todo after the approval: %+v", resume)
+		}
+		r.onTheBus(todo.Key, approved)
+		r.onTheBus(todo.Key, resume)
+		if row := readIssue(t, r.pool, todo.Key); row != nil {
+			t.Fatalf("premise: %s already has a local row: %+v", todo.Key, row)
+		}
+		return todo, approved
+	}
+	closed, _ := makeRoot("Closed after the listing", "")
+	skewed, _ := makeRoot("Closed after the history read", "")
+	retitled, retitledApproval := makeRoot("Retitled after the listing", "")
+	blocker := r.create(asSession, "Unfinished blocker", nil)
+	blocked, blockedApproval := makeRoot("Blocked before its first admission", blocker.Key)
+	client := typedPlanDispatchClient(t, r.cfg)
+	view, err := client.WorkflowSnapshot(t.Context(), blocked.Key)
+	if err != nil || !view.Open || !view.Labeled || view.Status != "todo" || view.Admission.Eligible ||
+		!slices.Contains(view.Admission.BlockedBy, blocker.Key) {
+		t.Fatalf("premise: %s is an open labelled Todo blocked by %s: %+v, %v", blocked.Key, blocker.Key, view, err)
+	}
+	recordOutboxWrites(t, r.pool)
+	for _, statement := range []string{
+		`create table history_admission_written (issue text)`,
+		`create function record_history_admission() returns trigger language plpgsql as $$
+			begin insert into history_admission_written (issue) values (new.key); return null; end $$`,
+		`create trigger record_history_admission after insert on issues for each row execute function record_history_admission()`,
+	} {
+		if _, err := r.pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("record local issue inserts: %v", err)
+		}
+	}
+
+	target, err := url.Parse(r.baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	route := proxy.Director
+	proxy.Director = func(req *http.Request) {
+		route(req)
+		req.Header.Del("Accept-Encoding")
+	}
+	cutListing := func(response *http.Response) error {
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		response.Body = io.NopCloser(bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		var page struct {
+			Items []scratchIssue `json:"items"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			return err
+		}
+		for _, captured := range []scratchIssue{closed, skewed, retitled, blocked} {
+			if !slices.ContainsFunc(page.Items, func(issue scratchIssue) bool {
+				return issue.Key == captured.Key && issue.Status == "todo" && issue.LastSeq == captured.LastSeq
+			}) {
+				return fmt.Errorf("boot listing did not capture %s at Todo %d", captured.Key, captured.LastSeq)
+			}
+		}
+		ctx := response.Request.Context()
+		if err := patchHistoryAdmissionIssue(ctx, r.baseURL, closed.Key, `{"status":"done"}`); err != nil {
+			return err
+		}
+		return patchHistoryAdmissionIssue(ctx, r.baseURL, retitled.Key, `{"title":"Still the same Todo"}`)
+	}
+	var listOnce, historyOnce sync.Once
+	var listErr, historyErr error
+	proxy.ModifyResponse = func(response *http.Response) error {
+		req := response.Request
+		if req.Method != http.MethodGet || response.StatusCode != http.StatusOK {
+			return nil
+		}
+		switch {
+		case req.URL.Path == "/api/v2/issues" && req.URL.Query().Get("project") == r.cfg.Project:
+			listOnce.Do(func() { listErr = cutListing(response) })
+			return listErr
+		case req.URL.Path == "/api/v2/issues/"+skewed.Key+"/events" && req.URL.Query().Get("after") == "0":
+			historyOnce.Do(func() {
+				historyErr = patchHistoryAdmissionIssue(req.Context(), r.baseURL, skewed.Key, `{"status":"done"}`)
+			})
+			return historyErr
+		}
+		return nil
+	}
+	server := httptest.NewServer(proxy)
+	t.Cleanup(server.Close)
+	r.cfg.DispatchURL = server.URL
+	r.scratch.acceptProofsAt(server.URL)
+
+	started := make(chan record.SuperviseRequest, 1)
+	r.tune = func(o *overrides) {
+		o.beforeStartTask = func(_ context.Context, row record.OutboxRow, start record.SuperviseRequest) {
+			if row.Issue == retitled.Key && start.Role == claim.RoleArchitect {
+				select {
+				case started <- start:
+				default:
+				}
+			}
+		}
+	}
+	r.boot()
+	for _, todo := range []scratchIssue{closed, skewed} {
+		close := r.newestEvent(todo.Key, "issue.closed", nil)
+		if close.Seq <= todo.LastSeq || close.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || close.status() != "done" {
+			t.Fatalf("expected the person's close after captured Todo %d: %+v", todo.LastSeq, close)
+		}
+		requireNoHistoryRootAdmission(t, r, todo.Key, "done")
+		var inserted bool
+		if err := r.pool.QueryRow(t.Context(), `select exists (select from history_admission_written where issue = $1)`,
+			todo.Key).Scan(&inserted); err != nil || inserted {
+			t.Fatalf("the stale Todo of %s created a local row: inserted=%t, err=%v", todo.Key, inserted, err)
+		}
+	}
+	var keptSeq int64
+	if err := r.pool.QueryRow(t.Context(), `select seq from parked_decisions where issue = $1 and ref = $2`,
+		blocked.Key, dispatch.DocumentRef(blocked.Key, true, "")).Scan(&keptSeq); err != nil || keptSeq != blockedApproval.Seq {
+		t.Fatalf("the blocked Todo kept approval %d, want %d from preparation before first recording: %v", keptSeq, blockedApproval.Seq, err)
+	}
+	if row := readIssue(t, r.pool, blocked.Key); row == nil || row.Generation != 1 {
+		t.Fatalf("the blocked Todo was not recorded as a first admission: %+v", row)
+	}
+	requireNoHistoryRootStart(t, r, blocked.Key)
+	select {
+	case start := <-started:
+		if start.Kept == nil || len(start.Kept.Decisions) != 1 || start.Kept.Decisions[0].Seq != retitledApproval.Seq {
+			t.Fatalf("the retitled Todo started with %+v, want its standing approval %d", start.Kept, retitledApproval.Seq)
+		}
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the retitled Todo did not start after the other issues' stale reads:\n%s", r.logs.String())
+	}
+}
+
+func patchHistoryAdmissionIssue(ctx context.Context, base, key, body string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, base+"/api/v1/issues/"+key, strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	signedInAsThePerson(req)
+	response, err := scratchDispatchClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		reply, _ := io.ReadAll(response.Body)
+		return fmt.Errorf("update %s before admission: %s %s", key, response.Status, reply)
+	}
+	return nil
 }

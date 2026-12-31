@@ -215,11 +215,17 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 		}
-		keys[summary.Key] = struct{}{}
 		prepared, err := w.prepareListed(ctx, records, ancestry, fact, boot)
 		if err != nil {
+			if w.taskIssues != nil && errors.Is(err, errUnrecordedRootReadSkew) && ctx.Err() == nil {
+				w.log.Warn("could not confirm the listed root's current Todo; the issue reconcile reads it again",
+					"issue", fact.Key, "error", err)
+				w.taskIssues.deferAdmissionRead(fact.Key)
+				continue
+			}
 			return fmt.Errorf("prepare admission of %s: %w", summary.Key, err)
 		}
+		keys[summary.Key] = struct{}{}
 		summaries = append(summaries, summary)
 		if admit.NeedsRetainedListing(records[prepared.Key], prepared) {
 			retained = append(retained, prepared)

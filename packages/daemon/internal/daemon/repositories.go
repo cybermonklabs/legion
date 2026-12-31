@@ -2110,6 +2110,8 @@ func (w *workflowRuntime) prepareUnrecorded(ctx context.Context, issue intake.Di
 	return issue, nil
 }
 
+var errUnrecordedRootReadSkew = errors.New("Dispatch reads disagree about the unrecorded root's Todo")
+
 func (w *workflowRuntime) readUnrecordedRootApproval(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	history, err := w.dispatch.EventsAfter(ctx, issue.Key, 0)
 	if err != nil {
@@ -2127,25 +2129,38 @@ func (w *workflowRuntime) readUnrecordedRootApproval(ctx context.Context, issue 
 	if err != nil {
 		return issue, fmt.Errorf("find the last stop of %s before its admission: %w", issue.Key, err)
 	}
-	if resumedAt > issue.Seq {
-		return issue, fmt.Errorf("Dispatch shows a Todo of %s at %d, after its admission read at %d", issue.Key, resumedAt, issue.Seq)
-	}
-	if resumedAt == 0 {
-		issue.UnrecordedStopSeq = stop
-		return issue, nil
-	}
-	move, err := intake.NewestStatusChange(history, resumedAt)
+	move, err := intake.NewestStatusChangeUpTo(history, historyThrough)
 	if err != nil {
-		return issue, fmt.Errorf("read the Todo move of %s before its admission: %w", issue.Key, err)
+		return issue, fmt.Errorf("read the current status move of %s before its admission: %w", issue.Key, err)
 	}
-	if move == nil || move.Seq != resumedAt || move.DaemonActor || move.Person() == "" {
+	if move != nil && (move.Seq > issue.Seq || move.Status != "todo") {
+		return issue, fmt.Errorf("%w: the read of %s at %d shows Todo, but its history moved to %s at %d",
+			errUnrecordedRootReadSkew, issue.Key, issue.Seq, move.Status, move.Seq)
+	}
+	if stop != 0 && (resumedAt == 0 || move == nil || move.Seq < resumedAt || move.DaemonActor || move.Person() == "") {
 		issue.UnrecordedStopSeq = stop
 		return issue, nil
 	}
 
-	current, err := w.dispatch.Approval(ctx, issue.PrimaryArtifactID)
+	var current dispatch.Approval
+	if stop != 0 {
+		current, err = w.dispatch.Approval(ctx, issue.PrimaryArtifactID)
+		if err != nil {
+			return issue, fmt.Errorf("read the current approval of %s before its admission: %w", issue.Key, err)
+		}
+	}
+	shown, err := w.dispatch.IssueRow(ctx, issue.Key)
 	if err != nil {
-		return issue, fmt.Errorf("read the current approval of %s before its admission: %w", issue.Key, err)
+		return issue, fmt.Errorf("confirm the current Todo of %s before its admission: %w", issue.Key, err)
+	}
+	if shown.Key != issue.Key || shown.Project != w.dispatchProject || shown.Status != "todo" || !shown.HandedOver ||
+		intake.ParentKey(shown.Parent) != issue.Parent || shown.PrimaryArtifactID != issue.PrimaryArtifactID ||
+		shown.LastSeq < issue.Seq || shown.LastSeq > historyThrough {
+		return issue, fmt.Errorf("%w: the current row of %s at %d with status %s disagrees with the admission read at %d and history through %d",
+			errUnrecordedRootReadSkew, issue.Key, shown.LastSeq, shown.Status, issue.Seq, historyThrough)
+	}
+	if stop == 0 {
+		return issue, nil
 	}
 	version := current.ApprovedLatest()
 	if version <= 0 || !current.Stands() || !current.ByPerson() || current.CarriesVersion != nil ||
@@ -2157,7 +2172,8 @@ func (w *workflowRuntime) readUnrecordedRootApproval(ctx context.Context, issue 
 		through = historyThrough
 	}
 	if through > historyThrough {
-		return issue, fmt.Errorf("the current approval of %s is at %d, after its event log read through %d", issue.Key, through, historyThrough)
+		return issue, fmt.Errorf("%w: the current approval of %s is at %d, after its event log read through %d",
+			errUnrecordedRootReadSkew, issue.Key, through, historyThrough)
 	}
 	if through <= stop {
 		return issue, nil
