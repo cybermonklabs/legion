@@ -37,7 +37,14 @@ const (
 
 type passCount struct{ total, charged, listings, attempts int }
 
-var mainPassCounts = map[string][requestsPasses]passCount{}
+var mainPassCounts = map[string][requestsPasses]passCount{
+	"window/stored":           {{4, 4, 1, 0}, {1, 0, 1, 0}, {1, 0, 1, 0}},
+	"window/store_lacks_run":  {{4, 4, 1, 0}, {1, 0, 1, 0}, {1, 0, 1, 0}},
+	"outcome/stored":          {{4, 4, 1, 1}, {1, 0, 1, 0}, {1, 0, 1, 0}},
+	"outcome/store_lacks_run": {{4, 4, 1, 1}, {1, 0, 1, 0}, {1, 0, 1, 0}},
+	"staging/stored":          {{5, 5, 1, 0}, {3, 0, 1, 0}, {3, 0, 1, 0}},
+	"staging/store_lacks_run": {{5, 5, 1, 0}, {3, 0, 1, 0}, {3, 0, 1, 0}},
+}
 
 type requestsGitHub struct {
 	t       *testing.T
