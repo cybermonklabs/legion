@@ -29,6 +29,10 @@ type begunConversation struct {
 	root, answer, word string
 }
 
+type agentUnread struct {
+	Replies int `json:"unread_replies"`
+}
+
 // TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead: an agent writes to an agent of HIDDEN as its person, and that one answers.
 // The asking agent reads its own message, and its person's lists hold no such conversation for it, whether the person is on the
 // project's list or not. The agent that a conversation is addressed to keeps it there, also where an agent of HIDDEN began it.
@@ -159,8 +163,22 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 			t.Errorf("the Inbox counts %d more unread conversations for %s, want %d", got, reader.name, len(reader.finds))
 		}
 		knowsHidden := reader.name == hidden.name || reader.name == member.name
-		if states := serve(reader.caller, http.MethodGet, "/api/v1/me/agents/state", nil); strings.Contains(states.Body.String(), hidden.name) != knowsHidden {
-			t.Errorf("%s reads the state of the hidden agent: %t, want %t: %s", reader.name, !knowsHidden, knowsHidden, states.Body.String())
+		if read := serve(reader.caller, http.MethodGet, "/api/v1/me/agents/state", nil); strings.Contains(read.Body.String(), hidden.name) != knowsHidden {
+			t.Errorf("%s reads the state of the hidden agent: %t, want %t: %s", reader.name, !knowsHidden, knowsHidden, read.Body.String())
+		}
+		unreadOfAddressed := 0
+		if slices.Contains(reader.finds, askedByHidden) {
+			unreadOfAddressed = 1
+		}
+		var states map[string]agentUnread
+		var mark agentUnread
+		for path, into := range map[string]any{"/api/v1/me/agents/state": &states, "/api/v2/me/marks/agent/" + addressed.name: &mark} {
+			if response := serve(reader.caller, http.MethodGet, path, nil); response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), into) != nil {
+				t.Fatalf("%s reads %s: %d %.500s, want 200 and its counts", reader.name, path, response.Code, response.Body.String())
+			}
+		}
+		if inStates := states[addressed.name].Replies; inStates != unreadOfAddressed || mark.Replies != unreadOfAddressed {
+			t.Errorf("%s has %d unread answers of the agent that the hidden one asked in its state and %d in its mark, want %d", reader.name, inStates, mark.Replies, unreadOfAddressed)
 		}
 	}
 

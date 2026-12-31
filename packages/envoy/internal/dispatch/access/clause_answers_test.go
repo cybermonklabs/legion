@@ -48,6 +48,8 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"MessageClause over a message on a missing issue":         MessageClause("missing_issue_row", "$1"),
 		"AttemptClause over a message on no issue and of no node": AttemptClause("message_row", "$1"),
 		"AttemptClause over a message on a missing issue":         AttemptClause("missing_issue_row", "$1"),
+		"ConversationClause over a message of no node":            ConversationClause("message_row", "$1"),
+		"ConversationClause over a message on a missing issue":    ConversationClause("missing_issue_row", "$1"),
 		"DirectEventClause over a post of no node":                DirectEventClause("'message.created'", "'00000000-0000-4000-8000-000000000001'", "$1"),
 		"DirectEventClause over a type that nobody knows":         DirectEventClause("'message.unheard'", "'00000000-0000-4000-8000-000000000001'", "$1"),
 		"DirectEventClause over no type and no post":              DirectEventClause("null::text", "null::text", "$1"),

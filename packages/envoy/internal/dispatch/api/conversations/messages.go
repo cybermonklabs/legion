@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 
@@ -576,9 +577,9 @@ func (s *Server) issueRootMessages(ctx context.Context, key string) ([]model.Mes
 	return roots, rows.Err()
 }
 
-func agentConversationRoots(readable, activity string) string {
+func agentConversationRoots(readable, activity, viewer string) string {
 	return `
-		with recursive` + core.UnreadDirectRepliesCTE + `,
+		with recursive` + core.UnreadDirectRepliesCTE(viewer) + `,
 		-- Two indexed branches rather than one scan with an OR across two tables: the roots
 		-- targeted at this session (messages_session_roots) and the roots one of its deliveries
 		-- names (message_deliveries_session). An OR spanning messages and message_deliveries can
@@ -625,7 +626,7 @@ func agentConversationRoots(readable, activity string) string {
 var (
 	agentConversationRootsCTE = agentConversationRoots(`m.issue_key is null or `+access.IssueProjectClause("m.issue_key", "$4"), `activity as (
 			select root_id, max(created_at) as latest from descendants group by root_id
-		)`)
+		)`, "")
 	seenConversationRootsCTE = agentConversationRoots(`(select `+access.SessionClause("$3::text", "$4")+` and `+
 		access.SessionContentClause("$3::text", "$4")+`) and `+access.MessageClause("m", "$4"), `newest_reply as materialized (
 			select distinct on (root_id) root_id, id, created_at from descendants order by root_id, created_at desc
@@ -633,7 +634,7 @@ var (
 		-- The order of the conversations follows the answers that the reader may read. Most newest answers are readable, so the
 		-- others of a conversation are asked only where its newest one is not.
 		judged as materialized (
-			select newest_reply.root_id, newest_reply.created_at, `+access.MessageClause("reply", "$4")+` as readable
+			select newest_reply.root_id, newest_reply.created_at, `+seenConversationReply+` as readable
 			from newest_reply join messages reply on reply.id = newest_reply.id
 		),
 		activity as (
@@ -641,9 +642,11 @@ var (
 			union all
 			select descendants.root_id, max(descendants.created_at)
 			from judged join descendants on descendants.root_id = judged.root_id join messages reply on reply.id = descendants.id
-			where not judged.readable and `+access.MessageClause("reply", "$4")+`
+			where not judged.readable and `+seenConversationReply+`
 			group by descendants.root_id
-		)`)
+		)`, "$4")
+
+	seenConversationReply = `(reply.issue_key is not null or ` + inboxsql.ReplyRead("reply", "$3::text", "$4") + `)`
 
 	everyAgentConversation = agentConversationStatementsOf(agentConversationRootsCTE)
 	seenAgentConversations = agentConversationStatementsOf(seenConversationRootsCTE)

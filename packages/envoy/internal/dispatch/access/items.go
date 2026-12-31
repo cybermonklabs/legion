@@ -61,7 +61,8 @@ func ItemClause(alias, viewerParam string) string {
 			and `+DocumentClause("owner_document", viewerParam)+` offset 0) end)`)
 }
 
-func messagePartiesSQL(idExpr string) string {
+// MessagePartiesSQL is the parties by which DirectMessageClause passes the direct message idExpr.
+func MessagePartiesSQL(idExpr string) string {
 	return postPartiesSQL("message", "messages", "in_reply_to", `case when post.target like 'session:_%' then substr(post.target, 9) end`, idExpr)
 }
 
@@ -122,7 +123,7 @@ func writingSession(actor string) string {
 // addressed to, which goes on working with what it was sent, and the one that wrote the message. An agent that began a
 // conversation with a hidden one is neither for its answers, and does not read them.
 func DirectMessageClause(idExpr, viewerParam string) string {
-	return partiesClause(messagePartiesSQL(idExpr), viewerParam)
+	return partiesClause(MessagePartiesSQL(idExpr), viewerParam)
 }
 
 func partiesClause(parties, viewerParam string) string {
@@ -130,7 +131,7 @@ func partiesClause(parties, viewerParam string) string {
 }
 
 func directPostPartiesSQL(idExpr string) string {
-	return `coalesce(` + messagePartiesSQL(idExpr) + `, ` + postPartiesSQL("comment", "comments", "reply_to", `nullif(post.direct_session_id, '')`, idExpr) + `)`
+	return `coalesce(` + MessagePartiesSQL(idExpr) + `, ` + postPartiesSQL("comment", "comments", "reply_to", `nullif(post.direct_session_id, '')`, idExpr) + `)`
 }
 
 func attemptPartiesSQL(idExpr string) string {

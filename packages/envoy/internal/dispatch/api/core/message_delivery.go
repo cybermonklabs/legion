@@ -136,7 +136,7 @@ func sightOfAttempt(ctx context.Context, q Queryer, messageID string, attempt in
 	if _, _, admitted := AdmittedCallerIn(ctx); !admitted || seesEveryRow(ctx) {
 		return attemptSight{}, nil
 	}
-	credential, err := callerCredential(ctx)
+	credential, err := CredentialArgumentIn(ctx)
 	if err != nil {
 		return attemptSight{}, err
 	}
@@ -180,7 +180,7 @@ func AttemptsWithheld(ctx context.Context, q Queryer, ids ...string) (bool, erro
 	if seesEveryRow(ctx) {
 		return false, nil
 	}
-	credential, err := callerCredential(ctx)
+	credential, err := CredentialArgumentIn(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -235,7 +235,7 @@ func (s *Server) LoadMessageDeliveries(ctx context.Context, q Queryer, messageID
 	if len(messageIDs) == 0 {
 		return deliveries, nil
 	}
-	credential, err := callerCredential(ctx)
+	credential, err := CredentialArgumentIn(ctx)
 	if err != nil {
 		return nil, err
 	}
