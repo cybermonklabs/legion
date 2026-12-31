@@ -34,6 +34,21 @@ func frozenNow(p *corev1.Pod) {
 	})
 }
 
+func (g *rig) answers(name string) {
+	g.t.Helper()
+	g.update(g.pod(name), func(p *corev1.Pod) {
+		frozenNow(p)
+		for i := range p.Status.ContainerStatuses {
+			p.Status.ContainerStatuses[i].Ready = true
+		}
+		p.Status.Conditions[len(p.Status.Conditions)-1].Status = corev1.ConditionTrue
+	})
+	g.eventually("the pod store to hold a pod whose launcher answers", func() bool {
+		pod := g.r.storedPod(name)
+		return probed(pod) && !unanswered(pod)
+	})
+}
+
 func (g *rig) freeze(name, uid string) {
 	g.t.Helper()
 	g.update(g.pod(name), frozenNow)
@@ -431,6 +446,7 @@ func TestAPodThatOnlyTheDaemonDoesNotReachIsReplacedAfterFiveMinutesOfTries(t *t
 			spec := workerSpec(t)
 			loc := g.spawn(spec)
 			name, uid := loc.Sandbox.Name, loc.Sandbox.PodUID
+			g.answers(name)
 			g.elsewhere()
 			launcherSessionOf(g, spec.Claim).Close()
 			for _, after := range []time.Duration{0, launcherMissedDue - time.Second} {
@@ -461,6 +477,7 @@ func TestAPodIsNotReplacedWhileNoOtherLauncherIsConnected(t *testing.T) {
 	g := newRig(t, nil, withMeasuredBootTimeout(frozenTestBoot))
 	spec := workerSpec(t)
 	loc := g.spawn(spec)
+	g.answers(loc.Sandbox.Name)
 	launcherSessionOf(g, spec.Claim).Close()
 	for range 3 {
 		if g.r.LauncherMissed(g.ctx, testTree, loc) {

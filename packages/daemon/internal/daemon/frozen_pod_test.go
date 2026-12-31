@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -79,6 +80,7 @@ func newFrozenRig(t *testing.T) *frozenRig {
 	r.st = outboxTreeStore(t, r.pool, "LEGION-1")
 	r.sup, _ = newOutboxSupervisor(t, "legion", t.TempDir())
 	r.sup.store, r.sup.deps.Store = r.st, r.st
+	r.sup.deps.StopRow, r.sup.deps.LiftStop = outboxStopRow(r.st), r.st.LiftClaimStop
 	r.alerts = fleetalert.New(slog.New(slog.NewJSONHandler(r.logs, nil)), "LEGION")
 	r.w = &workflowRuntime{pool: r.pool, records: records, projectID: "legion", dispatchProject: "LEGION", stateDir: t.TempDir(),
 		log: quietLogger(), readied: newWakeSet[claim.Token]()}
@@ -294,6 +296,12 @@ func TestASecondFrozenPodStopsItsAgentsAndTellsHowToStartThem(t *testing.T) {
 	}
 
 	m, _ := r.sup.Machine(implementer)
+	if err := m.LiftHold(t.Context(), supervise.AskedByController); !errors.As(err, new(*supervise.RefusedError)) {
+		t.Fatalf("the controller's start of %s = %v, want it refused", implementer, err)
+	}
+	if err := m.LiftHold(t.Context(), supervise.AskedByOperator); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.Handle(t.Context(), supervise.RequestRetry{Claim: implementer}); err != nil {
 		t.Fatalf("a person starts %s: %v", implementer, err)
 	}

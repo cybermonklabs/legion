@@ -80,7 +80,13 @@ func TestAStopOfTheDaemonHoldsAClaimOnlyWhenItSaysWhy(t *testing.T) {
 				return
 			}
 			later := h.claim().LastStartRow + 1000
-			if err := h.handle(RequestRetry{Claim: h.token, Row: later}); !errors.Is(err, ErrStopHolds) {
+			start := func(row int64) error {
+				if err := h.m.StartedBy(h.ctx, row, nil); err != nil {
+					t.Fatal(err)
+				}
+				return h.handle(RequestRetry{Claim: h.token, Row: row})
+			}
+			if err := start(later); !errors.Is(err, ErrStopHolds) {
 				t.Fatalf("a start the workflow wrote after the stop answered %v, want ErrStopHolds", err)
 			}
 			if err := h.m.LiftStopBefore(h.ctx, later+1); !errors.Is(err, ErrStopHolds) {
@@ -102,7 +108,9 @@ func TestAStopOfTheDaemonHoldsAClaimOnlyWhenItSaysWhy(t *testing.T) {
 			if c := h.claim(); c.HeldForAPerson() || !c.StopHolds() {
 				t.Fatalf("a person's request left the stop at row %d, want an ordinary stop", c.StoppedStartRow)
 			}
-			h.must(RequestRetry{Claim: h.token, Row: later + 2})
+			if err := start(later + 2); err != nil {
+				t.Fatalf("the start a person asked for: %v", err)
+			}
 			h.wantState(StateLaunching)
 			if h.claim().StopHolds() {
 				t.Fatal("the start a person asked for left the stop in place")
