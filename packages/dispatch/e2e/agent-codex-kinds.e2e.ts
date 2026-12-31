@@ -256,13 +256,24 @@ function rowIds(rows: Locator): Promise<string[]> {
   );
 }
 
-async function openFolds(rows: Locator, what: string): Promise<void> {
+const MAX_FOLD_PRESSES = 100;
+
+async function openFolds(
+  rows: Locator,
+  what?: string,
+  limit = MAX_FOLD_PRESSES
+): Promise<number> {
   const closed = rows.locator('button[aria-expanded="false"]');
-  let folds = await settledValue(`${what}: its closed folds`, () => closed.count());
-  for (let presses = 0; folds > 0 && presses < 100; presses += 1) {
+  let folds =
+    what === undefined
+      ? await closed.count()
+      : await settledValue(`${what}: its closed folds`, () => closed.count());
+  let presses = 0;
+  for (; folds > 0 && presses < limit; presses += 1) {
     await closed.first().click();
     folds = await closed.count();
   }
+  return presses;
 }
 
 const softly = expect.configure({ soft: true });
@@ -271,7 +282,6 @@ async function expectRow(view: Locator, expected: Expected, when: string): Promi
   const label = `${when}: ${expected.label}`;
   const row = view.locator(`[data-message-id="${expected.row.id}"]`);
   await expect(row, `${label} is drawn`).toHaveCount(1);
-  await openFolds(row, label);
   const own = view.locator(
     `[data-message-id="${expected.row.id}"][data-testid="${expected.row.kind}"]`
   );
@@ -280,8 +290,18 @@ async function expectRow(view: Locator, expected: Expected, when: string): Promi
     ["another kind", row],
   ]);
   if (drawn === "its own kind") {
-    await softly.poll(() => readRows(row), { message: label }).toEqual([expected.row]);
+    let remainingPresses = MAX_FOLD_PRESSES;
+    await softly
+      .poll(
+        async () => {
+          remainingPresses -= await openFolds(row, undefined, remainingPresses);
+          return readRows(row);
+        },
+        { message: label }
+      )
+      .toEqual([expected.row]);
   } else {
+    await openFolds(row, label);
     const [shown] = await settledValue(`${label}: the row`, () => readRows(row));
     softly(shown, label).toEqual(expected.row);
   }
