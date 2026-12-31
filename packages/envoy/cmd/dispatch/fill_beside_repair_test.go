@@ -132,6 +132,20 @@ func TestFillBesideRepairInRealServers(t *testing.T) {
 	exec(`insert into comments (issue_key, author, body) select $1, '{"kind":"user","id":"alice"}', `+paragraphs+` from generate_series(1, 300) n`, issues[0])
 	exec(`insert into messages (issue_key, author, body) select $1, '{"kind":"user","id":"alice"}', `+paragraphs+` from generate_series(1, 300) n`, issues[1])
 	exec(`insert into asks (issue_key, author, question, options) select $1, '{"kind":"session","id":"asker"}', `+paragraphs+`, '[{"label":"eu"}]' from generate_series(1, 300) n`, issues[2])
+	until := func(what string, holds func() bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Minute); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if holds() {
+				return
+			}
+		}
+		t.Logf("TEST servers stuck: %v", lines(`select kind || ' queued ' || count(*) || ' dead ' || count(*) filter (where dead) || ' attempts ' || max(attempt_count) from embedding_queue group by kind`))
+		t.Fatalf("gave up waiting for %s", what)
+	}
+	waitFor := func(what, sql string, args ...any) {
+		t.Helper()
+		until(what, func() bool { return upkeepSQLBool(t, database, sql, args...) })
+	}
 	const (
 		repaired = `select completed_at is not null from embedding_window_membership_repair where id`
 		filled   = `select done from meaning_vectors_fill where singleton`
@@ -142,9 +156,9 @@ func TestFillBesideRepairInRealServers(t *testing.T) {
 			and not exists (select from ask_block_state where owed_at is not null or windows_owed_at is not null)
 			and not exists (select from search_upkeep_marks where source = any($1)) and not exists (select from doc_settlements_pending)`
 	)
-	upkeepWaitFor(t, database, "the first server to window and embed every text", settled, upkeep.OwnSources)
-	upkeepWaitFor(t, database, "the first server's repair", repaired)
-	upkeepWaitFor(t, database, "the first server's fill", filled)
+	waitFor("the first server to window and embed every text", settled, upkeep.OwnSources)
+	waitFor("the first server's repair", repaired)
+	waitFor("the first server's fill", filled)
 	t.Logf("TEST servers fixture: %v; differences %v", lines(`select kind || ' windows ' || count(*) || ' owners ' || count(distinct split_part(id, '#', 1)) from embeddings group by kind order by 1`), differences())
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
@@ -172,7 +186,7 @@ func TestFillBesideRepairInRealServers(t *testing.T) {
 	began := time.Now()
 	var filledAt, repairedAt time.Duration
 	writes, refusedWrites := 0, 0
-	testwait.Eventually(t, "the fill and the repair to end", func() bool {
+	until("the fill and the repair to end", func() bool {
 		if filledAt == 0 && upkeepSQLBool(t, database, filled) {
 			filledAt = time.Since(began)
 		}
@@ -194,8 +208,8 @@ func TestFillBesideRepairInRealServers(t *testing.T) {
 		return false
 	})
 	atEnd := differences()
-	upkeepWaitFor(t, database, "the servers to empty their queues", settled, upkeep.OwnSources)
-	upkeepWaitFor(t, database, "the owners' repairs to end", `select not exists (select from meaning_vectors_owner_repairs)`)
+	waitFor("the servers to empty their queues", settled, upkeep.OwnSources)
+	waitFor("the owners' repairs to end", `select not exists (select from meaning_vectors_owner_repairs)`)
 	after := differences()
 	left := lines(`select kind || ' ' || count(*) from embeddings where covers = array['obsolete'] or id like '%#planted' or content_hash = 'planted' group by kind`)
 	time.Sleep(1500 * time.Millisecond)

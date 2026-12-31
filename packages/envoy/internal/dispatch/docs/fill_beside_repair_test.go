@@ -221,7 +221,7 @@ func (r *besideRig) number(t *testing.T, sql string, args ...any) (n int64) {
 // index runs the ordinary block index until nothing is owed.
 func (r *besideRig) index(t *testing.T) {
 	t.Helper()
-	testwait.Eventually(t, "the block index to owe nothing", func() bool {
+	r.until(t, "the block index to owe nothing", func() bool {
 		if _, err := r.repair.ReconcileBlockIndex(t.Context(), BlockIndexCursors{}, liveAheadDocuments{}); err != nil {
 			t.Fatal(err)
 		}
@@ -237,9 +237,22 @@ func (r *besideRig) index(t *testing.T) {
 	})
 }
 
+// until asks holds for up to four minutes, and prints what the embedding queue still holds where it gives up.
+func (r *besideRig) until(t *testing.T, what string, holds func() bool) {
+	t.Helper()
+	for end := time.Now().Add(4 * time.Minute); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if holds() {
+			return
+		}
+	}
+	r.each(t, `select 'queued ' || q.kind || ' ' || q.id || ' attempts ' || q.attempt_count || ' dead ' || q.dead || ' next ' || q.next_attempt_at || ' its window ' || coalesce(to_jsonb(e) - 'embedding' - 'text_snapshot', 'null')::text || ' row ' || (to_jsonb(q) - 'text_snapshot')::text
+		from embedding_queue q left join embeddings e on e.kind = q.kind and e.id = q.id order by q.kind, q.id limit 6`, func(line string) { t.Logf("TEST stuck: %s", line) })
+	t.Fatalf("gave up waiting for %s", what)
+}
+
 func (r *besideRig) embedAll(t *testing.T) {
 	t.Helper()
-	testwait.Eventually(t, "the embedding queue to be empty", func() bool {
+	r.until(t, "the embedding queue to be empty", func() bool {
 		membershipExec(t, r.database, `update embedding_queue set next_attempt_at = now() where next_attempt_at > now()`)
 		if _, failed, _, _, err := embedqueue.ProcessBatch(t.Context(), r.queue); err != nil || failed != 0 {
 			t.Fatalf("the embedder: %d failed, %v", failed, err)
