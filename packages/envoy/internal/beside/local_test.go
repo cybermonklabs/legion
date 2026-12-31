@@ -259,6 +259,28 @@ func TestWhichOfLegionsRolesTheProgramClaimsAgain(t *testing.T) {
 	}
 }
 
+// Under another name than the plugin's, a claim would keep the plugin from the role at its next start.
+func TestLegionsRoleIsNotClaimedWithoutThePluginsName(t *testing.T) {
+	t.Parallel()
+	roles, away, claims := []string{"lead"}, http.StatusServiceUnavailable, 0
+	l, told := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+		switch path {
+		case "/v1/registry/" + ownSession:
+			return http.StatusOK, listenerwire.SessionInfo{SessionID: ownSession, Roles: roles}
+		case "/v1/roles/lead":
+			return away, listenerwire.APIError{Error: "away"}
+		case "/v1/roles/set":
+			claims++
+		}
+		return http.StatusOK, registeredAnswer()
+	})
+	require.ErrorContains(t, l.register(t.Context()), "away")
+	roles, away = nil, http.StatusNotFound
+	require.NoError(t, l.register(t.Context()))
+	require.Zero(t, claims)
+	require.Empty(t, *told)
+}
+
 func TestLegionsRoleWithAnotherAgentIsToldOnce(t *testing.T) {
 	t.Parallel()
 	roles, holder := []string{"lead"}, ownSession
@@ -410,8 +432,8 @@ func startLink(t *testing.T, state string, answer func(path string, body map[str
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		status, said := answer(r.URL.Path, body)
-		if _, none := said.(listenerwire.SubscribeResponse); none && r.Method == http.MethodGet {
-			said = listenerwire.SessionInfo{SessionID: ownSession}
+		if answered, ok := said.(listenerwire.SubscribeResponse); ok && r.Method == http.MethodGet {
+			said = listenerwire.SessionInfo{SessionID: ownSession, Topics: answered.Topics}
 		}
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(said)
@@ -439,7 +461,7 @@ func TestARefusedTopicLeavesTheOthers(t *testing.T) {
 	t.Parallel()
 	const private = "notifications.github.example.private.pr.7.>"
 	l, told := startLink(t, t.TempDir(), func(_ string, body map[string]any) (int, any) {
-		if topics := body["topics"].([]any); slices.Contains(topics, any(private)) {
+		if topics, _ := body["topics"].([]any); slices.Contains(topics, any(private)) {
 			return http.StatusForbidden, listenerwire.EdgeRefusal{Error: "no: " + strings.Repeat(private, 20), Reason: "repository_not_in_project", Refused: []string{private}}
 		}
 		return http.StatusOK, registeredAnswer(team)
