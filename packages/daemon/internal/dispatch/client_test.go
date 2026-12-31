@@ -98,6 +98,75 @@ func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
 	}
 }
 
+func TestConfirmTaskLaunchRevalidatesTheDurableReportRoute(t *testing.T) {
+	t.Parallel()
+	const first = `"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`
+	const second = `"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"`
+	const durable = `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`
+	const retired = `{"paths":{"/api/v2/issues/{key}/runs/{run}/report":{"put":{}}}}`
+	const launchPrefix = "/api/v2/issues/LEGION-208/runs/da744dc4-98bb-43b1-88a5-ae2606370011/launches/"
+	type receipt struct {
+		validator string
+		status    int
+	}
+	var mu sync.Mutex
+	var reads []receipt
+	var binds []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertBearer(t, r)
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi":
+			tag, document := first, durable
+			if len(reads) >= 2 {
+				tag, document = second, retired
+			}
+			w.Header().Set("ETag", tag)
+			validator := r.Header.Get("If-None-Match")
+			if validator == tag {
+				reads = append(reads, receipt{validator, http.StatusNotModified})
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			reads = append(reads, receipt{validator, http.StatusOK})
+			writeJSON(t, w, json.RawMessage(document))
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, launchPrefix):
+			binds = append(binds, r.URL.RequestURI())
+			writeJSON(t, w, json.RawMessage(`{"placement":{"workspace":"issue","place_key":"LEGION-208"},"report_write_route":"reports"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	binding := report.Binding{TeamRun: "d4fadf1f-93d1-42ba-ae2b-e3d77b14beb7",
+		BindingID: "4639ffd5-d7d4-4a0f-864d-136ef2fc4c3c", ReadinessRevision: 7}
+	confirm := func(launch uint64) (report.Confirmation, error) {
+		return client.ConfirmTaskLaunch(t.Context(), "LEGION-208", "da744dc4-98bb-43b1-88a5-ae2606370011", launch, binding)
+	}
+	for _, launch := range []uint64{1, 2} {
+		got, err := confirm(launch)
+		if err != nil || got.Placement == nil || got.Placement.PlaceKey != "LEGION-208" || got.ReportWriteRoute != "reports" {
+			t.Fatalf("confirmation %d with the durable route = %+v (%v)", launch, got, err)
+		}
+	}
+	if got, err := confirm(3); err == nil || !strings.Contains(err.Error(), "does not advertise durable run reports") || got.Placement != nil {
+		t.Fatalf("confirmation after Dispatch removed the durable report route = %+v (%v), want refusal before binding", got, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	wantReads := []receipt{{"", http.StatusOK}, {first, http.StatusNotModified}, {first, http.StatusOK}}
+	if !slices.Equal(reads, wantReads) {
+		t.Errorf("catalogue reads = %+v, want %+v", reads, wantReads)
+	}
+	wantBinds := []string{launchPrefix + "1?report_write_route=reports", launchPrefix + "2?report_write_route=reports"}
+	if !slices.Equal(binds, wantBinds) {
+		t.Errorf("binding writes = %q, want %q", binds, wantBinds)
+	}
+}
+
 func TestConfirmTaskLaunchTellsADispatchThatKeepsNoTaskTextsFromOneThatDoes(t *testing.T) {
 	bound := time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {

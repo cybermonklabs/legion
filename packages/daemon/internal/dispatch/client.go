@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/httpoutage"
@@ -38,6 +39,8 @@ type HTTPClient struct {
 	session      string
 	log          *slog.Logger
 	contract     string
+
+	durableReportTag atomic.Pointer[string]
 }
 
 type Option func(*HTTPClient)
@@ -1217,6 +1220,10 @@ func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, me
 	if into == nil {
 		return nil
 	}
+	return decodeResponse(method, path, payload, into)
+}
+
+func decodeResponse(method, path string, payload []byte, into any) error {
 	if err := json.Unmarshal(payload, into); err != nil {
 		failure := fmt.Errorf("decode Dispatch %s %s response: %w", method, path, err)
 		if method == http.MethodGet {
@@ -1239,7 +1246,11 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	return c.callWithHeaders(ctx, client, method, path, key, body, decoded, nil)
 }
 
-func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header) (_ []byte, err error) {
+func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header) ([]byte, error) {
+	return c.callWithResponse(ctx, client, method, path, key, body, decoded, headers, nil)
+}
+
+func (c *HTTPClient) callWithResponse(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool, headers http.Header, accept func(*http.Response) bool) (_ []byte, err error) {
 	bounded, cancel := c.bounded(ctx, method, path)
 	defer cancel()
 	var unreadBodyStatus int
@@ -1274,6 +1285,9 @@ func (c *HTTPClient) callWithHeaders(ctx context.Context, client *http.Client, m
 		return nil, err
 	}
 	defer response.Body.Close()
+	if accept != nil && accept(response) {
+		return nil, nil
+	}
 	echoed, replayed := keyedHeaders(response, key)
 	if decoded && response.StatusCode/100 == 2 && (key == "" || echoed) && attachment(response.Header) {
 		return nil, fmt.Errorf("read Dispatch %s %s (%s): %w", method, path, response.Status, ErrStoredFile)

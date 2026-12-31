@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 )
@@ -37,18 +38,63 @@ const durableReportRoute = "/api/v2/issues/{key}/runs/{run}/reports"
 const durableReportLaunchQuery = "?report_write_route=" + report.DurableWriteRoute
 
 func (c *HTTPClient) requireDurableReportRoute(ctx context.Context) error {
+	const path = "/api/v2/openapi"
+	prior := c.durableReportTag.Load()
+	headers := http.Header{"Cache-Control": {"no-cache"}}
+	if prior != nil {
+		headers.Set("If-None-Match", *prior)
+	}
+	var received string
+	var unchanged bool
+	payload, err := c.callWithResponse(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers, func(response *http.Response) bool {
+		received = durableCatalogueTag(response.Header)
+		unchanged = response.StatusCode == http.StatusNotModified &&
+			prior != nil && received == *prior && !attachment(response.Header)
+		return unchanged
+	})
+	if err != nil {
+		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v", err)
+	}
+	if unchanged {
+		return nil
+	}
 	var catalogue struct {
 		Paths map[string]struct {
 			Put *struct{} `json:"put"`
 		} `json:"paths"`
 	}
-	if err := c.request(ctx, http.MethodGet, "/api/v2/openapi", nil, &catalogue); err != nil {
+	if err := decodeResponse(http.MethodGet, path, payload, &catalogue); err != nil {
 		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v", err)
 	}
 	if catalogue.Paths[durableReportRoute].Put == nil {
+		c.durableReportTag.Store(nil)
 		return errors.New("Dispatch does not advertise durable run reports")
 	}
+	if received == "" {
+		c.durableReportTag.Store(nil)
+	} else {
+		c.durableReportTag.Store(&received)
+	}
 	return nil
+}
+
+func durableCatalogueTag(headers http.Header) string {
+	tags := headers.Values("ETag")
+	if len(tags) != 1 {
+		return ""
+	}
+	tag := tags[0]
+	if len(tag) != 66 || tag[0] != '"' || tag[65] != '"' || strings.Trim(tag[1:65], "0123456789abcdef") != "" {
+		return ""
+	}
+	for _, line := range headers.Values("Cache-Control") {
+		for directive := range strings.SplitSeq(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(directive), "no-store") {
+				return ""
+			}
+		}
+	}
+	return tag
 }
 
 func (c *HTTPClient) BindReportLaunch(ctx context.Context, issue, run string, launch uint64, write report.Binding) error {
