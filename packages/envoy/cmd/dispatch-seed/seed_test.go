@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -52,31 +50,16 @@ func seedOutputFile(t *testing.T, seedIndex int) *os.File {
 	return file
 }
 
-func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedRun {
+func seedAtOnce(t *testing.T, scale float64, database *store.Store) {
 	t.Helper()
-	runs := make([]*seedRun, len(databases))
-	failures := make([]error, len(databases))
-	outputs := make([]*os.File, len(databases))
-	stores := make([]*store.Store, len(databases))
-	for index, database := range databases {
-		outputs[index], stores[index] = seedOutputFile(t, index+1), seedStoreOf(t, database)
+	out := seedOutputFile(t, 1)
+	opened := seedStoreOf(t, database)
+	started := time.Now()
+	_, err := seed(context.Background(), opened, newSizes(scale), out)
+	t.Logf("seed at scale %v in %s", scale, time.Since(started).Round(time.Millisecond))
+	if err != nil {
+		t.Fatalf("seed at scale %v: %v", scale, err)
 	}
-	var seeds sync.WaitGroup
-	for index, database := range stores {
-		seeds.Go(func() {
-			started := time.Now()
-			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), outputs[index])
-			t.Logf("seed %d of %d at scale %v in %s", index+1, len(databases), scale,
-				time.Since(started).Round(time.Millisecond))
-		})
-	}
-	seeds.Wait()
-	for index, failure := range failures {
-		if failure != nil {
-			t.Fatalf("seed %d of %d at scale %v: %v", index+1, len(databases), scale, failure)
-		}
-	}
-	return runs
 }
 
 const testScale = 0.01
@@ -349,25 +332,3 @@ func assertFilledDatabaseRefusal(t *testing.T, err error, counted string) {
 		}
 	}
 }
-
-func holdTable(t *testing.T, database *store.Store, table string) pgx.Tx {
-	t.Helper()
-	ctx := context.Background()
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds %s: %v", table, err)
-	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, `set local statement_timeout = 0`); err != nil {
-		t.Fatalf("lift the %s holder's statement_timeout: %v", table, err)
-	}
-	if _, err := holder.Exec(ctx, `lock table `+table+` in access exclusive mode`); err != nil {
-		t.Fatalf("hold %s: %v", table, err)
-	}
-	return holder
-}
-
-var (
-	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
-	armToKindLiteral = regexp.MustCompile(`'([a-z_]+)'::text AS to_kind`)
-)

@@ -96,18 +96,3 @@ func TestTheBatchCopyQueuesTheRepairsThePerRowCopyQueues(t *testing.T) {
 	}
 	t.Logf("both copies queued %q and wrote no copy", want)
 }
-
-type afterSteps struct {
-	hooks map[string]func()
-	ran   []string
-}
-
-func (a *afterSteps) Write(line []byte) (int, error) {
-	if step, _, ended := strings.Cut(string(line), ": done in "); ended {
-		if hook, ok := a.hooks[step]; ok {
-			a.ran = append(a.ran, step)
-			hook()
-		}
-	}
-	return len(line), nil
-}

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"math/rand/v2"
 	"regexp"
@@ -27,16 +26,9 @@ const (
 	seedLockIssue   = "SEEDLOCK-1"
 )
 
-const (
-	seedNodeStatement       = "insert into graph_nodes"
-	seedProjectionStatement = "insert into comments"
-)
-
 type seedLockFixture struct {
 	database *store.Store
 	run      *seedRun
-	author   string
-	batches  int
 }
 
 func newSeedLockFixture(t *testing.T) *seedLockFixture {
@@ -84,35 +76,7 @@ func newSeedLockFixture(t *testing.T) *seedLockFixture {
 			},
 			random: rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d)),
 		},
-		author: author,
 	}
-}
-
-func (f *seedLockFixture) nextBatch() (lower, upper graphstore.Node) {
-	f.batches++
-	at := baseTime.Add(time.Duration(f.batches) * time.Hour)
-	comment := func(number int) commentPlan {
-		return commentPlan{
-			ID:    fmt.Sprintf("5eed0000-0000-4000-8000-%012d", number),
-			Issue: 0, Document: -1, ReplyTo: -1, Ask: -1, RepliesTo: -1,
-			Blocks: 2, CreatedAt: at, MentionTo: -1,
-		}
-	}
-	f.run.plan.comments = []commentPlan{comment(2 * f.batches), comment(2*f.batches - 1)}
-	nodes, _ := f.run.commentStoreWrite(0, len(f.run.plan.comments))
-	return nodes[1], nodes[0]
-}
-
-func (f *seedLockFixture) startBatch(t *testing.T) (uint32, chan error) {
-	t.Helper()
-	ctx := context.Background()
-	var pid int64
-	if err := f.run.database.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the backend the seed runs on: %v", err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- f.run.writeComments(ctx) }()
-	return uint32(pid), done
 }
 
 func (f *seedLockFixture) waitForHolder(t *testing.T, holders []pgx.Tx, pid uint32, done chan error, what string) int {
@@ -170,28 +134,6 @@ func (f *seedLockFixture) requireUnblocked(t *testing.T, holder pgx.Tx, pid uint
 		return false
 	}) {
 		t.Fatalf("the batch did not finish within %s while another transaction holds %s", seedLockWait, held)
-	}
-}
-
-func (f *seedLockFixture) requireWritten(t *testing.T, nodes ...graphstore.Node) {
-	t.Helper()
-	ids := make([]string, len(nodes))
-	for index, node := range nodes {
-		ids[index] = node.ID
-	}
-	var written int
-	if err := f.database.Pool.QueryRow(context.Background(), `
-		select count(*) from comments c
-		where c.id = any($1::uuid[]) and c.node_kind = $2 and c.node_address = c.id::text
-		  and exists (
-			select 1 from graph_tuples t
-			where t.from_kind = c.node_kind and t.from_id = c.node_address
-			  and t.kind = $3 and t.to_kind = $4 and t.to_id = $5)
-	`, ids, graphstore.KindComment, graphstore.TupleAuthoredBy, graphstore.KindPerson, f.author).Scan(&written); err != nil {
-		t.Fatalf("read back what the batch wrote: %v", err)
-	}
-	if written != len(nodes) {
-		t.Errorf("the batch wrote %d of its %d comments as a row naming its node with an authored_by tuple to %s", written, len(nodes), f.author)
 	}
 }
 
