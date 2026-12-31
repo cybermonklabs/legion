@@ -752,6 +752,7 @@ async function movedSession(given: Partial<CodexTakeOptions> = {}) {
       await until("the add to run", () => existsSync(began))
       return { refused, refuse: () => writeFileSync(refuse, "") }
     },
+    settleLeft: () => takes.settle(LEFT, item, settleAlone),
     settle: (help: SettleHelp = settleAlone, eventId = MOVED, cameBy?: CameBy) =>
       takes.settle(HOOK_THREAD, itemFor(HOOK_THREAD, eventId, cameBy), { ...help }),
     async close() {
@@ -957,11 +958,11 @@ test("while a place of the session itself cannot be read, a message waits, lets 
   const moved = await movedSession({
     lookAgainMs: 1,
     lookAgainMaxMs: 4,
-    outage: {
+    outageOf: () => ({
       waits: () => told.push("waits"),
       refused: () => told.push("refused"),
       answered: () => told.push("answered"),
-    },
+    }),
   })
   const waiting = join(codexInboxDirectory(moved.directory, HOOK_THREAD), "waiting")
   try {
@@ -981,6 +982,70 @@ test("while a place of the session itself cannot be read, a message waits, lets 
     rmSync(waiting)
     expect(await settled).toEqual({ kind: "give", wasGiven: false })
     expect(told.filter((each) => each !== "refused")).toEqual(["waits", "answered"])
+  } finally {
+    await moved.close()
+  }
+})
+
+test("a message that is given back before its place could be read ends no outage, and the place that can be read again does", async () => {
+  const told: string[] = []
+  const moved = await movedSession({
+    lookAgainMs: 1,
+    lookAgainMaxMs: 4,
+    outageOf: () => ({
+      waits: () => undefined,
+      refused: () => undefined,
+      answered: () => told.push("answered"),
+    }),
+  })
+  const waiting = join(codexInboxDirectory(moved.directory, HOOK_THREAD), "waiting")
+  try {
+    await mkdir(dirname(waiting), { recursive: true })
+    symlinkSync(waiting, waiting)
+    const left = new Error("the session was left")
+    const givenBack = moved.settle({
+      ...settleAlone,
+      waits: () => {
+        throw left
+      },
+    })
+    expect(await givenBack.catch((error: unknown) => error)).toBe(left)
+    expect(told).toEqual([])
+    rmSync(waiting)
+    await until("the end of the outage", () => told.length > 0)
+    expect(told).toEqual(["answered"])
+  } finally {
+    await moved.close()
+  }
+})
+
+test("an outage is over for the session whose place can be read again, while another session's place cannot", async () => {
+  const refused = new Set<string>()
+  const answered: string[] = []
+  const moved = await movedSession({
+    lookAgainMs: 1,
+    lookAgainMaxMs: 4,
+    outageOf: (thread) => ({
+      waits: () => undefined,
+      refused: () => refused.add(thread),
+      answered: () => answered.push(thread),
+    }),
+  })
+  const waitingOf = (thread: string): string =>
+    join(codexInboxDirectory(moved.directory, thread), "waiting")
+  try {
+    for (const waiting of [LEFT, HOOK_THREAD].map(waitingOf)) {
+      await mkdir(dirname(waiting), { recursive: true })
+      symlinkSync(waiting, waiting)
+    }
+    const settled = { left: moved.settleLeft(), own: moved.settle() }
+    await until("both places to be refused", () => refused.size === 2)
+    rmSync(waitingOf(HOOK_THREAD))
+    await settled.own
+    expect(answered).toEqual([HOOK_THREAD])
+    rmSync(waitingOf(LEFT))
+    await settled.left
+    expect(answered).toEqual([HOOK_THREAD, LEFT])
   } finally {
     await moved.close()
   }

@@ -28,7 +28,7 @@ import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
-import { recordsOutage } from "@legion/envoy-client/host/records-outage"
+import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
 import {
   type SessionConfigFile,
@@ -1706,15 +1706,22 @@ function startCodexThreadRuntime(
       stores.set(sessionId, left)
       return left
     }
-    const outage = recordsOutage({
-      show: (text, isOver) => {
-        const line = { of: "places", isOver }
-        codexDelivery.deliver({ content: text, status: true, line }).catch((error: unknown) => {
-          warn(`the session could not be told whether its messages wait — ${messageFor(error)}`)
-        })
-      },
-      stopping: () => stopping.signal.aborted,
-    })
+    const outages = new Map<string, RecordsOutage>()
+    const outageOf = (thread: string): RecordsOutage => {
+      const known = outages.get(thread)
+      if (known !== undefined) return known
+      const outage = recordsOutage({
+        show: (text, isOver) => {
+          const item = { content: text, status: true, line: { of: "places", isOver } } as const
+          codexDelivery.deliver(item, undefined, thread).catch((error: unknown) => {
+            warn(`the session could not be told whether its messages wait — ${messageFor(error)}`)
+          })
+        },
+        stopping: () => stopping.signal.aborted,
+      })
+      outages.set(thread, outage)
+      return outage
+    }
     const takes = codexTakes({
       stateDirectory,
       command,
@@ -1749,7 +1756,7 @@ function startCodexThreadRuntime(
         isPod: podSession !== undefined,
         role: session?.role() ?? "not known",
       }),
-      outage,
+      outageOf,
       signal: stopping.signal,
     })
     let following: string | undefined
@@ -2112,7 +2119,7 @@ function startCodexThreadRuntime(
 
     moveTo = (next) => {
       if (stopping.signal.aborted) return
-      outage.sessionChanged()
+      outages.get(next.session_id)?.sessionChanged()
       if ("off" in envoy.inbound) id.set(next.session_id)
       stream?.rebind(next.session_id)
       follow(next.session_id, next.transcript_path, next.codex_home)

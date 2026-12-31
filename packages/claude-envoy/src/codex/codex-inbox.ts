@@ -325,7 +325,7 @@ export async function discardWaiting(
 export async function discardStatusLines(directory: string): Promise<void> {
   await discardWaiting(directory, async (name) => {
     const item = await readWaiting(directory, name).catch(() => undefined)
-    return item?.status !== true
+    return item?.status !== true || item.line?.isOver === true
   })
 }
 
