@@ -30,7 +30,7 @@ function literally(words: string): string {
 }
 
 const SHOW_MORE = new RegExp(
-  `^${literally(CONTROL_LABELS.show_more)}(?: · \\d+\\+? ${literally(CONTROL_LABELS.show_more_left)})?$`,
+  `^${literally(CONTROL_LABELS.show_more)}(?: \\(\\d+\\+? ${literally(CONTROL_LABELS.show_more_left)}\\))?$`,
   "u"
 );
 
@@ -39,7 +39,7 @@ export function historyShowMore(page: Page): Locator {
 }
 
 const READS_FIRST = new RegExp(
-  `^${literally(CONTROL_LABELS.show_more)} · (?:${Array.from({ length: PAGE_SIZE }, (_, index) => index + 1).join("|")})\\+ ${literally(CONTROL_LABELS.show_more_left)}$`,
+  `^${literally(CONTROL_LABELS.show_more)} \\((?:${Array.from({ length: PAGE_SIZE }, (_, index) => index + 1).join("|")})\\+ ${literally(CONTROL_LABELS.show_more_left)}\\)$`,
   "u"
 );
 
@@ -543,10 +543,14 @@ export async function putStepExperiment(
   );
 }
 
-export async function putPlan(key: string, tasks: PlanTaskInput[]): Promise<void> {
+export async function putPlan(
+  key: string,
+  tasks: PlanTaskInput[],
+  artifactId: string = crypto.randomUUID()
+): Promise<void> {
   const input: PlanRecordInput = {
     actor: daemonOf(issueProject(key)).actor,
-    artifact_id: crypto.randomUUID(),
+    artifact_id: artifactId,
     generation: 1,
     source: "owner",
     tasks,

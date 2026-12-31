@@ -22,6 +22,9 @@ func TestInfrastructureCooldownIsKeyedAndResetsAfterOtherEndings(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), `insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,cooldown_count,ended_at) values('acme/widgets',$1,$1,'base','[{"number":1,"head":"one"}]','[]','stalled',2,now()-interval '1 minute') returning ended_at`, id).Scan(&ended); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(t.Context(), `analyze merge_bot_stagings`); err != nil {
+		t.Fatal(err)
+	}
 	s := New(pool)
 	members := []mergebot.Member{{Number: 1, Head: "one"}}
 	cooldown, err := s.StagingCooldown(t.Context(), "acme/widgets", members)

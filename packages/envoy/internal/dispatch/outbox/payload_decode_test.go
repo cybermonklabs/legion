@@ -1,0 +1,404 @@
+package outbox
+
+import (
+	"encoding/json"
+	"log/slog"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+)
+
+func TestUndecodedPayloadPublishesOnlyToOwner(t *testing.T) {
+	t.Parallel()
+	key := "TEST-1"
+	event := model.Event{ID: 42, Type: "issue.updated", IssueKey: &key, Project: "TEST", Notify: true,
+		Payload: model.UndecodedEventPayload(`{"title":7,"parent":"PRIVATE-1","thread_logins":["person@example.com"],"future":1e400}`)}
+	item, err := envelope(event, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := &batchEvent{pendingEvent: pendingEvent{event: event, routing: routing{route: new("session:router"), claimant: "claimant"}}, item: item}
+	selected, err := eventDestinations(batch, &lookups{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, destination := range selected.list {
+		got = append(got, destination.subject)
+	}
+	want := []string{"notifications.dispatch.issue.TEST-1.issue.updated", "notifications.dispatch.issue.TEST.TEST-1.issue.updated"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("undecoded destinations = %q, want only %q", got, want)
+	}
+}
+
+func TestUndecodedPayloadWithholdsTheSameMembersAsDecoded(t *testing.T) {
+	t.Parallel()
+	key := "TEST-1"
+	for _, undecoded := range []bool{false, true} {
+		raw := json.RawMessage(`{"title":7,"parent":"PRIVATE-1","blocked_by":["PRIVATE-2","TEST-2"],"thread_logins":["person@example.com"],"future":{"kept":true}}`)
+		var payload any
+		if undecoded {
+			payload = model.UndecodedEventPayload(raw)
+		} else if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatal(err)
+		}
+		item, err := envelope(model.Event{ID: 42, Type: "issue.updated", IssueKey: &key, Project: "TEST", Payload: payload}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var published struct {
+			Payload json.RawMessage `json:"payload"`
+			Quiet   bool            `json:"quiet"`
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &published); err != nil {
+			t.Fatal(err)
+		}
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(published.Payload, &members); err != nil {
+			t.Fatal(err)
+		}
+		if _, leaked := members["thread_logins"]; leaked {
+			t.Fatalf("undecoded=%v: leaked routing logins", undecoded)
+		}
+		projected, err := contracts.ProjectableDispatchEvent("issue.updated").Apply(published.Payload, members, func(project string) bool { return project == "TEST" }, func() bool { return false }, func() bool { return false }, func() bool { return false })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(projected, &members); err != nil {
+			t.Fatal(err)
+		}
+		if string(members["parent"]) != "null" || string(members["blocked_by"]) != `["TEST-2"]` || string(members["future"]) != `{"kept":true}` {
+			t.Fatalf("undecoded=%v: projected payload = %s", undecoded, projected)
+		}
+	}
+}
+
+func TestUndecodedPayloadUsesUnknownShapeQuiet(t *testing.T) {
+	t.Parallel()
+	key := "TEST-1"
+	for _, tc := range []struct {
+		kind  string
+		raw   string
+		quiet bool
+	}{
+		{"ask.resolved", `{"quiet":true,"id":42}`, false},
+		{"artifact.version", `{"version":{"named":true},"artifact_id":42}`, true},
+		{"deploy.written", `{"repo":42}`, true},
+	} {
+		item, err := envelope(model.Event{ID: 42, Type: tc.kind, IssueKey: &key, Payload: model.UndecodedEventPayload(tc.raw)}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var published struct {
+			Quiet bool `json:"quiet"`
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &published); err != nil {
+			t.Fatal(err)
+		}
+		if published.Quiet != tc.quiet {
+			t.Errorf("%s quiet = %v, want unknown-shape %v", tc.kind, published.Quiet, tc.quiet)
+		}
+	}
+}
+
+func TestPayloadDecodeFailurePublishesAndAdvancesItsOwner(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "TT-1", new("session:router"))
+	first := appendEvent(t, database, broker, model.Event{IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"title": "before"}})
+	if _, err := database.Pool.Exec(t.Context(), `update events set payload = '{"title":7,"parent":"PRIVATE-1","thread_logins":["person@example.com"],"future":1e400}'::jsonb where id = $1`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	next := appendEvent(t, database, broker, model.Event{IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "session", ID: "writer"},
+		Payload: map[string]any{"title": "next"}})
+	recorder := &logtest.Recorder{}
+	publisher := &recordingPublisher{}
+	deps := Deps{Store: database, Publisher: publisher, Logger: slog.New(recorder)}
+	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+		t.Fatal(err)
+	}
+	found := map[int64]int{}
+	for _, item := range publisher.all() {
+		var event struct {
+			ID      int64                      `json:"id"`
+			Payload map[string]json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+			t.Fatal(err)
+		}
+		found[event.ID]++
+		if event.ID == first.ID {
+			if strings.Contains(item.Topic, "router") {
+				t.Fatalf("undecoded payload went to the owner's route: %s", item.Topic)
+			}
+			if _, leaked := event.Payload["thread_logins"]; leaked {
+				t.Fatal("undecoded payload exposed thread_logins")
+			}
+			if string(event.Payload["title"]) != "7" || len(event.Payload["future"]) == 0 {
+				t.Fatalf("undecoded payload was replaced: %s", item.Payload)
+			}
+		}
+	}
+	if found[first.ID] != 2 || found[next.ID] != 2 {
+		t.Fatalf("published event copies = %v, want both owner subjects for %d and %d", found, first.ID, next.ID)
+	}
+	var done bool
+	var attempts int
+	if err := database.Pool.QueryRow(t.Context(), `select published_at is not null, attempt_count from events where id = $1`, first.ID).Scan(&done, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if !done || attempts != 0 {
+		t.Fatalf("undecoded event published=%v attempts=%d, want published without back-off", done, attempts)
+	}
+	lines := 0
+	for _, record := range recorder.Records() {
+		if record.Message != "dispatch outbox: decode event payload" {
+			continue
+		}
+		lines++
+		fields := map[string]any{}
+		record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
+		if fields["event_id"] != first.ID || fields["event_type"] != "issue.updated" {
+			t.Errorf("decode log fields = %v", fields)
+		}
+	}
+	if lines != 1 {
+		t.Errorf("decode log lines = %d, want one", lines)
+	}
+}
+
+func TestWriteRecipientAnswerForUndecodablePayloadStillFailsItsRead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "TT-1", new("session:router"))
+	event := appendEvent(t, database, events.NewBroker(), model.Event{IssueKey: new("TT-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{}})
+	if _, err := database.Pool.Exec(t.Context(), `update events set payload = '{"future":1e400}'::jsonb where id = $1`, event.ID); err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := SelectWriteDestinations(t.Context(), t.Context, Deps{Store: database}, []int64{event.ID}); err == nil || answer != nil {
+		t.Fatalf("write recipients = %+v (%v), want the unchanged read failure", answer, err)
+	}
+}
+
+func TestOutboxPreservesUnknownPayloadMembersAndEventTypes(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "TT-1", nil)
+	declared := appendEvent(t, database, broker, model.DeployRecorded.New(model.Event{IssueKey: new("TT-1")}, model.Actor{Kind: "session", ID: "writer"}, model.DeployRecordedEventPayload{Repo: "acme/widgets"}))
+	unknown := appendEvent(t, database, broker, model.Event{IssueKey: new("TT-1"), Type: "future.event", Actor: model.Actor{Kind: "session", ID: "writer"}, Payload: map[string]any{"future": "kept"}})
+	if _, err := database.Pool.Exec(t.Context(), `update events set payload = payload || '{"future":{"count":9007199254740993}}'::jsonb where id = $1`, declared.ID); err != nil {
+		t.Fatal(err)
+	}
+	publisher := &recordingPublisher{}
+	deps := Deps{Store: database, Publisher: publisher}
+	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+		t.Fatal(err)
+	}
+	found := map[int64]int{}
+	for _, item := range publisher.all() {
+		var event struct {
+			ID      int64                      `json:"id"`
+			Payload map[string]json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+			t.Fatal(err)
+		}
+		found[event.ID]++
+		if event.ID == declared.ID && string(event.Payload["future"]) != `{"count":9007199254740993}` {
+			t.Errorf("declared event lost its unknown member: %s", item.Payload)
+		}
+		if event.ID == unknown.ID && string(event.Payload["future"]) != `"kept"` {
+			t.Errorf("unknown event lost its payload: %s", item.Payload)
+		}
+	}
+	if found[declared.ID] != 2 || found[unknown.ID] != 2 {
+		t.Fatalf("published copies = %v, want two of each", found)
+	}
+}
+
+func TestUndecodedControllerEventsKeepTheirOwnerWithholding(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		kind, raw    string
+		destinations int
+	}{
+		{model.ControllerFeedEventType, `{"changes":7}`, 1},
+		{model.RoleUndeliveredEventType, `{"event_type":"controller.feed","event_id":"invalid"}`, 0},
+	} {
+		event := model.Event{ID: 42, Type: tc.kind, Project: "TEST", Payload: model.UndecodedEventPayload(tc.raw)}
+		frame, err := envelope(event, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		item := &batchEvent{pendingEvent: pendingEvent{event: event}, item: frame}
+		to, err := eventDestinations(item, &lookups{})
+		if err != nil || len(to.list) != tc.destinations {
+			t.Fatalf("%s destinations=%+v (%v), want %d", tc.kind, to, err, tc.destinations)
+		}
+		for _, dest := range to.list {
+			if dest.role != contracts.ControllerRoleToken("test") {
+				t.Errorf("controller event exposed on %s", dest.subject)
+			}
+		}
+	}
+}
+
+func TestUndecodedIssueUpdateWakesDependentsWithoutReadingChanged(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		payload any
+		wakes   bool
+	}{
+		{"undecodable", model.UndecodedEventPayload(`{"changed":7}`), true},
+		{"decodable unrelated change", map[string]any{"changed": []any{"title"}}, false},
+	} {
+		source, wakes, own := taskDependencySource(model.Event{IssueKey: new("TEST-1"), Type: "issue.updated", Payload: tc.payload}, nil)
+		if wakes != tc.wakes || own || (wakes && source != "TEST-1") {
+			t.Errorf("%s: source=%q wakes=%v own=%v, want wakes=%v", tc.name, source, wakes, own, tc.wakes)
+		}
+	}
+}
+
+func TestUndecodedUnsubscribeRequestGoesOutAsTheRemovalToItsOwnerAlone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "TT-1", new("session:router"))
+	request := appendEvent(t, database, events.NewBroker(), model.Event{IssueKey: new("TT-1"), Type: "subscription.remove_requested",
+		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"session_id": "planner"}})
+	if _, err := database.Pool.Exec(t.Context(), `update events set payload = payload || '{"future":1e400}'::jsonb where id = $1`, request.ID); err != nil {
+		t.Fatal(err)
+	}
+	publisher := &recordingPublisher{}
+	deps := Deps{Store: database, Publisher: publisher, Logger: slog.New(&logtest.Recorder{})}
+	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"notifications.dispatch.issue.TT-1.subscription.removed", "notifications.dispatch.issue.TT.TT-1.subscription.removed"}
+	if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("undecoded request went out on %q, want only %q", got, want)
+	}
+}
+
+func TestUndecodedTargetedMessageFrameStaysQuiet(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"message.created", "message.answered", "issue.updated"} {
+		for _, tc := range []struct {
+			raw   string
+			quiet bool
+		}{
+			{`{"target":"session:recipient","future":1e400}`, true},
+			{`{"target":"","future":1e400}`, false},
+			{`{"target":null,"future":1e400}`, false},
+			{`{"target":7,"future":1e400}`, false},
+			{`{"TARGET":"session:recipient","future":1e400}`, false},
+			{`{"future":1e400}`, false},
+		} {
+			item, err := envelope(model.Event{ID: 42, Type: kind, IssueKey: new("TEST-1"), Payload: model.UndecodedEventPayload(tc.raw)}, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var frame struct {
+				Quiet bool `json:"quiet"`
+			}
+			if err := json.Unmarshal([]byte(item.Payload), &frame); err != nil {
+				t.Fatal(err)
+			}
+			want := tc.quiet && kind != "issue.updated"
+			if frame.Quiet != want {
+				t.Errorf("%s %s: quiet=%v, want %v", kind, tc.raw, frame.Quiet, want)
+			}
+		}
+	}
+}
+
+func TestControllerSourceWithholdingReadsExactStoredMember(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw      string
+		withhold bool
+	}{
+		{`{"event_type":"controller.feed"}`, true},
+		{`{"EVENT_TYPE":"controller.feed"}`, false},
+		{`{"event_type":"controller.feed","EVENT_TYPE":"issue.updated"}`, true},
+		{`{"event_type":"issue.updated","EVENT_TYPE":"controller.feed"}`, false},
+		{`{"event_type":7}`, false},
+	} {
+		stored, err := model.DecodeEventPayload("deploy.recorded", []byte(tc.raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var generic map[string]any
+		if err := json.Unmarshal([]byte(tc.raw), &generic); err != nil {
+			t.Fatal(err)
+		}
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(tc.raw), &members); err != nil {
+			t.Fatal(err)
+		}
+		for name, payload := range map[string]any{
+			"undecoded": model.UndecodedEventPayload(tc.raw),
+			"raw":       json.RawMessage(tc.raw),
+			"declared":  stored,
+			"generic":   generic,
+			"members":   members,
+		} {
+			event := model.Event{ID: 42, Type: model.RoleUndeliveredEventType, Project: "TEST", Payload: payload}
+			frame, topics, err := Envelope(event, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(topics) == 0) != tc.withhold {
+				t.Errorf("%s %s: owner subjects=%q, want withheld=%v", name, tc.raw, topics, tc.withhold)
+			}
+			item := &batchEvent{pendingEvent: pendingEvent{event: event}, item: frame}
+			destinations, err := eventDestinations(item, &lookups{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (len(destinations.list) == 0) != tc.withhold {
+				t.Errorf("%s %s: destinations=%+v, want withheld=%v", name, tc.raw, destinations.list, tc.withhold)
+			}
+		}
+	}
+	for _, payload := range []any{
+		model.RoleUndeliveredEventPayload{EventType: model.ControllerFeedEventType},
+		&model.RoleUndeliveredEventPayload{EventType: model.ControllerFeedEventType},
+	} {
+		if _, topics, err := Envelope(model.Event{ID: 42, Type: model.RoleUndeliveredEventType, Project: "TEST", Payload: payload}, ""); err != nil || len(topics) != 0 {
+			t.Errorf("%T: owner subjects=%q (%v), want none", payload, topics, err)
+		}
+	}
+}
+
+func TestUndecodedPayloadSummaryNamesNoMember(t *testing.T) {
+	t.Parallel()
+	for kind, want := range map[string]string{
+		"handoff.recorded": "TEST-1 handoff recorded",
+		"plan.recorded":    "TEST-1 plan recorded",
+		"step.recorded":    "TEST-1 step recorded",
+	} {
+		for _, raw := range []string{
+			`{"version":1e400}`,
+			`{"version":1e400,"thread_logins":["person@example.com"]}`,
+		} {
+			item, err := envelope(model.Event{ID: 42, Type: kind, IssueKey: new("TEST-1"), Project: "TEST", Payload: model.UndecodedEventPayload(raw)}, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if item.PayloadSummary != want {
+				t.Errorf("%s %s: summary=%q, want %q", kind, raw, item.PayloadSummary, want)
+			}
+		}
+	}
+}

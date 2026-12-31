@@ -52,6 +52,7 @@ export function Margin({
   const { key } = useLocation();
   const own = useRef<AbortController | undefined>(undefined);
   const addressActs = given ?? own;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the address (`key`) is the trigger: each address starts a watch of the reader's acts of its own, and the watch reads nothing of it
   useLayoutEffect(() => {
     if (given !== undefined) return;
     const acts = abortOnReaderAct();

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -52,16 +53,13 @@ func (startup *startupState) startVersionPass() {
 
 func runVersionPass(ctx context.Context, pool *store.Pool, waits versionPassWaits, logger *slog.Logger) {
 	var waiting []string
-	timer := time.NewTimer(waits.first)
-	defer timer.Stop()
+	wait := waits.first
 	for {
-		select {
-		case <-ctx.Done():
+		if clock.Real().Sleep(ctx, wait) != nil {
 			return
-		case <-timer.C:
 		}
-		wait := waits.idle
-		report, err := dispatchversions.Pass(ctx, pool, versionPassGate, dispatchversions.DefaultPassLimits, logger)
+		wait = waits.idle
+		report, err := dispatchversions.Pass(ctx, pool, versionPassGate, store.ExecLockWait, dispatchversions.DefaultPassLimits, logger)
 		switch {
 		case ctx.Err() != nil:
 			return
@@ -94,6 +92,5 @@ func runVersionPass(ctx context.Context, pool *store.Pool, waits versionPassWait
 				}
 			}
 		}
-		timer.Reset(wait)
 	}
 }

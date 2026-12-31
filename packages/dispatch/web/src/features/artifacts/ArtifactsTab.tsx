@@ -3,7 +3,7 @@ import { Button } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, apiErrorMessage } from "../../api/client";
+import { apiErrorMessage } from "../../api/client";
 import { issueArtifactsQuery } from "../../api/queries";
 import {
   issueReferenceCountsQuery,
@@ -40,12 +40,7 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import {
-  buildIssuePath,
-  buildProjectPath,
-  parseIssuePath,
-  unknownToShell,
-} from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath, parseIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
@@ -541,8 +536,7 @@ const UPLOAD_LABEL = "Upload";
 
 export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): ReactNode {
   const { pathname } = usePageAddress();
-  const route = unknownToShell(pathname) ? undefined : parseIssuePath(pathname);
-  const issueKey = route?.key;
+  const issueKey = parseIssuePath(pathname)?.key;
   const [filter, setFilter] = useCappedAddressParam("q");
   const closedRefusalId = useId();
   const refusal: BarActionRefusal | undefined = isClosed
@@ -593,7 +587,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   if (artifacts.isPending) {
     return <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>;
   }
-  if (artifacts.isError) {
+  if (artifacts.data === undefined) {
     return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
   }
 
@@ -634,6 +628,13 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
       ) : references.data === undefined ? null : (
         <References issueKey={issueKey} references={references.data} />
       )}
+      {artifacts.isError ? (
+        <QueryError
+          message={ARTIFACTS_NOT_LOADED}
+          onRetry={() => void artifacts.refetch()}
+          retrying={artifacts.isFetching}
+        />
+      ) : null}
       <ArtifactDropZone upload={upload}>
         {visibleArtifacts.length === 0 ? (
           <p

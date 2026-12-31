@@ -97,7 +97,9 @@ function loneAnchor(
     if (blank(node)) continue;
     if (found !== undefined) return undefined;
     if (node.nodeName === "A") {
-      found = { anchor: node as HTMLAnchorElement, outer: node as HTMLElement };
+      const anchor = node as HTMLAnchorElement;
+      if (anchor.querySelector("img, [data-dispatch-picture]") !== null) return undefined;
+      found = { anchor, outer: anchor };
     } else if (EMPHASIS.has(node.nodeName)) {
       const inner = loneAnchor(node.childNodes);
       if (inner === undefined) return undefined;
@@ -193,6 +195,7 @@ export function gitHubSnippetFigure(
   figure.dataset.githubSnippet = "";
   figure.className = `my-3 overflow-hidden rounded-lg border ${borderDefault}`;
   const caption = document.createElement("figcaption");
+  // biome-ignore lint/plugin/literal-style: a header without a reviewed design keeps its spacing (INFRA-8370 R3)
   caption.className = `px-3 py-1.5 text-xs ${surfaceMutedBg}`;
   const anchor = document.createElement("a");
   anchor.href = href;

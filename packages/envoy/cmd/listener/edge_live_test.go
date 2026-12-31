@@ -146,15 +146,16 @@ func newEdgeLiveRigWithBuckets(t *testing.T, edge natsgrant.Permissions, buckets
 	rig.otherToken = "access-token-of-the-other-edge-session"
 	for token, session := range map[string]string{rig.token: edgeLiveSession, rig.otherToken: edgeLiveOtherSession} {
 		rig.broker.Says(token, ciphertoken.Introspection{
-			Active:       true,
-			Session:      session,
-			Person:       "outside-person@example.test",
-			ProjectScope: ciphertoken.ProjectScopeNamed,
-			Projects:     []string{edgeProject},
-			ClientID:     ciphertoken.ExchangeClientID,
-			Thumbprint:   rig.caller.JKT(),
-			ExpiresAt:    time.Now().Add(time.Hour).Unix(),
-			ValidFor:     new(int64(8)),
+			Active:            true,
+			Session:           session,
+			Person:            "outside-person@example.test",
+			ProjectScope:      ciphertoken.ProjectScopeNamed,
+			Projects:          []string{edgeProject},
+			ClientID:          ciphertoken.ExchangeClientID,
+			Thumbprint:        rig.caller.JKT(),
+			ExpiresAt:         time.Now().Add(time.Hour).Unix(),
+			ValidFor:          new(int64(8)),
+			ProjectsCheckedAt: time.Now().UnixMilli(),
 		})
 	}
 	return rig
@@ -322,7 +323,7 @@ func TestTheEdgeStartsAndServesUnderItsRenderedGrant(t *testing.T) {
 		grant := edgeLiveGrant(t)
 		prefix := natsgrant.EdgeInboxPrefix(edgeLiveMachine)
 		grant.Subscribe = slices.DeleteFunc(slices.Clone(grant.Subscribe), func(entry string) bool { return entry == prefix+".>" })
-		if len(grant.Subscribe) != 2 {
+		if len(grant.Subscribe) != len(edgeLiveGrant(t).Subscribe)-1 {
 			t.Fatalf("the edge's grant does not subscribe %s.>: %v", prefix, grant.Subscribe)
 		}
 		rig := newEdgeLiveRig(t, grant)

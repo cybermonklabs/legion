@@ -1,12 +1,5 @@
 import type { ReactNode } from "react";
-import {
-  type ButtonCount,
-  CountWords,
-  countWords,
-  PressButton,
-  type PressProps,
-  type TextVariant,
-} from "./Button";
+import { PressButton, type PressProps, type TextCorner, type TextVariant } from "./Button";
 import { useTooltipsOn } from "./TooltipsOff";
 
 type TextButtonTone = "default" | "muted" | "inherit";
@@ -17,36 +10,29 @@ const VARIANT: Readonly<Record<TextButtonTone, TextVariant>> = {
   inherit: "text-inherit",
 };
 
-export type TextButtonProps = Omit<PressProps, "type" | "variant"> & {
+export type TextButtonProps = Omit<PressProps, "type"> & {
   readonly tone?: TextButtonTone;
 } & (
-    | { readonly children: string; readonly count?: ButtonCount; readonly wrap?: false }
-    | { readonly children: ReactNode; readonly count?: never; readonly wrap: true }
+    | { readonly children: string; readonly wrap?: false; readonly corner?: never }
+    | { readonly children: ReactNode; readonly wrap: true; readonly corner?: TextCorner }
   );
 
 export function TextButton({
   children,
-  count,
   title,
   tone = "default",
   wrap = false,
   ...props
 }: TextButtonProps) {
   const tooltips = useTooltipsOn();
-  const label = typeof children === "string" ? children : undefined;
-  const counted = count !== undefined && label !== undefined;
-  const whole = label === undefined || count === undefined ? label : countWords(count, label);
+  const cut = !wrap && typeof children === "string" ? children : undefined;
   return (
     <PressButton {...props} square={false} variant={VARIANT[tone]}>
       <span
-        className={wrap ? "min-w-0 wrap-anywhere" : "truncate"}
-        title={
-          tooltips && props.refused === undefined
-            ? (title ?? (wrap ? undefined : whole))
-            : undefined
-        }
+        className={`relative ${wrap ? "min-w-0 wrap-anywhere" : "truncate"}`}
+        title={tooltips && props.refused === undefined ? (title ?? cut) : undefined}
       >
-        {counted ? <CountWords count={count} label={label} /> : children}
+        {children}
       </span>
     </PressButton>
   );

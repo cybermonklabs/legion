@@ -24,6 +24,7 @@ import {
 } from "react";
 
 import { ARM_ON_PRESS } from "../../components/focus-place";
+import { refusedFor } from "../../components/held-press";
 import { focusVisibleRing, workspaceDropTarget } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
@@ -84,7 +85,7 @@ function PaneControls({
           onClick={() => {
             if (next !== undefined) workspace.openAt(next, other);
           }}
-          refused={unavailable}
+          {...refusedFor(unavailable)}
           variant="secondary-compact"
         >
           ⊞
@@ -432,7 +433,7 @@ export function MountedLiveViews({
           <div
             className={
               shown
-                ? "-mx-1 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-clip px-1"
+                ? "-mx-1 -mb-2 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-clip px-1 pb-2"
                 : "contents"
             }
             style={

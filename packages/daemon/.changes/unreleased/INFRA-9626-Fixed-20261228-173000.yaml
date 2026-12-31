@@ -1,13 +1,9 @@
 kind: Fixed
 body: |-
-  The daemon's intake ignores a message that another consumer delivered. Where the daemon and its
-  stream are in two NATS accounts, the hub can very rarely hand it another reader's message, which it
-  applied and confirmed, so the right reader never got it. The intake logs `nats reader ignored a
-  message that its own consumer did not deliver`, at most once a minute.
-
-  A message with the header `Nats-Pin-Id` no longer stops the daemon. nats.go ended the reader after
-  one, and the daemon stopped its intake with `durable consumer ... stopped unexpectedly`. The reader
-  goes on now. It still stops where its consumer was deleted.
+  The daemon's intake handles and confirms only the messages that its own consumer delivered. It
+  logs `nats reader ignored a message that its own consumer did not deliver` for any other, at most
+  once a minute. No header of a stored message ends the intake. It still stops where its consumer was
+  deleted.
 time: 2026-12-28T17:30:00Z
 custom:
   Issue: INFRA-9626

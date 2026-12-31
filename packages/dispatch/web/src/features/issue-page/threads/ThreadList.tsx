@@ -21,6 +21,7 @@ import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/t
 import { pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/unread-replies";
+import { threadEventsQuery } from "../../issue-threads/thread-events";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
@@ -40,7 +41,6 @@ import {
   commentThreadsQuery,
   messageThreadsQuery,
   THREADS_PAGE,
-  threadEventsQuery,
 } from "./thread-reads";
 import { type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 import { type RowNames, threadRow } from "./thread-row";

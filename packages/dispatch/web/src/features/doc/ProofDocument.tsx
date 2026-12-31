@@ -16,6 +16,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -31,17 +32,15 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import { artifactBlocksQuery, issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueAsksQuery,
+  issueDocumentAsksQuery,
+  type SignedInUser,
+} from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type {
-  Artifact,
-  Ask,
-  AskWithTrees,
-  AuthenticatedUser,
-  RequirementCoverage,
-  Version,
-} from "../../api/types";
+import type { Artifact, Ask, AskWithTrees, RequirementCoverage, Version } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -69,6 +68,7 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { DefinePopover } from "../inbox/DefinePopover";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
@@ -239,7 +239,7 @@ export interface ProofDocumentProps {
   };
   surface?: "page" | "pane";
   undo?: EditorOptions["undo"];
-  user: AuthenticatedUser;
+  user: SignedInUser;
   version?: number;
 }
 
@@ -506,12 +506,7 @@ export function ProofDocument({
     editorAccess(page, isClosed, schemaReadOnly) === "edit"
       ? keyTokens(DEFINE_IN_EDITOR_KEYS).join(" ")
       : "d";
-  const { define, popover: definition } = useDocumentDefine(
-    root,
-    definePlace,
-    blockAsks,
-    defineRetryKey
-  );
+  const { define, definition } = useDocumentDefine(root, definePlace, blockAsks, defineRetryKey);
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   const servedAsk = useMemo(() => {
@@ -814,6 +809,14 @@ export function ProofDocument({
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange, page]);
 
+  // The document each row this page saves names, as it stands when the row is saved: the writer
+  // the connection gets reads it at each save, so the rows a connection saves after a rename, which
+  // keeps the artifact's id and reconnects nothing, name the new name.
+  const writerDocument = useEffectEvent(() => ({
+    issue: owner.kind === "issue" ? owner.key : null,
+    name: artifact.name,
+    slug: artifact.slug,
+  }));
   useLayoutEffect(() => () => sessionRef.current?.takeUnreadInput(), []);
 
   useEffect(() => {
@@ -1091,10 +1094,8 @@ export function ProofDocument({
               }
             },
             writer: {
-              document: {
-                issue: owner.kind === "issue" ? owner.key : null,
-                name: artifact.name,
-                slug: artifact.slug,
+              get document() {
+                return writerDocument();
               },
               login: userRef.current.login,
             },
@@ -1150,10 +1151,6 @@ export function ProofDocument({
                         kind: "comment",
                       });
                     }
-                    default:
-                      throw new Error(
-                        `Dispatch renders mark threads in the margin; popover action ${action.kind} cannot fire`
-                      );
                   }
                 },
                 onMarkClick: (markId) => marginRef.current.focusItemForMark(markId),
@@ -1295,7 +1292,7 @@ export function ProofDocument({
         open={isNameDialogOpen}
         saving={isNamingVersion}
       />
-      {definition}
+      {definition === undefined ? null : <DefinePopover {...definition} />}
       {nameVersion.unanswered === undefined ? null : (
         <LandedWithoutAnswer what={`The version “${nameVersion.unanswered.variables}”`} />
       )}

@@ -116,6 +116,11 @@ func TestEachStoredReadTheLeaderCannotServeLogsOneErrorLine(t *testing.T) {
 			_, err := s.client.NextStoredMessage(testwait.Context(t), subject, first)
 			return err
 		}, unreadableLine{Kind: "agent", SessionID: session, Read: "next", FromSequence: first, NewestSequence: first}},
+		{"StoredCopyAt of a message on the second subject that its caller names", bustest.NextRead, agent, func(subject string) error {
+			s.reads.Fail(bustest.SequenceRead, "", -1)
+			_, err := s.client.StoredCopyAt(testwait.Context(t), first, contracts.LegacyAgentSubject(successor), subject)
+			return err
+		}, unreadableLine{Kind: "agent", SessionID: session, Read: "next", FromSequence: first, NewestSequence: first}},
 		{"FirstStoredMessageSince of an agent subject", bustest.SinceRead, agent, func(subject string) error {
 			_, err := s.client.FirstStoredMessageSince(testwait.Context(t), subject, since)
 			return err
@@ -211,15 +216,12 @@ func TestAConsumerFirstOwnMessageReadNamesItsKnownSessionAcrossProjects(t *testi
 				t.Errorf("the unreadable first own message created a consumer: %+v", start)
 			}
 			reads := s.reads.Reads()
-			if readsOf(reads, bustest.NextRead, legacy) != 1 ||
+			if readsOf(reads, bustest.NextRead, legacy) != 0 ||
 				readsOf(reads, bustest.NextRead, query) != 2 ||
 				readsOf(reads, bustest.LastRead, query) != 2 {
-				t.Errorf("the consumer's empty legacy lane and unreadable project lane produced reads %+v; want one legacy next, two project nexts and two project end reads", reads)
+				t.Errorf("the consumer's empty legacy lane and unreadable project lane produced reads %+v; want no legacy next, two project nexts and two project end reads", reads)
 			}
 			for _, read := range reads {
-				if read.Subject == legacy && read.Unread {
-					t.Errorf("the legacy lane was faulted rather than empty: %+v", read)
-				}
 				if read.Kind == bustest.LastRead && read.Subject == query && !read.NoHeader {
 					t.Errorf("the project end read asked for a full message: %+v", read)
 				}

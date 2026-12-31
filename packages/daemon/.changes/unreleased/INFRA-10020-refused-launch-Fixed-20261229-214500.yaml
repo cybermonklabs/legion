@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A task whose launch Dispatch refuses while the task is still current is asked for again. Before,
+  the daemon took every refusal as the end of the task, so its worker stayed queued until another
+  event of the issue arrived. The daemon now reads the issue again, writes the warning
+  `task launch: Dispatch has not confirmed it; its claim waits for the next paced read of the issue`,
+  and starts the worker once Dispatch confirms the launch. The same holds for a launch whose pull
+  request has no commit to start at yet, and for a refusal right before the process starts.
+
+  A task that an earlier release had queued, and that the import of its issue carried over, now
+  reaches its worker. Before, the daemon sent the task before Dispatch had the worker's session, so
+  the worker refused it. The daemon now confirms and records the session first and sends the task
+  once, after a restart too.
+time: 2026-12-29T21:45:00Z
+custom:
+  Issue: INFRA-10020

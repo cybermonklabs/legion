@@ -1,20 +1,23 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn } from "bun:test";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: a pasted file has no form in user-event
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
-import { jump, realClock } from "../../__tests__/fake-clock";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { shownText } from "../../__tests__/shown-text";
+import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
@@ -2181,3 +2184,35 @@ function plannerThread(): MessageRead {
 }
 
 const JUST_NOW = "just now";
+
+test("a file pasted in the box that lost its answer and was then refused says that it may be stored, also after its Retry is stopped", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const lost = new NetworkError(`/api/v1/issues/${KEY}/artifacts`, new TypeError());
+  const uploadArtifact = spyOn(api, "uploadArtifact")
+    .mockImplementationOnce((_owner, _input, bounds) => {
+      bounds.sent?.({ method: "POST", path: `/api/v1/issues/${KEY}/artifacts` });
+      return Promise.reject(lost);
+    })
+    .mockRejectedValue(refusedBeforeKey());
+  const { client } = renderPage();
+  const alert = () => within(composerBox()).getByRole("alert");
+
+  try {
+    fireEvent.paste(writeField(), { clipboardData: { files: [new File(["b"], "chart.png")] } });
+    await untilAttempted(uploadArtifact, 1);
+    await tick(1_000);
+    await untilAttempted(uploadArtifact, 2);
+    await tick(0);
+    expect(alert().textContent).toStartWith(COMPOSER_ANSWER_WORDS.upload.stopped.doubted);
+
+    uploadArtifact.mockRejectedValue(lost);
+    await user.click(within(alert()).getByRole("button"));
+    await untilAttempted(uploadArtifact, 3);
+    await stopTheLateWrite(client);
+    expect(alert().textContent).toStartWith(COMPOSER_ANSWER_WORDS.upload.stopped.doubted);
+  } finally {
+    uploadArtifact.mockRestore();
+    realClock();
+  }
+});
