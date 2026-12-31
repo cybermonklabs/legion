@@ -1105,6 +1105,7 @@ func workerHoldIs(t *testing.T, database *store.Store, name, holder string) bool
 type workerTakeover struct {
 	name      string
 	doneSQL   string
+	halfway   string
 	fill      string
 	wake      string
 	durable   string
@@ -1126,6 +1127,19 @@ const (
 	takeoverWorkerC       = "takeover-c"
 	takeoverWorkerD       = "takeover-d"
 	takeoverPushHold      = "push-sender"
+)
+
+const (
+	takeoverVectorsHeld    = "TAKEOVER-1250"
+	takeoverVectorsHalfway = `select not search_vectors_ready() and f.kind = 'issue' and f.id > 'TAKEOVER-1000' and f.id < 'TAKEOVER-1249'
+		and (select model = 'stale' from search_vectors where kind = 'issue' and id = '` + takeoverVectorsHeld + `')
+		and not exists (select from search_vectors where kind = 'issue' and id = 'TAKEOVER-1249')
+		and (select count(*) > 100 and count(*) = count(*) filter (where e.id <= f.id) from search_vectors v join embeddings e using (kind, id) where v.model = e.model)
+		from search_vectors_fill f`
+	takeoverVectorsWhole = `(select search_vectors_ready() and count(*) = 251 and count(*) = count(*) filter (where (v.model, v.embedded_at, v.project_key, v.covers, v.embedding)
+			is not distinct from (e.model, e.embedded_at, e.project_key, e.covers, search_vectors_rounded(e.embedding)))
+		from (select * from embeddings where kind in ('issue', 'ask_part', 'message_block') and embedding is not null) e
+		full join search_vectors v on v.kind = e.kind and v.id = e.id)`
 )
 
 const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
@@ -1179,7 +1193,9 @@ var workerTakeovers = []workerTakeover{
 	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
 	{name: legionfacts.Lease, wake: core.EventsChannel,
 		doneSQL: `select position >= (select id from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `') from issue_facts_cursor where name = 'events'`},
-	{name: "suggestion-outcomes", doneSQL: `select not exists (select from request_keys where idempotency_key = 'takeover-expired') and not exists (select from dpop_proofs where jti = 'takeover-expired')`},
+	{name: "suggestion-outcomes", halfway: takeoverVectorsHalfway,
+		doneSQL: `select not exists (select from request_keys where idempotency_key = 'takeover-expired') and not exists (select from dpop_proofs where jti = 'takeover-expired')
+			and ` + takeoverVectorsWhole},
 	{name: api.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
@@ -1316,6 +1332,9 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 					testwait.Eventually(t, "C to answer the first verify request", func() bool { return rig.verified(firstRevision) })
 				}
 			}
+			if row.halfway != "" {
+				testwait.Eventually(t, "C to leave its fill halfway", func() bool { return rig.sqlBool(row.halfway) })
+			}
 		})
 	}
 	if t.Failed() {
@@ -1376,10 +1395,14 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				t.Fatalf("%s: C no longer holds its live hold over the due unsent delivery, or a push was sent before SIGKILL", row.name)
 			}
 		}
+		if row.halfway != "" && !rig.sqlBool(row.halfway) {
+			t.Fatalf("%s: its fill does not stand halfway before SIGKILL", row.name)
+		}
 		if row.doneSQL != "" && rig.sqlBool(row.doneSQL) {
 			t.Fatalf("%s: its work was already done before SIGKILL", row.name)
 		}
 	}
+	vectorsPlace := rig.vectorsPlace()
 	if _, err := rig.ci.Get(ciKey); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("ci-reconcile record %s was not absent before SIGKILL: %v", ciKey, err)
 	}
@@ -1390,6 +1413,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	d := startTaggedRole(t, database, takeoverWorkerD, "worker", options)
 	killed := c.signal(t, syscall.SIGKILL)
 	c.WaitExit(t, "SIGKILL")
+	rig.endFillOf(takeoverWorkerC)
 	rig.requireHoldsAfterKill(d, killed)
 	d.waitHealthy(t)
 	roleProcessID(t, d)
@@ -1399,6 +1423,12 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		if row.fill != "" {
 			rig.waitForFillLock(row, takeoverWorkerD)
 		}
+	}
+	testwait.Eventually(t, "D to end a maintenance pass over the search vectors' held row", func() bool {
+		return countLease(d, leaseRan, "suggestion-outcomes") > 0
+	})
+	if place := rig.vectorsPlace(); place != vectorsPlace || !rig.sqlBool(takeoverVectorsHalfway) {
+		t.Fatalf("the search vectors' fill stands at %q after D's pass, want %q, where C left it", place, vectorsPlace)
 	}
 	if err := gate.Rollback(testwait.Context(t)); err != nil {
 		t.Fatalf("release the fills' progress rows: %v", err)
@@ -1455,6 +1485,9 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				testwait.Eventually(t, "D to finish the pending work", func() bool {
 					return rig.sqlBool(row.doneSQL)
 				})
+			}
+			if row.halfway != "" {
+				rig.requireVectorsWrittenOnce(vectorsPlace)
 			}
 			if row.name == "document-compaction" {
 				if !rig.sqlBool(`select max(version) = $1 from doc_updates where artifact_id = `+takeoverCompactionDoc, rig.compactionHead) {
@@ -1707,6 +1740,11 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	r.exec(tx, `insert into check_states_owed (issue_key) values ('TAKE-1')`)
 	r.exec(tx, `insert into text_tree_rebuild (version, through, done) values ($1, now(), false)
 		on conflict (version) do update set through = excluded.through, done = false`, pmdoc.DisplayTreeVersion)
+	r.exec(tx, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+		select 'issue', 'TAKEOVER-' || n, 'text', 'hash', 'hash', 'model', array_fill(0.1::real, array[1536])::vector, now() from generate_series(1000, 1250) n`)
+	r.exec(tx, `insert into search_vectors (kind, id, model, embedded_at, embedding)
+		select kind, id, 'stale', embedded_at, search_vectors_rounded(embedding) from embeddings where id = $1`, takeoverVectorsHeld)
+	r.exec(tx, bootRepairUpdateWitness+`create trigger repair_count after insert or update on search_vectors for each row execute function record_boot_repair_update('id')`)
 	if err := tx.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the fill seeds: %v", err)
 	}
@@ -1744,7 +1782,40 @@ func (r *workerTakeoverRig) holdFillCursors() pgx.Tx {
 			r.exec(tx, `select 1 from `+row.fill+` for update`)
 		}
 	}
+	r.exec(tx, `select 1 from search_vectors where id = $1 for no key update`, takeoverVectorsHeld)
 	return tx
+}
+
+func (r *workerTakeoverRig) vectorsPlace() (place string) {
+	r.t.Helper()
+	if err := r.database.Pool.QueryRow(testwait.Context(r.t), `select concat_ws(' ', kind, id, xmin, triggers) from search_vectors_fill`).Scan(&place); err != nil {
+		r.t.Fatalf("read the place of the search vectors' fill: %v", err)
+	}
+	return place
+}
+
+func (r *workerTakeoverRig) endFillOf(tag string) {
+	r.t.Helper()
+	testwait.Eventually(r.t, tag+"'s sessions in the search vectors' fill to end", func() bool {
+		return r.sqlBool(`select count(pg_terminate_backend(pid)) = 0 from pg_stat_activity
+			where datname = current_database() and starts_with(application_name, $1) and state = 'active' and query like '%search_vectors_fill_batch%'`, tag)
+	})
+}
+
+func (r *workerTakeoverRig) requireVectorsWrittenOnce(place string) {
+	r.t.Helper()
+	at := strings.Fields(place)[1]
+	var byC, byD, twice, misplaced int
+	if err := r.database.Pool.QueryRow(testwait.Context(r.t), `
+		select count(*) filter (where starts_with(writer, $1)), count(*) filter (where starts_with(writer, $2)),
+		       count(*) filter (where writes <> 1), count(*) filter (where starts_with(writer, $1) <> (row_key <= $3))
+		from boot_repair_updates`, takeoverWorkerC, takeoverWorkerD, at).Scan(&byC, &byD, &twice, &misplaced); err != nil {
+		r.t.Fatalf("read who wrote the search vectors: %v", err)
+	}
+	if byC == 0 || byD == 0 || byC+byD != 251 || twice != 0 || misplaced != 0 {
+		r.t.Errorf("C wrote %d search vectors and D %d, %d of them more than once and %d on the other side of %s; want all 251 once, C's up to there and D's after",
+			byC, byD, twice, misplaced, at)
+	}
 }
 
 func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {

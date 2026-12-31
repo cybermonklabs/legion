@@ -275,6 +275,11 @@ The walk of a vector index is approximate and can miss a text, and PostgreSQL wo
 A text whose distance is not a number, as that of a zero vector, is left out, as a vector index leaves it out.
 The comparison is a function so that PostgreSQL plans it by itself and gives it up to two parallel workers: the search's own statement gets none, because it calls functions that no worker may run.
 The function lowers the planner's costs of a worker, because the planner does not count that each vector is read from outside its row, which is most of the work.
+A search finds which texts to compare so by a rounded copy of their vectors (`search_vectors`), which is faster to read, and then orders those by the vectors of `embeddings`.
+It takes a few texts more than it needs: every text that the copy puts within 0.00252 of the last one (`searchVectorsMargin`), because a distance from the copy is not exact.
+So the answer is the one of the exact vectors.
+While the copy is not whole, or where a vector is too long or too short for that margin, the search compares `embeddings` as before (`search_vectors_hold`).
+`packages/envoy/internal/dispatch/store/README.md`, "Search vectors", says how the copy is filled, kept equal and switched off.
 A search by meaning at a past time with no status, author or `updated_since` ranks the texts by their words in a statement of its own (`searchAsOfWordsQuery`), which it sends while its query is embedded.
 The page's statement takes that ranking as a parameter, and builds an issue only when its own rank, or that of a text on it, can reach the page.
 The ranking reads every matching document with its project, so for a document only its issue waits for the rank.

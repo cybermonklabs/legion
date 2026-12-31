@@ -1,0 +1,239 @@
+//go:build testhooks
+
+package search_test
+
+import (
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func execOnSearchVectors(t *testing.T, database *store.Store, sql string, arguments ...any) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), sql, arguments...); err != nil {
+		t.Fatalf("%.200s: %v", sql, err)
+	}
+}
+
+func fillSearchVectors(t *testing.T, database *store.Store) {
+	t.Helper()
+	if err := api.FillSearchVectorsPassForTest(t.Context(), database.Pool, time.Hour, math.MaxInt64); err != nil {
+		t.Fatalf("fill the search vectors: %v", err)
+	}
+	var ready bool
+	if err := database.Pool.QueryRow(t.Context(), `select search_vectors_ready()`).Scan(&ready); err != nil || !ready {
+		t.Fatalf("the search vectors are ready %t after their fill (%v)", ready, err)
+	}
+}
+
+func scaledVector(vector []float32, by float32) []float32 {
+	scaled := slices.Clone(vector)
+	for at := range scaled {
+		scaled[at] *= by
+	}
+	return scaled
+}
+
+func TestTheMaintenancePassFillsTheSearchVectorsInSteps(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	copies := func() (count int, ready bool) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select (select count(*) from search_vectors), search_vectors_ready()`).Scan(&count, &ready); err != nil {
+			t.Fatal(err)
+		}
+		return count, ready
+	}
+	execOnSearchVectors(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+		select 'issue', 'STEP-' || n, 'text', 'hash', 'hash', 'model', array_fill(0.1::real, array[1536])::vector, now() from generate_series(1000, 1449) n`)
+	if _, err := store.StartSearchVectorsFill(ctx, database.Pool); err != nil {
+		t.Fatal(err)
+	}
+	execOnSearchVectors(t, database, `update search_vectors_fill set kind = 'issue'`)
+	for _, want := range []int{200, 400, 450} {
+		if err := api.FillSearchVectorsPassForTest(ctx, database.Pool, time.Hour, 1); err != nil {
+			t.Fatal(err)
+		}
+		if count, ready := copies(); count != want || ready {
+			t.Fatalf("after a pass that may write one batch the copy holds %d texts and is ready %t, want %d of the 450 and not ready", count, ready, want)
+		}
+	}
+	api.MaintenancePassForTest(ctx, database.Pool)
+	if count, ready := copies(); count != 450 || !ready {
+		t.Fatalf("after a maintenance pass the copy holds %d texts and is ready %t, want 450 and ready", count, ready)
+	}
+	execOnSearchVectors(t, database, `alter table embeddings disable trigger search_vectors_delete`)
+	execOnSearchVectors(t, database, `delete from embeddings where id = 'STEP-1000'`)
+	if _, ready := copies(); ready {
+		t.Error("the copy is ready with a trigger switched off")
+	}
+	api.MaintenancePassForTest(ctx, database.Pool)
+	if count, ready := copies(); count != 449 || !ready {
+		t.Errorf("after the maintenance pass that follows a delete past the triggers the copy holds %d texts and is ready %t, want 449 and ready", count, ready)
+	}
+}
+
+func TestASearchAtACutReadsTheSearchVectorsWhereTheyTellTheOrder(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "SVREQ", "Tide tables", "The harbour keeps a tide table.")
+	const texts = 3
+	messages := make([]string, texts)
+	for at := range messages {
+		messages[at] = w.Message(t, fmt.Sprintf("The ferry leaves pier %d at noon.", at))
+	}
+	w.Settle(t)
+	apitest.ProcessAllPending(t, w.database, w.embedder)
+	vectorOf := func(at int) []float32 { return apitest.AngledVector(0.9-0.1*float64(at), 2) }
+	embedAs := func(at int, vector []float32) {
+		t.Helper()
+		execOnSearchVectors(t, w.database, `update embeddings set embedding = $2::vector where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, messages[at], embed.Literal(vector))
+	}
+	for at := range messages {
+		embedAs(at, vectorOf(at))
+	}
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	fillSearchVectors(t, w.database)
+	found := func(t *testing.T) (positions []int) {
+		t.Helper()
+		answer := w.searchAt(t, url.Values{"q": {searchAtCutQuery}, "kind": {"message"}}, cut)
+		if answer.Degraded != "" {
+			t.Fatalf("the search answers degraded %q, want a search by meaning", answer.Degraded)
+		}
+		for _, result := range answer.Results {
+			positions = append(positions, slices.Index(messages, result.ID))
+		}
+		return positions
+	}
+	readsTheCopy := func(t *testing.T) bool {
+		t.Helper()
+		execOnSearchVectors(t, w.database, `update search_vectors set covers = null, model = 'hidden' where kind = 'message_block'`)
+		defer execOnSearchVectors(t, w.database, `update search_vectors v set model = e.model, covers = e.covers from embeddings e where e.kind = v.kind and e.id = v.id`)
+		return len(found(t)) == 0
+	}
+	for _, row := range []struct {
+		name       string
+		vector     []float32
+		query      []float32
+		want       []int
+		fromCopies bool
+	}{
+		{"vectors of length 1", vectorOf(0), apitest.QueryVector(), []int{0, 1, 2}, true},
+		{"a vector of another length within the margin's range", scaledVector(vectorOf(0), 50), apitest.QueryVector(), []int{0, 1, 2}, true},
+		{"a vector too long for the margin", scaledVector(vectorOf(0), 5_000), apitest.QueryVector(), []int{0, 1, 2}, false},
+		{"a vector too short for the margin", scaledVector(vectorOf(0), 1e-5), apitest.QueryVector(), []int{0, 1, 2}, false},
+		{"a vector of length 0", make([]float32, embed.Dimension), apitest.QueryVector(), []int{1, 2}, true},
+		{"a query too long for the margin", vectorOf(0), scaledVector(apitest.QueryVector(), 5_000), []int{0, 1, 2}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			embedAs(0, row.vector)
+			w.embedder.Vectors[searchAtCutQuery] = row.query
+			if got := found(t); !slices.Equal(got, row.want) {
+				t.Errorf("the search answers the messages %v, want %v", got, row.want)
+			}
+			if got := readsTheCopy(t); got != row.fromCopies {
+				t.Errorf("the search reads the copy: %t, want %t", got, row.fromCopies)
+			}
+			execOnSearchVectors(t, w.database, `update search_vectors_fill set ready = false`)
+			defer execOnSearchVectors(t, w.database, `update search_vectors_fill set ready = true`)
+			if got := found(t); !slices.Equal(got, row.want) {
+				t.Errorf("the search answers the messages %v while the copy is not ready, want %v", got, row.want)
+			}
+		})
+	}
+}
+
+func TestTextsNearerToEachOtherThanTheirCopiesTellAreInTheExactOrder(t *testing.T) {
+	t.Parallel()
+	const near, group, depth = 400, 40, 20
+	random := rand.New(rand.NewPCG(7377, 1))
+	unit := func(along []float32, cosine float64) []float32 {
+		values, product, length := make([]float64, len(along)), 0.0, 0.0
+		for at := range values {
+			values[at] = random.NormFloat64()
+			product += values[at] * float64(along[at])
+		}
+		for at := range values {
+			values[at] -= product * float64(along[at])
+			length += values[at] * values[at]
+		}
+		turned := make([]float32, len(along))
+		for at := range turned {
+			turned[at] = float32(cosine*float64(along[at]) + math.Sqrt(1-cosine*cosine)/math.Sqrt(length)*values[at])
+		}
+		return turned
+	}
+	counts := cutReadsCounts
+	counts.documentWindows, counts.commentWindows, counts.messageWindows, counts.askWindows = 1_400, 1_500, 950, 600
+	query := unit(apitest.QueryVector(), 0.1)
+	built := newCutReadsCorpus(t, counts, false)
+	vectors := make([]string, near)
+	for at := range vectors {
+		vectors[at] = embed.Literal(unit(query, 0.95-0.004*float64(at/group)-2e-7*float64(at%group)))
+	}
+	execOnSearchVectors(t, built.database, `update embeddings e set embedding = moved.embedding::vector
+		from (select id, row_number() over (order by md5(id)) as place from embeddings where kind = 'issue' and project_key = $2) chosen
+		join unnest($1::text[]) with ordinality moved(embedding, place) using (place)
+		where e.kind = 'issue' and e.id = chosen.id`, vectors, built.project)
+	fillSearchVectors(t, built.database)
+
+	statements := &apitest.StatementCounter{}
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: built.database, Tracer: statements,
+		Embedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: query}}})
+	sent := searchStatementSent(t, statements, handler,
+		testserver.WithAsOf(t, "/api/v1/search/results?"+url.Values{"q": {searchAtCutQuery}, "kind": {"issue"}, "limit": {"50"}}.Encode(), built.cut), built.cut.String(),
+		"statements of the page", func(sql string) bool { return strings.Contains(sql, "::json->'standing'") },
+		func(answer displaymodel.SearchResponse) string {
+			if answer.Degraded != "" || len(answer.Results) != 50 {
+				return fmt.Sprintf("answered %d results, degraded %q, want 50", len(answer.Results), answer.Degraded)
+			}
+			return ""
+		})
+	arguments := slices.Clone(sent.Args)
+	if arguments[6] != contracts.SearchKindDepth {
+		t.Fatalf("the statement's seventh argument is %v, want the depth %d", arguments[6], contracts.SearchKindDepth)
+	}
+	arguments[6] = depth
+	answers := func(sql string) []string {
+		t.Helper()
+		rows, err := built.database.Pool.Query(t.Context(), "select to_jsonb(answer)::text from ("+sql+") answer", arguments...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lines
+	}
+	const band = "n.distance + 0.00252"
+	if strings.Count(sent.SQL, band) != 1 {
+		t.Fatalf("the statement holds %q %d times, want once", band, strings.Count(sent.SQL, band))
+	}
+	copied, narrow := answers(sent.SQL), answers(strings.Replace(sent.SQL, band, "n.distance", 1))
+	execOnSearchVectors(t, built.database, `update search_vectors_fill set ready = false`)
+	exact := answers(sent.SQL)
+	if len(exact) == 0 || !slices.Equal(copied, exact) {
+		t.Errorf("the search by the copies answers %d rows that are not the %d of the exact comparison", len(copied), len(exact))
+	}
+	if slices.Equal(narrow, exact) {
+		t.Error("the control, whose band is empty, answers as the exact comparison does: the texts lie too far apart to tell the two")
+	}
+}

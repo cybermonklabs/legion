@@ -373,6 +373,8 @@ search_term_totals server content
 search_text_versions link content
 search_text_versions_fill none content
 search_text_versions_spec project content
+search_vectors link content
+search_vectors_fill none content
 search_upkeep_counts server content
 search_upkeep_enqueues server content
 search_upkeep_issues project content

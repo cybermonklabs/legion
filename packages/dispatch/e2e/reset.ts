@@ -120,6 +120,7 @@ const tables = [
   "embedding_window_states",
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
+  "search_vectors",
   "embedding_queue",
   "search_upkeep_marks",
   "search_upkeep_mark_texts",
@@ -379,6 +380,7 @@ const kept: Readonly<Record<string, string>> = {
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/queue.go, reserveTokens)",
   search_items_bm25_terms_fill: keptFillRecord,
+  search_vectors_fill: keptFillRecord,
   workflow_step_order: keptWorkflowStepOrder,
   workflow_step_groups: keptWorkflowStepOrder,
   workflow_step_counts: keptWorkflowStepOrder,

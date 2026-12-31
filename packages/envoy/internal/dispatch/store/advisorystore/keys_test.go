@@ -428,18 +428,24 @@ type fixtureRunner interface {
 	Querier
 }
 
-func meaningVectorsOwnerStatement(t *testing.T, mode Mode) string {
+var vectorCopies = map[*Row]struct{ version, table, fillKind string }{
+	&MeaningVectorsOwner: {"20261212052520", "meaning_vectors", "o.kind"},
+	&SearchVectorsOwner:  {"20261230231500", "search_vectors", "f.kind"},
+}
+
+func vectorCopyOwnerStatement(t *testing.T, row *Row, mode Mode) string {
 	t.Helper()
-	migration, err := fs.ReadFile(Migrations, "migrations/20261212052520_meaning_vectors.up.sql")
+	copied := vectorCopies[row]
+	migration, err := fs.ReadFile(Migrations, "migrations/"+copied.version+"_"+copied.table+".up.sql")
 	must(t, err)
-	function, take, kind, id := "meaning_vectors_sync", `perform (pg_advisory_xact_lock_shared\(.*\));`, "p_kind", "p_id"
+	function, take, kind, id := copied.table+"_sync", `perform (pg_advisory_xact_lock_shared\(.*\));`, "p_kind", "p_id"
 	if mode == Tried {
-		function, take, kind, id = "meaning_vectors_fill_batch", `select (pg_try_advisory_xact_lock\(.*\)) as held`, "o.kind", "o.owner"
+		function, take, kind, id = copied.table+"_fill_batch", `select (pg_try_advisory_xact_lock\(.*\)) as held`, copied.fillKind, "o.owner"
 	}
 	body := regexp.MustCompile(`(?s)create function public\.` + function + `\(.*?\n\$\$;`).Find(migration)
 	found := regexp.MustCompile(take).FindSubmatch(body)
 	if found == nil {
-		t.Fatalf("migration 20261212052520's %s takes no owner key in mode %s", function, modeName(mode))
+		t.Fatalf("migration %s's %s takes no owner key in mode %s", copied.version, function, modeName(mode))
 	}
 	return "select " + strings.NewReplacer(kind, "$1::text", id, "$2::text").Replace(string(found[1]))
 }
@@ -466,8 +472,8 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)
-	case row == &MeaningVectorsOwner:
-		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, statement.Mode), want.input["kind"], want.input["id"])
+	case vectorCopies[row].table != "":
+		_, err = q.Exec(ctx, vectorCopyOwnerStatement(t, row, statement.Mode), want.input["kind"], want.input["id"])
 		must(t, err)
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)

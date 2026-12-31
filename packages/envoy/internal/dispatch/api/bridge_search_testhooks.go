@@ -176,3 +176,5 @@ var (
 	RowVisibilityAdmittedForTest       = rowVisibilityAdmitted
 	SearchPipelineInputsOfForTest      = searchPipelineInputsOf
 )
+
+var FillSearchVectorsPassForTest = fillSearchVectorsPass

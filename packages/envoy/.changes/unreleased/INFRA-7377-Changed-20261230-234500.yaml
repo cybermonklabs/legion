@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A search by meaning at a past time (`as_of`, or a token that carries one) finds its nearest texts in
+  a rounded copy of their vectors, which PostgreSQL reads faster, and orders them by the exact vectors.
+  The answer is the same. The new table `search_vectors` takes about 4 KB for each issue, part of an
+  ask and block of a message that has a vector. The maintenance pass of a server with the `worker`
+  role fills it after the release, in batches, and triggers keep it equal to `embeddings`. Until it is
+  whole, a search compares `embeddings` as before.
+time: 2026-12-30T23:45:00Z
+custom:
+  Issue: INFRA-7377

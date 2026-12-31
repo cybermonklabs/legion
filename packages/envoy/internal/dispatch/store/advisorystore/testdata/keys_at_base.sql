@@ -694,6 +694,20 @@ select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids')) \g /dev/null
 \echo '# captured at 288e6a65 (internal/dispatch/events/raise_ids.go:30)'
 select 'event-ids-raise', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
+
+-- d36bfb60 internal/dispatch/store/migrations/20261230231500_search_vectors.up.sql:63,138, the shared take
+-- of search_vectors_sync over an owner's kind and id, and the try of search_vectors_fill_batch for one owner
+begin;
+select pg_advisory_xact_lock_shared(hashtextextended('search_vectors:' || :'mv_kind' || '/' || split_part(:'mv_id', '#', 1), 0)) \g /dev/null
+\echo '# captured at d36bfb60 (internal/dispatch/store/migrations/20261230231500_search_vectors.up.sql:63)'
+select 'search-vectors-owner', 'shared', 'transaction', 'kind=' || :'mv_kind' || ';id=' || :'mv_id', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_try_advisory_xact_lock(hashtextextended('search_vectors:' || :'mv_kind' || '/' || :'mv_id', 0)) \g /dev/null
+\echo '# captured at d36bfb60 (internal/dispatch/store/migrations/20261230231500_search_vectors.up.sql:138)'
+select 'search-vectors-owner', 'tried', 'transaction', 'kind=' || :'mv_kind' || ';id=' || :'mv_id', * from fixture_advisory_locks;
+rollback;
+
 select pg_try_advisory_lock(0x44414E4E4F554E43) \g /dev/null
 \echo '# captured at 1baa9b820e920b4a1055433da5def41c98ac07cb (internal/dispatch/startup/started.go:430)'
 select 'build-announce', 'tried', 'session', '', * from fixture_advisory_locks;

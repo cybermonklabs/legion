@@ -141,6 +141,7 @@ go_test(
         "search_text_versions_test.go",
         "search_totals_test.go",
         "search_vector_limit_test.go",
+        "search_vectors_test.go",
         "xid_fixture_test.go",
     ],
     args = skipped_tests(),  # keep

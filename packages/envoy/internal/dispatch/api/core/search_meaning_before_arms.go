@@ -276,7 +276,7 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
                 join `+searchAsOfVersionAt("issue", "i.key", "n.body, n.spec_artifact_id, n.spec_version", cut)+` on v.body = i.present_title
                 left join public.artifacts present_spec on present_spec.issue_key = i.key and present_spec.is_primary
                where v.spec_artifact_id is not distinct from present_spec.id
-                 and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`, "limit $7") + `
+                 and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`, "$7") + `
 ),
 ` + searchMeaningIssueProjection
 	askProject := searchAsOfAsksOfEveryProject
@@ -287,56 +287,115 @@ func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kind
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`,
 		searchAsOfPostWindows("ask_part", cut, scope,
-			searchAsOfVisibleItem("ask", windowItemUUID+"::text", seen), `
+			searchAsOfVisibleItem("ask", windowItemUUIDOf("x")+"::text", seen), `
                 select jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)
                 from `+askrows.Now(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor,
 				askrows.Author, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.CreatedAt, askrows.EditedAt))+` k
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
                   on v.body = k.question || ' ' || ask_search_suffix(k.options, k.row_answer), q
                where k.id = `+windowItemUUID+` and `+askProject+" and "+searchAsOfOwnedReadable("(k.issue_key is not null or "+searchAsOfAskSessionNow+" is null)", "v.project_key", searchAsOfAskSessionNow)+searchAuthorFilter("k.author")+searchAsOfPostFilters(askrows.Judged(askrows.ID, askrows.EditedAt), "k", cut),
-			searchAsOfAskWindowProject(cut, scope), searchWindowLimit)) + `,
+			searchAsOfAskWindowProject(cut, scope), strconv.Itoa(searchWindowCandidates))) + `,
 ` + searchMeaningAskProjection
 	message := searchAsOfWalkedIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
 		searchAsOfPostWindows("message_block", cut, scope,
-			searchAsOfVisibleItem("message", windowItemUUID+"::text", seen), `
+			searchAsOfVisibleItem("message", windowItemUUIDOf("x")+"::text", seen), `
                 select jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)
                 from public.messages m
                 join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
                where m.id = `+windowItemUUID+` and m.deleted_at is null and m.created_at <= `+cut+`
                  `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
-			searchAsOfEntryIssueAtCut(cut), searchWindowLimit)) + `,
+			searchAsOfEntryIssueAtCut(cut), strconv.Itoa(searchWindowCandidates))) + `,
 ` + searchMeaningMessageProjection
 	return joinMeaningSearchArms(kinds|searchMeaningUnindexedKinds, [...]string{issue, "", "", ask, message})
 }
 
-func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, limit string) string {
+const (
+	searchNearestFirstPosts  = 6 * searchWindowCandidates
+	searchNearestFirstIssues = 9 * contracts.SearchKindDepth
+)
+
+const searchVectorsMargin = "0.00252"
+
+func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, depth string) string {
 	project, filter := "null", ""
 	if scope == meaningOneProject {
 		project = "$2"
 	}
 	if windowFilter != "" {
-		filter = `
-           where ` + windowFilter
+		filter = " and " + windowFilter
 	}
-	return `(
+	tested := func(windows, limit string) string {
+		return `
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
           select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
                  case when ` + visible + ` then (select ` + kept + check + `
                    limit 1) end as kept
-            from public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector) e` + filter + `
+            from (` + windows + `
+            ) e
+           where e.distance < 'NaN'
           offset 0
         ) tested
        where tested.kept is not null
-       ` + limit + `
+       limit ` + limit
+	}
+	first := searchNearestFirstPosts
+	if kind == "issue" {
+		first = searchNearestFirstIssues
+	}
+	count := strconv.Itoa(first)
+	read := "(" + depth + "::bigint * 5 / 4 + 100)"
+	return `(
+      with first as materialized (
+        select n.id, n.covers, n.distance
+          from public.search_vectors_nearest_first('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector, ` + count + `) n
+         where (select public.search_vectors_hold('` + kind + `', $9::vector))
+      ),
+      near as materialized (
+        select n.*, row_number() over (order by n.distance) as place from (` + tested(`
+              select x.id, x.covers, x.distance
+                from (
+                  select id, covers, distance from first
+                  union all
+                  (select n.id, n.covers, n.distance
+                     from public.search_vectors_nearest_first(case when (select count(*) from first) = `+count+` then '`+kind+`' end, $11, `+cut+`, `+project+`, $9::vector, null) n
+                   offset `+count+`)
+                ) x
+               where true`+filter+`
+              offset 0`, read) + `) n
+      ),
+      edge as materialized (
+        select (select n.distance + ` + searchVectorsMargin + ` from near n where n.place = ` + depth + `) as most
+      ),
+      whole as materialized (
+        select public.search_vectors_hold('` + kind + `', $9::vector) and ((select count(*) from near) < ` + read + `
+          or (select max(n.distance) from near n) > (select most from edge)) as holds
+      )
+      (select exact.window_id, exact.covers, exact.item, exact.distance, exact.kept
+        from (
+          select n.window_id, n.covers, n.item, n.kept,
+                 (select x.embedding <=> $9::vector from embeddings x where x.kind = '` + kind + `' and x.id = n.window_id) as distance
+            from near n
+           where (select whole.holds from whole) and n.distance <= coalesce((select most from edge), 'infinity')
+          offset 0
+        ) exact
+       where exact.distance < 'NaN'
+       order by exact.distance, exact.window_id
+       limit ` + depth + `)
+      union all
+      select compared.* from (` + tested(`
+              select x.id, x.covers, x.distance
+                from public.search_texts_nearest('`+kind+`', $11, `+cut+`, `+project+`, $9::vector) x
+               where true`+filter, depth) + `) compared
+       where not (select whole.holds from whole)
     ) w`
 }
 
-func searchAsOfPostWindows(kind, cut string, scope meaningProjectScope, windowFilter, item, held, limit string) string {
+func searchAsOfPostWindows(kind, cut string, scope meaningProjectScope, windowFilter, item, held, depth string) string {
 	return searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
                   from (select (`+item+`
                  limit 1) as kept offset 0) entry, q
-                 where case when entry.kept is null then false else `+held+` end`, limit)
+                 where case when entry.kept is null then false else `+held+` end`, depth)
 }
 
 func searchAsOfWalkedIssues(arm, cut, columns, walk string) string {
