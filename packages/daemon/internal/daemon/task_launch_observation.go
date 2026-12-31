@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -83,18 +84,22 @@ func (w *workflowRuntime) noticeTaskLaunchFailure(ctx context.Context, c supervi
 // unprovedEndNoticeAfter is how long the end of a start stays unproved before the architect hears of it.
 const unprovedEndNoticeAfter = 10 * time.Minute
 
-// noticeUnprovedTaskEnd tells the architect that a task waits because nothing shows what became of its
-// start. A restart of the daemon starts the time again.
-func (w *workflowRuntime) noticeUnprovedTaskEnd(ctx context.Context, c supervise.Claim, launch store.SavedTaskLaunch, cause error) error {
+// noticeUnprovedTaskEnd tells the architect that nothing shows what became of a start, and that its place
+// waits for that. A restart of the daemon starts the time again.
+func (w *workflowRuntime) noticeUnprovedTaskEnd(ctx context.Context, launch store.SavedTaskLaunch, cause error) error {
 	now := w.clockNow()
 	first, _ := w.unprovedEnds.LoadOrStore(launch.TaskLaunch, now)
 	since := first.(time.Time)
 	if now.Sub(since) < unprovedEndNoticeAfter {
 		return nil
 	}
+	c, found, err := w.bootStore.ReadClaim(ctx, launch.Claim)
+	if err != nil || !found {
+		return errors.Join(err, fmt.Errorf("the architect cannot be told of launch %d of %s task %s: its claim %s is not read", launch.Launch, launch.Issue, launch.Task, launch.Claim))
+	}
 	return w.noticeTaskLaunchOnce(ctx, c, launch, "task-end-unproved", record.Notice{Kind: "worker-died", Role: c.Role,
 		Reason: fmt.Sprintf("Task %s of %s, attempt %s, launch %d: Legion has asked since %s what became of this start, and nothing proves that it left no process. "+
-			"The task starts again only after that proof, and Legion goes on asking.%s The last try: %s",
+			"Nothing takes its place before that proof, and Legion goes on asking.%s The last try: %s",
 			launch.Task, launch.Issue, launch.Attempt, launch.Launch, since.UTC().Format(time.RFC3339), deletePodToGoOn(launch.ProcessLocator),
 			storetext.FarSideError(cause.Error()))})
 }
@@ -104,7 +109,7 @@ func deletePodToGoOn(loc *runtime.Locator) string {
 	if loc == nil || loc.Sandbox == nil {
 		return ""
 	}
-	return fmt.Sprintf(" If the task still waits, and the pod %s/%s still has the UID %s, delete that pod to go on. "+
+	return fmt.Sprintf(" If that place still waits, and the pod %s/%s still has the UID %s, delete that pod to go on. "+
 		"A pod with another UID is a later one: leave it. The delete ends every agent in the pod. "+
 		"Do not force it while the node of the pod runs, because then the work can go on unseen.",
 		loc.Sandbox.Namespace, loc.Sandbox.Name, loc.Sandbox.PodUID)

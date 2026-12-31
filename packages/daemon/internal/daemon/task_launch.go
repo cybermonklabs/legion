@@ -386,8 +386,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if c.UnfinishedLaunch() || found && taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 			s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
 			if _, err := s.recoverUnfinishedTaskProcess(ctx, m, true); err != nil {
-				if found && launch.ProcessLocator != nil {
-					return errors.Join(err, w.noticeUnprovedTaskEnd(ctx, c, launch, err))
+				if held := (unprovedEnd{}); errors.As(err, &held) {
+					return errors.Join(err, w.noticeUnprovedTaskEnd(ctx, held.launch, err))
 				}
 				return err
 			}
@@ -1671,7 +1671,7 @@ func (w *workflowRuntime) endOutsideTaskScope(ctx context.Context, launch store.
 		if readErr == nil && saved.BindingID == launch.BindingID && saved.ScopeEnd != nil {
 			return nil
 		}
-		return errors.Join(err, readErr)
+		return errors.Join(err, readErr, w.noticeUnprovedTaskEnd(ctx, launch, err))
 	}
 	end := runtime.Observation{Locator: *launch.ProcessLocator, Kind: runtime.Gone, At: w.clockNow()}
 	if observed != nil {

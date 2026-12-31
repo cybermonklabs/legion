@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -69,14 +71,17 @@ func TestAPodThatTheClusterNoLongerKnowsHasEndedItsTask(t *testing.T) {
 	loc := g.spawn(spec)
 	// A stop waits this long for a launcher that is not connected.
 	restarted := secondRuntime(t, g, func(o *Options) { o.BootTimeout = 100 * time.Millisecond })()
-	var unread atomic.Bool
+	var unread, astray atomic.Bool
 	g.kube.PrependReactor("get", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if astray.Load() {
+			return true, nil, apierrors.NewGenericServerResponse(http.StatusNotFound, "get", schema.GroupResource{Resource: "pods"}, loc.Sandbox.Name, "404 page not found", 0, true)
+		}
 		return unread.Load(), nil, apierrors.NewInternalError(errors.New("the cluster does not answer"))
 	})
 	want := func(state string, loc runtime.Locator, ended bool) {
 		t.Helper()
 		proven, err := restarted.TaskScopeEnd(g.ctx, loc, spec.Generation)
-		if proven != ended || (err != nil) != unread.Load() {
+		if proven != ended || (err != nil) != (unread.Load() || astray.Load()) {
 			t.Errorf("%s: the end is proven %t with error %v, want %t", state, proven, err, ended)
 		}
 		if err := restarted.StopTaskScope(g.ctx, loc, spec.Generation); (err == nil) != ended {
@@ -84,6 +89,9 @@ func TestAPodThatTheClusterNoLongerKnowsHasEndedItsTask(t *testing.T) {
 		}
 	}
 	want("the pod runs and its launcher is not connected", loc, false)
+	astray.Store(true)
+	want("a proxy answers 404 in the place of the cluster", loc, false)
+	astray.Store(false)
 	earlier, sandbox := loc, *loc.Sandbox
 	sandbox.PodUID = "an-earlier-pod-of-the-name"
 	earlier.Sandbox, earlier.Incarnation = &sandbox, runtime.SandboxIncarnation(sandbox.PodUID, spec.Generation)
