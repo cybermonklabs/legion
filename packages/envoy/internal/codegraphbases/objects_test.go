@@ -626,27 +626,3 @@ func TestSourcesDistinguishesMalformedObjectResponseFromInitial404(t *testing.T)
 		})
 	}
 }
-
-func TestCandidateIndexWithholdsInvalidRawMetadata(t *testing.T) {
-	for _, zeroSize := range []bool{false, true} {
-		t.Run(fmt.Sprintf("zero_size=%t", zeroSize), func(t *testing.T) {
-			fake, store := newObjectTestStore(t)
-			fixture := seedObjectTestGeneration(t, fake)
-			if zeroSize {
-				fixture.entry.Raw.Size = 0
-			}
-			prepareFixtureIndex(t, fake, fixture, fixture.entry)
-			index, complete, err := store.readCandidateIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, fixture.engine.Hash)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if zeroSize {
-				if complete || len(index.Entries) != 0 {
-					t.Errorf("invalid raw metadata scored a complete candidate index: complete=%t, rows=%d", complete, len(index.Entries))
-				}
-			} else if !complete || len(index.Entries) != 1 {
-				t.Errorf("valid raw metadata rejected: complete=%t, rows=%d", complete, len(index.Entries))
-			}
-		})
-	}
-}

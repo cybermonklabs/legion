@@ -27,8 +27,8 @@ const indexReadTimeout = 4 * time.Second
 var ErrObjectIntegrity = errors.New("object integrity check failed")
 
 // ErrIndexPartial means a consumer read only part of an index: the read failed
-// after the object answered, or entries were skipped. Withdrawals that parsed on
-// their own still count.
+// after the object delivered body bytes, or the read skipped an entry that did not
+// parse or validate. Withdrawals that parsed on their own still count.
 var ErrIndexPartial = errors.New("index-partial")
 
 type partialIndexRead struct{ err error }
@@ -45,9 +45,21 @@ type indexPartialReason struct {
 func (e *indexPartialReason) typed() string {
 	return ErrIndexPartial.Error() + ": gs://" + e.bucket + "/" + e.object
 }
-func (e *indexPartialReason) Error() string        { return e.typed() + ": " + e.err.Error() }
+func (e *indexPartialReason) Error() string        { return e.typed() }
 func (e *indexPartialReason) Unwrap() error        { return e.err }
 func (e *indexPartialReason) Is(target error) bool { return target == ErrIndexPartial }
+
+func partialIndexReason(bucket, object string, read indexRead, err error) *indexPartialReason {
+	switch {
+	case errors.Is(err, ErrIndexPartial):
+		return &indexPartialReason{bucket: bucket, object: object, err: err}
+	case err == nil && read.skipped != nil:
+		return &indexPartialReason{bucket: bucket, object: object, err: fmt.Errorf("%w: skipped index entries: %w", ErrObjectIntegrity, read.skipped)}
+	}
+	return nil
+}
+
+func (e *indexPartialReason) withCause() error { return errors.Join(e, e.err) }
 
 func (s Store) bucketObject(bucket, name string) (*storage.ObjectHandle, error) {
 	if !bucketPattern.MatchString(bucket) {
@@ -89,17 +101,21 @@ func (s Store) ReadIndex(ctx context.Context, bucket, repo string, repositoryID 
 }
 
 // ReadParentCandidates reads the index for builder parent selection without a
-// version for writes. Invalid entries are skipped. Call Download to verify a
+// version for writes. Invalid entries are skipped. When the read skips an entry or
+// reads the index only partly, it returns the entries and withdrawals that parsed and
+// an error that matches ErrIndexPartial: its first line is the typed reason naming
+// the index object, and its next line is the cause. Call Download to verify a
 // candidate's object names, versions, and content before installing it.
 func (s Store) ReadParentCandidates(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (Index, error) {
-	index, _, err := s.readCandidateIndex(ctx, bucket, repo, repositoryID, engineHash)
-	return index, err
-}
-
-// readCandidateIndex also reports whether it could use every listed entry.
-func (s Store) readCandidateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string) (index Index, complete bool, err error) {
-	index, _, complete, err = s.readIndex(ctx, bucket, repo, repositoryID, engineHash, indexConsumer, "")
-	return index, complete, err
+	name, err := IndexObjectName(repo, repositoryID, engineHash)
+	if err != nil {
+		return Index{}, err
+	}
+	read, err := s.readIndexEntries(ctx, bucket, repo, repositoryID, engineHash, indexConsumer, "")
+	if partial := partialIndexReason(bucket, name, read, err); partial != nil {
+		return read.index, partial.withCause()
+	}
+	return read.index, err
 }
 
 func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID int64, engineHash string, mode indexReadMode, requiredGeneration string) (Index, int64, bool, error) {
@@ -114,9 +130,9 @@ func (s Store) readIndexEntries(ctx context.Context, bucket, repo string, reposi
 	if err != nil {
 		return indexRead{}, err
 	}
-	stored, generation, body, answered, err := readStoreJSONBody[storedIndex](ctx, s, bucket, name, 0)
+	stored, generation, body, err := readStoreJSONBody[storedIndex](ctx, s, bucket, name, 0)
 	fail := func(err error) (indexRead, error) {
-		if mode != indexConsumer || !answered {
+		if mode != indexConsumer || len(body) == 0 {
 			return indexRead{}, err
 		}
 		return indexRead{index: Index{Withdrawn: salvageWithdrawals(body, repositoryID)}}, &partialIndexRead{err: err}
@@ -143,6 +159,8 @@ func (s Store) readIndexEntries(ctx context.Context, bucket, repo string, reposi
 	omit := func(generation string, reason error) {
 		if requiredGeneration == "" || generation == requiredGeneration {
 			skip(reason)
+		} else if skipped == nil {
+			skipped = reason
 		}
 	}
 	for i, raw := range stored.Entries {
@@ -381,40 +399,40 @@ func readStoreJSON[T any](ctx context.Context, s Store, bucket, name string) (re
 }
 
 func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name string, objectGeneration int64) (T, int64, error) {
-	result, generation, _, _, err := readStoreJSONBody[T](ctx, s, bucket, name, objectGeneration)
+	result, generation, _, err := readStoreJSONBody[T](ctx, s, bucket, name, objectGeneration)
 	return result, generation, err
 }
 
-func readStoreJSONBody[T any](ctx context.Context, s Store, bucket, name string, objectGeneration int64) (result T, generation int64, body []byte, answered bool, err error) {
+func readStoreJSONBody[T any](ctx context.Context, s Store, bucket, name string, objectGeneration int64) (result T, generation int64, body []byte, err error) {
 	o, err := s.bucketObject(bucket, name)
 	if err != nil {
-		return result, 0, nil, false, err
+		return result, 0, nil, err
 	}
 	if objectGeneration > 0 {
 		o = o.Generation(objectGeneration)
 	}
 	r, err := o.NewReader(ctx)
 	if err != nil {
-		return result, 0, nil, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+		return result, 0, nil, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 	}
 	defer func() { err = finishStoreRead(r, bucket, name, err) }()
 	if r.Attrs.Generation <= 0 {
-		return result, 0, nil, true, fmt.Errorf("read gs://%s/%s: %w: response omitted the object generation", bucket, name, ErrObjectIntegrity)
+		return result, 0, nil, fmt.Errorf("read gs://%s/%s: %w: response omitted the object generation", bucket, name, ErrObjectIntegrity)
 	}
 	if objectGeneration > 0 && r.Attrs.Generation != objectGeneration {
-		return result, 0, nil, true, fmt.Errorf("%w: gs://%s/%s returned generation %d, expected %d", ErrObjectIntegrity, bucket, name, r.Attrs.Generation, objectGeneration)
+		return result, 0, nil, fmt.Errorf("%w: gs://%s/%s returned generation %d, expected %d", ErrObjectIntegrity, bucket, name, r.Attrs.Generation, objectGeneration)
 	}
 	body, err = io.ReadAll(io.LimitReader(r, maxObjectJSON+1))
 	if err != nil {
-		return result, 0, body, true, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+		return result, 0, body, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 	}
 	if len(body) > maxObjectJSON {
-		return result, 0, body, true, fmt.Errorf("read gs://%s/%s: %w: exceeds %d JSON bytes", bucket, name, ErrObjectIntegrity, maxObjectJSON)
+		return result, 0, body, fmt.Errorf("read gs://%s/%s: %w: exceeds %d JSON bytes", bucket, name, ErrObjectIntegrity, maxObjectJSON)
 	}
 	if err := decodeStoreRecord(body, &result); err != nil {
-		return result, 0, body, true, fmt.Errorf("decode gs://%s/%s: %w", bucket, name, err)
+		return result, 0, body, fmt.Errorf("decode gs://%s/%s: %w", bucket, name, err)
 	}
-	return result, r.Attrs.Generation, body, true, nil
+	return result, r.Attrs.Generation, body, nil
 }
 
 func finishStoreRead(r *storage.Reader, bucket, name string, err error) error {

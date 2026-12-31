@@ -596,6 +596,8 @@ func clearDiskLowMarker(marker string) error {
 }
 
 func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, repositoryID int64, engine string, order []string, regionalBucket string) (result Prepared, resultErr error) {
+	c = c.holdPartialReads()
+	defer func() { resultErr = c.reportPartialReads(resultErr) }()
 	guess := estimates{checkout: checkout, byCommit: make(map[string]candidate)}
 	var lock prepareRepoLock
 	if err := lock.acquire(ctx, c.Root, repo); err != nil {
@@ -605,12 +607,6 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 	defer func() {
 		if lock.file != nil {
 			resultErr = c.updateDiskLowMarker(ctx, checkout, repo, engine, resultErr)
-		}
-	}()
-	c = c.withPartialReads()
-	defer func() {
-		if resultErr != nil {
-			resultErr = c.partial.join(resultErr)
 		}
 	}()
 	if err := c.applyMarks(ctx, engine, repo, repositoryID); err != nil {
@@ -629,7 +625,7 @@ func (c Consumer) prepareRepo(ctx context.Context, checkout, repo string, reposi
 		}
 		indexesUnavailable = indexesUnavailable && readErr != nil && bucketUnavailable(readErr)
 		if partial != nil {
-			failures = append(failures, partial)
+			failures = append(failures, partial.withCause())
 		} else if readErr != nil && !errors.Is(readErr, storage.ErrObjectNotExist) {
 			failure := fmt.Errorf("read index for %s from %s: %w", repo, bucket, readErr)
 			c.log("%v", failure)
@@ -745,28 +741,22 @@ func addIndexWithdrawals(withdrawn map[string]bool, index Index) {
 	}
 }
 
-func (c Consumer) readConsumerIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine, requiredGeneration string) (index Index, complete bool, partial, err error) {
+func (c Consumer) readConsumerIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine, requiredGeneration string) (index Index, complete bool, partial *indexPartialReason, err error) {
 	object, err := IndexObjectName(repo, repositoryID, engine)
 	if err != nil {
 		return Index{}, false, nil, err
 	}
-	index, _, complete, err = c.Objects.readIndex(ctx, bucket, repo, repositoryID, engine, indexConsumer, requiredGeneration)
-	if !errors.Is(err, ErrIndexPartial) && (err != nil || complete) {
-		return index, complete, nil, err
+	read, err := c.Objects.readIndexEntries(ctx, bucket, repo, repositoryID, engine, indexConsumer, requiredGeneration)
+	partial = partialIndexReason(bucket, object, read, err)
+	if partial != nil && c.partial.record(partial) {
+		c.log("%s", partial.typed())
 	}
-	cause := err
-	if cause == nil {
-		cause = fmt.Errorf("%w: skipped index entries", ErrObjectIntegrity)
-	}
-	reason := &indexPartialReason{bucket: bucket, object: object, err: cause}
-	if c.partial.record(reason) {
-		c.log("%s", reason.typed())
-	}
-	return index, complete, reason, err
+	return read.index, read.complete, partial, err
 }
 
 type partialReads struct {
 	mu      sync.Mutex
+	hold    bool
 	seen    map[string]bool
 	reasons []*indexPartialReason
 }
@@ -775,6 +765,11 @@ func (c Consumer) withPartialReads() Consumer {
 	if c.partial == nil {
 		c.partial = &partialReads{seen: make(map[string]bool)}
 	}
+	return c
+}
+
+func (c Consumer) holdPartialReads() Consumer {
+	c.partial = &partialReads{seen: make(map[string]bool), hold: true}
 	return c
 }
 
@@ -790,16 +785,32 @@ func (p *partialReads) record(reason *indexPartialReason) bool {
 	}
 	p.seen[typed] = true
 	p.reasons = append(p.reasons, reason)
-	return true
+	return !p.hold
+}
+
+func (p *partialReads) recorded() []*indexPartialReason {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.reasons)
+}
+
+func (c Consumer) reportPartialReads(err error) error {
+	if err != nil {
+		return c.partial.join(err)
+	}
+	for _, reason := range c.partial.recorded() {
+		c.log("%s", reason.typed())
+	}
+	return nil
 }
 
 func (p *partialReads) join(err error) error {
 	if p == nil || err == nil {
 		return err
 	}
-	p.mu.Lock()
-	reasons := slices.Clone(p.reasons)
-	p.mu.Unlock()
 	held := make(map[string]bool)
 	var walk func(error)
 	walk = func(err error) {
@@ -818,9 +829,9 @@ func (p *partialReads) join(err error) error {
 	}
 	walk(err)
 	joined := []error{err}
-	for _, reason := range reasons {
+	for _, reason := range p.recorded() {
 		if !held[reason.typed()] {
-			joined = append(joined, reason)
+			joined = append(joined, reason.withCause())
 		}
 	}
 	if len(joined) == 1 {

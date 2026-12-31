@@ -88,6 +88,7 @@ go_test(
         "registration_contract_test.go",
         "repair_durability_test.go",
         "retire_test.go",
+        "review_fixes_test.go",
         "store_decode_test.go",
         "store_publication_reds_test.go",
         "timestamp_contract_test.go",

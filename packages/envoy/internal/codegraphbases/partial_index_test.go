@@ -225,36 +225,13 @@ func (f partialIndexFetchFixture) installFromSupplier(t *testing.T) {
 	assertPrepareContractBase(t, filepath.Join(f.repoDir, "bases", f.fixture.entry.Generation), f.fixture)
 }
 
-// TestPartialIndexPrepareHonoursSalvagedWithdrawal fails if Store.readIndex drops
-// the withdrawals of an index whose read failed after the object answered, or if
-// prepareRepo skips them, because prepare then installs from west the generation
-// that central's partly read index withdraws.
-func TestPartialIndexPrepareHonoursSalvagedWithdrawal(t *testing.T) {
-	for _, kind := range partialIndexKinds(objectTestEngineHash, objectTestRepositoryID, objectTestGeneration) {
-		t.Run(kind.name, func(t *testing.T) {
-			f := newPartialIndexPrepare(t, func(w http.ResponseWriter, r *http.Request) { servePartialIndex(w, r, kind) })
-			result, err := f.prepare(t, objectTestBucket, partialIndexCentralBucket)
-			if result.Generation != "" {
-				t.Fatalf("prepare installed %s from west although central's partly read index withdraws it: %+v, %v", result.Generation, result, err)
-			}
-			lifecycleExists(t, filepath.Join(f.repoDir, "bases", objectTestGeneration), false)
-			assertPartialIndexTombstones(t, f.repoDir, objectTestGeneration, true)
-			typed := partialIndexLine(partialIndexCentralBucket, objectTestIndexName())
-			if err == nil || !strings.Contains(err.Error(), typed) {
-				t.Errorf("failed prepare returned %v, want the typed reason %q", err, typed)
-			}
-			assertPartialIndexLog(t, f.log.String(), []string{typed}, partialIndexRecord(objectTestGeneration, partialIndexCentralBucket, objectTestIndexName()))
-		})
-	}
-}
-
 // TestPartialIndexPrepareReportsTypedReason fails if a partial read stops prepare
 // from offering a generation that no salvaged entry withdraws, if the typed reason
 // is dropped when a base installs, or if a failed prepare loses the reason or the
-// class or text of its cause.
+// class of its cause.
 func TestPartialIndexPrepareReportsTypedReason(t *testing.T) {
 	typed := partialIndexLine(partialIndexCentralBucket, objectTestIndexName())
-	for _, leaf := range []string{"installs_unwithdrawn_generation", "logs_typed_reason", "failed_prepare_returns_typed_reason", "failed_prepare_keeps_cause_class", "failed_prepare_keeps_cause_text"} {
+	for _, leaf := range []string{"installs_unwithdrawn_generation", "logs_typed_reason", "failed_prepare_returns_typed_reason", "failed_prepare_keeps_cause_class"} {
 		t.Run(leaf, func(t *testing.T) {
 			kind := partialIndexKindNamed(t, "engine_hash_mismatch", objectTestEngineHash, objectTestRepositoryID, objectTestOtherGeneration)
 			f := newPartialIndexPrepare(t, func(w http.ResponseWriter, r *http.Request) { servePartialIndex(w, r, kind) })
@@ -280,11 +257,6 @@ func TestPartialIndexPrepareReportsTypedReason(t *testing.T) {
 			case "failed_prepare_keeps_cause_class":
 				if result.Generation != "" || !errors.Is(err, ErrObjectIntegrity) || errors.Is(err, ErrBaseMissing) {
 					t.Errorf("failed prepare = %+v, %v, want the index's integrity failure and not base-missing", result, err)
-				}
-			case "failed_prepare_keeps_cause_text":
-				_, _, _, cause := f.c.Objects.readIndex(t.Context(), partialIndexCentralBucket, objectTestRepo, objectTestRepositoryID, f.fixture.engine.Hash, indexAdministrative, "")
-				if result.Generation != "" || cause == nil || err == nil || !strings.Contains(err.Error(), cause.Error()) {
-					t.Errorf("failed prepare = %+v, %v, want an error holding the index read failure %v", result, err, cause)
 				}
 			}
 		})
@@ -455,25 +427,14 @@ func TestPartialIndexRecordNamesListingIndex(t *testing.T) {
 }
 
 // TestPartialIndexRechecksHonourSalvagedWithdrawal fails if a single-index recheck
-// (prepare's download recheck, Fetch's index read, Fetch's download recheck or the
-// installed supplier check) refuses after a partial read without writing the
-// tombstone for the withdrawal it read, or without logging the typed reason.
+// (Fetch's index read, Fetch's download recheck or the installed supplier check)
+// refuses after a partial read without writing the tombstone for the withdrawal it
+// read, or without logging the typed reason.
 func TestPartialIndexRechecksHonourSalvagedWithdrawal(t *testing.T) {
 	partial := func(t *testing.T) []byte {
 		return partialIndexKindNamed(t, "engine_hash_mismatch", objectTestEngineHash, objectTestRepositoryID, objectTestGeneration).body
 	}
 	westLine := partialIndexLine(objectTestBucket, objectTestIndexName())
-	t.Run("prepare_download_recheck", func(t *testing.T) {
-		f := newPartialIndexPrepare(t, nil)
-		body := partial(t)
-		partialIndexSwapOnDownload(f.fake, f.fixture.entry, func() { f.fake.put(objectTestIndexName(), body) })
-		if result, err := f.prepare(t, objectTestBucket); result.Generation != "" || err == nil {
-			t.Fatalf("prepare = %+v, %v, want a refusal after the partial recheck", result, err)
-		}
-		lifecycleExists(t, filepath.Join(f.repoDir, "bases", objectTestGeneration), false)
-		assertPartialIndexTombstones(t, f.repoDir, objectTestGeneration, true)
-		assertPartialIndexLog(t, f.log.String(), []string{westLine}, partialIndexRecord(objectTestGeneration, objectTestBucket, objectTestIndexName()))
-	})
 	t.Run("fetch_index", func(t *testing.T) {
 		useUnknownTestRegion(t)
 		f := newPartialIndexFetch(t)
