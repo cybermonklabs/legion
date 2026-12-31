@@ -370,11 +370,11 @@ func TestTheEvaluatorReadsTheCheckTokenAgainBeforeARepositorysPatches(t *testing
 
 // The evaluator logs that the App cannot write check runs once for a repository until a pass of it
 // starts with its check token, whichever mint finds Checks write gone. Here o/r's pass starts with
-// its token, and while o/s is judged the clock comes within a minute of that token's end and the
-// App loses Checks write, so the mint before o/r's patches (renew) is the one that finds it gone,
-// and logs. A minute later the next pass's mint at o/r's start finds it gone too, and logs nothing
-// more. The evaluator takes a client of its own then, as another process's would be, since the
-// first one keeps the grant it read before.
+// its token, and while o/r is judged, after the pass has grouped its repositories, the clock comes
+// within a minute of that token's end and the App loses Checks write, so the mint before o/r's
+// patches (renew) is the one that finds it gone, and logs. A minute later the next pass's mint at
+// o/r's start finds it gone too, and logs nothing more. The evaluator takes a client of its own
+// then, as another process's would be, since the first one keeps the grant it read before.
 func TestTheEvaluatorLogsAMissingChecksWriteOnceWhicheverMintFindsIt(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -394,14 +394,11 @@ func TestTheEvaluatorLogsAMissingChecksWriteOnceWhicheverMintFindsIt(t *testing.
 	}
 	h.Pass()
 	x.grow(mergewindowtest.Repo)
-	x.loading = func(repo string) {
-		if repo == "o/s" {
-			h.Clock.Advance(59*time.Minute + 30*time.Second)
-			h.GitHub.SetChecksPermission("read")
-			h.Evaluator.GitHub = h.GitHubClient()
-			x.loading = nil
-		}
-	}
+	x.onceJudged(mergewindowtest.Repo, func() {
+		h.Clock.Advance(59*time.Minute + 30*time.Second)
+		h.GitHub.SetChecksPermission("read")
+		h.Evaluator.GitHub = h.GitHubClient()
+	})
 	h.Pass()
 	if logs := noChecksWrite(); logs != 1 {
 		t.Fatalf("the pass whose mint before o/r's patches found Checks write gone logged %d errors naming it for o/r, want one:\n%s", logs, logged.String())
@@ -417,11 +414,11 @@ func TestTheEvaluatorLogsAMissingChecksWriteOnceWhicheverMintFindsIt(t *testing.
 // the start of a pass: no replica mints it inside the stored mint retry time, not even one that
 // judged the repository with its cached token. Here, fifty minutes after the pass that minted o/r's
 // token, another replica with no token of its own is refused a mint of it, and GitHub names an
-// hour. In the next pass the clock comes within a minute of that token's end while o/s is read, so
-// o/r's patches need a new token: the pass mints none, and the patches wait for the stored retry
-// time, when they post with a new one. Negative control: renew minting through repoToken at once,
-// as it did before, mints o/r's token inside the other replica's retry time and posts the patches,
-// and the test fails.
+// hour. In the next pass the clock comes within a minute of that token's end while o/r is judged,
+// after the pass has grouped its repositories, so o/r's patches need a new token: the pass mints
+// none, and the patches wait for the stored retry time, when they post with a new one. Negative
+// control: renew minting through repoToken at once, as it did before, mints o/r's token inside the
+// other replica's retry time and posts the patches, and the test fails.
 func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -451,18 +448,13 @@ func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testin
 	}
 
 	x.grow(mergewindowtest.Repo)
-	x.loading = func(repo string) {
-		if repo == "o/s" {
-			h.Clock.Advance(9*time.Minute + 30*time.Second)
-			x.loading = nil
-		}
-	}
+	x.onceJudged(mergewindowtest.Repo, func() { h.Clock.Advance(9*time.Minute + 30*time.Second) })
 	before := h.GitHub.CheckMints(mergewindowtest.Repo)
 	h.Pass()
 	if mints := h.GitHub.CheckMints(mergewindowtest.Repo) - before; mints != 0 {
 		t.Fatalf("the renewal of o/r's token before its patches made %d Checks write mints inside the other replica's mint retry time, want none", mints)
 	}
-	w.require(t, "o/r's queue grown again while o/s is read")
+	w.require(t, "o/r's queue grown again while o/r is judged")
 	retryAt, mintRetryAt, _ := mintState(t, h)
 	requireTime(t, "o/r's mint retry time after the held renewal", mintRetryAt, *retry)
 	requireTime(t, "o/r's retry time after the held renewal", retryAt, *retry)

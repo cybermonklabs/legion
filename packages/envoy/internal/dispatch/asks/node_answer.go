@@ -14,7 +14,7 @@ var ErrNodeAnswerUnreadable = errors.New("the node holds an answer that does not
 func IsAnswerKind(kind string) bool {
 	switch kind {
 	case graphstore.TupleAnswerState, graphstore.TupleAnswer, graphstore.TupleSelected,
-		graphstore.TupleAnsweredAt, graphstore.TupleAnsweredBy, graphstore.TupleResolution:
+		graphstore.TupleAnsweredAt, graphstore.TupleAnswerAct, graphstore.TupleAnsweredBy, graphstore.TupleResolution:
 		return true
 	}
 	return false
