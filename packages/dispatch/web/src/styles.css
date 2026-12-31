@@ -1282,3 +1282,6 @@ html[data-issue-page-drawn]
 .dispatch-doc code::after {
   content: none;
 }
+
+/* INFRA-9347 plant p10-status-audit-after-bar: a fault the stub rows must catch. */
+[role="listbox"] [role="option"] { padding-right: 13px; }
