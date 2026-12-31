@@ -82,9 +82,12 @@ const issue = {
 };
 
 const READS: Readonly<Record<string, unknown>> = {
-  "/api/v1/projects": [
-    { key: "CORE", name: "Core", open_asks: 0, created_at: "2026-09-01T00:00:00Z" },
-  ],
+  "/api/v2/projects": {
+    items: [{ key: "CORE", name: "Core", created_at: "2026-09-01T00:00:00Z" }],
+    total: 1,
+    limit: 200,
+    offset: 0,
+  },
   "/api/v1/issues/DSP-1": issue,
   "/api/v1/whoami": WHOAMI_NO_CUT,
   "/api/v1/issues/DSP-1/events": [],
@@ -106,9 +109,9 @@ function dispatchAnswer(call: FakeDispatchCall): Response {
   if (call.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
     return Response.json(READ_ONLY_REFUSAL, { status: 403 });
   }
-  if (call.method === "POST" && pathname === "/api/v1/issues/DSP-1/messages") {
+  if (call.method === "POST" && pathname === "/api/v2/issues/DSP-1/messages") {
     return Response.json(
-      routeAnswer("POST /api/v1/issues/{key}/messages", {
+      routeAnswer("POST /api/v2/issues/{key}/messages", {
         id: "message-1",
         issue_key: "DSP-1",
         advice: { issue_status: "in_progress", session_writes_since_human: 0, your_open_asks: [] },
@@ -537,7 +540,7 @@ const PUBLIC_URL_ROWS: readonly PublicUrlRow[] = [
     publicUrl: PUBLIC_ORIGIN,
     holds: {
       kind: "credential",
-      refused: [`${PUBLIC_ORIGIN}/api/v1/projects`, "<stand-in>/api/v1/projects"],
+      refused: [`${PUBLIC_ORIGIN}/api/v2/projects`, "<stand-in>/api/v2/projects"],
     },
   },
 ];
@@ -633,7 +636,7 @@ describe("the dispatch command's token files", () => {
       ).dispatch
     );
     if (config === null) throw new Error("Dispatch is off");
-    const elsewhere = `http://localhost:${new URL(dispatch.url).port}/api/v1/projects`;
+    const elsewhere = `http://localhost:${new URL(dispatch.url).port}/api/v2/projects`;
     const refusal = await Promise.resolve()
       .then(() => config.credential.headers("GET", elsewhere))
       .then(
@@ -982,11 +985,11 @@ describe("the dispatch command's token files", () => {
     if (!command.dispatch.enabled) throw new Error(`Dispatch is off: ${command.dispatch.error}`);
     expect(command.dispatch.url).toBe(url);
     expect(command.dispatch.credential.scheme).toBe("DPoP");
-    const headers = await command.dispatch.credential.headers("GET", `${url}/api/v1/projects`);
+    const headers = await command.dispatch.credential.headers("GET", `${url}/api/v2/projects`);
     expectFileCredential(
       presentedOf({
         method: "GET",
-        url: new URL(`${url}/api/v1/projects`),
+        url: new URL(`${url}/api/v2/projects`),
         headers: new Headers(headers),
       }),
       copy.token,

@@ -49,11 +49,12 @@ func requireTakeoverKeepFrame(t *testing.T, rig *crashRig, role, key string, fra
 		if err != nil {
 			t.Fatal(err)
 		}
-		original, seq, ok := takenFrameOf(raw.Header.Get("Nats-Msg-Id"), role)
+		stored := bus.StoredMessage{Subject: subject, Sequence: copy.seq, MsgID: raw.Header.Get("Nats-Msg-Id"), Keep: bus.KeepOf(subject, raw.Header)}
+		original, seq, ok := bus.KeptFrameOriginal(stored, copy.item, role)
 		if !ok || seq != frame.seq {
 			continue
 		}
-		if got := isWithdrawnFrame(copy.item.DedupeKey, raw.Header.Get("Nats-Msg-Id"), role); got != mark {
+		if got := isWithdrawnFrame(copy.item, stored, role); got != mark {
 			t.Fatalf("copy of %s at %d (key %s): withdrawal = %v, want %v", frame.item.EventID, seq, original, got, mark)
 		}
 		requireKeepFrame(t, rig.harness.client, subject, copy.seq, key)

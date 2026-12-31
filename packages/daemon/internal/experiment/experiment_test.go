@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -248,6 +249,41 @@ func TestAKeyWithNoIssueRecordIsDrawnForNothing(t *testing.T) {
 	}}}
 	if !reflect.DeepEqual(records.puts, want) {
 		t.Fatalf("the draw for a recorded key wrote %+v, want its one row %+v", records.puts, want)
+	}
+}
+
+func TestASeededDrawRecordsEachIssueInOneOfThreePlanGroupsByTheirWeights(t *testing.T) {
+	ctx := context.Background()
+	drawnAt := time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
+	planning := config.Experiment{Name: "planning", Mode: config.ExperimentRandom, Unit: config.ExperimentIssue,
+		Variants: []config.Variant{
+			{Name: "a", Weight: 2, Plan: config.PlanGroupOwner},
+			{Name: "b", Weight: 1, Plan: config.PlanGroupDefault},
+			{Name: "c", Weight: 1, Plan: config.PlanGroupOwnerAlone},
+		}}
+	answers := []uint64{3, 0, 2, 1, 3, 2, 0, 1}
+	arms := map[uint64]struct{ variant, plan string }{
+		0: {"a", "owner"}, 1: {"a", "owner"}, 2: {"b", "default"}, 3: {"c", "owner-alone"},
+	}
+	records := &fakeRecords{issues: map[string]record.Issue{}}
+	for i := range answers {
+		key := fmt.Sprintf("LEGION-%d", i+1)
+		records.issues[key] = record.Issue{Key: key}
+	}
+	source := &seededSource{answers: slices.Clone(answers)}
+	for i, answer := range answers {
+		key := fmt.Sprintf("LEGION-%d", i+1)
+		if err := DrawAndRecord(ctx, nil, records, key, []config.Experiment{planning}, config.ExperimentIssue, source.draw, drawnAt, time.Time{}); err != nil {
+			t.Fatalf("the draw of %s: %v", key, err)
+		}
+		want := []record.Assignment{{Experiment: "planning", Unit: "issue", Variant: arms[answer].variant, Mode: "random",
+			DrawnAt: &drawnAt, Plan: arms[answer].plan}}
+		if len(records.puts) != i+1 || records.puts[i].issue != key || !reflect.DeepEqual(records.puts[i].rows, want) {
+			t.Fatalf("the draw of %s over the seeded value %d left the writes %+v, want its row %+v last", key, answer, records.puts, want)
+		}
+	}
+	if !slices.Equal(source.bounds, slices.Repeat([]uint64{4}, len(answers))) {
+		t.Fatalf("the source was asked under the bounds %v, want each draw below the weights' total 4", source.bounds)
 	}
 }
 

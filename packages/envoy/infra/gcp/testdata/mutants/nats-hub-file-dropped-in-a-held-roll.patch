@@ -1,0 +1,16 @@
+# nats-hub-file-dropped-in-a-held-roll: the setting trusts the proof of an earlier roll while two servers still read the old place.
+# package: ./infra/gcp/
+# must fail: TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne/a_file_that_was_proven_comes_back_and_is_held_after_one_server/preview-true
+# must fail: TestHubFileStaysInTheSharedConfigMapUntilEveryServerHasTheNewOne/another_file_with_the_proven_accounts_is_held_after_one_server/preview-true
+--- a/packages/envoy/infra/gcp/clusteredhub_file.go
++++ b/packages/envoy/infra/gcp/clusteredhub_file.go
+@@ -163,9 +163,6 @@
+ 	}
+ 	switch proof {
+ 	case digest:
+-		if err := unfinishedRoll(hub); err != nil {
+-			return refusal("%w", err)
+-		}
+ 		return nil
+ 	case "":
+ 		return refusal("the comparison of every server's accounts with the hub's file has not passed since the last roll began: the ConfigMap %s has no key %s", natsproof.ProofsConfigMap, natsproof.LayoutKey)

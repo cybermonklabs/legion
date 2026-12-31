@@ -57,8 +57,18 @@ func connectWithoutStatementTimeout(ctx context.Context, url string) (*pgx.Conn,
 	return pgx.ConnectConfig(ctx, config)
 }
 
-func versionForm(ctx context.Context, q versions.Querier) (versions.Form, error) {
-	return versions.ReadFormIn(ctx, q, "public")
+func versionForm(ctx context.Context, db interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}) (versions.Form, error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return versions.Form{}, err
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, "set local search_path = public"); err != nil {
+		return versions.Form{}, err
+	}
+	return versions.ReadForm(ctx, tx)
 }
 
 const replayCheckSeedHelp = `Prints each difference, and writes the result to -out as JSON:

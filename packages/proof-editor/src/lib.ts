@@ -77,6 +77,7 @@ import {
   assertCreatable,
   type BlockSchema,
   creatableDomParser,
+  createsImageLinks,
   type HostBlockRenderer,
   writingClipboardMarkdown,
 } from "./block-schema";
@@ -92,6 +93,7 @@ import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
 import { compositionPastePlugin } from "./composition-paste";
 import { copySelectionPlugin } from "./copy-selection";
+import { type CursorPlace, type CursorReturn, cursorPlace, returnCursor } from "./cursor-place";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
   commentOnSelection,
@@ -114,7 +116,11 @@ import { type DocumentLoadOptions, loadDocument } from "./document-load";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
-import type { NativeLinkPath } from "./editor/schema/linked-image";
+import {
+  type NativeLinkPath,
+  withoutImageLinkRules,
+  withoutImageLinks,
+} from "./editor/schema/linked-image";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import {
   setChangeDecorations as applyChangeDecorations,
@@ -205,6 +211,7 @@ import {
   withLocalUndoKeys,
   withSharedUndoKeys,
 } from "./shared-undo";
+import { tabStaysPlugin } from "./tab-stays";
 import {
   liveTableCellSchemas,
   noneInHeaderCells,
@@ -238,6 +245,7 @@ export type {
   HostBlockRenderer,
 } from "./block-schema";
 export type { CodeHighlighter, CodeToken } from "./code-highlighting";
+export type { CursorPlace, CursorReturn } from "./cursor-place";
 export type { ProofEditorAccess } from "./dispatch-action-bar";
 export type { OpenLink } from "./dispatch-link-open";
 export type {
@@ -387,6 +395,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   removePendingPicture(address: string): RetryPlace | undefined;
   insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
   blockIdAtSelection(): string | null;
+  returnCursor(place: CursorPlace, options: { readonly reveal: boolean }): CursorReturn;
   reveal(): void;
   destroy(): Promise<void>;
 }
@@ -468,10 +477,13 @@ function installSelfHealingParser(ctx: Ctx): void {
 
 function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
   const schema = ctx.get(schemaCtx);
-  schema.cached.domParser = creatableDomParser(schema, blockSchema);
+  const keepsImageLinks = createsImageLinks(blockSchema);
+  const domParser = creatableDomParser(schema, blockSchema);
+  schema.cached.domParser = keepsImageLinks ? domParser : withoutImageLinkRules(domParser);
   const parse = ctx.get(parserCtx);
   ctx.set(parserCtx, (markdown) => {
-    const doc = parse(markdown);
+    const parsed = parse(markdown);
+    const doc = keepsImageLinks ? parsed : withoutImageLinks(parsed);
     assertCreatable(blockSchema, doc.content);
     return doc;
   });
@@ -480,6 +492,8 @@ function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
 export interface ProofEditorConstruction {
   bind(): Promise<ProofEditorHandle>;
   setAccess(access: ProofEditorAccess): void;
+  cursorPlace(): CursorPlace | undefined;
+  returnCursor: ProofEditorHandle["returnCursor"];
   destroy(): Promise<void>;
   /** Has the editor take the input its page holds that it has not read yet, an open
    *  composition's text and a paste put off past it among it, and answers once `saved` says that
@@ -638,9 +652,8 @@ async function theConstruction(
     .use(caretOnFocusPlugin)
     .use(breakBeforeTheLastKeymap)
     .use(recordMarkHistoryPlugin)
-    // A paste or a drop of a copy of a record's marked words does not bring its mark
-    // (./record-mark-copies.ts), and a paste during a composition goes in once it ends
-    // (./composition-paste.ts)
+    // ./record-mark-copies.ts decides whether a pasted or dropped copy of a record's marked words
+    // brings its mark, and a paste during a composition goes in once it ends (./composition-paste.ts)
     .use(recordMarkCopiesPlugin)
     .use(compositionPastePlugin)
     .use(editorHighlightsPlugin)
@@ -648,6 +661,7 @@ async function theConstruction(
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
+    .use(tabStaysPlugin)
     .use(outlinerFoldsPlugin)
     .use(outlinerActionsPlugin(opts.blockSchema))
     .use(outlinerControlsPlugin)
@@ -924,6 +938,7 @@ async function theConstruction(
       }
       return null;
     },
+    returnCursor: (place, options) => returnCursor(view, place, options),
     reveal(): void {
       if (holdsRoot(root, claim)) show(root);
     },
@@ -998,7 +1013,9 @@ async function theConstruction(
 
   return {
     bind,
+    cursorPlace: () => cursorPlace(view),
     destroy: () => handle.destroy(),
+    returnCursor: handle.returnCursor,
     saveInputBeforeTeardown: (saved) => saveInputBeforeTeardown(view, saved),
     setAccess: (access) => handle.setAccess(access),
     view,

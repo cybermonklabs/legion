@@ -441,7 +441,6 @@ func def(name string, editorDefault any) attrDecl {
 	return attrDecl{name: name, editorDefault: editorDefault, omit: true}
 }
 
-// always declares an attribute that the display never leaves out, so nothing would read a default.
 func always(name string) attrDecl { return attrDecl{name: name} }
 
 func (d attrDecl) live(none string) attrDecl {
@@ -941,12 +940,6 @@ func (a Attrs) withoutCarried(name string) Attrs {
 	return a
 }
 
-func (a Attrs) entries(typ string, live bool) []attrEntry {
-	dst := a.appendEntries(nil, typ, live)
-	slices.SortFunc(dst, compareAttrEntries)
-	return dst
-}
-
 func (a Attrs) appendEntries(dst []attrEntry, typ string, live bool) []attrEntry {
 	if id, ok := a.BlockID.Get(); ok {
 		dst = append(dst, attrEntry{name: BlockIDAttr, value: id})
@@ -962,12 +955,6 @@ func (a Attrs) appendCoreEntries(dst []attrEntry, typ string, action attrAction,
 		_, v := c.visit(a.Core, attrVisit{action: action, entries: dst, live: live, carried: a.carried})
 		dst = v.entries
 	}
-	return dst
-}
-
-func (a MarkAttrs) entries(typ string) []attrEntry {
-	dst := a.appendEntries(nil, typ, appendAttrs)
-	slices.SortFunc(dst, compareAttrEntries)
 	return dst
 }
 

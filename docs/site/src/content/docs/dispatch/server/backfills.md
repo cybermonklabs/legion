@@ -12,7 +12,7 @@ An operator changes them with one SQL statement, `update key_fill_control set du
 Where `watched_until` of that row holds a time, a program watches the fill and moves the time on.
 Once the time has passed, the job stops on purpose, and it goes on by itself after that program is repaired or restarted.
 Empty, the default, asks for no watch.
-Before each commit the job checks that the batch changed nothing but keys.
+Before each commit the job checks that the batch changed nothing but keys; the counts that the server's triggers add to `embeddings_write_counts` for each write of `embeddings` are no fault.
 A batch that would change anything else is rolled back, and the job pauses itself with the reason in `stopped_because` of that row, until somebody has repaired the cause and cleared the stop with `envoy-dispatch key-fill clear-stop`.
 A step whose statement fails at every try stops the job in the same way.
 The [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) has the operator's steps, and says what happens while the meaning vector fill runs too.
@@ -140,6 +140,77 @@ The conversion refuses an issue when a section's reading reached no ask block, s
 
 An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
+
+### Deleting the copies of a document's project and visibility
+
+A block of a document once stored its document's project and visibility in `graph_tuples` too, one row for each and one more at each change.
+A block's first write now leaves out each value that its document's node already holds.
+A block that is written together with its document still gets such rows, and so does a block whose value differs from its document's.
+No read takes a block's project or visibility from these rows.
+`envoy-dispatch graph-copies` finds the rows that are left, and `envoy-dispatch graph-copies --delete` deletes the ones that the log can do without.
+
+A copy goes where its document's rows of the log still give the same value for the same moment: its document's row of the same event, or else its document's last row up to that time.
+All rows that a block has of one kind go together or stay together.
+They stay where one of them would lose its value, where the document took a value later that the block never got, where the address names no document, and where a row of the block came after the run began.
+The report counts the rows that stay by reason and names one block for each:
+
+| Reason | Why the row stays |
+| --- | --- |
+| `no_document` | The block's address names no document, as for a block of a comment, or has no `#`. |
+| `no_document_node` | The document has rows in the log and no node. |
+| `no_document_row_by_then` | The document has no row, or its first row is later than the block's. |
+| `another_value_of_the_event` | The document's row of the same event has another value. |
+| `another_value_at_the_time` | The document had another value at that time. |
+| `value_written_late` | The document had another value at that time, and a row with the block's value and an earlier time came into the log only afterwards. |
+| `later_row_of_event_0` | The block's row names no event, and the document has the value only in a later row that names no event. |
+| `two_document_rows_of_the_event` | The document has two rows of the same event. |
+| `document_took_it_back` | The document's row takes the value back. |
+| `copy_takes_it_back` | The block's row takes a value back. |
+| `later_document_value_missing` | The document got a later value that the block never got, or the newest rows of the two differ in value. |
+| `another_row_of_the_block_stays` | The row could go, and another row of the block of the same kind stays. |
+| `written_since_the_start` | The newest row of the block came after the first start of `--delete`. |
+
+A row kept as `written_since_the_start` stays for good, since a run judges each row once.
+Another `--delete` after the last batch only compares.
+A report after the first `--delete` judges only the rows up to that start and says so.
+After a finished run it finds no row that would go, with one exception: where a row stayed as `no_document`, `no_document_node`, `no_document_row_by_then` or `later_row_of_event_0`, its document can get its node or its rows afterwards with an earlier time.
+Such a row stays too, since no later run judges it again.
+
+Run it in this order, from the image that the servers run:
+
+1. Roll out the release whose blocks leave out their document's values to every process.
+
+2. Run `envoy-dispatch graph-copies`.
+   It writes nothing.
+   Read its counts.
+
+3. Read the state of the key fill of `graph_tuples` in `key_fills`.
+   It must have ended (`done_at` is set), or it must not have begun (`started_at` is empty) while `key_fill_control.paused` is true.
+   The command reads this again in each batch, and stops in any other state.
+
+4. Take a backup, and directly after it run `envoy-dispatch graph-copies --delete`.
+   Keep the backup until step 5 is done.
+   A copy that a server writes after the backup and before the first batch can be deleted, and the backup does not hold it.
+   The command deletes in batches of about 2,000 rows, each in a transaction of its own that also counts it in `graph_copies_run`, and rests after each batch for as long as the batch took.
+
+5. Reconcile its last counts with those of step 2.
+   They may differ by rows that a server wrote between the two commands.
+   They may also differ by the rows of a block that got a new one after the first start and before its batch: these stay, and move from the rows that go to `written_since_the_start` or `another_row_of_the_block_stays`.
+
+The first start waits for each transaction that has written to `graph_tuples` and is still open.
+It prints nothing while it waits; `pg_locks` names the sessions that it can wait for, which hold a `RowExclusiveLock` on that table.
+A stopped run goes on from its last batch when you start it again.
+After the last batch it compares the store with what the first start had counted and with what it had read of up to 200 documents, and starting it again compares once more.
+It leaves out each of these documents that a write has changed meanwhile, and says how many.
+Where it must leave out all of them, or deleted rows and had found no document to read, it has compared the counts alone: it says so and exits 1.
+A later start reads the same documents, so compare some documents with the backup yourself before step 5.
+
+It exits 0 when it is done, 1 when it found a difference, when it compared the counts alone as said above or when the key fill stops it, and 2 when it could not run.
+A batch that would delete another set of rows than it had judged, or a row that changed after it was judged, is rolled back.
+The counts that it prints are those of its committed batches, also where its last comparison cannot begin.
+If the connection ends while the last commit is answered, they can be one batch too low; `graph_copies_run` then holds the right counts, and the next start prints them.
+Where it cannot read what an earlier start had deleted, it prints no counts.
+Only the backup brings deleted rows back; no read needs them.
 
 ### Backfilling the file text of uploaded files
 

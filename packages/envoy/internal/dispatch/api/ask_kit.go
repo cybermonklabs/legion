@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -46,7 +47,7 @@ func (s *server) openIssueAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) openDocumentAsk(w http.ResponseWriter, r *http.Request) {
-	if owner, ok := s.documentOwnerForHandler(w, r, core.RefusesDeleted); ok {
+	if owner, ok := s.DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
 		s.askRoutes().Create(w, r, s.AskOwner(owner))
 	}
 }
@@ -56,7 +57,7 @@ func (s *server) listDocumentAsks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	first := &pgx.Batch{}
-	id, err := queueDocumentAskOwner(first, r)
+	id, err := documents.QueueDocumentAskOwner(first, r)
 	if err == nil {
 		err = s.Deps.Store.Pool.SendBatchInOneTrip(r.Context(), first).Close()
 	}
@@ -74,8 +75,36 @@ func (s *server) openIssueAskV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) openDocumentAskV2(w http.ResponseWriter, r *http.Request) {
-	if owner, ok := s.documentOwnerForHandler(w, r, core.RefusesDeleted); ok {
+	if owner, ok := s.DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
 		s.askRoutes().CreateV2(w, r, s.AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r))
+	}
+}
+
+func (s *server) replayIssueAsk(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
+	if missing := s.askIssue(r).Missing; missing != nil {
+		if err := missing(r.Context()); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
+	s.askRoutes().ReplayCreated(w, r, point.Opened(), core.ReplayedSuggestions())
+}
+
+func (s *server) replayDocumentAsk(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
+	if _, ok := s.DocumentOwnerForHandler(w, r, core.ReadsDeleted); ok {
+		s.askRoutes().ReplayCreated(w, r, point.Opened(), core.ReplayedSuggestions())
+	}
+}
+
+func (s *server) replayIssueAskV2(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
+	if s.RequireIssueV2(w, r, r.PathValue("key")) {
+		s.askRoutes().ReplayCreatedV2(w, r, point.Opened(), core.ReplayedSuggestions())
+	}
+}
+
+func (s *server) replayDocumentAskV2(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
+	if _, ok := s.DocumentOwnerForHandler(w, r, core.ReadsDeleted); ok {
+		s.askRoutes().ReplayCreatedV2(w, r, point.Opened(), core.ReplayedSuggestions())
 	}
 }
 
@@ -96,7 +125,7 @@ func (s *server) listDocumentAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	owner := s.AskOwner(core.DocumentOwner(id))
 	owner.Held = func(b *pgx.Batch) error {
-		_, err := queueDocumentAskOwner(b, r)
+		_, err := documents.QueueDocumentAskOwner(b, r)
 		return err
 	}
 	s.askRoutes().ListOfOwnerV2(w, r, owner, core.V2Query[askroutes.IssueAsksV2Query](r))

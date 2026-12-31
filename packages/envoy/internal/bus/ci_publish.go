@@ -25,7 +25,7 @@ func (c *Client) publishOnOwnID(ctx context.Context, item contracts.Envelope, st
 			ErrTooLarge, len(item.Payload), maxPayload)
 	}
 	header := nats.Header{nats.ExpectedStreamHdr: []string{stream}}
-	return c.publishStoredEnvelope(ctx, item.Topic, item, item.SourceEventID, header, nil)
+	return c.publishStoredEnvelopeAs(ctx, item.Topic, item, physicalMessageID(item.SourceEventID), header, nil, 0)
 }
 
 type APIRequester struct{ client *Client }

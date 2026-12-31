@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -610,7 +612,9 @@ func callerKeyBindDurable(t *testing.T, harness listenerDeliveryHarness, target 
 		t.Fatalf("subscribe durable delivery handler: %v", err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := harness.client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+	flushed, release := clock.WithShownDeadline(testwait.Context(t))
+	t.Cleanup(release)
+	if err := harness.client.Conn.FlushWithContext(flushed); err != nil {
 		t.Fatal(err)
 	}
 	name := "caller-key-" + strings.ReplaceAll(target, "_", "-")
@@ -862,6 +866,198 @@ func callerKeyLaterPathsBase(t *testing.T) {
 				t.Parallel()
 				callerKeyPastWithdrawn(t, key, source, credential)
 			})
+		})
+	}
+}
+
+func TestCallerKeyLeavesAProgramsMessageAndAnotherUnderItsKeyApart(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const lane = "notifications.team.program."
+	event := uuid.NewString()
+	for _, row := range []struct{ name, source, topic, key string }{
+		{"dispatch", "dispatch", "notifications.dispatch.issue.INFRA.INFRA-1.updated", "dispatch-4711"},
+		{"github", "github", "notifications.github.acme.widgets.push", "github." + event},
+		{"daemon_outbox_same_text", "agent", "notifications.team.linux-owners", "legion-outbox:17"},
+		{"daemon_update_ask", "agent", "notifications.team.linux-owners", "legion-update-ask:7"},
+		{"agent_publish", "agent", "notifications.team.linux-owners.all", "publish." + event},
+		{"agent_send", "agent", "notifications.team.linux-owners.all", "agent.ses_a." + event},
+		{"second_program", "program", lane + "backups", "k-1"},
+	} {
+		for _, programFirst := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/program_first_%t", row.name, programFirst), func(t *testing.T) {
+				sessionID := "ses_program_" + strings.ToLower(id.New())
+				message := func(source, topic string) contracts.Envelope {
+					item := listenerTestEnvelope(topic, row.key)
+					item.Source, item.SourceEventID, item.Payload = source, event, `{"delivery":{"mode":"btw"}}`
+					return item
+				}
+				first, second := message("program", lane+"deploys"), message(row.source, row.topic)
+				if !programFirst {
+					first, second = second, first
+				}
+				if _, err := harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{first.Topic, second.Topic}); err != nil {
+					t.Fatalf("register %s's interests: %v", sessionID, err)
+				}
+				t.Cleanup(func() {
+					if _, err := harness.registry.Remove(testwait.Context(t), sessionID, nil, store.RoleReleaseAuthority{}, nil); err != nil {
+						t.Errorf("remove %s's interests: %v", sessionID, err)
+					}
+				})
+				if err := harness.sessions.Put(sessionID, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
+					t.Fatalf("register %s's entry: %v", sessionID, err)
+				}
+				testwait.Until(t, "the seeded entry of "+sessionID+" to be readable", func() (session.SessionEntry, bool) {
+					entry, err := harness.sessions.Get(sessionID)
+					return entry, err == nil
+				})
+				exceptions := subscribeExceptionFrames(t, harness.client, bus.ExceptionTopicPrefix+">")
+				for _, item := range []contracts.Envelope{first, second, first} {
+					harness.coreHandler(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
+				}
+				var judged []string
+				for _, exception := range exceptionFramesThroughMarker(t, harness.client, exceptions, lane+"deploys") {
+					judged = append(judged, exception.SourceEventID)
+				}
+				if want := []string{first.EventID, second.EventID}; !slices.Equal(judged, want) {
+					t.Fatalf("the listener judged the events %v for the session, want each of %v once: its records held one message's key for the other", judged, want)
+				}
+			})
+		}
+	}
+}
+
+func TestAFollowerOfAProgramsTopicsGetsItsMessageBesideAnAgentsUnderTheSameKey(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRig(t)
+	sessionID := "ses_program_follower_" + strings.ToLower(id.New())
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", "notifications.team.program.>", "notifications.team.linux-owners"))
+	key := "publish." + uuid.NewString()
+	fromProgram := listenerTestEnvelope("notifications.team.program.deploys.started", key)
+	fromProgram.Source = "program"
+	fromAgent := listenerTestEnvelope("notifications.team.linux-owners", key)
+	for _, item := range []contracts.Envelope{fromProgram, fromAgent} {
+		if ack, err := rig.harness.client.PublishAckWithin(testwait.Context(t), item); err != nil || ack.Duplicate {
+			t.Fatalf("store the message of source %s on %s: %+v, %v; want it stored as a message of its own", item.Source, item.Topic, ack, err)
+		}
+	}
+	requireFrames(t, standIn.receive(t, 2), fromProgram, fromAgent)
+}
+
+func TestAMessageOnAProgramsTopicThatNamesAnotherTopicReachesNobody(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.team.program.deploys"
+	for _, row := range []struct {
+		name, topic string
+		reaches     bool
+	}{
+		{"the_topic_of_a_role_with_a_live_holder", contracts.RoleTopicPrefix + "program-reviewer", false},
+		{"another_programs_topic", "notifications.team.program.backups", false},
+		{"control_its_own_topic", subject, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			harness := newListenerDeliveryHarness(t)
+			const holder, follower, other = "ses_program_holder", "ses_program_stopped", "ses_program_other"
+			claimRoleFor(t, harness.registry, harness.sessions, holder, "program-reviewer", []string{"btw"})
+			harness.registerFanoutTarget(t, follower, subject, nil)
+			harness.registerFanoutTarget(t, other, "notifications.team.program.backups", nil)
+			for _, sessionID := range []string{follower, other} {
+				testwait.Until(t, "the entry of "+sessionID+" to be readable", func() (session.SessionEntry, bool) {
+					entry, err := harness.sessions.Get(sessionID)
+					return entry, err == nil
+				})
+			}
+			exceptions := subscribeExceptionFrames(t, harness.client, bus.ExceptionTopicPrefix+">")
+			item := listenerTestEnvelope(row.topic, "program-names-"+id.New())
+			item.Source, item.Payload = "program", `{"delivery":{"mode":"btw"}}`
+			harness.handler(&natsgo.Msg{Subject: subject, Data: marshalListenerEnvelope(t, item)})
+			harness.config.roleForwards.settled(t)
+
+			if held := storedForwards(t, harness.client, contracts.LegacyAgentSubject(holder)); held != 0 {
+				t.Errorf("the role's holder got %d messages from %s, want none", held, subject)
+			}
+			var judged []string
+			for _, exception := range exceptionFramesThroughMarker(t, harness.client, exceptions, subject) {
+				judged = append(judged, exception.SourceEventID)
+			}
+			var want []string
+			lines := 1
+			if row.reaches {
+				want, lines = []string{item.EventID}, 0
+			}
+			if !slices.Equal(judged, want) {
+				t.Errorf("the listener judged %v for the sessions that follow a program's topic, want %v", judged, want)
+			}
+			for _, sessionID := range []string{holder, follower, other} {
+				if seen := harness.config.attemptCache.Seen(bus.MsgIDKey(item), sessionID); seen != (row.reaches && sessionID == follower) {
+					t.Errorf("the listener's records hold the message for %s: %t", sessionID, seen)
+				}
+			}
+			if ended := linesIn(harness.logs.String(), forgedTopicRefusedLine, map[string]any{
+				"level": "WARN", "event_id": item.EventID, "source": "program", "subject": subject, "topic": row.topic,
+			}); len(ended) != lines {
+				t.Errorf("the listener wrote %d lines naming %s and %s, want %d", len(ended), subject, row.topic, lines)
+			}
+		})
+	}
+}
+
+func TestTheRelayGivesAProgramsMessageToNoRoleAndEndsOneThatNamesAnotherTopic(t *testing.T) {
+	t.Parallel()
+	const subject, role = "notifications.team.program.deploys", "program-relay-reviewer"
+	for _, row := range []struct {
+		name, topic, mark string
+		reaches           bool
+	}{
+		{"a_roles_topic", contracts.RoleTopicPrefix + role, "", false},
+		{"another_programs_topic", "notifications.team.program.backups", "", false},
+		{"a_role_field_under_its_own_topic", subject, role, false},
+		{"control_its_own_topic", subject, "", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCopiesRig(t)
+			const holder, follower = "ses_program_relay_holder", "ses_program_relay_follower"
+			held := rig.startTaker(t, holder)
+			rig.claim(t, holder, role, false)
+			follows := startCopiesStandIn(t, rig.url, follower, answerDone)
+			rig.subscribe(t, consumerRegistration(follower, "epoch-1", "notifications.team.program.>"))
+			item := listenerTestEnvelope(row.topic, "program-relay-"+id.New())
+			item.Source, item.Role = "program", row.mark
+			if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+				t.Fatal(err)
+			}
+			marker := listenerTestEnvelope(subject, "program-relay-"+id.New())
+			marker.Source = "program"
+			if _, err := rig.harness.client.JS().Publish(subject, marshalListenerEnvelope(t, marker)); err != nil {
+				t.Fatal(err)
+			}
+			got := false
+			for {
+				frame := follows.receive(t, 1)[0]
+				if frame.item.EventID == marker.EventID {
+					break
+				}
+				got = got || frame.item.EventID == item.EventID
+			}
+			rig.awaitHandoverIdle(t, role)
+			last := rig.sendToSession(t, holder)
+			reached := 0
+			for {
+				frame := held.receive(t, 1)[0]
+				if frame.item.EventID == last {
+					break
+				}
+				if frame.item.EventID == item.EventID {
+					reached++
+				}
+			}
+			kept := rig.keptCopiesOf(t, role, item.EventID)
+			if got != row.reaches || reached != 0 || kept != 0 {
+				t.Errorf("a message on %s that names topic %q and role %q: its follower got it: %t, the holder of %s got it %d times, the role's kept lane holds %d copies; want %t, 0 and 0", subject, row.topic, row.mark, got, role, reached, kept, row.reaches)
+			}
 		})
 	}
 }
