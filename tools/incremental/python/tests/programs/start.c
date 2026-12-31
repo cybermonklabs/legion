@@ -38,7 +38,7 @@ int main(int count, char **a) {
     else if (IS("execlp")) execlp(program, program, argv[1], argv[1] ? argv[2] : NULL, (char *)NULL);
     else if (IS("execle")) execle(program, program, argv[1], argv[1] ? argv[2] : NULL, (char *)NULL, env);
     else if (IS("fexecve")) fexecve(open(program, O_RDONLY | O_CLOEXEC), argv, env);
-    else if (IS("execveat")) execveat(open(".", O_RDONLY | O_DIRECTORY), program, argv, env, 0);
+    else if (IS("execveat")) execveat(open("bin", O_RDONLY | O_DIRECTORY), program, argv, env, 0);
     else if (IS("syscall-execve")) syscall(SYS_execve, program, argv, env);
     else if (IS("syscall-execveat")) syscall(SYS_execveat, AT_FDCWD, program, argv, env, 0);
     else if (IS("posix_spawn")) answer = posix_spawn(&child, program, NULL, NULL, argv, env);

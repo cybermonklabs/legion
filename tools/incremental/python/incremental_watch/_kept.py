@@ -1,56 +1,79 @@
 """Whether a stage left something in its process that a later one can find.
 
-A module can keep what it read for the first stage, such as a table that is loaded once. So the
-objects that modules lead to are compared by their addresses. None of their own code runs for that.
+A module of the project can keep what it read, which is in `_reach`, and so can a library. A stage
+can leave a variable too, or a class that came without its module.
 """
 
 from __future__ import annotations
 
-import contextvars
-import functools
-import gc
+import collections
 import genericpath
 import linecache
-import logging
 import os
-import re
 import sys
 import threading
-import time
 import types
-import zlib
 from collections.abc import Callable, Iterable, Mapping
 from importlib.machinery import ModuleSpec
-from typing import Any
+from typing import Any, NamedTuple
 
 from incremental_watch._hooks import IMPORTS, behind
-from incremental_watch._places import whole
+from incremental_watch._places import STANDARD_LIBRARY, whole
+from incremental_watch._reach import Left, Reach
+from incremental_watch._things import (
+    Change,
+    Name,
+    Space,
+    State,
+    address,
+    change,
+    names_in,
+    names_of,
+    state,
+)
 
-type _Space = Mapping[Any, Any]
 # Of each call on the way: the names of its module, the line, and the instruction.
 type _Place = tuple[tuple[int, int, int], ...]
 
-# From so many objects on, or for so many bytes in one, nobody compares: it counts as changed.
-_MOST = 200_000
-_MOST_BYTES = 1 << 20
-# As `id`, of which Python tells each audit hook.
-_address: Callable[[object], int] = object.__hash__
-# Of a class, without the code that its own class can put there.
-_module_of: Callable[[type], object] = type.__dict__["__module__"].__get__
-_names_of: Callable[[type], Mapping[str, Any]] = type.__dict__["__dict__"].__get__
-_names_in: Callable[[types.ModuleType], _Space] = vars(types.ModuleType)["__dict__"].__get__
-_CACHED = type(functools.lru_cache(lambda: None))
 _KEEP_NOTHING = (
     *(linecache.__file__, IMPORTS, os.path.join(os.path.dirname(__file__), "")),
     *(os.__file__, os.path.__file__, genericpath.__file__),  # but for the variables
 )
-_LEAVES = {
-    *(str, bytes, int, float, bool, type(None), re.Pattern, types.CodeType),
-    *(types.BuiltinFunctionType, types.GetSetDescriptorType, types.MemberDescriptorType),
-}
-_HOST, _LIBRARY, _PROJECT, _OTHER = 1, 2, 3, 4
+# What these modules of Python hold is no answer of a file or a directory: patterns that they
+# compiled, which class can do what, or how to write a log.
+_HOLD_NO_ANSWER = tuple(
+    os.path.join(STANDARD_LIBRARY[1], name)
+    for name in (
+        *("_compression.py", "bz2.py", "codecs.py", "configparser.py", "contextlib.py", "csv.py"),
+        *("concurrent/", "encodings/", "fnmatch.py", "functools.py", "glob.py", "gzip.py"),
+        *("importlib/resources/", "json/", "logging/", "lzma.py", "pathlib/", "pickle.py", "re/"),
+        *("runpy.py", "shutil.py", "sqlite3/", "subprocess.py", "tarfile.py", "tempfile.py"),
+        *("threading.py", "tokenize.py", "tomllib/", "xml/", "zipfile/"),
+    )
+)
+# What this one reads is in the loggers from then on, which change with each message too.
+_SETS_LOGGERS = os.path.join(STANDARD_LIBRARY[1], "logging/config.py")
+_HOST, _LIBRARY, _PROJECT, _PYTHON, _SETS, _OTHER = 1, 2, 3, 4, 5, 6
 _NOBODY = frozenset[int]()
-_LEADS_ON = 1 << 14  # `Py_TPFLAGS_HAVE_GC`
+
+
+class _Askers(NamedTuple):
+    """Who is on the way to a look."""
+
+    libraries: set[int]
+    lines: set[tuple[int, int]]  # where each of them is, by the address of its names
+    imports: set[int]  # the project's modules that are being imported, and the libraries
+    kept_for_all: set[int]  # libraries that are being imported, and one that keeps what it reads
+    way: list[types.FrameType]
+
+
+class Imported(NamedTuple):
+    """What was looked at for the import of some modules of the project, and by which one's names
+    a later stage can get at that."""
+
+    modules: set[int]
+    paths: set[str]
+    variables: set[str]
 
 
 class Kept:
@@ -58,58 +81,113 @@ class Kept:
 
     def __init__(self, is_of_project: Callable[[str], bool]) -> None:
         self._is_of_project = is_of_project
-        self._modules: dict[int, _Space] = {}
-        self._imported = 0
-        self._before: dict[int, list[int]] | None = {}
-        self._seen = set[int]()
-        # Of each library that looked at something: what it held then, or None while it is imported.
-        self._libraries: dict[int, tuple[_Space, list[int] | None]] = {}
-        self._others: dict[int, bool] = {}
+        self._modules: dict[int, Space] = {}
+        self._imported = self._in_place = 0
+        self._reach = Reach(self._is_heard_of, self._spaces)
+        # Of each library that looked at something: what it held then, or as its import was over.
+        self._libraries: dict[int, tuple[Space, State | None]] = {}
+        self._others: dict[int, Change | None] = {}
+        self._kept_for_all: set[str] = set()
+        self._lines: dict[str, set[tuple[int, int]]] = {}  # of libraries, on the way to each path
+        self._ways: set[tuple[int, int]] = set()  # and to anything
         self._askers: dict[str, frozenset[int]] = {}
         # From where in the code each path was asked for; nothing where that is more than one place.
         self._places: dict[str, set[_Place]] = {}
-        self._kinds: dict[int, tuple[int, _Space]] = {}
-        # Of each module of the project that this stage imported: what it held at the end of that.
-        self._new: dict[int, tuple[_Space, list[int]]] = {}
-        self._for_imports: set[str] = set()  # the paths that were looked at for such an import
+        self._kinds: dict[int, tuple[int, Space]] = {}
+        self._new: dict[int, Space] = {}  # the project's modules that were imported
+        self._names_of_new: dict[str, int] = {}
+        # What was looked at for that, with the modules which were being imported then.
+        self._for_imports: dict[str, set[int]] = {}
+        self._variables_for_imports: dict[str, set[int]] = {}
         self._thread = 0
-        self._sent: dict[int, list[int]] = {}
+        self._sent: dict[int, object] = {}
         self._variables: dict[bytes, bytes] = {}
         self._changed: set[bytes] = set()
 
     def begin(self) -> None:
-        """A stage begins. What was imported since the last one is not of this stage."""
+        """A stage begins."""
         self._variables = dict(_variables())
         self._sent = _of_sent()
         self._libraries.clear()
         self._others.clear()
         self._askers.clear()
+        self._kept_for_all.clear()
+        self._lines.clear()
+        self._ways.clear()
         self._places.clear()
         self._kinds.clear()
         self._new.clear()
+        self._names_of_new.clear()
         self._for_imports.clear()
+        self._variables_for_imports.clear()
         self._thread = threading.get_ident()
-        spaces = self._spaces()
-        if self._before is not None and not spaces.keys() <= self._before.keys():
-            new = {at: space for at, space in spaces.items() if at not in self._before}
-            self._before |= self._states(new)
-            self._forget_too_much()
+
+    def hears(self, *, is_between: bool = False) -> None:
+        """The stage's own code runs from now on. Between two stages it can be that of a module
+        which is imported for the next one, or none at all."""
+        self._reach.begin(is_between=is_between)
+
+    def is_in_a_fork(self) -> None:
+        """What is changed here is not what the stage's own process has."""
+        self._reach.end()
 
     def pause(self) -> None:
         """The stage is over. The host can change variables from here on."""
+        self._reach.end()
         before, now = self._variables, _variables()
-        self._changed = {name for name, value in now.items() if before.get(name) != value}
+        is_same = now == before
+        self._changed = set() if is_same else {name for name, _ in now.items() - before.items()}
 
     def asked_by(self, path: str, frame: types.FrameType | None, own: tuple[str, ...]) -> None:
         """A library that looks at a file can keep it too: those on the way to the look count.
         `linecache` does not: who takes a line from there looks first whether the file changed. And
         what the import system gives is in the modules."""
-        kinds, askers, way = self._kinds, set[int](), list[types.FrameType]()
+        askers = self._on_the_way(frame, own)
+        if askers.imports:
+            self._for_imports.setdefault(path, set()).update(askers.imports)
+        if askers.kept_for_all:
+            self._kept_for_all.add(path)
+        self._askers[path] = self._askers.get(path, _NOBODY) | askers.libraries
+        if askers.lines:
+            self._lines.setdefault(path, set()).update(askers.lines)
+        way = askers.way
+        place = tuple((address(one.f_globals), one.f_lineno or 0, one.f_lasti) for one in way)
+        known = self._places.setdefault(path, {place})
+        if place not in known:
+            if known and _is_one_place(next(iter(known)), place, way):
+                known.add(place)
+            else:
+                known.clear()
+
+    def is_asked_as(self, folder: str, module: str, path: str) -> None:
+        """Whoever looked for the module there looked for this file, and the module has that too."""
+        name = f"{folder}/{module}"
+        if module in self._names_of_new:
+            self._for_imports.setdefault(path, set()).add(self._names_of_new[module])
+        if name in self._askers:
+            self._askers[path] = self._askers.get(path, _NOBODY) | self._askers[name]
+            self._lines.setdefault(path, set()).update(self._lines.get(name, ()))
+            if name in self._kept_for_all:
+                self._kept_for_all.add(path)
+            if name in self._for_imports:
+                self._for_imports.setdefault(path, set()).update(self._for_imports[name])
+
+    def asked_for_variable(
+        self, name: str, frame: types.FrameType | None, own: tuple[str, ...]
+    ) -> None:
+        if imports := self._on_the_way(frame, own).imports:
+            self._variables_for_imports.setdefault(name, set()).update(imports)
+
+    def _on_the_way(self, frame: types.FrameType | None, own: tuple[str, ...]) -> _Askers:
+        kinds, askers = self._kinds, _Askers(set(), set(), set(), set(), [])
         # Who started another thread is not to be seen from there.
-        is_for_import = threading.get_ident() != self._thread and self._is_importing()
+        if threading.get_ident() != self._thread:
+            askers.imports.update(
+                address(one) for one in self._spaces().values() if _is_being_imported(one)
+            )
         while frame is not None:
             space = frame.f_globals
-            at = _address(space)
+            at = address(space)
             if at not in kinds:
                 kinds[at] = self._kind_of(frame, own), space
             kind = kinds[at][0]
@@ -117,24 +195,22 @@ class Kept:
                 frame = behind(frame)
                 continue
             if kind != _OTHER:
-                way.append(frame)
+                askers.way.append(frame)
             if kind == _LIBRARY:
-                askers.add(at)
+                askers.libraries.add(at)
+                askers.lines.add((at, frame.f_lineno or 0))
+                is_in_import = _is_being_imported(space)
+                if is_in_import:
+                    askers.kept_for_all.add(at)
                 if at not in self._libraries:
-                    before = None if _is_being_imported(space) else _state(space, set())
-                    self._libraries[at] = space, before
-            is_for_import |= kind == _PROJECT and _is_being_imported(space)
+                    self._libraries[at] = space, None if is_in_import else state(space)
+            elif kind == _SETS:
+                askers.kept_for_all.add(at)
+            elif kind == _PROJECT and _is_being_imported(space):
+                askers.imports.add(at)
             frame = frame.f_back
-        if is_for_import:
-            self._for_imports.add(path)
-        self._askers[path] = self._askers.get(path, _NOBODY) | askers
-        place = tuple((_address(one.f_globals), one.f_lineno or 0, one.f_lasti) for one in way)
-        known = self._places.setdefault(path, {place})
-        if place not in known:
-            if known and _is_one_place(next(iter(known)), place, way):
-                known.add(place)
-            else:
-                known.clear()
+        self._ways |= askers.lines
+        return askers
 
     def is_of_one_place(self, path: str) -> bool:
         """Whether one place in the code asked for it each time, as `while not path.exists()`."""
@@ -151,88 +227,126 @@ class Kept:
             return _HOST
         if file.startswith(_KEEP_NOTHING):
             return _OTHER
+        if file == _SETS_LOGGERS:
+            return _SETS
+        if file.startswith(_HOLD_NO_ANSWER):
+            return _PYTHON
         return _PROJECT if self._is_of_project(file) else _LIBRARY
-
-    def _is_importing(self) -> bool:
-        return any(map(_is_being_imported, self._spaces().values()))
 
     def imported(self, name: str) -> None:
         """The import system is done with this module."""
         module: Any = sys.modules.get(name)
         if not issubclass(type(module), types.ModuleType):
             return
-        space = _names_in(module)
+        space, at = names_in(module), address(names_in(module))
         if isinstance(file := space.get("__file__"), str) and self._is_of_project(file):
-            self._for_imports.add(whole(file))
-            seen = set[int]()
-            state = _state(space, seen)
-            if len(seen) < _MOST:
-                self._new[_address(module)] = space, state
+            self._for_imports.setdefault(whole(file), set()).add(at)
+            self._new[at], self._names_of_new[name] = space, at
+            self._reach.imported(space)
+        elif at in self._libraries and self._libraries[at][1] is None:
+            self._libraries[at] = space, state(space)
 
-    def is_new(self) -> bool:
-        """Whether the stage imported a module of the project."""
-        return bool(self._new)
+    def imports(self, used: Iterable[str], variables: Iterable[str]) -> list[Imported]:
+        """What of that was looked at for the modules of the project that the stage imported. Of
+        what nobody knows who looked, each of them can have got it."""
+        if not self._new:
+            return []
+        groups = collections.defaultdict[frozenset[int], Imported](
+            lambda: Imported(set(), set(), set())
+        )
+        everyone = frozenset(self._new)
+        for path in used:
+            if (owners := self._for_imports.get(path)) is not None:
+                groups[frozenset(owners)].paths.add(path)
+            elif path not in self._askers:
+                groups[everyone].paths.add(path)
+        for name in variables:
+            if (owners := self._variables_for_imports.get(name)) is not None:
+                groups[frozenset(owners)].variables.add(name)
+        for owners, group in groups.items():
+            group.modules.update(
+                self._new if owners == everyone else self._reach.lead_to(owners, everyone)
+            )
+        return list(groups.values())
+
+    def names_of_new(self) -> set[Name]:
+        """The project's modules that the stage imported, each as whatever name in it."""
+        return {(at, None) for at in self._new}
 
     def is_kept(self, path: str) -> bool | None:
-        """Whether it was looked at for a module of the project that was imported, or one of the
-        libraries that looked at it holds something else now. None where nobody knows who looked,
-        as for what C code read."""
-        if path in self._for_imports:
+        """Whether it was looked at for a module of the project that was imported, or a library
+        holds it. None where nobody knows who looked, as for what C code read."""
+        return True if path in self._for_imports else self.is_in_a_library(path)
+
+    def is_in_a_library(self, path: str) -> bool | None:
+        """Whether one of the libraries that looked at it holds something else now, or did so while
+        it was imported. An answer that a function keeps is one of the file only if the look was
+        made in that function, which counts its call before it runs: else it is one for what the
+        function was given."""
+        if path in self._kept_for_all:
             return True
-        askers = self._askers.get(path)
-        return None if askers is None else any(map(self._is_other, askers))
+        if (askers := self._askers.get(path)) is None:
+            return None
+        lines = self._lines.get(path, set[tuple[int, int]]())
+        return any(self._holds_other(at, lines) for at in askers)
 
-    def is_library_other(self) -> bool:
-        return any(map(self._is_other, self._libraries))
+    def is_library_other(self, *, is_unknown: bool = False) -> bool:
+        """`is_unknown`: whether it can hold what C code read, in whatever function."""
+        lines = None if is_unknown else self._ways
+        return any(self._holds_other(at, lines) for at in self._libraries)
 
-    def _is_other(self, at: int) -> bool:
+    def _holds_other(self, at: int, lines: set[tuple[int, int]] | None) -> bool:
         if at not in self._others:
             space, before = self._libraries[at]
-            self._others[at] = before is None or _state(space, set()) != before
-        return self._others[at]
-
-    def is_something(self, variables: Iterable[str] = ()) -> bool:
-        """Whether a module holds something else than when this was asked last, or one of the
-        `variables`, which the project's own code set in this stage."""
-        before = self._before
-        if before is None:
+            self._others[at] = None if before is None else change(before, state(space))
+        if (other := self._others[at]) is None or not other.is_only_answers:
             return True
-        spaces, self._seen = self._spaces(), set()
-        # In the order of the last time, since each thing is listed where it is found first.
-        now = self._states({at: spaces[at] for at in {**before, **spaces} if at in spaces})
-        self._before = now
-        # What is gone holds nothing for anybody.
-        is_changed = any(
-            before.get(at) != state and not (at not in before and self._is_as_imported(at))
-            for at, state in now.items()
-        )
-        self._forget_too_much()
-        return (
-            is_changed
-            or not self._changed.isdisjoint(map(os.fsencode, variables))
-            or any(self._sent.get(at) != state for at, state in _of_sent().items())
+        return (lines is None and other.is_any) or any(
+            space == one.space and one.first <= line <= one.last
+            for one in other.answers
+            for space, line in lines or self._ways
         )
 
-    def _is_as_imported(self, at: int) -> bool:
-        if at not in self._new:
-            return False
-        space, state = self._new[at]
-        return _state(space, set()) == state
+    @property
+    def left(self) -> list[Left]:
+        """What each earlier stage left that a later one gets by a name."""
+        return self._reach.left
 
-    def _states(self, spaces: Mapping[int, _Space]) -> dict[int, list[int]]:
-        return {at: _state(space, self._seen) for at, space in spaces.items()}
+    def taken(self) -> list[Left]:
+        """What of that the stage could get at."""
+        return self._reach.taken()
 
-    def _forget_too_much(self) -> None:
-        if len(self._seen) >= _MOST:
-            self._before = None
-            self._seen.clear()
+    def leaves(
+        self, variables: Iterable[str], *, is_between: bool = False
+    ) -> tuple[set[Name], set[int]] | None:
+        """The names and the things by which a later stage gets what this one left. None where that
+        can be without one, as for the `variables` that the project's own code set. Where it
+        `is_between` two stages, the host fills the classes that it sends, from what it sent."""
+        by_name = self._reach.leaves()
+        # A class that is gone holds nothing for anybody.
+        is_in_sent = not is_between and any(
+            self._sent.get(at) != state for at, state in _of_sent().items()
+        )
+        is_in_variable = not self._changed.isdisjoint(map(os.fsencode, variables))
+        return None if is_in_sent or is_in_variable else by_name
 
-    def _spaces(self) -> dict[int, _Space]:
-        """The names of the project's modules."""
-        if self._imported != len(sys.modules):
+    def is_over(self) -> None:
+        self._reach.forget()
+
+    def _is_heard_of(self, file: str) -> bool:
+        return self._is_of_project(file) and not file.startswith(_KEEP_NOTHING)
+
+    def _spaces(self, *, is_sure: bool = False) -> dict[int, Space]:
+        """The names of the project's modules. Where it `is_sure`, also if somebody put a module
+        into the place of another one, for which each has to be looked at."""
+        is_same = self._imported == len(sys.modules)
+        if is_sure:
+            now = hash(tuple(map(address, list(sys.modules.values()))))
+            is_same, self._in_place = is_same and self._in_place == now, now
+        if not is_same:
             self._imported = len(sys.modules)
             modules = [
-                (_address(module), _names_in(module))
+                (address(module), names_in(module))
                 for module in list(sys.modules.values())
                 if issubclass(type(module), types.ModuleType)
             ]
@@ -257,69 +371,19 @@ def _is_one_place(one: _Place, other: _Place, way: list[types.FrameType]) -> boo
     return True
 
 
-def _is_being_imported(space: _Space) -> bool:
+def _is_being_imported(space: Space) -> bool:
     spec = space.get("__spec__")
     return type(spec) is ModuleSpec and getattr(spec, "_initializing", False)
 
 
-def _of_sent() -> dict[int, list[int]]:
+def _of_sent() -> dict[int, object]:
     """The states of the classes that cloudpickle sent without their module. It knows them again,
     and fills them anew each time it takes one out. They must not live longer for this look."""
     pickles = sys.modules.get("cloudpickle.cloudpickle")
     sent: Mapping[Any, Any] = getattr(pickles, "_DYNAMIC_CLASS_TRACKER_BY_ID", {})
     classes = [one for one in list(sent.values()) if isinstance(one, type)]  # or a `TypeVar`
-    return {_address(one): _state(_names_of(one), set()) for one in classes}
+    return {address(one): state(names_of(one)) for one in classes}
 
 
 def _variables() -> dict[bytes, bytes]:
     return getattr(os.environ, "_data", {})
-
-
-def _state(space: _Space, seen: set[int]) -> list[int]:
-    """The addresses of all that it leads to and that is not in `seen` yet. They have one order as
-    long as nothing changes."""
-    module = space.get("__name__")
-    found = list[int]()
-    left = _named(space)
-    while left and len(seen) < _MOST:
-        # A package gets a name for each of its modules when that is imported.
-        left = [value for value in left if type(value) is not types.ModuleType]
-        found += map(_address, left)
-        leads_on, more = list[Any](), list[Any]()
-        for value in left:
-            kind = type(value)
-            if kind in _LEAVES or _address(value) in seen:
-                continue
-            if issubclass(kind, type) and _module_of(value) != module:
-                continue  # it is followed where it is from
-            seen.add(_address(value))
-            if issubclass(kind, type):
-                more += _named(_names_of(value))
-            elif kind is dict and ("__builtins__" in value or "__build_class__" in value):
-                pass  # the names of a module, to which each of its functions leads
-            elif issubclass(kind, logging.Filterer):
-                pass  # it leads to all others, and changes with each message
-            elif kind is _CACHED:
-                found.append(_CACHED.cache_info(value).misses)
-            elif kind is contextvars.ContextVar:
-                more.append(value.get(None))
-            elif kind.__flags__ & _LEADS_ON:
-                leads_on.append(value)
-            else:
-                found.append(_content(value))
-        left = [*gc.get_referents(*leads_on), *more]
-    return found
-
-
-def _named(space: _Space) -> list[Any]:
-    names = list(space.items())
-    return [value for name, value in names if not (isinstance(name, str) and name[:2] == "__")]
-
-
-def _content(value: Any) -> int:
-    """An array can be filled in its place."""
-    try:
-        view = memoryview(value)
-    except (TypeError, ValueError, BufferError):
-        return 0
-    return zlib.crc32(view.tobytes()) if view.nbytes < _MOST_BYTES else time.time_ns()
