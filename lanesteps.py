@@ -14,9 +14,12 @@ with open(sys.argv[3], 'w') as out:
             if step['name'] == 'meaning_slot': waits[one['server']].append(step['us'] / 1000)
 for server in sorted({one['server'] for one in reads.values()}):
     asked = sum(one['server'] == server for one in reads.values()); print(f'STEPS {server}: {known[server]} of {asked} searches have their record'); passes = held[server]
+    if known[server] < .98 * asked: print(f'PROVES NOTHING: {asked - known[server]} searches of {server} have no record, so nothing is known of their second connection'); bad = 1
     if waits[server]: print(f"STEPS {server}: {len(waits[server])} searches stood in line for a place, median {st.median(waits[server]):.0f} ms, longest {max(waits[server]):.0f} ms")
     if not passes: print(f'STEPS {server}: no search asks for a second connection'); continue
     for turn in sorted(passes): print(f"STEPS {server} pass {turn}: second connection " + ', '.join(f'{outcome} {count}' for outcome, count in sorted(collections.Counter(passes[turn]).items())))
     got = sum(outcome == 'ok' for turn in passes for outcome in passes[turn] if turn)
+    want = sum(len(passes[turn]) for turn in passes if turn)
+    if got and got < .9 * want: print(f'LOOK: only {got} of {want} searches of {server} got their second connection in the counted passes')
     if not got: print(f'PROVES NOTHING: no search of {server} got its second connection in a counted pass'); bad = 1
 sys.exit(bad)
