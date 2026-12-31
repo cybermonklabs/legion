@@ -413,6 +413,22 @@ struct Round<'r> {
     puts: bool,
 }
 
+/// Where an output at this path lands once these links, each by its place and its text, are back in their places: below the
+/// innermost of them in which it lies, where that link leads, and so on. A link that is its own way does not end: there the
+/// path stays as it is after a few of them, as the system gives up too.
+fn lands(at: &Path, links: &[(PathBuf, PathBuf)]) -> PathBuf {
+    let mut at = at.to_owned();
+    for _ in 0..8 {
+        let is_behind = |(link, _): &&(PathBuf, PathBuf)| at != *link && at.starts_with(link);
+        let Some((link, to)) = links.iter().filter(is_behind).max_by_key(|(link, _)| link.components().count()) else {
+            break;
+        };
+        let rest = at.strip_prefix(link).unwrap_or(Path::new(""));
+        at = link.parent().unwrap_or(link).join(to).join(rest);
+    }
+    at
+}
+
 /// Whether this is a directory in which nothing is but directories of which that holds too.
 fn has_no_file(dir: &Path) -> bool {
     let is_one = |entry: std::io::Result<fs::DirEntry>| {
@@ -4441,6 +4457,15 @@ impl<'a> Engine<'a> {
             return Ok(Placing::Moved((*name).clone()));
         }
         let places = self.world.places();
+        // An output below a link of the unit that comes back before it lands where that link leads then. What stands there now
+        // may go for it, and not what its path leads to before the link is back: that is another place, or none.
+        let links: Vec<(PathBuf, PathBuf)> = gone
+            .iter()
+            .filter_map(|(_, path, content)| {
+                let to = PathBuf::from(OsStr::from_bytes(&world::link_target(content)?));
+                Some((places.at(path).filter(|_| places.is_below(path))?, to))
+            })
+            .collect();
         let mut found = Vec::with_capacity(gone.len());
         let mut link = None;
         for (name, path, content) in gone {
@@ -4453,7 +4478,7 @@ impl<'a> Engine<'a> {
             if !held {
                 return Ok(Placing::Runs(Why::OutputLost(name.clone())));
             }
-            let there = if puts { self.world.stands(&at) } else { away::Expect::default() };
+            let there = if puts { self.world.stands(&lands(&at, &links)) } else { away::Expect::default() };
             found.push((name, path, content, at, there));
         }
         let said =
@@ -4499,11 +4524,11 @@ impl<'a> Engine<'a> {
             let dir_goes = is_tree || self.dir_is_its_own(unit, path, &at);
             match if left.takes(&at) { Ok(None) } else { foreseen::can_put(&at, is_tree, dir_goes, writable) } {
                 Ok(chmod) => {
-                    // What is taken away before is not on the way.
+                    // What is taken away before is not on the way, nor a link of the unit that comes back before it: the
+                    // output lands where that leads then ([`lands`]). The put looks at the way once more.
                     let seen = if answered { Seen::All } else { Seen::Nothing };
-                    if let Some(why) =
-                        self.stopped_by_a_link(unit, outputs, (name, path), &at, |link| left.takes(link), seen)
-                    {
+                    let goes = |link: &Path| left.takes(link) || links.iter().any(|(own, _)| own == link);
+                    if let Some(why) = self.stopped_by_a_link(unit, outputs, (name, path), &at, goes, seen) {
                         return Ok(Placing::Unplaced(why));
                     }
                     writable.extend(chmod.clone());
@@ -4972,10 +4997,11 @@ impl<'a> Engine<'a> {
     }
 
     /// These outputs of one unit, each after the directory in which it lies, where that is one of them: else the directory would
-    /// come over it.
+    /// come over it. So also each after the link by which it lies there: else it would come where nothing leads, or where
+    /// another link led ([`lands`]).
     fn the_outer_first(&self, puts: Vec<Put>) -> Vec<Put> {
-        let is_tree = |put: &Put| world::kind_of(&put.content).0 == world::Kind::Tree;
-        if puts.len() < 2 || !puts.iter().any(is_tree) {
+        let is_outer = |put: &Put| matches!(world::kind_of(&put.content).0, world::Kind::Tree | world::Kind::Link);
+        if puts.len() < 2 || !puts.iter().any(is_outer) {
             return puts;
         }
         let mut puts: Vec<(PathBuf, Put)> = puts.into_iter().map(|put| (self.end_of(&put.at), put)).collect();
