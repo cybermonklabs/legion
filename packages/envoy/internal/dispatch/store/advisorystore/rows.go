@@ -541,7 +541,7 @@ var (
 	}
 	DeferredIndexBuild = Row{
 		Name: "deferred-index-build", Key: single(literal(DeferredIndexKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
-		Guards:        "The optional index migrations a serving process builds once it has started (store.MigrateDeferredIndexes): each concurrent build and the record of its version.",
+		Guards:        "The six index migrations that a process of the release before this one defers and builds, in its migrate run or after a step-off process serves: each concurrent build and the record of its version. No process of this release takes the key; a search index build reads it before its first drop or build of each index and defers while a session holds it (store's deferredIndexKey and deferredIndexBuildKey).",
 		Why:           "Two processes must not build one optional index together, and a key apart from Migration's lets another server prepare the version table and start while a build runs.",
 		KeyCapturedAt: "eebcf0e7",
 		Statements:    []Statement{{Tried, Session, deferredIndexSQL}}, unlockSQL: deferredIndexUnlock,
