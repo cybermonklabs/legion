@@ -82,7 +82,7 @@ func readGitTrace(events *json.Decoder) *gitTrace {
 }
 
 const (
-	accessFormat = "unable to access '%s': %s"
+	accessFormat = "-"
 	rpcFormat    = "RPC failed; %s"
 )
 
