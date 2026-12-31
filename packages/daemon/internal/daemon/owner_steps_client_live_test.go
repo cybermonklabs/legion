@@ -57,6 +57,12 @@ type ownerStepsClientLive struct {
 	fixture     fixturegit.Runner
 	workspaces  map[string]string
 	heads       map[string]string
+	// copies holds the Git and Jujutsu storage of each task copy openTaskCopy opened, by directory.
+	copies map[string]copyStorage
+}
+
+type copyStorage struct {
+	git, jj os.FileInfo
 }
 
 var clientHosts = []string{"omp", "claude"}
@@ -418,7 +424,7 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int) *ownerSt
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
 	l := &ownerStepsClientLive{tasksRig: r, reads: typedPlanDispatchClient(t, r.cfg), root: root, bun: bun, home: home,
-		fixture: fixturegit.Isolated(t, home), workspaces: map[string]string{}, heads: map[string]string{}}
+		fixture: fixturegit.Isolated(t, home), workspaces: map[string]string{}, heads: map[string]string{}, copies: map[string]copyStorage{}}
 	for _, issue := range r.issues {
 		branch := claim.IssueBranch(issue.key)
 		head := r.repo.Commit(t, branch, map[string]string{"implementation.txt": issue.key + "\n"}, "implement "+issue.key)
@@ -553,8 +559,9 @@ func (l *ownerStepsClientLive) take(id string, role claim.Role, revision string)
 	// The daemon names each task that produces work its own branch, and sends the implementer,
 	// placed in the issue's working copy, to that branch's own copy (taskbranch.Choice.OwnCopy); the
 	// tester produces no work and keeps the issue's working copy. No launch here ran before the
-	// daemon named branches, so no attempt is one that taskbranch.Choose marks Earlier, which would
-	// keep its agent in the issue's working copy with no branch named.
+	// daemon named branches, so no attempt is one that taskbranch.Choose marks Earlier: for such an
+	// attempt the brief names the branch, but sends no working-copy command and tells the agent to
+	// keep a branch it already pushed, and the report identity names no branch.
 	want := ""
 	if role == claim.RoleImplementer {
 		want = claim.TaskBranch(l.key, id)
@@ -573,9 +580,9 @@ func (l *ownerStepsClientLive) take(id string, role claim.Role, revision string)
 // origin starts at the command's --from, or at origin's default head without one, and a branch
 // origin has stays where it is. The branch's copy opens beside the issue's working copy; a copy an
 // earlier launch opened is reopened as it stands, with any work it holds (workspace.ProvisionTask),
-// where it is still a copy of origin rooted at its own directory. Then it does the agent's push:
-// the issue's work, which must descend from the branch's head, moves the branch on origin, and the
-// copy moves onto it, where the client reads the task's work.
+// where it still holds the Git and Jujutsu storage it was opened with. Then it does the agent's
+// push: the issue's work, which must descend from the branch's head, moves the branch on origin,
+// and the copy moves onto it, where the client reads the task's work.
 func (l *ownerStepsClientLive) openTaskCopy(task attestationTask) {
 	t := l.t
 	t.Helper()
@@ -605,18 +612,21 @@ func (l *ownerStepsClientLive) openTaskCopy(task attestationTask) {
 		l.fixture.Run(l.home, "jj", "git", "clone", "--colocate", origin, dir)
 		l.fixture.Run(dir, "jj", "bookmark", "track", branch+"@origin")
 		l.fixture.Run(dir, "jj", "new", branch+"@origin")
+		storage, err := storageOf(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.copies[dir] = storage
 		opened = "opened"
 	case err != nil:
 		t.Fatal(err)
 	case !info.IsDir():
 		t.Fatalf("the copy %s of %s is not a directory: %s", dir, branch, info.Mode())
 	default:
-		root, rootErr := l.fixture.Try(dir, "jj", "root")
-		remote, remoteErr := l.fixture.Try(dir, "git", "remote", "get-url", "origin")
-		rooted, rootedErr := os.Stat(strings.TrimSpace(root))
-		cloned, clonedErr := os.Stat(strings.TrimSpace(remote))
-		if err := errors.Join(rootErr, remoteErr, rootedErr, clonedErr); err != nil || !os.SameFile(rooted, info) || !os.SameFile(cloned, l.originInfo(origin)) {
-			t.Fatalf("the copy %s an earlier launch opened is not a copy of %s rooted there: jj root %q, origin %q: %v", dir, origin, root, remote, err)
+		was, known := l.copies[dir]
+		storage, err := storageOf(dir)
+		if !known || err != nil || !os.SameFile(storage.git, was.git) || !os.SameFile(storage.jj, was.jj) {
+			t.Fatalf("the copy %s does not hold the Git and Jujutsu storage an earlier launch opened it with (opened by this test: %t): %v", dir, known, err)
 		}
 	}
 	head := l.heads[l.key]
@@ -632,13 +642,11 @@ func (l *ownerStepsClientLive) openTaskCopy(task attestationTask) {
 		task.start.Run, branch, made, start, opened, dir, head)
 }
 
-func (l *ownerStepsClientLive) originInfo(origin string) os.FileInfo {
-	l.t.Helper()
-	info, err := os.Stat(origin)
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	return info
+// storageOf reads the Git and Jujutsu storage of a colocated copy.
+func storageOf(dir string) (copyStorage, error) {
+	git, gitErr := os.Stat(filepath.Join(dir, ".git"))
+	jj, jjErr := os.Stat(filepath.Join(dir, ".jj", "repo"))
+	return copyStorage{git: git, jj: jj}, errors.Join(gitErr, jjErr)
 }
 
 // receiptOf reads Dispatch's receipt from the client's answer and checks that Dispatch holds it on
