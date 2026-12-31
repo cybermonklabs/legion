@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A word keeps its bold, its code or its link when an edit reaches a document in more than one
+  update.
+  The document room deleted each format mark that covered no text after each update. Where the word
+  came in the next update, it was stored without its mark: a write of two operations that replaced
+  `**ab** rest` by `cd rest` and then by `**cd** rest` stored `cd rest`. The room now deletes no
+  mark by itself. What a reader sees and what Dispatch stores as Markdown are otherwise unchanged.
+time: 2026-12-30T20:55:00Z
+custom:
+  Issue: INFRA-7437

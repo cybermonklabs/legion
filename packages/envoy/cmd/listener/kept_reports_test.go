@@ -826,10 +826,8 @@ func TestTheListenersStopWaitsForADeliveryItsDrainDidNot(t *testing.T) {
 				rig.refuseFanout(b, "ses_a")
 				close(over)
 			}))
-			deliver := listenerDeliveryHandler(cfg)
-			if _, err := rig.client.SubscribeCore("notifications.role.late", func(msg *natsgo.Msg) {
-				deliver(deliveryMessage{data: msg.Data, mode: coreDelivery, subject: msg.Subject})
-			}); err != nil {
+			deliver := coreNATSDeliveryHandler(cfg)
+			if _, err := rig.client.SubscribeCore("notifications.role.late", deliver); err != nil {
 				t.Fatal(err)
 			}
 			if err := rig.client.Connection().Publish("notifications.role.late", []byte("no envelope")); err != nil {
@@ -871,7 +869,7 @@ func TestTheListenersStopWaitsForADeliveryItsDrainDidNot(t *testing.T) {
 			testwait.Receive(t, "the delivery's second report to end", over)
 			testwait.Receive(t, "the listener's stop", stopped)
 			rig.requireNamedAtTheStop(t, named...)
-			deliver(deliveryMessage{data: []byte("no envelope"), mode: coreDelivery, subject: "notifications.role.late"})
+			deliver(&natsgo.Msg{Subject: "notifications.role.late", Data: []byte("no envelope")})
 		})
 	}
 }
@@ -1489,8 +1487,8 @@ func TestTheListenersStopWaitsForARequestThatOwesAReport(t *testing.T) {
 				t.Fatalf("decode the answer %s: %v", answer.Body.String(), err)
 			}
 			want := contracts.MessageNotSentPrefix + ": " + errListenerStopping.Error()
-			if retry := answer.Header().Get("Retry-After"); answer.Code != http.StatusServiceUnavailable || refusal.Error != want || refusal.Code != "" || retry != "1" {
-				t.Errorf("a request after the stop's last wait began, of a sender with no message left, is answered %d %+v, Retry-After %q; want 503 %q without a code before its charge, Retry-After 1", answer.Code, refusal, retry, want)
+			if retry := answer.Header().Get("Retry-After"); answer.Code != http.StatusServiceUnavailable || refusal.Error != want || refusal.Code != listenerwire.CodeListenerStopping || retry != "1" {
+				t.Errorf("a request after the stop's last wait began, of a sender with no message left, is answered %d %+v, Retry-After %q; want 503 %q with the code %s before its charge, Retry-After 1", answer.Code, refusal, retry, want, listenerwire.CodeListenerStopping)
 			}
 			if records := linesIn(late.logs.String(), "listener "+row.name, map[string]any{"outcome": string(outcomeListenerStopping)}); len(records) != 1 {
 				t.Errorf("the request log holds %d records of the late %s with the outcome %s, want one:\n%s", len(records), row.name, outcomeListenerStopping, late.logs.String())
