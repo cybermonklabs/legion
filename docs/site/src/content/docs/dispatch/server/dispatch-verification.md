@@ -21,7 +21,8 @@ An entry does not change the merge window's approval settings.
 `GET /api/v2/verification?repo=<owner/name>&number=<n>` answers Dispatch verification's decision for a pull request at the head that Dispatch stores for it, and `dispatch verification --repo <owner/name> --pr <n>` prints it.
 Dispatch makes the decision for each read and stores it nowhere, so its `revision` is 0.
 Each read of a decision is its own statement, so one answer can join records read at two moments, such as a pass read before it was retracted and an acceptance read after it arrived.
-The route stores nothing, so its next read decides again. A writer that stores or posts a decision must hold it by the merge gate's rule for a write (`lockMergeEvidence`): take the locks of the owners of the decision's evidence, read the workflow again under them, and write only where the evidence still stands (`TaskWorkflow.MergeEvidenceStands`).
+The route stores nothing, so its next read decides again.
+A writer that stores or posts a decision must hold it by the merge gate's rule for a write (`lockMergeEvidence`): take the locks of the owners of the decision's evidence, read the workflow again under them, and write only where the evidence still stands (`TaskWorkflow.MergeEvidenceStands`).
 A request with no `number`, or a number below 1 or above 2147483647, answers `400 INVALID_QUERY` before the setting below is read.
 The setting `DISPATCH_VERIFICATION` turns the route on: `on` serves it, and while the setting is unset, empty or `off` the route answers `404 FEATURE_OFF` and reads no pull request, check or workflow record.
 Any other value refuses startup.
