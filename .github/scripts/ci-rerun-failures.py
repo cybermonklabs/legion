@@ -8,6 +8,7 @@ can reuse an earlier job's log under a new job ID.
 """
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -29,6 +30,7 @@ TEST_FAILURES = ('FAILED', 'TIMEOUT', 'FLAKY')
 PAGE = 100
 MAX_JOBS = 2000
 MAX_LOG_BYTES = 512 << 20
+LOG_READ_ATTEMPTS = 3
 REDIRECTS = {301, 302, 303, 307, 308}
 
 
@@ -38,6 +40,15 @@ class Unreadable(Exception):
 
 class UnusableTestEvidence(Unreadable):
     pass
+
+
+def read_response(response):
+    data = response.read(MAX_LOG_BYTES + 1)
+    if len(data) > MAX_LOG_BYTES:
+        raise ValueError('the response exceeds the download limit')
+    if getattr(response, 'length', None):
+        raise http.client.IncompleteRead(data, response.length)
+    return data
 
 
 class GitHubClient:
@@ -60,7 +71,7 @@ class GitHubClient:
         request.add_unredirected_header('Authorization', f'Bearer {self.token}')
         try:
             with self.api_open(request, timeout=60) as response:
-                return response.read(MAX_LOG_BYTES)
+                return read_response(response)
         except urllib.error.HTTPError as error:
             location = error.headers.get('Location') if error.headers else None
             if error.code not in REDIRECTS or not location:
@@ -68,7 +79,7 @@ class GitHubClient:
         # The log store takes its own signed address, and must not get the repository token.
         plain = urllib.request.Request(location, headers={'User-Agent': 'legion-ci-rerun-failures'})
         with self.plain_open(plain, timeout=300) as response:
-            return response.read(MAX_LOG_BYTES)
+            return read_response(response)
 
     def json(self, path):
         return json.loads(self.request(path))
@@ -198,7 +209,7 @@ class JobRecord(NamedTuple):
 
 class LogProblem(NamedTuple):
     message: str
-    has_test_evidence: bool
+    stopped_can_continue: bool
 
 
 def completes(previous, record):
@@ -319,6 +330,28 @@ def statuses_now(directories, repository, run, attempt, head):
     return now
 
 
+def log_record(client, job_id, repository, run, attempt):
+    for read in range(1, LOG_READ_ATTEMPTS + 1):
+        try:
+            text = client.log(job_id).decode('utf-8', 'replace')
+        except urllib.error.HTTPError as error:
+            if 500 <= error.code < 600 and read < LOG_READ_ATTEMPTS:
+                continue
+            return LogProblem(str(error), error.code in (404, 410))
+        except (OSError, http.client.HTTPException) as error:
+            # A single log read can spend five minutes of the ten-minute step.
+            cause = getattr(error, 'reason', error)
+            if not isinstance(cause, TimeoutError) and read < LOG_READ_ATTEMPTS:
+                continue
+            return LogProblem(str(error), False)
+        except ValueError as error:
+            return LogProblem(str(error), False)
+        try:
+            return job_failures(text, repository, run, attempt)
+        except (Unreadable, ValueError) as error:
+            return LogProblem(str(error), not isinstance(error, UnusableTestEvidence))
+
+
 def prior_results(repository, run, attempt, client):
     unknown = {earlier: [] for earlier in range(1, attempt)}
     results = {}
@@ -328,7 +361,7 @@ def prior_results(repository, run, attempt, client):
     for earlier in unknown:
         try:
             listed = list_jobs(client, repository, run, earlier)
-        except (Unreadable, OSError, ValueError) as error:
+        except (Unreadable, OSError, http.client.HTTPException, ValueError) as error:
             unknown[earlier].append(f'listing: {error}')
             continue
         for job in listed:
@@ -342,14 +375,10 @@ def prior_results(repository, run, attempt, client):
                 if conclusion is None:
                     continue
                 if job_id not in logs:
-                    try:
-                        logs[job_id] = job_failures(client.log(job_id).decode('utf-8', 'replace'),
-                                                    repository, run, attempt - 1)
-                    except (Unreadable, OSError, ValueError) as error:
-                        logs[job_id] = LogProblem(str(error), isinstance(error, UnusableTestEvidence))
+                    logs[job_id] = log_record(client, job_id, repository, run, attempt - 1)
                 record = logs[job_id]
                 if isinstance(record, LogProblem):
-                    if conclusion == 'cancelled' and not record.has_test_evidence:
+                    if conclusion == 'cancelled' and record.stopped_can_continue:
                         warnings[earlier].append(f'{label}: {record.message}')
                         continue
                     raise Unreadable(record.message)
