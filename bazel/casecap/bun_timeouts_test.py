@@ -899,6 +899,18 @@ class CaseTimeoutTest(TestCase):
         self.assertEqual(done.stdout.split(b"\0")[:-1], [word.encode() for word in words])
         self.assertEqual(command_timeout(words), 5_000)
 
+    def test_a_flag_that_takes_a_value_only_after_equals_leaves_the_next_word_a_timeout(self):
+        """Bun 1.4.4 takes the value of --bail, --changed, --inspect and --parallel only after `=`
+        (probed: `bun test FLAG --timeout=9000 a.test` runs a 6.5 s test to a pass, as
+        `bun test --timeout=9000 a.test` does), so both readers keep the word after one of them as
+        the timeout. The flags are named here, not read from the tables, so a flag moved to
+        VALUE_FLAGS and the script's value list fails this test."""
+        cases = [[flag, "--timeout=9000", "a.test"] for flag in ("--bail", "--changed", "--inspect", "--parallel")]
+        for words, result in zip(cases, self.shell(*cases)):
+            with self.subTest(words=words):
+                self.assertEqual(command_timeout(words), 9_000)
+                self.assertEqual(result, (0, [words[0], "a.test", "--timeout=9000"]))
+
 
 class BunFlagTableTest(TestCase):
     """The flag tables of casecap.bun_timeouts hold each flag of the pinned Bun's `bun test --help`
