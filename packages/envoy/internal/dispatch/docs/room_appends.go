@@ -165,11 +165,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	if err != nil {
 		return 0, err
 	}
-	defer func() {
-		if p.afterAppendRelease != nil {
-			p.afterAppendRelease(room)
-		}
-	}()
+	defer p.persistenceSeams.onAppendRelease(room)
 	stored := int64(-1)
 	defer func() {
 		if stored >= 0 {
@@ -190,9 +186,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	finish := func() {
 		land()
 		if open {
-			if p.beforeAppendRollback != nil {
-				p.beforeAppendRollback(room, conn)
-			}
+			p.persistenceSeams.onAppendRollback(room, conn)
 			rollback := &pgx.Batch{}
 			rollback.Queue(`rollback`)
 			rollbackCtx, cancel := duty.LeaseCall()
@@ -323,9 +317,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 	if err != nil {
 		err = fmt.Errorf("commit document update: %w", err)
-		if p.afterAppendCommitFailed != nil {
-			p.afterAppendCommitFailed(room, err)
-		}
+		p.persistenceSeams.onAppendCommitFailed(room, err)
 		if flush != nil {
 			flush.service.failRoomLocked(room, state, err)
 		}
@@ -339,11 +331,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	if plan.announces {
 		p.countDocumentChange()
 	}
-	if p.afterAppendCommit != nil {
-		for _, version := range run {
-			p.afterAppendCommit(room, version)
-		}
-	}
+	p.persistenceSeams.onAppendCommit(room, run)
 	if flush != nil && slices.Contains(taking[admitted:], flush.caller) {
 		flush.cursor.dropRefused()
 	}

@@ -13,9 +13,9 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Caller: core.CallerRule{Kind: core.CallerExclusionRosterReaderForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:       core.SightUntilPrivateForAPI,
+		Sight:       core.SightPathForAPI,
 		Read:        core.ReadNoHistory,
-		Description: "Read a project's key, name and explicit member emails: its owner, directly listed people, and full members of listed groups. The array is empty when none are listed; public visibility does not add members. Only the read-only broker service configured for that project can read the roster. A restricted member gets 403 RESTRICTED_MEMBER, and every other authenticated caller 403 SERVICE_CALLER_REQUIRED, before any project lookup.",
+		Description: "Read a project's key, name and explicit member emails: its owner, directly listed people, and members of listed groups. The array is empty when none are listed; public visibility does not add members. Only the read-only broker service configured for that project can read the roster, whether or not the project's access list names it. Every other authenticated caller gets the same 404 as for an unknown project if it cannot see the project, and 403 SERVICE_CALLER_REQUIRED if it can.",
 		Handler:     (&Server{Server: s}).getProjectExclusionRoster,
 		Resource:    "exclusion-roster", Kind: core.KindReportForAPI,
 		CacheControl: "no-store",
@@ -41,7 +41,6 @@ const projectExclusionRosterSQL = `
 			union
 			select member.person from project_access listed
 			join access_group_members member on member.group_name = listed.principal
-			join people full_member on full_member.email = member.person and full_member.member_kind = 'full'
 			where listed.project_key = p.key and listed.principal_kind = 'group'
 		) roster order by email collate "C"
 	) from projects p where p.key = $1`

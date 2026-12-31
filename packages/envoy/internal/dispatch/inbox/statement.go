@@ -173,11 +173,6 @@ func rankOf(issue string) string {
 		) rank on true`
 }
 
-func conversationSeen(root, viewer string) string {
-	return `case when ` + access.EveryRowSeen(viewer) + ` then true else exists (
-			select from messages root where root.id = ` + root + ` and ` + access.MessageClause("root", viewer) + ` offset 0) end`
-}
-
 // lazy binds value at the next placeholder the first time its answer is called, so a statement
 // that names it nowhere binds no argument, which PostgreSQL could not type.
 func (b *binder) lazy(value argument) func() string {
@@ -308,9 +303,10 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		` + bindFragment(inboxsql.MyRepliesUnread, login, `''`, `null`) + `
 		  and ` + inboxsql.ThreadVisible("u.project_key", viewer) + `
 	),
+	` + inboxsql.SeenConversations(bindFragment(inboxsql.MyAgentInboxRoots, login, rawID(), `null`), viewer) + `,
 	unread_agents as materialized (
 		` + bindFragment(inboxsql.MyAgentUnreadRoots, login, rawID(), `null`) + `
-		select r.root_id from roots r where ` + conversationSeen("r.root_id", viewer) + `
+		select r.root_id from roots r where ` + inboxsql.ConversationSeen("r.root_id", viewer) + `
 	)`
 		if !st.counting {
 			threadRows := inboxsql.MyRepliesInbox
@@ -335,7 +331,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 				ctes += `,
 	agent_rows as materialized (
 		` + bindFragment(agentRoots+inboxsql.MyAgentRowsSelect, login, rawID(), `null`) + `
-		where ` + conversationSeen("r.root_id", viewer) + `
+		where ` + inboxsql.ConversationSeen("r.root_id", viewer) + `
 	),
 	agent_entries as (
 		select 'agent'::text as kind, a.root_id as id, 'thread'::text as type, a.replied_at as at

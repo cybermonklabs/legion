@@ -106,7 +106,7 @@ func missedRecordReason(err error) string {
 func (s *Server) mayGoUnrecorded(ctx context.Context, q store.Queryer, use store.SessionUse) bool {
 	ctx, cancel := s.Clock().WithTimeout(ctx, sessionUseTimeout)
 	defer cancel()
-	required, err := access.SessionUseRequired(ctx, q, use)
+	required, err := access.SessionUseRequired(ctx, q, use.Session, use.Projects)
 	return err == nil && !required
 }
 
