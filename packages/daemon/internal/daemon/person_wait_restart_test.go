@@ -122,6 +122,32 @@ func (a *askingArchitect) waitless() {
 	}
 }
 
+func (a *askingArchitect) handled(event scratchEvent) {
+	t := a.t
+	t.Helper()
+	ctx := testwait.Context(t)
+	js := workflowJetStream(t, a.r.scratch.natsURL)
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	var newest uint64
+	for _, subject := range []string{dispatchSubject(a.issue, event.Type), dispatchSubject(a.r.cfg.Project+"."+a.issue, event.Type)} {
+		testwait.Eventually(t, fmt.Sprintf("Dispatch event %s to be the newest on %s", event.factID(), subject), func() bool {
+			message, err := stream.GetLastMsgForSubject(ctx, subject)
+			var envelope struct {
+				EventID string `json:"event_id"`
+			}
+			if err != nil || json.Unmarshal(message.Data, &envelope) != nil || envelope.EventID != event.factID() {
+				return false
+			}
+			newest = max(newest, message.Sequence)
+			return true
+		})
+	}
+	dispatchHandled(t, js, a.r.cfg.Project, newest)
+}
+
 func (a *askingArchitect) delivered(source, identity string) string {
 	t := a.t
 	t.Helper()
@@ -157,7 +183,8 @@ func TestAQuestionOpenedBeforeARestartAndAnsweredAfterItQueuesOneTask(t *testing
 	call := a.as(a.owner.session)
 	asked := a.open(call, "Which release should ship after the restart?")
 	opened := r.newestEvent(a.issue, "ask.opened", nil)
-	r.applied(opened)
+	a.handled(opened)
+	a.waitless()
 	id := uuid.NewString()
 	deadline := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
 	if status, raw := call(http.MethodPut, "/api/v2/issues/"+a.issue+"/workflow/waits/"+id, map[string]any{
