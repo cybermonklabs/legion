@@ -3,8 +3,11 @@ package conversations
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
+
+var sessionAnswersWindowRefusal = apicode.Refusal{Condition: apicode.SessionAnswersWindowInvalid, Code: apicode.InvalidQuery}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
@@ -40,6 +43,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				"and its window's from defaults to 72 hours before the clock " +
 				"(sessionAnswersWindow, listSessionAnswersV2).",
 		},
-		Refusals: core.ListRefusals(core.SessionIDMalformedRefusal, core.ActingSessionMismatchRefusal),
+		Refusals:    core.ListRefusals(core.SessionIDMalformedRefusal, core.ActingSessionMismatchRefusal, sessionAnswersWindowRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

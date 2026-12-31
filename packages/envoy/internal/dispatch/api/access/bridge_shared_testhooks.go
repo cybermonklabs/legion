@@ -13,6 +13,24 @@ const AgentStreamWatchIntervalForTest = agentStreamWatchInterval
 
 const AgentTokenPrefixLengthForTest = agentTokenPrefixLength
 
+var BrokerDecisionCallForTest = brokerDecisionCall
+
+var BrokerDismissalCallForTest = brokerDismissalCall
+
+var BrokerGrantsCallForTest = brokerGrantsCall
+
+var BrokerMachineLoginsCallForTest = brokerMachineLoginsCall
+
+var BrokerPendingCallForTest = brokerPendingCall
+
+var BrokerRevokeGrantCallForTest = brokerRevokeGrantCall
+
+var BrokerRevokeMachineLoginCallForTest = brokerRevokeMachineLoginCall
+
+var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
+
+var BrokerSignInsCallForTest = brokerSignInsCall
+
 const DocumentProjectsByIDForTest = documentProjectsByID
 
 var HoldListedProjectForTest = HoldListedProject

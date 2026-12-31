@@ -7,8 +7,6 @@ import (
 
 	"sync"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second
@@ -25,14 +23,8 @@ import (
 // either figure.
 const DefaultCredentialCheck = time.Second
 
-// socketCheckRefusal is the answer to an upgrade whose socket's check ended with ended before
-// the upgrade was admitted: what a request with the same credential is answered where the check
-// judged it, and a fault of the server's where it had no answer in time. A check past its bound
-// or its own broker deadline is errCheckPastBound, which is 500 INTERNAL, not a token refusal.
-// A prompt broker failure keeps its 503 and retry interval; an established socket uses that
-// same cause to reconnect instead (whileCallerResolves).
-func socketCheckRefusal(ended error) error {
-	if refusal, refused := core.BrokerTokenRefusal(ended); refused {
+func (s *Server) SocketCheckRefusal(r *http.Request, ended error) error {
+	if refusal, refused := s.BrokerTokenRefusal(r, ended); refused {
 		return refusal
 	}
 	return ended
@@ -43,7 +35,7 @@ func (s *Server) RefusedBySocketCheck(w http.ResponseWriter, r *http.Request) bo
 	if ended == nil {
 		return false
 	}
-	s.WriteAuthenticationError(w, r, socketCheckRefusal(ended))
+	s.WriteAuthenticationError(w, r, s.SocketCheckRefusal(r, ended))
 	return true
 }
 

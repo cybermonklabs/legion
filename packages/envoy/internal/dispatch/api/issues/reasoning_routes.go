@@ -23,11 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const (
-	codeInvalidPointer            = "INVALID_POINTER"
-	codeVisibilityWiderThanParent = "VISIBILITY_WIDER_THAN_PARENT"
-)
-
 func writtenAuthor(node graphstore.Node) *core.ReasoningAuthor {
 	kind, id, ok := graphstore.AuthorOf(node.MadeBy)
 	if !ok || !graphstore.AddressFits(id) {

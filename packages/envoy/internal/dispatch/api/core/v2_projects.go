@@ -11,6 +11,8 @@ var (
 )
 
 var (
+	SourceInputRefusal = apicode.Refusal{Condition: apicode.SourceInputInvalid, Code: apicode.SourceInput}
+
 	ProjectInputRefusal = apicode.Refusal{Condition: apicode.ProjectInputInvalid, Code: apicode.InvalidProject}
 )
 

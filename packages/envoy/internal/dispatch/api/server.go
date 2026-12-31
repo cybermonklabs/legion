@@ -628,7 +628,8 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.DeliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.Clock()})
 	s.startTestHooks(lifetime)
 	s.OpenAPIV2Handler = s.getOpenAPIV2
-	routes := s.routes()
+	routes, brokerRoutes := s.routesWithBrokerReplays()
+	s.BrokerRoutes = brokerRoutes
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
 	s.DeploysRefusal = deploysOnlyRefusal(routes)
 	s.ApproveRefusal = approveOnlyRefusalFor(routes)

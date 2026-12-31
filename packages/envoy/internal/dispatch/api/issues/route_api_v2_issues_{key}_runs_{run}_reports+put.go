@@ -38,8 +38,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		NoWriteRecipients:   true,
 		AuthorizeRequestKey: (&Server{Server: s}).authorizeRunReportKey,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal,
-			core.RunReportInputRefusal, core.RunReportForbiddenRefusal, core.RunReportMissingRefusal, core.RunReportConflictRefusal,
+			core.RunReportInputRefusal, core.RunReportForbiddenRefusal, runReportNoSessionRefusal, core.RunReportMissingRefusal, core.RunReportConflictRefusal,
+			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable},
 			core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

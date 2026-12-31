@@ -110,7 +110,7 @@ func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter 
 }
 
 func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanout {
-	return &core.TestHookFanout{Server: f.Server.Server, Waiting: f.Waiting}
+	return &core.TestHookFanout{Lifetime: f.Lifetime, Partial: f.Partial, Server: f.Server.Server, Waiting: f.Waiting}
 }
 
 var OpenAPIDocumentForForTest = openAPIDocumentFor
@@ -183,7 +183,15 @@ var ServerIssueEventBasisForTest = func(apiMoveServer *server, arg0 apiMoveConte
 
 var ServerJudgeSightForTest = (*server).judgeSight
 
+var ServerKeptRoleHolderForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string) (conversations.KeptRoleReplier, error) {
+	return (&conversations.Server{Server: apiMoveServer.Server}).KeptRoleHolder(arg0, arg1)
+}
+
 var ServerKeyLeaseForTest = (*server).keyLease
+
+var ServerLookUpRoleHolderReplyForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string, arg2 *string, arg3 model.Actor, arg4 string) (conversations.RoleHolderReply, error) {
+	return (&conversations.Server{Server: apiMoveServer.Server}).LookUpRoleHolderReply(arg0, arg1, arg2, arg3, arg4)
+}
 
 var ServerModelAidRecordForTest = (*server).ModelAidRecord
 
@@ -205,6 +213,10 @@ var ServerRefuseStatusChangeKeyForTest = func(apiMoveServer *server, arg0 apiMov
 
 var ServerRefusesSessionOtherThanProvedForTest = (*server).refusesSessionOtherThanProved
 
+var ServerRequireCIAbsenceForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiissues.ResolvedCheck, arg2 apiMoveCore.CheckStateSubject) error {
+	return (&apiissues.Server{Server: apiMoveServer.Server}).RequireCIAbsence(arg0, arg1, arg2)
+}
+
 var ServerResolveIDPrefixesForTest = (*server).resolveIDPrefixes
 
 var ServerResolverOfForTest = (*server).resolverOf
@@ -225,11 +237,17 @@ func ServerSignInRequiredFuncForTest(v *server) func(r *http.Request) (string, b
 	return v.SignInRequired
 }
 
+var ServerSocketCheckRefusalForTest = func(apiMoveServer *server, arg0 *apiMoveHttp.Request, arg1 error) error {
+	return (&apiaccess.Server{Server: apiMoveServer.Server}).SocketCheckRefusal(arg0, arg1)
+}
+
 var ServerStatusChangeKeyedRouteForTest = func(apiMoveServer *server) apiMoveCore.KeyedRoute {
 	return (&apiissues.Server{Server: apiMoveServer.Server}).StatusChangeKeyedRoute()
 }
 
 func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
+
+var ServerVerifyRefusalForTest = (*server).VerifyRefusal
 
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
 
@@ -238,6 +256,8 @@ var ServerWithinProjectScopeForTest = (*server).withinProjectScope
 var ServerWithinReviewLimitForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveTime.Duration, arg2 func(apiMoveContext.Context) error) error {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).WithinReviewLimit(arg0, arg1, arg2)
 }
+
+var ServerWriteAuthenticationErrorForTest = (*server).WriteAuthenticationError
 
 var ServerWriteBrokerLookupErrorForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request, arg2 error) {
 	(&apiaccess.Server{Server: apiMoveServer.Server}).WriteBrokerLookupError(arg0, arg1, arg2)
@@ -265,8 +285,10 @@ const SuggestionPageStatementTimeoutForTest = suggestionPageStatementTimeout
 type TaggingWriterForTest = taggingWriter
 
 type TestHookFanoutFieldsForTest struct {
-	Server  *server
-	Waiting map[string]*core.TestHookWait
+	Lifetime context.Context
+	Partial  map[string]*core.TestHookParts
+	Server   *server
+	Waiting  map[string]*core.TestHookWait
 }
 
 var TestHookRoutesForTest = testHookRoutes

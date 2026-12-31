@@ -26,8 +26,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"block is in its spec, oldest first, each as GET /api/v2/asks answers it. 404 ISSUE_NOT_FOUND.",
 		Handler:  (&server{Server: s}).listIssueDecisionsV2,
 		Resource: "decisions", Kind: core.KindCollectionForAPI, Key: "{block_id}",
-		Query:    apiissues.IssueDecisionsV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueDecisionsV2{}},
-		Refusals: core.DocumentRefusals(core.ListRefusals(core.IssueMissingRefusal)...),
+		Query:       apiissues.IssueDecisionsV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueDecisionsV2{}},
+		Refusals:    core.DocumentRefusals(core.ListRefusals(core.IssueMissingRefusal)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

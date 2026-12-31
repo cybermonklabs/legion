@@ -3,6 +3,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"sync/atomic"
 
@@ -30,10 +31,16 @@ var MountedPolicyForTest = mountedPolicy
 
 var RegisterAuthSecondsForTest = registerAuthSeconds
 
+var ReplayedBrokerBodyForTest = replayedBrokerBody
+
 var RouteFactsOfForTest = routeFactsOf
 
 func ServerAuthSecondsForTest(v *server) **metrics.Histogram { return &v.AuthSeconds }
 func ServerBetweenPersonPageReadsForTest(v *server) *func()  { return &v.BetweenPersonPageReads }
+
+var ServerBrokerReplayForTest = (*server).brokerReplay
+
+func ServerBrokerRoutesForTest(v *server) *map[string]bool { return &v.BrokerRoutes }
 
 var ServerChangeIssueStatusForTest = func(apiMoveServer *server, arg0 http.ResponseWriter, arg1 *http.Request) {
 	(&apiissues.Server{Server: apiMoveServer.Server}).ChangeIssueStatus(arg0, arg1)
@@ -60,6 +67,14 @@ func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
 	return &v.LiveChecksAwaitingUpgrade
 }
 
+var ServerMountBrokerReplaysForTest = (*server).mountBrokerReplays
+
+var ServerRelayBrokerRefusalV2ForTest = (*server).RelayBrokerRefusalV2
+
+var ServerRelayBrokerResponseForTest = func(apiMoveServer *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 json.RawMessage, arg3 error) {
+	(&apiaccess.Server{Server: apiMoveServer.Server}).RelayBrokerResponse(arg0, arg1, arg2, arg3)
+}
+
 func ServerSearchLogKeyForTest(v *server) []byte { return v.SearchLogKey }
 
 var ServerRecheckBrokerWriterForTest = func(apiMoveServer *server, arg0 *http.Request, arg1 core.Queryer, arg2 apiMoveModel.Actor) error {
@@ -69,6 +84,8 @@ var ServerRecheckBrokerWriterForTest = func(apiMoveServer *server, arg0 *http.Re
 var ServerSignInLoginForTest = (*server).SignInLogin
 
 var ServerWhileCallerResolvesForTest = (*server).whileCallerResolves
+
+var ServerWriteBrokerUnansweredForTest = (*server).WriteBrokerUnanswered
 
 var ServerWriteMeInboxForTest = func(apiMoveServer *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 apiinbox.MeInbox) {
 	(&apiinbox.Server{Server: apiMoveServer.Server}).WriteMeInbox(arg0, arg1, arg2)
@@ -83,3 +100,5 @@ var SightClassRefusalsForTest = sightClassRefusals
 const SightUnsetForTest = sightUnset
 
 const StoredFilePickerUploadForTest = storedFilePickerUpload
+
+const StoredOwnRefusalForTest = storedOwnRefusal

@@ -63,7 +63,7 @@ func (s *Server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if _, err := s.checkSourceAccess(r.Context(), owner, name, branch); err != nil {
+	if _, err := s.CheckSourceAccess(r.Context(), owner, name, branch); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

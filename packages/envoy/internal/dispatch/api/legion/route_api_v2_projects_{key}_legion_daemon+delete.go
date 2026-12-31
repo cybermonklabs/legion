@@ -2,7 +2,9 @@ package legion
 
 import (
 	"net/http"
+	"slices"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -16,9 +18,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
 		Handler:     (&Server{Server: s}).DeleteLegionSetting,
 		GoingExempt: core.GoingWriteNoToolYet,
-		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
-		Shape:       core.RouteShape{Status: http.StatusNoContent},
-		Scope:       core.ScopeDeploymentForAPI,
-		OfINFRA979:  true,
+		Refusals: slices.Concat(core.HandlerJSONBodyRefusals, []apicode.Refusal{
+			pathProjectMalformedRefusal, core.ProjectMissingRefusal, legionDaemonUnsetRefusal, bearerNamesNoSessionRefusal,
+		}),
+		Body:       core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
+		Shape:      core.RouteShape{Status: http.StatusNoContent},
+		Scope:      core.ScopeDeploymentForAPI,
+		OfINFRA979: true,
 	}
 })

@@ -557,6 +557,8 @@ var ServerSettleRelayIntentForTest = func(apiMoveServer *server, arg0 apiMoveCon
 	return (&conversations.Server{Server: apiMoveServer.Server}).SettleRelayIntent(arg0, arg1, arg2, arg3, arg4)
 }
 
+var ServerSettleRequestKeyForTest = (*server).settleRequestKey
+
 func ServerSlotWaitForTest(v *server) *time.Duration { return &v.SlotWait }
 
 func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.SocketAccess }
@@ -597,6 +599,8 @@ var ServerWriteNeedsASignedInPersonForTest = (*server).writeNeedsASignedInPerson
 
 var StepAnswerOfForTest = stepAnswerOf
 
+const StoredProblemRepresentationForTest = storedProblemRepresentation
+
 const SuggestionOutcomePageForTest = suggestionOutcomePage
 
 var SuggestionOutcomeScheduleForTest = suggestionOutcomeSchedule
@@ -634,6 +638,8 @@ var V1RouteForTest = func(apiMoveServer *server, arg0 apiMoveCore.RouteDecl) api
 var WithAPIVersionForTest = withAPIVersion
 
 var WithDecodedV2ForTest = withDecodedV2
+
+var WithMountForTest = withMount
 
 var WithMountedRouteForTest = withMountedRoute
 

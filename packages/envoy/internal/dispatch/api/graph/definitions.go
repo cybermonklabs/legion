@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -99,7 +100,7 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	writer, question := "", ""
 	if len(held) > 0 && s.SideQuestionSession(ctx, where.Subject.Writer) {
 		if question, err = reviewer.DefineQuestion(s.AskAddress(ctx, *where.AskID), where.Subject.Text.Kind, oneLineWords(held)); err != nil {
-			slog.Warn("dispatch: write a definition's side question", "ask", *where.AskID, "error", err)
+			slog.Warn("dispatch: write a definition's side question", append([]any{"ask", *where.AskID}, apirefusal.LogFields(err)...)...)
 			question = ""
 		} else {
 			writer = where.Subject.Writer

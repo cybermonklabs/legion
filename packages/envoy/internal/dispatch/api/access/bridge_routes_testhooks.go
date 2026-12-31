@@ -7,24 +7,6 @@ package access
 
 const AsOfCallerRowForTest = AsOfCallerRow
 
-var BrokerDecisionCallForTest = brokerDecisionCall
-
-var BrokerDismissalCallForTest = brokerDismissalCall
-
-var BrokerGrantsCallForTest = brokerGrantsCall
-
-var BrokerMachineLoginsCallForTest = brokerMachineLoginsCall
-
-var BrokerPendingCallForTest = brokerPendingCall
-
-var BrokerRevokeGrantCallForTest = brokerRevokeGrantCall
-
-var BrokerRevokeMachineLoginCallForTest = brokerRevokeMachineLoginCall
-
-var BrokerRevokeSignInCallForTest = brokerRevokeSignInCall
-
-var BrokerSignInsCallForTest = brokerSignInsCall
-
 var EventLogRecordVisibilityForTest = eventLogRecordVisibility
 
 var MarkPathIDHiddenForTest = markPathIDHidden

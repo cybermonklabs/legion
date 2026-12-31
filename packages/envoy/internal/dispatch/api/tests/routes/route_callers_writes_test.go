@@ -454,6 +454,7 @@ func callerWrites() map[string]callerRequest {
 	pauseOn("DELETE /api/v1/artifacts/{id}/_test/compaction-pauses/{point}", "after-fold", true)
 	onDocument("POST /api/v1/artifacts/{id}/_test/compactions", map[string]any{})
 	onDocument("POST /api/v1/artifacts/{id}/_test/delete-mark", map[string]any{"action": "clear"})
+	plain("PUT /api/v1/artifacts/_test/create-staged", map[string]any{"on": false})
 	plain("PUT /api/v1/artifacts/_test/safe-delete", map[string]any{})
 	plain("PUT /api/v1/artifacts/_test/room-faults", map[string]any{})
 	hook("POST /api/v1/issues/{key}/_test/events", func(t *testing.T, tour *testserver.RouteTour, pattern string) callerSend {

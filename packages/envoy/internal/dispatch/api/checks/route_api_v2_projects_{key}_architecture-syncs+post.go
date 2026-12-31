@@ -33,7 +33,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: ArchitectureSyncV2Input{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[model.ArchitectureSource]{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, sourceInputRefusal,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.SourceInputRefusal,
 			architectureSourceMissingRefusal, projectHasNoSourceRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

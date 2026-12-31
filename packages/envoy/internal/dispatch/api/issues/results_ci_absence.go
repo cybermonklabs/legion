@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -27,7 +29,7 @@ func (s *Server) resolveResultCommit(ctx context.Context, check ResolvedCheck, c
 	if err != nil {
 		return resolution, err
 	}
-	if err := s.requireCIAbsence(ctx, check, tested); err != nil {
+	if err := s.RequireCIAbsence(ctx, check, tested); err != nil {
 		return resolution, err
 	}
 	if err := RefuseSupersededCIResult(ctx, s.Deps.Store.Pool, check, tested.Repo, sha); err != nil {
@@ -68,7 +70,7 @@ func (s *Server) ResultCISubject(ctx context.Context, q core.Queryer, check Reso
 	return *tested, nil
 }
 
-func (s *Server) requireCIAbsence(ctx context.Context, check ResolvedCheck, tested core.CheckStateSubject) error {
+func (s *Server) RequireCIAbsence(ctx context.Context, check ResolvedCheck, tested core.CheckStateSubject) error {
 	event, err := s.Deps.EventCIServing(ctx, s.Deps.Store.Pool)
 	if err != nil {
 		return err
@@ -85,7 +87,9 @@ func (s *Server) RequireEventCIAbsence(ctx context.Context, q core.Queryer, chec
 	name, sha := check.Attributes.CICheck, tested.Head
 	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
 	if readErr != nil {
-		return refused(core.CiRecordUnreadDetail(tested.Repo, sha, readErr))
+		s.Log().Warn("dispatch: read the CI record for an absent-job result",
+			append([]any{"code", apicode.CheckProvedByCI.Name(), "operation", core.RouteName(ctx), "repo", tested.Repo, "sha", sha}, apirefusal.LogFields(readErr)...)...)
+		return refused(fmt.Sprintf("Dispatch could not read its CI record of %s at %s", tested.Repo, sha))
 	}
 	maps, err := cichecks.ReadHeads(ctx, q, []string{refs.RepoKey(tested.Repo)})
 	if err != nil {
@@ -107,6 +111,11 @@ func (s *Server) RequireEventCIAbsence(ctx context.Context, q core.Queryer, chec
 func (s *Server) RequireListenerCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested core.CheckStateSubject, bucket core.HeadCIRecords) error {
 	name := check.Attributes.CICheck
 	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
+	if bucket.ReadErr != nil {
+		s.Log().Warn("dispatch: read the listener's CI record for an absent-job result",
+			append([]any{"code", apicode.CheckProvedByCI.Name(), "operation", core.RouteName(ctx), "repo", tested.Repo, "sha", tested.Head}, apirefusal.LogFields(bucket.ReadErr)...)...)
+		return refused(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s", tested.Repo, tested.Head))
+	}
 	if cichecks.IsWholeSuiteJob(name) {
 		if bucket.Problem != "" {
 			return refused(bucket.Problem)
