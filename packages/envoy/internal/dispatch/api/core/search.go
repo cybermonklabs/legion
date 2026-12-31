@@ -1980,7 +1980,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	ranksFirst := parameters.Versions != nil && parameters.ranksFirstAtACut()
 	if ranksFirst {
 		kinds, until := parameters.Kinds, deadline
-		if queue == nil {
+		if queue == nil || ranksFirst {
 			left := func() time.Duration { return cmp.Or(s.MeaningStatementBound, until.Sub(boundClock.Now())) }
 			if shared, err = s.shareSearchReads(ctx, apart, tx, parameters, embedding, identity, left); err != nil {
 				return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
