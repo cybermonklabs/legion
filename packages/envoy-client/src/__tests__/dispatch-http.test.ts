@@ -2338,16 +2338,22 @@ test.each([
   expect(asked.map((read) => read.split(" ").at(-1))).toEqual(["0", "199", "0", "199"]);
 });
 
-test("a list that changes during every reading is refused, not answered short", async () => {
-  const { asked, client } = servedInPages(
-    Array.from({ length: 6 }, (_, index) => listedRows(202 + index))
-  );
+test.each([
+  ["handoffs", (client: DispatchClient) => client.listHandoffs("DSP-1")],
+  ["subscribers", (client: DispatchClient) => client.listIssueSubscribers("DSP-1")],
+])(
+  "a list of %s that changes during every reading is refused, not answered short",
+  async (list, read) => {
+    const { asked, client } = servedInPages(
+      Array.from({ length: 6 }, (_, index) => listedRows(202 + index))
+    );
 
-  await expect(client.listHandoffs("DSP-1")).rejects.toThrow(
-    "The list /api/v2/issues/DSP-1/handoffs changed during each of 3 readings"
-  );
-  expect(asked).toHaveLength(6);
-});
+    await expect(read(client)).rejects.toThrow(
+      `The list /api/v2/issues/DSP-1/${list} changed during each of 3 readings`
+    );
+    expect(asked).toHaveLength(6);
+  }
+);
 
 // If this test fails because it is brittle, delete it.
 test("syncArchitectureSource refuses a repository with an empty owner or name without a request", async () => {

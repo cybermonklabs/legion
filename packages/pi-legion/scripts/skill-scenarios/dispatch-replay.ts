@@ -17,6 +17,7 @@ import { parseInstant } from "./production-dispatch";
 import { isJson } from "./replay-values";
 import type { ReplayWrites } from "./replay-writes";
 import {
+  jsonPage,
   jsonRead,
   notCapturedAnswer,
   recordedWriteRefusal,
@@ -186,11 +187,11 @@ function ownSessionRead(
   return jsonRead(body);
 }
 
-function servedByTheRun(
-  replay: DispatchReplay,
-  asked: URL,
-  now: bigint
-): (ServedRead & { marks: Pick<DispatchReadLine, "from" | "approvalPaths"> }) | undefined {
+type MarkedRead = ServedRead & {
+  marks?: Pick<DispatchReadLine, "from" | "approvalPaths">;
+};
+
+function servedByTheRun(replay: DispatchReplay, asked: URL, now: bigint): MarkedRead | undefined {
   const memory = replay.writes?.memory;
   const written = memory?.read(asked.pathname, asked.searchParams);
   if (written !== undefined && memory !== undefined) {
@@ -210,6 +211,33 @@ function servedByTheRun(
     if (own !== undefined) return { ...own, marks: { from: "session" } };
   }
   return undefined;
+}
+
+const HANDOFF_READ = /^\/api\/v2\/(?:issues\/[^/]+\/handoffs|handoffs\/[^/]+)$/;
+
+function capturedHandoffPath(asked: URL): string | undefined {
+  return HANDOFF_READ.test(asked.pathname)
+    ? asked.pathname.replace("/api/v2/", "/api/v1/")
+    : undefined;
+}
+
+function capturedHandoffRead(read: CapturedRead | undefined, asked: URL): MarkedRead | undefined {
+  if (read === undefined || !("body" in read)) return undefined;
+  const { status, contentType, body } = read;
+  const query = asked.searchParams;
+  const listed = asked.pathname.endsWith("/handoffs");
+  const known = listed ? ["limit", "offset", "phase"] : [];
+  if ([...query.keys()].some((name) => !known.includes(name))) return undefined;
+  if (!listed || status !== 200) return { status, contentType, body };
+  const rows = z
+    .array(z.looseObject({ phase: z.string() }))
+    .nullable()
+    .parse(parsedJson(body));
+  const phase = query.get("phase");
+  return jsonPage(
+    (rows ?? []).filter((row) => phase === null || row.phase === phase),
+    query
+  );
 }
 
 const REFERENCED_BY_COUNT = "referenced_by_count";
@@ -292,13 +320,14 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
           ? uncountedIssue(capturedRoute, body)
           : body;
       const asked = new URL(capturedRoute, request.url);
+      const handoffPath = capturedHandoffPath(asked);
       const served =
         atCut || asOf.values.length === 0
-          ? servedByTheRun(
+          ? (servedByTheRun(
               replay,
               asked,
               atCut ? cut : cut + BigInt(Math.round((performance.now() - started) * 1e6))
-            )
+            ) ?? capturedHandoffRead(byPath.get(handoffPath ?? ""), asked))
           : undefined;
       if (served !== undefined) {
         if (served.uncaptured === true) {
@@ -318,7 +347,7 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       }
       const answer = byPath.get(capturedRoute);
       if (!answer) {
-        const withheld = replay.withheld.includes(capturedRoute);
+        const withheld = replay.withheld.includes(handoffPath ?? capturedRoute);
         await recordRead(404, false, withheld ? { withheld } : {});
         return notCapturedAnswer("dispatch", "for this route");
       }

@@ -593,18 +593,18 @@ const LIST_PAGE = 200;
 
 const LIST_READINGS = 3;
 
-const PROJECT_DOCUMENT_PAGE = 200;
-
-const PROJECT_DOCUMENT_PAGES_AT_ONCE = 4;
-
-const PROJECT_DOCUMENT_READINGS = 3;
-
 function listMoved(path: readonly string[]): Error {
   return new Error(
     `The list /${path.join("/")} changed during each of ${LIST_READINGS} readings, ` +
       "so this command did not read all of it. Run the command again."
   );
 }
+
+const PROJECT_DOCUMENT_PAGE = 200;
+
+const PROJECT_DOCUMENT_PAGES_AT_ONCE = 4;
+
+const PROJECT_DOCUMENT_READINGS = 3;
 
 export class ProjectDocumentsMovedError extends Error {
   override readonly name = "ProjectDocumentsMovedError";

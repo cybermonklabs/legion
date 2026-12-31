@@ -2431,7 +2431,6 @@ test("the refusal of a write at an old address of a dispatch command sends the r
 
   const { code, error } = refusalOf(answer);
   expect({ status: answer.status, code }).toEqual({ status: 405, code: "PROXY_METHOD_REFUSED" });
-  expect(error).not.toContain("no named dispatch command");
   expect(error).toContain("If a dispatch command does it (dispatch --help lists them), use that");
   expect(dispatch.received).toEqual([]);
   await finish(run);

@@ -18,7 +18,6 @@ import {
 import type { AnsweredWorld } from "./replay-memory";
 import { ReplayWrites } from "./replay-writes";
 import { PLAN_PARSER_CASES } from "./scored-run-fixtures";
-import { jsonRead } from "./stand-in-answers";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
 const parser = repositoryParser();
@@ -361,29 +360,76 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
   ]);
 });
 
-test("a captured handoff read answers at the address dispatch handoff-read asks", () => {
-  const rows = [3, 2, 1].map((version) => ({ id: `handoff-${version}`, version }));
-  const body = { ...rows[2], body: "The captured handoff." };
-  const { memory } = replay(
-    [
+test.each([
+  ["whose writes are answered", true],
+  ["whose writes are not answered", false],
+])(
+  "a case %s answers a captured handoff read at the address dispatch handoff-read asks",
+  async (_, answered) => {
+    const rows = ["review", "plan", "plan"].map((phase, index) => ({
+      id: `handoff-${3 - index}`,
+      phase,
+      version: 3 - index,
+    }));
+    const body = { ...rows[2], body: "The captured handoff." };
+    const refusal = { error: "no such issue", code: "NOT_FOUND" };
+    const reads = [
       capturedAnswer("/api/v1/issues/DEMO-21/handoffs", rows),
       capturedAnswer("/api/v1/handoffs/handoff-1", body),
+      capturedAnswer("/api/v1/issues/DEMO-22/handoffs", null),
+      { ...capturedAnswer("/api/v1/issues/DEMO-23/handoffs", refusal), status: 404 },
       embeddedSchema,
-    ],
-    { at }
-  );
-  const read = (path: string) => {
-    const url = new URL(path, "http://127.0.0.1");
-    return memory.read(url.pathname, url.searchParams);
-  };
-
-  expect(read("/api/v2/issues/DEMO-21/handoffs?limit=2&offset=1")).toEqual(
-    jsonRead({ items: rows.slice(1), total: 3, limit: 2, offset: 1 })
-  );
-  expect(read("/api/v2/handoffs/handoff-1")).toEqual(jsonRead(body));
-  expect(read("/api/v2/issues/DEMO-22/handoffs")).toBeUndefined();
-  expect(read("/api/v2/handoffs/handoff-9")).toBeUndefined();
-});
+    ];
+    const directory = fresh();
+    const server = await dispatchReplayStandIn(directory, {
+      issueReadCounts: true,
+      reads,
+      withheld: ["/api/v1/issues/DEMO-24/handoffs"],
+      at,
+      session: "ses-owner",
+      ...(answered ? { writes: replay(reads, { at }) } : {}),
+      onFault: unexpectedFault,
+    });
+    const read = async (path: string) => {
+      const answer = await fetch(new URL(path, server.url));
+      return [answer.status, await answer.json()];
+    };
+    try {
+      expect(await read("/api/v2/issues/DEMO-21/handoffs?limit=2&offset=1")).toEqual([
+        200,
+        { items: rows.slice(1), total: 3, limit: 2, offset: 1 },
+      ]);
+      expect(await read("/api/v2/issues/DEMO-21/handoffs?phase=plan&limit=1")).toEqual([
+        200,
+        { items: [rows[1]], total: 2, limit: 1, offset: 0 },
+      ]);
+      expect(await read("/api/v2/issues/DEMO-22/handoffs")).toEqual([
+        200,
+        { items: [], total: 0, limit: 50, offset: 0 },
+      ]);
+      expect(await read("/api/v2/handoffs/handoff-1")).toEqual([200, body]);
+      expect(await read("/api/v2/issues/DEMO-23/handoffs?limit=200&offset=0")).toEqual([
+        404,
+        refusal,
+      ]);
+      for (const path of [
+        "/api/v2/issues/DEMO-24/handoffs",
+        "/api/v2/handoffs/handoff-9",
+        "/api/v2/issues/DEMO-21/handoffs?sort=version",
+      ]) {
+        expect(await read(path)).toMatchObject([404, { code: "REBUILD_NOT_CAPTURED" }]);
+      }
+    } finally {
+      await server.stop(true);
+    }
+    const lines = readFileSync(join(directory, "dispatch-reads.jsonl"), "utf8").trim().split("\n");
+    expect(lines.map((line) => JSON.parse(line)).filter((line) => !line.captured)).toMatchObject([
+      { path: "/api/v2/issues/DEMO-24/handoffs", withheld: true },
+      { path: "/api/v2/handoffs/handoff-9" },
+      { path: "/api/v2/issues/DEMO-21/handoffs?sort=version" },
+    ]);
+  }
+);
 
 test("stored upload lines keep each document's canonical plan tasks for scoring", async () => {
   const directory = fresh();

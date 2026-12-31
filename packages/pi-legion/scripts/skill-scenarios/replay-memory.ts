@@ -33,7 +33,7 @@ import { parsedJson } from "./json-text";
 import type { CapturedRead } from "./owner-cases-contracts";
 import { type CapturedParse, parsedText, ReplayDocumentReads } from "./replay-document-reads";
 import { hex, isJson, type Json, text, tokenOf } from "./replay-values";
-import { jsonRead, type ServedRead } from "./stand-in-answers";
+import { jsonPage, jsonRead, type ServedRead } from "./stand-in-answers";
 import { NotCaptured } from "./write-route";
 
 export type AnsweredWorld = {
@@ -625,7 +625,10 @@ export class RunMemory {
     if (segments === undefined) return undefined;
     const [api, version, kind, id, sub, name, part, ...rest] = segments;
     if (api !== "api" || id === undefined || rest.length > 0) return undefined;
-    if (version === "v2" && name === undefined) return this.#handoffReadV2(kind, id, sub, query);
+    if (version === "v2") {
+      const filed = kind === "issues" && this.#issues.get(id)?.filed !== undefined;
+      return filed && sub === "handoffs" && name === undefined ? jsonPage([], query) : undefined;
+    }
     if (version !== "v1") return undefined;
     if (kind === "issues") {
       const state = this.#issues.get(id);
@@ -711,30 +714,6 @@ export class RunMemory {
       });
     }
     return undefined;
-  }
-
-  #handoffReadV2(
-    kind: string | undefined,
-    id: string,
-    sub: string | undefined,
-    query: URLSearchParams
-  ): ServedRead | undefined {
-    if (kind === "handoffs" && sub === undefined) {
-      const handoff = this.#captured(`/api/v1/handoffs/${id}`);
-      return handoff === undefined ? undefined : jsonRead(handoff);
-    }
-    if (kind !== "issues" || sub !== "handoffs") return undefined;
-    const filed = this.#issues.get(id)?.filed !== undefined;
-    const rows = filed ? [] : this.#captured(`/api/v1/issues/${id}/handoffs`);
-    if (!Array.isArray(rows)) return undefined;
-    const limit = Number(query.get("limit") ?? 50);
-    const offset = Number(query.get("offset") ?? 0);
-    return jsonRead({
-      items: rows.slice(offset, offset + limit),
-      total: rows.length,
-      limit,
-      offset,
-    });
   }
 
   #anchorPosition(comment: Json): AnchorPosition {

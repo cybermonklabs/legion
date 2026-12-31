@@ -237,6 +237,7 @@ describe("dispatch followers --issue", () => {
       session_id: "ses-leaving",
       live: false,
       state: "stopped",
+      last_seen: subscriber.last_seen - 60_000,
       unsubscribe_requested: true,
     };
     const dispatch = fakeDispatchFetch({
