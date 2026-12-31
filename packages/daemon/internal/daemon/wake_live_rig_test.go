@@ -245,10 +245,12 @@ func (r *pacingLive) makeDue(row int64) {
 
 func (r *pacingLive) waitingNow() map[pacingKey]api.WakeWaiting {
 	r.t.Helper()
+	started := time.Now()
 	waiting := map[pacingKey]api.WakeWaiting{}
 	for _, wake := range r.d.state().WakesWaiting {
 		waiting[pacingKey{claim: wake.Claim, kind: wake.Kind}] = wake
 	}
+	r.t.Logf("wake state snapshot: waiting=%d wall=%s", len(waiting), time.Since(started))
 	return waiting
 }
 
@@ -345,7 +347,9 @@ func (r *pacingLive) burstOut(w *pacingWake) *pacingTurn {
 func (r *pacingLive) turnOut() *pacingTurn {
 	t := r.t
 	t.Helper()
+	started := time.Now()
 	before := r.waitingNow()
+	beforeRead := time.Now()
 	if diff := r.differs(before); diff != "" {
 		t.Fatalf("before turn %d, %s", r.turn+1, diff)
 	}
@@ -355,6 +359,7 @@ func (r *pacingLive) turnOut() *pacingTurn {
 	at := r.origin.Add(time.Duration(r.turn) * testWakeInterval)
 	released := time.Now()
 	r.clock.advanceTo(at)
+	advanced := time.Now()
 	key := testwait.Until(t, fmt.Sprintf("turn %d, at %s, to let exactly one waiting wake out", r.turn, at.Format(time.RFC3339Nano)),
 		func() (pacingKey, bool) {
 			now := r.waitingNow()
@@ -377,11 +382,16 @@ func (r *pacingLive) turnOut() *pacingTurn {
 			}
 			return gone[0], true
 		})
+	observed := time.Now()
 	w := r.wakes[key]
 	turn := &pacingTurn{index: r.turn, at: at, wake: w, queue: w.queue, wantQueue: queue,
 		first: first, second: second, run: r.run, released: released}
 	r.letOut(turn)
+	releasedWake := time.Now()
 	r.lineOf(turn)
+	t.Logf("wake state turn: turn=%d before=%s clock=%s poll=%s release=%s line=%s",
+		r.turn, beforeRead.Sub(started), advanced.Sub(released), observed.Sub(advanced),
+		releasedWake.Sub(observed), time.Since(releasedWake))
 	return turn
 }
 
