@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const (
@@ -647,7 +648,22 @@ func (r *commandArchitect) personStartsAgain() {
 
 func TestAStartOfNewsLiftsNoStop(t *testing.T) {
 	t.Parallel()
-	for name, whileItRuns := range map[string]bool{"the stop was written before the start": false, "the stop comes while the start runs": true} {
+	for name, stops := range map[string]func(*testing.T, *commandArchitect){
+		"the stop was written before the start": func(_ *testing.T, r *commandArchitect) { r.personStops() },
+		"the stop comes before the start is recorded": func(_ *testing.T, r *commandArchitect) {
+			r.runner.beforeStartRecord = func(context.Context, record.OutboxRow) { r.personStops() }
+		},
+		"the stop cuts the recorded start short": func(t *testing.T, r *commandArchitect) {
+			if err := r.architect().Handle(r.ctx, supervise.RequestEnd{Claim: r.token, Reason: "its turn is over"}); err != nil {
+				t.Fatalf("end the session of the architect: %v", err)
+			}
+			testwait.Returns(t, "the machine's decisions in flight to end", r.architect().Wait)
+			r.runner.acts = outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				r.personStops()
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + heldTaskRoot}, nil
+			}}
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newCommandArchitect(t)
@@ -655,11 +671,7 @@ func TestAStartOfNewsLiftsNoStop(t *testing.T) {
 			r.takeTheImplementersTask()
 			r.startTheImplementersProcess()
 			r.changeTheDesign()
-			if whileItRuns {
-				r.runner.beforeStartRecord = func(context.Context, record.OutboxRow) { r.personStops() }
-			} else {
-				r.personStops()
-			}
+			stops(t, r)
 			id := r.architectStart(record.SuperviseRequest{News: true})
 			r.run(id)
 			r.runner.beforeStartRecord = nil
