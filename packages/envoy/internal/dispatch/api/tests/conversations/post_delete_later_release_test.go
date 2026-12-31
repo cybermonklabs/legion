@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/conversationstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,7 +38,7 @@ func TestADeleteSettlesOnlyThisBuildsPendingAttempts(t *testing.T) {
 	ctx := context.Background()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := testserver.CreateTestIssue(t, handler, "DELPAIR", "Deletes beside a later release")
-	s1, cause := "s1", endedByThePostsDelete
+	s1, cause := "s1", conversationstest.EndedByThePostsDelete
 
 	t.Run("comment", func(t *testing.T) {
 		comment := testserver.SweepRig{T: t, Database: database}.MirroredPendingPair(issue)

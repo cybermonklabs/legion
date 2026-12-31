@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/conversationstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -26,7 +27,7 @@ import (
 // which the test moves to the window's end once the stand-in holds the lookup. The relay is what
 // makes that lookup, after the write, and tries it again until the day it gives a transport
 // failure runs out, so the attempt is read once the test has run those tries out
-// (relayOutOfItsRetriesOn, dispatch://INFRA-7343).
+// (conversationstest.RelayOutOfItsRetriesOn, dispatch://INFRA-7343).
 func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 	t.Parallel()
 	held := make(chan struct{})
@@ -63,7 +64,7 @@ func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 		t.Fatalf("create targeted message: status=%d body=%s", created.Code, created.Body.String())
 	}
 	message := apitest.DecodeBody[model.Message](t, created)
-	relayOutOfItsRetriesOn(t, database, clock, &calls, message.ID)
+	conversationstest.RelayOutOfItsRetriesOn(t, database, clock, &calls, message.ID)
 	settled := testserver.SettledMessageDeliveryOn(t, database, message.ID, 1, clock, &calls)
 	if settled.State != "failed" {
 		t.Fatalf("attempt = %#v, want it recorded failed", settled)
@@ -145,7 +146,7 @@ func TestARetryOfAMentionWhoseReceiptWasMissedIsDeliveredAgain(t *testing.T) {
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "The mention landed; the answer did not.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	relayOutOfItsRetriesOn(t, database, clock, &calls, comment.ID)
+	conversationstest.RelayOutOfItsRetriesOn(t, database, clock, &calls, comment.ID)
 	deliveries := settledCommentDeliveriesOn(t, database, comment.ID, clock, &calls)
 	if len(deliveries) != 1 || deliveries[0].State != "failed" {
 		t.Fatalf("first attempt = %#v, want it recorded failed once every try missed its receipt", deliveries)

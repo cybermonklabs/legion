@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/conversationstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -159,7 +160,7 @@ func TestInitialCommentDeliveryRechecksCapabilityAgainstCurrentRegistration(t *t
 // A 503 is a listener outage's answer, a transport failure the relay tries again for a day
 // before it records the attempt failed (the outcome table of dispatch://INFRA-7343), so the test
 // runs those retries out and reads the settled attempt: the server is on a fake clock that each
-// wait moves through the window of every call the stand-in holds (relayOutOfItsRetriesOn,
+// wait moves through the window of every call the stand-in holds (conversationstest.RelayOutOfItsRetriesOn,
 // settledCommentDeliveriesOn), and the stand-in counts every call it serves, so no move cuts one
 // short.
 func TestMentionDuringAnUnanswerableRegistryReadIsNotRecordedAsNoLiveSession(t *testing.T) {
@@ -192,7 +193,7 @@ func TestMentionDuringAnUnanswerableRegistryReadIsNotRecordedAsNoLiveSession(t *
 		"body": "Does this reach you?", "mentions": []map[string]any{{"target": "session:s1"}},
 		"delivery": "steer",
 	}))
-	relayOutOfItsRetriesOn(t, database, clock, &calls, comment.ID)
+	conversationstest.RelayOutOfItsRetriesOn(t, database, clock, &calls, comment.ID)
 	settled := settledCommentDeliveriesOn(t, database, comment.ID, clock, &calls)
 	if len(settled) != 1 || settled[0].Error == nil {
 		t.Fatalf("deliveries = %#v, want one failed delivery", settled)
@@ -376,7 +377,7 @@ func TestStrandedAttemptResentDuringAListenerOutageKeepsThePinAndAcceptsTheReply
 
 	registryUnavailable.Store(true)
 	apitest.StrandIntentsOf(t, database, comment.ID)
-	relayOutOfItsRetriesOn(t, database, clock, &calls, comment.ID)
+	conversationstest.RelayOutOfItsRetriesOn(t, database, clock, &calls, comment.ID)
 	settled := settledCommentDeliveriesOn(t, database, comment.ID, clock, &calls)
 	if len(settled) != 2 || settled[1].Attempt != 2 || settled[1].State != "failed" ||
 		settled[1].SessionID == nil || *settled[1].SessionID != "s1" {
@@ -445,7 +446,7 @@ func TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply(t *t
 	})
 	apitest.StrandIntentsOf(t, database, comment.ID)
 	testserver.AgeAttemptPastTheRoleHolderWait(t, database, "comment_deliveries", "comment_id", comment.ID)
-	relayOutOfItsRetriesOn(t, database, clock, &registry.calls, comment.ID)
+	conversationstest.RelayOutOfItsRetriesOn(t, database, clock, &registry.calls, comment.ID)
 	settled := settledCommentDeliveriesOn(t, database, comment.ID, clock, &registry.calls)
 	if len(settled) != 1 || settled[0].Attempt != 1 || settled[0].State != "failed" ||
 		settled[0].SessionID == nil || *settled[0].SessionID != "s1" {

@@ -670,7 +670,6 @@
 //packages/envoy/internal/dispatch/api/tests/checks:no_database_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_32
 //packages/envoy/internal/dispatch/api/tests/ciresults:ciresults_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_8
-//packages/envoy/internal/dispatch/api/tests/conversations:conversations_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_9
 //packages/envoy/internal/dispatch/api/tests/delivery:delivery_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_11
 //packages/envoy/internal/dispatch/api/tests/documentedits:documentedits_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/documents:documents_test_shard_2
 //packages/envoy/internal/dispatch/api/tests/documents:documents_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_12
@@ -695,6 +694,7 @@
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_22
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_10
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/plain:no_database_test
+//packages/envoy/internal/dispatch/api/tests/live:live_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/conversations:conversations_test_shard_2
 //packages/envoy/internal/dispatch/api/tests/plain:norace_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_44
 //packages/envoy/internal/dispatch/api/tests/plain:plain_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_23
 //packages/envoy/internal/dispatch/api/tests/records:capability_checks_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:capability_checks_test

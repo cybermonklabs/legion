@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/conversationstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
@@ -52,7 +53,7 @@ func readyRetryOfADeletedMention(t *testing.T, base testserver.RouteFixture) api
 				map[string]any{"delivery": "steer"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
-			refusedAsDeleted(t, "a mention Retry the delete beat to the owner lock", answer)
+			conversationstest.RefusedAsDeleted(t, "a mention Retry the delete beat to the owner lock", answer)
 			if attempts := fixture.RowCount(t, `select count(*) from comment_deliveries where comment_id = $1`, comment.ID); attempts != 1 {
 				t.Fatalf("the deleted mention holds %d attempts after the Retry, want its one first attempt", attempts)
 			}
@@ -87,7 +88,7 @@ func readyRetryOfADeletedMessage(t *testing.T, base testserver.RouteFixture) api
 				map[string]any{"delivery": "btw"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
-			refusedAsDeleted(t, "a message Retry the delete beat to the owner lock", answer)
+			conversationstest.RefusedAsDeleted(t, "a message Retry the delete beat to the owner lock", answer)
 			if attempts := fixture.RowCount(t, `select count(*) from message_deliveries where message_id = $1`, message.ID); attempts != 1 {
 				t.Fatalf("the deleted message holds %d attempts after the Retry, want its one first attempt", attempts)
 			}

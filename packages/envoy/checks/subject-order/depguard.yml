@@ -1921,6 +1921,7 @@ linters:
             - "!**/internal/dispatch/api/allroutes/*.go"
             - "!**/internal/dispatch/api/apitest/*.go"
             - "!**/internal/dispatch/api/apitest/checkstest/*.go"
+            - "!**/internal/dispatch/api/apitest/conversationstest/*.go"
             - "!**/internal/dispatch/api/apitest/documentstest/*.go"
             - "!**/internal/dispatch/api/apitest/resttest/*.go"
             - "!**/internal/dispatch/api/apitest/routestest/*.go"

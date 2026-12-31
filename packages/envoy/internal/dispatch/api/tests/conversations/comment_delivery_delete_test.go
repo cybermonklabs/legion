@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/conversationstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,8 +34,6 @@ func framesOf(listener *apitest.MentionListener, session, body string) (sends in
 	}
 	return sends, keys, handedOver
 }
-
-const endedByThePostsDelete = "ended by the post's delete"
 
 type mentionRetryBehindADelete struct {
 	handler  http.Handler
@@ -83,9 +82,9 @@ func endedByTheDelete(t *testing.T, answer *httptest.ResponseRecorder) {
 		t.Fatalf("the Retry: status=%d body=%s, want 201 with the attempt the delete settled", answer.Code, answer.Body.String())
 	}
 	if retried := apitest.DecodeBody[apitest.CommentDeliveryRead](t, answer); retried.Attempt != 2 || retried.State != model.DeliveryStateFailed ||
-		core.DerefForTest(retried.Error) != endedByThePostsDelete {
+		core.DerefForTest(retried.Error) != conversationstest.EndedByThePostsDelete {
 		t.Fatalf("the Retry answered attempt %d %s %q, want attempt 2 failed %q",
-			retried.Attempt, retried.State, core.DerefForTest(retried.Error), endedByThePostsDelete)
+			retried.Attempt, retried.State, core.DerefForTest(retried.Error), conversationstest.EndedByThePostsDelete)
 	}
 }
 
@@ -132,7 +131,7 @@ func TestAMentionWhoseFrameLeftBeforeTheDeleteReadsEndedByThePostsDelete(t *test
 		t.Fatalf("the listener took %d frames of the comment, want two: the Retry's left before the delete", sends)
 	}
 	if receipts, want := apitest.CommentDeliveryReceipts(t, mention.database, mention.comment.ID, "session:s1", 2),
-		"failed/"+endedByThePostsDelete+"//s1"; receipts != want {
+		"failed/"+conversationstest.EndedByThePostsDelete+"//s1"; receipts != want {
 		t.Fatalf("attempt 2's receipts = %q, want the one the delete's settle appended, %q", receipts, want)
 	}
 }

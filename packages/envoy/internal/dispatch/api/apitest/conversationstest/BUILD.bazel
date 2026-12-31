@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "conversationstest",
+    testonly = True,  # keep
+    srcs = [
+        "comment_delivery_delete.go",
+        "delivery_intents_rig.go",
+        "doc.go",
+        "post_deleted_guards.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/conversationstest",
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
+        "//packages/envoy/internal/dispatch/store",
+    ],
+)

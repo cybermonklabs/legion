@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/conversationstest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -31,8 +32,8 @@ import (
 // The comment's own write makes no listener call at all: the relay resolves the mention when it
 // sends it (dispatch://INFRA-7343). Nothing releases a lookup of s1, so what ends each try is the
 // window the listener client gives its call on the server's clock, a fake the waits below move
-// (settledCommentDeliveriesOn, relayOutOfItsRetriesOn), and what ends the retries is the age the
-// relay stops trying a transport failure past (relayOutOfItsRetriesOn).
+// (settledCommentDeliveriesOn, conversationstest.RelayOutOfItsRetriesOn), and what ends the retries is the age the
+// relay stops trying a transport failure past (conversationstest.RelayOutOfItsRetriesOn).
 func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -67,7 +68,7 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 			}
 			created := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, input))
 
-			relayOutOfItsRetriesOn(t, database, clock, &calls, created.ID)
+			conversationstest.RelayOutOfItsRetriesOn(t, database, clock, &calls, created.ID)
 
 			settled := settledCommentDeliveriesOn(t, database, created.ID, clock, &calls)
 			if len(settled) != 1 || settled[0].State != "failed" {
