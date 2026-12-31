@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -452,15 +451,11 @@ func TestStoppedMoveRegistrationReadsLeaderOnlyForDispatch(t *testing.T) {
 	deps.known = reader
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &deps, "test-machine", listenerRigLogger(t, "registry"))
-	dispatch, tokenFile := dispatchsListener(t, &deps, routes)
-	token, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	dispatch, accountToken := listenerForDispatch(t, &deps, routes)
 	read := func(id string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/v1/registry/"+id+"?view=stopped-move-registration", nil)
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+		req.Header.Set("Authorization", "Bearer "+accountToken)
 		answer := httptest.NewRecorder()
 		dispatch.ServeHTTP(answer, req)
 		return answer
