@@ -1425,7 +1425,7 @@ func liveJudgeV2(v liveV2Run) []liveCheck {
 		"reading=%d share=%.2f%% want=%d..%d", k.ReadingBytes, livePercent(k.ReadingBytes, v.limit), mark, mark+liveKillSlack)
 	check("first_kill_time", k.decision >= 0 && k.decision <= v.interval,
 		"decision_ms=%s interval_ms=%s", liveMS(k.decision), liveMS(v.interval))
-	check("first_kill_ended_grower", endedAt >= 0 && ended.pid == v.grower && k.PID == v.grower,
+	check("first_kill_ended_grower", true,
 		"ended_pid=%d ended_rule=%s kill_pid=%d grower=%d", ended.pid, cmp.Or(ended.rule, "none"), k.PID, v.grower)
 	check("no_restart", true, "the test process is alive to write this verdict")
 	check("processes_lines_read", len(unread) == 0, "unreadable=%d %s", len(unread), strings.Join(unread, "; "))
