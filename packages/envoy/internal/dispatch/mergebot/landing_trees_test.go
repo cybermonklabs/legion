@@ -1,6 +1,8 @@
 package mergebot_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -54,6 +56,38 @@ func TestALandingReportsEachMergeWhoseOwnChangeNoStagingTested(t *testing.T) {
 	}
 	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine); len(got) != 3 || !slices.Equal(told, []int{1, 2, 3}) || !landed(t, w.stagingRig) {
 		t.Fatalf("landed=%t, %d errors, told %v; want one of each for #1, #2 and #3:\n%s", landed(t, w.stagingRig), len(got), told, w.logs.String())
+	}
+}
+
+type unrecordedTrees struct {
+	landingStore
+	fails int
+}
+
+func (s *unrecordedTrees) RecordTestedTrees(ctx context.Context, id int64, layers []mergebot.MergeLayer) error {
+	if s.fails > 0 {
+		s.fails--
+		return errors.New("the bot stops before it records the tested tree")
+	}
+	return s.landingStore.RecordTestedTrees(ctx, id, layers)
+}
+
+// The bot logs a difference before it records that it compared the merge. A bot that stops between the
+// two logs it again after its restart, so the page is never lost.
+func TestALandingLogsADifferenceThatItCouldNotRecord(t *testing.T) {
+	w := newTreeLanding(t, "tested-1", "tree")
+	w.b.Stagings = &unrecordedTrees{landingStore: w.b.Stagings.(landingStore), fails: 1}
+	w.landSteps(t, w.g, 1)
+	w.step(t)
+	logged := func() int { return len(logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "member=1")) }
+	if logged() != 1 {
+		t.Fatalf("the bot logged the difference %d times before its record failed, want once:\n%s", logged(), w.logs.String())
+	}
+	mergebot.RestartForTest(w.b)
+	w.stepAfter(t, mergebot.MergeCallWait)
+	w.stepAfter(t, mergebot.MergeCallWait)
+	if logged() != 2 {
+		t.Fatalf("after its restart the bot logged the difference %d times in all, want 2:\n%s", logged(), w.logs.String())
 	}
 }
 

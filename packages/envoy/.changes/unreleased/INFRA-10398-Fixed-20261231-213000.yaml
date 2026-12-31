@@ -8,7 +8,9 @@ body: |-
 
   A pull request with no Dispatch issue is now told on the pull request why it left a group, or that its merge gave another change than the tested one.
 
-  A pull request whose issue names a check that the group's test did not prove leaves alone, and the others merge.
+  A pull request whose issue names a check that the group's test did not prove leaves alone, and the others merge. So does one whose issue's checks change while the group lands.
+
+  While a group lands, the bot takes a step each 30 seconds instead of each 2 minutes, so its merges follow each other sooner. After a merge call that GitHub does not answer and did not carry out, it calls again after 1 minute, then after 2, 4 and 8 minutes.
 
   `GET /api/v2/merge-bot/staging` also answers why a landing failed (`landing_failure`) and why a staging was discarded (`discard_reason`).
 

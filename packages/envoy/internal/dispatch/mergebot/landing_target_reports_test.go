@@ -220,7 +220,7 @@ The owner review is present.
 		r.step(t)
 		bodies := forkComments(t, r)
 		if len(bodies) != 1 || !strings.Contains(bodies[0], "#2 at head-2 left merge bot staging "+staging.ID.String()) ||
-			!strings.Contains(bodies[0], "Failed test:\n```\nc-exact\n```") {
+			!strings.Contains(bodies[0], "Unproven check:\n```\nc-exact\n```") {
 			t.Fatalf("TEST-2 comments = %q; want one departure comment naming c-exact; departures=%+v logs=%s", bodies, departures(t, r, staging.ID), r.logs.String())
 		}
 		if got := departures(t, r, staging.ID)[2]; got.issue != "TEST-2" || !got.told {
@@ -710,9 +710,11 @@ func TestResumedLandingBindsThePreviouslyProvedTargetChecks(t *testing.T) {
 			}
 			r.landSteps(t, github, 2)
 			if changed {
-				if got := github.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) ||
-					slices.Contains(github.posts(), "post #2 head-2 success") || landingFailure(t, r) == "" {
-					t.Fatalf("landing used an edited check: merges=%v posts=%v failure=%q", got, github.posts(), landingFailure(t, r))
+				left := departures(t, r, staging.ID)
+				if got := github.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #3 head-3"}) || !landed(t, r) ||
+					slices.Contains(github.posts(), "post #2 head-2 success") || landingFailure(t, r) != "" ||
+					len(left) != 1 || left[2].reason != mergebot.LeftNotReady || !strings.Contains(left[2].test, "the checks of its issue changed") {
+					t.Fatalf("with an edited check of #2: merges=%v posts=%v left=%+v failure=%q", got, github.posts(), left, landingFailure(t, r))
 				}
 			} else if !landed(t, r) || len(github.merges()) != 3 {
 				t.Fatalf("landing did not resume with the original checks: merges=%v failure=%q", github.merges(), landingFailure(t, r))

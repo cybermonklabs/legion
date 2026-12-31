@@ -77,18 +77,14 @@ func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) 
 					continue
 				}
 				layer.TestedTree, compared = tree, true
+				if layer.Tree != tree {
+					l.untestedTree(*layer)
+				}
 			}
 			differs = differs || layer.Tree != layer.TestedTree
 		}
-		if !compared {
-			continue
-		}
-		owed, err := l.store.RecordTestedTrees(ctx, a.ID, layers)
-		failed = errors.Join(failed, err)
-		for _, layer := range layers {
-			if slices.Contains(owed, layer.Number) {
-				l.untestedTree(layer)
-			}
+		if compared {
+			failed = errors.Join(failed, l.store.RecordTestedTrees(ctx, a.ID, layers))
 		}
 	}
 	return failed

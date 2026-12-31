@@ -35,12 +35,17 @@ func (l *landing) bindGroupTargets(ctx context.Context, members []memberGroupTar
 		checks[m.member.Number] = ordered
 	}
 	push, _ := stagingPushPosition(l.s.Pushes)
-	same, err := l.store.BindLandingTargetChecks(ctx, l.s, push, checks, first)
+	bound, changed, err := l.store.BindLandingTargetChecks(ctx, l.s, push, checks, first)
 	if err != nil {
 		return false, err
 	}
-	if !same {
-		return false, l.fail(ctx, "the remaining members' staging checks no longer match the proof recorded before landing")
+	if !bound {
+		return false, l.fail(ctx, "the staging holds no record of the checks that its test proved")
+	}
+	for _, m := range members {
+		if slices.Contains(changed, m.member.Number) {
+			return false, l.leaveNotReady(ctx, m.member, m.member.Head, "the checks of its issue changed after the test of its group", []int{})
+		}
 	}
 	return true, nil
 }

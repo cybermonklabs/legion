@@ -204,7 +204,7 @@ type LandStore interface {
 	ConfirmMergeAndStop(ctx context.Context, repo string, staging uuid.UUID, id int64, layers []MergeLayer, reason string) error
 	RefuseMerge(ctx context.Context, id int64, kind, reason string) error
 	RecordLayerMerges(ctx context.Context, id int64, layers []MergeLayer) error
-	RecordTestedTrees(ctx context.Context, id int64, layers []MergeLayer) (owed []int, err error)
+	RecordTestedTrees(ctx context.Context, id int64, layers []MergeLayer) error
 	UncomparedStagings(ctx context.Context, repo string) ([]uuid.UUID, error)
 	UntoldMerges(ctx context.Context, repo string, limit int) ([]MergeNotice, error)
 	PlanFailure(ctx context.Context, id int64, layers []MergeLayer, reason string) (MergeAction, error)
@@ -223,5 +223,5 @@ type LandStore interface {
 	PauseLanding(context.Context, string, uuid.UUID, string) error
 	RecordLandingDepartures(context.Context, []StagingLeft) error
 	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
-	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)
+	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bound bool, changed []int, err error)
 }

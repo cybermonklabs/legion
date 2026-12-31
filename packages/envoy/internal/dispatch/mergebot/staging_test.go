@@ -397,6 +397,10 @@ func (r *stagingRig) step(t *testing.T) {
 	mergebot.StagingStepForTest(t.Context(), r.b, r.group.Repo)
 }
 
+func (r *stagingRig) later(d time.Duration) {
+	r.b.Now = func() time.Time { return time.Now().UTC().Add(d) }
+}
+
 func (r *stagingRig) evaluate(t *testing.T, b *mergebot.Bot) {
 	t.Helper()
 	if b.Writes != nil {

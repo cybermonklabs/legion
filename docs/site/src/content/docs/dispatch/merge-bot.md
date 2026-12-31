@@ -681,6 +681,8 @@ no result and is recorded for the work `start`. A selected run that disappears f
 read listing on its ref after that grace takes the same path, retaining its selected run id.
 An unreadable listing is not evidence that the run disappeared. Production staging claims
 are paced at **2 minutes**; the same-SHA recovery is designed to occur within the 15-minute bound.
+While a landing is open the bot takes a step each 30 seconds (`mergebot.LandingInterval`), and a new
+judgment of the merge window wakes it for one after 15 seconds.
 
 The loop tries a normal transition before testing a stall deadline, so an available result is
 not discarded merely because its deadline passed. [stagingStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go)
@@ -983,17 +985,22 @@ A member leaves:
 - before the first merge, where the reports of the Build Service staging do not prove one of its
   issue's checks. It leaves as `own_failure`, with the check as the reason, and a new head can enter a
   later group;
+- after the first merge, where the checks of its issue are no longer the ones that the staging proved. It
+  leaves as `not_ready`, and the next group that takes it is tested with the new ones;
 - at GitHub's second refusal of its merge. A refusal is a 4xx answer that is not a rate limit, a 429
   or the airlock proxy's 407, or a stack merge that GitHub failed. After the first one the bot takes
   its `merge-bot` success back, with GitHub's words on the check, waits one minute
   (`mergebot.MergeCallWait`), reads the member again and calls once more. The refusals stay on their
-  journal rows, so a bot that restarts still counts them. If a refused unit's heads merged in another
-  way, the landing goes on. The member then waits at that head before the bot tests it again: 30
+  journal rows, so a bot that restarts still counts them. They count also where GitHub does not answer
+  the read of the pull request after them. If a refused unit's heads merged in another way, the landing
+  goes on. The member then waits at that head before the bot tests it again: 30
   minutes after the staging ended, then 1, 2 and 4 hours (see "Holds and cooldowns");
 - after 10 minutes without a merge (`mergebot.LandingWaitLimit`), where the landing waits for that
   member and the group that the bot recorded last, in the same mode and on the same base, goes
-  without it. Where the landing waits for GitHub's answer for that member, it also leaves if GitHub
-  answers for another member. Each such member leaves in that one step.
+  without it. A member that GitHub has not answered for in those 10 minutes also leaves, if GitHub
+  answers for another member. While the landing waits for such an answer, the bot reads each other
+  member once a minute, so all members that GitHub did not answer for leave in one step. This count is
+  the process's own: a restart begins it again.
 
 Where every member left and none merged, the bot discards the staging, which ends `not_ready`. The
 bot can then test the same group again on the same base, without the heads that it excludes or that
@@ -1020,7 +1027,9 @@ misses a project sees that there is a wait, and not its words.
 
 A failed check post or a plain merge whose outcome is unknown stops that step. The bot clears
 successes on heads that did not merge. The next step reads the pull requests again and checks any
-merge it finds against the tested head and the recorded parent.
+merge it finds against the tested head and the recorded parent. While GitHub does not answer that read,
+the bot starts no other merge. Where GitHub did not merge it, the bot sends the call again a minute
+after the last one, then after 2, 4 and 8 minutes.
 
 If the bot cannot read a stack merge result because it has no recorded request, it reads the
 layers and their commits. If the whole unit merged at its tested heads on the recorded commit

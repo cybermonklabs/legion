@@ -450,7 +450,8 @@ func (u *unreadAfterRefusal) MergeStack(ctx context.Context, repo string, top in
 }
 
 // GitHub can refuse a merge and then not answer the read of the pull request. The refusal counts all
-// the same: the next call goes out a minute later, and the second refusal takes the unit out.
+// the same: the next call goes out a minute after GitHub answers, and the second refusal takes the unit
+// out at once.
 func TestARefusalCountsWhereGitHubDoesNotAnswerTheReadAfterIt(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -477,9 +478,8 @@ func TestARefusalCountsWhereGitHubDoesNotAnswerTheReadAfterIt(t *testing.T) {
 			w.stepAfter(t, mergebot.MergeCallWait-time.Second)
 			w.requireMerges(t, "in the minute after the refusal", row.call)
 			w.stepAfter(t, mergebot.MergeCallWait)
-			unread.answer()
 			w.step(t)
-			w.requireMerges(t, "after the second refusal", append([]string{row.call, row.call}, row.others...)...)
+			w.requireMerges(t, "after the second refusal, with no answer to the read after it,", append([]string{row.call, row.call}, row.others...)...)
 			got := map[int]string{}
 			for number, left := range departures(t, w.stagingRig, w.staging) {
 				got[number] = left.reason
@@ -488,6 +488,69 @@ func TestARefusalCountsWhereGitHubDoesNotAnswerTheReadAfterIt(t *testing.T) {
 				t.Fatalf("left %v, want %v; failure=%q landed=%t\n%s", got, row.left, failure, landed(t, w.stagingRig), w.logs.String())
 			}
 		})
+	}
+}
+
+// Where GitHub refuses a merge once and then never answers for the pull request, its success is taken
+// back all the same, since a refused call merged nothing. It leaves after the limit, and the others merge.
+func TestAMemberThatGitHubRefusesAndThenNeverAnswersForLeaves(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	w.g.refuse[1] = notMergeable
+	w.b.Writes = &unreadAfterRefusal{landingGitHub: w.g, kept: map[int]*landingPull{}}
+	w.step(t)
+	w.step(t)
+	w.requireMerges(t, "with no answer after the refusal", "merge #1 head-1")
+	if got := w.g.check("head-1"); got != "failure" {
+		t.Fatalf("merge-bot on the refused head is %q, want failure; calls=%v", got, w.g.calls)
+	}
+	w.stepAfter(t, mergebot.LandingWaitLimit)
+	w.requireLeft(t, 1, "no merge for 10 minutes: GitHub does not answer the merge bot's read of #1")
+}
+
+// While GitHub does not say whether a call of unknown outcome merged, no other merge starts and nobody
+// leaves. Where it says that it did not merge, the bot calls again after a minute, then after 2, 4 and
+// 8 minutes.
+func TestALandingWaitsLongerAfterEachMergeCallThatGitHubDoesNotAnswer(t *testing.T) {
+	w := newWaitingLanding(t, 2)
+	for i, wait := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 8 * time.Minute} {
+		w.g.fail[1] = true
+		w.step(t)
+		rows, err := w.s.Merges(t.Context(), stagingRepo, w.staging)
+		if err != nil || len(rows) != i+1 || len(w.g.merges()) != i+1 {
+			t.Fatalf("setup: %d rows and %d calls after %d faults: %v\n%s", len(rows), len(w.g.merges()), i+1, err, w.logs.String())
+		}
+		w.now = rows[i].IntendedAt.Add(wait - time.Second)
+		w.step(t)
+		if got := len(w.g.merges()); got != i+1 {
+			t.Fatalf("the bot called again less than %s after fault %d:\n%s", wait, i+1, w.logs.String())
+		}
+		w.now = rows[i].IntendedAt.Add(wait)
+	}
+	w.landSteps(t, w.g, 3)
+	if !landed(t, w.stagingRig) || len(w.g.applied) != 2 || len(departures(t, w.stagingRig, w.staging)) != 0 {
+		t.Fatalf("the landing did not go on once GitHub answered: %v\n%s", w.g.calls, w.logs.String())
+	}
+}
+
+// A call of unknown outcome holds the landing while GitHub does not answer the read of its pull request,
+// also past the limit: until it answers, the bot does not know what main holds.
+func TestALandingWaitsWhileGitHubDoesNotSayWhetherItMerged(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	w.g.fail[1] = true
+	unread := &unreadAfterRefusal{landingGitHub: w.g, kept: map[int]*landingPull{}}
+	w.b.Writes = unread
+	w.step(t)
+	w.stepAfter(t, mergebot.LandingWaitLimit)
+	w.stepAfter(t, mergebot.LandingWaitLimit)
+	w.requireOpen(t, "with a merge of unknown outcome")
+	w.requireMerges(t, "with a merge of unknown outcome", "merge #1 head-1")
+	if w.warnings("GitHub does not say whether it merged #1") != 2 {
+		t.Fatalf("the bot did not warn of the unknown outcome at each limit:\n%s", w.logs.String())
+	}
+	unread.answer()
+	w.landSteps(t, w.g, 4)
+	if !landed(t, w.stagingRig) || len(w.g.applied) != 3 {
+		t.Fatalf("the landing did not go on once GitHub answered: %v\n%s", w.g.calls, w.logs.String())
 	}
 }
 

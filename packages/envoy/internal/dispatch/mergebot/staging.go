@@ -109,6 +109,9 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 			b.log().Warn("dispatch: merge bot: read staging", "repo", repo, "error", err)
 			return
 		}
+		if clock := b.landingClocks[repo]; clock != nil && (!ok || clock.staging != s.ID) {
+			delete(b.landingClocks, repo)
+		}
 		var moved bool
 		if !ok {
 			moved, err = b.startStaging(ctx, repo, &budget)

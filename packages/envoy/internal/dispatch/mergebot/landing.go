@@ -342,6 +342,9 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	for i, m := range unit {
 		pull, err := l.reads.PullRequest(ctx, l.s.Repo, m.Number)
 		if err != nil {
+			if _, _, leaveErr := l.leaveRefused(ctx, merges, unit); leaveErr != nil {
+				return unitOpen, "", nil, leaveErr
+			}
 			return unitOpen, "", nil, l.readFailed(m, err)
 		}
 		if journal.ID != 0 {
@@ -915,7 +918,7 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 	case errors.As(err, &notSent):
 		recordErr = l.store.MarkStackCall(ctx, id, false)
 	default:
-		return false, "", l.revokeAfter(ctx, id, "the merge's outcome is unknown, and it did not merge", err)
+		return false, "", l.revokeAfter(ctx, id, "the merge's outcome is unknown, and it did not merge", mergeNotAnswered(unit[len(unit)-1], err))
 	}
 	if recordErr != nil {
 		return false, "", recordErr
@@ -1199,8 +1202,11 @@ func layerMerges(ctx context.Context, store LandStore, reads LandReads, repo str
 			unmerged = append(unmerged, &layers[i])
 		}
 	}
-	unmerged, err := refreshUnmergedLayers(ctx, store, reads, repo, a.ID, layers, unmerged)
-	return layers, unmerged, err
+	read, err := refreshUnmergedLayers(ctx, store, reads, repo, a.ID, layers, slices.Clone(unmerged))
+	if _, unread := errors.AsType[*landWait](err); unread && a.RefusedKind == RefusedByGitHub {
+		return layers, unmerged, nil
+	}
+	return layers, read, err
 }
 
 func refreshUnmergedLayers(ctx context.Context, store LandStore, reads LandReads, repo string, id int64, layers []MergeLayer, pending []*MergeLayer) ([]*MergeLayer, error) {
@@ -1208,7 +1214,9 @@ func refreshUnmergedLayers(ctx context.Context, store LandStore, reads LandReads
 	for _, layer := range pending {
 		pull, err := reads.PullRequest(ctx, repo, layer.Number)
 		if err != nil {
-			return nil, err
+			wait := memberWait(Member{Number: layer.Number, Head: layer.Head}, fmt.Sprintf("GitHub does not say whether it merged #%d", layer.Number), err)
+			wait.stays = true
+			return nil, wait
 		}
 		if err := recordLayerMerge(ctx, store, id, layers, layer, pull); err != nil {
 			return nil, err

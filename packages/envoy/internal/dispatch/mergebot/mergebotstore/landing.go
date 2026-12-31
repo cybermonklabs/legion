@@ -19,7 +19,7 @@ import (
 
 var _ mergebot.LandStore = (*Store)(nil)
 
-func (s *Store) BindLandingTargetChecks(ctx context.Context, staging mergebot.Staging, push int, checks map[int][]mergebot.GroupTargetCheck, first bool) (bool, error) {
+func (s *Store) BindLandingTargetChecks(ctx context.Context, staging mergebot.Staging, push int, checks map[int][]mergebot.GroupTargetCheck, first bool) (bool, []int, error) {
 	const scope = `
 		where repo=$1 and id=$2 and ended_at is null and tester='build' and landing_failure='' and discarded_at is null
 		  and $3::integer = (select max(n) from merge_bot_staging_pushes where repo=$1 and staging=$2)
@@ -27,18 +27,18 @@ func (s *Store) BindLandingTargetChecks(ctx context.Context, staging mergebot.St
 	if first {
 		tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_stagings
 			set landing_target_checks=jsonb_build_object('push',$3::integer,'members',$4::jsonb)`+scope, staging.Repo, staging.ID, push, checks)
-		return tag.RowsAffected() == 1, err
+		return tag.RowsAffected() == 1, nil, err
 	}
-	var same bool
-	err := s.pool.QueryRow(ctx, `select coalesce((landing_target_checks->>'push')::integer=$3, false)
-		and not exists (
-			select 1 from jsonb_each($4::jsonb) c
-			where landing_target_checks->'members'->c.key is distinct from c.value
-		) from merge_bot_stagings`+scope, staging.Repo, staging.ID, push, checks).Scan(&same)
+	var bound bool
+	var changed []int
+	err := s.pool.QueryRow(ctx, `select coalesce((landing_target_checks->>'push')::integer=$3, false),
+		array(select c.key::integer from jsonb_each($4::jsonb) c
+			where landing_target_checks->'members'->c.key is distinct from c.value)
+		from merge_bot_stagings`+scope, staging.Repo, staging.ID, push, checks).Scan(&bound, &changed)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return false, nil, nil
 	}
-	return same, err
+	return bound, changed, err
 }
 
 func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []mergebot.Member, main string) (int64, error) {
@@ -240,14 +240,14 @@ func (s *Store) RecordLayerMerges(ctx context.Context, id int64, layers []mergeb
 	})
 }
 
-// RecordTestedTrees records the tree that the staging tested for each layer of the confirmed merge id,
-// and answers the pull requests that this record finds merged with another tree, which are owed a notice
-// from then on. The bot compares with no lease, so the write takes no fence: a layer's first record
-// stands, and only that one owes its notice.
-func (s *Store) RecordTestedTrees(ctx context.Context, id int64, layers []mergebot.MergeLayer) ([]int, error) {
-	owed := []int{}
-	err := inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
+// RecordTestedTrees records the tree that the staging tested for each layer of the confirmed merge id.
+// Each pull request that this record finds merged with another tree is owed a notice from then on. The
+// bot compares with no lease, so the write takes no fence: a layer's first record stands, and only that
+// one owes its notice.
+func (s *Store) RecordTestedTrees(ctx context.Context, id int64, layers []mergebot.MergeLayer) error {
+	return inTx(ctx, s.pool.Begin, func(tx pgx.Tx) error {
 		return updateMergeTx(ctx, tx, id, layers, func(a mergebot.MergeAction, written []mergebot.MergeLayer) error {
+			owed := []int{}
 			for i, recorded := range a.Layers {
 				if recorded.TestedTree != "" {
 					written[i].TestedTree = recorded.TestedTree
@@ -260,10 +260,6 @@ func (s *Store) RecordTestedTrees(ctx context.Context, id int64, layers []mergeb
 			return oneRow(tag, err, fmt.Sprintf("merge %d is absent or not confirmed", id))
 		})
 	})
-	if err != nil {
-		return nil, err
-	}
-	return owed, nil
 }
 
 const uncomparedFor = 24 * time.Hour

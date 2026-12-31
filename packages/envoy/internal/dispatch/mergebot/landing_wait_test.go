@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type waitingLanding struct {
@@ -322,6 +324,7 @@ func TestALandingThatEveryMemberLeftOwesNoSecondNotice(t *testing.T) {
 	w.step(t)
 	w.stepAfter(t, mergebot.MergeCallWait)
 	w.stepAfter(t, mergebot.MergeCallWait)
+	w.step(t)
 	left := departures(t, w.stagingRig, w.staging)
 	if w.open(t) || len(left) != 2 || !left[1].told || !left[2].told {
 		t.Fatalf("setup: open=%t left=%+v\n%s", w.open(t), left, w.logs.String())
@@ -398,6 +401,118 @@ func TestALandingWaitsForEachMemberWhileGitHubAnswersNone(t *testing.T) {
 	w.landSteps(t, w.g, 3)
 	if !landed(t, w.stagingRig) || len(w.g.merges()) != 3 {
 		t.Fatalf("the landing did not go on once GitHub answered: %v\n%s", w.g.merges(), w.logs.String())
+	}
+}
+
+// GitHub must not have answered for a member for the whole limit. One failed read after a long wait for
+// something else takes nobody out.
+func TestOneUnansweredReadAfterALongWaitTakesNobodyOut(t *testing.T) {
+	for name, hold := range map[string]func(*waitingLanding, bool){
+		"for the rules":             func(w *waitingLanding, on bool) { w.readiness.Snapshot.Rules.MergeQueue = on },
+		"for a fact of that member": func(w *waitingLanding, on bool) { w.pull(1).Rank.Known = !on },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, 3)
+			hold(w, true)
+			w.step(t)
+			w.stepAfter(t, mergebot.LandingWaitLimit+time.Minute)
+			hold(w, false)
+			pull := w.g.pulls[1]
+			delete(w.g.pulls, 1)
+			w.stepAfter(t, time.Second)
+			w.requireOpen(t, "after one failed read")
+			w.g.pulls[1] = pull
+			w.landSteps(t, w.g, 3)
+			if !landed(t, w.stagingRig) || len(w.g.applied) != 3 {
+				t.Fatalf("the landing did not go on: %v\n%s", w.g.calls, w.logs.String())
+			}
+		})
+	}
+}
+
+// While a landing is open the bot takes its steps sooner than it does for a test run, since each merge
+// waits for one. Once the landing ended, the longer pause holds again.
+func TestTheBotStepsALandingSoonerThanATestRun(t *testing.T) {
+	w := newWaitingLanding(t, 1)
+	w.pull(1).Rank.Known = false
+	holdNewStagings(w.stagingRig)
+	deliverStagingPass(t, w.stagingRig)
+	stepsAfter := func(pause time.Duration) bool {
+		t.Helper()
+		if _, err := w.p.Exec(t.Context(), `update merge_bot_staging_claims set claimed_at=now()-$1::bigint*interval '1 microsecond' where repo=$2`,
+			pause.Microseconds(), stagingRepo); err != nil {
+			t.Fatal(err)
+		}
+		w.b.Step(t.Context())
+		var claimed bool
+		if err := w.p.QueryRow(t.Context(), `select claimed_at > now()-interval '5 seconds' from merge_bot_staging_claims where repo=$1`, stagingRepo).Scan(&claimed); err != nil {
+			t.Fatal(err)
+		}
+		return claimed
+	}
+	if !stepsAfter(mergebot.StagingInterval) || !w.open(t) {
+		t.Fatalf("setup: the bot took no first step of the landing:\n%s", w.logs.String())
+	}
+	if stepsAfter(mergebot.LandingInterval/2-6*time.Second) || !stepsAfter(mergebot.LandingInterval/2) {
+		t.Fatal("while the landing is open the bot does not step at half its landing interval")
+	}
+	w.pull(1).Rank.Known = true
+	w.landSteps(t, w.g, 2)
+	if !landed(t, w.stagingRig) {
+		t.Fatalf("setup: the landing did not end:\n%s", w.logs.String())
+	}
+	if stepsAfter(mergebot.LandingInterval / 2) {
+		t.Fatal("the bot keeps the pace of a landing after it ended")
+	}
+}
+
+// Between two wakes the bot's loop ticks at the landing interval while a landing is open.
+func TestTheBotsLoopTicksForAnOpenLanding(t *testing.T) {
+	w := newWaitingLanding(t, 1)
+	w.pull(1).Rank.Known = false
+	holdNewStagings(w.stagingRig)
+	w.b.Intervals = mergebot.Intervals{Step: time.Hour, Staging: time.Microsecond, Landing: 10 * time.Millisecond}
+	var passes atomic.Int32
+	lease := w.b.WindowLease
+	w.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
+		passes.Add(1)
+		return lease(ctx, fn)
+	}
+	deliverStagingPass(t, w.stagingRig)
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		w.b.Run(ctx)
+	}()
+	testwait.Until(t, "five steps of the landing after one wake", func() (int32, bool) {
+		n := passes.Load()
+		return n, n >= 10
+	})
+	cancel()
+	<-stopped
+}
+
+// Each member that GitHub did not answer for over the whole limit leaves in one step. One whose reads
+// began to fail later stays until its own limit.
+func TestEachMemberThatGitHubDidNotAnswerForLeavesInOneStep(t *testing.T) {
+	w := newWaitingLanding(t, 4)
+	delete(w.g.pulls, 1)
+	delete(w.g.pulls, 2)
+	w.step(t)
+	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
+	w.requireOpen(t, "before the limit")
+	later := w.g.pulls[3]
+	delete(w.g.pulls, 3)
+	w.stepAfter(t, time.Second)
+	if left := departures(t, w.stagingRig, w.staging); len(left) != 2 || left[1].reason != mergebot.LeftNotReady || left[2].reason != mergebot.LeftNotReady {
+		t.Fatalf("at the limit %+v left, want #1 and #2\n%s", left, w.logs.String())
+	}
+	w.g.pulls[3] = later
+	w.landSteps(t, w.g, 2)
+	if !landed(t, w.stagingRig) || !slices.Equal(w.g.applied, []int{3, 4}) {
+		t.Fatalf("the others did not merge: %v\n%s", w.g.calls, w.logs.String())
 	}
 }
 

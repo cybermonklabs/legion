@@ -207,12 +207,12 @@ func confirmedMerge(t *testing.T, s *mergebotstore.Store, database *store.Store,
 	return id, layers
 }
 
-func recordTestedTree(t *testing.T, s *mergebotstore.Store, id int64, layers []mergebot.MergeLayer, tree string, owed ...int) {
+func recordTestedTree(t *testing.T, s *mergebotstore.Store, id int64, layers []mergebot.MergeLayer, tree string) {
 	t.Helper()
 	layers = slices.Clone(layers)
 	layers[0].TestedTree = tree
-	if got, err := s.RecordTestedTrees(t.Context(), id, layers); err != nil || !slices.Equal(got, owed) {
-		t.Fatalf("the record of the tested tree %s owes %v (%v), want %v", tree, got, err, owed)
+	if err := s.RecordTestedTrees(t.Context(), id, layers); err != nil {
+		t.Fatalf("record the tested tree %s: %v", tree, err)
 	}
 }
 
@@ -230,7 +230,7 @@ func TestMergeBotTellerTellsAnUntestedTreeOnce(t *testing.T) {
 	if owed, err := s.UntoldMerges(ctx, left.Repo, 10); err != nil || len(owed) != 0 {
 		t.Fatalf("control: a merge whose trees were not compared owes %+v (%v)", owed, err)
 	}
-	recordTestedTree(t, s, id, layers, "tested-tree", 2)
+	recordTestedTree(t, s, id, layers, "tested-tree")
 	recordTestedTree(t, s, id, layers, "another-tree")
 	if stagings, err := s.UncomparedStagings(ctx, left.Repo); err != nil || len(stagings) != 0 {
 		t.Fatalf("not compared: %v (%v), want none", stagings, err)
@@ -466,7 +466,7 @@ func TestMergeBotTellerTellsAPullRequestWithNoIssueOnThePullRequest(t *testing.T
 		t.Fatalf("comments on the pull request = %q; want one, with the run and the failed test, and no line of its log", pulls.sent)
 	}
 	id, layers := confirmedMerge(t, records, database, left[0])
-	recordTestedTree(t, records, id, layers, "tested-tree", 2)
+	recordTestedTree(t, records, id, layers, "tested-tree")
 	owed, err := records.UntoldMerges(t.Context(), "acme/widgets", 10)
 	if err != nil || len(owed) != 1 {
 		t.Fatalf("setup: owed notices = %+v (%v)", owed, err)

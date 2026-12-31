@@ -99,6 +99,7 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 		if c := g.check("head-2"); c != "failure" || len(g.merges()) != 2 {
 			t.Fatalf("after an unknown outcome: head-2 merge-bot = %q merges=%v", c, g.merges())
 		}
+		r.later(mergebot.MergeCallWait)
 		r.landSteps(t, g, 3)
 		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
@@ -627,6 +628,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		g.mu.Lock()
 		g.onMerge = nil
 		g.mu.Unlock()
+		r.later(mergebot.MergeCallWait)
 		r.landSteps(t, g, 3)
 		if slices.Contains(g.calls, "post #1 head-1 failure") || !landed(t, r) {
 			t.Fatalf("after a restart: calls=%v staging=%+v", g.calls, r.first(t))
@@ -648,7 +650,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 					for _, member := range staging.Members {
 						checks[member.Number] = []mergebot.GroupTargetCheck{}
 					}
-					ok, err := r.s.BindLandingTargetChecks(t.Context(), staging, staging.Pushes[0].N, checks, true)
+					ok, _, err := r.s.BindLandingTargetChecks(t.Context(), staging, staging.Pushes[0].N, checks, true)
 					if err != nil || !ok {
 						t.Fatalf("record target checks before the seeded stack call: %t, %v", ok, err)
 					}

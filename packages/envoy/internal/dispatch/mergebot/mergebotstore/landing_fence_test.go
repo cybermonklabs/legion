@@ -67,7 +67,7 @@ func TestALandingWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 			return s.SetDirectMergePending(ctx, id)
 		}},
 		{write: "BindLandingTargetChecks", build: true, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging, _ int64, _ []mergebot.MergeLayer) error {
-			bound, err := s.BindLandingTargetChecks(ctx, g, 1, map[int][]mergebot.GroupTargetCheck{1: {{ID: "check-1", Target: "//pkg:core_test", Test: "//pkg:core_test"}}}, true)
+			bound, _, err := s.BindLandingTargetChecks(ctx, g, 1, map[int][]mergebot.GroupTargetCheck{1: {{ID: "check-1", Target: "//pkg:core_test", Test: "//pkg:core_test"}}}, true)
 			if err == nil && !bound {
 				err = errors.New("no staging took the checks")
 			}
