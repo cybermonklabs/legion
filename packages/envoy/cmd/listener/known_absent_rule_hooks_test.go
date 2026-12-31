@@ -301,8 +301,8 @@ func TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead
 				renews, missed bool
 			}{
 				{"a stranger's registration", stranger, 0, false, false},
-				{"the session's own registration", owner, 0, true, false},
 				{"the session's own registration, with its entry unread", owner, math.MaxInt, false, true},
+				{"the session's own registration", owner, 0, true, false},
 				{"a stranger's registration, with the first read of the entry failed", stranger, 1, false, true},
 			} {
 				if registration.unread > 0 {
@@ -323,6 +323,7 @@ func TestAStrangerRenewsNothingThroughAnOutageWhileTheSessionsRecordCannotBeRead
 					fake.Advance(c.rig.deps.registrationBudgetOr() / outageReadShare)
 				}
 				requireStatus(t, testwait.Receive(t, "the answer to "+registration.name, answered), http.StatusServiceUnavailable, registration.name)
+				entries.disarm()
 				after := s.state(t, c)
 				if renewed := after.UpdatedAt > before.UpdatedAt && after.Presence > before.Presence; renewed != registration.renews {
 					t.Errorf("%s moved the entry's time from %d to %d and the presence record from %d to %d, want both renewed: %t",
@@ -484,5 +485,37 @@ func TestAnEdgePassKeepsATopicThatARegistrationAllowsMeanwhile(t *testing.T) {
 				requireFrames(t, c.standIn.receive(t, 1), stored)
 			}
 		})
+	}
+}
+
+func TestAStrangerIsJudgedByTheStoredEntryWhileTheListenersCopyIsBehind(t *testing.T) {
+	t.Parallel()
+	for _, listener := range storelessListeners {
+		for _, request := range []sessionRequest{interestDeletionRequest, unsubscribeRequest} {
+			t.Run(listener.String()+"/"+request.name, func(t *testing.T) {
+				t.Parallel()
+				c := listener.start(t)
+				other := listener.beside(t, c)
+				c.reopenSessions(t, func(kv bus.KeyValue) bus.KeyValue { return kv })
+				owner, stranger := ownerOf(c), strangerTo(t)
+				s, projects := storelessSession{"ses_storeless_behind", []string{"OSS", "PRIV"}}, []string{"OSS"}
+				ownToken := owner.token(c, s.id, s.projects...)
+				s.startWith(t, c, ownToken)
+				keyless := session.NewAdmissionToken("", "")
+				s.admittedAs(t, c, keyless)
+				copied := func() string {
+					entry, _ := c.rig.deps.sessions.Get(s.id)
+					return entry.AdmissionToken
+				}
+				testwait.Until(t, "the entry without a key to reach the listener's copy", func() (string, bool) { return copied(), copied() == keyless })
+				c.rig.deps.sessions.StopWatch()
+				listener.lose(t, c, other)
+				requireStatus(t, s.registers(t, other, owner, ownToken, s.projects...), http.StatusOK, "the session's registration through the other listener")
+				if held := copied(); held != keyless {
+					t.Fatalf("UNKNOWN: the listener's copy holds the session's entry under %q, want the earlier one under %q", held, keyless)
+				}
+				request.requireRefused(t, c, stranger, stranger.token(c, s.id, projects...), s, projects)
+			})
+		}
 	}
 }

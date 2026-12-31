@@ -120,6 +120,18 @@ const (
 // key it has confirmed, and the last message before the front can itself be a loss, so the two never share a key.
 func FrontKeyStream(streamID string) string { return frontKeyPrefix + streamID }
 
+// StartKey is the key of the gap that a start after a loss tells where the session confirmed the stream's front, or a
+// later one, before: a client shows nothing for a key that it confirmed. made is when the start's consumer was made, and
+// the key's sequence is that time in microseconds, which a client reads exactly as a JavaScript number. The key names no
+// front, so its confirmation moves no position. A made that is not known has no key.
+func StartKey(streamID string, made time.Time) *ExpiryKey {
+	at := made.UnixMicro()
+	if at <= 0 {
+		return nil
+	}
+	return &ExpiryKey{StreamID: frontKeyPrefix + "start:" + streamID, Sequence: uint64(at)}
+}
+
 // AfterKeyStream is the key stream of a possible loss, which no message names: what followed an open set's place can
 // have left the stream before it was handed out. Under the stream's own identity it could share a key with a message
 // of a set that the session may not read.

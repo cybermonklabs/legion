@@ -55,7 +55,7 @@ func TestRoomsKeepWorkingWhileTheBusIsDown(t *testing.T) {
 	project := uniqueProjectKey(t, "OUT")
 	pair.a.createProject(t, project, "Bus outage")
 	_, artifactID := pair.a.createIssueIn(t, project, "Rooms while the bus is down", outageText)
-	awaitNoSettlementOwed(t, pair, artifactID)
+	waitForSettlementOwed(t, pair.database, artifactID, false)
 	listener, err := pair.database.Pool.Listener(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("connect the Postgres awareness observer: %v", err)

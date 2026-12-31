@@ -21,6 +21,7 @@ go_library(
         "own_sign_in.go",
         "privacy.go",
         "recipient.go",
+        "session_copies.go",
         "session_tie_testhooks.go",
         "slack_channels_testhooks.go",
         "store.go",
@@ -31,6 +32,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
