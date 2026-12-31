@@ -343,8 +343,15 @@ func (s *Server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 			return nil, withdrawalCounts{}, fmt.Errorf("read withdrawn messages queued for a role: %w", err)
 		}
 		if roleQueued {
-			if roleTargets, err = s.stoppingRoleTargets(ctx, sessionID); err != nil {
-				return nil, withdrawalCounts{}, err
+			session, err := s.Deps.Envoy.Session(ctx, sessionID)
+			switch {
+			case err == nil:
+				roleTargets = make([]string, len(session.Roles))
+				for i, role := range session.Roles {
+					roleTargets[i] = "role:" + role
+				}
+			case !errors.Is(err, envoy.ErrNotFound):
+				slog.WarnContext(ctx, "dispatch: read the roles of a stopping session", "session_id", sessionID, "error", err)
 			}
 		}
 	}
