@@ -109,6 +109,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 				Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: letter}},
 			}
 		}
+		next.Children[start].Children[0].Text = "Wrong history paragraph."
 		pmdoc.EnsureBlockIDs(&next)
 		if index == 2 {
 			reference, err := pmdoc.ParseForWrite(version(index, historyParagraphs), tree)
