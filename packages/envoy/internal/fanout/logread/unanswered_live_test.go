@@ -74,6 +74,23 @@ func (rig *liveRig) takeRequests(t testing.TB, take func(target string, req *nat
 	}
 }
 
+func (rig *liveRig) crossFirst(t testing.TB, asked, other, body string) {
+	t.Helper()
+	var taken atomic.Bool
+	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
+		if !strings.HasPrefix(target, asked) || !taken.CompareAndSwap(false, true) {
+			return false
+		}
+		reply, err := rig.conn.Request(other, []byte(body), goesOnWithin)
+		if err != nil {
+			t.Error(err)
+			return true
+		}
+		_ = req.Respond(reply.Data)
+		return true
+	})
+}
+
 func endPull(req *nats.Msg, status, description string) {
 	end := nats.NewMsg(req.Reply)
 	end.Header.Set("Status", status)

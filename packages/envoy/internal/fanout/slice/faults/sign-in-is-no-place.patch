@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/handover.go b/packages/envoy/internal/fanout/slice/handover.go
 --- a/packages/envoy/internal/fanout/slice/handover.go
 +++ b/packages/envoy/internal/fanout/slice/handover.go
-@@ -101,7 +101,7 @@
+@@ -102,7 +102,7 @@
  	if !record.HandedOver {
  		return false, nil
  	}

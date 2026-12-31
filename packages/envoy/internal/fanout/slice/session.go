@@ -310,7 +310,7 @@ type storedEntry struct {
 func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywrite.Result) (storedEntry, error) {
 	entry := storedEntry{Result: c.sourceUnderPresent(r)}
 	floor, gaps, err := copywrite.Floor(raw, func(seq uint64) (*nats.RawStreamMsg, error) {
-		return c.reads.GetMsg(native.MailboxStream, seq, nats.Context(ctx))
+		return c.mail.At(ctx, seq)
 	})
 	entry.gaps = gaps
 	if err != nil || floor == nil || floor.Answer.Seq == r.Answer.Seq {
@@ -322,7 +322,7 @@ func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywri
 }
 
 func (c *core) newestCopy(ctx context.Context, name string) (storedEntry, error) {
-	raw, err := c.reads.GetLastMsg(native.MailboxStream, native.SessionMailboxPrefix+name+".*", nats.Context(ctx))
+	raw, err := c.mail.Newest(ctx, name)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return storedEntry{}, nil
 	}

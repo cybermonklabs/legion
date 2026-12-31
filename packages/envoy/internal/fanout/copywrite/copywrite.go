@@ -103,6 +103,7 @@ type session struct {
 	position
 	queue      []request
 	busy, held bool
+	writing    bool
 	mayLand    bool
 }
 
@@ -131,8 +132,7 @@ func (p *position) overtaken(req request) bool {
 // Writer serializes each session while writing independent sessions concurrently.
 type Writer struct {
 	js       jetstream.JetStream
-	reads    nats.JetStreamContext
-	leader   bus.JetStreamAPI
+	mail     Mailboxes
 	cfg      Config
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -158,23 +158,10 @@ func New(js jetstream.JetStream, cfg Config) *Writer {
 		cfg.Stream = "ENVOY_MAILBOXES"
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	reads, err := bus.JetStreamOn(js.Conn())
+	mail, err := NewMailboxes(js, cfg.Stream, cfg.RequestTimeout)
 	drained := make(chan struct{})
 	close(drained)
-	return &Writer{
-		js: js, reads: reads, readErr: err, cfg: cfg, ctx: ctx, cancel: cancel, sessions: make(map[string]*session), drained: drained,
-		leader: bus.JetStreamAPI{Requests: limited{ctx: ctx, conn: js.Conn(), limit: cfg.RequestTimeout}},
-	}
-}
-
-type limited struct {
-	ctx   context.Context
-	conn  *nats.Conn
-	limit time.Duration
-}
-
-func (l limited) RequestWithContext(_ context.Context, subject string, data []byte) (*nats.Msg, error) {
-	return unanswered.Ask(l.ctx, l.limit, func(ctx context.Context) (*nats.Msg, error) { return l.conn.RequestWithContext(ctx, subject, data) })
+	return &Writer{js: js, mail: mail, readErr: err, cfg: cfg, ctx: ctx, cancel: cancel, sessions: make(map[string]*session), drained: drained}
 }
 
 // Known sets what the caller knows of a session with nothing under way, and ends its hold. It reports
@@ -208,7 +195,7 @@ func (w *Writer) resume(name string, place func(*session)) bool {
 		s = &session{name: name}
 		w.sessions[name] = s
 	}
-	if len(s.queue) > 0 || s.busy && !s.held {
+	if len(s.queue) > 0 {
 		return false
 	}
 	place(s)
@@ -217,7 +204,7 @@ func (w *Writer) resume(name string, place func(*session)) bool {
 }
 
 // Send queues a copy after this session's earlier copies; the caller retains immutable inputs. A held
-// session's copy ends at once, unwritten.
+// session's copy ends in its turn, unwritten.
 func (w *Writer) Send(c route.Copy, m route.Message, done func(Result)) {
 	w.mu.Lock()
 	if w.closed {
@@ -229,11 +216,6 @@ func (w *Writer) Send(c route.Copy, m route.Message, done func(Result)) {
 	if s == nil {
 		s = &session{name: c.Session}
 		w.sessions[c.Session] = s
-	}
-	if s.held && !s.busy {
-		w.mu.Unlock()
-		done(Result{Copy: c, Cause: SessionHeld, Err: errHeld})
-		return
 	}
 	if w.pending == 0 {
 		w.drained = make(chan struct{})
@@ -250,16 +232,21 @@ func (w *Writer) Send(c route.Copy, m route.Message, done func(Result)) {
 // TakeBack ends each waiting copy of a session once, with NotSent and on the caller's goroutine.
 // It leaves the copy being written, and the session's hold, as they are.
 func (w *Writer) TakeBack(name string) {
+	var taken []request
 	w.mu.Lock()
-	s := w.sessions[name]
-	if s == nil || len(s.queue) == 0 {
-		w.mu.Unlock()
+	if s := w.sessions[name]; s != nil {
+		waiting := 0
+		if s.writing {
+			waiting = 1
+		}
+		taken = slices.Clone(s.queue[waiting:])
+		s.queue = slices.Delete(s.queue, waiting, len(s.queue))
+		w.ready = slices.DeleteFunc(w.ready, func(waiting *session) bool { return waiting == s })
+	}
+	w.mu.Unlock()
+	if len(taken) == 0 {
 		return
 	}
-	taken := s.queue
-	s.queue = nil
-	w.ready = slices.DeleteFunc(w.ready, func(waiting *session) bool { return waiting == s })
-	w.mu.Unlock()
 	for _, req := range taken {
 		req.done(Result{Copy: req.copy, Answer: Answer{Outcome: NotSent}})
 	}
@@ -274,7 +261,7 @@ func (w *Writer) TakeBack(name string) {
 func (w *Writer) startLocked() {
 	kept := w.ready[:0]
 	for _, s := range w.ready {
-		quiet := s.at == 0 || time.Since(time.Unix(0, s.at)) > 2*time.Minute
+		quiet := !s.held && (s.at == 0 || time.Since(time.Unix(0, s.at)) > 2*time.Minute)
 		if quiet && w.quiet >= w.cfg.QuietOpen {
 			kept = append(kept, s)
 			continue
@@ -283,30 +270,34 @@ func (w *Writer) startLocked() {
 		if quiet {
 			w.quiet++
 		}
-		go w.run(s, quiet, s.next(), s.position)
+		go w.run(s, quiet)
 	}
 	clear(w.ready[len(kept):])
 	w.ready = kept
 }
 
-func (s *session) next() request {
-	req := s.queue[0]
-	s.queue[0] = request{}
-	s.queue = s.queue[1:]
-	if len(s.queue) == 0 {
-		s.queue = nil
-	}
-	return req
-}
-
-func (w *Writer) run(s *session, quiet bool, req request, pos position) {
-	pos.read = pos.read.upTo(req)
-	result, pos := w.write(req, pos)
-	pos.read = pos.read.pruned(req)
+func (w *Writer) run(s *session, quiet bool) {
 	w.mu.Lock()
-	s.position, s.held = pos, result.Answer.Outcome != Stored
-	s.mayLand = result.Answer.Outcome == Refused || result.Cause == NoAnswer
 	for {
+		req := s.queue[0]
+		result := Result{Copy: req.copy, Cause: SessionHeld, Err: errHeld}
+		if !s.held {
+			pos := s.position
+			s.writing = true
+			w.mu.Unlock()
+			pos.read = pos.read.upTo(req)
+			result, pos = w.write(req, pos)
+			pos.read = pos.read.pruned(req)
+			w.mu.Lock()
+			s.writing = false
+			s.position, s.held = pos, result.Answer.Outcome != Stored
+			s.mayLand = result.Answer.Outcome == Refused || result.Cause == NoAnswer
+		}
+		s.queue[0] = request{}
+		s.queue = s.queue[1:]
+		if len(s.queue) == 0 {
+			s.queue = nil
+		}
 		w.mu.Unlock()
 		req.done(result)
 		w.mu.Lock()
@@ -314,8 +305,6 @@ func (w *Writer) run(s *session, quiet bool, req request, pos position) {
 		if !s.held || len(s.queue) == 0 {
 			break
 		}
-		req = s.next()
-		result = Result{Copy: req.copy, Cause: SessionHeld, Err: errHeld}
 	}
 	s.busy = false
 	if quiet {
@@ -557,6 +546,9 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 		ack, err := unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*jetstream.PubAck, error) {
 			return w.js.PublishMsg(ctx, msg, jetstream.WithRetryAttempts(0))
 		})
+		if err == nil {
+			err = unanswered.Acked(ack, w.cfg.Stream, pos.seq)
+		}
 		if answer := classify(ack, err); answer.Outcome == Stored {
 			r.Answer = answer
 			pos.seq, pos.condition, pos.at = ack.Sequence, ack.Sequence, r.At
@@ -697,8 +689,6 @@ func refusedAt(err error) (uint64, bool) {
 	return seq, numbered
 }
 
-func mailbox(session string) string { return native.SessionMailboxPrefix + session + "." }
-
 func (w *Writer) settle(session string, pos *position, failed error) (entries, error) {
 	at, numbered := refusedAt(failed)
 	if numbered && pos.lower(at) {
@@ -710,11 +700,9 @@ func (w *Writer) settle(session string, pos *position, failed error) (entries, e
 	var newest *nats.RawStreamMsg
 	var err error
 	if numbered {
-		newest, err = w.stored(at)
+		newest, err = w.mail.At(w.ctx, at)
 	} else {
-		newest, err = unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*nats.RawStreamMsg, error) {
-			return w.reads.GetLastMsg(w.cfg.Stream, mailbox(session)+"*", nats.Context(ctx))
-		})
+		newest, err = w.mail.Newest(w.ctx, session)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			if pos.lower(0) {
 				return nil, &lowerNumber{before: pos.seq}
@@ -743,7 +731,7 @@ func (w *Writer) settle(session string, pos *position, failed error) (entries, e
 }
 
 func (w *Writer) standing(req request, from uint64, toTheEnd bool) (entries, error) {
-	newest, err := w.stored(from)
+	newest, err := w.mail.At(w.ctx, from)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return nil, nil
 	}
@@ -763,7 +751,7 @@ func (w *Writer) standing(req request, from uint64, toTheEnd bool) (entries, err
 func (w *Writer) down(session string, from *nats.RawStreamMsg, on func(*Result) (bool, error)) (entries, error) {
 	var read entries
 	for raw := from; ; {
-		if context, ok := strings.CutPrefix(raw.Subject, mailbox(session)); !ok || strings.Contains(context, ".") {
+		if !inMailbox(raw, session) {
 			return nil, errors.New("copywrite: mailbox chain reached another session; recovery is required")
 		}
 		entry, err := storedResult(raw)
@@ -778,29 +766,9 @@ func (w *Writer) down(session string, from *nats.RawStreamMsg, on func(*Result) 
 		if entry.Before >= entry.Answer.Seq {
 			return nil, errors.New("copywrite: mailbox chain does not go down; recovery is required")
 		}
-		raw, err = w.stored(entry.Before)
+		raw, err = w.mail.At(w.ctx, entry.Before)
 		if err != nil {
 			return read, fmt.Errorf("copywrite: mailbox chain is unreadable; recovery is required: %w", err)
-		}
-	}
-}
-
-func (w *Writer) stored(seq uint64) (*nats.RawStreamMsg, error) {
-	for again := false; ; again = true {
-		found, err := unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*nats.RawStreamMsg, error) {
-			return w.reads.GetMsg(w.cfg.Stream, seq, nats.Context(ctx))
-		})
-		if !errors.Is(err, nats.ErrMsgNotFound) {
-			return found, err
-		}
-		held, stateErr := bus.HoldsSequence(w.ctx, w.leader, w.cfg.Stream, seq)
-		switch {
-		case stateErr != nil:
-			return nil, stateErr
-		case !held:
-			return nil, err
-		case again:
-			return nil, fmt.Errorf("copywrite: the server holds entry %d and cannot read it: %w", seq, bus.ErrUnreadableSubject)
 		}
 	}
 }

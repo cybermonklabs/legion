@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -48,7 +49,7 @@ type Served interface {
 type Handovers struct {
 	Served    Served
 	Records   ReplacedReader
-	Mailboxes nats.JetStreamContext
+	Mailboxes copywrite.Mailboxes
 	// Owed is the number from which a mark's session is owed its mail under the log's present identity.
 	Owed func(mark native.FanoutBehind) uint64
 }
@@ -117,7 +118,7 @@ func (h Handovers) waits(ctx context.Context, name string) (bool, error) {
 
 func (h Handovers) inherits(ctx context.Context, newest, handled uint64) (bool, error) {
 	for seq := newest; seq > handled; {
-		raw, err := h.Mailboxes.GetMsg(native.MailboxStream, seq, nats.Context(ctx))
+		raw, err := h.Mailboxes.At(ctx, seq)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			return false, nil
 		}

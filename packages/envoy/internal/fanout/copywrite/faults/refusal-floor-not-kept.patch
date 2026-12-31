@@ -1,8 +1,8 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -318,6 +318,9 @@
- 		result = Result{Copy: req.copy, Cause: SessionHeld, Err: errHeld}
+@@ -307,6 +307,9 @@
+ 		}
  	}
  	s.busy = false
 +	if len(s.queue) == 0 {

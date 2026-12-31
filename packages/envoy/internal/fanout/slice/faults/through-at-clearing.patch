@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -223,6 +223,7 @@
+@@ -228,6 +228,7 @@
  	case !errors.Is(err, nats.ErrMsgNotFound):
  		return 0, 0, err
  	}

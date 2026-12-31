@@ -61,7 +61,7 @@ func (c *core) mailFrom(ctx context.Context, next *uint64) error {
 			gets.Go(func() error {
 				ctx, cancel := context.WithTimeout(at, requestTimeout)
 				defer cancel()
-				raw, err := c.reads.GetMsg(native.MailboxStream, first+uint64(i), nats.Context(ctx))
+				raw, err := c.mail.At(ctx, first+uint64(i))
 				if errors.Is(err, nats.ErrMsgNotFound) {
 					return nil
 				}

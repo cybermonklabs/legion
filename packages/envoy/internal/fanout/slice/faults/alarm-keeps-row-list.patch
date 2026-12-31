@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -145,6 +145,9 @@
+@@ -146,6 +146,9 @@
  	passed := newestPassed(start.Lists, start.Place.LogSeq)
  	entries := c.lookAtLists(start, passed)
  	for _, list := range start.Lists {

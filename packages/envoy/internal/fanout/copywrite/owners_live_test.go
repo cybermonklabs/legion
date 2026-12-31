@@ -273,7 +273,7 @@ func (c *ownersCase) take(n int) {
 			}
 			return nil
 		}})
-		p.w.reads = checkedReads{c.reads, func() error { return c.read(p) }}
+		p.w.mail.reads = checkedReads{c.reads, func() error { return c.read(p) }}
 		c.processes[n] = p
 	}
 	for _, e := range entries {

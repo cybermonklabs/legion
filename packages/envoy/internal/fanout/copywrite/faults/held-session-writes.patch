@@ -1,12 +1,11 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -230,7 +230,7 @@
- 		s = &session{name: c.Session}
- 		w.sessions[c.Session] = s
+@@ -220,6 +220,7 @@
+ 	if w.pending == 0 {
+ 		w.drained = make(chan struct{})
  	}
--	if s.held && !s.busy {
-+	if s.held && w.closed {
- 		w.mu.Unlock()
- 		done(Result{Copy: c, Cause: SessionHeld, Err: errHeld})
- 		return
++	s.held = s.held && s.busy
+ 	w.pending++
+ 	s.queue = append(s.queue, request{copy: c, message: m, done: done})
+ 	if len(s.queue) == 1 && !s.busy {

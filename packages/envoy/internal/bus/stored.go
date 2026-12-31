@@ -368,7 +368,7 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, info.Error)
 	}
 	if info.Type != "io.nats.jetstream.api.v1.stream_info_response" || info.Config == nil || info.Config.Name != Stream {
-		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: the answer has another type or names another stream", what, Stream)
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w: it has another type or names another stream", what, Stream, ErrOtherAnswer)
 	}
 	if err := answeredByLeader(info.Cluster, info.Config.Replicas); err != nil {
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
@@ -530,7 +530,7 @@ func (c *Client) StoredMessageAt(ctx context.Context, subject string, seq uint64
 		}{Seq: seq}, leaderReadTry)
 		switch {
 		case err == nil && stored.Sequence != seq:
-			return StoredMessage{}, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
+			return StoredMessage{}, otherSequence(seq, stored.Sequence)
 		case !errors.Is(err, nats.ErrMsgNotFound):
 			return stored, err
 		}
@@ -724,7 +724,7 @@ func (c *Client) StoredMessageExists(ctx context.Context, seq uint64) (bool, err
 }
 
 func otherSequence(asked, answered uint64) error {
-	return fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, asked, answered)
+	return fmt.Errorf("bus: %w: the stored-message answer from %s for sequence %d names sequence %d", ErrOtherAnswer, Stream, asked, answered)
 }
 
 // ResumeStoredReads lets reads by number start again after one got no answer. Until this call every such read answers

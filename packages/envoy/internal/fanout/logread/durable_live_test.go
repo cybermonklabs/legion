@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -122,16 +123,28 @@ func TestLiveDurableStartsWhereItIsSet(t *testing.T) {
 	waiting := openDurable(t, rig, name, 7)
 	rig.publish(t, 1)
 	readThrough(t, waiting, 7, 7, "a reading from the log's next number")
-	for _, seq := range []uint64{1, 2} {
-		if err := rig.stream.DeleteMsg(testwait.Context(t), seq); err != nil {
-			t.Fatal(err)
-		}
-	}
+	rig.deleteThenPublish(t, 8, 1, 2)
 	below := openDurable(t, rig, name, 1)
 	_, err = below.Next(testwait.Context(t))
 	var hole *Hole
 	if !errors.As(err, &hole) || hole.First != 1 || hole.Last != 2 {
 		t.Fatalf("a start below the log's first number: %v, want the hole 1 through 2", err)
+	}
+}
+
+func TestLiveDurableTakesNoOtherAnswerForItsReset(t *testing.T) {
+	cluster := newLiveRig(t)
+	cluster.publish(t, 6)
+	name, other := provision(t, cluster, 0), provision(t, cluster, 1)
+	for request, asked := range map[string]string{"another reader's reset": "$JS.API.CONSUMER.RESET.LOG." + other, "a read": apiGet + "LOG"} {
+		t.Run(request, func(t *testing.T) {
+			rig := cluster
+			rig.crossFirst(t, "$JS.API.CONSUMER.RESET.LOG."+name, asked, `{"seq":5}`)
+			if _, err := OpenDurable(testwait.Context(t), rig.js, "LOG", name, 5); !unanswered.Is(err) {
+				t.Fatalf("OpenDurable got the answer to %s and answers %v, want a missing answer", request, err)
+			}
+			readThrough(t, openDurable(t, cluster, name, 5), 5, 6, "a reading after a reset that got the answer to "+request)
+		})
 	}
 }
 

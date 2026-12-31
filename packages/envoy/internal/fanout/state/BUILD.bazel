@@ -46,6 +46,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/fanout/seededcases",
+        "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
@@ -56,6 +57,7 @@ go_test(
 )
 
 _CONTROLS = [
+    ("another-writes-answer-taken", "TestUnknownKeyWriteSettledBeforeNextWrite", "claim after the answer of a write to another stream was not left open"),
     ("began-from-current-place", "TestLaterPlaceKeepsTheFirstBegan", "later place changed began:"),
     ("began-from-new-place", "TestLaterPlaceKeepsTheFirstBegan", "a first place lost the began it was given:"),
     ("began-reset-after-unknown", "TestAPlaceWithoutAReadableBeganStartsAtNumberZero", "began after an unknown one:"),
