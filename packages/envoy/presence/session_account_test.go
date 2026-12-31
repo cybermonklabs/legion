@@ -91,6 +91,7 @@ func (s *sessionAccounts) last(t *testing.T, bucket, key string) *jetstream.RawS
 }
 
 func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
+	t.Parallel()
 	s := startSessionAccounts(t)
 	ctx := testnats.Context(t)
 
