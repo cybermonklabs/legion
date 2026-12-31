@@ -92,7 +92,7 @@ func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(
 		}
 	})
 	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, engine)
+		Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true, StatusChanged: true}, engine)
 	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 {
 		t.Fatalf("handed-over child = %s generation %d, want its own tree at generation 2", got.Tree, got.Generation)
 	}
