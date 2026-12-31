@@ -2,12 +2,10 @@ package core
 
 import (
 	"context"
-	"errors"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -85,27 +83,13 @@ func (s *Server) RequirePlanDocumentWrite(r *http.Request, tx pgx.Tx, artifact m
 		return err
 	}
 	managed, err := PlanDocumentWriteRefusal(ctx, tx, writer, artifact)
-	if !managed {
+	if err != nil || !managed {
 		return err
 	}
 	issue := *artifact.IssueKey
-	if err == nil {
-		elsewhere, lockErr := lockPlanHolder(ctx, tx, issue)
-		if lockErr != nil {
-			return lockErr
-		}
-		if elsewhere {
-			err = requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
-		}
+	elsewhere, err := lockPlanHolder(ctx, tx, issue)
+	if err != nil || !elsewhere {
+		return err
 	}
-	var refusal *apicode.Refused
-	if RequestAPIVersion(r) == ApiV1 && errors.As(err, &refusal) {
-		switch refusal.Code {
-		case apicode.RunReportForbidden:
-			return Errorf(apicode.RoleHolderForbidden, "%s", refusal.Message)
-		case apicode.RunReportConflict:
-			return Errorf(apicode.StateStale, "%s", refusal.Message)
-		}
-	}
-	return err
+	return requireTaskPlanWrite(ctx, tx, writer, issue, artifact.Project, "")
 }

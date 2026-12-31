@@ -173,7 +173,7 @@ describe("sending pictures", () => {
         "![shot.png](dispatch://DSP-41/artifact/shot-png@v1)\n" +
         "![photo.png](dispatch://DSP-41/artifact/photo-png@v1)",
     ]);
-    expect(server.requests.at(-1)).toBe("POST /api/v1/issues/DSP-41/messages");
+    expect(server.requests.at(-1)).toBe("POST /api/v2/issues/DSP-41/messages");
   });
 
   test("a picture sent again is the next version of its upload, and its line names that version", async () => {
@@ -198,7 +198,7 @@ describe("sending pictures", () => {
   test("a body the picture lines carry over a block bound is posted whole and refused by Dispatch", async () => {
     const over = `body block 1 (paragraph) is 1 characters over the ${DISPATCH_BLOCK_UNITS}-character block limit (${DISPATCH_BLOCK_UNITS + 1}/${DISPATCH_BLOCK_UNITS})`;
     const server = dispatch((pathname, init) =>
-      pathname === "/api/v1/issues/DSP-41/messages" && init.method === "POST"
+      pathname === "/api/v2/issues/DSP-41/messages" && init.method === "POST"
         ? json({ code: "CAP_EXCEEDED", error: over }, 400)
         : undefined
     );
@@ -690,7 +690,7 @@ describe("sending pictures", () => {
       if (pathname === "/api/v2/issues/DSP-41/artifacts" && init.method === "POST") {
         return json(uploaded(pathname, { slug: "shot-png", name: "shot.png" }, 12));
       }
-      return pathname === "/api/v1/issues/DSP-41/messages" && init.method === "POST"
+      return pathname === "/api/v2/issues/DSP-41/messages" && init.method === "POST"
         ? json({ code: "CAP_EXCEEDED", error: over }, 400)
         : undefined;
     });
