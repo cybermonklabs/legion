@@ -159,7 +159,7 @@ func peerApplied(service *Service, artifactID string, peer crdt.ClientID) uint64
 // database's first backend runs the issue triggers' first plans, about a quarter of a second under
 // the race detector, and which no reader here exercises.
 var peeredDocument = storetest.Filled{Key: "peered document", Fill: func(ctx context.Context, database *store.Store) error {
-	_, err := writeIssueDocument(ctx, database, 1, "# First", peeredDocumentSlug)
+	_, err := writeIssueDocument(ctx, database, 1, "", "# First", peeredDocumentSlug)
 	return err
 }}
 

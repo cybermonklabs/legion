@@ -257,17 +257,20 @@ func createDocument(t *testing.T, database *store.Store, markdown string) string
 
 func createIssueDocument(t testing.TB, database *store.Store, number int, markdown string) string {
 	t.Helper()
-	artifactID, err := writeIssueDocument(context.Background(), database, number, markdown, "document-"+genRandomSuffix(t))
+	return createIssueDocumentAs(t, database, number, "", markdown)
+}
+
+func createIssueDocumentAs(t testing.TB, database *store.Store, number int, id, markdown string) string {
+	t.Helper()
+	artifactID, err := writeIssueDocument(context.Background(), database, number, id, markdown, "document-"+genRandomSuffix(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return artifactID
 }
 
-// writeIssueDocument is createIssueDocument for a caller with no test, such as a filled
-// template's Fill (storetest.Filled): it writes issue DOC-number's document slug at version 1,
-// markdown as pmdoc renders it, and returns the document's id.
-func writeIssueDocument(ctx context.Context, database *store.Store, number int, markdown, slug string) (string, error) {
+// writeIssueDocument writes issue DOC-number's document at version 1 and returns the document's id.
+func writeIssueDocument(ctx context.Context, database *store.Store, number int, id, markdown, slug string) (string, error) {
 	tree, err := pmdoc.Parse(markdown)
 	if err != nil {
 		return "", fmt.Errorf("parse test document: %w", err)
@@ -297,10 +300,10 @@ func writeIssueDocument(ctx context.Context, database *store.Store, number int, 
 	}
 	var artifactID string
 	if err := tx.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ($1, 'DOC', $2, 'document.md', 'doc', false, '{"kind":"user","id":"alice"}')
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values (coalesce(nullif($3, '')::uuid, gen_random_uuid()), $1, 'DOC', $2, 'document.md', 'doc', false, '{"kind":"user","id":"alice"}')
 		returning id::text
-	`, issueKey, slug).Scan(&artifactID); err != nil {
+	`, issueKey, slug, id).Scan(&artifactID); err != nil {
 		return "", fmt.Errorf("create test artifact: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
