@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -156,4 +157,38 @@ func TestAnAnswerThatTheListenerMayNotHearIsNotTheAnswerNoRecord(t *testing.T) {
 	if status != http.StatusServiceUnavailable || !strings.Contains(body, `"path_unknown"`) {
 		t.Fatalf("the first registration answered %d %s, want 503 path_unknown", status, body)
 	}
+}
+
+func TestAListenerThatStartedWithoutTheRecordsServesNewSessionsOnceTheyAreBack(t *testing.T) {
+	t.Parallel()
+	const session, machine = "ses_live_comes_back", "moves-a"
+	uri := testnats.URL(t)
+	openMoveRecords(t, uri)
+	listenertest.Provision(t, uri, nil)
+	way := uri
+	var relays []*testnats.UnansweredRelay
+	for _, subject := range natsgrant.TransferReads() {
+		relay := testnats.StartUnansweredRelayOn(t, way, subject)
+		relay.Arm(1 << 30)
+		relays, way = append(relays, relay), relay.URL()
+	}
+	listener := startListenerProcessAsIs(t, listenertest.Binary(t, listenertest.Build{}), way, machine)
+	listener.waitHealthy(t)
+	register := func() (int, string) {
+		return postRegistration(t, "http://127.0.0.1:"+strconv.Itoa(listener.port), http.MethodPost, consumerRegistration(session, "epoch-1"), func(request *http.Request) {
+			request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+		})
+	}
+	if status, body := register(); status != http.StatusServiceUnavailable || !strings.Contains(body, `"path_unknown"`) {
+		t.Fatalf("while the records are away the registration answered %d %s, want 503 path_unknown", status, body)
+	}
+	for _, relay := range relays {
+		relay.Arm(0)
+	}
+	testwait.WithinPolling(t, sessionpath.LookEvery+10*time.Second, 100*time.Millisecond, "the listener to serve the session within a scan of the records' return", func() bool {
+		status, _ := register()
+		return status == http.StatusOK
+	})
+	publisher := connectPublisher(t, uri)
+	requireFrameOf(t, listenertest.StartStandIn(t, testnats.Connect(t, uri), session, listenertest.Done), publisher, session, "after the records are back")
 }
