@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -2106,7 +2106,6 @@
+ 		c.heard.forget(nc)
+ 		c.connFlagMu.Lock()
+ 		defer c.connFlagMu.Unlock()
+-		delete(c.connReports, nc)
+ 	})
+ 	nc.SetDisconnectErrHandler(nil)
+ 	nc.Close()
