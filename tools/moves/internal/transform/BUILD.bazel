@@ -53,6 +53,7 @@ go_test(
         "goextract_test.go",
         "modpath_test.go",
         "rename_test.go",
+        "rewrite_text_internal_test.go",
         "root_module_scope_test.go",
         "scoped_symbols_test.go",
         "second_application_test.go",
