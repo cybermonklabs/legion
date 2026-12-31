@@ -217,16 +217,22 @@ func readFunction(create *pgquery.CreateFunctionStmt, text string) *schemaFuncti
 	}
 	switch {
 	case create.GetSqlBody() != nil:
-		// PostgreSQL resolved an SQL-standard body's names when it created the function.
+		// PostgreSQL resolved an SQL-standard body's names when it created the function, but not the
+		// SQL that an EXECUTE or a DO block in it runs.
+		f.unread = dynamic(create.GetSqlBody())
 	case language == "sql" && len(body) == 1:
 		// An SQL function reads its input parameters by name, and a column of the same name comes first.
 		f.variables = parameters
 		tree, err := pgquery.Parse(body[0])
 		if err != nil {
-			f.unread = "its body does not parse"
+			f.unread = unparsed
 			break
 		}
 		for _, statement := range tree.GetStmts() {
+			if why := dynamic(statement.GetStmt()); why != "" {
+				f.queries, f.unread = nil, why
+				break
+			}
 			f.queries = append(f.queries, statement.GetStmt())
 		}
 	case language == "plpgsql" && len(body) == 1:
@@ -235,6 +241,27 @@ func readFunction(create *pgquery.CreateFunctionStmt, text string) *schemaFuncti
 		f.unread = "it is in language " + language
 	}
 	return f
+}
+
+// unparsed is why the check cannot read a body that it cannot parse.
+const unparsed = "its body does not parse"
+
+// dynamic returns why the check cannot read what a statement runs, when it runs an EXECUTE of a
+// prepared statement or a DO block, whose SQL PostgreSQL reads only when it runs it, or "".
+func dynamic(stmt *pgquery.Node) string {
+	why := ""
+	walkSQL(stmt.ProtoReflect(), func(message protoreflect.ProtoMessage) {
+		if why != "" {
+			return
+		}
+		switch message.(type) {
+		case *pgquery.ExecuteStmt:
+			why = "its body runs EXECUTE"
+		case *pgquery.DoStmt:
+			why = "its body runs a DO block"
+		}
+	})
+	return why
 }
 
 // readPlpgsql reads a PL/pgSQL function's variables, its parameters among them, and the SQL of each
@@ -246,10 +273,11 @@ func (f *schemaFunction) readPlpgsql(text string) {
 		err = json.Unmarshal([]byte(output), &tree)
 	}
 	if err != nil {
-		f.unread = "its body does not parse"
+		f.unread = unparsed
 		return
 	}
-	var execute, unparsed bool
+	execute := false
+	unread := ""
 	var visit func(node any)
 	visit = func(node any) {
 		switch value := node.(type) {
@@ -271,8 +299,10 @@ func (f *schemaFunction) readPlpgsql(text string) {
 				case "dynquery":
 					execute = execute || item != nil
 				case "PLpgSQL_expr":
-					if expr, ok := item.(map[string]any); ok && !f.readExpression(expr) {
-						unparsed = true
+					if expr, ok := item.(map[string]any); ok {
+						if why := f.readExpression(expr); why != "" && unread == "" {
+							unread = why
+						}
 					}
 				}
 				visit(item)
@@ -283,15 +313,15 @@ func (f *schemaFunction) readPlpgsql(text string) {
 	switch {
 	case execute:
 		f.queries, f.unread = nil, "its body runs EXECUTE"
-	case unparsed:
-		f.queries, f.unread = nil, "its body does not parse"
+	case unread != "":
+		f.queries, f.unread = nil, unread
 	}
 }
 
 // readExpression adds the SQL of a PL/pgSQL expression to the function's queries, as PostgreSQL runs
-// it: a statement, an expression it selects, or the value an assignment selects. It reports whether
-// the SQL parses.
-func (f *schemaFunction) readExpression(expr map[string]any) bool {
+// it: a statement, an expression it selects, or the value an assignment selects. It returns why the
+// check cannot read the SQL, or "".
+func (f *schemaFunction) readExpression(expr map[string]any) string {
 	query, _ := expr["query"].(string)
 	mode, _ := expr["parseMode"].(float64)
 	var sql string
@@ -299,7 +329,7 @@ func (f *schemaFunction) readExpression(expr map[string]any) bool {
 	case 0: // RAW_PARSE_DEFAULT: a statement
 		sql = query
 	case 1: // RAW_PARSE_TYPE_NAME
-		return true
+		return ""
 	case 2: // RAW_PARSE_PLPGSQL_EXPR
 		sql = "SELECT " + query
 	case 3, 4, 5: // RAW_PARSE_PLPGSQL_ASSIGN1 to 3: target := expression
@@ -308,20 +338,23 @@ func (f *schemaFunction) readExpression(expr map[string]any) bool {
 			_, value, found = strings.Cut(query, "=")
 		}
 		if !found {
-			return false
+			return unparsed
 		}
 		sql = "SELECT " + value
 	default:
-		return false
+		return unparsed
 	}
 	tree, err := pgquery.Parse(sql)
 	if err != nil {
-		return false
+		return unparsed
 	}
 	for _, statement := range tree.GetStmts() {
+		if why := dynamic(statement.GetStmt()); why != "" {
+			return why
+		}
 		f.queries = append(f.queries, statement.GetStmt())
 	}
-	return true
+	return ""
 }
 
 // change returns the refusal of column c when the function writes its name without a table name where
