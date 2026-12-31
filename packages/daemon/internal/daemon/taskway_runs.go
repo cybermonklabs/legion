@@ -489,7 +489,7 @@ func (t *taskwayRuns) declares(waits savedWaits) {
 // says so, and the launcher keeps the request.
 func (t *taskwayRuns) SendReport(ctx context.Context, token claim.Token, file json.RawMessage) (int, string, error) {
 	t.mu.RLock()
-	reports, waits := t.reports, t.waits
+	reports, waits, shorten := t.reports, t.waits, t.shorten
 	t.mu.RUnlock()
 	request, _ := launcherwire.DecodeSavedRequest(file)
 	wait, is := request.(launcherwire.SavedWait)
@@ -497,7 +497,11 @@ func (t *taskwayRuns) SendReport(ctx context.Context, token claim.Token, file js
 	case reports == nil || is && waits == nil:
 		return 0, "", errReportsUnwired
 	case is:
-		return waits.declare(ctx, token, wait)
+		status, body, err := waits.declare(ctx, token, wait)
+		if err == nil && status == http.StatusOK && shorten != nil {
+			shorten(token)
+		}
+		return status, body, err
 	}
 	return reports.send(ctx, token, file)
 }
