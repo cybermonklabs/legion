@@ -804,6 +804,15 @@ The four share one module, which pins their dependency versions, and one image; 
   A trigger in a transaction that has not committed is in no catalog the migration can read, so the second one waits, through the runner's retries, for each open or prepared transaction that holds the lock of `CREATE TRIGGER` on a table that is not the owner's own, or whose owner nobody can read yet.
   A trigger function added after that list was derived should revoke public execution itself; one that runs as its owner must.
 
+- The triggers that keep agent activity, the stored roster and unread counts enter with their source tables' owner's rights, so a writer's row security cannot reduce a whole-source value.
+  Their helpers inherit that identity; only the trigger entry points have `SECURITY DEFINER`.
+  Every PL/pgSQL function in the family has a fixed `pg_catalog, public, pg_temp` search path, and no function in the family grants execution to `PUBLIC`.
+  Each function gets these rights in the migration that makes it, so no binding from before can keep the owner's rights.
+  With the writer's rights, PostgreSQL would refuse `dispatch_app` each such write: the settlement calls functions that only the owner may execute, and the temporary tables may be the owner's, since one connection of a request pool serves both roles (`store.AsOwner`).
+  The four connection-local debt tables must belong to that effective owner before a helper touches them, even when a caller sets the transaction flags, because a caller-owned temporary table can run its own trigger.
+  A deferred settlement with no owed value returns without inspecting the temporary tables.
+  Release and boot fills use the migration login, which owns the source tables.
+
 - No index of `priority_members` covers `last_seq`, `last_event_at` or `last_event_at_seq`, in its keys, its included columns or its predicate (`TestNoIndexOfPriorityMembersCoversAColumnEachEventWrites`).
   Every event of a member issue writes the three on each of its rows.
   If an index covered one, no such update would be heap-only, and each index of the table whose predicate the new row meets, that one included, would take an entry at each event.

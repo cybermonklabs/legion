@@ -3,6 +3,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 
 REQUEST_ROLE_TESTS = [
+    "TestARequestAndAnOwnerRuleKeepWholeValuesOnOneConnection",
     "TestARequestIsRefusedWhereItsRoleCannotBeTaken",
     "TestARequestWorksAsTheRequestRoleWhereTheDatabaseNamesNone",
     "TestAStatementUnderAViewerCostsOneRoundTrip",

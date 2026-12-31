@@ -38,6 +38,7 @@ API_DATA = [
     "//packages/envoy/internal/dispatch/model:event_payload_recordings",
     "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+    "//packages/envoy/internal/dispatch/store:README.md",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
     "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",

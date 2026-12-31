@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  Dispatch keeps, for each agent, its open asks and last activity (`agent_activity`), the listener's
+  stored answer one session to a row (`agent_roster` and `agent_roster_state`), and each person's unread
+  replies from it (`user_agent_unread`). No request reads these values: every list answers as before.
+  Triggers keep them in the transaction that changes their source, whoever writes, a server of the
+  release before included (migrations `20261223201201` through `20261223201210`). The release passes
+  `agent-projection-fill` and `user-agent-unread-fill` fill them for the rows stored before, in short
+  committed batches that a later run resumes: `envoy-dispatch migrate` runs both, a process that takes
+  no migrate step runs them before it listens, and readiness waits for the receipt of each. A
+  transaction that owes one of these values at an isolation level other than READ COMMITTED is refused
+  with SQLSTATE 55000. After writes that skipped triggers, such as a bulk load in replica mode, run the
+  rebuild that `internal/dispatch/store/README.md` describes.
+
+  Two indexes are built concurrently, `user_agent_thread_dismissed_login_message` (`20261223201211`) and
+  `comments_artifact_created` (`20261223201212`), and the role `dispatch_reader` may read the new tables
+  (`20261228165429`).
+time: 2026-12-31T11:00:00Z
+custom:
+  Issue: INFRA-7293
