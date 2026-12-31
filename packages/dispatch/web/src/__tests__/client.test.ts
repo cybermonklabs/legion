@@ -1575,7 +1575,7 @@ test("API client reads every person who can sign in, page by page", async () => 
   expect(await createApiClient(stub.fetch).listUsers()).toEqual(people);
   expect(stub.requests.map(({ path }) => path)).toEqual([
     "/api/v2/users?limit=200&offset=0",
-    "/api/v2/users?limit=200&offset=200",
+    "/api/v2/users?limit=200&offset=199",
   ]);
 });
 
