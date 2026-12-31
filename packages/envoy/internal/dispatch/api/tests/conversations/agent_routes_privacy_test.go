@@ -93,6 +93,9 @@ func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture)
 		direct := apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "send "+agent+" a message", sent, http.StatusCreated)).ID
 		if agent == privateAgent {
 			f.message = direct
+			for _, login := range []string{apitest.SightControl, apitest.SightOutsider} {
+				apitest.WantStatus(t, login+"'s reply to a block", f.replyToBlock(t, rig.Handler, login), http.StatusCreated)
+			}
 		}
 		f.deliver(t, sight, agent, direct, word+" reply")
 	}
@@ -109,6 +112,13 @@ func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture)
 	f.plantOnIssue(t, sight, publicAgent, sight.Seen.Issue, openWord+" issue")
 	file := f.files[publicAgent]
 	f.plantPosts(t, sight, publicAgent, nil, &file, openWord+" file")
+}
+
+func (f *agentRoutesFixture) replyToBlock(t *testing.T, handler http.Handler, login string) *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/agents/"+privateAgent+"/messages", map[string]any{
+		"body": "On your block", "delivery": "btw", "in_reply_to": f.message, "in_reply_to_block": "b1",
+	}, login, "block-reply-"+login)
 }
 
 func (f *agentRoutesFixture) deliver(t *testing.T, sight *testserver.SightFixture, agent, message, reply string) {
@@ -294,6 +304,17 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 	t.Parallel()
 	f := newAgentRoutesFixture(t)
 	const attempt = `does not advertise btw`
+	t.Run("a repeated reply that names a block", func(t *testing.T) {
+		for _, login := range []string{apitest.SightControl, apitest.SightOutsider} {
+			repeated := apitest.WantStatus(t, login+"'s repeat", f.replyToBlock(t, f.Rig.Handler, login), http.StatusCreated)
+			if shows := strings.Contains(repeated.Body.String(), plantedWord+" message"); !apitest.Replayed(repeated) || shows != (login == apitest.SightControl) {
+				t.Errorf("%s's repeat shows the private block: %t: %v %s", login, shows, repeated.Header(), repeated.Body)
+			}
+			if login == apitest.SightOutsider && strings.Contains(repeated.Body.String(), plantedWord) {
+				t.Errorf("the outsider's repeat names the private agent's words: %s", repeated.Body)
+			}
+		}
+	})
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		messages := version + "/agents/%s/messages"
 		t.Run("POST "+messages, func(t *testing.T) {
