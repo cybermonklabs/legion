@@ -64,12 +64,15 @@ type Store interface {
 
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 	ForgetTodoMove(ctx context.Context, tx pgx.Tx, key string) error
+	ConfirmPriority(ctx context.Context, tx pgx.Tx, shown Issue) (bool, error)
+	LockCurrentIssue(ctx context.Context, tx pgx.Tx, copied Issue) (bool, error)
+	KeepIssue(ctx context.Context, tx pgx.Tx, copied Issue) error
 
 	MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error)
 	MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, by, actor string) ([]string, error)
 	ClaimStopSeen(ctx context.Context, tx pgx.Tx, issue, by string, seq int64, at time.Time) (bool, error)
 	ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]string, error)
-	ResumeOwnStop(ctx context.Context, tx pgx.Tx, key, actor string) ([]string, error)
+	ResumeOwnStop(ctx context.Context, tx pgx.Tx, key, actor string, seq int64) ([]string, error)
 	IssueStop(ctx context.Context, tx pgx.Tx, key string) (by, actor string, err error)
 	HoldStopSeq(ctx context.Context, tx pgx.Tx, key, by string, seq int64) (bool, error)
 

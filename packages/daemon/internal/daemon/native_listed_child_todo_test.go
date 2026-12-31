@@ -50,7 +50,7 @@ func newListedTodoRig(t *testing.T, mover dispatch.Actor, fields map[string]any)
 	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo", Revision: 2,
 		Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}
 	queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
-		func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+		func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
