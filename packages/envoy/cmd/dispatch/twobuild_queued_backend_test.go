@@ -23,7 +23,7 @@ func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applicati
 	for {
 		rows, err := database.Pool.Query(ctx, `
 			select pid, query from pg_stat_activity
-			where datname = current_database() and application_name = any($1) and `+lockwaittest.Waiting, applications)
+			where datname = current_database() and split_part(application_name, ' ', 1) = any($1) and `+lockwaittest.Waiting, applications)
 		if err != nil {
 			t.Fatal(err)
 		}
