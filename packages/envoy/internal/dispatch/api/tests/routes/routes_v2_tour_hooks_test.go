@@ -4,12 +4,15 @@ package routes_test
 
 import (
 	"cmp"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +32,24 @@ func witnessedTour(t *testing.T) *testserver.RouteTour {
 	started := time.Now()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	apitest.InstallDependencyWitness(t, tour.Database, apitest.WitnessTrees)
+	setupCatalogOnce.Do(func() {
+		rows, err := tour.Database.Pool.Query(t.Context(), `select tablename from pg_catalog.pg_tables where schemaname = 'public'`)
+		if err != nil {
+			t.Fatalf("read SQL profile's public tables: %v", err)
+		}
+		defer rows.Close()
+		setupCatalog = map[string]bool{}
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				t.Fatalf("read SQL profile table name: %v", err)
+			}
+			setupCatalog[name] = true
+		}
+		if err := rows.Err(); err != nil || len(setupCatalog) == 0 {
+			t.Fatalf("read complete SQL profile table inventory: %d tables, %v", len(setupCatalog), err)
+		}
+	})
 	t.Logf("TOUR_PROFILE_PHASE name=%q setup_ns=%d", t.Name(), time.Since(started).Nanoseconds())
 	return tour
 }
@@ -227,9 +248,11 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 					continue
 				}
 				measure := startTourStep(step.NameMethod())
+				mark := tour.Statements.Mark()
 				setupStarted := time.Now()
 				request := step.Setup(t, tour)
 				measure.setupTime += time.Since(setupStarted)
+				measure.readSetupStatements(tour.Statements, mark)
 				if request.As != testserver.TourBearer("agent-token") {
 					measure.report(t)
 					continue
@@ -363,11 +386,12 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 }
 
 type routeTourStepTiming struct {
-	name        string
-	started     time.Time
-	setupTime   time.Duration
-	requestTime time.Duration
-	requests    int
+	name            string
+	started         time.Time
+	setupTime       time.Duration
+	requestTime     time.Duration
+	requests        int
+	setupStatements []apitest.SentStatement
 }
 
 func startTourStep(name string) *routeTourStepTiming {
@@ -376,9 +400,15 @@ func startTourStep(name string) *routeTourStepTiming {
 
 func (measure *routeTourStepTiming) setup(t *testing.T, step testserver.TourStep, tour *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
 	t.Helper()
+	mark := tour.Statements.Mark()
 	started := time.Now()
-	defer func() { measure.setupTime += time.Since(started) }()
-	return step.SetupMethod(t, tour)
+	next, request := step.SetupMethod(t, tour)
+	measure.setupTime += time.Since(started)
+	if next != tour {
+		mark = 0
+	}
+	measure.readSetupStatements(next.Statements, mark)
+	return next, request
 }
 
 func (measure *routeTourStepTiming) send(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, key string) *httptest.ResponseRecorder {
@@ -402,6 +432,55 @@ func (measure *routeTourStepTiming) report(t *testing.T) {
 	t.Logf("TOUR_PROFILE test=%q step=%q setup_ns=%d request_ns=%d requests=%d check_other_ns=%d total_ns=%d",
 		t.Name(), measure.name, measure.setupTime.Nanoseconds(), measure.requestTime.Nanoseconds(), measure.requests,
 		(total - measure.setupTime - measure.requestTime).Nanoseconds(), total.Nanoseconds())
+	measure.reportSetupSQL(t)
+}
+
+var setupRelation = regexp.MustCompile(`(?i)\b(?:from|join|into|update)\s+(?:(?:"?public"?)\.)?"?([a-z_][a-z_0-9]*)"?`)
+var setupWrite = regexp.MustCompile(`(?i)^\s*(?:insert\s+into|delete\s+from|update)\s+(?:(?:"?public"?)\.)?"?([a-z_][a-z_0-9]*)"?`)
+var setupCatalogOnce sync.Once
+var setupCatalog map[string]bool
+
+func (measure *routeTourStepTiming) readSetupStatements(counter *apitest.StatementCounter, mark int) {
+	counter.Mu.Lock()
+	defer counter.Mu.Unlock()
+	measure.setupStatements = append(measure.setupStatements, counter.Sent[mark:]...)
+}
+
+func (measure *routeTourStepTiming) reportSetupSQL(t *testing.T) {
+	t.Helper()
+	mentions, writeCounts, rowsByCommand := map[string]int{}, map[string]int64{}, map[string]int64{}
+	var incomplete, unassignedWriteRows int64
+	for _, statement := range measure.setupStatements {
+		for _, match := range setupRelation.FindAllStringSubmatch(statement.Sql, -1) {
+			table := strings.ToLower(match[1])
+			if setupCatalog[table] {
+				mentions[table]++
+			}
+		}
+		words := strings.Fields(statement.SetupProfileTag)
+		if len(words) == 0 {
+			incomplete++
+			continue
+		}
+		rowsByCommand[words[0]] += statement.SetupProfileRows
+		switch words[0] {
+		case "INSERT", "UPDATE", "DELETE", "MERGE":
+			if match := setupWrite.FindStringSubmatch(statement.Sql); len(match) != 0 && setupCatalog[strings.ToLower(match[1])] {
+				writeCounts[strings.ToLower(match[1])] += statement.SetupProfileRows
+			} else {
+				unassignedWriteRows += statement.SetupProfileRows
+			}
+		}
+	}
+	record, err := json.Marshal(map[string]any{
+		"test": t.Name(), "step": measure.name, "statements": len(measure.setupStatements),
+		"incomplete_tags": incomplete, "public_table_mentions": mentions, "rows_by_command": rowsByCommand,
+		"simple_write_rows_by_table": writeCounts, "unassigned_write_rows": unassignedWriteRows,
+	})
+	if err != nil {
+		t.Fatalf("encode setup SQL profile: %v", err)
+	}
+	t.Logf("TOUR_SETUP_SQL %s", record)
 }
 
 func refusalBody(name string, value any) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {

@@ -23,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func init() { addTourSteps("misc", miscTourSteps) }
@@ -457,7 +459,10 @@ func (tour *RouteTour) goingRun(t *testing.T) string {
 func CommandTourRun(ended bool) func(*testing.T) (*RouteTour, TourRequest) {
 	return func(t *testing.T) (*RouteTour, TourRequest) {
 		t.Helper()
-		w := NewCommandWitness(t)
+		statements := &apitest.StatementCounter{}
+		database := storetest.Open(t)
+		traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
+		w := NewCookieCommandWitness(t, traced, false)
 		issue := CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tour title")
 		path, client := w.Propose(t, "Rename the issue on the tour", apitest.E4Rename(t, issue, "Approved tour title"))
 		plan := w.ReadPlan(t, path)
@@ -474,7 +479,7 @@ func CommandTourRun(ended bool) func(*testing.T) (*RouteTour, TourRequest) {
 			apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
 			request.Body = nil
 		}
-		return &RouteTour{Handler: w.Handler, Database: w.Db, Served: w.Server, Routes: tourRouteIndex(w.Server)}, request
+		return &RouteTour{Handler: w.Handler, Database: w.Db, Served: w.Server, Routes: tourRouteIndex(w.Server), Statements: statements}, request
 	}
 }
 

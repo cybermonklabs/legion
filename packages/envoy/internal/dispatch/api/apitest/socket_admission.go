@@ -12,8 +12,10 @@ import (
 )
 
 type SentStatement struct {
-	Sql  string
-	Args []any
+	Sql              string
+	Args             []any
+	SetupProfileTag  string
+	SetupProfileRows int64
 }
 
 type StatementCounter struct {
@@ -29,24 +31,57 @@ func (c *StatementCounter) Record(statements ...SentStatement) {
 
 type StatementCounterHookKey struct{}
 
+type setupProfileStatementIndex struct{ counter *StatementCounter }
+
+type setupProfileBatchIndex struct{ counter *StatementCounter }
+
+type setupProfileBatch struct{ next, end int }
+
 func (c *StatementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	c.Record(SentStatement{Sql: data.SQL, Args: data.Args})
+	c.Mu.Lock()
+	index := len(c.Sent)
+	c.Sent = append(c.Sent, SentStatement{Sql: data.SQL, Args: data.Args})
+	c.Mu.Unlock()
+	ctx = context.WithValue(ctx, setupProfileStatementIndex{c}, index)
 	if hook, ok := ctx.Value(StatementCounterHookKey{}).(func(pgx.TraceQueryStartData)); ok {
 		hook(data)
 	}
 	return ctx
 }
 
-func (c *StatementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (c *StatementCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	for _, queued := range data.Batch.QueuedQueries {
-		c.Record(SentStatement{Sql: queued.SQL, Args: queued.Arguments})
+func (c *StatementCounter) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if index, ok := ctx.Value(setupProfileStatementIndex{c}).(int); ok {
+		c.Mu.Lock()
+		c.Sent[index].SetupProfileTag = data.CommandTag.String()
+		c.Sent[index].SetupProfileRows = data.CommandTag.RowsAffected()
+		c.Mu.Unlock()
 	}
-	return ctx
 }
 
-func (c *StatementCounter) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (c *StatementCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	c.Mu.Lock()
+	first := len(c.Sent)
+	for _, queued := range data.Batch.QueuedQueries {
+		c.Sent = append(c.Sent, SentStatement{Sql: queued.SQL, Args: queued.Arguments})
+	}
+	batch := &setupProfileBatch{next: first, end: len(c.Sent)}
+	c.Mu.Unlock()
+	return context.WithValue(ctx, setupProfileBatchIndex{c}, batch)
+}
+
+func (c *StatementCounter) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	batch, ok := ctx.Value(setupProfileBatchIndex{c}).(*setupProfileBatch)
+	if !ok {
+		return
+	}
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
+	if batch.next < batch.end && c.Sent[batch.next].Sql == data.SQL {
+		c.Sent[batch.next].SetupProfileTag = data.CommandTag.String()
+		c.Sent[batch.next].SetupProfileRows = data.CommandTag.RowsAffected()
+		batch.next++
+	}
+}
 
 func (c *StatementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
