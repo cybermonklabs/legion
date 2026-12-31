@@ -385,7 +385,8 @@ func (s *Server) ReadProjectedCloseChecks(
 	ctx context.Context, key string, edit *delivery.CloseBasisEdit, authorize CloseAuthority, projection *IssueStateVerification,
 ) (*CloseCheckRead, error) {
 	ctx = WithCloseRequest(ctx)
-	read, schema, err := pmdoc.UnderOneSchema(func(pmdoc.Schema) (*CloseCheckRead, error) {
+	read, schema, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (*CloseCheckRead, error) {
+		closeRequestOf(ctx).readUnder(schema)
 		return s.readCloseChecksUnderSchema(ctx, key, edit, authorize, projection)
 	})
 	if err != nil || read == nil {

@@ -131,7 +131,7 @@ func (run *StatusChangeRun) confirmClosingChecks(ctx context.Context, keys []str
 		return err
 	}
 	return s.CloseWindows(ctx, keys, run.CloseReads, statusChangeCloseConfirmations, counts, func(ctx context.Context, key string, read *core.CloseCheckRead) error {
-		for {
+		for range 2 {
 			if read == nil || read.Schema != pmdoc.ServedSchema() {
 				read, err = s.ReadCloseChecks(ctx, key, run.closeEdit(key), run.Authority(key))
 				run.CloseReads[key] = read
@@ -139,9 +139,11 @@ func (run *StatusChangeRun) confirmClosingChecks(ctx context.Context, keys []str
 					return err
 				}
 			}
-			if _, err = s.ConfirmCloseCheckRead(ctx, pool, key, read); read.Schema == pmdoc.ServedSchema() {
+			_, err = s.ConfirmCloseCheckRead(ctx, pool, key, read)
+			if read.Schema == pmdoc.ServedSchema() || errors.Is(err, core.ErrStaleCloseChecks) {
 				return err
 			}
 		}
+		return pmdoc.ErrSchemaChangedTwice
 	})
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -775,6 +776,7 @@ func (s *Server) readVerifiedCloseChecks(ctx context.Context, issueKey string, a
 	if err != nil {
 		return nil, err
 	}
+	closeRequestOf(ctx).readUnder(pmdoc.ServedSchema())
 	if _, open, err := IssueStatus(ctx, issueKey, PooledOwnerRead(pool)); err != nil || !open {
 		return nil, err
 	}

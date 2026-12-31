@@ -137,6 +137,50 @@ func TestAVerifiedCloseAsksAgainForALookupThatFailedInAStaleAttempt(t *testing.T
 	}
 }
 
+func TestAVerifiedCloseAsksAgainForACommitListThatFailedInAStaleAttempt(t *testing.T) {
+	t.Parallel()
+	const elsewhere = "5d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d"
+	var armed atomic.Bool
+	var lists atomic.Int64
+	var other string
+	var moves func()
+	rig := testserver.NewCloseRig(t, "VCFW", apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", Handler: func(w http.ResponseWriter, r *http.Request) {
+		if armed.Load() && r.PathValue("sha") == elsewhere {
+			fmt.Fprint(w, apitest.OpenPullAt(91, other)(apitest.CloseRepo, elsewhere))
+			return
+		}
+		fmt.Fprint(w, `[]`)
+	}}, apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", Handler: func(w http.ResponseWriter, _ *http.Request) {
+		if armed.Load() && lists.Add(1) == 1 {
+			moves()
+			w.WriteHeader(http.StatusBadGateway)
+			fmt.Fprint(w, `{"message":"Bad Gateway"}`)
+			return
+		}
+		fmt.Fprint(w, `[]`)
+	}})
+	rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+	rig.ProtectedMerge(t, 70)
+	other = apitest.CreateOutcomeIssue(t, rig.Handler, rig.Project, "Another issue owns the pull request at the newer failure")
+	rig.Record(t, "k1", "pass", apitest.HeadCommit)
+	rig.Record(t, "k1", "pass", apitest.HeadCommit)
+	rig.Record(t, "k1", "fail", elsewhere)
+	testserver.ForgetCommitPullReads(t, rig.Served)
+	closeUnstoredPredicate(t, rig.Database, apitest.CloseRepo, elsewhere, rig.Issue)
+	moves = func() {
+		apitest.SeedExec(t, rig.Database, "another request retracts the older pass", `
+			insert into check_result_retractions (result_id, reason, actor)
+			select id, 'Another request retracts it.', '{"kind":"user","id":"alice"}'
+			from check_results where issue_key = $1 order by created_at, id limit 1
+		`, rig.Issue)
+	}
+	armed.Store(true)
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	if got := lists.Load(); got != 2 {
+		t.Errorf("the close asked GitHub for the commits of pull request 91 %d times, want the failed lookup and the one after it", got)
+	}
+}
+
 func newUnreadMergeCloseRig(t *testing.T, project, mode string) (testserver.VerifiedCloseRig, *apitest.AfterMergeGitHub) {
 	t.Helper()
 	github := &apitest.AfterMergeGitHub{Pulls: map[int]map[string]any{}, PullStatus: map[int]int{}, PullReads: map[int]int{}}

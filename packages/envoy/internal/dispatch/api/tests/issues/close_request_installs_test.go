@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -103,7 +105,8 @@ func (rig exactCloseRig) verifiedClose(t *testing.T) *httptest.ResponseRecorder 
 }
 
 // A close that a schema install overtakes at its confirmation sends GitHub the requests of the same
-// close undisturbed, no more and no fewer: whether its checks pass or a lookup of them failed.
+// close undisturbed, no more and no fewer. A lookup that failed before the install is asked again,
+// so the overtaken close closes the issue once GitHub answers it.
 // A verified close that its first read refuses confirms nothing again, so no install meets it there.
 //
 //nolint:paralleltest // it installs a process-wide block schema.
@@ -132,6 +135,7 @@ func TestACloseAnInstallOvertakesAsksGitHubNothingTwice(t *testing.T) {
 				if err := pmdoc.Install(installs[at-1]); err != nil {
 					t.Errorf("install a schema while the close confirms its read: %v", err)
 				}
+				rig.unread.Store(false)
 			}
 			return nil
 		}
@@ -154,7 +158,7 @@ func TestACloseAnInstallOvertakesAsksGitHubNothingTwice(t *testing.T) {
 			asks   []string
 		}{
 			{name: "every lookup answers", asks: []string{repository, exact, hold}},
-			{name: "the repository's lookup fails", unread: true, asks: []string{repository}},
+			{name: "the repository's lookup fails until the install", unread: true, asks: []string{repository}},
 		} {
 			if name == "verified" && lookups.unread {
 				continue
@@ -171,14 +175,60 @@ func TestACloseAnInstallOvertakesAsksGitHubNothingTwice(t *testing.T) {
 						t.Fatalf("the undisturbed close asked GitHub for %v, want %s among them", once, ask)
 					}
 				}
-				if closed := want == http.StatusOK; closed == lookups.unread || got != want {
-					t.Errorf("the undisturbed close answered %d and the overtaken one %d, want one answer that closes the issue only where every lookup answers", want, got)
+				if closed := want == http.StatusOK; closed == lookups.unread || got != http.StatusOK {
+					t.Errorf("the undisturbed close answered %d and the overtaken one %d, want a refusal only from the undisturbed one whose lookup fails", want, got)
 				}
-				if !slices.Equal(repeated, once) {
+				if !lookups.unread && !slices.Equal(repeated, once) {
 					t.Errorf("the overtaken close asked GitHub for\n%s\nand the undisturbed one for\n%s", strings.Join(repeated, "\n"), strings.Join(once, "\n"))
 				}
 			})
 		}
+	}
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestAVerifiedCloseAnInstallOvertakesAsksAgainForALookupThatFailed(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	rig := newExactCloseRig(t)
+	rig.unread.Store(true)
+	docs.OnTransactionSchemaCheckForTest(func() {
+		if rig.unread.CompareAndSwap(true, false) {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+				t.Errorf("install a schema while the close commits its refusal: %v", err)
+			}
+		}
+	})
+	defer docs.OnTransactionSchemaCheckForTest(nil)
+	response := rig.verifiedClose(t)
+	if rig.unread.Load() {
+		t.Fatalf("the close answered %d %s and reached no commit, so no install overtook it", response.Code, response.Body)
+	}
+	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestACloseThatAnInstallMeetsAtEachConfirmationAsksForTheRequestAgain(t *testing.T) {
+	const installs = 8
+	for _, path := range closeRequestPaths {
+		t.Run(path.name, func(t *testing.T) {
+			schemas := [2]pmdoc.BlockSchema{pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1), pmdoctest.CalloutKindCreatableSince(t, 1)}
+			pmdoctest.UseBlockSchema(t, schemas[0])
+			rig := newExactCloseRig(t)
+			var confirmations atomic.Int64
+			(*api.ServerCloseConfirmingForTest(rig.served)) = func(context.Context, string) func() {
+				if at := confirmations.Add(1); at <= installs {
+					if err := pmdoc.Install(schemas[at%2]); err != nil {
+						t.Errorf("install a schema while the close confirms its read: %v", err)
+					}
+				}
+				return nil
+			}
+			apitest.CloseCheckRefusal(t, closeRequestClose(t, rig.handler, rig.issue, path), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name())
+			if got := confirmations.Load(); got != 2 {
+				t.Errorf("the close confirmed %d reads, want one and its repeat", got)
+			}
+			apitest.CloseCheckStatus(t, rig.database, rig.issue, "triage", false)
+		})
 	}
 }
 
