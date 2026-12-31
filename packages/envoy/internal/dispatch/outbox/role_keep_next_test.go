@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -553,7 +552,7 @@ func TestANamedCopyIsReadFromAnyLaneOfItsRole(t *testing.T) {
 		want          laneCopyState
 	}{
 		{name: "the default lane", subject: envoybustest.KeptRoleSubject(role), want: laneCopyOfEvent},
-		{name: "a lane of a keep time", subject: bus.KeptRoleForSubject(2*time.Hour, role), want: laneCopyOfEvent},
+		{name: "a lane of a keep time", subject: envoybustest.KeptRoleForSubject(2*time.Hour, role), want: laneCopyOfEvent},
 		{name: "another role's lane", subject: envoybustest.KeptRoleSubject("another"), want: laneCopyElsewhere},
 	} {
 		ack, err := lanes.client.JS().Publish(row.subject, data, natsgo.Context(testwait.Context(t)))
@@ -694,7 +693,7 @@ func checkUnreadableExpiryPass(t *testing.T, ctx context.Context, outbox *Outbox
 		})
 		reasons = append(reasons, reason)
 	}
-	if len(reasons) != 1 || !errors.Is(reasons[0], bus.ErrUnreadableSubject) {
+	if len(reasons) != 1 || !errors.Is(reasons[0], envoybustest.ErrUnreadableSubject) {
 		t.Errorf("the outbox ended the damaged expiry pass with %v, want one bus.ErrUnreadableSubject", reasons)
 	}
 }
