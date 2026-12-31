@@ -5130,7 +5130,7 @@ test("the issue page goes when Dispatch refuses the issue's whole read and the p
 });
 
 test.each([
-  ["answers", async () => issue, "Conversation"],
+  ["answers", async () => issue, "Decisions"],
   ["is refused with a 403", () => Promise.reject(refusal()), "Retry"],
   [
     "is refused with a 404",
@@ -5788,15 +5788,15 @@ const readMessage: MessageRead = {
 };
 
 const ITEM_ADDRESSES = [
-  ["ask", "asks/ask-open", () => spyOn(api, "getAsk"), readAsk, "Conversation"],
+  ["ask", "asks/ask-open", () => spyOn(api, "getAsk"), readAsk, "Decisions"],
   [
     "comment",
     `comments/${WHOLE_ID}`,
     () => spyOn(api, "getComment"),
     { comment: shortIdComment, replies: [] },
-    "Conversation",
+    "Decisions",
   ],
-  ["message", "messages/message-1", () => spyOn(api, "getMessage"), readMessage, "Conversation"],
+  ["message", "messages/message-1", () => spyOn(api, "getMessage"), readMessage, "Decisions"],
   [
     "comment by a short id",
     `comments/${SHORT_ID}`,

@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { everyRow } from "@legion/contracts/whole-list";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two presses below land in one synchronous act, which user-event's awaited interactions cannot do
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -574,13 +575,24 @@ for (const [when, answer, says] of [
   ["first", null, "Couldn't load grants."],
   ["later", null, "Could not refresh the grants. Showing what was last loaded."],
   ["first", {}, "Couldn't load grants."],
-  ["later", { grants: "none" }, "Could not refresh the grants. Showing what was last loaded."],
+  [
+    "later",
+    { items: "none", total: 1 },
+    "Could not refresh the grants. Showing what was last loaded.",
+  ],
 ] as const) {
   test(`Live grants: a ${when} answer that is broken counts as no answer: ${JSON.stringify(answer)}`, async () => {
     const grants = sections.find(({ heading }) => heading === "Live grants");
     if (grants === undefined) throw new Error("no section of the live grants");
     const stubs = grants.stub(async () => undefined);
-    const broken = () => stubs.readList(Promise.resolve(answer as never));
+    const broken = () =>
+      stubs.readList(
+        everyRow<{ grant_id: string }>(
+          async () => answer as never,
+          (grant) => grant.grant_id,
+          "The list kept changing."
+        )
+      );
     if (when === "first") broken();
     const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     try {

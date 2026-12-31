@@ -110,12 +110,17 @@ test("a first read of the tree that gets no answer shows today's page, and each 
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
-  const hook = renderHook(() => useConversationPage(KEY, child, spec, "?conversation=tree"), {
-    wrapper,
-  });
+  const hook = renderHook(
+    () => useConversationPage(KEY, child, { spec, verification: undefined }, "?conversation=tree"),
+    { wrapper }
+  );
   const { queryKey } = conversationTreeQuery(KEY);
   try {
-    expect(hook.result.current).toEqual({ threads: undefined, tree: undefined, views: "wait" });
+    expect(hook.result.current).toMatchObject({
+      threads: undefined,
+      tree: undefined,
+      views: "wait",
+    });
     await waitFor(() => expect(client.getQueryState(queryKey)?.status).toBe("error"));
     const drawn = hook.result.current;
     expect(drawn.tree).toBeDefined();
