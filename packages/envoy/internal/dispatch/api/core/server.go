@@ -1730,7 +1730,7 @@ func (s *Server) beginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 		_ = tx.Rollback(ctx)
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
-	return tx, nil
+	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
 // BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn).
@@ -1739,7 +1739,14 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 	if err != nil {
 		return nil, err
 	}
-	return pool.BeginInTurn(ctx, opening)
+	var fenced pgx.Tx
+	if _, err := pool.BeginInTurn(ctx, func(turn context.Context, tx pgx.Tx) error {
+		fenced = docs.FenceTransactionSchema(ctx, tx)
+		return opening(turn, fenced)
+	}); err != nil {
+		return nil, err
+	}
+	return fenced, nil
 }
 
 // Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose

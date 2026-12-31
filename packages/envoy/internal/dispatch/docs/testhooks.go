@@ -404,6 +404,15 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 	return s.resumeOwedSettlements(ctx, age)
 }
 
+// ReleaseRoomPersistenceForTest wakes appends held by HoldRoomPersistenceUntilFlush.
+func (s *Service) ReleaseRoomPersistenceForTest(artifactID string) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.hooks.releaseFlushHold(artifactID)
+	return nil
+}
+
 // IdleForTest waits until the service runs no document work a caller could measure a request
 // beside: no resident room's record counts an update its persistence has not taken or an append
 // that has not landed, no forced eviction is in flight, and no settlement runs or is armed to run

@@ -434,6 +434,7 @@ go_library(
         "thread_logs.go",
         "thread_pages.go",
         "transaction_deadline.go",
+        "transaction_schema.go",
         "undelivered_event.go",
         "under.go",
         "unguarded_replacements.go",

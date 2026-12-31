@@ -154,7 +154,7 @@ func seedInBatches(t *testing.T, tx pgx.Tx, limit int, clk clock.Clock) []OneSou
 	t.Helper()
 	var batches []OneSourceSeedBatch
 	for range 1000 {
-		batch, err := SeedOneSourceBatch(context.Background(), tx, limit, testOrigins, clk)
+		batch, err := SeedOneSourceBatch(context.Background(), tx.Begin, limit, testOrigins, clk)
 		if err != nil {
 			t.Fatalf("seed a batch of %d: %v", limit, err)
 		}
@@ -226,7 +226,7 @@ func TestTheBatchedSeedOwesWhatTheOneStatementSeedOwed(t *testing.T) {
 			if !slices.Equal(kinds, []string{"ask", "comment", "message", "artifact"}) {
 				t.Fatalf("the batches read the kinds %v, want ask, comment, message and artifact in that order", kinds)
 			}
-			after, err := SeedOneSourceBatch(ctx, tx, limit, testOrigins, steppingClock(time.Millisecond))
+			after, err := SeedOneSourceBatch(ctx, tx.Begin, limit, testOrigins, steppingClock(time.Millisecond))
 			if err != nil || !after.Done || after.Kind != "" || after.Read != 0 {
 				t.Fatalf("a batch after the seed finished is %+v (%v), want one that read nothing and says done", after, err)
 			}
