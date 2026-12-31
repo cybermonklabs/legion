@@ -952,12 +952,24 @@ func TestMergeBotLandsDirectStoppingWhenMainMovesBetweenMerges(t *testing.T) {
 	}
 }
 
+// GitHub knows of a title edit before the window reads the failed check. Its refusal ends nothing, and
+// the window's next read stops the landing before a second call.
 func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
 	r, g := newLandingRig(t)
 	r.step(t)
 	g.editTitle(2)
 	r.landSteps(t, g, 1)
+	if failure := landingFailure(t, r); failure != "" || g.check("head-2") != "failure" || !strings.Contains(g.text("head-2"), `"pr-title" is failing`) {
+		t.Fatalf("after the refusal: failure=%q head-2 %q %q", failure, g.check("head-2"), g.text("head-2"))
+	}
 	holdNewStagings(r)
+	pulls := r.readiness.Snapshot.PullRequests
+	edited := *pulls[1].GitHubReadiness
+	checks := *edited.HeadChecks
+	checks.Contexts = slices.Clone(checks.Contexts)
+	checks.Contexts[0].Conclusion = "FAILURE"
+	edited.HeadChecks = &checks
+	pulls[1].GitHubReadiness = &edited
 	r.landSteps(t, g, 1)
 	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
 		t.Fatalf("merges = %v, want #1 merged and #2's merge refused, nothing after", got)
@@ -969,7 +981,7 @@ func TestMergeBotReadyStopsOnATitleEdit(t *testing.T) {
 	if err := r.p.QueryRow(t.Context(), `select discarded_at is not null from merge_bot_stagings where repo=$1 and id=$2`, stagingRepo, r.first(t).ID).Scan(&discarded); err != nil {
 		t.Fatal(err)
 	}
-	if landed(t, r) || !discarded || !strings.Contains(landingFailure(t, r), "pr-title") {
+	if landed(t, r) || !discarded || !strings.Contains(landingFailure(t, r), "member #2 is not ready: ") {
 		t.Fatalf("the group was not stopped: staging=%+v discarded=%t failure=%q", r.first(t), discarded, landingFailure(t, r))
 	}
 }

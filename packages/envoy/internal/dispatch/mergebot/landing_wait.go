@@ -239,7 +239,7 @@ type startHold struct {
 func (b *Bot) landingStartHeld(repo string) bool {
 	reason := ""
 	switch {
-	case !b.judgedLandingAllowed(repo):
+	case !rulesetCutOver(b.latest[repo].snapshot.Rules):
 		reason = rulesRefuseLanding
 	case !b.swept[repo]:
 		reason = startSweepWaits

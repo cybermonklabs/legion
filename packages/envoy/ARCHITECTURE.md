@@ -2047,6 +2047,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Write there only what does no harm when it lands late: a claim, a compare-and-set, or a value that the next pass reads again.
   The search items worker takes its lease for one transaction (`duty.TryTransactionLease`), so none of its writes lands late.
 
+- A group that the merge bot tested stays open while its landing waits, and the landing goes on from it with no new test.
+  No clock ends it: after a time without a merge the bot only says what it waits for, in its log and in the staging answer.
+  A wait ends it in one case, where the bot's own next group goes on without the pull request that it waits for.
+  While that group still holds the pull request, an end gains nothing: the bot would test the same pull requests again on the same base.
+  GitHub decides a merge at the merge call, so a fact that only predicts its answer, such as a missing conflict result, holds the call for a short time only.
+
 - The parts of a GitHub event fail each on its own.
   A head that is not stored does not stop the read of the merged head's CI record, because an earlier read can have stored that head.
   Only a whole list of ended jobs uses up a delivery's one write of a deploy run's jobs, so that the same delivery can write the rest.

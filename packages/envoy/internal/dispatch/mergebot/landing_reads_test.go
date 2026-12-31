@@ -212,7 +212,7 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 				return nil
 			}}
 		}, false},
-		{"head moved after its pull request read", "Head branch was modified", func(_ *stagingRig, g *landingGitHub) {
+		{"head moved after its pull request read", "member head, state or base changed", func(_ *stagingRig, g *landingGitHub) {
 			g.onPost = func(post githubapp.CheckRunPost) {
 				if post.HeadSHA == "head-3" && post.Conclusion == "success" {
 					g.pulls[3].head = "head-3-moved"
@@ -223,7 +223,7 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			r, g := newLandingRig(t)
 			row.change(r, g)
-			r.landSteps(t, g, 3)
+			r.landSteps(t, g, 4)
 			if !slices.Equal(g.applied, []int{1, 2}) || landed(t, r) || !strings.Contains(landingFailure(t, r), row.failure) {
 				t.Fatalf("merged %v, staging=%+v failure=%q, want #1 and #2 merged and the landing stopped naming %q; calls=%v logs=%s", g.applied, r.first(t), landingFailure(t, r), row.failure, g.calls, r.logs.String())
 			}

@@ -19,6 +19,9 @@ type modeStepStore struct {
 	stagingClaims  int
 }
 
+func (s *modeStepStore) InFlightStaging(context.Context, string) (mergebot.Staging, time.Time, bool, error) {
+	return mergebot.Staging{}, time.Time{}, false, nil
+}
 func (s *modeStepStore) LatestJudgement(context.Context, string) (int64, error) { return 0, nil }
 func (s *modeStepStore) RecordGroup(_ context.Context, g mergebot.Group) (bool, error) {
 	s.groups = append(s.groups, g)
