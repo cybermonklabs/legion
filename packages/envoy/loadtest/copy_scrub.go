@@ -457,9 +457,6 @@ func finishPrivateData(ctx context.Context, database *store.Store, renamed []str
 	if done, err := checkpoint.stage(ctx, copyScrubFinished, nil); err != nil || done {
 		return err
 	}
-	if err := graphstore.RewriteCopiedRunFrames(ctx, database.Pool, renamed); err != nil {
-		return fmt.Errorf("keep the copied frame projections identical: %w", err)
-	}
 	if err := recomputePrivateSearchTextVersions(ctx, database.Pool, renamed); err != nil {
 		return fmt.Errorf("recompute private search_text_versions.search: %w", err)
 	}

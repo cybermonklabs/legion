@@ -219,47 +219,11 @@ func TestCopyPrivatePredicateBindings(t *testing.T) {
 			}
 		})
 	}
-	t.Run("constant ownership", func(t *testing.T) {
-		synthetic := &copyIDSchema{}
-		table := copyIDTable{name: "going_requests", columns: []copyRepoColumn{{name: "author", typ: "jsonb"}}, holds: true,
-			private: synthetic.private("going_requests", "t", 0, nil)}
-		table.public = "not coalesce(" + table.private + ", false)"
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, fmt.Sprintf("select distinct %s from %s t where %s", table.text(), quoteIdent(table.name), table.private), []string(nil)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := table.publicWords(ctx, tx, []string{"wrenbinding"}, nil); err != nil {
-			t.Fatal(err)
-		}
-		_, inPrivate := table.wordCounts()
-		if _, err := countedWords(ctx, tx, inPrivate, []string{"wrenbinding"}, []string(nil)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, table.rewritten(), []string(nil)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, "select count(*) from going_requests t where "+table.public, []string(nil)); err != nil {
-			t.Fatal(err)
-		}
-		var private, public bool
-		if err := tx.QueryRow(ctx, "select "+table.private+", "+table.public, []string(nil)).Scan(&private, &public); err != nil {
-			t.Fatal(err)
-		}
-		if !private || public {
-			t.Errorf("constant rule selected private=%v public=%v", private, public)
-		}
-		helper := &ownedSchema{ids: synthetic}
-		var helperPrivate bool
-		if err := tx.QueryRow(ctx, "select "+helper.privateWhere("going_requests", "fixture", 10)+" from (select 1) fixture", []string(nil)).Scan(&helperPrivate); err != nil || !helperPrivate {
-			t.Errorf("constant helper selected private=%v: %v", helperPrivate, err)
-		}
-		var helperUnowned bool
-		if err := tx.QueryRow(ctx, "select "+helper.privateWhere("session_titles_unowned", "fixture", 10), []string(nil)).Scan(&helperUnowned); err != nil || helperUnowned {
-			t.Errorf("unowned helper selected private=%v: %v", helperUnowned, err)
+	t.Run("unowned helper", func(t *testing.T) {
+		helper := &ownedSchema{ids: &copyIDSchema{}}
+		var private bool
+		if err := database.Pool.QueryRow(ctx, "select "+helper.privateWhere("session_titles_unowned", "fixture", 10), []string(nil)).Scan(&private); err != nil || private {
+			t.Errorf("unowned helper selected private=%v: %v", private, err)
 		}
 	})
 	t.Run("unowned selection", func(t *testing.T) {

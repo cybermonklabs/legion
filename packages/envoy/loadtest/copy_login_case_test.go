@@ -205,7 +205,6 @@ var loginColumns = []loginColumn{
 	{"project_access_changes.owner", loginFolded, `insert into project_access_changes (event_id, owner) select max(id), {login} from events where issue_key = {issue}`},
 	{"project_privacy_preparations.asked_by", loginFolded, `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ({project}, 1, 'committed', {login}, now())`},
 	{"core_outage_items.assignee", loginFolded, `insert into core_outage_items (project, item, assignee, dispatch_issue, ended) values ({project}, 1, {login}, {issue}, true)`},
-	{"going_requests.card_person", loginFolded, `insert into going_requests (author, project, words, ends_at, card_person) values ('{"kind":"user","id":"alice"}', {project}, 'Which lane runs last?', now(), {login})`},
 	{"graph_nodes.parties", loginFolded, `update graph_nodes set parties = array['person:' || {login}] where kind = 'issue' and id = {issue}`},
 	{"graph_nodes.id, a person's node", loginFolded, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event) values ('person', {login}, 'person', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`},
 	{"graph_tuples.to_id", loginFolded, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values ('issue', {issue}, 'authored_by', 'person', {login}, now(), '{"kind":"user","id":"alice"}', 0)`},
@@ -916,8 +915,8 @@ func TestALoginThatNoPublicRowHoldsIsReplacedThoughItsWordsArePublic(t *testing.
 		t.Errorf("the copy holds ann.hale in %v", held)
 	}
 	if got := c.read(`select concat_ws(' ', (select count(*) from people where email = $1), (select count(*) from session_owners where login = $1),
-			(select count(*) from search_records where filters->>'author' = $1), (select count(*) from going_requests where lower(author->>'id') = $1))`, image); got != "1 1 1 1" {
-		t.Errorf("people, session_owners, search_records and going_requests hold %s rows of %s, want one each", got, image)
+			(select count(*) from search_records where filters->>'author' = $1))`, image); got != "1 1 1" {
+		t.Errorf("people, session_owners and search_records hold %s rows of %s, want one each", got, image)
 	}
 	marshName, _, _ := strings.Cut(made["marsh@example.com"], "@")
 	if got, want := c.read(`select string_agg(cause, ' ' order by length(cause) desc) from github_read_attempts`), fmt.Sprintf(body, name)+" "+fmt.Sprintf(link, marshName); got != want {
@@ -981,9 +980,9 @@ func TestAnAnswerOfManyLinesIsStillJSONInTheCopy(t *testing.T) {
 	run := c.run("alice", "Which lane?", answer)
 	c.copy(1)
 
-	const frames = `from graph_tuples t join going_events e on e.request_id::text = t.from_id where t.kind = 'frame' and t.from_id = $1`
-	if got := c.read(`select concat_ws(' ', count(*), bool_and(t.to_id = `+graphstore.FrameValueSQL("e.sequence", "e.name", "e.data")+`)) `+frames, run); got != "1 t" {
-		t.Errorf("the run's frame and whether it is its event's read %q, want one that is", got)
+	const frames = `from graph_tuples t where t.kind = 'frame' and t.from_id = $1`
+	if got := c.read(`select string_agg(concat_ws(' ', t.to_id::jsonb->>'sequence', t.to_id::jsonb->>'name'), ', ') `+frames, run); got != "1 text" {
+		t.Errorf("the run's node holds the frames %q, want the one that was written", got)
 	}
 	if got := c.read(`select t.to_id::jsonb #>> '{data,text}' `+frames, run); strings.Count(got, "\n") != lines || strings.Contains(strings.ToLower(got), "quokka") {
 		t.Errorf("the answer reads %q, want %d lines of made-up words", got, lines+1)

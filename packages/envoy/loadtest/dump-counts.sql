@@ -164,7 +164,6 @@ begin
     ('architecture_sources', array['created_by'], 't.project_key = any($1)'),
     ('legion_settings', array['created_by'], 't.project = any($1)'),
     ('core_outage_items', array['assignee'], 't.project = any($1)'),
-    ('going_requests', array['author', 'card_person'], 'true'),
     ('near_copy_checks', array[$$actor_id=case when t.actor_kind = 'user' then t.actor_id end$$], 't.project_key = any($1) or t.issue_key = any($2)'),
     ('issues', array['created_by', 'claimed_by', 'assignee'], 't.key = any($2)'),
     ('design_gate_publications', array['published_by'], 't.issue = any($2)'),
