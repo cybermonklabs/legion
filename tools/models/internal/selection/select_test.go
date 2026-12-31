@@ -143,7 +143,7 @@ func TestChangedGoGeneratorFileUnderAChdirFlagSelectsItsModel(t *testing.T) {
 		"generators/gen_1.go":        "package main\n",
 		"generators/gen_2.go":        "package main\n",
 		manifest.Path: `{"schema":1,"models":[{"id":"fixture","kind":"quint","dir":"models/fixture","code":[],
-"protocol":"This fixture generates its shards.","owner":"DEMO-1","quint":{"main":"fixture.qnt","module":"fixture","tests":[]},
+"protocol":"This fixture generates its shards.","quint":{"main":"fixture.qnt","module":"fixture","tests":[]},
 "properties":[{"name":"mutex","kind":"hold"},{"name":"bothEntered","kind":"witness"}],"faults":[],
 "inputs":[{"family":"generated","path":"shards/shard_{shard}.qnt","shards":3,"depth":"deep","use":"tlc-main","timeout":"1m",
 "generate":["go","-C","generators","run","gen_{shard}.go"]}],

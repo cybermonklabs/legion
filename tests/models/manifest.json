@@ -5,7 +5,6 @@
       "id": "role-epoch",
       "kind": "quint",
       "protocol": "This model covers the holder epoch of Envoy's role claims and how Envoy's routes, Dispatch and the daemon fence a former holder's effects with it.",
-      "owner": "INFRA-7348",
       "dir": "tests/models/role-epoch",
       "code": [
         "packages/envoy/internal/store/roles.go",
@@ -77,7 +76,6 @@
       "id": "airlock",
       "kind": "lean",
       "protocol": "The Cipher airlock model covers when the broker proxy forwards a secret and how it rewrites the request.",
-      "owner": "INFRA-6551",
       "dir": "packages/envoy/internal/cipher/proxyrules/lean",
       "code": [
         "packages/envoy/internal/cipher/proxyrules/airlock.go",
@@ -134,7 +132,6 @@
       "id": "dispatch-fence",
       "kind": "quint",
       "protocol": "This model covers the Legion fence of one Dispatch project: the step that refuses a daemon write's transaction below the fence before it commits, and the raise that waits for the gate before it writes the fence and returns.",
-      "owner": "INFRA-7307",
       "dir": "packages/envoy/internal/dispatch/legion/fencemodel",
       "code": ["packages/envoy/internal/dispatch/legion/fence.go"],
       "quint": { "main": "fence.qnt", "module": "fence", "tests": ["fence.qnt"] },
@@ -205,7 +202,6 @@
       "id": "agentsession",
       "kind": "quint",
       "protocol": "This model covers one agent harness session: the gateway's input commits and acknowledgements, the drivers' fenced lease, the executor's fenced tool start, records and reconcile, cancellation and checkpoints, with a crash allowed at every step.",
-      "owner": "INFRA-9156",
       "dir": "tests/models/agentsession",
       "code": [
         "packages/daemon/internal/agentsession/driver",
@@ -479,7 +475,6 @@
       "id": "revocation",
       "kind": "quint",
       "protocol": "The revocation bound: each holder of a broker answer counts its validity from its own send of the introspection, so it admits a revoked token at most 10 seconds after the revocation commits.",
-      "owner": "ACME-1",
       "dir": "packages/envoy/internal/ciphertoken",
       "code": [
         "packages/envoy/internal/ciphertoken/brokertoken.go",
@@ -518,7 +513,6 @@
       "id": "stall-notice-envoy",
       "kind": "quint",
       "protocol": "Envoy reads GitHub merge state and delivers confirmed conflicts once per head to each subscribed session.",
-      "owner": "INFRA-6565",
       "dir": "tests/models/stall-notice-envoy",
       "code": [
         "packages/envoy/internal/mergestate",
@@ -784,7 +778,6 @@
       "id": "dispatch-intake",
       "kind": "quint",
       "protocol": "This model covers how Dispatch's status changes reach the Legion daemon: Dispatch's event log and publisher, the notification stream, the daemon's durable Dispatch consumer and stored position, the give-up of a failing message, the failure sweep, and the issue reconcile that reads a lost event's issue again.",
-      "owner": "INFRA-3570",
       "dir": "tests/models/dispatch-intake",
       "code": [
         "packages/daemon/internal/daemon/issue_reconcile.go",
@@ -859,7 +852,6 @@
       "id": "notice-delivery",
       "kind": "quint",
       "protocol": "This model covers how one notice reaches someone: the daemon's notice core at origin/infra-3570/notice-core 5e58256c, the outbox executor that publishes each attempt to Envoy under its row's key, Envoy's listener that stores a frame for a live holder, keeps a copy for the next one, copies an unread frame to the kept lane at a takeover, sends a receipt when a session takes it and a dead letter when it drops it, and the role's and the controller's holders, under today's keep-false publish and under the keep-time publish of cybermonklabs/legion#10289.",
-      "owner": "INFRA-3570",
       "dir": "tests/models/notice-delivery",
       "code": [
         "packages/daemon/internal/daemon/notice_exceptions.go",
@@ -978,7 +970,6 @@
       "id": "role-service",
       "kind": "quint",
       "protocol": "This model covers how Envoy's role service gives a role one holder with a rising epoch, keeps the role's messages until the holder confirms them, tells the sender of each message that ends unread, and keeps a suspended session's role, also after one of its stores is lost.",
-      "owner": "INFRA-8535",
       "dir": "tests/models/role-service",
       "code": ["packages/envoy/rolelease"],
       "quint": {
@@ -1096,7 +1087,6 @@
       "id": "suspended-marks",
       "kind": "quint",
       "protocol": "This model covers the mark that an owner sets on a suspended agent's session, the answers of fan-out and the role service to it, and what each reader concludes from it after a pause, a stop or a loss of a store.",
-      "owner": "INFRA-9512",
       "dir": "tests/models/suspended-marks",
       "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
       "quint": {
@@ -1422,7 +1412,6 @@
       "id": "suspended-marks-small",
       "kind": "quint",
       "protocol": "This instance of the suspended-marks model is searched whole: one session, any number of suspends, two processes of its owner side by side, one message, and one loss of the store of marks or of the last mark in it.",
-      "owner": "INFRA-9512",
       "dir": "tests/models/suspended-marks",
       "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
       "quint": {
@@ -1650,7 +1639,6 @@
       "id": "way-a-takeover-1",
       "kind": "quint",
       "protocol": "Two fan-out processes own each slice of the log in turn, and a takeover never loses, repeats or reorders a session's mail. Part 1 of 4 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -1712,7 +1700,6 @@
       "id": "way-a-takeover-2",
       "kind": "quint",
       "protocol": "Two fan-out processes own each slice of the log in turn, and a takeover never loses, repeats or reorders a session's mail. Part 2 of 4 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -1774,7 +1761,6 @@
       "id": "way-a-takeover-3",
       "kind": "quint",
       "protocol": "Two fan-out processes own each slice of the log in turn, and a takeover never loses, repeats or reorders a session's mail. Part 3 of 4 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -1836,7 +1822,6 @@
       "id": "way-a-takeover-4",
       "kind": "quint",
       "protocol": "Two fan-out processes own each slice of the log in turn, and a takeover never loses, repeats or reorders a session's mail. Part 4 of 4 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -1898,7 +1883,6 @@
       "id": "way-a-takeover-found",
       "kind": "quint",
       "protocol": "Two owners, with the mailbox stream's leader behind for a while: the planted faults that the random search finds there.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -1934,7 +1918,6 @@
       "id": "way-a-refusal-1",
       "kind": "quint",
       "protocol": "What fan-out does with a refused write, an entry that it cannot read, a copy that ended by its age, and a session's rights. Part 1 of 5 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -1996,7 +1979,6 @@
       "id": "way-a-refusal-2",
       "kind": "quint",
       "protocol": "What fan-out does with a refused write, an entry that it cannot read, a copy that ended by its age, and a session's rights. Part 2 of 5 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2058,7 +2040,6 @@
       "id": "way-a-refusal-3",
       "kind": "quint",
       "protocol": "What fan-out does with a refused write, an entry that it cannot read, a copy that ended by its age, and a session's rights. Part 3 of 5 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2120,7 +2101,6 @@
       "id": "way-a-refusal-4",
       "kind": "quint",
       "protocol": "What fan-out does with a refused write, an entry that it cannot read, a copy that ended by its age, and a session's rights. Part 4 of 5 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2182,7 +2162,6 @@
       "id": "way-a-refusal-5",
       "kind": "quint",
       "protocol": "What fan-out does with a refused write, an entry that it cannot read, a copy that ended by its age, and a session's rights. Part 5 of 5 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2244,7 +2223,6 @@
       "id": "way-a-privacy-1",
       "kind": "quint",
       "protocol": "A project that becomes private: which mail still reaches a session that has lost its right to it, live or as a late copy. Part 1 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2305,7 +2283,6 @@
       "id": "way-a-privacy-2",
       "kind": "quint",
       "protocol": "A project that becomes private: which mail still reaches a session that has lost its right to it, live or as a late copy. Part 2 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2366,7 +2343,6 @@
       "id": "way-a-privacy-3",
       "kind": "quint",
       "protocol": "A project that becomes private: which mail still reaches a session that has lost its right to it, live or as a late copy. Part 3 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2421,7 +2397,6 @@
       "id": "way-a-sign-1",
       "kind": "quint",
       "protocol": "The log loses its end: fan-out raises its sign for each lost end that a copy, a row or a place shows, and for no other cause. Part 1 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2483,7 +2458,6 @@
       "id": "way-a-sign-2",
       "kind": "quint",
       "protocol": "The log loses its end: fan-out raises its sign for each lost end that a copy, a row or a place shows, and for no other cause. Part 2 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2544,7 +2518,6 @@
       "id": "way-a-sign-3",
       "kind": "quint",
       "protocol": "The log loses its end: fan-out raises its sign for each lost end that a copy, a row or a place shows, and for no other cause. Part 3 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2606,7 +2579,6 @@
       "id": "way-a-gap-1",
       "kind": "quint",
       "protocol": "Mail that ended by its age before fan-out copied it: each session gets one gap entry before its later mail, once. Part 1 of 4 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2668,7 +2640,6 @@
       "id": "way-a-gap-2",
       "kind": "quint",
       "protocol": "Mail that ended by its age before fan-out copied it: each session gets one gap entry before its later mail, once. Part 2 of 4 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2730,7 +2701,6 @@
       "id": "way-a-gap-3",
       "kind": "quint",
       "protocol": "Mail that ended by its age before fan-out copied it: each session gets one gap entry before its later mail, once. Part 3 of 4 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2792,7 +2762,6 @@
       "id": "way-a-gap-4",
       "kind": "quint",
       "protocol": "Mail that ended by its age before fan-out copied it: each session gets one gap entry before its later mail, once. Part 4 of 4 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2854,7 +2823,6 @@
       "id": "way-a-quiet-log",
       "kind": "quint",
       "protocol": "A log with nothing new for the 72 hours: what ended by its age is no loss, and the planted faults that the random search finds there.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2897,7 +2865,6 @@
       "id": "way-a-writes-1",
       "kind": "quint",
       "protocol": "The order of fan-out's writes for one batch: the copies, each session's row and the slice's place, with a restore or a lost answer between them. Part 1 of 5 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -2953,7 +2920,6 @@
       "id": "way-a-writes-2",
       "kind": "quint",
       "protocol": "The order of fan-out's writes for one batch: the copies, each session's row and the slice's place, with a restore or a lost answer between them. Part 2 of 5 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3009,7 +2975,6 @@
       "id": "way-a-writes-3",
       "kind": "quint",
       "protocol": "The order of fan-out's writes for one batch: the copies, each session's row and the slice's place, with a restore or a lost answer between them. Part 3 of 5 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3065,7 +3030,6 @@
       "id": "way-a-writes-4",
       "kind": "quint",
       "protocol": "The order of fan-out's writes for one batch: the copies, each session's row and the slice's place, with a restore or a lost answer between them. Part 4 of 5 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3121,7 +3085,6 @@
       "id": "way-a-writes-5",
       "kind": "quint",
       "protocol": "The order of fan-out's writes for one batch: the copies, each session's row and the slice's place, with a restore or a lost answer between them. Part 5 of 5 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3177,7 +3140,6 @@
       "id": "way-a-row-loss-1",
       "kind": "quint",
       "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 1 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3238,7 +3200,6 @@
       "id": "way-a-row-loss-2",
       "kind": "quint",
       "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 2 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3293,7 +3254,6 @@
       "id": "way-a-row-loss-3",
       "kind": "quint",
       "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 3 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3354,7 +3314,6 @@
       "id": "way-a-row-loss-4",
       "kind": "quint",
       "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 4 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3415,7 +3374,6 @@
       "id": "way-a-row-loss-5",
       "kind": "quint",
       "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 5 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3482,7 +3440,6 @@
       "id": "way-a-row-loss-6",
       "kind": "quint",
       "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 6 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3543,7 +3500,6 @@
       "id": "way-a-row-loss-7",
       "kind": "quint",
       "protocol": "A session's row is gone or shows an earlier value: the next owner compares it with the mailbox first, and the session hears of each copy that ended unread. Part 7 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3604,7 +3560,6 @@
       "id": "way-a-tiny-lost",
       "kind": "quint",
       "protocol": "Fan-out's store of rows and places is lost: a session's sign-in tells its last number, and mail goes on after it.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3678,7 +3633,6 @@
       "id": "way-a-lost-answers",
       "kind": "quint",
       "protocol": "A mailbox is lost: the planted faults of the answer to a session's heartbeat.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3718,7 +3672,6 @@
       "id": "way-a-lost-records",
       "kind": "quint",
       "protocol": "A mailbox is lost: the planted faults of the record of the gap.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3756,7 +3709,6 @@
       "id": "way-a-lost-places",
       "kind": "quint",
       "protocol": "Fan-out's store of rows and places is lost: the planted faults of the place and of the store's identity.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3795,7 +3747,6 @@
       "id": "way-a-lost-gaps",
       "kind": "quint",
       "protocol": "Fan-out's store of rows and places is lost: the planted faults of the look for a session's list.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3838,7 +3789,6 @@
       "id": "way-a-lost-repeats",
       "kind": "quint",
       "protocol": "Fan-out's store of rows and places is lost: the planted faults of a list that is written again.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3881,7 +3831,6 @@
       "id": "way-a-log-restore",
       "kind": "quint",
       "protocol": "The log is restored from an older copy: mail goes on after it, and a message is stored again only under the log's new identity.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3930,7 +3879,6 @@
       "id": "way-a-mailbox-restore",
       "kind": "quint",
       "protocol": "The mailbox stream is restored from an older copy, and an owner goes on after it: each session's row and number follow what the restored stream holds.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -3979,7 +3927,6 @@
       "id": "way-a-paths",
       "kind": "quint",
       "protocol": "A session's follows, its direct mail and the mail of the sessions that it replaced reach its mailbox at each change of its list.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4056,7 +4003,6 @@
       "id": "way-a-paths-faults",
       "kind": "quint",
       "protocol": "The model of way-a-paths with the planted faults that its random search finds.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4110,7 +4056,6 @@
       "id": "way-a-loss",
       "kind": "quint",
       "protocol": "A server that lost its files leads a stream. The deployed service rules this out; the model keeps the rules that would be needed without that.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4182,7 +4127,6 @@
       "id": "way-a-written",
       "kind": "quint",
       "protocol": "No message written after Dispatch shows a project as private reaches a connection without the right to it.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4226,7 +4170,6 @@
       "id": "way-a-way-back-1",
       "kind": "quint",
       "protocol": "A session goes back from the new path to the old one: no mail is lost and never two agents act on one name. Part 1 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4293,7 +4236,6 @@
       "id": "way-a-way-back-2",
       "kind": "quint",
       "protocol": "A session goes back from the new path to the old one: no mail is lost and never two agents act on one name. Part 2 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4360,7 +4302,6 @@
       "id": "way-a-way-back-3",
       "kind": "quint",
       "protocol": "A session goes back from the new path to the old one: no mail is lost and never two agents act on one name. Part 3 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4421,7 +4362,6 @@
       "id": "way-a-open-both-1",
       "kind": "quint",
       "protocol": "A replaced session and its successor are open at once, and no copy is left in a mailbox that nobody reads. Part 1 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4464,7 +4404,6 @@
       "id": "way-a-open-both-2",
       "kind": "quint",
       "protocol": "A replaced session and its successor are open at once, and no copy is left in a mailbox that nobody reads. Part 2 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4501,7 +4440,6 @@
       "id": "way-a-open-both-3",
       "kind": "quint",
       "protocol": "A replaced session and its successor are open at once, and no copy is left in a mailbox that nobody reads. Part 3 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4531,7 +4469,6 @@
       "id": "way-a-renewals",
       "kind": "quint",
       "protocol": "A session's list is written again without a change of what it says, and never lets an older link decide.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4569,7 +4506,6 @@
       "id": "way-a-variant-1",
       "kind": "quint",
       "protocol": "The move of a replaced session's waiting copies into its successor's mailbox: each is placed before it is deleted. Part 1 of 2 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4611,7 +4547,6 @@
       "id": "way-a-variant-2",
       "kind": "quint",
       "protocol": "The move of a replaced session's waiting copies into its successor's mailbox: each is placed before it is deleted. Part 2 of 2 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4653,7 +4588,6 @@
       "id": "way-a-held-1",
       "kind": "quint",
       "protocol": "The same move while other processes still hold work: a late write is repaired, and no live session's mailbox is taken. Part 1 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4698,7 +4632,6 @@
       "id": "way-a-held-2",
       "kind": "quint",
       "protocol": "The same move while other processes still hold work: a late write is repaired, and no live session's mailbox is taken. Part 2 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4743,7 +4676,6 @@
       "id": "way-a-held-3",
       "kind": "quint",
       "protocol": "The same move while other processes still hold work: a late write is repaired, and no live session's mailbox is taken. Part 3 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4788,7 +4720,6 @@
       "id": "way-a-held-4",
       "kind": "quint",
       "protocol": "The same move while other processes still hold work: a late write is repaired, and no live session's mailbox is taken. Part 4 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4833,7 +4764,6 @@
       "id": "way-a-held-5",
       "kind": "quint",
       "protocol": "The same move while other processes still hold work: a late write is repaired, and no live session's mailbox is taken. Part 5 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4872,7 +4802,6 @@
       "id": "way-a-held-6",
       "kind": "quint",
       "protocol": "The same move while other processes still hold work: a late write is repaired, and no live session's mailbox is taken. Part 6 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4911,7 +4840,6 @@
       "id": "way-a-held-7",
       "kind": "quint",
       "protocol": "The same move while other processes still hold work: a late write is repaired, and no live session's mailbox is taken. Part 7 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4950,7 +4878,6 @@
       "id": "way-a-held-found",
       "kind": "quint",
       "protocol": "A takeover that holds its look open until the mail is read: the planted faults that the random search finds there.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -4982,7 +4909,6 @@
       "id": "way-a-list-1",
       "kind": "quint",
       "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 1 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5025,7 +4951,6 @@
       "id": "way-a-list-2",
       "kind": "quint",
       "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 2 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5074,7 +4999,6 @@
       "id": "way-a-list-3",
       "kind": "quint",
       "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 3 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5123,7 +5047,6 @@
       "id": "way-a-list-4",
       "kind": "quint",
       "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 4 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5172,7 +5095,6 @@
       "id": "way-a-list-5",
       "kind": "quint",
       "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 5 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5215,7 +5137,6 @@
       "id": "way-a-list-6",
       "kind": "quint",
       "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 6 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5258,7 +5179,6 @@
       "id": "way-a-list-7",
       "kind": "quint",
       "protocol": "The rule for the look after a replaced session: its record holds a list of those that have asked, a handover goes to the first one whose reader is there, and no copy is left in a mailbox that nobody reads. Part 7 of 7 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5301,7 +5221,6 @@
       "id": "way-a-list-found",
       "kind": "quint",
       "protocol": "The list form of the look: the planted faults that the random search finds there.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5341,7 +5260,6 @@
       "id": "way-a-moves-1",
       "kind": "quint",
       "protocol": "A session moves between slices with its follows: the new slice copies all standing mail and nothing that nobody asked for. Part 1 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5404,7 +5322,6 @@
       "id": "way-a-moves-2",
       "kind": "quint",
       "protocol": "A session moves between slices with its follows: the new slice copies all standing mail and nothing that nobody asked for. Part 2 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5467,7 +5384,6 @@
       "id": "way-a-moves-3",
       "kind": "quint",
       "protocol": "A session moves between slices with its follows: the new slice copies all standing mail and nothing that nobody asked for. Part 3 of 3 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5524,7 +5440,6 @@
       "id": "way-a-moves-shown-1",
       "kind": "quint",
       "protocol": "The scripted moves of a session that comes back: at each run's end every message was shown, in order. Both properties speak of a run's end, so the search holds the start state alone. Part 1 of 2 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5583,7 +5498,6 @@
       "id": "way-a-moves-shown-2",
       "kind": "quint",
       "protocol": "The scripted moves of a session that comes back: at each run's end every message was shown, in order. Both properties speak of a run's end, so the search holds the start state alone. Part 2 of 2 of its scripted runs.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5636,7 +5550,6 @@
       "id": "way-a-names",
       "kind": "quint",
       "protocol": "Who gets mail to a name that moved to another session or went back. The model has scripted runs and no search, so the search holds the start state alone.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5684,7 +5597,6 @@
       "id": "way-a-row",
       "kind": "quint",
       "protocol": "A session's row outlives its mail, so an agent that comes back hears of a gap only when a copy ended unread. The model has scripted runs and no search, so the search holds the start state alone.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5726,7 +5638,6 @@
       "id": "way-a-behind",
       "kind": "quint",
       "protocol": "A reader that begins behind the slice's place hands each owed message to the session or tells of the gap.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5794,7 +5705,6 @@
       "id": "way-a-stays",
       "kind": "quint",
       "protocol": "After a refused write, the writer of a session's mailbox goes on behind the newest copy or numbered gap of the session's present stay alone, so it leaves no owed message out and copies none twice. TLC searches it whole.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {
@@ -5841,7 +5751,6 @@
       "id": "way-a-recovery",
       "kind": "quint",
       "protocol": "After a recovery of the log under a new identity, a session's lists and marks decide what it is owed: that is copied, and nothing that no list asked for. TLC searches it whole.",
-      "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
       "quint": {

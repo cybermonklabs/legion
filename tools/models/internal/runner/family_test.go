@@ -152,7 +152,7 @@ func TestNestedLoadInAGoTreeFindsAGeneratorFileOutsideTheModel(t *testing.T) {
 	file(t, s.Root, "model/fixture.qnt", "module fixture {\n  invariant mutex = true\n  val bothEntered = false\n}\n")
 	file(t, s.Root, "generators/shards/main.go", "package main\n")
 	file(t, s.Root, manifest.Path, `{"schema":1,"models":[{"id":"fixture","kind":"quint","dir":"model","code":[],
-"protocol":"This fixture generates its shards.","owner":"DEMO-1","quint":{"main":"fixture.qnt","module":"fixture","tests":[]},
+"protocol":"This fixture generates its shards.","quint":{"main":"fixture.qnt","module":"fixture","tests":[]},
 "properties":[{"name":"mutex","kind":"hold"},{"name":"bothEntered","kind":"witness"}],"faults":[],
 "inputs":[{"family":"generated","path":"shards/shard_{shard}.qnt","shards":2,"depth":"deep","use":"tlc-main","timeout":"1m",
 "generate":["go","run","generators/shards/main.go","{shard}"]}],

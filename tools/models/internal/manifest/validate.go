@@ -26,7 +26,6 @@ var (
 	seedPattern    = fullMatch(SeedPattern)
 	identPattern   = fullMatch(Ident)
 	integerPattern = fullMatch(`[1-9][0-9]*`)
-	ownerPattern   = fullMatch(`[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*`)
 	binaryPattern  = fullMatch(`[A-Za-z0-9_-][A-Za-z0-9_.-]*`)
 	fuzzPattern    = fullMatch(`Fuzz` + Ident + `|Fuzz`)
 	tagPattern     = fullMatch(`[A-Za-z0-9_.]+`)
@@ -300,14 +299,11 @@ func quintDefinitions(source []byte, module string) map[string]string {
 }
 
 func (v validator) model(ctx context.Context, m object) error {
-	if _, err := v.fields(m, "", "id kind protocol owner dir code properties faults depths inputs", "quint lean go_tests"); err != nil {
+	if _, err := v.fields(m, "", "id kind protocol dir code properties faults depths inputs", "quint lean go_tests"); err != nil {
 		return err
 	}
 	if !nonempty(m.get("protocol")) {
 		return v.error("protocol", "expected a non-empty string")
-	}
-	if !ownerPattern.matches(m.get("owner")) {
-		return v.error("owner", "expected a Dispatch issue key")
 	}
 	kind := m.text("kind")
 	other := "quint"

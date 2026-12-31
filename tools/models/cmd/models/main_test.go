@@ -63,7 +63,6 @@ func TestListCommands(t *testing.T) {
   id: "lock"
   kind: "quint"
   protocol: "A lock."
-  owner: "DEMO-1"
   dir: "model"
   code: []
   quint: {"main": "lock.qnt", "module": "lock", "tests": []}
@@ -132,7 +131,7 @@ func TestReadsPrintsEachModelsInputsAsJSON(t *testing.T) {
 	command(t, runRepo(t, `[]`), []string{"reads"}, 2, "", "manifest: expected an object\n")
 }
 
-const lockCatalog = `{"schema":1,"models":[{"id":"lock","kind":"quint","protocol":"A lock.","owner":"DEMO-1","dir":"model",
+const lockCatalog = `{"schema":1,"models":[{"id":"lock","kind":"quint","protocol":"A lock.","dir":"model",
 		"code":[],"quint":{"main":"lock.qnt","module":"lock","tests":[]},"properties":[{"name":"mutex","kind":"hold"}],
 		"faults":[],"depths":{"ci":{"limit":"1m","simulate":{"seed":"0","samples":1,"steps":1}},
 		"deep":{"simulate":{"samples":1,"steps":1,"timeout":"1m"}}},"inputs":[]}]}`

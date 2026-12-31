@@ -2,7 +2,6 @@
   "id": "order-replay-fixture",
   "kind": "quint",
   "protocol": "A fixed scheduler and partition fixture.",
-  "owner": "DEMO-1",
   "dir": "testdata/order-replay-fixture",
   "code": [],
   "quint": {

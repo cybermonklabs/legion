@@ -299,7 +299,7 @@ func loadLeanCgoFixture(t *testing.T, root, source, patch string) selection.Mode
 	t.Helper()
 	file(t, root, "fault.patch", patch)
 	file(t, root, manifest.Path, fmt.Sprintf(`{"schema":1,"models":[{
-		"id":"airlock","kind":"lean","protocol":"Links a test header.","owner":"DEMO-1","dir":"lean","code":[],
+		"id":"airlock","kind":"lean","protocol":"Links a test header.","dir":"lean","code":[],
 		"lean":{"exe":"airlock-model","proofs":"Proofs.lean","axioms_script":"scripts/axioms.sh","exe_env":"MODEL_EXE","cgo":true},
 		"properties":[{"name":"agrees","kind":"hold","go_test":"comparison"}],
 		"go_tests":[{"name":"comparison","module":"lean","package":".","run":"^TestComparison$","tags":["leanlink"]}],

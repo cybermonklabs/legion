@@ -2,7 +2,6 @@
   "id": "order-gaps-fixture",
   "kind": "quint",
   "protocol": "A fixed scheduler and partition fixture.",
-  "owner": "DEMO-1",
   "dir": "testdata/order-gaps-fixture",
   "code": [],
   "quint": {

@@ -17,7 +17,6 @@ The validator refuses unknown fields.
 | `id` | Unique ID starting with a lowercase letter, with lowercase letters, digits and single hyphens. |
 | `kind` | Checker family: `quint` or `lean`. |
 | `protocol` | Nonempty sentence that says which protocol or code the model describes. |
-| `owner` | Dispatch key of the issue that owns the model. |
 | `dir` | Model directory, with a regular `README.md`, not a symlink or directory. |
 | `code` | Files or directories that the model describes. |
 | `quint.main` | Main Quint file relative to `dir`. |
@@ -513,7 +512,7 @@ Without `MODELS_JAVA=1`, inductive checks and checks that still need TLC report 
 
 1. Use [role-epoch](role-epoch/) as an example and put the new model in the directory that matches its scope.
 2. Give the new model a README that says what it covers and what it leaves out.
-3. Add the protocol, owner, properties, fault patches and bounds to the manifest.
+3. Add the protocol, properties, fault patches and bounds to the manifest.
 4. Run `go -C tools run ./models/cmd/models validate`.
 5. Inspect the entry with `go -C tools run ./models/cmd/models list`.
 

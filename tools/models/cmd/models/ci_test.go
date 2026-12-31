@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
 
-const matrixLean = `{"id":"lean","kind":"lean","dir":"model","code":[],"owner":"DEMO-1","protocol":"A proof.",
+const matrixLean = `{"id":"lean","kind":"lean","dir":"model","code":[],"protocol":"A proof.",
  "lean":{"exe":"proof","proofs":"Proofs.lean","axioms_script":"model/lock.qnt","exe_env":"MODEL_EXE"},
  "properties":[{"name":"verified","kind":"hold","theorem":"Proofs.verified"},{"name":"agrees","kind":"hold","go_test":"compare"}],
  "go_tests":[{"name":"compare","module":"tools","package":".","run":"^TestCompare$","fuzz":"FuzzCompare","postgres":true}],
