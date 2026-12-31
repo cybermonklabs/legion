@@ -32,10 +32,6 @@ func readSummaryPart[T any](t *testing.T, client referencesAccessClient, reader,
 	return answer
 }
 
-// linkBothWays writes what the seed of c-access lacks for the summary, as the first reader. A document
-// of each of two issues under X serves a requirement of X, and the second reader may not read one of
-// the two issues. X's own comment mentions a third document that serves X, and one of S that mentions
-// X, so each of those is linked both ways.
 func linkBothWays(t *testing.T, full referencesAccessArm) {
 	t.Helper()
 	x := "dispatch://" + full.world.Key("X")
@@ -53,10 +49,6 @@ func linkBothWays(t *testing.T, full referencesAccessArm) {
 		"See "+upload(child, "serves-x-too.md", serves)+" and "+upload(full.world.Key("S"), "mentions-x.md", "It mentions "+x+".\n")+".")
 }
 
-// requireSummaryOfTheWholeList holds GET /api/v2/issues/{key}/reference-summary and the pages of
-// the relations mentions_out and mentions_in to the whole lists links and linked_from, for each
-// reader: every row set on purpose, in the whole list's order; every mention once, on the pages
-// joined; each row as the whole list answers it; and each count.
 func requireSummaryOfTheWholeList(t *testing.T, full referencesAccessArm) {
 	t.Helper()
 	type node [2]string
