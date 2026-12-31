@@ -142,8 +142,8 @@ module publish_order {
   /// Hands off what can go. Each send first asks the process's own clock for the hold, whose
   /// deadline comes before the row runs out: past it the send fails, and the pass sends nothing more.
   def handOffs(p: Process): Process = {
-    val next = DESTS.exclude(Set(TOPIC)).fold(p.handOff(TOPIC), (q, d) => q.handOff(d))
-    if (holds(p) or next == p) next else p.fence()
+    val handed = DESTS.exclude(Set(TOPIC)).fold(p.handOff(TOPIC), (q, d) => q.handOff(d))
+    if (holds(p) or handed == p) handed else p.fence()
   }
 
   pure def fence(p: Process): Process = { ...p, fenced: true, todo: DESTS.mapBy(_ => Set()) }
