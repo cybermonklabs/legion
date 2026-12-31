@@ -196,9 +196,9 @@ type outageGate struct {
 }
 
 // Config is what a Client trades and for whom. Paths are the mail paths that the session's program
-// can run. Replaces are the sessions that this one replaces, the newest first: each trade names the
-// first 16 until the session is admitted at the hub (Client.Admitted). A trade says nothing of
-// either where it is empty.
+// can run; a trade that names them also asks for the word Member in the token's authority. Replaces
+// are the sessions that this one replaces, the newest first: each trade names the first 16 until the
+// session is admitted at the hub (Client.Admitted). A trade says nothing of either where it is empty.
 type Config struct {
 	BrokerURL            cipheraddr.Address
 	Key                  *ecdsa.PrivateKey
@@ -687,6 +687,9 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 	}
 	if c.noLauncherCredential {
 		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
+	}
+	if c.paths != "" {
+		form.Set(oauthwire.FormMember, "true")
 	}
 	if c.actor != nil {
 		actor, actorType, err := c.actor.Token(ctx)

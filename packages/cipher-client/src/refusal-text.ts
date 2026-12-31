@@ -321,6 +321,8 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   "Dispatch could not be asked whether the token's person sees the projects it names; try again\\.",
   "Dispatch has not confirmed this session's new use; try again\\.",
   "The broker's record of session uses did not answer in time; try again\\.",
+  "Dispatch could not be asked whether the token's person sees every public project; try again\\.",
+  "Send envoy_member=true exactly once to ask for the word member of the token's rights\\.",
   "Claim 'iss' from token names no issuer this broker's exchange takes\\.",
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again\\.",
   `The subject token was refused: the pod acts for ${PERSON_SLOT}, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project\\.`,

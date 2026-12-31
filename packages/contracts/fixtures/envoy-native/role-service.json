@@ -557,6 +557,59 @@
         "outcome": "ended",
         "reason": "future_end"
       }
+    },
+    {
+      "name": "a scope with the member full",
+      "codec": "authority",
+      "body": {
+        "scope": {
+          "scope": "named",
+          "read_only": false,
+          "approve_only": false,
+          "projects": ["INFRA"],
+          "binding_generation": 0,
+          "on_behalf_of": "person:alex@example.com",
+          "member": "full"
+        }
+      }
+    },
+    {
+      "name": "a scope with the member limited",
+      "codec": "authority",
+      "body": {
+        "scope": {
+          "scope": "named",
+          "read_only": false,
+          "approve_only": false,
+          "projects": ["INFRA"],
+          "binding_generation": 0,
+          "on_behalf_of": "person:alex@example.com",
+          "member": "limited"
+        }
+      }
+    },
+    {
+      "name": "a send whose scope has the member full",
+      "codec": "send_request",
+      "body": {
+        "publication_id": "publish.publication-a",
+        "role": "controller",
+        "project": "INFRA",
+        "projects": ["INFRA"],
+        "envelope": "{\"event_id\":\"event-a\",\"source\":\"agent\",\"source_event_id\":\"source-a\",\"topic\":\"notifications.role.INFRA.controller\",\"dedupe_key\":\"publish.publication-a\",\"issued_at\":1,\"payload_summary\":\"a <b> & c\",\"trace_id\":\"trace-a\"}",
+        "delivery_mode": "ordinary",
+        "authority": {
+          "scope": {
+            "scope": "named",
+            "read_only": false,
+            "approve_only": false,
+            "projects": ["INFRA"],
+            "binding_generation": 0,
+            "on_behalf_of": "person:alex@example.com",
+            "member": "full"
+          }
+        }
+      }
     }
   ],
   "refused": [
@@ -1518,6 +1571,46 @@
         }
       },
       "refusal": "unknown field holder"
+    },
+    {
+      "name": "a scope with the member Full",
+      "from": "a direct scope",
+      "set": {
+        "scope.member": "Full"
+      },
+      "refusal": "is none of full, limited"
+    },
+    {
+      "name": "a scope with an empty member",
+      "from": "a direct scope",
+      "set": {
+        "scope.member": ""
+      },
+      "refusal": "is none of full, limited"
+    },
+    {
+      "name": "a ceiling with the member full",
+      "from": "an all-project ceiling",
+      "set": {
+        "ceiling.member": "full"
+      },
+      "refusal": "a listener's authority states member"
+    },
+    {
+      "name": "a ceiling with the member limited",
+      "from": "an all-project ceiling",
+      "set": {
+        "ceiling.member": "limited"
+      },
+      "refusal": "a listener's authority states member"
+    },
+    {
+      "name": "a delegation whose scope has the member full",
+      "from": "a ceiling that delegates a session",
+      "set": {
+        "delegated.scope.member": "full"
+      },
+      "refusal": "a listener's authority states member"
     }
   ],
   "texts": [
@@ -2494,6 +2587,215 @@
           "projects": ["INFRA", "LEGION"],
           "binding_generation": 0,
           "on_behalf_of": "listener:edge-a"
+        }
+      },
+      "verified": null
+    },
+    {
+      "name": "a session with the member full",
+      "caller": {
+        "kind": "session",
+        "identity": "ses_a",
+        "context_id": "1e60495568f76317c8ec64bc4859c219b8b765fe2d06b6cd60fbe6eff93ec690"
+      },
+      "authority": {
+        "scope": {
+          "scope": "named",
+          "read_only": false,
+          "approve_only": false,
+          "projects": ["INFRA"],
+          "binding_generation": 0,
+          "on_behalf_of": "person:alex@example.com",
+          "member": "full"
+        }
+      },
+      "verified": {
+        "kind": "session",
+        "identity": "ses_a",
+        "session": "ses_a",
+        "process": "",
+        "scope": {
+          "scope": "named",
+          "read_only": false,
+          "approve_only": false,
+          "projects": ["INFRA"],
+          "binding_generation": 0,
+          "on_behalf_of": "person:alex@example.com",
+          "member": "full"
+        }
+      }
+    },
+    {
+      "name": "a session with the member limited",
+      "caller": {
+        "kind": "session",
+        "identity": "ses_a",
+        "context_id": "e77b23a0c4cde8bad9f6f6afe29a0207673a3de7997ebd24d8d2ba600a8c546b"
+      },
+      "authority": {
+        "scope": {
+          "scope": "named",
+          "read_only": false,
+          "approve_only": false,
+          "projects": ["INFRA"],
+          "binding_generation": 0,
+          "on_behalf_of": "person:alex@example.com",
+          "member": "limited"
+        }
+      },
+      "verified": {
+        "kind": "session",
+        "identity": "ses_a",
+        "session": "ses_a",
+        "process": "",
+        "scope": {
+          "scope": "named",
+          "read_only": false,
+          "approve_only": false,
+          "projects": ["INFRA"],
+          "binding_generation": 0,
+          "on_behalf_of": "person:alex@example.com",
+          "member": "limited"
+        }
+      }
+    },
+    {
+      "name": "a session that states full under the context of limited",
+      "caller": {
+        "kind": "session",
+        "identity": "ses_a",
+        "context_id": "e77b23a0c4cde8bad9f6f6afe29a0207673a3de7997ebd24d8d2ba600a8c546b"
+      },
+      "authority": {
+        "scope": {
+          "scope": "named",
+          "read_only": false,
+          "approve_only": false,
+          "projects": ["INFRA"],
+          "binding_generation": 0,
+          "on_behalf_of": "person:alex@example.com",
+          "member": "full"
+        }
+      },
+      "verified": null
+    },
+    {
+      "name": "a session that states full under the context of no member",
+      "caller": {
+        "kind": "session",
+        "identity": "ses_a",
+        "context_id": "0a2a7e82dbe06cfc1feb954b0f5d9d77e57f4406d5737e9f4a0c76960b3a6491"
+      },
+      "authority": {
+        "scope": {
+          "scope": "named",
+          "read_only": false,
+          "approve_only": false,
+          "projects": ["INFRA"],
+          "binding_generation": 0,
+          "on_behalf_of": "person:alex@example.com",
+          "member": "full"
+        }
+      },
+      "verified": null
+    },
+    {
+      "name": "a session that states no member under the context of full",
+      "caller": {
+        "kind": "session",
+        "identity": "ses_a",
+        "context_id": "1e60495568f76317c8ec64bc4859c219b8b765fe2d06b6cd60fbe6eff93ec690"
+      },
+      "authority": {
+        "scope": {
+          "scope": "named",
+          "read_only": false,
+          "approve_only": false,
+          "projects": ["INFRA"],
+          "binding_generation": 0,
+          "on_behalf_of": "person:alex@example.com"
+        }
+      },
+      "verified": null
+    },
+    {
+      "name": "a service that states a member that its configured scope lacks",
+      "caller": {
+        "kind": "dispatch",
+        "identity": "dispatch-a",
+        "context_id": ""
+      },
+      "authority": {
+        "scope": {
+          "scope": "named",
+          "read_only": false,
+          "approve_only": false,
+          "projects": ["INFRA"],
+          "binding_generation": 0,
+          "on_behalf_of": "dispatch:dispatch-a",
+          "member": "full"
+        }
+      },
+      "trusted_scope": {
+        "scope": "named",
+        "read_only": false,
+        "approve_only": false,
+        "projects": ["INFRA"],
+        "binding_generation": 0,
+        "on_behalf_of": "dispatch:dispatch-a"
+      },
+      "verified": null
+    },
+    {
+      "name": "a listener whose ceiling has the member full",
+      "caller": {
+        "kind": "listener",
+        "identity": "edge-a",
+        "context_id": "e07832425a6a186ca4665be934cee8791101c3d700f477ef8a5a3265865ef4e3"
+      },
+      "authority": {
+        "ceiling": {
+          "scope": "named",
+          "read_only": false,
+          "approve_only": false,
+          "projects": ["INFRA", "LEGION"],
+          "binding_generation": 0,
+          "on_behalf_of": "listener:edge-a",
+          "member": "full"
+        }
+      },
+      "verified": null
+    },
+    {
+      "name": "a listener that delegates a session with the member full",
+      "caller": {
+        "kind": "listener",
+        "identity": "edge-a",
+        "context_id": "e07832425a6a186ca4665be934cee8791101c3d700f477ef8a5a3265865ef4e3"
+      },
+      "authority": {
+        "ceiling": {
+          "scope": "named",
+          "read_only": false,
+          "approve_only": false,
+          "projects": ["INFRA", "LEGION"],
+          "binding_generation": 0,
+          "on_behalf_of": "listener:edge-a"
+        },
+        "delegated": {
+          "kind": "session",
+          "identity": "ses_a",
+          "session": "ses_a",
+          "process": "",
+          "scope": {
+            "scope": "named",
+            "read_only": false,
+            "approve_only": false,
+            "projects": ["INFRA"],
+            "binding_generation": 0,
+            "on_behalf_of": "person:alex@example.com",
+            "member": "full"
+          }
         }
       },
       "verified": null

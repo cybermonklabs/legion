@@ -75,6 +75,7 @@ go_test(
         "heartbeat_vectors_test.go",
         "lane_message_id_vectors_test.go",
         "marks_vectors_test.go",
+        "member_test.go",
         "position_vectors_test.go",
         "presence_fit_test.go",
         "presence_vectors_test.go",
