@@ -516,16 +516,17 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 				if !slices.Contains(asked, r.URL.Path) {
 					asked = append(asked, r.URL.Path)
 				}
-				found := make([]map[string]string, 250, 252)
-				for i := range found {
-					found[i] = map[string]string{"session_id": fmt.Sprintf("ses-other-%d", i)}
-				}
+				var following []map[string]string
 				if r.URL.Path != tc.blind {
 					for _, topic := range topics[r.URL.Path] {
 						for _, id := range followers[topic] {
-							found = append(found, map[string]string{"session_id": id})
+							following = append(following, map[string]string{"session_id": id})
 						}
 					}
+				}
+				found := make([]map[string]string, 250, 252)
+				for i := range found {
+					found[i] = map[string]string{"session_id": fmt.Sprintf("ses-before-%03d", i)}
 				}
 				limit, offset := 50, 0
 				query := r.URL.Query()
@@ -536,6 +537,12 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 							t.Error(err)
 						}
 					}
+				}
+				beatBetweenThePages := query.Get("sort") != "session_id" && offset > 0
+				if beatBetweenThePages {
+					found = append(following, found...)
+				} else {
+					found = append(found, following...)
 				}
 				from := min(offset, len(found))
 				if err := json.NewEncoder(w).Encode(map[string]any{"items": found[from:min(from+limit, len(found))], "total": len(found)}); err != nil {
