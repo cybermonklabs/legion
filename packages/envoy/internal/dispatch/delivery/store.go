@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -374,6 +375,20 @@ func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo stri
 		return err
 	}
 	_, err := pool.Exec(ctx, attributionGoneBackOff, repo, number, listed)
+	return err
+}
+
+// storeReplacedAttributionInputs stores a row's own inputs back where GitHub answers its number with
+// another pull request (errAnotherPullRequest). No read can refresh them, since each would find
+// that pull request again; the gone back-off (StoreGoneAttributionInputs) keeps a stale row, or one
+// whose title-only keys a new title cleared, listed, so it would ask GitHub once a day with no end,
+// where main read the other pull request once. Here one read settles the row: its inputs stand as
+// stored, and its title-only keys, which come from its title alone, are read from its stored title.
+func storeReplacedAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, title string, sessions []string) error {
+	if inputs.TitleOnlyKeys == nil {
+		inputs.TitleOnlyKeys = attributiontext.Keys(title)
+	}
+	_, err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions, "")
 	return err
 }
 

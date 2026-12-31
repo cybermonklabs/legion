@@ -1479,7 +1479,7 @@ func TestTheAttributionRefreshKeepsTheInputsOfTheOriginalPullRequest(t *testing.
 	t.Parallel()
 	r := newWriterRig(t, true)
 	replacementIssue := seedHeadIssue(t, r.ctx, r.pool, 4)
-	original := writerPull{repo: parentRepo, number: 1505, pullID: 82011, headRepo: forkRepo,
+	original := writerPull{repo: parentRepo, number: 1505, pullID: 82011, headRepo: forkRepo, title: "Draw it for " + r.issue,
 		headRef: "legion/" + r.issue, commits: []string{"Original work\n\nDispatch: " + r.issue}}
 	r.storedPassRow(original, new(forkRepo), writerSeed{
 		headRepo: forkRepo, headRepoID: writerForkID, pullRepoID: writerBaseID, issue: r.issue,
@@ -1503,7 +1503,8 @@ func TestTheAttributionRefreshKeepsTheInputsOfTheOriginalPullRequest(t *testing.
 		payload["base"].(map[string]any)["repo"] = repositoryJSON(parentRepo, writerBaseID+1)
 		mustEncode(t, w, payload)
 	})
-	if err := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor()).reconcileAttributionInputs(r.ctx); err != nil {
+	reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
+	if err := reconcile.reconcileAttributionInputs(r.ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got := reads.Load(); got != 1 {
@@ -1512,17 +1513,31 @@ func TestTheAttributionRefreshKeepsTheInputsOfTheOriginalPullRequest(t *testing.
 	r.storedPass()
 	r.storedCredits("after reading the recreated pull request", original, r.issue, r.issue)
 
-	var branchKeys, trailerKeys []string
-	var backedOff bool
+	// The read settles the row: its own inputs stand, it is not stale, and its title-only keys
+	// (which the forget cleared) come from its stored title. A later pass, past any back-off, asks
+	// GitHub nothing; the gone back-off would list it again each day, and each read would find the
+	// replacement again.
+	var branchKeys, trailerKeys, titleOnlyKeys []string
+	var stale bool
 	if err := r.pool.QueryRow(r.ctx, `
-		select attribution_branch_keys, attribution_commit_trailer_keys, coalesce(attribution_retry_after > now(), false)
+		select attribution_branch_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_inputs_stale
 		from delivery_pull_requests where repo = $1 and number = $2`,
-		original.repo, original.number).Scan(&branchKeys, &trailerKeys, &backedOff); err != nil {
+		original.repo, original.number).Scan(&branchKeys, &trailerKeys, &titleOnlyKeys, &stale); err != nil {
 		t.Fatal(err)
 	}
-	if len(branchKeys) != 1 || branchKeys[0] != r.issue || len(trailerKeys) != 1 || trailerKeys[0] != r.issue || !backedOff {
-		t.Errorf("the original pull has branch keys %v, commit trailer keys %v, and retry backoff %t, want [%s], [%s], and true",
-			branchKeys, trailerKeys, backedOff, r.issue, r.issue)
+	if fmt.Sprint(branchKeys, trailerKeys, titleOnlyKeys, stale) != fmt.Sprint([]string{r.issue}, []string{r.issue}, []string{r.issue}, false) {
+		t.Errorf("the original pull has branch keys %v, commit trailer keys %v, title-only keys %v, stale %t, want [%s], [%s], [%s], false",
+			branchKeys, trailerKeys, titleOnlyKeys, stale, r.issue, r.issue, r.issue)
+	}
+	if _, err := r.pool.Exec(r.ctx, `update delivery_pull_requests set attribution_retry_after = now() - interval '1 second'
+		where repo = $1 and number = $2 and attribution_retry_after is not null`, original.repo, original.number); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile.reconcileAttributionInputs(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := reads.Load(); got != 1 {
+		t.Errorf("a later refresh read the replacement pull request again: %d reads in all, want 1", got)
 	}
 }
 

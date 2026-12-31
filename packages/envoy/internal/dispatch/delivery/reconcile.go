@@ -663,7 +663,11 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 				}
 				inputs.HeadRepo = &headRepo
 			}
-			if storeErr := StoreGoneAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, pr.Sessions); storeErr != nil {
+			if errors.Is(err, errAnotherPullRequest) {
+				if storeErr := storeReplacedAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, pr.Title, pr.Sessions); storeErr != nil {
+					slog.Warn("dispatch delivery: store back the attribution inputs of a pull request whose number GitHub serves to another", "repo", pr.Repo, "number", pr.Number, "error", storeErr)
+				}
+			} else if storeErr := StoreGoneAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, pr.Sessions); storeErr != nil {
 				slog.Warn("dispatch delivery: store back the attribution inputs of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", storeErr)
 			}
 			return nil
