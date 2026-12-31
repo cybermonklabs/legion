@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/codegraphbases"
 )
 
 func TestPrepareRefusesEngineEntryOriginsBeforeRefresh(t *testing.T) {
@@ -94,7 +96,7 @@ func TestPrepareRefusesEngineEntryOriginsBeforeRefresh(t *testing.T) {
 		cmd.Dir = t.TempDir()
 		cmd.Env = append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_COUNT=0", "GIT_CONFIG_PARAMETERS=",
 			"GIT_SSH_COMMAND=record-ssh", "GIT_SSH_VARIANT=ssh", "GIT_PROXY_COMMAND=record-git-proxy", "GIT_TERMINAL_PROMPT=0",
-			"NO_PROXY=", "no_proxy=", "RECORD="+record)
+			"NO_PROXY=", "no_proxy=", "LC_ALL=C.UTF-8", "RECORD="+record)
 		out, _ := cmd.CombinedOutput()
 		select {
 		case line := <-proxied:
@@ -164,17 +166,25 @@ func TestPrepareRefusesEngineEntryOriginsBeforeRefresh(t *testing.T) {
 			})
 		}
 	}
-	t.Run("ordinary", func(t *testing.T) {
-		reads, err := prepare(t, newCheckout(t, "https://mirror.lock/owner/widget.git"))
-		if err == nil || err.Error() != "unlisted: mirror.lock/owner/widget" || reads != 1 {
-			t.Fatalf("prepare for ordinary unlisted origin: err=%v, bucket requests=%d, want one source-list read", err, reads)
-		}
-	})
+	for _, tc := range []struct{ name, origin, repo string }{
+		{"ordinary", "https://mirror.lock/owner/widget.git", "mirror.lock/owner/widget"},
+		{"ordinary-github", "https://github.com/owner/widget", "github.com/owner/widget"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads, err := prepare(t, newCheckout(t, tc.origin))
+			if err == nil || err.Error() != "unlisted: "+tc.repo || reads != 1 {
+				t.Fatalf("prepare for ordinary unlisted origin %q: err=%v, bucket requests=%d, want one source-list read", tc.origin, err, reads)
+			}
+		})
+	}
 	const ordinaryURL = "https://mirror.lock/owner/widget.git"
 	const reservedURL = "https://build.lock/owner/widget.git"
+	const mappedURL = "https://build\uff0elock/owner/widget.git"
 	for _, tc := range []struct{ name, configured, effective string }{
 		{"configured-origin", ordinaryURL, reservedURL},
 		{"effective-origin", reservedURL, ordinaryURL},
+		{"configured-origin-mapped-host", ordinaryURL, mappedURL},
+		{"effective-origin-mapped-host", mappedURL, ordinaryURL},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkout := newCheckout(t, tc.configured, []string{"config", "url." + tc.effective + ".insteadOf", tc.configured})
@@ -240,6 +250,30 @@ func TestPrepareRefusesEngineEntryOriginsBeforeRefresh(t *testing.T) {
 			reads, err := prepare(t, newCheckout(t, tc.origin))
 			if err == nil || !strings.Contains(err.Error(), `reserved repository host "`+host+`"`) || reads != 0 {
 				t.Fatalf("prepare for %q, which Git contacts %q for: err=%v, bucket requests=%d, want reserved-host refusal before refresh", tc.origin, host, err, reads)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, origin, contacted string }{
+		{"https-three-slashes", "https:///build.lock/owner/widget", "build.lock"},
+		{"ftp-three-slashes", "ftp:///build.lock/owner/widget", "build.lock"},
+		{"https-helper-three-slashes", "https::https:///build.lock/owner/widget", "build.lock"},
+		{"https-fullwidth-dot", "https://build\uff0elock/owner/widget", "build.lock"},
+		{"https-percent-encoded-fullwidth-dot", "https://build%EF%BC%8Elock/owner/widget", "build.lock"},
+		{"https-three-slashes-invalid-escape", "https:///build.lock/owner/widget%zz", "build.lock"},
+		{"https-percent-encoded-fullwidth-dot-and-letter", "https://build%EF%BC%8Elo%63k/owner/widget", "build.lock"},
+		{"https-fullwidth-letter", "https://\uff42uild.lock/owner/widget", "build.lock"},
+		{"https-soft-hyphen", "https://bu\u00adild.lock/owner/widget", "build.lock"},
+		{"https-helper-address-without-scheme", "https::build.lock/x://y", "build.lock"},
+		{"https-trailing-dot", "https://build.lock./owner/widget", "build.lock."},
+		{"https-repository-host-differs", "https:///mirror.lock/owner/widget", "mirror.lock"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if host, out := gitContact(t, tc.origin); host != tc.contacted {
+				t.Fatalf("Git contacts %q for %q, want %q: %s", host, tc.origin, tc.contacted, out)
+			}
+			reads, err := prepare(t, newCheckout(t, tc.origin))
+			if !errors.Is(err, codegraphbases.ErrUnlisted) || reads != 0 {
+				t.Fatalf("prepare for %q, which Git contacts %q for: err=%v, bucket requests=%d, want an unlisted refusal before refresh", tc.origin, tc.contacted, err, reads)
 			}
 		})
 	}
