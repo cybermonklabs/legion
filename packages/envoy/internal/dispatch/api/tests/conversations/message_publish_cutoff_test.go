@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -137,8 +138,8 @@ func TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending(t *testing.T) {
 		cutoff, noSend  bool
 		expires, stored bool
 	}{
-		{name: "the exit comes before it starts", unanswered: []error{api.ErrQueuedPublishNotStartedAtExitForTest}, cutoff: true, noSend: true},
-		{name: "the exit ends its wait", unanswered: []error{api.ErrQueuedPublishWaitAtExitForTest}, cutoff: true},
+		{name: "the exit comes before it starts", unanswered: []error{conversations.ErrQueuedPublishNotStartedAtExitForTest}, cutoff: true, noSend: true},
+		{name: "the exit ends its wait", unanswered: []error{conversations.ErrQueuedPublishWaitAtExitForTest}, cutoff: true},
 		{name: "the stream does not acknowledge it", unanswered: []error{bus.ErrUnacknowledged}},
 		{name: "the connection is down, so it is never sent",
 			unanswered: []error{fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, context.DeadlineExceeded)}},
@@ -292,7 +293,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 		name       string
 		unanswered error
 	}{
-		{"the exit ends its wait", api.ErrQueuedPublishWaitAtExitForTest},
+		{"the exit ends its wait", conversations.ErrQueuedPublishWaitAtExitForTest},
 		{"the stream does not acknowledge it", bus.ErrUnacknowledged},
 	} {
 		t.Run(row.name, func(t *testing.T) {
