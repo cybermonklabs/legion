@@ -50,6 +50,11 @@ path = "tests/programs/pair.rs"
 test = false
 
 [[bin]]
+name = "outside-plugin"
+path = "tests/programs/outside.rs"
+test = false
+
+[[bin]]
 name = "loadgen-plugin"
 path = "tests/programs/loadgen.rs"
 test = false
