@@ -625,9 +625,8 @@ func agentConversationRoots(readable string) string {
 }
 
 var (
-	agentConversationRootsCTE = agentConversationRoots(`m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$4"))
-	seenConversationRootsCTE  = agentConversationRoots(`(select ` + access.SessionClause("$3::text", "$4") + ` and ` +
-		access.SessionContentClause("$3::text", "$4") + `) and ` + access.MessageClause("m", "$4"))
+	agentConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(true, "m", "$3::text", "$4"))
+	seenConversationRootsCTE  = agentConversationRoots(core.AgentConversationRootClause(false, "m", "$3::text", "$4"))
 
 	everyAgentConversation = agentConversationStatementsOf(agentConversationRootsCTE)
 	seenAgentConversations = agentConversationStatementsOf(seenConversationRootsCTE)
@@ -685,7 +684,7 @@ func conversationViewer(ctx context.Context, q store.Queryer) (model.Viewer, err
 }
 
 func (s *Server) agentConversations(ctx context.Context, actor model.Actor, session string, query *agentMessagesV2Query, trees bool) ([]agentConversationRead, int, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
