@@ -448,7 +448,7 @@ async function withOlderRead(
   );
   try {
     const pinOf = (seq: number) =>
-      document.querySelector<HTMLElement>(`[data-event-seq="${seq}"] button[aria-pressed]`);
+      document.querySelector<HTMLElement>(`[data-event-seq="${seq}"] button[aria-label="Pin"]`);
     if (startedBy !== "scroll") {
       const loadOlder = await screen.findByRole("button", { name: "Load older" });
       if (startedBy === "press") {
