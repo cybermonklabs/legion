@@ -103,7 +103,7 @@ func TerminateListener(t *testing.T, database *store.Store, dials *ListenerDials
 	round := 0
 	testwait.Until(t, "a round that finds no backend of the listener's to end while no dial of it is under way (what the last round found)", func() (string, bool) {
 		defer func() { round++ }()
-		conns, settled := dials.settled()
+		conns, settled := dials.Settled()
 		pids := pidsOf(conns)
 		var ended []int32
 		if err := database.Pool.QueryRow(context.Background(), `
@@ -155,11 +155,11 @@ func (l *ListenerDials) Wrap(dial func(context.Context) (*pgx.Conn, error)) func
 }
 
 func (l *ListenerDials) Dialed() []*pgx.Conn {
-	conns, _ := l.settled()
+	conns, _ := l.Settled()
 	return conns
 }
 
-func (l *ListenerDials) settled() ([]*pgx.Conn, bool) {
+func (l *ListenerDials) Settled() ([]*pgx.Conn, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return slices.Clone(l.conns), l.inFlight == 0

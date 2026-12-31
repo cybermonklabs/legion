@@ -156,6 +156,7 @@ go_library(
         "going_agent.go",
         "going_agent_call.go",
         "going_agent_planning.go",
+        "going_agent_read_queue.go",
         "going_agent_reads.go",
         "going_agent_supervision.go",
         "going_answer_tree.go",

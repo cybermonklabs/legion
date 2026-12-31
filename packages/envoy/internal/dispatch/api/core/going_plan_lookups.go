@@ -376,6 +376,9 @@ func (b *PlanBackend) ReleaseForAPI(ctx context.Context, plan *goingplan.Plan) e
 }
 
 func (b *PlanBackend) ReleaseRow(ctx context.Context, row *goingplan.Row) error {
+	if err := goingplan.CheckWrite(*row); err != nil {
+		return err
+	}
 	stop := AuthTimeOf(ctx).Span()
 	err := goingplan.CheckVisibility(ctx, b.Lookups, *row)
 	stop()

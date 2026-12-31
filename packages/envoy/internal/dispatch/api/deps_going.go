@@ -1,6 +1,8 @@
 package api
 
 import (
+	"time"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/websearch"
 )
@@ -20,4 +22,6 @@ type GoingDepsInput struct {
 	// says to a run that asks for one.
 	WebSearch      websearch.Provider
 	GoingRunEvents *core.GoingRunEventSignal
+	// GoingRunLease replaces the thirty-second lease of a run; see Deps.GoingRunLease.
+	GoingRunLease time.Duration
 }

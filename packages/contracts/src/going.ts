@@ -50,8 +50,6 @@ export const GOING_MODEL_CALL_MAX = 2;
 
 export const GOING_WORDS_MAX = 2000;
 
-export const GOING_RUN_MS = 1_200_000;
-
 export const GOING_RUN_HEADER = "Dispatch-Going-Run";
 
 export const GOING_REQUEST_TTL_MS = 3_600_000;

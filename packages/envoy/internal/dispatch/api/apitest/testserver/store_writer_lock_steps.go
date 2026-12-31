@@ -415,7 +415,7 @@ func (r *StoreWriterRig) IssuePatchForRun() apitest.StoreWriter {
 			if err != nil {
 				t.Fatalf("record the run the PATCH is made for: %v", err)
 			}
-			apitest.RunWindowAhead(t, r.Database, run.ID)
+			apitest.RunLeaseAhead(t, r.Database, run.ID)
 			labels := []string{r.fresh("lock-label")}
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindIssue, ID: r.Issue},
@@ -453,7 +453,7 @@ func (r *StoreWriterRig) AskEditForRun() apitest.StoreWriter {
 			if err != nil {
 				t.Fatalf("record the run the ask's edit is made for: %v", err)
 			}
-			apitest.RunWindowAhead(t, r.Database, run.ID)
+			apitest.RunLeaseAhead(t, r.Database, run.ID)
 			question := r.fresh("Which words does the edit hold")
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindAsk, ID: ask},
@@ -496,7 +496,7 @@ func (r *StoreWriterRig) CommentEditForRun() apitest.StoreWriter {
 			if err != nil {
 				t.Fatalf("record the run the comment's edit is made for: %v", err)
 			}
-			apitest.RunWindowAhead(t, r.Database, run.ID)
+			apitest.RunLeaseAhead(t, r.Database, run.ID)
 			body := r.fresh("The words the edit holds")
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindComment, ID: comment},
@@ -534,7 +534,7 @@ func (r *StoreWriterRig) MessageEditForRun() apitest.StoreWriter {
 			if err != nil {
 				t.Fatalf("record the run the message's edit is made for: %v", err)
 			}
-			apitest.RunWindowAhead(t, r.Database, run.ID)
+			apitest.RunLeaseAhead(t, r.Database, run.ID)
 			body := r.fresh("The words the message's edit holds")
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
@@ -577,7 +577,7 @@ func (r *StoreWriterRig) CommentDeleteForRun() apitest.StoreWriter {
 			if err != nil {
 				t.Fatalf("record the run the comment's delete is made for: %v", err)
 			}
-			apitest.RunWindowAhead(t, r.Database, run.ID)
+			apitest.RunLeaseAhead(t, r.Database, run.ID)
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindComment, ID: comment},
 				Write: func() error {
@@ -613,7 +613,7 @@ func (r *StoreWriterRig) MessageDeleteForRun() apitest.StoreWriter {
 			if err != nil {
 				t.Fatalf("record the run the message's delete is made for: %v", err)
 			}
-			apitest.RunWindowAhead(t, r.Database, run.ID)
+			apitest.RunLeaseAhead(t, r.Database, run.ID)
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
 				Write: func() error {

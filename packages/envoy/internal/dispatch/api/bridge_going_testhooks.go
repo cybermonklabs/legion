@@ -31,6 +31,10 @@ var GoingAgentReadRouteForTest = goingAgentReadRoute
 
 const GoingCallSlotsForTest = goingCallSlots
 
+var GoingCancelEndingsForTest = goingCancelEndings
+
+const GoingCancelStoppedForTest = goingCancelStopped
+
 type GoingCancellationForTest = goingCancellation
 
 type GoingCapabilityForTest = goingCapability
@@ -85,6 +89,10 @@ func PlannedStepBodyOfForTest(v plannedStep) []byte { return v.body }
 var ReadGoingTerminalEventForTest = readGoingTerminalEvent
 
 var ReleaseShortCardForTest = releaseShortCard
+
+func ServerAgentReadingForTest(v *server) *core.AgentReadQueue { return &v.AgentReading }
+
+var ServerCancelGoingRunForTest = (*server).cancelGoingRun
 
 var ServerConfirmGoingSignInOnForTest = (*server).ConfirmGoingSignInOn
 

@@ -122,10 +122,24 @@ func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
 	return nil
 }
 
-func fieldArguments(row Row) (goingtools.Tool, goingtools.Arguments, error) {
+// CheckWrite refuses row, naming its write, when this build has no write of row's class by that name.
+func CheckWrite(row Row) error {
+	_, err := writeOf(row)
+	return err
+}
+
+func writeOf(row Row) (goingtools.Tool, error) {
 	tool, ok := registeredWrites[row.Tool]
 	if !ok || (row.Class != "" && row.Class != tool.Class) {
-		return tool, nil, refusal("%q is not a write of the specified class", row.Tool)
+		return tool, refusal("%q is not a write of the specified class", row.Tool)
+	}
+	return tool, nil
+}
+
+func fieldArguments(row Row) (goingtools.Tool, goingtools.Arguments, error) {
+	tool, err := writeOf(row)
+	if err != nil {
+		return tool, nil, err
 	}
 	args, err := decodeArguments(row.Arguments)
 	if err != nil {

@@ -53,7 +53,11 @@ func runAgent(ctx context.Context, _ []string, env settingValues, _, _ io.Writer
 		defer stop()
 		_, _ = io.Copy(io.Discard, standardIn)
 	}()
-	agent := &goingagent.Agent{Wire: agentwire.Client{Path: socket, Secret: secret}, Writer: writer, Proser: proser}
+	var wire goingagent.Wire = agentwire.Client{Path: socket, Secret: secret}
+	if wrapAgentWireForTest != nil {
+		wire = wrapAgentWireForTest(wire)
+	}
+	agent := &goingagent.Agent{Wire: wire, Writer: writer, Proser: proser}
 	if err := agent.Run(ctx); err != nil {
 		slog.Error("dispatch: the agent stopped", "error", err)
 		return 1

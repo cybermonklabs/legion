@@ -1756,7 +1756,7 @@ var twoBuildCLIDir string
 const serverTag = "testhooks"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(memoryTestServeEnv) == "1" {
+	if os.Getenv(memoryTestServeEnv) == "1" || (startedAsAgent() && startedByMemoryServer()) {
 		main()
 		os.Exit(0)
 	}
