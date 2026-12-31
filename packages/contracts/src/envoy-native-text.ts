@@ -1,3 +1,4 @@
+import { metered } from "./cost-meter";
 import { goBlankPattern } from "./go-blank";
 
 export function isWellFormedText(text: string): boolean {
@@ -38,7 +39,7 @@ export function textBytes(text: string): Uint8Array {
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** The order of two texts by their UTF-8 bytes, which is Go's. `<` orders them by their UTF-16 units. */
-export function compareUtf8(a: string, b: string): number {
+function compareUtf8Unmetered(a: string, b: string): number {
   const left = textBytes(a);
   const right = textBytes(b);
   for (let i = 0; i < left.length && i < right.length; i++) {
@@ -277,3 +278,5 @@ export function checked(text: string, decode: (body: string) => unknown): string
   decode(text);
   return text;
 }
+
+export const compareUtf8 = metered("compareUtf8", compareUtf8Unmetered);

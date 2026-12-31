@@ -1,3 +1,4 @@
+import { metered } from "./cost-meter";
 export const PUBLISHER_SOURCE_TABLE_VERSION = 7;
 
 export const FORGED_SOURCE_REASON = "forged_source" as const;
@@ -20,7 +21,7 @@ export const PUBLISHER_SOURCE_LANES: Readonly<Record<string, readonly string[]>>
 
 const SENDER_CLAIMED_SOURCE = "agent";
 
-export function publisherSourceAllowed(source: string, originSubject: string): boolean {
+function publisherSourceAllowedUnmetered(source: string, originSubject: string): boolean {
   const lanes = Object.hasOwn(PUBLISHER_SOURCE_LANES, source) ? PUBLISHER_SOURCE_LANES[source] : [];
   if (lanes?.some((prefix) => originSubject.startsWith(prefix))) return true;
   return (
@@ -28,3 +29,5 @@ export function publisherSourceAllowed(source: string, originSubject: string): b
     !originSubject.startsWith(PROGRAM_TOPIC_PREFIX)
   );
 }
+
+export const publisherSourceAllowed = metered("publisherSourceAllowed", publisherSourceAllowedUnmetered);

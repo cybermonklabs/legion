@@ -1,3 +1,4 @@
+import { metered } from "./cost-meter";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { ENVOY_VISIBLE_ASCII_PATTERN } from "./envoy-native-records";
 import { compareUtf8, isWellFormedText, isWholeNumber, textBytes } from "./envoy-native-text";
@@ -38,7 +39,7 @@ export interface EnvoyContextAuthority {
   readonly on_behalf_of: string;
 }
 
-export function contextId(sid: string, authority: EnvoyContextAuthority): string {
+function contextIdUnmetered(sid: string, authority: EnvoyContextAuthority): string {
   refuseIllFormed(authority.projects);
   const unique = [...new Set(authority.projects)].sort(compareUtf8);
   return sha256Hex(
@@ -87,3 +88,5 @@ function refuseIllFormed(texts: readonly string[]): void {
     throw new Error("a context names text with no UTF-8 encoding");
   }
 }
+
+export const contextId = metered("contextId", contextIdUnmetered);

@@ -1,3 +1,4 @@
+import { metered } from "./cost-meter";
 import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { oneForm, RecordReader, requestId } from "./envoy-native-record-reader";
 import { isNativeSessionId } from "./envoy-native-subjects";
@@ -85,7 +86,7 @@ export function present<T>(
   return value === undefined ? [] : [[name, text(value)]];
 }
 
-export function mapText<T>(map: ReadonlyMap<string, T>, text: (value: T) => string): string {
+function mapTextUnmetered<T>(map: ReadonlyMap<string, T>, text: (value: T) => string): string {
   const entries = [...map].sort(([a], [b]) => compareUtf8(a, b));
   return objectText(entries.map(([name, value]) => [name, text(value)]));
 }
@@ -261,3 +262,5 @@ export function takenOff(reader: RecordReader): ReadonlyMap<string, readonly str
     })
   );
 }
+
+export const mapText = metered("mapText", mapTextUnmetered);

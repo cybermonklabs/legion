@@ -1,3 +1,4 @@
+import { metered } from "./cost-meter";
 import type { EXPECTS_REPLY_VALUES } from "./envelope.generated";
 
 export type ExpectsReply = (typeof EXPECTS_REPLY_VALUES)[number];
@@ -19,7 +20,7 @@ export const MINTED_DEDUPE_KEY_PATTERN =
 
 const mintedDedupeKey = new RegExp(MINTED_DEDUPE_KEY_PATTERN);
 
-export function dedupeKeyNamesItsEvent(envelope: {
+function dedupeKeyNamesItsEventUnmetered(envelope: {
   readonly source?: string | undefined;
   readonly source_event_id?: string | undefined;
   readonly dedupe_key?: string | undefined;
@@ -45,3 +46,5 @@ export function dedupeKeyNamesItsEvent(envelope: {
       return false;
   }
 }
+
+export const dedupeKeyNamesItsEvent = metered("dedupeKeyNamesItsEvent", dedupeKeyNamesItsEventUnmetered);
