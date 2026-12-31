@@ -282,6 +282,11 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 	return result, nil
 }
 
+func (s *server) seesAgent(ctx context.Context, session string) (bool, error) {
+	visibility, err := s.agentRosterVisibility(ctx, []string{session}, false)
+	return visibility.seen[session], err
+}
+
 func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
 	seen := make(map[string]bool, len(ids))
 	if access.SeesEveryRow(viewer) || len(ids) == 0 {

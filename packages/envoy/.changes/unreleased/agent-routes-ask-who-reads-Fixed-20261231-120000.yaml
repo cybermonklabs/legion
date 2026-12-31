@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While a project is private, the Dispatch routes under `/agents/{session_id}`, `/agents/states` and `/agents/pods` answer a member who may not see an agent as they answer for an agent that Dispatch does not know: its messages, files and answers are empty, a stop is not sent, and a message to it is stored and answered with its attempt pending. The answers of a session close only where its recorded projects, a credential that it used, or the Envoy listener's list of its projects name a private project hidden from the reader, and leave out posts on the files of such a session. A document edit, a named version and a file of an agent's conversation name no session of a project that their reader may not see. While every project is public, each route answers as before.
+time: 2026-12-31T12:00:00Z
+custom:
+  Issue: INFRA-10021

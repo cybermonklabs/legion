@@ -1889,7 +1889,7 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		return
 	}
 	s.Publish(r.Context(), *event)
-	WriteJSON(w, http.StatusCreated, version)
+	WriteJSON(w, http.StatusCreated, visibleArtifactVersion(r.Context(), artifact.Project, version))
 }
 
 type EditArtifactInput struct {
@@ -2121,7 +2121,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	var version *model.Version
 	if written != nil {
-		version = &written.Version
+		version = new(visibleArtifactVersion(r.Context(), artifact.Project, written.Version))
 	}
 	unchanged := edit.Unchanged
 	if unchanged == nil {
