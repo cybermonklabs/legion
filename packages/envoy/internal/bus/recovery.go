@@ -17,7 +17,6 @@ import (
 
 func (c *Client) callbacks() connectCallbacks {
 	callbacks := connectCallbacks{
-		attempted:    c.heard.attempted,
 		reconnected:  c.queueReconnect,
 		disconnected: c.onDisconnect,
 		closed:       c.onClosed,
@@ -31,6 +30,7 @@ func (c *Client) callbacks() connectCallbacks {
 }
 
 func (c *Client) queueReconnect(nc *nats.Conn) {
+	c.heard.reconnected(nc)
 	c.connectionChanged()
 	c.countConnectionEvent(nc)
 	c.reconnectQueueMu.Lock()

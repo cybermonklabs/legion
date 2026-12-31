@@ -30,11 +30,11 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// ConnectOption is an option of Connect and ConnectOwningStream. They refuse WithRefusedSubscriptions,
-// which only Dial takes.
+// ConnectOption is an option of Connect and ConnectOwningStream. They refuse WithRefusedSubscriptions
+// and a credential with a keeper, which only Dial takes.
 type ConnectOption interface{ apply(*connectOpts) }
 
-// DialOption is a ConnectOption Dial honours too: WithProcessCredential, WithCredential,
+// DialOption is a ConnectOption that Dial honours: WithProcessCredential, WithCredential,
 // WithConnectInBackground, WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect,
 // WithWriteDeadline, WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock,
 // WithReconnectWait, WithRedialWait, WithRefusedSubscriptions, WithConnectionChanges, and First and
@@ -752,6 +752,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}
+	c.connectionSettings = allOf(c.connectionSettings, recordRefusals)
 	stream := opts.streamConfig()
 	if ownsStream {
 		c.streamConfig = &stream
@@ -953,20 +954,20 @@ func (c *Client) readDeployedSubjects(ctx context.Context, conn *nats.Conn, time
 }
 
 func (c *Client) readDeployedSubjectsAs(ctx context.Context, conn *nats.Conn, timeout time.Duration, started uint64) bool {
+	heard := c.heard.watch(conn)
+	defer heard.stop()
 	js, err := jetStreamOn(conn, 0, nats.MaxWait(timeout))
-	place := c.heard.place(conn)
-	defer place.stop()
 	if err == nil {
 		var subjects []string
-		denied := func(time.Time) error { return c.deniedSend(streamInfoSubject, place) }
-		read := func() ([]string, error) { return readStreamSubjects(requestsUnder(ctx, js)) }
-		if subjects, err = refusedByRecord(c, denied, read, nil, streamInfoSubject); err == nil {
+		reads := c.readsOwnRefusals(conn, requestsUnder(ctx, js))
+		reads.heard = heard
+		if subjects, err = readStreamSubjects(reads); err == nil {
 			c.keepSubjects(started, subjects)
 			return true
 		}
 	}
 	after := conn.LastError()
-	if errors.Is(err, ErrPublishDenied) || !SameError(after, place.before) && publishDenial(after, streamInfoSubject) != nil {
+	if errors.Is(err, ErrPublishDenied) || !SameError(after, heard.before) && publishDenial(after, streamInfoSubject) != nil {
 		c.log().Info("envoy nats may not read the stream's subjects; the client decides each topic's transport by the subjects it compiles",
 			slog.String("name", c.name), slog.String("subject", streamInfoSubject))
 		c.subjectsRefused.Store(true)
@@ -2565,9 +2566,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 						return nil, err
 					}
 				}
-				place := c.heard.place(handleConn)
-				defer place.stop()
-				heard.Store(place)
+				watch := c.heard.watch(handleConn)
+				defer watch.stop()
+				heard.Store(watch)
 				return js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
 			})
 			answered <- answer{ack: ack, err: err}
@@ -2903,7 +2904,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	}
 	bounded, stop := f.watch.bound(deadlineCtx)
 	defer stop()
-	replyCtx, stopHearing := endedByRefusal(bounded, f.unconfirmed)
+	replyCtx, stopHearing := endedByRefusal(bounded, f.watch.conn, f.unconfirmed)
 	defer stopHearing()
 	for {
 		response, err := f.replies.NextMsgWithContext(replyCtx)

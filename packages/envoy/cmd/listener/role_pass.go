@@ -203,8 +203,13 @@ func (p *rolePass) confirmAgain() {
 	defer p.settling.Unlock()
 	p.mu.Lock()
 	confirmed := p.confirmed
+	stood := confirmed.receives(p.deps.client)
+	if stood {
+		p.confirmed = rolePassLifetime{}
+		p.showLocked()
+	}
 	p.mu.Unlock()
-	if confirmed.current(p.deps.client) {
+	if stood {
 		p.settleLocked(func() error { return p.confirm(confirmed.conn) })
 	}
 }

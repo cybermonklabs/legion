@@ -4,83 +4,112 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"time"
+
+	"github.com/nats-io/nats.go"
 )
 
 type orderedRefusal struct {
-	err error
-	at  time.Time
+	subject string
+	err     error
+	at      time.Time
+}
+
+type refusalOrder struct {
+	mu      sync.Mutex
+	read    []orderedRefusal
+	waiting map[*refusalHearer]struct{}
+}
+
+type refusalHearer struct {
+	publish undecidedPublish
+	refused func(error)
 }
 
 type undecidedPublish struct {
 	error
-	subject string
-	last    error
-	place   *errorWatch
+	subject       string
+	before, after connState
 }
 
 func (p undecidedPublish) Unwrap() error { return p.error }
 
-type refusalHearer struct {
-	subject string
-	last    error
-	refused func(error)
-}
-
-func keepRefusal(kept []orderedRefusal, err error, at time.Time) []orderedRefusal {
-	if len(kept) >= publishDenialDepth {
-		kept = slices.Delete(kept, 0, len(kept)-publishDenialDepth+1)
+func recordRefusals(opts *nats.Options) error {
+	report := opts.AsyncErrorCB
+	opts.AsyncErrorCB = func(nc *nats.Conn, sub *nats.Subscription, err error) {
+		if life := followed(nc); life != nil && errors.Is(err, nats.ErrPermissionViolation) {
+			life.refusals.record(err)
+		}
+		if report != nil {
+			report(nc, sub, err)
+		}
 	}
-	return append(kept, orderedRefusal{err: err, at: at})
+	return nil
 }
 
-func refusalOf(kept []orderedRefusal, from time.Time, subject string, last error) error {
-	end := slices.IndexFunc(kept, func(refusal orderedRefusal) bool { return SameError(refusal.err, last) })
-	for _, refusal := range slices.Backward(kept[:end+1]) {
-		if refusal.at.Before(from) {
+func (o *refusalOrder) record(err error) {
+	subject, _ := RefusedPublishSubject(err)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.read) >= publishDenialDepth {
+		o.read = slices.Delete(o.read, 0, len(o.read)-publishDenialDepth+1)
+	}
+	o.read = append(o.read, orderedRefusal{subject: subject, err: err, at: time.Now()})
+	for wait := range o.waiting {
+		if refusal := o.refusalOf(wait.publish); refusal != nil {
+			delete(o.waiting, wait)
+			wait.refused(refusal)
+		}
+	}
+}
+
+func (o *refusalOrder) refusalOf(publish undecidedPublish) error {
+	last := len(o.read) - 1
+	for last >= 0 && !SameError(o.read[last].err, publish.after.lastError) {
+		last--
+	}
+	for ; last >= 0; last-- {
+		refusal := o.read[last]
+		if refusal.at.Before(publish.before.at) || SameError(refusal.err, publish.before.lastError) {
 			return nil
 		}
-		if publishDenial(refusal.err, subject) != nil {
+		if refusal.subject == publish.subject {
 			return refusal.err
 		}
 	}
 	return nil
 }
 
-func (w *errorWatch) decideLocked() {
-	if w.hearer == nil || !w.knownLocked() {
-		return
+func (o *refusalOrder) tell(publish undecidedPublish, refused func(error)) (forget func()) {
+	wait := &refusalHearer{publish: publish, refused: refused}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if refusal := o.refusalOf(publish); refusal != nil {
+		refused(refusal)
+		return func() {}
 	}
-	if refusal := refusalOf(w.errors.handled[w.conn].refusals, w.from, w.hearer.subject, w.hearer.last); refusal != nil {
-		w.hearer.refused(refusal)
-		w.hearer = nil
+	if o.waiting == nil {
+		o.waiting = make(map[*refusalHearer]struct{})
 	}
-}
-
-func (w *errorWatch) tell(hearer refusalHearer) {
-	w.errors.mu.Lock()
-	defer w.errors.mu.Unlock()
-	w.hearer = &hearer
-	w.decideLocked()
-}
-
-func releasePlace(published error) {
-	if undecided := (undecidedPublish{}); errors.As(published, &undecided) {
-		undecided.place.stop()
+	o.waiting[wait] = struct{}{}
+	return func() {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		delete(o.waiting, wait)
 	}
 }
 
-func endedByRefusal(ctx context.Context, published error) (context.Context, func()) {
+func endedByRefusal(ctx context.Context, conn *nats.Conn, published error) (context.Context, func()) {
 	var publish undecidedPublish
-	if !errors.As(published, &publish) || publish.place == nil {
+	life := followed(conn)
+	if life == nil || !errors.As(published, &publish) {
 		return ctx, func() {}
 	}
 	bounded, end := context.WithCancelCause(ctx)
-	publish.place.tell(refusalHearer{subject: publish.subject, last: publish.last, refused: func(refusal error) {
-		end(deniedPublishError(publish.subject, refusal))
-	}})
+	forget := life.refusals.tell(publish, func(refusal error) { end(deniedPublishError(publish.subject, refusal)) })
 	return bounded, func() {
-		publish.place.stop()
+		forget()
 		end(nil)
 	}
 }

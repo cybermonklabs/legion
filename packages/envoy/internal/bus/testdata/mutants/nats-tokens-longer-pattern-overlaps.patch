@@ -3,7 +3,7 @@
 # must fail: TestSubjectsOverlapIsTheServersRelation/overlap
 --- a/packages/envoy/internal/bus/stream.go
 +++ b/packages/envoy/internal/bus/stream.go
-@@ -1175,7 +1175,7 @@
+@@ -1164,7 +1164,7 @@
  			return false
  		}
  		if !aMore || !bMore {

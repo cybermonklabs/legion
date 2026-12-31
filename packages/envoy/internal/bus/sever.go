@@ -20,10 +20,6 @@ import (
 
 var errSevered = errors.New("bus: the connection was severed")
 
-type dialError struct{ error }
-
-func (e dialError) Unwrap() error { return e.error }
-
 var errOlderServer = fmt.Errorf("bus: a fast batch can still write on this connection, and the server is before 2.14 or gives no version in its first line: %w", ErrServerTakesNoBatch)
 
 type severableDialer struct {
@@ -60,7 +56,7 @@ func (d *severableDialer) connect(_ context.Context, network, address string) (n
 	var socket net.Conn
 	conn, err := d.dial(context.WithValue(d.severing, socketSlot{}, &socket), network, address)
 	if err != nil {
-		return nil, dialError{err}
+		return nil, err
 	}
 	if socket == nil {
 		socket = conn
@@ -71,7 +67,7 @@ func (d *severableDialer) connect(_ context.Context, network, address string) (n
 	kept.marked = d.marking
 	if d.severed {
 		reset(socket)
-		return nil, dialError{errSevered}
+		return nil, errSevered
 	}
 	live := d.open[:0]
 	for _, ref := range d.open {
