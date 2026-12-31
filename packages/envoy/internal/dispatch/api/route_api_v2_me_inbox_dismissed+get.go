@@ -19,7 +19,7 @@ type dismissedInboxQuery struct {
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/inbox/dismissed", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's dismissed Reply and Agent threads in Done (the person scope), newest dismissal first. " +
 			"kind accepts reply (the default), agent, or reply,agent. issue or artifact narrows to one owner. " +

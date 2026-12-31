@@ -10,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/me/inbox/mute", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: "Mute the caller's named Reply or Agent threads. Send threads (reply:<thread id> or " +
 			"agent:<root message id>) and seen_replies keyed by those ids. A Reply entry takes its version. " +
 			"An Agent entry takes newest_reply and unread_replies, using reply.id and unread_reply_ids from the list. " +
