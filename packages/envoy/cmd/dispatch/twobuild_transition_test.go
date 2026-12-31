@@ -19,12 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const fleetDepartureSlack = 5 * time.Second
-
-const readOnlyEditSettle = 4 * time.Second
-
 func admissionRecheck() time.Duration {
-	return processes.LiveWindow + fleetDepartureSlack
+	return processes.LiveWindow + 5*time.Second
 }
 
 const transitionSchemaAdmission = 250 * time.Millisecond
@@ -145,7 +141,13 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 	if whileLive == readOnlyScope {
 		const refused = "typed while the previous build was live"
 		replaceText(t, editor, transitionSeed, refused)
-		time.Sleep(readOnlyEditSettle)
+		held, err := roomRendering(t, editor)
+		if err != nil {
+			t.Fatalf("read the room after an edit sent through the read-only socket: %v:\n%s", err, current.Output.String())
+		}
+		if held != transitionRender {
+			t.Fatalf("after an edit sent through the read-only socket, the %s's room renders\n%q\nwant it untouched:\n%q", builds.currentName(), held, transitionRender)
+		}
 		requireDocumentUnchanged(t, builds, artifactID, transitionRender, "an edit sent through the read-only socket")
 	} else {
 		text = "typed while the previous build was live"
@@ -156,6 +158,8 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 	if socket.closed() {
 		t.Errorf("the current build closed the socket it admitted %s while the %s was live: %v", whileLive, builds.previousName(), socket.endErr)
 	}
+	socket.askRoomForState(t)
+	socket.awaitRoomAnswer(t)
 	editor.Close()
 
 	stop(t, builds.previous())

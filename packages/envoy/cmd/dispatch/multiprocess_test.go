@@ -51,7 +51,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -4831,32 +4830,6 @@ func placeMark(t *testing.T, editor *docstest.Peer, login, quote, id string) {
 		})
 	}); err != nil || markErr != nil {
 		t.Fatalf("mark %q in the editor: %v %v", quote, err, markErr)
-	}
-}
-
-func roomRendering(t *testing.T, editor *docstest.Peer) (string, error) {
-	t.Helper()
-	for drained := false; !drained; {
-		select {
-		case <-editor.Answers:
-		default:
-			drained = true
-		}
-	}
-	if err := editor.AskForDocument(); err != nil {
-		return "", fmt.Errorf("ask the room for its document: %w", err)
-	}
-	select {
-	case answer := <-editor.Answers:
-		doc, err := docspeer.AnswerDoc(answer)
-		if err != nil {
-			return "", fmt.Errorf("apply the room's document: %w", err)
-		}
-		return renderDocument(doc), nil
-	case <-editor.Ended:
-		return "", fmt.Errorf("the connection closed (code %d) before the room sent its document", editor.CloseCode())
-	case <-testwait.Context(t).Done():
-		return "", fmt.Errorf("the room sent no document before the test binary's deadline")
 	}
 }
 

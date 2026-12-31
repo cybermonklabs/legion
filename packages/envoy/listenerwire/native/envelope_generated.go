@@ -34,7 +34,7 @@ type envelopeShape struct {
 
 var envelopeWireShape = envelopeShape{kind: "object", fields: []envelopeShape{
 	{key: "event_id", required: true, kind: "string", text: true},
-	{key: "source", required: true, kind: "string", values: []string{"\"agent\"", "\"human\"", "\"envoy\"", "\"github\"", "\"slack\"", "\"whatsapp\"", "\"ghostwispr\"", "\"dispatch\"", "\"dispatch-repair\"", "\"legion-daemon\""}},
+	{key: "source", required: true, kind: "string", values: []string{"\"agent\"", "\"human\"", "\"envoy\"", "\"github\"", "\"slack\"", "\"whatsapp\"", "\"ghostwispr\"", "\"dispatch\"", "\"dispatch-repair\"", "\"legion-daemon\"", "\"program\""}},
 	{key: "source_event_id", required: true, kind: "string", text: true},
 	{key: "source_session", kind: "string"},
 	{key: "source_dedupe_key", kind: "string", text: true},
