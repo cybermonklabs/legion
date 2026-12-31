@@ -555,7 +555,7 @@ func TestCapabilityKeepsAnOwedHiddenCheckUnreadable(t *testing.T) {
 	hidden := testserver.UnseenCredentialClass(t, apitest.PrivateTestProject, rig.Check, rig.Call)
 	limited, holder := rig.Class(t, "project-scoped"), testserver.NewBrokerCaller(t)
 	loss := apitest.LiveNamedToken(holder.Jkt)
-	loss.Projects, loss.OmittedProjects = nil, []string{apitest.PrivateTestProject}
+	loss.Projects, loss.IssuedProjects = []string{}, []string{apitest.PrivateTestProject}
 	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
 		twin.Broker.Says("lost", loss)
 	}

@@ -3,8 +3,10 @@
 package access_test
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -44,6 +46,37 @@ func TestAnActorNamesNoProjectThatItsTokenLost(t *testing.T) {
 		for _, project := range []string{veiledProject, keptProject, ""} {
 			if is := !bound && project == ""; tie.Is(project) != is || tie.Allows(project) == bound {
 				t.Errorf("%s: its binding is to %q %t and leaves it open %t, want %t and %t", loss.name, project, tie.Is(project), tie.Allows(project), is, !bound)
+			}
+		}
+	}
+}
+
+func TestAnAnswerWithoutALossGivesOneActorInEachForm(t *testing.T) {
+	t.Parallel()
+	actorOf := func(name string, answer ciphertoken.Introspection, projects, issued []string) model.Actor {
+		t.Helper()
+		answer.Projects, answer.IssuedProjects = projects, issued
+		caller, err := ciphertoken.SessionCaller(answer)
+		if err != nil {
+			t.Fatalf("%s: SessionCaller of the projects %q beside the issued %q: %v", name, projects, issued, err)
+		}
+		return core.BrokerSessionActor(caller)
+	}
+	for _, loss := range projectLosses() {
+		listed := actorOf(loss.name, loss.answer("a-key"), loss.listed, nil)
+		if both := actorOf(loss.name, loss.answer("a-key"), loss.listed, loss.listed); both.Credential.LostProjects || !reflect.DeepEqual(both, listed) {
+			t.Errorf("%s: an answer that issued just the projects it lists gives %+v with %+v, want %+v with %+v", loss.name, both, both.Credential, listed, listed.Credential)
+		}
+	}
+	for name, answer := range map[string]ciphertoken.Introspection{
+		"an account's named token":     apitest.PersonlessAccountToken("a-key"),
+		"a full member's named token":  personsToken(lossFullMember, ciphertoken.ProjectScopeNamed)("a-key"),
+		"a full member's person token": personsToken(lossFullMember, ciphertoken.ProjectScopePerson)("a-key"),
+	} {
+		never := actorOf(name, answer, nil, nil)
+		for _, issued := range [][]string{nil, {}} {
+			if empty := actorOf(name, answer, []string{}, issued); empty.Credential.LostProjects || !reflect.DeepEqual(empty, never) {
+				t.Errorf("%s: an empty list beside the issued %#v gives %+v with %+v, want %+v with %+v", name, issued, empty, empty.Credential, never, never.Credential)
 			}
 		}
 	}
@@ -189,7 +222,7 @@ func TestALostProjectIsNotTheEmptyTeamProjectOfARecord(t *testing.T) {
 		t.Fatalf("the worker's token lists %q, want one project", names.Projects)
 	}
 	lost, never := names, names
-	lost.Projects, lost.OmittedProjects = nil, names.Projects
+	lost.Projects, lost.IssuedProjects = []string{}, names.Projects
 	never.Projects = nil
 	for _, token := range []struct {
 		name   string
@@ -207,5 +240,31 @@ func TestALostProjectIsNotTheEmptyTeamProjectOfARecord(t *testing.T) {
 			t.Errorf("%s repeats the report of an attempt without a team project: %d %s, want %d %s", token.name,
 				answered.Code, strings.TrimSpace(answered.Body.String()), token.status, token.code)
 		}
+	}
+}
+
+func TestAResultsTokenThatLostItsProjectWritesNoResult(t *testing.T) {
+	t.Parallel()
+	for _, target := range []struct {
+		name, project string
+		repositories  map[string]string
+	}{
+		{name: "its own project", project: apitest.SpecResultsProject},
+		{name: "another project of the run's repository", project: "OTHER", repositories: map[string]string{
+			apitest.SpecResultsProject: "example-org/another-repo", "OTHER": apitest.SpecResultsRepository,
+		}},
+	} {
+		t.Run(target.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewSpecResultsRig(t)
+			for _, project := range slices.Sorted(maps.Keys(target.repositories)) {
+				apitest.WantStatus(t, "set the default repository of "+project,
+					rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+project+"/default-repository", map[string]any{"repo": target.repositories[project]}), http.StatusOK)
+			}
+			lost := rig.Token(func(answer *ciphertoken.Introspection) {
+				answer.IssuedProjects, answer.Projects = answer.Projects, []string{}
+			})
+			rig.RefusedWith(t, rig.Post(t, target.project, lost, apitest.PassOf(apitest.ProbeCheck)), http.StatusForbidden, apicode.ProjectScope.Name())
+		})
 	}
 }
