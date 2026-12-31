@@ -602,14 +602,21 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			shown := dispatch.Issue{Key: tc.key, Status: tc.observed, Title: tc.key, Rank: "A", Labels: []string{dispatch.LegionLabel},
 				HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 4}
+			var board outboxDispatch
+			if tc.observed != "triage" {
+				approved := approvalBoard(tc.key, "the-spec", "the-spec", "operator", false)
+				board = approved.outboxDispatch
+				shown.PrimaryArtifactID = board.issue.PrimaryArtifactID
+			}
+			board.issue = shown
 			reread := shown
 			reread.LastSeq, reread.HandedOver = shown.LastSeq+1, tc.labelled
 			if !tc.labelled {
 				reread.Labels = nil
 			}
-			client := &refusedOnceDispatch{outboxDispatch: outboxDispatch{issue: shown}, reread: reread}
+			client := &refusedOnceDispatch{outboxDispatch: board, reread: reread}
 			var logs bytes.Buffer
-			runner := &outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission},
+			runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: "LEGION", handlers: []intake.Handler{engine, admission},
 				log: slog.New(slog.NewJSONHandler(&logs, nil)), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, record.PersonHandoverStatusWrite("todo", tc.observed), time.Now()))
 
@@ -636,16 +643,373 @@ func TestAPersonsHandoverIsWrittenAfterDispatchRefusesItsFirstWrite(t *testing.T
 	}
 }
 
+func TestAPersonsHandoverRetriesARefusedHistoryRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	const key, spec = "LEGION-208", "the-spec"
+	now := time.Now().UTC()
+	client := approvalBoard(key, spec, spec, "smoke", false)
+	client.eventsErr = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "cannot read issue history"}
+	write := record.PersonHandoverStatusWrite("todo", "backlog")
+	write.ApprovalSeq = 3
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, key, write, now))
+	runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: "LEGION", log: quietLogger(),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: func() time.Time { return now }}
+
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var attempts int
+	var lastError string
+	if err := pool.QueryRow(ctx, `select attempts, last_error from outbox where issue = $1 and kind = $2`,
+		key, record.OutboxKindDispatchStatus).Scan(&attempts, &lastError); err != nil {
+		t.Fatalf("the handover must remain pending after its history read failed: %v", err)
+	}
+	if attempts != 1 || !strings.Contains(lastError, "cannot read issue history") ||
+		len(client.statuses) != 0 || client.writeKey != "" || outboxRows(t, pool) != 1 {
+		t.Fatalf("after the history failure, attempts=%d error=%q writes=%v request key=%q",
+			attempts, lastError, client.statuses, client.writeKey)
+	}
+
+	client.eventsErr = nil
+	now = now.Add(time.Minute)
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(client.statuses, []string{"todo"}) || client.writeKey == "" || outboxRows(t, pool) != 0 {
+		t.Fatalf("after history recovered, writes=%v request key=%q pending rows=%d",
+			client.statuses, client.writeKey, outboxRows(t, pool))
+	}
+}
+
+func TestAPersonsHandoverDistinguishesIssueReadAndStatusWriteRefusals(t *testing.T) {
+	t.Parallel()
+	const key, spec = "LEGION-208", "the-spec"
+	for _, tc := range []struct {
+		name               string
+		patchesBeforeRetry int
+		lastPatchRead      int64
+	}{
+		{name: "initial issue read", lastPatchRead: 3},
+		{name: "issue reread after conflict", patchesBeforeRetry: 1, lastPatchRead: 4},
+		{name: "permanent PATCH refusal", patchesBeforeRetry: 1, lastPatchRead: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			now := time.Now().UTC()
+			client := approvalBoard(key, spec, spec, "smoke", false)
+			refusal := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "cannot access the issue"}
+			switch tc.name {
+			case "initial issue read":
+				client.getErr = refusal
+			case "issue reread after conflict":
+				client.statusApplied = false
+				client.statusErr = &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed"}
+				reads := 0
+				client.issueRead = func() {
+					reads++
+					if reads == 2 {
+						client.issue.LastSeq++
+						client.getErr = refusal
+					}
+				}
+			case "permanent PATCH refusal":
+				client.statusApplied = false
+				client.statusErr = refusal
+			}
+			write := record.PersonHandoverStatusWrite("todo", "backlog")
+			write.ApprovalSeq = 3
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, key, write, now))
+			runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: "LEGION", log: quietLogger(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: func() time.Time { return now }}
+
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(client.statuses) != tc.patchesBeforeRetry || client.issue.Status != "backlog" {
+				t.Fatalf("initial attempt: PATCH calls = %v, issue status = %q", client.statuses, client.issue.Status)
+			}
+			if tc.patchesBeforeRetry > 0 && client.writeReading != 3 {
+				t.Fatalf("the first PATCH read revision %d, want revision 3", client.writeReading)
+			}
+			if tc.name != "permanent PATCH refusal" {
+				var attempts int
+				var lastError string
+				if err := pool.QueryRow(ctx, `select attempts, last_error from outbox where issue = $1 and kind = $2`,
+					key, record.OutboxKindDispatchStatus).Scan(&attempts, &lastError); err != nil || attempts != 1 ||
+					!strings.Contains(lastError, refusal.Message) {
+					t.Errorf("read refusal must leave one pending retry: attempts=%d error=%q select=%v", attempts, lastError, err)
+				}
+			}
+			client.getErr, client.statusErr, client.issueRead = nil, nil, nil
+			client.statusApplied = true
+			now = now.Add(time.Minute)
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			wantStatus, wantCalls := "todo", tc.patchesBeforeRetry+1
+			if tc.name == "permanent PATCH refusal" {
+				wantStatus, wantCalls = "backlog", tc.patchesBeforeRetry
+			}
+			if client.issue.Status != wantStatus || len(client.statuses) != wantCalls {
+				t.Fatalf("after recovery: status=%q PATCH calls=%v, want %q with %d calls", client.issue.Status, client.statuses, wantStatus, wantCalls)
+			}
+			if client.writeReading != tc.lastPatchRead {
+				t.Fatalf("the last PATCH read revision %d, want revision %d", client.writeReading, tc.lastPatchRead)
+			}
+			var pending int
+			if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2`,
+				key, record.OutboxKindDispatchStatus).Scan(&pending); err != nil || pending != 0 {
+				t.Fatalf("after settlement, pending status rows=%d error=%v, want none", pending, err)
+			}
+		})
+	}
+}
+
+func TestANewerPersonsApprovalCanHandOverAnUnstoppedRoot(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	const key, spec = "LEGION-208", "the-spec"
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	client := approvalBoard(key, spec, spec, "first-approver", false)
+	initial := client.issue
+	initial.Project = "LEGION"
+	first := intake.DispatchArtifact{Key: key, ArtifactID: spec, Kind: intake.DispatchArtifactApproved, Version: 1,
+		Mark: record.EventMark{Seq: 3, At: time.Now()}, Actor: client.approval.By, Issue: &initial}
+	applyFact(t, pool, "dispatch", "first-approval", first, engine)
+	if pending := outboxRows(t, pool); pending != 1 {
+		t.Fatalf("first approval left %d outbox rows, want one pending handover", pending)
+	}
+	second := dispatch.Actor{Kind: "user", ID: "latest-approver"}
+	current := initial
+	current.LastSeq = 4
+	client.issue = current
+	client.approval.Seq, client.approval.By = 4, second
+	newerEvent := issueEvent(key, 4, "artifact.approved", second, map[string]any{"artifact_id": spec, "version": 1, "kind": "person"})
+	board := &renewedApprovalDispatch{approvalStatusDispatch: client, newerEvent: newerEvent}
+	newer := intake.DispatchArtifact{Key: key, ArtifactID: spec, Kind: intake.DispatchArtifactApproved, Version: 1,
+		Mark: record.EventMark{Seq: 4, At: time.Now()}, Actor: second, Issue: &current}
+	applyFact(t, pool, "dispatch", "a-newer-approval", newer, engine)
+	applyFact(t, pool, "dispatch", "a-newer-approval-redelivered", newer, engine)
+	var pending, rowIDs []int64
+	if err := pool.QueryRow(ctx, `select array_agg((payload->>'approvalSeq')::bigint order by id), array_agg(id order by id)
+		from outbox where issue = $1 and kind = $2`, key, record.OutboxKindDispatchStatus).Scan(&pending, &rowIDs); err != nil {
+		t.Fatalf("read queued handovers: %v", err)
+	}
+	if !slices.Equal(pending, []int64{3, 4}) {
+		t.Fatalf("queued approval sequences = %v, want one handover per sequence", pending)
+	}
+	client.issue.LastSeq = 5
+	board.laterEvent = issueEvent(key, 5, "issue.updated", second,
+		map[string]any{"key": key, "title": "Updated title", "changed": []string{"title"}})
+	runner := &outbox{pool: pool, records: records, dispatch: board, dispatchProject: "LEGION", log: quietLogger(),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+
+	for range 3 {
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if client.issue.Status != "todo" || client.issue.LastSeq != 6 || !slices.Equal(client.statuses, []string{"todo"}) {
+		t.Fatalf("two valid approvals left issue at %s/%d after PATCH calls %v; want one Todo after the current approval",
+			client.issue.Status, client.issue.LastSeq, client.statuses)
+	}
+	if pending := outboxRows(t, pool); pending != 0 {
+		t.Fatalf("after handover, %d outbox rows remain, want none", pending)
+	}
+	wantOperation := fmt.Sprintf("legion:outbox:%d:5", rowIDs[1])
+	if client.writeKey != wantOperation || client.writeReading != 5 {
+		t.Errorf("new handover used operation %q at %d, want %q at 5", client.writeKey, client.writeReading, wantOperation)
+	}
+	var askers []record.OwnWriteAsker
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		askers, err = records.OwnWriteAskersBelow(ctx, tx, key, 7)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(askers) != 1 || askers[0].Requester != record.RequesterPerson || askers[0].Person != second.ID ||
+		askers[0].LandedSeq != 6 || askers[0].Operation != wantOperation {
+		t.Fatalf("Todo was attributed to %+v; want the landed write in the name of %s", askers, second.ID)
+	}
+}
+
+func TestAnOlderParkedHandoverKeepsTheCurrentApprovalsAuthority(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	const key, spec, person = "LEGION-208", "the-spec", "latest-approver"
+	now := time.Now().UTC()
+	client := approvalBoard(key, spec, spec, person, false)
+	legacy := record.PersonHandoverStatusWrite("todo", "backlog")
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, key, legacy, now))
+	current := legacy
+	current.ApprovalSeq = 3
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, key, current, now.Add(time.Millisecond)))
+	runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: "LEGION", log: quietLogger(),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: func() time.Time { return now.Add(time.Second) }}
+
+	for range 3 {
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if client.issue.Status != "todo" || !slices.Equal(client.statuses, []string{"todo"}) || client.writeKey == "" {
+		t.Fatalf("old and current handovers wrote %v with key %q; want one keyed Todo for the current approval",
+			client.statuses, client.writeKey)
+	}
+	var requester, actor string
+	if err := pool.QueryRow(ctx, `select requester, person from own_write_askers where issue = $1 and reading_seq = 3 and landed_seq = 4`, key).
+		Scan(&requester, &actor); err != nil || requester != string(record.RequesterPerson) || actor != person {
+		t.Fatalf("the landed Todo recorded requester=%q person=%q error=%v, want person %s", requester, actor, err, person)
+	}
+}
+
+func TestAPersonHandoverReplaysItsStoredUnsuffixedOperation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	const key, spec, person = "LEGION-208", "the-spec", "the-approver"
+	now := time.Now().UTC()
+	client := approvalBoard(key, spec, spec, person, false)
+	payload := record.PersonHandoverStatusWrite("todo", "backlog")
+	payload.ApprovalSeq = 3
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, key, payload, now))
+	var rowID int64
+	if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = $2`,
+		key, record.OutboxKindDispatchStatus).Scan(&rowID); err != nil {
+		t.Fatal(err)
+	}
+	oldOperation := fmt.Sprintf("legion:outbox:%d", rowID)
+	recordOwnWriteIn(t, pool, record.OwnWriteAsker{
+		Issue: key, ReadingSeq: 3, Status: "todo", Requester: record.RequesterPerson, Person: person, Operation: oldOperation,
+	})
+	runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: "LEGION", log: quietLogger(),
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if client.writeKey != oldOperation || client.writeReading != 3 || !slices.Equal(client.statuses, []string{"todo"}) {
+		t.Fatalf("replay wrote %v under %q at %d, want one Todo under %q at 3",
+			client.statuses, client.writeKey, client.writeReading, oldOperation)
+	}
+	var landed int64
+	if err := pool.QueryRow(ctx, `select landed_seq from own_write_askers where issue = $1 and reading_seq = 3 and operation = $2`,
+		key, oldOperation).Scan(&landed); err != nil || landed != 4 {
+		t.Fatalf("the old operation landed at %d, error %v, want 4", landed, err)
+	}
+}
+
+type renewedApprovalDispatch struct {
+	*approvalStatusDispatch
+	newerEvent json.RawMessage
+	laterEvent json.RawMessage
+}
+
+func (d *renewedApprovalDispatch) EventsAfter(_ context.Context, _ string, seq int64) ([]json.RawMessage, error) {
+	var events []json.RawMessage
+	if seq < 3 {
+		events = append(events, d.events[0])
+	}
+	if seq < 4 {
+		events = append(events, d.newerEvent)
+	}
+	if seq < 5 && d.laterEvent != nil {
+		events = append(events, d.laterEvent)
+	}
+	return events, nil
+}
+
+func TestAPersonsHandoverRequiresTheNamedApprovalOnAnUnstoppedRoot(t *testing.T) {
+	t.Parallel()
+	const key, spec = "LEGION-208", "the-spec"
+	for _, tc := range []struct {
+		name            string
+		reviewed        string
+		seq             int64
+		projectedPerson string
+	}{
+		{name: "a different document", reviewed: "another-document", seq: 3, projectedPerson: "smoke"},
+		{name: "a different sequence", reviewed: spec, seq: 2, projectedPerson: "smoke"},
+		{name: "a different person on the same document and sequence", reviewed: spec, seq: 3, projectedPerson: "another-reviewer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			client := approvalBoard(key, spec, tc.reviewed, "smoke", false)
+			client.approval.By.ID = tc.projectedPerson
+			write := record.PersonHandoverStatusWrite("todo", "backlog")
+			write.ApprovalSeq = tc.seq
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))
+			runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: "LEGION", log: quietLogger(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			if err := runner.execute(t.Context(), row); err != nil {
+				t.Fatal(err)
+			}
+			if len(client.statuses) != 0 || client.writeKey != "" {
+				t.Fatalf("the mismatched approval wrote status %v under key %q", client.statuses, client.writeKey)
+			}
+		})
+	}
+}
+
+func TestAPersonsHandoverUsesHistoryWhenTheApprovalProjectionHasNoSequence(t *testing.T) {
+	t.Parallel()
+	const key, spec, person = "LEGION-208", "the-spec", "smoke"
+	for _, tc := range []struct {
+		name         string
+		newer        bool
+		movedVersion bool
+		want         string
+	}{
+		{name: "the approval still stands", want: "todo"},
+		{name: "a later approval from the same person", newer: true, want: "backlog"},
+		{name: "a different approved version", movedVersion: true, want: "backlog"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			client := approvalBoard(key, spec, spec, person, false)
+			client.approval.Seq = 0
+			var wire dispatch.Client = client
+			if tc.newer {
+				client.issue.LastSeq = 4
+				wire = &renewedApprovalDispatch{approvalStatusDispatch: client,
+					newerEvent: issueEvent(key, 4, "artifact.approved", client.approval.By,
+						map[string]any{"artifact_id": spec, "version": 1, "kind": "person"})}
+			}
+			if tc.movedVersion {
+				client.approval.LatestVersion, client.approval.Version = 2, new(2)
+			}
+			write := record.PersonHandoverStatusWrite("todo", "backlog")
+			write.ApprovalSeq = 3
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, write, time.Now()))
+			runner := &outbox{pool: pool, records: records, dispatch: wire, dispatchProject: "LEGION", log: quietLogger(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			if err := runner.execute(t.Context(), row); err != nil {
+				t.Fatal(err)
+			}
+			if client.issue.Status != tc.want || (client.writeKey != "") != (tc.want == "todo") {
+				t.Fatalf("after handling the approval at 3, status=%q request key=%q, want status %q",
+					client.issue.Status, client.writeKey, tc.want)
+			}
+		})
+	}
+}
+
 type approvalStatusDispatch struct {
 	outboxDispatch
-	writeKey string
+	writeKey     string
+	writeReading int64
 }
 
 func (d *approvalStatusDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, key string) (dispatch.Issue, error) {
 	if key == "" {
 		return dispatch.Issue{}, errors.New("the approval write has no request key")
 	}
-	d.writeKey = key
+	d.writeKey, d.writeReading = key, issue.LastSeq
 	_, err := d.SetStatusAt(ctx, issue, status)
 	return d.issue, err
 }
@@ -659,6 +1023,8 @@ func approvalBoard(key, spec, reviewed, person string, moved bool) *approvalStat
 		issue: dispatch.Issue{Key: key, Title: key, Status: "backlog", Rank: "A",
 			HandedOver: true, Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: spec, LastSeq: 3},
 		events: []json.RawMessage{approval}, statusApplied: true,
+		approval: dispatch.Approval{State: "approved", LatestVersion: 1, Version: new(1), Seq: 3,
+			By: dispatch.Actor{Kind: "user", ID: person}},
 	}}
 	if moved {
 		board.issue.LastSeq = 5
@@ -670,7 +1036,7 @@ func approvalBoard(key, spec, reviewed, person string, moved bool) *approvalStat
 	return board
 }
 
-func queuedHandover(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, key, spec, person string) record.StatusWrite {
+func applyHandoverApproval(t *testing.T, pool *store.Pool, records record.Store, engine *workflow.Engine, key, spec, person string) {
 	t.Helper()
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutGate(ctx, tx, record.DesignGate{Issue: key, ArtifactID: spec, LatestVersion: 2, ApprovedVersion: new(1)})
@@ -681,16 +1047,6 @@ func queuedHandover(t *testing.T, pool *store.Pool, records record.Store, engine
 		Mark: record.EventMark{Seq: 3, At: time.Now()}, Actor: dispatch.Actor{Kind: "user", ID: person},
 		Issue: &dispatch.Issue{Key: key, Project: "LEGION", Title: key, Status: "backlog", Rank: "A", HandedOver: true,
 			Labels: []string{dispatch.LegionLabel}, PrimaryArtifactID: spec, LastSeq: 3}}, engine)
-	var payload []byte
-	if err := pool.QueryRow(t.Context(), `select payload from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
-		key, string(record.OutboxKindDispatchStatus), string(record.PersonHandoverStatusRow)).Scan(&payload); err != nil {
-		t.Fatalf("premise: the approval of %s's primary spec while its stop holds queued no person's handover: %v", key, err)
-	}
-	var write record.StatusWrite
-	if err := json.Unmarshal(payload, &write); err != nil {
-		t.Fatalf("decode the queued handover of %s: %v", key, err)
-	}
-	return write
 }
 
 func TestEveryStatusRowKindHasAStillWantedRule(t *testing.T) {
@@ -917,7 +1273,8 @@ type refusedOnceDispatch struct {
 }
 
 func (d *refusedOnceDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
-	return d.SetStatusAt(ctx, issue, status)
+	_, err := d.SetStatusAt(ctx, issue, status)
+	return d.issue, err
 }
 
 func (d *refusedOnceDispatch) SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {

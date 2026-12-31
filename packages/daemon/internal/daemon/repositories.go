@@ -1686,6 +1686,10 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 	if fact, err = fact.WithStatusChange(events); err != nil {
 		return fact, fmt.Errorf("read a change of the status of %s after the approval at %d from its event log: %w", fact.Key, fact.Mark.Seq, err)
 	}
+	fact.HandoverStopSeq, err = intake.HandoverStopSequence(events, fact.Issue.LastSeq)
+	if err != nil {
+		return fact, fmt.Errorf("read the stop of %s before applying its approval at %d: %w", fact.Key, fact.Mark.Seq, err)
+	}
 	return fact, nil
 }
 

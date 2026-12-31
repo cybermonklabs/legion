@@ -441,10 +441,32 @@ func decodeDispatchIssueEvent(key, project string, payload []byte) (dispatchDeco
 	if !projectIssueKey(key, project) {
 		return dispatchDecoded{}, nil
 	}
-	var event dispatchEvent
-	if err := json.Unmarshal(payload, &event); err != nil {
+	event, err := decodeCanonicalDispatchEvent(payload)
+	if err != nil {
 		return dispatchDecoded{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
+	return decodeDispatchIssueEnvelope(key, event)
+}
+
+func decodeCanonicalDispatchEvent(raw json.RawMessage) (dispatchEvent, error) {
+	seq, err := dispatch.EventSequence(raw)
+	if err != nil {
+		return dispatchEvent{}, err
+	}
+	return decodeDispatchEventAt(raw, seq)
+}
+
+func decodeDispatchEventAt(raw json.RawMessage, seq int64) (dispatchEvent, error) {
+	event := dispatchEvent{Seq: seq}
+	wire := struct {
+		*dispatchEvent
+		Sequence json.RawMessage `json:"seq"`
+	}{dispatchEvent: &event}
+	err := json.Unmarshal(raw, &wire)
+	return event, err
+}
+
+func decodeDispatchIssueEnvelope(key string, event dispatchEvent) (dispatchDecoded, error) {
 	if event.ID <= 0 || event.Seq <= 0 || event.Notify == nil || !claim.IsIssueKey(event.IssueKey) || event.Type == "" || !isJSONObject(event.Payload) {
 		return dispatchDecoded{}, fmt.Errorf("Dispatch durable message payload is not a valid Dispatch event")
 	}

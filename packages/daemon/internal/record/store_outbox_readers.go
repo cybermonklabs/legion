@@ -43,10 +43,13 @@ func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string
 	return pending, nil
 }
 
-func (s *Postgres) PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+// PersonHandoverPending checks one approval sequence, or any person's handover if the sequence is zero.
+func (s *Postgres) PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue string, approvalSeq int64) (bool, error) {
 	var pending bool
-	if err := tx.QueryRow(ctx, "select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3)",
-		string(OutboxKindDispatchStatus), issue, string(PersonHandoverStatusRow)).Scan(&pending); err != nil {
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
+		where kind = $1 and issue = $2 and payload->>'kind' = $3
+		  and ($4::bigint = 0 or payload->'approvalSeq' = to_jsonb($4::bigint)))`,
+		string(OutboxKindDispatchStatus), issue, string(PersonHandoverStatusRow), approvalSeq).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether %s has a person's handover pending: %w", issue, err)
 	}
 	return pending, nil

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 
@@ -110,21 +111,31 @@ type eventLogEntry struct {
 }
 
 func decodeEventLog(project, key string, log []json.RawMessage) ([]eventLogEntry, error) {
+	return decodeEventLogThrough(project, key, log, math.MaxInt64)
+}
+
+func decodeEventLogThrough(project, key string, log []json.RawMessage, through int64) ([]eventLogEntry, error) {
 	entries := make([]eventLogEntry, 0, len(log))
 	for i, raw := range log {
+		seq, err := dispatch.EventSequence(raw)
+		if err != nil {
+			return nil, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("read event %d of %d of %s: %w", i+1, len(log), key, err)}
+		}
+		if seq > through {
+			break
+		}
 		var head struct {
 			ID   int64  `json:"id"`
-			Seq  int64  `json:"seq"`
 			Type string `json:"type"`
 		}
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return nil, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("read event %d of %d of %s: %w", i+1, len(log), key, err)}
 		}
-		entry := eventLogEntry{id: head.ID, seq: head.Seq}
+		entry := eventLogEntry{id: head.ID, seq: seq}
 		if intake.IsIssueEvent(head.Type) {
 			fact, _, err := intake.DecodeDispatchEvent(project, key, raw)
 			if err != nil {
-				return nil, &dispatch.EventLogError{Event: i + 1, Seq: head.Seq,
+				return nil, &dispatch.EventLogError{Event: i + 1, Seq: seq,
 					Err: fmt.Errorf("decode the %s event %d of %d of %s: %w", head.Type, i+1, len(log), key, err)}
 			}
 			if issue, ok := fact.(intake.DispatchIssue); ok {
