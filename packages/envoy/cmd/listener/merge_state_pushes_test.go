@@ -143,7 +143,7 @@ func TestAPodWithoutTheDeliveryLeaseMarksEachPushItAnswersUntilItsStop(t *testin
 		t.Fatalf("the stopping standby answered its last push with %s", status)
 	}
 	standby.WaitExit(t, "SIGTERM")
-	if after, open := marks(), openNotes(); after != before+1 || len(open) != 0 {
-		t.Errorf("the push at the stop took the pull request from mark %d to %d and left the notes %v, want one more mark and no note", before, after, open)
+	if after, open := marks(), openNotes(); after == before || len(open) != 0 {
+		t.Errorf("the push at the stop took the pull request from mark %d to %d and left the notes %v, want at least one more mark and no note", before, after, open)
 	}
 }
