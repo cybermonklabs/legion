@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -80,6 +82,7 @@ type moveChange struct {
 
 type moveFault struct {
 	Fault    string      `json:"fault"`
+	Pod      []string    `json:"podSays,omitempty"`
 	Issue    string      `json:"issue"`
 	Since    time.Time   `json:"since"`
 	Seconds  int         `json:"seconds"`
@@ -106,6 +109,7 @@ type moveRun struct {
 	programs [2]string
 	home     string
 	dispatch string
+	late     *moveRoot
 	port     int
 	stream   int
 	p        *moveProgram
@@ -142,11 +146,13 @@ func TestAPluginMoveKeepsEveryRoleLive(t *testing.T) {
 	run("the-paced-start-and-a-second-pause", r.paced)
 	run("the-updated-role-keeps-its-pod-file-and-session-and-shows-private-events", r.goodCase)
 	run("the-file-host-answers-404-to-the-launch-limit", r.launchLimit)
-	run("each-fault-of-the-file-host", r.faults)
 	run("an-updated-role-starts-again-with-private-events-waiting", r.secondStart)
 	run("a-role-that-never-ran-in-the-pod", r.neverRan)
-	run("the-way-back-to-the-old-daemon", r.wayBack)
+	run("each-fault-of-the-file-host", r.faults)
 	run("the-role-at-its-launch-limit-an-hour-later", r.hourLater)
+	run("a-role-from-the-real-addresses", r.realAddresses)
+	run("a-role-in-a-new-pod-of-the-new-image", r.newPod)
+	run("the-way-back-to-the-old-daemon", r.wayBack)
 }
 
 func newMoveRun(t *testing.T) *moveRun {
@@ -189,7 +195,7 @@ func newMoveRun(t *testing.T) *moveRun {
 		t.Fatal(err)
 	}
 	var who []string
-	for n := 1; n <= 7; n++ {
+	for n := 1; n <= 9; n++ {
 		root := &moveRoot{n: n, issue: fmt.Sprintf("%s-%d", r.project, n), marker: upgradeHex(t, 4)}
 		if root.token, err = claim.NewToken(r.ptoken, root.issue, claim.RoleImplementer); err != nil {
 			t.Fatal(err)
@@ -202,6 +208,7 @@ func newMoveRun(t *testing.T) *moveRun {
 		r.found.Roots = append(r.found.Roots, root.issue+" "+string(root.token))
 		who = append(who, string(root.token), string(root.tester))
 	}
+	r.late, r.roots = r.roots[8], r.roots[:8:8]
 	r.act = serveMoveModel(t, r.bind, r.host, filepath.Join(r.evidence, "requests"), who)
 	ctx := context.Background()
 	config, err := r.kube.CoreV1().ConfigMaps(roleProfileNamespace).Get(ctx, upgradeRouteConfigMap, metav1.GetOptions{})
@@ -245,7 +252,7 @@ func (r *moveRun) writeMoveReport() {
 	}
 }
 
-func (r *moveRun) moveConfig(s *upgradeStep, dir string, updated bool) string {
+func (r *moveRun) moveConfig(s *upgradeStep, dir string, updated bool, addresses string) string {
 	t := r.t
 	image := r.images[0]
 	if updated {
@@ -278,7 +285,9 @@ func (r *moveRun) moveConfig(s *upgradeStep, dir string, updated bool) string {
 	kubernetes["idle_release"] = map[string]any{"idle_minutes": 600, "backstop_minutes": 1200}
 	if updated {
 		file["worker_wakes_per_minute"] = 2
-		kubernetes["plugins"] = map[string]any{"pi_legion": r.files.base + "/pi-legion.tgz", "pi_envoy": r.files.base + "/pi-envoy.tgz"}
+	}
+	if addresses != "" {
+		kubernetes["plugins"] = map[string]any{"pi_legion": addresses + "pi-legion" + r.suffix(addresses, "31.1.1"), "pi_envoy": addresses + "pi-envoy" + r.suffix(addresses, "29.1.1")}
 	}
 	if body, err = yaml.Marshal(file); err != nil {
 		s.fail("encode %s: %v", path, err)
@@ -289,7 +298,7 @@ func (r *moveRun) moveConfig(s *upgradeStep, dir string, updated bool) string {
 	return path
 }
 
-func (r *moveRun) start(s *upgradeStep, updated bool, whole *testing.T) {
+func (r *moveRun) start(s *upgradeStep, updated bool, addresses string, whole *testing.T) {
 	r.boots++
 	name, program := "old", r.programs[0]
 	if updated {
@@ -299,7 +308,7 @@ func (r *moveRun) start(s *upgradeStep, updated bool, whole *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		s.fail("%v", err)
 	}
-	path := r.moveConfig(s, dir, updated)
+	path := r.moveConfig(s, dir, updated, addresses)
 	if r.boots == 1 {
 		r.cfg = loadRoleProfileConfig(r.t, path)
 		for _, root := range r.roots {
@@ -456,21 +465,60 @@ func (r *moveRun) now(token claim.Token) moveChange {
 	return moveChange{}
 }
 
-func (r *moveRun) entered(token claim.Token, since time.Time, states ...string) []time.Time {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+func (r *moveRun) logged(token claim.Token, since time.Time, message string) []time.Time {
+	logs, _ := filepath.Glob(filepath.Join(r.evidence, "boot-*", "daemon.log"))
 	var times []time.Time
-	last := ""
-	for _, change := range r.changes {
-		if change.Claim != string(token) {
+	for _, path := range logs {
+		body, err := os.ReadFile(path)
+		if err != nil {
 			continue
 		}
-		if change.State != last && slices.Contains(states, change.State) && change.At.After(since) {
-			times = append(times, change.At)
+		for line := range bytes.Lines(body) {
+			if !bytes.Contains(line, []byte(message)) || !bytes.Contains(line, []byte(token)) {
+				continue
+			}
+			var record struct {
+				Time    time.Time `json:"time"`
+				Message string    `json:"msg"`
+				Claim   string    `json:"claim"`
+			}
+			if json.Unmarshal(line, &record) == nil && record.Message == message && record.Claim == string(token) && record.Time.After(since) {
+				times = append(times, record.Time)
+			}
 		}
-		last = change.State
 	}
+	slices.SortFunc(times, time.Time.Compare)
 	return times
+}
+
+func (r *moveRun) launched(token claim.Token, since time.Time) []time.Time {
+	return r.logged(token, since, "supervise: launched")
+}
+
+func (r *moveRun) podSays(root *moveRoot, since time.Time) []string {
+	at := metav1.NewTime(since.Add(-2 * time.Second))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pods, err := r.kube.CoreV1().Pods(roleProfileNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return []string{err.Error()}
+	}
+	var lines []string
+	for _, pod := range pods.Items {
+		if pod.UID != types.UID(root.pod.UID) {
+			continue
+		}
+		body, err := r.kube.CoreV1().Pods(roleProfileNamespace).GetLogs(pod.Name, &corev1.PodLogOptions{Container: "roles", SinceTime: &at}).DoRaw(ctx)
+		if err != nil {
+			return []string{err.Error()}
+		}
+		for line := range strings.Lines(string(body)) {
+			if line = strings.TrimSpace(line); (strings.Contains(line, "legion plugins") || strings.Contains(line, "error:")) && !slices.Contains(lines, line) {
+				lines = append(lines, line)
+			}
+		}
+	}
+	return lines
 }
 
 func (r *moveRun) post(s *upgradeStep, path string, body any) {
@@ -677,7 +725,7 @@ func (r *moveRun) block(s *upgradeStep, blocked bool) {
 func (r *moveRun) oldDaemon(s *upgradeStep) {
 	whole := r.tools.t
 	r.block(s, true)
-	r.start(s, false, whole)
+	r.start(s, false, "", whole)
 	r.watch(whole)
 	for _, root := range r.roots {
 		out := r.looked(s, root.token, "prepare")
@@ -754,7 +802,7 @@ func (r *moveRun) move(s *upgradeStep) {
 	r.allStopped(s)
 	r.p.stop()
 	s.note("the project is paused, every role is stopped, and the old daemon ended")
-	r.start(s, true, r.tools.t)
+	r.start(s, true, r.files.base+"/", r.tools.t)
 	time.Sleep(20 * time.Second)
 	for _, root := range r.roots {
 		if now := r.now(root.token); now.State != "suspended" {
@@ -777,8 +825,8 @@ func (r *moveRun) paced(s *upgradeStep) {
 	launched := func(since time.Time) []time.Time {
 		var times []time.Time
 		for _, root := range waiting {
-			if entered := r.entered(root.token, since, "launching"); len(entered) > 0 {
-				times = append(times, entered[0])
+			if starts := r.launched(root.token, since); len(starts) > 0 {
+				times = append(times, starts[0])
 			}
 		}
 		slices.SortFunc(times, time.Time.Compare)
@@ -809,7 +857,7 @@ func (r *moveRun) paced(s *upgradeStep) {
 		if i > 0 {
 			gap = at.Sub(times[i-1])
 		}
-		lines = append(lines, fmt.Sprintf("start %d at %s, %s after the one before", i+1, at.Format("15:04:05"), gap.Round(time.Second)))
+		lines = append(lines, fmt.Sprintf("start %d at %s, %s after the one before", i+1, at.UTC().Format("15:04:05"), gap.Round(time.Second)))
 	}
 	r.found.Starts["paced"] = append([]string{"resumed " + resumed.UTC().Format("15:04:05"), "paused again " + paused.UTC().Format("15:04:05"), "resumed again " + again.UTC().Format("15:04:05")}, lines...)
 	s.note("%s", strings.Join(r.found.Starts["paced"], "; "))
@@ -896,31 +944,34 @@ func (r *moveRun) again(s *upgradeStep, token claim.Token) {
 }
 
 func (r *moveRun) failOnce(s *upgradeStep, root *moveRoot, fault string, failures int, bound time.Duration) moveFault {
-	before := r.now(root.token)
 	began := time.Now()
 	r.again(s, root.token)
-	launches := func() []time.Time { return r.entered(root.token, began, "launching") }
-	floor := 0
-	if before.State == "suspended" {
-		floor = before.Failures
-	}
+	died := func() []time.Time { return r.logged(root.token, began, "supervise: process died") }
 	s.await(bound, fmt.Sprintf("%d failed launches of %s under %s", failures, root.issue, fault), func() (bool, string) {
 		now := r.now(root.token)
-		failed := now.Failures-floor >= failures && now.At.After(began) || now.State == "failed" && now.At.After(began)
-		return failed, fmt.Sprintf("%+v; launches %v; fetches %d", now, launches(), len(r.files.since(began)))
+		return len(died()) >= failures || now.State == "failed" && now.At.After(began),
+			fmt.Sprintf("%+v; launches %v; ends %v; fetches %d", now, r.launched(root.token, began), died(), len(r.files.since(began)))
 	})
-	time.Sleep(3 * time.Second)
-	found := moveFault{Fault: fault, Issue: root.issue, Since: began.UTC(), Seconds: int(time.Since(began).Seconds()), Fetches: r.files.since(began), Launches: len(launches()), Last: r.now(root.token)}
+	time.Sleep(6 * time.Second)
+	found := moveFault{Fault: fault, Issue: root.issue, Since: began.UTC(), Seconds: int(time.Since(began).Seconds()), Fetches: r.files.since(began), Launches: len(r.launched(root.token, began)),
+		Last: r.now(root.token), Pod: r.podSays(root, began)}
 	r.found.Faults = append(r.found.Faults, found)
-	s.note("%s: after %ds and %d launches the claim is %s with %d launch failures, %d fetches; start failure %.600q; death %.600q; failure %.600v",
-		fault, found.Seconds, found.Launches, found.Last.State, found.Last.Failures, len(found.Fetches), found.Last.Start, found.Last.Death, found.Last.Failure)
+	s.note("%s: after %ds and %d launches, ended at %v, the claim is %s with %d launch failures, %d fetches; death %.600q; failure %.600v; at the limit since %v",
+		fault, found.Seconds, found.Launches, died(), found.Last.State, found.Last.Failures, len(found.Fetches), found.Last.Death, found.Last.Failure, r.logged(root.token, began, "supervise: claim failed"))
+	for _, line := range found.Pod {
+		s.note("%s: the pod's log says: %.500s", fault, line)
+	}
+	if len(found.Pod) == 0 {
+		s.fail("%s: the pod's log says nothing about the plugins", fault)
+	}
 	return found
 }
 
 func (r *moveRun) launchLimit(s *upgradeStep) {
 	root := r.roots[5]
 	r.files.set("404", 1<<30)
-	r.failOnce(s, root, "404", 3, 40*time.Minute)
+	defer r.files.set("", 0)
+	r.failOnce(s, root, "404", 3, 20*time.Minute)
 	time.Sleep(60 * time.Second)
 	r.files.set("", 0)
 	now := r.now(root.token)
@@ -933,13 +984,15 @@ func (r *moveRun) launchLimit(s *upgradeStep) {
 
 func (r *moveRun) faults(s *upgradeStep) {
 	root := r.roots[4]
+	defer r.block(s, true)
+	defer r.files.set("", 0)
 	for _, fault := range []string{"429", "503", "refused", "wrong", "unchanged", "hang"} {
 		r.files.set(fault, 1<<30)
 		failures := 3
 		if fault == "hang" {
 			failures = 1
 		}
-		r.failOnce(s, root, fault, failures, 40*time.Minute)
+		r.failOnce(s, root, fault, failures, 20*time.Minute)
 		r.files.set("", 0)
 	}
 	if now := r.now(root.token); now.State != "failed" {
@@ -978,7 +1031,7 @@ func (r *moveRun) secondStart(s *upgradeStep) {
 	r.updated(s, root, root.token)
 	r.awaitShown(s, root.token, 6*time.Minute, public)
 	time.Sleep(30 * time.Second)
-	launches := r.entered(root.token, began, "launching")
+	launches := r.launched(root.token, began)
 	s.note("%s started again in %d launches, %d fetches; %+v", root.issue, len(launches), len(r.files.since(began)), r.now(root.token))
 	var lost []string
 	for _, marker := range markers {
@@ -987,11 +1040,11 @@ func (r *moveRun) secondStart(s *upgradeStep) {
 		}
 	}
 	r.found.Readers["after the second start"] = r.reader(s, root.session)
+	r.kept(s, root, "after-the-second-start", "31.1.1", "29.1.1")
+	r.privateShown(s, root.issue, root.token)
 	if len(lost) > 0 {
 		s.fail("of the three private events that waited for the second start, the role never showed %v", lost)
 	}
-	r.kept(s, root, "after-the-second-start", "31.1.1", "29.1.1")
-	r.privateShown(s, root.issue, root.token)
 }
 
 func (r *moveRun) neverRan(s *upgradeStep) {
@@ -1007,64 +1060,133 @@ func (r *moveRun) neverRan(s *upgradeStep) {
 		answer, done := r.act.output(string(root.tester), "follow")
 		return done, answer
 	})
-	launches := r.entered(root.tester, began, "launching")
+	launches := r.launched(root.tester, began)
 	s.note("the tester of %s started in %d launches, %d fetches; %+v", root.issue, len(launches), len(r.files.since(began)), r.now(root.tester))
 	time.Sleep(5 * time.Second)
 	r.privateShown(s, root.issue, root.tester, root.token)
 }
 
-func (r *moveRun) wayBack(s *upgradeStep) {
-	updated, never := r.roots[0], r.roots[6]
-	r.pauseProject(s, "The plugin move proof goes back to the old daemon.")
-	r.awaitState(s, updated.token, 6*time.Minute, "suspended", "failed")
-	r.awaitState(s, updated.tester, 6*time.Minute, "suspended", "failed", "")
+const moveRealAddresses = "https://raw.githubusercontent.com/cybermonklabs/legion/9f269092bc6aa117823c513f1a86b36494a1b90a/sjawhar-"
+
+func (r *moveRun) suffix(addresses, version string) string {
+	if addresses == moveRealAddresses {
+		return "-" + version + ".tgz"
+	}
+	return ".tgz"
+}
+
+func (r *moveRun) realAddresses(s *upgradeStep) {
+	root := r.roots[7]
+	r.pauseProject(s, "The plugin move proof names the real addresses.")
+	for _, root := range r.roots {
+		r.awaitState(s, root.token, 6*time.Minute, "suspended", "failed", "launching")
+	}
 	r.p.stop()
-	r.start(s, false, r.tools.t)
+	r.seedRoot(s, r.late)
+	r.start(s, true, moveRealAddresses, r.tools.t)
 	time.Sleep(10 * time.Second)
+	r.tell(s, root.token, "Plugin move proof: a message waits for you.")
+	began := time.Now()
+	r.post(s, "project/resume", nil)
+	r.updated(s, root, root.token)
+	r.kept(s, root, "from-the-real-addresses", "31.1.1", "29.1.1")
+	r.privateShown(s, root.issue, root.token)
+	r.keepCatalog(s, "real addresses", root.token, began)
+	if fetched := r.files.since(began); len(fetched) > 0 {
+		s.fail("the stand-in's files were asked for while the real addresses were named: %+v", fetched)
+	}
+}
+
+func (r *moveRun) newPod(s *upgradeStep) {
+	root := r.late
+	out := r.looked(s, root.token, "prepare")
+	if root.sum = moveLine(out, "MOVE-FILE "); root.sum == "" {
+		s.fail("%s wrote no file: %q", root.issue, out)
+	}
+	s.await(5*time.Minute, root.issue+"'s follow of its issue's events", func() (bool, string) {
+		answer, done := r.act.output(string(root.token), "follow")
+		return done, answer
+	})
+	root.pod, root.session = r.podOf(s, root.issue), r.now(root.token).Session
+	r.roots = append(r.roots, root)
+	r.updated(s, root, root.token)
+	r.kept(s, root, "new-pod", "31.1.1", "29.1.1")
+	r.privateShown(s, root.issue, root.token)
+	r.keepCatalog(s, "new pod", root.token, time.Time{})
+	r.try(s, root.token, "suspend", nil)
+	r.awaitState(s, root.token, 6*time.Minute, "suspended")
+	var markers []string
+	for range 3 {
+		marker, _ := r.comment(s, root.issue, true)
+		markers = append(markers, marker)
+	}
+	again := time.Now()
+	r.try(s, root.token, "resume", nil)
+	r.awaitShown(s, root.token, 10*time.Minute, markers...)
+	s.note("%s started again in its new pod in %d launches and showed the three private events that waited, %v", root.issue, len(r.launched(root.token, again)), markers)
+	s.note("%s runs in a new pod %s of %s: %s", root.issue, root.pod.UID, r.images[1], out)
+}
+
+func (r *moveRun) wayBack(s *upgradeStep) {
+	updated, never, late := r.roots[0], r.roots[6], r.late
+	onOld := func(token claim.Token, since time.Time) func() (bool, string) {
+		return func() (bool, string) {
+			now := r.now(token)
+			return now.Contract == moveOldContract && (now.State == "idle" || now.State == "ready" || now.State == "working") && now.At.After(since), fmt.Sprintf("%+v", now)
+		}
+	}
+	back := func(addresses string) {
+		r.pauseProject(s, "The plugin move proof goes back to the old daemon.")
+		for _, root := range r.roots {
+			r.awaitState(s, root.token, 6*time.Minute, "suspended", "failed", "launching")
+		}
+		r.p.stop()
+		r.start(s, false, addresses, r.tools.t)
+		time.Sleep(10 * time.Second)
+	}
+	back(r.files.base + "/")
+	began := time.Now()
 	r.tell(s, never.token, "Plugin move proof: a message waits for you after the way back.")
 	r.post(s, "project/resume", nil)
-	s.await(15*time.Minute, "the role that never took the new plugin, under the old daemon", func() (bool, string) {
-		now := r.now(never.token)
-		return now.Contract == moveOldContract && (now.State == "idle" || now.State == "ready" || now.State == "working") && now.At.After(s.started), fmt.Sprintf("%+v", now)
-	})
+	s.await(15*time.Minute, "the role that never took the new plugin, under the old daemon", onOld(never.token, began))
 	r.kept(s, never, "way-back", "", "")
-	s.note("%s, which never took the new plugin, runs again under the old daemon", never.issue)
-	r.failOnce(s, updated, "way back with GitHub and npm blocked", 1, 25*time.Minute)
-	if now := r.now(updated.token); now.State != "failed" {
-		r.try(s, updated.token, "suspend", nil)
-		r.awaitState(s, updated.token, 10*time.Minute, "suspended", "failed")
-	}
+	s.note("%s, which never took the new plugin, runs again under the old daemon with the two addresses left in its file", never.issue)
+	left := r.failOnce(s, updated, "way back with the two addresses left in", 3, 20*time.Minute)
+	s.note("what a watcher reads of %s: %+v", updated.issue, left.Last)
+	back("")
+	r.post(s, "project/resume", nil)
+	r.failOnce(s, updated, "way back without the addresses, GitHub and npm blocked", 1, 25*time.Minute)
 	r.block(s, false)
-	r.again(s, updated.token)
-	s.await(20*time.Minute, "the updated role back on the old contract", func() (bool, string) {
-		now := r.now(updated.token)
-		return now.Contract == moveOldContract && (now.State == "idle" || now.State == "ready" || now.State == "working"), fmt.Sprintf("%+v", now)
-	})
+	if now := r.now(updated.token); !slices.Contains([]string{"idle", "ready", "working"}, now.State) {
+		r.again(s, updated.token)
+	}
+	s.await(20*time.Minute, "the updated role back on the old contract", onOld(updated.token, began))
 	r.kept(s, updated, "way-back", "31.1.0", "29.1.0")
 	if pod := r.podOf(s, updated.issue); pod.UID != updated.pod.UID {
 		s.fail("%s lost its pod on the way back", updated.issue)
 	}
+	r.keepCatalog(s, "way back", updated.token, began)
+	r.tell(s, late.token, "Plugin move proof: a message waits for you after the way back.")
+	s.await(20*time.Minute, "the role in the new image's pod, under the old daemon", onOld(late.token, began))
+	r.kept(s, late, "way-back", "31.1.0", "29.1.0")
+	s.note("%s, whose pod came from the new image, runs under the old daemon in the pod %s", late.issue, r.podOf(s, late.issue).UID)
 	s.note("%s went back to 31.1.0 in its pod %s, session %s", updated.issue, updated.pod.UID, updated.session)
 }
 
 func (r *moveRun) hourLater(s *upgradeStep) {
 	root := r.roots[5]
-	var failed time.Time
-	for _, found := range r.found.Faults {
-		if found.Fault == "404" {
-			failed = found.Since
-		}
+	ended := r.logged(root.token, r.moved, "supervise: process died")
+	if len(ended) < 3 {
+		s.fail("the launch limit was never reached, so nothing can be read an hour later: %v", ended)
 	}
-	if failed.IsZero() {
-		s.fail("the launch limit was never reached, so nothing can be read an hour later")
+	limit := ended[2]
+	due := ended[0].Add(65 * time.Minute)
+	s.note("%s failed its launches at %v; it is watched until %s with no act of anyone", root.issue, ended, due.UTC().Format("15:04:05"))
+	started := func() []time.Time { return r.launched(root.token, limit) }
+	if !testwait.Holds(max(time.Until(due), time.Minute), 5*time.Second, func() bool { return len(started()) > 0 }) {
+		s.fail("%s did not start by itself: %+v", root.issue, r.now(root.token))
 	}
-	due := failed.Add(75 * time.Minute)
-	s.note("%s failed its launches from %s on; it is watched until %s with no act of anyone", root.issue, failed.Format("15:04:05"), due.UTC().Format("15:04:05"))
-	if testwait.Holds(max(time.Until(due), time.Minute), 5*time.Second, func() bool {
-		return len(r.entered(root.token, failed.Add(20*time.Minute), "idle", "ready", "working")) > 0
-	}) {
-		s.note("it started by itself: %v", r.entered(root.token, failed.Add(20*time.Minute), "launching", "idle", "ready", "working"))
-		return
-	}
-	s.note("it did not start by itself: %+v", r.now(root.token))
+	s.note("%s started by itself at %v, %s after its first failed launch", root.issue, started(), started()[0].Sub(ended[0]).Round(time.Second))
+	r.updated(s, root, root.token)
+	r.kept(s, root, "after-the-hour", "31.1.1", "29.1.1")
 }

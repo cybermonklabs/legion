@@ -22,7 +22,8 @@ pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca77
 nats_version=v2.15.4
 test_name=TestAPluginMoveKeepsEveryRoleLive
 pod_image=ghcr.io/cybermonklabs/legion-worker@sha256:fd062c351f3c21ff68c2343643a739089efe5e5e79e7049dc11d3055c25e633e
-old_image=ghcr.io/cybermonklabs/legion-worker@sha256:e5f0bdc4fde886ccd209e92d9241b291690a175de47dd61bb486579dbfdaffa9
+old_image=ghcr.io/cybermonklabs/legion-worker@sha256:3a7e2228cdf8a65359cbb7ca1b3814c4b31fe89a8a3347c95f0c040313f027af
+image=ghcr.io/cybermonklabs/legion-worker@sha256:d2e5e0456cd73c91dece5a7bb6e509383faa5ca5238196d1da2733c5acfdadd2
 listener_commit=c8b54faa8f3395bf3909ef7961bb483f5ee7b6e3
 legion_sum=3e0de0bc91fdd535a7258dfe1599260fa1963ad742107b72d26ee9606b8b7175
 unchanged_sum=12c64a7a52b16706fa268f2fa23c5eeba12de70ede7e43f43d8523486a9509e4
@@ -68,12 +69,6 @@ fi
 note "kind $("$kind_bin" version)${kind_node_image:+, node image $kind_node_image}"
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar has no --zstd; install GNU tar 1.31 or later"
 head=$(git -C "$root" rev-parse HEAD) || fail "git rev-parse HEAD failed in $root"
-image=$(kind_sandbox_worker_image 36a6f185ae2401f37c5f786e51b1c72ae6b0e4c1) || fail "the image of the tested program is gone"
-if [ -z "$image" ]; then
-  image=$(kind_sandbox_worker_image "$head") ||
-    fail "ghcr.io/cybermonklabs/legion-worker has no sha-${head:0:12}, the worker image of $head; run worker-image.yaml at that commit first (gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>), or name an image in LEGION_E2E_IMAGE"
-fi
-[[ $image == *@sha256:* ]] || fail "LEGION_E2E_IMAGE must name the worker image by digest (<image>@sha256:<64 hex>), got $image"
 note "checkout $head; the pods start on $pod_image, the old program comes from $old_image, the new one from $image"
 pass
 
@@ -127,6 +122,7 @@ for which in old new; do
   note "the $which program is $path of $from: $(sha256sum "$work/bin/legion-$which" | cut -c1-16), $("$work/bin/legion-$which" --version 2>&1 | head -n 1), $(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$from")"
 done
 docker rmi "$old_image" >/dev/null 2>&1 || true
+kind_sandbox_load_image "$image"
 df -h / | tail -n 1
 pass
 
