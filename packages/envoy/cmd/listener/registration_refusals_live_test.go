@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -917,18 +918,17 @@ func chainRefusals(t *testing.T, _ string, rows *refusalRows) {
 		return oneRefusal(refusal.ConsumerError)
 	})
 	rows.row(t, refusal.RegistryUnavailable, func(t *testing.T) map[refusal.Cause]int {
-		connection, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithReplicas(1))
-		if err != nil {
-			t.Fatalf("connect the session registry: %v", err)
-		}
-		sessions, err := session.OpenSessionRegistry(t.Context(), connection.Conn, session.WithSessionReplicas(1))
+		sessions, err := session.OpenSessionRegistry(t.Context(), rig.harness.client.Conn, session.WithSessionReplicas(1))
 		if err != nil {
 			t.Fatalf("open the session registry: %v", err)
 		}
-		connection.Close()
+		sessions.StopWatch()
+		swapSessionBucket(t, rig.deps.consumers, sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
+			return refusingEntryKV{KeyValue: kv, before: func() {}}
+		})
 		deps := &listenerDeps{client: rig.harness.client, registry: rig.harness.registry, sessions: sessions, consumers: rig.deps.consumers, registrationRefusals: refusals}
 		recorder := routeOver(deps, "ses_refused_entry")
-		requireRecorded(t, "a registration whose entry cannot be written", recorder, http.StatusServiceUnavailable, "session registry unavailable")
+		requireRecorded(t, "a registration whose entry cannot be written", recorder, http.StatusServiceUnavailable, "injected session entry write failure")
 		rows.requireCode(t, "a registration whose entry cannot be written", recorder.Body.String())
 		return oneRefusal(refusal.RegistryUnavailable)
 	})
