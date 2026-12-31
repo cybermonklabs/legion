@@ -200,6 +200,8 @@ var SearchAsOfIssueStatusForTest = searchAsOfIssueStatus
 
 var SearchAsOfIssueStatusOfForTest = searchAsOfIssueStatusOf
 
+var SearchAsOfIssueOfForTest = searchAsOfIssueOf
+
 var SearchAsOfKeywordLegsForTest = searchAsOfKeywordLegs
 
 var SearchAsOfKeywordQueryForTest = searchAsOfKeywordQuery

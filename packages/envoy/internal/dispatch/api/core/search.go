@@ -462,10 +462,6 @@ func (k SearchKinds) exclusion() string {
 	return "kind in (" + strings.Join(left, ", ") + ")"
 }
 
-// versionsOn is the condition on column that leaves the texts of the kinds in k out of the stored
-// versions. Comments are most of the versions, so where they are read the condition names the kinds
-// left out: an equality with the kinds read lets the planner build a bitmap of nearly the whole
-// primary key, and no index serves a "not in".
 func (k SearchKinds) versionsOn(column string) string {
 	k &^= 1 << searchDocumentKind
 	switch read := (k | 1<<searchDocumentKind).ranked(); {
