@@ -159,7 +159,9 @@ func (h *Routes) prepareOpen(r *http.Request, owner Owner, input CreateAskInput)
 	if err != nil {
 		return asking.NewAsk{}, model.Actor{}, err
 	}
-	h.Kit.ChargeWriter(r, session, input.Actor)
+	if err := h.Kit.ChargeWriter(r, session, input.Actor); err != nil {
+		return asking.NewAsk{}, model.Actor{}, err
+	}
 	ask, err := h.askOf(r, owner, input)
 	return ask, actor, err
 }
