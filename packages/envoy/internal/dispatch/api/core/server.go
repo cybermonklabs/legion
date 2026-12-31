@@ -112,10 +112,10 @@ type Deps struct {
 	// request writes is read as the reference its page names.
 	Origins text.Origins
 	Docs    docs.API
-	// WhoamiOrigins is the server's origins as GET /api/v1/whoami names them: the router's one
-	// origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names, so the
-	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
-	// is built from. nil, where neither list is set or no router built the API, names none.
+	// WhoamiOrigins is the server's origins as GET /api/v1/whoami and GET /api/v2/me name them: the
+	// router's one origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names,
+	// so the dispatch command reads the list the page reads and the API keeps no copy of the settings
+	// it is built from. nil, where neither list is set or no router built the API, names none.
 	WhoamiOrigins       []string
 	PushPublicKey       string
 	PushEndpointOrigins []string
@@ -153,8 +153,10 @@ type Deps struct {
 	// Notices is the process's one shared LISTEN connection (the pglisten.Hub cmd/dispatch
 	// builds), the one a message create's and a Retry's wait for the relay's outcome hears on: the
 	// relay's settle notice (dispatch_delivery_settled) for the attempt it waits on, and the hub's
-	// redial, after which a notice sent while it had no connection is read again. Its handlers are
-	// registered before the hub runs. Nil is a server that hears none.
+	// redial, after which a notice sent while it had no connection is read again. The sockets'
+	// access answers and the delivery hub hear their channels on it too, and events.LogWaker wakes
+	// the delivery hub and the event stream relay through it. Its handlers are registered before the
+	// hub runs. Nil is a server that hears none.
 	Notices *pglisten.Hub
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves). Each closes at the first check that refuses the caller.
@@ -241,7 +243,7 @@ type Deps struct {
 	BodyDrainClock clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
 	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
-	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
+	// waits before it reads where the change log or the event log stands again (untilRead). The
 	// event stream relay's waits run on the relay's own clock
 	// (events.EventStreamRelay). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
@@ -1733,13 +1735,32 @@ func (s *Server) beginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 	return tx, nil
 }
 
-// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn).
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn). Under
+// WithTransactionBound each transaction that it opens has Postgres's limits from before its first lock.
 func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
 	}
-	return pool.BeginInTurn(ctx, opening)
+	bound, bounded := ctx.Value(turnBoundKey{}).(*TransactionBound)
+	if !bounded {
+		return pool.BeginInTurn(ctx, opening)
+	}
+	tx, err := pool.BeginInTurnWithin(ctx, bound.start, opening)
+	if err != nil && bound.passed {
+		return nil, fmt.Errorf("%w: %w", ErrTransactionPastBound, err)
+	}
+	return tx, err
+}
+
+// BeginInTurnLoading is BeginInTurn for a write that loads something first
+// (store.Pool.BeginInTurnLoading). It sets no bound of WithTransactionBound.
+func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	return pool.BeginInTurnLoading(ctx, load, opening)
 }
 
 // Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose

@@ -421,13 +421,13 @@ func TestACreateDoesNotDeadlockWithABoardMoveThatPublishesItsProjectsOrder(t *te
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moving, map[string]any{
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+moving, map[string]any{
 			"rank": map[string]string{"before": anchor},
 		}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 1)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": "CORE", "title": "An issue filed beside the board move", "force": true,
 		}, "alice")
 	}()
@@ -460,11 +460,11 @@ func TestALinkWriteBesideAStatusWriteOfItsTargetsProjectPublishesTheOrderBothLea
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+b, map[string]any{"status": "backlog"}, "alice")
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+b, map[string]any{"status": "backlog"}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 1)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+top, map[string]any{"needs_add": []string{c}}, "alice")
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+top, map[string]any{"needs_add": []string{c}}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 2)
 	if err := gate.Commit(t.Context()); err != nil {
@@ -485,7 +485,7 @@ func TestAProjectsDaemonReadsItsCommittedOrder(t *testing.T) {
 	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.BrokerTestProject, "name": apitest.BrokerTestProject}); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", apitest.BrokerTestProject, created.Code, created.Body.String())
 	}
-	issue := apitest.CreatedIssue(t, "file an issue of the order", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+	issue := apitest.CreatedIssue(t, "file an issue of the order", rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.BrokerTestProject, "title": "An issue that waits for a slot", "force": true,
 	})).Key
 	apitest.SeedExec(t, rig.Database, "the issue to do", `update issues set status = 'todo' where key = $1`, issue)

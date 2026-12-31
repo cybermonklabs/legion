@@ -104,7 +104,7 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 		}},
 	}
 	otherNames := map[string]string{"IssueStateInput.state": "status", "WorkflowStatus.value": "status"}
-	listsOfTheirOwn := map[string]bool{"InvocationStep.state": true, "IssueCloseState.state": true}
+	listsOfTheirOwn := map[string]bool{"InvocationStep.state": true, "IssueCloseState.state": true, "IssuePullRequest.state": true}
 	alsoLists := map[string]any{
 		"InboxThreadFilters.urgency": core.QueryNone,
 		"CreateMessageInput.urgency": nil,

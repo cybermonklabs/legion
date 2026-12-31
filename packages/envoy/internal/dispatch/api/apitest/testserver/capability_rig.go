@@ -61,11 +61,11 @@ func CapabilityFixture(t *testing.T) storetest.Filled {
 			if issue.priority != nil {
 				body["priority"] = issue.priority
 			}
-			if created := apitest.CreatedIssue(t, "file "+issue.key, person(http.MethodPost, "/api/v1/issues", body)); created.Key != issue.key {
+			if created := apitest.CreatedIssue(t, "file "+issue.key, person(http.MethodPost, "/api/v2/issues", body)); created.Key != issue.key {
 				t.Fatalf("filed %s, want %s", created.Key, issue.key)
 			}
 		}
-		if created := apitest.CreatedIssue(t, "file the private issue", person(http.MethodPost, "/api/v1/issues", map[string]any{
+		if created := apitest.CreatedIssue(t, "file the private issue", person(http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": apitest.PrivateTestProject, "title": "Private work", "force": true,
 		})); created.Key != apitest.CapabilityPrivateIssue {
 			t.Fatalf("filed %s, want %s", created.Key, apitest.CapabilityPrivateIssue)

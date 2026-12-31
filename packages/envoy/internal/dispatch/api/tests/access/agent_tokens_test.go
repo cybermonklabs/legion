@@ -16,15 +16,35 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+func TestTheMintNamesTheScopesAsTheTokenFormLabelsThem(t *testing.T) {
+	t.Parallel()
+	for version, caller := range map[string]string{"v1": "GET /api/v1/whoami", "v2": "GET /api/v2/me"} {
+		name := "POST /api/" + version + "/me/agent-tokens"
+		var description string
+		for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+			if route.Method+" "+route.Pattern == name {
+				description = route.Description
+			}
+		}
+		for _, named := range []string{`"Read only"`, `"Set P0"`, `"Change settings"`, `"Create issues"`, caller} {
+			if !strings.Contains(description, named) {
+				t.Errorf("%s's description does not name %s: %s", name, named, description)
+			}
+		}
+	}
+}
 
 func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 	t.Parallel()

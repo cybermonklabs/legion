@@ -27,7 +27,7 @@ import (
 )
 
 var (
-	commentMissingRefusal = apicode.Refusal{Condition: apicode.CommentMissing, Code: apicode.CommentNotFound}
+	CommentMissingRefusal = apicode.Refusal{Condition: apicode.CommentMissing, Code: apicode.CommentNotFound}
 
 	deliveryMissingRefusal  = apicode.Refusal{Condition: apicode.DeliveryMissing, Code: apicode.DeliveryNotFound}
 	broadcastMissingRefusal = apicode.Refusal{Condition: apicode.BroadcastMissing, Code: apicode.BroadcastNotFound}
@@ -59,7 +59,7 @@ var postCorrectionsText = fmt.Sprintf("Position: edited_at,id, "+
 	"above the newest item, are 400 POSITION_INVALID naming the parameter and edited_at,id.",
 	contracts.PostHistoryPageLimit, contracts.PostHistoryPageLimit)
 
-func v2CommentIDs() *core.IdRoute {
+func V2CommentIDs() *core.IdRoute {
 	return &core.IdRoute{Kind: "comment", NotFound: apicode.CommentNotFound}
 }
 
@@ -172,7 +172,7 @@ type createBroadcastV2Input struct {
 
 const CommentHeldSQL = `select exists (select 1 from comments where id = $1)`
 
-func (s *Server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
+func (s *Server) RequireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
 	return s.RequireHeldV2(w, r, id, "comment", CommentHeldSQL, missingCommentV2(id))
 }
 
@@ -282,7 +282,7 @@ func (s *Server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listCommentCorrectionsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.RequireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.answerPostCorrectionsV2(w, r, refs.ItemComment)
@@ -353,7 +353,7 @@ func (s *Server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	if !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.RequireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := core.V2Body[createCommentDeliveryInput](r)
@@ -368,7 +368,7 @@ func (s *Server) createCommentDeliveryV2(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) replyCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.RequireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	s.answerCommentDelivery(w, r, core.V2Body[commentReplyInput](r))
@@ -752,8 +752,8 @@ func (s *Server) listBroadcastsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[broadcastsV2Query](r).PageQuery
-	var total int
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select count(*) from broadcasts`).Scan(&total); err != nil {
+	total, err := s.countBroadcasts(r.Context())
+	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("count the broadcasts: %w", err))
 		return
 	}
