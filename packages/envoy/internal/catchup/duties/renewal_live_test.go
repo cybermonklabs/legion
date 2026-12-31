@@ -121,28 +121,45 @@ func TestAPassReadsTheReplacedNamesOfThoseThatHaveSome(t *testing.T) {
 	}
 	hub.places(t, "1")
 	hub.put(t, recordsPrefix+"replaced.ses_b", []byte(`{"v":1,"sessions":[{"session":"ses_x","since":1}],"left_out":0}`))
-	questions := make(chan string, 1024)
-	for _, call := range []string{"INFO", "MSG.GET"} {
-		_, err := hub.admin.Subscribe("$JS.API.STREAM."+call+"."+recordsStream, func(message *nats.Msg) {
-			if _, asked, found := strings.Cut(string(message.Data), recordsPrefix+"replaced."); found {
-				name, _, _ := strings.Cut(asked, `"`)
-				questions <- call + " " + name
-			}
-		})
-		require.NoError(t, err)
-	}
-	require.NoError(t, hub.admin.FlushWithContext(testnats.Context(t)))
+	questions := hub.questions(t)
 	only := hub.replica(t, "a")
 	held := only.take(t, "renewal")
 	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
 	only.start(t, "the renewal", func(ctx context.Context) { _ = renewal(only.clock, only.keeper(), here)(ctx, hub.store, held) })
 	only.passed(t)
-	require.NoError(t, hub.admin.FlushWithContext(testnats.Context(t)))
 	var asked []string
-	for range len(questions) {
-		asked = append(asked, <-questions)
+	for _, question := range questions() {
+		if strings.Contains(question, " replaced.") {
+			asked = append(asked, question)
+		}
 	}
-	require.ElementsMatch(t, []string{"INFO *", "MSG.GET ses_b"}, asked, "a pass asks once whose names stand, and reads those")
+	require.ElementsMatch(t, []string{"INFO replaced.*", "MSG.GET replaced.ses_b"}, asked, "a pass asks once whose names stand, and reads those")
+}
+
+func (h *hub) questions(t *testing.T) func() []string {
+	t.Helper()
+	watcher := testnats.Connect(t, h.conn.ConnectedUrl())
+	t.Cleanup(watcher.Close)
+	wire := make(chan *nats.Msg, 1024)
+	for _, call := range []string{"INFO", "MSG.GET"} {
+		_, err := watcher.ChanSubscribe("$JS.API.STREAM."+call+"."+recordsStream, wire)
+		require.NoError(t, err)
+	}
+	flush := func(conn *nats.Conn) { require.NoError(t, conn.FlushWithContext(testnats.Context(t))) }
+	flush(watcher)
+	return func() (asked []string) {
+		t.Helper()
+		flush(h.conn)
+		flush(watcher)
+		for len(wire) != 0 {
+			message := <-wire
+			call := strings.TrimSuffix(strings.TrimPrefix(message.Subject, "$JS.API.STREAM."), "."+recordsStream)
+			_, key, _ := strings.Cut(string(message.Data), recordsPrefix)
+			key, _, _ = strings.Cut(key, `"`)
+			asked = append(asked, call+" "+key)
+		}
+		return asked
+	}
 }
 
 func TestAWantedListIsRenewedAfterAMinute(t *testing.T) {

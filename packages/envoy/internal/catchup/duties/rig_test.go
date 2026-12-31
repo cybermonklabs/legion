@@ -43,6 +43,7 @@ type hub struct {
 	cluster *testnats.Cluster
 	admin   *nats.Conn
 	js      nats.JetStreamContext
+	conn    *nats.Conn
 	store   *stores.Store
 }
 
@@ -62,7 +63,8 @@ func startHub(t *testing.T) *hub {
 	h.js, err = h.admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	h.create(t, topology.SessionRecords().Config(), "records-a")
-	h.store, err = stores.New(h.connect(t, cluster.URL()), stores.NewPlaces(), stores.List)
+	h.conn = h.connect(t, cluster.URL())
+	h.store, err = stores.New(h.conn, stores.NewPlaces(), stores.List)
 	require.NoError(t, err)
 	return h
 }

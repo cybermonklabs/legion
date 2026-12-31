@@ -515,24 +515,28 @@ func TestACopyThatComesBeforeTheMarkIsReadIsTheSessionsList(t *testing.T) {
 
 func (r *rig) questions() func() int {
 	r.t.Helper()
-	asked := make(chan string, 1000)
-	_, err := r.admin.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(message *nats.Msg) {
-		var body struct {
-			Last string `json:"last_by_subj"`
-		}
-		if json.Unmarshal(message.Data, &body) == nil && body.Last != "" {
-			asked <- body.Last
-		}
-	})
+	watcher := testnats.Connect(r.t, r.conn.ConnectedUrl())
+	r.t.Cleanup(watcher.Close)
+	wire := make(chan *nats.Msg, 1000)
+	_, err := watcher.ChanSubscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, wire)
 	require.NoError(r.t, err)
-	require.NoError(r.t, r.admin.Flush())
+	flush := func(conn *nats.Conn) { require.NoError(r.t, conn.FlushWithContext(r.ctx())) }
+	flush(watcher)
 	return func() int {
-		require.NoError(r.t, r.admin.Flush())
-		n := len(asked)
-		for range n {
-			<-asked
+		r.t.Helper()
+		flush(r.conn)
+		flush(watcher)
+		asked := 0
+		for len(wire) != 0 {
+			var get struct {
+				Last string `json:"last_by_subj"`
+			}
+			require.NoError(r.t, json.Unmarshal((<-wire).Data, &get))
+			if get.Last != "" {
+				asked++
+			}
 		}
-		return n
+		return asked
 	}
 }
 

@@ -29,16 +29,19 @@ type asked struct {
 
 func (s *stocked) watch() func() asked {
 	s.t.Helper()
+	watcher := testnats.Connect(s.t, s.conn.ConnectedUrl())
+	s.t.Cleanup(watcher.Close)
 	wire := make(chan *nats.Msg, 4096)
 	for _, subject := range []string{valueRead + ">", indexRead + ">"} {
-		_, err := s.admin.ChanSubscribe(subject, wire)
+		_, err := watcher.ChanSubscribe(subject, wire)
 		require.NoError(s.t, err)
 	}
-	flush := func() { require.NoError(s.t, s.admin.FlushWithContext(testnats.Context(s.t))) }
-	flush()
+	flush := func(conn *nats.Conn) { require.NoError(s.t, conn.FlushWithContext(testnats.Context(s.t))) }
+	flush(watcher)
 	return func() asked {
 		s.t.Helper()
-		flush()
+		flush(s.conn)
+		flush(watcher)
 		out := asked{numbers: map[string]int{}}
 		for len(wire) != 0 {
 			message := <-wire
