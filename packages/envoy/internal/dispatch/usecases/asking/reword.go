@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -23,7 +24,8 @@ type Edit struct {
 	// QuestionMarkdown says that the block of the ask takes the question as Markdown.
 	QuestionMarkdown bool
 	// Deletes is the count of deletes of the block's document that the editor read, or nil.
-	Deletes *int64
+	Deletes       *int64
+	WordsRevision *string
 	// Rewrite is the rewording by a model that the edit writes.
 	Rewrite        *model.AskRewriteEdit
 	rewriteStarted time.Time
@@ -64,13 +66,18 @@ func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Edito
 	var reworded Reworded
 	var event *model.Event
 	var lock store.OwnerLock
-	if err := a.withDocuments(ctx, a.holding(askID, ToReword, &lock), a.readingBack(read, &reworded.Ask.ID), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) error {
+	if err := a.withDocuments(ctx, a.holding(askID, ToReword, &lock), a.readingBack(read, &reworded.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
 		}
 		if err := RefuseRewording(current.Ask, edit, editor); err != nil {
 			return err
+		}
+		if edit.WordsRevision != nil {
+			if err := refs.RefuseChangedWords(joined, tx, refs.ItemAsk, askID, *edit.WordsRevision); err != nil {
+				return err
+			}
 		}
 		reworded, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, editor.of(current.Ask))
 		return err
