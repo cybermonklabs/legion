@@ -86,9 +86,10 @@ func (r *replica) lose(t *testing.T, url string, server *testnats.Server) {
 
 func (r *replica) awaitReconnectHandled(t *testing.T, cut func()) {
 	t.Helper()
-	if slices.Contains(r.service.Queues(), "") {
-		r.awaitTurn(t)
-	}
+	testwait.Until(t, "the replica to have taken each turn in the queue that is due", func() (string, bool) {
+		turn, queues := r.waits.turn.Load(), r.service.Queues()
+		return fmt.Sprintf("%q, turn %v", queues, turn), !slices.Contains(queues, "") || turn != nil && turn.After(r.clock.Now())
+	})
 	conn := r.service.AnsweringLogin()
 	told := conn.StatusChanged()
 	defer conn.RemoveStatusListener(told)
@@ -130,31 +131,34 @@ func swallowShare(t *testing.T, url string) {
 
 func TestAReplicaTakesEveryHeartbeatUntil91SecondsAfterItsLastLoss(t *testing.T) {
 	t.Parallel()
-	server, url := testnats.StartConfig(t, hubUsers(t, natsgrant.CatchupAnswer()), nil, true)
-	s := heldStoreOf(t, url)
-	swallowShare(t, url)
-	r := startReplica(t, url)
-	session := signIn(t, url, sessionA)
-	requireTakesAll := func(when string) {
-		require.Equal(t, apart, r.service.Queues(), when)
-		r.requireHeld(t, s.admin, 1)
-		s.requireStands(t, session, 20)
+	for name, losses := range map[string]int{"after its start": 0, "after its second loss": 2} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, url := testnats.StartConfig(t, hubUsers(t, natsgrant.CatchupAnswer()), nil, true)
+			s := heldStoreOf(t, url)
+			swallowShare(t, url)
+			r := startReplica(t, url)
+			session, login := signIn(t, url, sessionA), r.service.Standing()
+			requireTakesAll := func(when string) {
+				require.Equal(t, apart, r.service.Queues(), when)
+				r.requireHeld(t, s.admin, 1)
+				s.requireStands(t, session, 20)
+			}
+			requireTakesAll("after the start")
+			for range losses {
+				r.advance(t, 10*time.Second)
+				r.lose(t, url, server)
+				requireTakesAll("after a loss")
+			}
+			lost := r.clock.Now()
+			r.advance(t, catchup.ApartFor-time.Second)
+			requireTakesAll("90 s after that")
+			r.share(t)
+			require.Equal(t, catchup.ApartFor+overlap, r.clock.Now().Sub(lost))
+			r.requireHeld(t, s.admin, 1)
+			require.Same(t, login, r.service.Standing(), "a renewal came in between, and two logins take each heartbeat while it lasts")
+		})
 	}
-	requireTakesAll("after the start")
-	r.share(t)
-	r.requireHeld(t, s.admin, 1)
-
-	r.lose(t, url, server)
-	requireTakesAll("after a loss")
-	r.advance(t, 50*time.Second)
-	requireTakesAll("50 s after a loss")
-	r.lose(t, url, server)
-	lost := r.clock.Now()
-	r.advance(t, catchup.ApartFor-time.Second)
-	requireTakesAll("90 s after the second loss")
-	r.share(t)
-	require.Equal(t, catchup.ApartFor+overlap, r.clock.Now().Sub(lost))
-	r.requireHeld(t, s.admin, 1)
 }
 
 func TestALostReplicaIsInNoQueueWheneverItHearsOfTheLoss(t *testing.T) {

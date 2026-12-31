@@ -44,6 +44,18 @@ the SPA first, or the Playwright command itself, as in
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
 
+The ask card's rewrite states are laid against each other in
+`e2e/ask-card-state-pictures.e2e.ts`, which runs in the `chromium` project on the real stack and
+which `//packages/dispatch:e2e_full_shard_1001` owns. It seeds one ask and walks it through four
+states at 1440 px, 1280 px, 1024 px and 390 px: a rewrite the stand-in model holds, the rewrite
+it then lands, a rewrite the server refuses because it renames an option, and the reader's
+answer held in the browser. In each state it takes a picture of the card and a picture of the
+head band, attaches both to the run, and reads them against each other: the head keeps the size
+of its picture and its place in the card, the card keeps the size of its picture, and the
+question, the words of the question and the first option keep their whole box. Every picture
+comes from the same browser in the same run, so the spec needs no approved file and no font
+setup.
+
 For a spec you add or change, run the Bazel target that owns it at the proposed head.
 
 The file viewer's real sign-out rows require loopback Dispatch and a harness-owned database.

@@ -5,6 +5,7 @@ import {
   discardPending,
   dismissBanner,
   openWithFloats,
+  openWithRefusedMoves,
   refuseChanges,
   reloadWithBanner,
   routeFloats,
@@ -28,6 +29,7 @@ import {
   agentsSeed,
   CODE_LINES,
   CONVERSATION_MESSAGES,
+  heldFootSeed,
   inboxSeed,
   LIVE_SESSION,
   listsSeed,
@@ -401,6 +403,40 @@ test("both floats leave the foot of the Inbox clear on a phone and wide desktop 
         await expect(inboxPane(page)).toContainText(APPROVAL_FOOT);
       },
     });
+  } finally {
+    await context.close();
+  }
+});
+
+const HELD_FOOT_SIZES: readonly Size[] = [
+  { width: 390, height: 844 },
+  { width: 1024, height: 768 },
+  { width: 1280, height: 800 },
+];
+
+test("Pending changes with three refused writes, then one, stands clear of the Inbox card's held foot on a phone, at 1024 and at 1280 px @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { approvalAskId, moves } = await blockState(heldFootSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const rows = await openWithRefusedMoves(page, moves, inboxAt(approvalAskId));
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", approvalAskId);
+    await expect(inboxPane(page)).toContainText(APPROVAL_FOOT);
+    for (const left of [3, 1]) {
+      while ((await rows.count()) > left) {
+        const count = await rows.count();
+        await rows.first().getByRole("button", { name: "Discard", exact: true }).click();
+        await expect(rows).toHaveCount(count - 1);
+      }
+      for (const size of HELD_FOOT_SIZES) {
+        await page.setViewportSize(size);
+        await expect(page.locator("[data-held-foot]")).toBeVisible();
+        await expectFootClear(page, cellName(`inbox:${left} pending`, size, ["pending"]));
+      }
+    }
   } finally {
     await context.close();
   }

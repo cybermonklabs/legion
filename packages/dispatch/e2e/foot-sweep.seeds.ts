@@ -7,7 +7,7 @@ import {
 } from "./agents";
 import { createAsk, createIssue, createMessage, seedAgentStreamConversations } from "./api";
 import { expectTimeout } from "./expect-timeout";
-import { seedFillers, seedRefusedMove } from "./foot-floats";
+import { seedFillers, seedRefusedMove, seedRefusedMoves } from "./foot-floats";
 import { seedApprovalPlace } from "./inbox-pane-scroll";
 import type { BlockSeed } from "./reset";
 import type { ReviewSeed } from "./review-routes";
@@ -155,6 +155,18 @@ export const inboxSeed: BlockSeed<{ readonly approvalAskId: string; readonly ref
   run: async () => {
     const [move, approval] = await Promise.all([seedRefusedMove(), seedApprovalPlace()]);
     return { approvalAskId: approval.approvalAskId, refused: move.key };
+  },
+};
+
+export const heldFootSeed: BlockSeed<{
+  readonly approvalAskId: string;
+  readonly moves: readonly string[];
+}> = {
+  name: "foot-sweep held foot",
+  params: {},
+  run: async () => {
+    const [moves, approval] = await Promise.all([seedRefusedMoves(3), seedApprovalPlace()]);
+    return { approvalAskId: approval.approvalAskId, moves: moves.map(({ key }) => key) };
   },
 };
 
