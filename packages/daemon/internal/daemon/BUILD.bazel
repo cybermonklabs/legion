@@ -1,7 +1,7 @@
 load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_parts.bzl", "PART_TESTS", "composed_workflow_test_parts", "daemon_test_parts")  # keep
+load(":test_parts.bzl", "PART_TESTS", "TASK_LIFECYCLE_TESTS", "composed_workflow_test_parts", "daemon_test_parts")  # keep
 
 # gazelle:build_tags composed_review_hold_writer
 # gazelle:build_tags composed_v87_plan_writer
@@ -185,7 +185,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(PART_TESTS),
+        anchored(PART_TESTS + TASK_LIFECYCLE_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_test.tsv",
     data = _DAEMON_TEST_DATA,  # keep

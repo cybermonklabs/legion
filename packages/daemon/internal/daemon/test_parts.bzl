@@ -6,6 +6,13 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
 load(":merged_directories.bzl", _merged_directories = "merged_directories_rule")
 
+TASK_LIFECYCLE_TESTS = [
+    "TestABacklogMoveCutsTheTurnOfEachWorkerItStops",
+    "TestAParentStartsNoWorkerForATaskBoundToItsChild",
+    "TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking",
+    "TestTheRequiredPassClosesTheBoundChildOnce",
+]
+
 _PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
     "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName",
@@ -291,4 +298,21 @@ def daemon_test_parts(daemon_test_env):
             "omp",
             "tmux",
         ],
+    )
+
+    go_test_part(
+        name = "daemon_task_lifecycle_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(TASK_LIFECYCLE_TESTS),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
     )
