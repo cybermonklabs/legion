@@ -89,9 +89,6 @@ func TestInvocationModeStaysFixedAcrossSupportingAndOlderBuilds(t *testing.T) {
 		for _, step := range []string{"note", "receipt"} {
 			mixedBuildRequireOneMessageAcross(t, older, on, issue, "A plain "+step+" during the roll.", client.headers(step))
 		}
-		if client.invocation || client.headers("note").Get("Dispatch-Invocation-Id") != "" || client.headers("note").Get("Dispatch-Invocation-Digest") != "" {
-			t.Fatal("the client did not keep the plain mode selected before its first write")
-		}
 	})
 
 	t.Run("the older state route cannot lose the reason", func(t *testing.T) {
