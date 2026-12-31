@@ -1,9 +1,6 @@
 package supervise
 
-import (
-	"context"
-	"strings"
-)
+import "strings"
 
 // The sentences a claim's failure starts with when one of its failure budgets ran out: its launch failures, its
 // deaths with work outstanding, or its prompt retirements.
@@ -36,20 +33,10 @@ func SessionConflicted(failure string) bool {
 
 // restartCounts answers whether retry is the workflow's start of a root architect whose claim failed for a cause no
 // failure budget counts. The workflow starts such an architect again wherever its root stands, so each such start
-// counts toward the claim's launch budget: a failure that stays then ends the claim once the starts spent the budget
-// (rootFailureRanOut) instead of starting it again forever. A re-admission starts the claim on a new budget.
+// counts toward the claim's launch budget: once the starts spent it, each further start is a launch failure of the
+// hour, and the architect is held as one at the launch limit is (exhausts keeps architects), instead of starting
+// again at once forever. A re-admission starts the claim on a new budget.
 func (m *Machine) restartCounts(retry RequestRetry) bool {
 	return retry.Row != 0 && !retry.OneAttemptLeft && retry.Readmission.Issue == "" && m.claim.State == StateFailed &&
 		m.claim.treeRoot() && !BudgetRanOut(m.claim.Failure)
-}
-
-// rootFailureRanOut answers the failure a root architect's claim ends with for why. Where why is a cause no failure
-// budget counts and the starts after such failures spent the claim's launch budget (restartCounts), the claim ends
-// as a launch refused past the limit does: its launch failures ran out.
-func (m *Machine) rootFailureRanOut(ctx context.Context, why string) string {
-	if !m.claim.treeRoot() || BudgetRanOut(why) || !spentAt(m.claim.Budgets.LaunchFailures, m.deps.Limits.LaunchFailures) ||
-		!m.launchExhausted(ctx, true) {
-		return why
-	}
-	return LaunchFailuresRanOut + ": " + why
 }
