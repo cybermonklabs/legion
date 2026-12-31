@@ -198,6 +198,7 @@ type plan struct {
 	launchGate              func(ctx context.Context) error
 	probe                   func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
 	clusterCheck            func(ctx context.Context) error
+	cluster                 *string
 	claimsCheck             func(ctx context.Context, st *store.Store) error
 	modelFallback           func(ctx context.Context) string
 	clock                   supervise.Clock
