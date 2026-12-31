@@ -37,9 +37,9 @@ def functions(source: str) -> list[str]:
 def without(source: str, name: str) -> str:
     """The source with `name` taken out."""
     if name == "dlsym":
-        changed = source.replace('{"dlsym", (void *)watch_dlsym, 0}, ', "")
+        changed = source.replace('{"dlsym", (void *)watch_dlsym}, ', "")
     else:
-        changed = re.sub(rf"\bSTAND\({name}, [01]\),? ?", "", source)
+        changed = re.sub(rf"\bSTAND\({name}\),? ?", "", source)
         changed = re.sub(rf"^OUT ([^(]*?\b{name}\()", r"\1", changed, count=1, flags=re.M)
         changed = re.sub(
             rf"^(OLD(?:_AT)?\({name},[^\n]*)$",
