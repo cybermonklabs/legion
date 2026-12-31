@@ -129,6 +129,7 @@ func TestAnUnlimitedSessionListAnswersTheCopyItReadWhileSessionsRegisterAndLeave
 	}
 	awaitSessionCopy(t, d, "s1", "s2", "s3")
 	resume, release := newRelease(t)
+	defer release()
 	pause := &pausedListClock{Timeouts: clock.Real(), entered: make(chan struct{}), release: resume}
 	server := httptest.NewServer(sessionsHandler(pause, d.registry, d.sessions, nil, nil))
 	t.Cleanup(server.Close)
