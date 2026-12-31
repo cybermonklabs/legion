@@ -13,6 +13,7 @@ export * from "./envoy-native-marks";
 export * from "./envoy-native-records";
 export * from "./envoy-native-role-calls";
 export * from "./envoy-native-role-chain";
+export * from "./envoy-native-role-pass";
 export * from "./envoy-native-role-push";
 export * from "./envoy-native-role-question";
 export * from "./envoy-native-role-service";
