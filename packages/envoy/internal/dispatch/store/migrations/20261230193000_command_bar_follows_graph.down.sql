@@ -1,6 +1,7 @@
 -- Run by hand, in one transaction, only after every server of this release is gone: this release reads the
 -- two views, and it gives no author, project, login, time or conversation, which the fill puts in. The
 -- server of the release before gives each of them and reads the tables, so it needs nothing of this file.
+-- Run the down file of 20261230193001 first.
 drop trigger if exists item_fill on public.going_requests;
 drop trigger if exists item_guard_insert on public.going_requests;
 drop trigger if exists item_guard_update on public.going_requests;

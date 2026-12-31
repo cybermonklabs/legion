@@ -4,7 +4,7 @@
 -- graph_nodes and graph_tuples hold each fact. going_requests and going_runs repeat a few of them,
 -- because a list, a limit or a rule on who may read a row needs them there.
 -- - The derivation (going_request_copies, going_run_copies) is the only SQL that computes a repeated
---   value. The fill, the guard and the comparison at the end of this file all call it.
+--   value. The fill, the guard and the comparison of 20261230193001 all call it.
 -- - The fill (item_fill) replaces a null at the insert and leaves a given value alone, because a
 --   server of the release before gives every value itself. It sorts before zz_row_security_stamp,
 --   which makes the row's protection keys from the filled values.
@@ -20,11 +20,9 @@
 --
 -- The messages begin with the constraint's name, because some logs of the server hold the text alone.
 --
--- The file repairs nothing. It stops at a row that differs from the graph and lists each one.
---
 -- A trigger takes no lock that stops a read. The locks are taken together and never waited for,
 -- because every save writes the two tables of the graph.
-lock table public.going_requests, public.going_events, public.going_runs, public.graph_nodes, public.graph_tuples
+lock table public.going_requests, public.going_runs, public.graph_nodes, public.graph_tuples
   in share row exclusive mode nowait;
 
 create function public.going_request_copies(id uuid) returns table (author jsonb, project text)
@@ -237,8 +235,8 @@ create constraint trigger interaction_guard_update after update on public.graph_
   deferrable initially deferred for each row
   when (((old.from_kind = 'interaction' and old.kind = 'conversation')
       or (new.from_kind = 'interaction' and new.kind = 'conversation'))
-    and (old.from_kind, old.from_id, old.kind, old.to_kind, old.to_id, old.asserted)
-      is distinct from (new.from_kind, new.from_id, new.kind, new.to_kind, new.to_id, new.asserted))
+    and (old.from_kind, old.from_id, old.kind, old.to_kind, old.to_id, old.asserted, old.seq)
+      is distinct from (new.from_kind, new.from_id, new.kind, new.to_kind, new.to_id, new.asserted, new.seq))
   execute function public.graph_tuples_interaction_guard();
 create constraint trigger interaction_guard_delete after delete on public.graph_tuples
   deferrable initially deferred for each row
@@ -247,13 +245,14 @@ create constraint trigger interaction_guard_delete after delete on public.graph_
 
 -- The short answers and their parts in the shape of going_requests and going_events. An id is the
 -- node's text, so that a read by it uses the key of the graph. A new part has the highest seq.
+-- card_person lowers the letters of ASCII alone, as the server does (model.CanonicalLogin).
 create view public.going_request_facts with (security_invoker = true) as
 select node.id, node.made_by as author, coalesce(node.project_key, '') as project,
   node.attributes ->> 'words' as words, node.made_at as created_at,
   (node.attributes ->> 'ends_at')::timestamptz as ends_at,
   case
-    when node.made_by ->> 'kind' = 'user' then lower(btrim(node.made_by ->> 'id') collate "C")
-    when node.made_by ->> 'owner' is not null then lower(btrim(node.made_by ->> 'owner') collate "C")
+    when node.made_by ->> 'kind' = 'user' then lower(btrim(node.made_by ->> 'id', E' \t\n\x0b\f\r') collate "C")
+    when node.made_by ->> 'owner' is not null then lower(btrim(node.made_by ->> 'owner', E' \t\n\x0b\f\r') collate "C")
     else coalesce(node.made_by ->> 'kind', '') || ':' || coalesce(node.made_by ->> 'id', '')
   end as card_person
 from public.graph_nodes node
@@ -268,47 +267,3 @@ where fact.from_kind = 'interaction' and fact.kind = 'frame' and fact.to_kind = 
 
 grant select (id, author, project, words, created_at, ends_at, card_person) on public.going_request_facts to dispatch_reader;
 grant select (request_id, sequence, name, data, created_at, seq) on public.going_request_parts to dispatch_reader;
-
-do $$
-declare
-  differs text;
-begin
-  select string_agg(line, '; ' order by line) into differs from (
-    select 'short answer ' || r.id || ' ' || case when copies.author is null then 'has no node' else 'differs from the graph: ' || concat_ws(', ',
-        case when r.author is distinct from copies.author then 'author' end,
-        case when r.project is distinct from copies.project then 'project' end,
-        case when r.words is distinct from stated.words then 'words' end,
-        case when r.created_at is distinct from stated.created_at then 'created_at' end,
-        case when r.ends_at is distinct from stated.ends_at then 'ends_at' end,
-        case when r.card_person <> stated.card_person then 'card_person' end) end as line
-    from public.going_requests r
-    left join lateral public.going_request_copies(r.id) copies on true
-    left join public.going_request_facts stated on stated.id = r.id::text
-    where (r.author, r.project, r.words, r.created_at, r.ends_at, coalesce(r.card_person, stated.card_person))
-      is distinct from (copies.author, copies.project, stated.words, stated.created_at, stated.ends_at, stated.card_person)
-    union all
-    select 'part ' || coalesce(e.sequence, part.sequence) || ' of short answer ' || coalesce(e.request_id, part.request_id) || ' differs from the graph'
-    from public.going_events e
-    full join (
-      select r.id as request_id, stated.sequence, stated.name, stated.data
-      from public.going_requests r
-      cross join lateral (
-        select p.sequence, p.name, p.data from public.going_request_parts p where p.request_id = r.id::text offset 0
-      ) stated
-    ) part on part.request_id = e.request_id and part.sequence = e.sequence
-    where (e.name, e.data) is distinct from (part.name, part.data)
-    union all
-    select 'queued run ' || r.id || ' ' || case when copies.author_login is null then 'has no node' else 'differs from the graph: ' || concat_ws(', ',
-        case when r.author_login is distinct from copies.author_login then 'author_login' end,
-        case when r.created_at is distinct from copies.created_at then 'created_at' end,
-        case when coalesce(r.conversation_id, r.id) is distinct from copies.conversation_id then 'conversation_id' end) end
-    from public.going_runs r
-    left join lateral public.going_run_copies(r.id) copies on true
-    where (r.author_login, r.created_at, coalesce(r.conversation_id, r.id))
-      is distinct from (copies.author_login, copies.created_at, copies.conversation_id)
-  ) differing;
-  if differs is not null then
-    raise exception 'command_bar_follows_graph: %', differs using errcode = 'check_violation';
-  end if;
-end
-$$;

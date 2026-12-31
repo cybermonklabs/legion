@@ -7,8 +7,9 @@ body: |-
   `going_requests_follow_graph` or `going_runs_follow_graph` and names the row. A server of the
   release before runs beside this one and after a return to it: the other columns and
   `going_events` are still written.
-  The migration `20261230193000_command_bar_follows_graph` compares every stored row with the graph
-  first. It stops at a row that differs, lists each one, and changes none.
+  The migration `20261230193000_command_bar_follows_graph` puts this in place. The next one,
+  `20261230193001_command_bar_compared`, compares every stored row with the graph while the servers
+  go on writing. It stops at a row that differs, lists each one, and changes none.
 time: 2026-12-30T19:52:00Z
 custom:
     Issue: INFRA-10253

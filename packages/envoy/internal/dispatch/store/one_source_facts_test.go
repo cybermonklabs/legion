@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 
@@ -11,10 +10,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const commandBarFollowsGraph = 20261230193000
+const (
+	commandBarFollowsGraph = 20261230193000
+	commandBarCompared     = 20261230193001
+)
 
 const (
 	factsRequest      = "30000000-0000-4000-8000-000000000001"
@@ -63,8 +66,10 @@ func seedCommandBar(t *testing.T, database *Store) {
 	execFixture(t, t.Context(), database, "seed a short answer and a queued run", `
 		insert into projects (key, name, default_assignee) values ('BAR', 'Bar', 'alice@example.com'), ('ELSE', 'Else', 'alice@example.com');`+
 		requestNodeSQL(factsRequest)+factsRequestRow+partFactSQL(factsRequest, "1", "text", `{"text":"because"}`)+factsPartRow+
-		runNodeSQL(factsRun, factsRun)+factsRunRow)
+		conversationFactSQL(factsRun, factsOther)+runNodeSQL(factsRun, factsRun)+factsRunRow)
 }
+
+const factsOlderServerWrites = `insert into going_runs (id, author_login, words, created_at, conversation_id) values ('` + factsNewRun + `', 'alice@example.com', 'w', '` + factsAskedAt + `', '` + factsNewRun + `');`
 
 func commandBarOf(t *testing.T, database *Store) string {
 	t.Helper()
@@ -128,6 +133,7 @@ func TestOneSourceFactsRefusedWhereOneSideChangesAlone(t *testing.T) {
 		{"the conversation on the node of a queued run", `update graph_nodes set attributes = attributes || '{"conversation":"` + factsOther + `"}' ` + run, factsRunGuard, factsRun},
 		{"a newer fact with another conversation", conversationFactSQL(factsRun, factsOther), factsRunGuard, factsRun},
 		{"a changed fact about the conversation", `update graph_tuples set to_id = '` + factsOther + `' ` + conversation, factsRunGuard, factsRun},
+		{"an older fact about the conversation made the newest", `update graph_tuples set seq = nextval('graph_tuples_seq_seq') ` + conversation + ` and to_id = '` + factsOther + `'`, factsRunGuard, factsRun},
 		{"an ended fact about the conversation", `update graph_tuples set asserted = false ` + conversation, factsRunGuard, factsRun},
 		{"a fact about the conversation given to another item", `update graph_tuples set from_id = '` + factsOther + `' ` + conversation, factsRunGuard, factsRun},
 		{"a removed fact about the conversation", `delete from graph_tuples ` + conversation, factsRunGuard, factsRun},
@@ -288,6 +294,10 @@ func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 	t.Parallel()
 	before := migrationBefore(t, commandBarFollowsGraph)
 	request, run := ` where id = '`+factsRequest+`'`, ` where id = '`+factsRun+`'`
+	cardOf := func(author, login string) string {
+		return `update graph_nodes set made_by = '` + author + `'` + request + `;
+			update going_requests set author = '` + author + `', card_person = '` + model.CanonicalLogin(login) + `'` + request
+	}
 	for _, test := range []struct{ name, write, want string }{
 		{"every row equal to the graph", `select 1`, ``},
 		{"a short answer without a node", `delete from graph_nodes` + request, `short answer ` + factsRequest + ` has no node`},
@@ -296,6 +306,9 @@ func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 		{"other words", `update going_requests set words = 'when'` + request, `short answer ` + factsRequest + ` differs from the graph: words`},
 		{"another time and end", `update going_requests set created_at = now(), ends_at = now()` + request, `short answer ` + factsRequest + ` differs from the graph: created_at, ends_at`},
 		{"a short answer from before the card had a person", `update going_requests set card_person = null` + request, ``},
+		{"an owner with white space around the login", cardOf(`{"id":"s1","kind":"session","owner":"\t\u000b\f Alice@Example.com\r\n"}`, "\t\v\f Alice@Example.com\r\n"), ``},
+		{"a person with white space around the login", cardOf(`{"id":"\tAlice@Example.com\n","kind":"user"}`, "\tAlice@Example.com\n"), ``},
+		{"a login with a letter outside ASCII", cardOf(`{"id":"\u00c9lodie@Example.com","kind":"user"}`, "Élodie@Example.com"), ``},
 		{"another person of the card", `update going_requests set card_person = 'session:s1'` + request, `short answer ` + factsRequest + ` differs from the graph: card_person`},
 		{"another part", `update going_events set data = '{"text":"no"}'`, `part 1 of short answer ` + factsRequest + ` differs from the graph`},
 		{"a part that the graph lacks", `insert into going_events (request_id, sequence, name, data) values ('` + factsRequest + `', 2, 'end', '{}')`, `part 2 of short answer ` + factsRequest + ` differs from the graph`},
@@ -310,27 +323,93 @@ func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 			database := openMigratedTestStore(t, before)
 			seedCommandBar(t, database)
 			execFixture(t, t.Context(), database, "change one side", test.write)
-			stored := commandBarOf(t, database)
-			err := database.migrate(t.Context(), migrationsThrough(t, commandBarFollowsGraph))
-			if after := commandBarOf(t, database); after != stored {
-				t.Errorf("the migration left\n%s\nwant\n%s", after, stored)
+			if err := database.migrate(t.Context(), migrationsThrough(t, commandBarFollowsGraph)); err != nil {
+				t.Fatalf("the guards were refused: %v", err)
 			}
-			triggers := readNames(t, database.Pool, `select tgname::text from pg_trigger where tgname in ('item_fill', 'item_guard_insert', 'interaction_guard_insert') group by 1 order by 1`)
+			if err := commitOf(t.Context(), database, factsOlderServerWrites+runNodeSQL(factsNewRun, factsNewRun)); err != nil {
+				t.Fatalf("the older server's write beside the guards was refused: %v", err)
+			}
+			stored := commandBarOf(t, database)
+			err := database.migrate(t.Context(), migrationsThrough(t, commandBarCompared))
+			if after := commandBarOf(t, database); after != stored {
+				t.Errorf("the comparison left\n%s\nwant\n%s", after, stored)
+			}
 			if test.want == "" {
 				if err != nil {
-					t.Fatalf("the migration stopped: %v", err)
-				}
-				if want := []string{"interaction_guard_insert", "item_fill", "item_guard_insert"}; !slices.Equal(triggers, want) {
-					t.Errorf("the migration left the triggers %q, want %q", triggers, want)
+					t.Fatalf("the comparison stopped: %v", err)
 				}
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), "command_bar_follows_graph: "+test.want) {
-				t.Errorf("the migration answered %v, want it to stop and list %q", err, test.want)
-			}
-			if len(triggers) != 0 {
-				t.Errorf("the stopped migration left %q", triggers)
+			if want := "command_bar_follows_graph: " + test.want + " (SQLSTATE"; err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("the comparison answered %v, want it to stop and list %q alone", err, test.want)
 			}
 		})
+	}
+}
+
+func TestOneSourceFactsAreComparedBesideWrites(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, migrationBefore(t, commandBarFollowsGraph))
+	seedCommandBar(t, database)
+	if err := database.migrate(t.Context(), migrationsThrough(t, commandBarFollowsGraph)); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
+	var backend int32
+	if err := holder.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&backend); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(t.Context(), `lock table going_events in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	compared := make(chan error, 1)
+	go func() {
+		compared <- database.migrate(context.WithoutCancel(t.Context()), migrationsThrough(t, commandBarCompared))
+	}()
+	testwait.Until(t, "the comparison to wait for going_events", func() (struct{}, bool) {
+		select {
+		case err := <-compared:
+			t.Fatalf("the comparison ended while going_events was held: %v", err)
+		default:
+		}
+		var waiting bool
+		if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, backend).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return struct{}{}, waiting
+	})
+	var held []string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(distinct lock.relation::regclass || ' ' || lock.mode), '{}')
+		from pg_locks lock join pg_class class on class.oid = lock.relation
+		where $1 = any(pg_blocking_pids(lock.pid)) and lock.granted and class.relkind in ('r', 'v')
+		  and class.relnamespace = 'public'::regnamespace and lock.mode <> 'AccessShareLock'`, backend).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if len(held) != 0 {
+		t.Errorf("the comparison holds %q, want the locks of a read alone", held)
+	}
+	var written, waiting bool
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local lock_timeout = '1s';`+factsOlderServerWrites+runNodeSQL(factsNewRun, factsNewRun)); err != nil {
+			return err
+		}
+		written = true
+		return tx.QueryRow(t.Context(), `select exists (select from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))`, backend).Scan(&waiting)
+	}); err != nil {
+		t.Fatalf("a write beside the comparison (written %t): %v", written, err)
+	}
+	if !waiting {
+		t.Error("the comparison no longer waited when the write was made, so this shows nothing")
+	}
+	if err := holder.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-compared; err != nil {
+		t.Fatalf("the comparison beside a write: %v", err)
 	}
 }

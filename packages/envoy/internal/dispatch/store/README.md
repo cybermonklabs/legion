@@ -806,16 +806,17 @@ Three parts of the database keep such a column, and all three call the first:
   It locks the row and reads the graph in the next statement, so of two transactions that each change one side, the second to commit sees what the first left.
   On the two tables of the graph the condition stands in the trigger's `when`, because every save writes them, and PostgreSQL calls and queues nothing where it is false.
 
-To add such a column, in one migration:
+To add such a column, in two migrations:
 
 1. Add it to the result columns of the derivation, to the assignments of the fill, and to the comparison and the message of the guard.
 
-2. Add it to the `when` of each trigger whose table can change the value.
+2. Add to the `when` of each update trigger every column that the derivation reads, also one that only picks the fact that counts, such as `seq`.
 
-3. End the file with a comparison of every row with the graph that stops the migration and lists each row that differs.
+3. Take the locks of the tables that get a trigger in one statement with `nowait`, in a mode that lets reads go on.
+
+4. Compare every row with the graph in the second file, in one statement and with no lock that stops a write: the guard judges each write from the commit of the first file on.
+   The file stops at a row that differs and lists each one.
    Repair nothing there: a row that differs is a defect of a writer.
-
-4. Take the locks of all these tables in one statement with `nowait`, in a mode that lets reads go on.
 
 5. State the column as `derived` in `statedColumns`, and let the server write null for it after the node.
 

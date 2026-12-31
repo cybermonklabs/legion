@@ -6,6 +6,7 @@ package facts
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -18,11 +19,14 @@ type Database interface {
 }
 
 // Exec runs a statement that adds or changes rows of the command bar, and makes the graph say what
-// the rows say then.
+// the rows say then. It fails the test where the statement changes no row.
 func Exec(t testing.TB, database Database, statement string, args ...any) {
 	t.Helper()
 	write(t, database, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), statement, args...)
+		changed, err := tx.Exec(t.Context(), statement, args...)
+		if err == nil && changed.RowsAffected() == 0 {
+			return errors.New("the statement changed no row")
+		}
 		return err
 	})
 }
