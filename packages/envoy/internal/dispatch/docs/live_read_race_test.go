@@ -252,6 +252,41 @@ func firstBlockID(t *testing.T, service *Service, artifactID string) string {
 
 var typists sync.Map
 
+func registerTypist(service *Service, artifactID string) func() bool {
+	room := struct {
+		service    *Service
+		artifactID string
+	}{service: service, artifactID: artifactID}
+	value, _ := typists.LoadOrStore(room, new(atomic.Int64))
+	typing := value.(*atomic.Int64)
+	typing.Add(1)
+	return func() bool {
+		if typing.Add(-1) > 0 {
+			return false
+		}
+		typists.Delete(room)
+		return true
+	}
+}
+
+func TestEachServiceDrainsItsOwnTypingPeers(t *testing.T) {
+	t.Parallel()
+	first, second := new(Service), new(Service)
+	const document = "cloned document"
+	stopFirst := registerTypist(first, document)
+	stopSecond := registerTypist(first, document)
+	stopOtherService := registerTypist(second, document)
+	if stopFirst() {
+		t.Error("the first service started draining while one of its peers was still typing")
+	}
+	if !stopSecond() {
+		t.Error("the first service did not drain after its last peer stopped")
+	}
+	if !stopOtherService() {
+		t.Error("the second service did not drain after its last peer stopped")
+	}
+}
+
 func typeIntoDocument(t *testing.T, service *Service, serverURL, artifactID string) crdt.ClientID {
 	t.Helper()
 	return runPeerRounds(t, service, serverURL, artifactID, "update", func(fragment *crdt.YXmlFragment) []func(*crdt.Transaction) {
@@ -285,9 +320,7 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 	first, ended := make(chan struct{}), make(chan struct{})
 	var wrote sync.Once
 	var done sync.WaitGroup
-	value, _ := typists.LoadOrStore(artifactID, new(atomic.Int64))
-	typing := value.(*atomic.Int64)
-	typing.Add(1)
+	stoppedTyping := registerTypist(service, artifactID)
 	done.Go(func() {
 		defer close(ended)
 		for {
@@ -315,10 +348,9 @@ func runPeerRounds(t *testing.T, service *Service, serverURL, artifactID string,
 		close(stopped)
 		done.Wait()
 		awaitPeerApplied(t, service, artifactID, peer)
-		if typing.Add(-1) > 0 {
+		if !stoppedTyping() {
 			return
 		}
-		typists.Delete(artifactID)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {

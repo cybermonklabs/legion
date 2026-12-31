@@ -739,9 +739,7 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 	fragment := peer.Doc.GetXmlFragment(fragmentName)
 	stopped := make(chan struct{})
 	var done sync.WaitGroup
-	value, _ := typists.LoadOrStore(artifactID, new(atomic.Int64))
-	typing := value.(*atomic.Int64)
-	typing.Add(1)
+	stoppedTyping := registerTypist(service, artifactID)
 	done.Go(func() {
 		for {
 			var paragraph *crdt.YXmlElement
@@ -792,10 +790,9 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 		close(stopped)
 		done.Wait()
 		awaitPeerApplied(t, service, artifactID, peer)
-		if typing.Add(-1) > 0 {
+		if !stoppedTyping() {
 			return
 		}
-		typists.Delete(artifactID)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := service.waitForPendingUpdates(ctx, artifactID); err != nil {
