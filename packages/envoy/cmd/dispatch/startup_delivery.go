@@ -36,10 +36,12 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopIntakesOnExit(cancel, waitIntakes)
 		}
 	}()
+	outcomes := delivery.NewEventOutcomes(state.met)
 	var reconcile *delivery.Reconcile
 	if runner.allows(jobDeliveryReconcile) {
 		reconcile = delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
-			RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit)
+			RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords).ServesBuild(buildCommit).
+			ImportPushes(appCtx.Architecture()).CountOutcomes(outcomes).ReadWithoutApp(intakeGitHub)
 		reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 		slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 		if boot.ReconcileAtStart {
@@ -59,6 +61,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		if repair != nil {
 			reconcile.WithCIRepair(repair)
 		}
+		reconcile.RetireJobConsumer(state.natsClient)
 		runner.startJob(jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
 	}
 	runner.startJob(jobDeployFanOut, func() {
@@ -83,6 +86,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				WindowCI:     state.windowRecords,
 				Cancels:      boot.MergeGroupCancels,
 				Projections:  projections,
+				Outcomes:     outcomes,
 			}, append(testHookIntakeOptions(boot), takeDeadline, delivery.WithIntakeRepository(boot.ResultsGitHubRepository))...)
 			if err != nil {
 				slog.Error("dispatch delivery: connect NATS", "error", err)
@@ -130,7 +134,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopCIIntake()
 		}
 	} else if runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake) {
-		slog.Info("dispatch: no NATS client — the delivery intakes, the Legion state intake and the CI intake are idle; the delivery reconcile alone still runs")
+		slog.Info("dispatch: no NATS client — the delivery intake, the Legion state intake and the CI intake are idle; the delivery reconcile alone still runs")
 	}
 	state.reconcile = reconcile
 	state.waitIntakes = waitIntakes
