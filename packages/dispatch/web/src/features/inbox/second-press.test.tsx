@@ -27,7 +27,7 @@ function Card({
     sent.push(askId);
     landing.set(askId, submitGuard.release);
   };
-  const answer = () => held || submitGuard.guard(send);
+  const answer = () => held || submitGuard.guard("answer", send);
   return (
     <>
       <button
@@ -40,12 +40,12 @@ function Card({
         Answer {askId}
       </button>
       <button
-        onClick={() => submitGuard.retryLast({ retry: send, variables: askId })}
+        onClick={() => submitGuard.retryLast("answer", { retry: send, variables: askId })}
         type="button"
       >
         Retry {askId}
       </button>
-      <button onClick={() => submitGuard.press(send)} type="button">
+      <button onClick={() => submitGuard.press("answer", send)} type="button">
         Retry kept {askId}
       </button>
       <button onClick={submitGuard.cancelled} type="button">
@@ -478,7 +478,7 @@ function rowsPlace(first: readonly string[]) {
     const { cancel, press: retry } = useItemPress(id);
     return (
       <>
-        <button onClick={() => retry(() => sent.push(id))} type="button">
+        <button onClick={() => retry("retry", () => sent.push(id))} type="button">
           Retry {id}
         </button>
         <button onClick={() => cancel(() => sent.push(`-${id}`))} type="button">

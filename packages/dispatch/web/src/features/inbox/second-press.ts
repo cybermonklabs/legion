@@ -1,12 +1,18 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, useRef } from "react";
 
-import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
+import {
+  type RetryableMutation,
+  type SubmitGuard,
+  useSubmitGuard,
+} from "../../hooks/useSubmitGuard";
 import { MODIFIER_KEYS } from "../shell/keymap";
 
 const SECOND_PRESS_MS = 1_000;
 const SAME_SPOT_PX = 24;
 const SAME_TOUCH_PX = 100;
+
+type PressAction = "answer" | "approve" | "ask back" | "decline" | "reply" | "retry";
 
 type Act =
   | { readonly ctrl: boolean; readonly key: string }
@@ -24,7 +30,12 @@ interface Seen {
 interface Presses {
   run?: Run;
   sent?:
-    | { readonly item: string; left?: Act | undefined; readonly repeats: boolean; at: number }
+    | {
+        readonly action?: PressAction | undefined;
+        at: number;
+        readonly item: string;
+        left?: Act | undefined;
+      }
     | undefined;
 }
 
@@ -94,15 +105,15 @@ function useItemPresses(item: string, held = false) {
   const press = useMemo(() => {
     const presses = pressesIn(queryClient);
     const pressedSince = (mark: Act | undefined): boolean =>
-      presses.run !== undefined && presses.run.acts[0] !== mark;
-    const start = (repeats: boolean): void => {
+      presses.run !== undefined && presses.run.acts[0] !== mark && presses.run.acts.length > 1;
+    const start = (action?: PressAction): void => {
       const { run } = presses;
       if (run !== undefined) run.acts = [run.acts[0]];
-      presses.sent = { at: performance.now(), item, repeats };
+      presses.sent = { action, at: performance.now(), item };
     };
-    const isSecond = (repeats: boolean): boolean => {
+    const isSecond = (action?: PressAction): boolean => {
       const { run, sent } = presses;
-      if (repeats && sent?.repeats === true && sent.item === item) return false;
+      if (action !== undefined && sent?.action === action && sent.item === item) return false;
       const now = performance.now();
       const since = [came.current, freed.current];
       if (
@@ -116,7 +127,7 @@ function useItemPresses(item: string, held = false) {
       const { run, sent } = presses;
       const at = performance.now();
       if (sent?.item === item && mark !== undefined && pressedSince(mark)) {
-        presses.sent = { at, item, repeats: false };
+        presses.sent = { at, item };
       }
       return { at, by: run };
     };
@@ -127,34 +138,34 @@ function useItemPresses(item: string, held = false) {
         if (sent?.item === item) sent.left = undefined;
       },
       cancel: (fn: () => void) => {
-        if (isSecond(false)) return;
-        start(false);
+        if (isSecond()) return;
+        start();
         fn();
       },
-      cancelled: () => start(false),
+      cancelled: () => start(),
       freed: () => {
         freed.current = seen(heldFrom.current);
       },
       held: () => {
         heldFrom.current = presses.run?.acts[0];
       },
-      isSecond: () => isSecond(true),
+      isSecond: (action: PressAction) => isSecond(action),
       leave: () => {
         const { run, sent } = presses;
         if (sent?.item !== item) return;
         sent.at = performance.now();
         sent.left = run?.acts[0];
       },
-      press: (fn: () => void) => {
-        if (isSecond(true)) return;
-        start(true);
+      press: (action: PressAction, fn: () => void) => {
+        if (isSecond(action)) return;
+        start(action);
         fn();
       },
       restart: () => {
         if (presses.sent?.item === item) presses.sent.at = performance.now();
       },
-      send: (fn: () => void) => {
-        start(true);
+      send: (action: PressAction, fn: () => void) => {
+        start(action);
         fn();
       },
     };
@@ -174,23 +185,26 @@ function useItemPresses(item: string, held = false) {
 
 interface ItemPress {
   readonly cancel: (fn: () => void) => void;
-  readonly press: (fn: () => void) => void;
+  readonly press: (action: PressAction, fn: () => void) => void;
 }
 
 export function useItemPress(item: string): ItemPress {
   return useItemPresses(item);
 }
 
-export interface AskSubmitGuard extends SubmitGuard {
+export interface AskSubmitGuard extends Omit<SubmitGuard, "guard" | "retryLast"> {
   cancelled: () => void;
-  press: (fn: () => void) => void;
+  guard: (action: PressAction, fn: () => void) => boolean;
+  press: (action: PressAction, fn: () => void) => void;
+  retryLast: (action: PressAction, mutation: RetryableMutation) => boolean;
 }
 
 export function useAskSubmitGuard(askId: string, held = false): AskSubmitGuard {
   const submitGuard = useSubmitGuard();
   const press = useItemPresses(askId, held);
   return useMemo(() => {
-    const guard = (fn: () => void) => !press.isSecond() && submitGuard.guard(() => press.send(fn));
+    const guard = (action: PressAction, fn: () => void) =>
+      !press.isSecond(action) && submitGuard.guard(() => press.send(action, fn));
     return {
       guard,
       held: submitGuard.held,
@@ -200,7 +214,7 @@ export function useAskSubmitGuard(askId: string, held = false): AskSubmitGuard {
       },
       press: press.press,
       cancelled: press.cancelled,
-      retryLast: ({ retry, variables }) => variables !== undefined && guard(retry),
+      retryLast: (action, { retry, variables }) => variables !== undefined && guard(action, retry),
     };
   }, [press, submitGuard]);
 }

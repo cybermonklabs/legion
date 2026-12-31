@@ -352,7 +352,7 @@ export function ApprovalRequestReview({
           held={held || reading}
           look="card"
           onPress={() =>
-            submitGuard.guard(() => {
+            submitGuard.guard("approve", () => {
               setKeptRefusal(null);
               setFormRefusal(formRefusalKey, undefined);
               const button = approveButton.current;
@@ -393,7 +393,7 @@ export function ApprovalRequestReview({
         <div className="basis-full min-w-0">
           <QueryError
             message={ownStop}
-            onRetry={() => submitGuard.retryLast(approve)}
+            onRetry={() => submitGuard.retryLast("approve", approve)}
             retrying={pending}
           />
         </div>
@@ -412,7 +412,7 @@ export function ApprovalRequestReview({
             if (kept === undefined) return;
             const button = approveButton.current;
             const notice = keptNotice.current;
-            submitGuard.press(() => {
+            submitGuard.press("approve", () => {
               pressOn(
                 refusalSurface,
                 versions,

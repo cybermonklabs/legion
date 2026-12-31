@@ -1037,7 +1037,9 @@ export function AskBody({
       {answerFailure !== null ? (
         <QueryError
           message={answerFailure.message}
-          onRetry={answerFailure.retryable ? () => submitGuard.retryLast(mutation) : undefined}
+          onRetry={
+            answerFailure.retryable ? () => submitGuard.retryLast("answer", mutation) : undefined
+          }
           retrying={answerOut}
         />
       ) : keptAnswer === undefined ? null : (
@@ -1061,7 +1063,7 @@ export function AskBody({
       ) : (
         <QueryError
           message={clarificationFailure(clarification)}
-          onRetry={() => submitGuard.retryLast(clarification)}
+          onRetry={() => submitGuard.retryLast("ask back", clarification)}
           retrying={questionBackOut}
         />
       )}
