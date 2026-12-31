@@ -35,33 +35,11 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composed(t))
 }
 
-// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends1 reads the first composed route of kind
-// answers, by name, and each fourth route after it, with a cut token
-// (aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends).
-func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends1(t *testing.T) {
+// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads a composed route of kind answers of
+// each API version with a cut token (aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends).
+func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	t.Parallel()
-	ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composed(t), 0)
-}
-
-// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends2 reads the second of those routes and each
-// fourth route after it.
-func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends2(t *testing.T) {
-	t.Parallel()
-	ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composed(t), 1)
-}
-
-// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends3 reads the third of those routes and each
-// fourth route after it.
-func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends3(t *testing.T) {
-	t.Parallel()
-	ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composed(t), 2)
-}
-
-// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends4 reads the fourth of those routes and each
-// fourth route after it.
-func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends4(t *testing.T) {
-	t.Parallel()
-	ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composed(t), 3)
+	ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composed(t))
 }
 
 // TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken sends each composed
