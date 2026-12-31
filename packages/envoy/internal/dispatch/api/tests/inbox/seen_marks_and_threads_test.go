@@ -699,16 +699,17 @@ func TestMarksAnswerAHiddenTargetAsAMissingOneAndWriteNothing(t *testing.T) {
 }
 
 // TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget marks one target of each kind under a key,
-// alone and in a list, as a member of the private project, whose repeat gets the first answer, a refusal too. Once
-// they are off the list, the repeat gets what a repeated mark of a missing target gets, and no row of theirs changes.
-// An agent's reply that a mark names is a target too.
+// alone and in a list, as a member of the private project, whose repeat gets the first answer, a refusal too, unless
+// the target was deleted since. Once they are off the list, the repeat gets what a repeated mark of a missing target
+// gets, and no row of theirs changes. An agent's reply that a mark names is a target too, and a list can be refused for
+// an item beside the target.
 // Their token marks an agent, and gets nothing that the person themselves wrote.
 func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
 	targets, reply := rig.markTargets(t), rig.replyTo(t, rig.direct(t, countsPrivateProject))
 	public, stale := rig.issue(t, countsPublicProject), rig.issue(t, countsPrivateProject)
-	deleted, deletedLater := rig.document(t, countsPrivateProject), rig.document(t, countsPrivateProject)
+	deleted, deletedLater := testserver.CreateIssueDocument(t, rig.handler, stale, "Plan", "# Plan\n\nStep one.\n").ID, testserver.CreateIssueDocument(t, rig.handler, stale, "Notes", "# Notes\n\nStep one.\n").ID
 	remove := func(document string) {
 		t.Helper()
 		if answer := apitest.DispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/artifacts/"+document, nil, "alice"); answer.Code/100 != 2 {
@@ -741,6 +742,7 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 		target          seenMarkTarget
 		send            func(path string, body map[string]any, key string) *httptest.ResponseRecorder
 		many, reply     bool
+		beside          map[string]any
 		status, missing int
 		key, missingKey string
 		first           *httptest.ResponseRecorder
@@ -751,8 +753,11 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 			id, mark = seenSessions[countsPrivateProject], map[string]any{"read_replies": []string{id}}
 		}
 		if asked.many {
-			return asked.send("/api/v2/me/marks", map[string]any{"items": []map[string]any{
-				seenMark("issue", public, map[string]any{"pinned": true}), seenMark(asked.target.kind, id, mark)}}, key)
+			items := []map[string]any{seenMark("issue", public, map[string]any{"pinned": true}), seenMark(asked.target.kind, id, mark)}
+			if asked.beside != nil {
+				items = append(items, asked.beside)
+			}
+			return asked.send("/api/v2/me/marks", map[string]any{"items": items}, key)
 		}
 		return asked.send("/api/v2/me/marks/"+asked.target.kind+"/"+id, mark, key)
 	}
@@ -772,6 +777,13 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 				send: asPerson, many: many, status: http.StatusConflict, missing: http.StatusNotFound})
 		own = append(own, &write{name: "the person's mark of an agent", target: session, send: asPerson, many: many, status: http.StatusOK, missing: http.StatusOK})
 	}
+	for name, target := range targets {
+		writes = append(writes,
+			&write{name: "the person's mark of a " + name + " beside a missing issue", target: target, send: asPerson, many: true,
+				beside: seenMark("issue", countsPublicProject+"-9998", map[string]any{"pinned": true}), status: http.StatusNotFound, missing: http.StatusNotFound},
+			&write{name: "the person's mark of a " + name + " beside an unknown reply", target: target, send: asPerson, many: true,
+				beside: seenMark("agent", seenSessions[countsPublicProject], map[string]any{"read_replies": []string{uuid.NewString()}}), status: http.StatusBadRequest, missing: http.StatusNotFound})
+	}
 	for _, asked := range slices.Concat(writes, own) {
 		if asked.many {
 			asked.name += " in a list"
@@ -785,6 +797,14 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 		}
 	}
 	remove(deletedLater)
+	for _, asked := range writes {
+		if asked.target.hidden != deletedLater {
+			continue
+		}
+		if asked.first = sendTo(asked, deletedLater, uuid.NewString()); asked.first.Code != http.StatusGone {
+			t.Fatalf("%s, now deleted: %d %s, want 410", asked.name, asked.first.Code, asked.first.Body.String())
+		}
+	}
 	filter, filterKey := map[string]any{"filter": map[string]any{}, "set": map[string]any{"dismissed": false}}, uuid.NewString()
 	narrowed := asPerson("/api/v2/me/marks", filter, filterKey)
 	if narrowed.Code != http.StatusOK {
