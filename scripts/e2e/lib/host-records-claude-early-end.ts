@@ -5206,10 +5206,14 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
     const start = (): Json | undefined => starts().at(-1);
     await orRefuse(`Claude Code named no session after ${command}`, () => start() !== undefined);
     const firstNamedAt = Date.now();
+    let againAt = null as number | null;
     if (HOOK_AGAIN === "1" && name === "a-resume") {
       // The hook still runs and the person sees nothing, so they type the same command once more.
+      await Bun.sleep(500);
+      await host.press("-l", command);
       await Bun.sleep(1_000);
-      await host.prompt(command);
+      againAt = Date.now();
+      await host.press("Enter");
       if (!(await soon(() => starts().length > 1, SLOW_SECONDS * 2_000 + 30_000))) {
         await host.capture("typed-again");
         throw new Refusal(`Claude Code did not open the session a second time: ${JSON.stringify(starts())}`);
@@ -5312,7 +5316,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       session,
       source: start()!.source,
       namedAfterMs: namedAt - typedAt,
-      againAfterMs: starts().length > 1 ? namedAt - firstNamedAt : null,
+      again: againAt === null ? null : { typedAfterMs: againAt - firstNamedAt, startedAfterMs: namedAt - firstNamedAt, firstHookEndedAfterMs: hookEnds()[endsBefore] === undefined ? null : hookEnds()[endsBefore]! - firstNamedAt },
       hookEndedAfterMs: hookEnds()
         .slice(endsBefore)
         .map((at) => at - namedAt),
@@ -5381,6 +5385,12 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       assert(readAfterMs !== null && rows.second > 0 && shown.second, `A message to the second terminal's session never shows there (${which}): ${said}`);
       assert(most.itself <= 1 && most.quotes <= 1, `The agent has the second terminal's message twice (${which}): ${said}`);
       assert(isDone, `The second terminal's message shows and is never settled (${which}): ${said}`);
+    }
+    if (change.again !== null) {
+      const { typedAfterMs, firstHookEndedAfterMs } = change.again;
+      const ends = events.filter(({ hook_event_name }) => hook_event_name === "SessionEnd").map(({ session_id }) => session_id);
+      if (firstHookEndedAfterMs === null || typedAfterMs > firstHookEndedAfterMs) throw new Refusal(`The command was typed again only after the hook had ended: ${said}`);
+      if (ends.length !== 2 || ends[1] !== session) throw new Refusal(`The second command did not leave the session that the first one had opened: ${said}`);
     }
     if (SLOW_SECONDS > 0 && !change.hookEndedAfterMs.some((after) => after > (SLOW_SECONDS - 2) * 1_000)) throw new Refusal(`The hook did not run for long after the change: ${said}`);
     if (name === "a-resume" && beside !== null && !sockets.some(({ listens }) => listens.some((each) => !socketsBefore.includes(each))))
