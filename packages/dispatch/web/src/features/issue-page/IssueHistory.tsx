@@ -134,6 +134,7 @@ export function IssueHistory({
           : { before: pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE }
       ),
     getNextPageParam: (page) => (page.length >= PAGE ? page.at(-1)?.seq : undefined),
+    meta: { discardOnAccessRefusal: true },
     structuralSharing: (current, incoming) =>
       replaceEqualDeep(
         current,

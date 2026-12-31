@@ -110,6 +110,16 @@ function dedupeRefreshTargets(targets: readonly RefreshTarget[]): RefreshTarget[
   });
 }
 
+function forgetUndrawnReads(queryClient: QueryClient, targets: readonly RefreshTarget[]): void {
+  for (const { matchesKey, queryKey } of targets) {
+    queryClient.removeQueries({
+      predicate: (query) =>
+        query.getObserversCount() === 0 && matchesKey?.(query.queryKey) !== false,
+      queryKey,
+    });
+  }
+}
+
 function eventPosition(id: string): bigint | null {
   return /^\d+$/.test(id) ? BigInt(id) : null;
 }
@@ -185,7 +195,6 @@ export function useEventFeed({
 
     const stop = live.subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
-      // The events missed in a gap may include a loss of access.
       onGap: () => refreshQueries(queryClient, accessSensitiveReads),
       onStart: (since, afterGap, replayComplete) => {
         const resumed = cursor !== null;
@@ -195,6 +204,7 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
+          forgetUndrawnReads(queryClient, accessSensitiveReads);
           refreshQueries(queryClient, accessSensitiveReads);
           refreshEverything();
         }

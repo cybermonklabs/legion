@@ -420,6 +420,7 @@ export const handoffsQuery = (key: string) =>
   queryOptions({
     queryKey: ["handoffs", key],
     queryFn: () => api.listHandoffs(key),
+    meta: { discardOnAccessRefusal: true },
   });
 
 export const handoffQuery = (id: string) =>

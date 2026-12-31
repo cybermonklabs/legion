@@ -37,7 +37,7 @@ import {
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
-import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { installFakeLiveSockets, RESTART_RECONNECT_MS } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { requestsNaming, titleLookupsStarted } from "../../__tests__/requests-naming";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -47,7 +47,7 @@ import { type EventPages, useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
-import { handoffsQuery } from "../../api/queries";
+import { handoffsQuery, issueStepsQuery } from "../../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import type {
@@ -3565,6 +3565,76 @@ describe("the history is the issue's one timeline", () => {
       }
     });
   });
+
+  test.each([
+    ["complete", true],
+    ["not complete", false],
+  ])(
+    "a lost live connection whose replay is %s keeps the history through reads with no answer, and a refusal clears its events, handoffs and steps",
+    async (_said, complete) => {
+      await onFakeClock(async () => {
+        setSystemTime(NOON);
+        let failure: ApiError | undefined;
+        const answered = async <T,>(rows: T): Promise<T> => {
+          if (failure !== undefined) throw failure;
+          return rows;
+        };
+        const reads = [HISTORY_LOG, handoffsQuery(KEY).queryKey, issueStepsQuery(KEY).queryKey];
+        handoffsRead().mockImplementation(() => answered([listedHandoff("kept", 20)]));
+        stepsRead().mockImplementation(() => answered(stepsOf([])));
+        const { restore: restoreReads } = stubHistoryReads((_key, options) =>
+          answered(options?.after === undefined ? [claim(2), claim(1)] : [])
+        );
+        const sockets = installFakeLiveSockets();
+        const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue({ bodies: [], left: [] });
+        let drawn: DrawnHistory | undefined;
+        try {
+          drawn = drawHistory(undefined, { eventFeed: true });
+          const { queryClient } = drawn;
+          const held = () => reads.map((key) => queryClient.getQueryData(key) !== undefined);
+          const start = (replay_complete: boolean) =>
+            act(() => {
+              const socket = sockets.latest();
+              socket.open();
+              const { sub } = socket.subscribed("events");
+              socket.receive({ replay_complete, since: "2", sub, type: "events_start" });
+            });
+          const loseAndReturn = async () => {
+            act(() => sockets.latest().restart());
+            await tick(RESTART_RECONNECT_MS);
+            start(complete);
+            await tick(MIN_REFETCH_INTERVAL_MS * 2, 100);
+          };
+          await tick(25, 5);
+          start(true);
+          const before = drawnIds();
+          expect(before).toEqual(expect.arrayContaining(["event:1", "event:2"]));
+          expect(held()).toEqual([true, true, true]);
+
+          failure = new ApiError(503, { code: "UNAVAILABLE" });
+          const asked = handoffsRead().mock.calls.length;
+          await loseAndReturn();
+          expect(handoffsRead().mock.calls.length).toBeGreaterThan(asked);
+          expect(drawnIds()).toEqual(before);
+          expect(held()).toEqual([true, true, true]);
+
+          failure = new ApiError(404, { code: "ISSUE_NOT_FOUND" });
+          await loseAndReturn();
+          expect(held()).toEqual([false, false, false]);
+          expect(drawnIds()).toEqual([]);
+        } finally {
+          if (drawn !== undefined) {
+            drawn.unmount();
+            liveSocketFor(drawn.queryClient).close();
+            drawn.queryClient.clear();
+          }
+          sockets.restore();
+          bodies.mockRestore();
+          restoreReads();
+        }
+      });
+    }
+  );
 
   test("T3: runs that did not read: the failure line with Retry, and every other entry stays", async () => {
     await onFakeClock(async () => {

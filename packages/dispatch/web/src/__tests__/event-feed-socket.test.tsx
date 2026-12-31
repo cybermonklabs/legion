@@ -3,7 +3,9 @@ import {
   focusManager,
   QueryClient,
   QueryClientProvider,
+  type QueryKey,
   QueryObserver,
+  useQueries,
   useQuery,
 } from "@tanstack/react-query";
 import {
@@ -16,7 +18,7 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { api } from "../api/client";
+import { ApiError, api } from "../api/client";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { legionIssueQuery } from "../api/legion-issue";
 import { liveSocketFor } from "../api/live-socket";
@@ -1210,6 +1212,75 @@ test("a resume whose replay Dispatch says is complete refreshes nothing, and one
   } finally {
     hook.unmount();
     wholeCache.restore();
+    realClock();
+  }
+});
+
+test("a gap with a complete replay forgets no read, one that is not complete forgets those that nothing draws, and a change of access all that hold what it may hide", async () => {
+  jest.useFakeTimers();
+  const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
+  const readsOf = (project: string): readonly QueryKey[] => [
+    ["project-plans", project],
+    ["handoffs", `${project}-1`],
+    ["events", `${project}-1`, "history"],
+    ["issue", `${project}-1`, "steps"],
+  ];
+  const drawn = readsOf("CORE");
+  const undrawn = readsOf("OPS");
+  for (const key of [...drawn, ...undrawn]) {
+    queryClient.setQueryData(key, { pageParams: [null], pages: [[]] });
+  }
+  const held = (keys: readonly QueryKey[]) =>
+    keys.map((key) => queryClient.getQueryData(key) !== undefined);
+  const noAnswer = async () => {
+    throw new ApiError(503, { code: "UNAVAILABLE" });
+  };
+  const hook = renderHook(
+    () => {
+      useEventFeed({ wholeCacheRefreshMs: 100 });
+      useQueries({ queries: drawn.map((queryKey) => ({ queryFn: noAnswer, queryKey })) });
+    },
+    { wrapper: wrapperFor(queryClient) }
+  );
+  const all = [true, true, true, true];
+  const none = [false, false, false, false];
+  const loseAndReturn = async (replayComplete: boolean) => {
+    act(() => sockets.latest().restart());
+    await advance(RESTART_RECONNECT_MS);
+    const { socket, sub } = openFeed("4", replayComplete);
+    return { socket, sub };
+  };
+  try {
+    openFeed("4", true);
+    await loseAndReturn(true);
+    await advance(MIN_REFETCH_INTERVAL_MS * 2);
+    expect([held(drawn), held(undrawn)]).toEqual([all, all]);
+    expect(drawn.map((key) => queryClient.getQueryState(key)?.status)).toEqual(
+      drawn.map(() => "error")
+    );
+
+    const { socket, sub } = await loseAndReturn(false);
+    expect([held(drawn), held(undrawn)]).toEqual([all, none]);
+    await advance(MIN_REFETCH_INTERVAL_MS * 2);
+    expect(held(drawn)).toEqual(all);
+
+    receive(
+      socket,
+      eventFrame(sub, {
+        actor: { id: "alice", kind: "user" },
+        created_at: "2026-09-09T00:00:00Z",
+        id: 5,
+        issue_key: null,
+        notify: false,
+        payload: { change: "person_removed", project: "CORE", visibility: "private" },
+        project: "CORE",
+        seq: 0,
+        type: "project.access_changed",
+      } as DispatchEvent)
+    );
+    expect(held(drawn)).toEqual(none);
+  } finally {
+    hook.unmount();
     realClock();
   }
 });

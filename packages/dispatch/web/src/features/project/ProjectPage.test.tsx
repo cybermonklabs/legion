@@ -28,7 +28,7 @@ import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
-import { accessSensitiveReads } from "../../api/event-refresh";
+import { accessChangeDrops } from "../../api/event-refresh";
 import {
   membersQuery,
   projectAccessQuery,
@@ -421,7 +421,7 @@ test("a change of access while the next page of Finished is read takes the last 
     held.answer = answer.promise;
     await userEvent.setup().click(screen.getByRole("button", { name: "Next page" }));
     expect(screen.getByRole("link", { name: "CORE-1 Import statements" })).toBeInTheDocument();
-    await act(async () => refreshQueries(page.queryClient, accessSensitiveReads));
+    await act(async () => refreshQueries(page.queryClient, accessChangeDrops));
     await waitFor(() =>
       expect(screen.queryByRole("link", { name: /Import statements/u })).not.toBeInTheDocument()
     );

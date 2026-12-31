@@ -1,8 +1,10 @@
 /**
- * @stack real each row lets the later reads of a page, or of the text a comparison shows, get no
- * answer, and reads what the page still draws, where the focus is and what Approve does until a
- * read answers again
+ * @stack real each row restarts the live connection, lets the later reads of a page, or of the text
+ * a comparison shows, get no answer, and reads what the page still draws, where the focus is and
+ * what Approve does until a read answers again
  */
+import type { WebSocketRoute } from "@playwright/test";
+
 import {
   baseUrl,
   createComment,
@@ -12,6 +14,7 @@ import {
   createProjectDocument,
   getArtifact,
   latestVersion,
+  patchIssue,
   renameArtifact,
   requestApproval,
   userHeaders,
@@ -21,6 +24,7 @@ import { expectFocus } from "./held-press";
 import { inboxPane } from "./inbox-pane";
 import { inboxAt, seedOpenPage } from "./inbox-reading-pane";
 import { withIssuePage } from "./issue-page-option";
+import { connect, isLiveSocketUrl } from "./live-socket-watch";
 import { pagePicker, revealPagePicker } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -36,8 +40,22 @@ const session = {
 const MAY_BE_OLD =
   "Could not refresh this document, so it may have a newer version. You can review it once it refreshes.";
 
+async function restartOn(page: Page): Promise<() => Promise<void>> {
+  const open = new Set<WebSocketRoute>();
+  await page.routeWebSocket(isLiveSocketUrl, (route) => {
+    open.add(route);
+    connect(route);
+  });
+  return async () => {
+    const lost = [...open];
+    open.clear();
+    for (const route of lost) await route.close({ code: 1012 });
+  };
+}
+
 async function outageOn(page: Page, reads: (pathname: string) => boolean) {
   let out = false;
+  const restart = await restartOn(page);
   await page.route(
     ({ pathname }) => reads(pathname),
     (route) =>
@@ -49,8 +67,9 @@ async function outageOn(page: Page, reads: (pathname: string) => boolean) {
         : route.fallback()
   );
   return {
-    begin: () => {
+    begin: async () => {
       out = true;
+      await restart();
     },
     end: () => {
       out = false;
@@ -118,7 +137,7 @@ test("the issue page stays drawn, with the focus on the Priority picked, while t
   await picker.focus();
   await page.keyboard.press("Enter");
   await expect(listOf(picker).getByRole("option", { exact: true, name: "P1" })).toBeVisible();
-  reads.begin();
+  await reads.begin();
   await page.keyboard.press("1");
 
   const line = lineOf(page, "this issue");
@@ -142,6 +161,7 @@ test("the conversation tree stays drawn, under the issue's line, while its later
   });
   expect(posted.ok, `a post in the tree: ${await posted.clone().text()}`).toBe(true);
   let answer: 200 | 403 | 503 = 200;
+  const restart = await restartOn(page);
   await page.route(
     ({ pathname }) => pathname === `/api/v2/issues/${issue.key}/tree`,
     (route) =>
@@ -154,6 +174,7 @@ test("the conversation tree stays drawn, under the issue's line, while its later
   await expect(row).toHaveText(/Hang them by the gate\./);
   await row.focus();
   answer = 503;
+  await restart();
   await page.evaluate(() =>
     document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
   );
@@ -190,6 +211,7 @@ test("the replies of a decision's thread stay, under a line with Retry, while th
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     let answer: 200 | 403 | 503 = 200;
+    const restart = await restartOn(page);
     await page.route(
       ({ pathname }) => pathname === `/api/v1/asks/${answeredAskId}`,
       (route) =>
@@ -204,6 +226,7 @@ test("the replies of a decision's thread stay, under a line with Retry, while th
     await expect(reply).toBeVisible();
     await box.focus();
     answer = 503;
+    await restart();
     await createComment(issueKey, { ask_id: answeredAskId, body: "And opens it." }, session);
 
     const line = lineOf(page, "the replies");
@@ -235,6 +258,46 @@ test("the replies of a decision's thread stay, under a line with Retry, while th
   }
 });
 
+// SLOW(>=2s): wait for the reads after a restart to fail with their retries, then for the next one.
+test("a project's finished issues and an issue's history stay drawn while the reads after a restart get no answer", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ force: true, project: "CORE", title: "Hang the lanterns" });
+  await patchIssue(issue.key, { status: "done" });
+  await withIssuePage(page.context(), "alice");
+  const reads = await outageOn(
+    page,
+    (pathname) =>
+      pathname === "/api/v2/projects/CORE/plans" ||
+      pathname === `/api/v1/issues/${issue.key}/events`
+  );
+  await page.goto("/projects/CORE/finished");
+  const finished = page.getByRole("link", { name: /Hang the lanterns/u });
+  await finished.focus();
+  await reads.begin();
+  const line = lineOf(page, "this project");
+  await expect(line).toBeVisible();
+  await expect(finished).toBeVisible();
+  await expectFocus(finished, { message: "the focus stays on the finished issue", timeout: 1000 });
+  reads.end();
+  await line.getByRole("button", { exact: true, name: "Retry" }).click();
+  await expect(line).toHaveCount(0);
+
+  await page.goto(`/issues/${issue.key}`);
+  const moved = page.getByTestId("issue-history").locator("[data-history-entry]");
+  await expect(moved.first()).toBeVisible();
+  const drawn = await moved.count();
+  const refused = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/api/v1/issues/${issue.key}/events` &&
+      response.status() === 503
+  );
+  await reads.begin();
+  await refused;
+  await expect(moved).toHaveCount(drawn);
+});
+
 for (const width of [WINDOW_WIDTH, 390]) {
   // SLOW(>=2s): wait for the read after a live event to fail with its retries, then for the next one.
   test(`at ${width} px a project document stays drawn while its later reads get no answer, and Approve waits for one that does`, async ({
@@ -255,7 +318,7 @@ for (const width of [WINDOW_WIDTH, 390]) {
     );
     await page.goto(`/projects/CORE/documents/${artifact.slug}`);
     await expect(page.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
-    reads.begin();
+    await reads.begin();
     await createNamedVersion(artifact.id, "checked", { login: "alice" });
 
     const line = lineOf(page, "this document");
@@ -290,7 +353,7 @@ test("while a version is compared with the current text and that text's later re
   const compare = page.getByRole("button", { exact: true, name: "Diff vs current" });
   await compare.click();
   await expect(page.getByTestId("change-view")).toContainText("The runbook of the lanterns.");
-  reads.begin();
+  await reads.begin();
   await renameArtifact(artifact.id, { name: "lamps.md" }, session);
 
   const line = lineOf(page, "this comparison");
