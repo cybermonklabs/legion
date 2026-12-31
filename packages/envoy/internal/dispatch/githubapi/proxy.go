@@ -39,10 +39,11 @@ const (
 	SourceGitHub = "github"
 )
 
-var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/[0-9]+|commits/(?<checks>` + commitid.AbbreviatedPattern(7) + `)/check-runs|(?<runs>actions/runs))$`)
+var readable = regexp.MustCompile(`^repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?<reference>pulls|issues)/(?<number>[0-9]+)|commits/(?<checks>` + commitid.AbbreviatedPattern(7) + `)/check-runs|(?<runs>actions/runs))$`)
 
 var (
 	referenceGroup = readable.SubexpIndex("reference")
+	numberGroup    = readable.SubexpIndex("number")
 	checksGroup    = readable.SubexpIndex("checks")
 	runsGroup      = readable.SubexpIndex("runs")
 )
@@ -207,11 +208,16 @@ func (u *undecodable) Unwrap() error { return u.err }
 // share one read of GitHub, by a flight of its own and not by singleflight: an answer that outdates
 // other paths also marks the reads of them that still run as stale, and singleflight shows neither
 // the keys that run nor a call's state.
-func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts) {
-	proxyREST(w, r, client, facts, proxyResponses)
+//
+// What reader hides (nil hides nothing) answers what GitHub answers for a number or a commit that it
+// does not have, or for a repository that it does not know, before the facts or GitHub are asked. So
+// does a pull request or an issue that reader hides by its repository, its number, its title or its
+// branch, as GitHub answers them.
+func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, reader Reader) {
+	proxyREST(w, r, client, facts, reader, proxyResponses)
 }
 
-func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, cache *responseCache) {
+func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, reader Reader, cache *responseCache) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		apirefusal.Write(w, r, apirefusal.V1, apicode.MethodNotAllowed, "the GitHub proxy reads only: use GET")
@@ -228,6 +234,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	read, group := kindOf(match)
 	if _, _, err := reponame.ParseGitHubRepo(name); err != nil || !read.query(r.URL.RawQuery) {
 		refusePath(w, r)
+		return
+	}
+	if reader != nil && answeredHidden(w, r, reader, name, match) {
 		return
 	}
 	target := "/" + path
@@ -287,33 +296,61 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if read.stales != nil {
 		stales = read.stales(owner, repo, group)
 	}
-	key := responseKey{client: client, path: target}
-	if read.sharesSpellings {
-		key.path = "/repos/" + strings.ToLower(name) + strings.TrimPrefix(target, "/repos/"+name)
-	}
-	answer, err := cache.read(r.Context(), key, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
-		body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
-		if err == nil {
-			if limited := githubapp.RateLimit(status, header, body); limited != nil {
-				err = limited
-			}
+	ask := func(target string) (proxyRead, error) {
+		key := responseKey{client: client, path: target}
+		if read.sharesSpellings {
+			key.path = "/repos/" + strings.ToLower(name) + strings.TrimPrefix(target, "/repos/"+name)
 		}
-		if err != nil {
-			var incomplete *githubapp.ResponseReadError
-			if errors.As(err, &incomplete) {
-				return proxyResponse{status: incomplete.Status}, err
+		return cache.read(r.Context(), key, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
+			body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
+			if err == nil {
+				if limited := githubapp.RateLimit(status, header, body); limited != nil {
+					err = limited
+				}
 			}
-			return proxyResponse{}, err
-		}
-		contentType := header.Get("Content-Type")
-		if status == http.StatusOK && read.trim != nil {
-			if body, err = read.trim(body); err != nil {
+			if err != nil {
+				var incomplete *githubapp.ResponseReadError
+				if errors.As(err, &incomplete) {
+					return proxyResponse{status: incomplete.Status}, err
+				}
 				return proxyResponse{}, err
 			}
-			contentType = "application/json"
+			contentType := header.Get("Content-Type")
+			if status == http.StatusOK && read.trim != nil {
+				if body, err = read.trim(body); err != nil {
+					return proxyResponse{}, err
+				}
+				contentType = "application/json"
+			}
+			return proxyResponse{body: body, status: status, contentType: contentType, etag: header.Get("ETag")}, nil
+		})
+	}
+	answer, err := ask(target)
+	if answeredFailure(w, r, target, answer, err) {
+		return
+	}
+	if reader != nil && answer.status == http.StatusOK && match[referenceGroup] != "" {
+		judged := answer
+		if answersPullAsIssue(answer.proxyResponse) {
+			target := "/repos/" + name + "/pulls/" + match[numberGroup]
+			judged, err = ask(target)
+			if answeredFailure(w, r, target, judged, err) {
+				return
+			}
+			if judged.status != http.StatusOK {
+				judged.write(w)
+				return
+			}
 		}
-		return proxyResponse{body: body, status: status, contentType: contentType, etag: header.Get("ETag")}, nil
-	})
+		sight, err := answeredSight(r.Context(), reader, name, judged.proxyResponse)
+		if answeredUnseen(w, r, name, match, sight, err) {
+			return
+		}
+	}
+	answer.write(w)
+}
+
+func answeredFailure(w http.ResponseWriter, r *http.Request, target string, answer proxyRead, err error) bool {
 	if answer.failedStatus != 0 || answer.failedErr != nil {
 		seconds := int64(answer.keptAge / time.Second)
 		w.Header().Set("Age", strconv.FormatInt(seconds, 10))
@@ -325,12 +362,12 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		}
 	} else if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, r, target, limited)
-		return
+		return true
 	}
 	if answer.status/100 == 5 {
 		slog.Warn("dispatch: GitHub proxy read failed", "path", target, "status", answer.status)
 		apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubUpstream, "GitHub answered "+strconv.Itoa(answer.status))
-		return
+		return true
 	}
 	if err != nil {
 		if !accesslog.ClosedByClient(w, err) {
@@ -346,14 +383,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 			message = bad.answer()
 		}
 		apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubUpstream, message)
-		return
+		return true
 	}
-	if answer.contentType != "" {
-		w.Header().Set("Content-Type", answer.contentType)
-	}
-	w.Header().Set(SourceHeader, SourceGitHub)
-	w.WriteHeader(answer.status)
-	_, _ = w.Write(answer.body)
+	return false
 }
 
 func refusePath(w http.ResponseWriter, r *http.Request) {
