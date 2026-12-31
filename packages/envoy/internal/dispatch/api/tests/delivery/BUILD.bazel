@@ -104,6 +104,7 @@ go_test(
         "timed_thread_reads_test.go",
         "undelivered_event_test.go",
         "undelivered_post_test.go",
+        "waits_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/delivery/delivery_test.tsv",  # keep
