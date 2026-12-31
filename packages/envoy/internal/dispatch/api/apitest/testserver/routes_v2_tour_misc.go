@@ -74,7 +74,7 @@ func miscTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Status: http.StatusOK,
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Status: http.StatusOK, Unowned: true,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.Set(t, sidebyside.State{History: &sidebyside.History{Session: apitest.PlannerSessionID, Before: "probe", Frame: json.RawMessage(apitest.AgentHistoryEmptyPage)}})
 				return TourRequest{

@@ -23,8 +23,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -172,12 +174,39 @@ func (p *Pad) Of(body []byte) []byte {
 	return append(long, body[p.At:]...)
 }
 
-// ClockTime is a time a drive read from the recorder's clock to name in a request: the moment Offset
-// from then, which the request names as Text, in Layout.
+// ClockTime is a time by the recorder's clock that a line holds as Text, in Layout: the moment Offset
+// from when the line was recorded. A drive read it from that clock to name in a request, or a row
+// that the line replays stores it as a deadline (DeadlinesOf).
 type ClockTime struct {
 	Text   string        `json:"text"`
 	Offset time.Duration `json:"offset"`
 	Layout string        `json:"layout"`
+}
+
+const storedTime = "2006-01-02T15:04:05.999999-07:00"
+
+// DeadlinesOf is each time ahead of now that rows store. A side replays the rows later, when a short
+// deadline of the recorder's has passed, so the run moves each to lie as far ahead of its own clock.
+func DeadlinesOf(rows []Change, now time.Time) ([]ClockTime, error) {
+	var deadlines []ClockTime
+	seen := map[string]bool{}
+	for _, row := range rows {
+		if row.New == nil {
+			continue
+		}
+		var image map[string]any
+		if err := json.Unmarshal(row.New, &image); err != nil {
+			return nil, fmt.Errorf("read a row of %s: %w", row.Table, err)
+		}
+		for _, column := range slices.Sorted(maps.Keys(image)) {
+			text, _ := image[column].(string)
+			if at, err := time.Parse(storedTime, text); err == nil && at.After(now) && !seen[text] {
+				seen[text] = true
+				deadlines = append(deadlines, ClockTime{Text: text, Offset: at.Sub(now), Layout: storedTime})
+			}
+		}
+	}
+	return deadlines, nil
 }
 
 // Sent is whether the line is a request, and neither a replay nor a state.
