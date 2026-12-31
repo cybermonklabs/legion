@@ -747,22 +747,22 @@
   },
   "GET /api/v1/issues/{key}/asks [one document]": {
     "cold": {
-      "statements": 11,
-      "round_trips": 10
+      "statements": 10,
+      "round_trips": 8
     },
     "warm": {
-      "statements": 11,
-      "round_trips": 5
+      "statements": 10,
+      "round_trips": 4
     }
   },
   "GET /api/v1/issues/{key}/asks [one document] trees": {
     "cold": {
-      "statements": 11,
-      "round_trips": 10
+      "statements": 10,
+      "round_trips": 8
     },
     "warm": {
-      "statements": 11,
-      "round_trips": 5
+      "statements": 10,
+      "round_trips": 4
     }
   },
   "GET /api/v1/issues/{key}/asks [thread page]": {
@@ -2692,6 +2692,26 @@
     }
   },
   "GET /api/v2/issues/{key}/asks": {
+    "cold": {
+      "statements": 12,
+      "round_trips": 8
+    },
+    "warm": {
+      "statements": 12,
+      "round_trips": 4
+    }
+  },
+  "GET /api/v2/issues/{key}/asks [one document]": {
+    "cold": {
+      "statements": 12,
+      "round_trips": 8
+    },
+    "warm": {
+      "statements": 12,
+      "round_trips": 4
+    }
+  },
+  "GET /api/v2/issues/{key}/asks [one document] trees": {
     "cold": {
       "statements": 12,
       "round_trips": 8

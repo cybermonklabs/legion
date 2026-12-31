@@ -438,6 +438,11 @@ func scopedReadInventory() []scopedRead {
 			texts: scopedAskItems, expect: append(slices.Clone(openAsks), "bq2")},
 		{route: "/api/v2/issues/{key}/asks", form: "with threads", kinds: askAndComment,
 			target: issueV2("/asks?include=thread&limit=20"), texts: scopedAskItems, expect: askThreads},
+		{route: "/api/v2/issues/{key}/asks", form: "one document", kinds: ask,
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/issues/" + f.issue + "/asks?limit=200&artifact=" + f.notes
+			},
+			texts: scopedAskItems, expect: scopedNames("aD2", "bn1")},
 		{route: "/api/v2/issues/{key}/ask-threads", form: "with threads", kinds: askAndComment,
 			target: issueV2("/ask-threads?include=thread&limit=20"), texts: scopedAskItems, expect: askThreads},
 		{route: "/api/v2/asks/{id}", form: "an ask on the spec", kinds: ask,

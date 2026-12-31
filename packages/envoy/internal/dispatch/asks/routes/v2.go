@@ -62,6 +62,13 @@ type IssueAsksV2Query struct {
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
 }
 
+// AsksOfIssueV2Query asks for the asks on an issue, or for those about one of its documents.
+type AsksOfIssueV2Query struct {
+	IssueAsksV2Query
+	Artifact         *string `query:"artifact"`
+	IncludeIssueOpen bool    `query:"include_issue_open"`
+}
+
 type including struct {
 	threads bool
 	marks   string
@@ -264,13 +271,34 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	h.Kit.Answer(w, http.StatusOK, rows[0])
 }
 
+// ListOfIssueV2 lists the asks on the issue with the key, or those about one of its documents, on
+// /api/v2.
+func (h *Routes) ListOfIssueV2(w http.ResponseWriter, r *http.Request, key string, held asking.Held, query AsksOfIssueV2Query) {
+	page := new(asks.Page(query.PageQuery))
+	list := asks.OfIssue(key, query.State, page)
+	switch {
+	case query.Artifact != nil && !apiform.CanonicalUUID(*query.Artifact):
+		h.Kit.Refuse(w, r, apicode.Refuse(apicode.InvalidQuery, "artifact must be the full lower-case id of one document; %q is none", *query.Artifact))
+		return
+	case query.Artifact != nil:
+		list = asks.AboutDocument(key, *query.Artifact, query.State, query.IncludeIssueOpen, page)
+	case query.IncludeIssueOpen:
+		h.Kit.Refuse(w, r, apicode.Refuse(apicode.InvalidQuery, "include_issue_open=true adds the issue's open asks to those of a document: name it in artifact"))
+		return
+	}
+	h.listV2(w, r, held, query.IssueAsksV2Query, list)
+}
+
 // ListOfOwnerV2 lists the asks on an issue or a document on /api/v2.
 func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Owner, query IssueAsksV2Query) {
+	h.listV2(w, r, owner.Held, query, asks.OfOwner(owner.IssueKey, owner.ArtifactID, query.State, new(asks.Page(query.PageQuery))))
+}
+
+func (h *Routes) listV2(w http.ResponseWriter, r *http.Request, held asking.Held, query IssueAsksV2Query, list asks.Case) {
 	caller, ok := h.caller(w, r)
 	if !ok {
 		return
 	}
-	held := owner.Held
 	if slices.Contains(query.Include, marked) {
 		if err := h.Asks.Check(r.Context(), held); err != nil {
 			h.Kit.Refuse(w, r, err)
@@ -284,8 +312,7 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 	}
 	show := include.showing()
 	show.Held = held
-	listed, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor),
-		asks.OfOwner(owner.IssueKey, owner.ArtifactID, query.State, new(asks.Page(query.PageQuery))), show)
+	listed, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor), list, show)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return

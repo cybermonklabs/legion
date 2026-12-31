@@ -514,6 +514,13 @@ func copiedFromTupleJoin(alias string) string {
 		) c`
 }
 
+// CopiedAsks selects, as text, the ids of the asks whose questions the blocks of the document copied.
+func CopiedAsks(document string) string {
+	return `select c.to_id from document_blocks d
+		` + copiedFromTupleJoin("d") + `
+		where d.artifact_id = ` + document + `::uuid and d.node_address is not null and c.asserted`
+}
+
 type BlockCopiedFrom struct {
 	Node, Ask string
 }

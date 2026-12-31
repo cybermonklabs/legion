@@ -215,6 +215,10 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "an after above the newest thread", Change: refusalQueryReplaced("after", "2999-01-01T00:00:00.000000Z,"+uuid.NewString()), Code: apicode.PositionInvalid},
 		{Name: "an empty author", Change: refusalQueryReplaced("author", ""), Code: apicode.InvalidQuery},
 	},
+	"GET /api/v2/issues/{key}/asks": {
+		{Name: "an artifact that is no id", Change: refusalQueryReplaced("artifact", "spec"), Code: apicode.InvalidQuery},
+		{Name: "the issue's open asks beside no artifact", Change: refusalQueryReplaced("include_issue_open", "true"), Code: apicode.InvalidQuery},
+	},
 	"POST /api/v2/issues/{key}/asks": {
 		{Name: "a recipient who has not signed in", Change: refusalBody("asked_of", "unknown@example.com"), Code: apicode.AssigneeNotAllowed},
 		{Name: "a quote the spec does not hold", Change: refusalBody("anchor", map[string]any{"artifact": "spec", "quote": "words the tour never wrote"}), Code: apicode.TargetNotFound},
