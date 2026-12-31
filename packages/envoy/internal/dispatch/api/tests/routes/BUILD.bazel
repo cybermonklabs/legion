@@ -45,6 +45,7 @@ go_test(
         "keyed_bookkeeping_test.go",
         "keyed_delivery_repeat_test.go",
         "keyed_detached_test.go",
+        "limited_token_grants_test.go",
         "main_test.go",
         "metrics_gauge_test.go",
         "metrics_github_test.go",

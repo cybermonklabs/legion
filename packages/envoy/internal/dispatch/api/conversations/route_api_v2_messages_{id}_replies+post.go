@@ -40,8 +40,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				{Status: http.StatusOK, Body: model.MessageDelivery{}},
 			},
 		},
-		Scope: core.ScopeSessionForAPI,
-		IDs:   v2MessageIDs(),
+		Delegation: core.DelegationMessageReplyForAPI,
+		Scope:      core.ScopeSessionForAPI,
+		IDs:        v2MessageIDs(),
 		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 			(&Server{Server: apiMoveServer}).rereadMessageReply(arg0, arg1, arg2, arg3, arg4)
 		},
