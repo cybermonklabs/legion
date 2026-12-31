@@ -737,8 +737,12 @@ The three share one module, which pins their dependency versions, and one image;
   Only while such a reader subscribes, the relay reads above the horizon after a notification, one bounded statement at a time.
   These statements run beside the ordered feed's own, and one starts only while the shared pool has another free connection.
   A request that takes that connection in the same moment can make the ordered feed wait for the read ahead, for at most 500 ms.
+  If the read ahead's statement fails, the pool can clean its connection before it gives it back, as after any failed statement, and that can take 3 s more (`store.AbortedStatementBound`).
   One that fails, or has no answer in 500 ms, is sent again after a wait of 10 to 250 ms.
   The ordered feed later hands on what the read ahead did not, so each event comes at most once.
+  The relay remembers at most 10,000 events that it handed on ahead, open gaps included, and at most 1,000 of these gaps.
+  While a write stays open past one of these limits, the events beyond it come with the ordered feed.
+  The start of the relay waits for the horizon, so the first subscriber of either feed waits for the writes that are open then.
   Every event of this feed carries the payload its writer stored, so its reader takes the fields that the ordered feed reads from other rows, such as a post's deletion mark, from those rows.
   The feed checks no access: its reader checks that a person may see the event and each project its references name before that person sees anything of it.
   A closed feed means that events may be missing, so its reader subscribes again and reads its list again.
