@@ -45,12 +45,16 @@ func TestReleaseBootStartUnknownStateContractBoundary(t *testing.T) {
 	if bytes.Contains(narrowed, []byte(`"bootStartUnknown"`)) {
 		t.Fatalf("the band left bootStartUnknown in %s", narrowed)
 	}
-	at := entryNumber(releaseBootStartUnknownContract)
+	if want, err := json.Marshal(releaseWithoutBootStartUnknown(*state.ProjectRelease)); err != nil || !bytes.Equal(narrowed, want) {
+		t.Fatalf("the band narrowed the release to %s, want it with only bootStartUnknown taken %s (%v)", narrowed, want, err)
+	}
+	releaseAt, at := entryNumber(projectReleaseContract), entryNumber(releaseBootStartUnknownContract)
 	for _, tc := range []struct {
 		name   string
 		stated int
 	}{
-		{"at the project release", entryNumber(projectReleaseContract)},
+		{"below the project release", releaseAt - 1},
+		{"at the project release", releaseAt},
 		{"just below the entry", at - 1},
 		{"at the entry", at},
 		{"current caller with no header or pod", 0},
@@ -61,21 +65,33 @@ func TestReleaseBootStartUnknownStateContractBoundary(t *testing.T) {
 			if contract == 0 {
 				contract = DaemonAPIVersion()
 			}
-			below := contract < at
+			carried, below := contract >= releaseAt, contract < at
 			want := whole
 			if below {
 				want = narrowed
 			}
-			if served := keysOf(t, body)["projectRelease"]; !bytes.Equal(served, want) {
+			served, held := keysOf(t, body)["projectRelease"]
+			if held != carried {
+				t.Errorf("caller at %d was served a projectRelease: %v, want %v", contract, held, carried)
+			}
+			if carried && !bytes.Equal(served, want) {
 				t.Errorf("caller at %d was served projectRelease %s, want %s", contract, served, want)
 			}
 			said := slices.ContainsFunc(lines, func(line narrowingLine) bool {
 				return line.Dropped == "projectRelease.result.claims.*.bootStartUnknown"
 			})
-			if said != below {
-				t.Errorf("caller at %d was written a line dropping bootStartUnknown = %v, want %v: %+v", contract, said, below, lines)
+			if said != (carried && below) {
+				t.Errorf("caller at %d was written a line dropping bootStartUnknown = %v, want %v: %+v", contract, said, carried && below, lines)
 			}
 			wantNarrowings(t, lines, contract, narrowingsExpected(state, contract))
 		})
 	}
+}
+
+func releaseWithoutBootStartUnknown(release ProjectReleaseResponse) ProjectReleaseResponse {
+	release.Result.Claims = slices.Clone(release.Result.Claims)
+	for i := range release.Result.Claims {
+		release.Result.Claims[i].BootStartUnknown = false
+	}
+	return release
 }
