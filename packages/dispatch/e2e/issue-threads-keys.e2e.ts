@@ -10,7 +10,7 @@ import type { TestInfo } from "@playwright/test";
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject, patchIssue } from "./api";
+import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import { nextFrames } from "./frames";
 import {
@@ -42,6 +42,7 @@ type ThreadName = keyof typeof WORDS;
 const ORDER: readonly ThreadName[] = ["question", "message", "clock", "checkpoint"];
 
 interface Seeded {
+  readonly first: readonly string[];
   readonly ids: Record<ThreadName, string>;
   readonly key: string;
   readonly names: Record<string, string>;
@@ -49,7 +50,15 @@ interface Seeded {
   readonly rows: Record<ThreadName, string>;
 }
 
-async function seed({ more }: { readonly more: boolean }): Promise<Seeded> {
+const NOTE = "Mirror note: trim the restart log before the next run?";
+
+async function seed({
+  more,
+  newer = false,
+}: {
+  readonly more: boolean;
+  readonly newer?: boolean;
+}): Promise<Seeded> {
   await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
@@ -92,12 +101,20 @@ async function seed({ more }: { readonly more: boolean }): Promise<Seeded> {
         .filter((parts) => parts.length === 2)
         .map(([id, number]) => [replyRowId(id ?? ""), `root ${number}`])
     : [];
-  const names = Object.fromEntries([...ORDER.map((name) => [rows[name], name]), ...bulk]);
+  const note = newer
+    ? replyRowId(await seedCommentThread(issue.key, NOTE, "Trimmed to the last hour."))
+    : undefined;
+  const names = Object.fromEntries([
+    ...ORDER.map((name) => [rows[name], name]),
+    ...bulk,
+    ...(note === undefined ? [] : [[note, "note"]]),
+  ]);
   const refs = Object.fromEntries([
     [issue.key, "ISSUE"],
     ...ORDER.map((name) => [ids[name], name]),
   ]);
-  return { ids, key: issue.key, names, refs, rows };
+  const first = [...(note === undefined ? [] : [note]), ...ORDER.map((name) => rows[name])];
+  return { first, ids, key: issue.key, names, refs, rows };
 }
 
 interface Surface {
@@ -131,6 +148,7 @@ interface Reading {
   readonly copied: string;
   readonly focus: string;
   readonly inView: boolean;
+  readonly picked: string;
   readonly reply: string;
   readonly search: string;
   readonly selected: string;
@@ -203,10 +221,26 @@ function readingOf(page: Page, surface: Surface, seeded: Seeded): Promise<Readin
             .map(([name]) => name),
           ...(bulk === undefined ? [] : [`root ${bulk}`]),
         ].join(" and ") || "nothing";
-      const copied = Object.entries(refs).reduce(
+      const copies = window.__dispatchCopied ?? [];
+      const last = Object.entries(refs).reduce(
         (text, [from, to]) => text.split(from).join(to),
-        window.__dispatchCopied?.at(-1) ?? ""
+        copies.at(-1) ?? ""
       );
+      const copied = copies.length === 0 ? "" : `${copies.length}: ${last}`;
+      const picked = [
+        ...(paneBox?.querySelectorAll(
+          "[data-ask-answer] [aria-checked='true'], [data-ask-answer] input:checked"
+        ) ?? []),
+      ]
+        .map((choice) =>
+          (
+            choice.closest("label")?.textContent ??
+            choice.getAttribute("aria-label") ??
+            choice.textContent ??
+            ""
+          ).trim()
+        )
+        .join(" and ");
       const reply =
         paneBox === null
           ? ""
@@ -216,7 +250,7 @@ function readingOf(page: Page, surface: Surface, seeded: Seeded): Promise<Readin
               .join(" | ");
       const search =
         rootBox.querySelector<HTMLInputElement>("[data-control='search-box']")?.value ?? "";
-      return { copied, focus, inView, reply, search, selected, shows };
+      return { copied, focus, inView, picked, reply, search, selected, shows };
     },
     {
       list: surface.list,
@@ -324,6 +358,7 @@ function at(selected: ThreadName | "none", focus: string, rest: Partial<Reading>
     copied: "",
     focus,
     inView: true,
+    picked: "",
     reply: "",
     search: "",
     selected,
@@ -475,16 +510,37 @@ const BESIDE: readonly Step[] = [
     inbox: at("message", "row message", { reply: TYPED, search: SEARCHED }),
     name: "Escape from the search box again",
   },
+  {
+    act: press("k"),
+    inbox: at("question", "row question", { search: SEARCHED }),
+    name: "k to the question again",
+  },
+  {
+    act: press("1"),
+    inbox: at("question", "row question", { picked: "Ship", search: SEARCHED }),
+    name: "1 on the open question's row",
+  },
   { act: showMore, name: "a click on Show more" },
   { act: narrow, name: "the window narrowed to 800 px" },
   {
     act: clickBack,
-    inbox: at("none", "row message", { search: SEARCHED }),
+    inbox: at("none", "row question", { search: SEARCHED }),
     name: "a click on Back to the list",
+  },
+  {
+    act: press("2"),
+    inbox: at("none", "answer box", { picked: "Hold", search: SEARCHED, shows: "question" }),
+    name: "2 on the question's row in the single list",
   },
 ];
 
-const COPIED = "dispatch://ISSUE/ask/question";
+const widen: Act = async (page) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+};
+
+const COPIED = "1: dispatch://ISSUE/ask/question";
+
+const COPIED_AGAIN = "2: dispatch://ISSUE/ask/question";
 
 const AFTER_MESSAGE = [
   "clock",
@@ -493,63 +549,83 @@ const AFTER_MESSAGE = [
 ];
 
 const SINGLE: readonly Step[] = [
-  { act: press("j"), inbox: at("none", "row question"), name: "j in the single list" },
-  { act: press("j"), inbox: at("none", "row message"), name: "j again in the single list" },
-  { act: press("k"), inbox: at("none", "row question"), name: "k in the single list" },
-  {
-    act: press("h"),
-    inbox: at("none", "snooze", { shows: "question" }),
-    name: "h on the question's row",
-  },
-  { act: press("Escape"), inbox: at("none", "row question"), name: "Escape from the Snooze" },
+  { act: press("j"), inbox: at("none", "row note"), name: "j in the single list" },
+  { act: press("j"), inbox: at("none", "row question"), name: "j to the question below it" },
+  { act: widen, name: "the window widened to 1440 px" },
   {
     act: press("y"),
     inbox: at("none", "row question", { copied: COPIED }),
+    name: "y beside the list on the question's row with nothing open",
+  },
+  { act: narrow, name: "the window narrowed to 800 px again" },
+  {
+    act: press("j"),
+    inbox: at("none", "row message", { copied: COPIED }),
+    name: "j again in the single list",
+  },
+  {
+    act: press("k"),
+    inbox: at("none", "row question", { copied: COPIED }),
+    name: "k in the single list",
+  },
+  {
+    act: press("h"),
+    inbox: at("none", "snooze", { copied: COPIED, shows: "question" }),
+    name: "h on the question's row",
+  },
+  {
+    act: press("Escape"),
+    inbox: at("none", "row question", { copied: COPIED }),
+    name: "Escape from the Snooze",
+  },
+  {
+    act: press("y"),
+    inbox: at("none", "row question", { copied: COPIED_AGAIN }),
     name: "y on the question's row",
   },
   {
     act: press("Enter"),
-    inbox: at("none", "answer box", { copied: COPIED, shows: "question" }),
+    inbox: at("none", "answer box", { copied: COPIED_AGAIN, shows: "question" }),
     name: "Enter on the question's row",
   },
   {
     act: press("Escape"),
-    inbox: at("none", "answer box", { copied: COPIED, shows: "question" }),
+    inbox: at("none", "answer box", { copied: COPIED_AGAIN, shows: "question" }),
     name: "Escape in the answer box",
   },
   {
     act: clickBack,
-    inbox: at("none", "row question", { copied: COPIED }),
+    inbox: at("none", "row question", { copied: COPIED_AGAIN }),
     name: "a click on Back to the list from the question",
   },
   {
     act: press("j"),
-    inbox: at("none", "row message", { copied: COPIED }),
+    inbox: at("none", "row message", { copied: COPIED_AGAIN }),
     name: "j to the message",
   },
   {
     act: press("Enter"),
-    inbox: at("none", "open thread", { copied: COPIED, shows: "message" }),
+    inbox: at("none", "open thread", { copied: COPIED_AGAIN, shows: "message" }),
     name: "Enter on the message's row",
   },
   ...AFTER_MESSAGE.map((shows, index) => ({
     act: press("j"),
-    inbox: at("none", "open thread", { copied: COPIED, shows }),
+    inbox: at("none", "open thread", { copied: COPIED_AGAIN, shows }),
     name: `j ${index + 1} in the open thread, to ${shows}`,
   })),
   {
     act: press("Escape"),
-    inbox: at("none", "row root 12", { copied: COPIED }),
+    inbox: at("none", "row root 12", { copied: COPIED_AGAIN }),
     name: "Escape from the open thread onto its row",
   },
   {
     act: press("r"),
-    inbox: at("none", "reply box", { copied: COPIED, shows: "root 12" }),
+    inbox: at("none", "reply box", { copied: COPIED_AGAIN, shows: "root 12" }),
     name: "r on the row",
   },
   {
     act: type(TYPED),
-    inbox: at("none", "reply box", { copied: COPIED, reply: TYPED, shows: "root 12" }),
+    inbox: at("none", "reply box", { copied: COPIED_AGAIN, reply: TYPED, shows: "root 12" }),
     name: `typing ${TYPED} in the reply box`,
   },
 ];
@@ -597,12 +673,12 @@ async function walk(
   return { observed, readings };
 }
 
-async function firstRows(page: Page, surface: Surface): Promise<string[]> {
+async function firstRows(page: Page, surface: Surface, count: number): Promise<string[]> {
   const ids = await page
     .locator(surface.list)
     .locator("[data-inbox-row]")
     .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-inbox-row") ?? ""));
-  return ids.slice(0, ORDER.length);
+  return ids.slice(0, count);
 }
 
 interface Route {
@@ -628,8 +704,11 @@ async function walkOn(
     await recordClipboard(page);
     await page.goto(route.address);
     await expect
-      .poll(() => firstRows(page, surface), `${surface.name} draws the four threads by activity`)
-      .toEqual(ORDER.map((name) => seeded.rows[name]));
+      .poll(
+        () => firstRows(page, surface, seeded.first.length),
+        `${surface.name} draws the threads by activity`
+      )
+      .toEqual(seeded.first);
     return await walk(page, route, targetOf, stopAtMiss);
   } finally {
     await alice.close();
@@ -646,7 +725,7 @@ async function compareWalks(
   steps: readonly Step[],
   width: number
 ): Promise<void> {
-  const seeded = await seed({ more: true });
+  const seeded = await seed({ more: true, newer: true });
   const compared = steps.filter((step) => step.inbox !== undefined);
   const inbox = await walkOn(
     browser,
@@ -942,6 +1021,17 @@ test("on the Threads tab e, s and l away from the list and the open thread keep 
     await page.goBack();
     await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
   }
+
+  await clickRow("message")(page, THREADS, seeded);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  await page.keyboard.press("1");
+  await expect
+    .poll(
+      async () => (await getIssue(seeded.key)).priority,
+      "1 with the focus outside the list did not set the issue's priority"
+    )
+    .toBe(1);
 
   await page
     .getByRole("tablist", { name: "Issue detail" })
