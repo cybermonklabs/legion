@@ -97,7 +97,7 @@ func newStagingProcess(t *testing.T, r *stagingRig, name string, steps *stagingS
 	t.Helper()
 	logs := &logtest.Buffer{}
 	b := &mergebot.Bot{
-		Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: r.s,
+		Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{stagingRepo: 4}, Store: r.s,
 		Stagings:      stagingStepProbe{StagingStore: r.s, process: name, steps: steps},
 		StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Rules: judgedRules{r},
 		Intervals: mergebot.Intervals{Staging: claim},
@@ -287,7 +287,9 @@ func TestAStagingStepEndsOnceNoSessionHoldsItsLease(t *testing.T) {
 	aDone := a.start(ctx)
 	a.awaitEntered(t, steps, aDone)
 	dutytest.LoseLease(t, r.p, stagingLease)
-	testwait.Receive(t, "A's step to end once no session holds its lease", aDone)
+	if _, ended := testwait.Within(aDone, 30*time.Second); !ended {
+		t.Fatalf("A's step ran on for 30s after no session held %s, with a keep of the claim due each %s; A logged:\n%s", stagingLease, claim/8, a.logs.String())
+	}
 	if !a.logged(t, "dispatch: merge bot: no session holds the staging lease; the staging step ends") {
 		t.Fatalf("A's step did not log that no session holds %s; A logged:\n%s", stagingLease, a.logs.String())
 	}
@@ -461,7 +463,7 @@ func TestAStagingStepSendsNoPushOnceALaterHolderTookItsLease(t *testing.T) {
 				}
 			}
 			b := &mergebot.Bot{
-				Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, Store: r.s,
+				Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{stagingRepo: 4}, Store: r.s,
 				Stagings:      pushFenceProbe{Store: r.s, intended: intended},
 				StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Rules: judgedRules{r},
 				Intervals: mergebot.Intervals{Staging: time.Hour}, StagingLeases: leases,

@@ -694,9 +694,9 @@ landing has the answer.
 The build tester records one result for each run. If two steps read a result of the same run, the
 result that is recorded first stands, and the other step acts on that result. The cause of a failed
 result is the first cause recorded after the run's first result. A process from a release before
-the staging lease does not take the lease and does not record results once: its step can still run
-beside a step of this release, and it can write a second result for a run. Steps of this release
-act on the first result and its cause.
+the staging lease does not take the lease and does not record results once: a step of it that
+outlasts its claim can still run beside a step of this release, and it can write a second result
+for a run. Steps of this release act on the first result and its cause.
 
 The loop tries a normal transition before testing a stall deadline, so an available result is
 not discarded merely because its deadline passed. [stagingStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go)
