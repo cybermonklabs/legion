@@ -273,7 +273,7 @@ func TestCommitIDFormsPreparedPlacementBindsTheWholeRevision(t *testing.T) {
 			PreparedPlacement: &report.Placement{Repository: repo, PullRequest: 47, Revision: revision},
 		}
 		return taskLaunchBinding(dispatch.WorkflowSnapshot{Issue: "LEGION-208", PullRequests: pulls}, attempt,
-			dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "reviewer")
+			dispatch.WorkflowTaskSlot{}, store.SavedTaskLaunch{}, "reviewer").Binding
 	}
 	for _, width := range []int{40, 64} {
 		head, other := strings.Repeat("b", width), strings.Repeat("b", 104-width)

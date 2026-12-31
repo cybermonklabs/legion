@@ -217,7 +217,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			}
 			spec.Repository = repo
 		}
-		if s.hostWorkspaces && task.Placement.Workspace == "worktree" {
+		if task.Placement.Workspace == "worktree" && (s.hostWorkspaces || task.Placement.Revision != "") {
 			worktree := task.taskWorktree(c.Issue)
 			spec.TaskWorktree = &worktree
 		}

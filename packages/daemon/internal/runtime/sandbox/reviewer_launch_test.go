@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,11 +15,29 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
+
+func TestPodWorktreeCheckWaitsForUpdatedWorkerImage(t *testing.T) {
+	t.Parallel()
+	g, r, loc := recordedAt(t, "230", Contracts{Daemon: 240, Floor: 230, FirstFloor: 219})
+	r.image = nextImage
+	g.launcher(otherToken)
+	spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	spec.ReviewHead = strings.Repeat("a", 40)
+	spec.TaskWorktree = &runtime.TaskWorktree{Name: workspace.NativeTaskWorktree(spec.Issue, "check"), Revision: spec.ReviewHead}
+	started, err := r.Spawn(g.ctx, spec)
+	var wait *runtime.AwaitingPodRound
+	if !errors.As(err, &wait) || wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("worktree check got %+v, %v, want a wait for the update of pod %s", started, err, loc.Sandbox.PodUID)
+	}
+}
 
 func TestAReviewersLaunchKeepsThePodUntilItsGeneralReplacement(t *testing.T) {
 	t.Parallel()
@@ -89,7 +109,7 @@ func TestAPodRejectsOverridesOfItsReviewEvidenceInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewBaseRefEnv, workspace.ReviewCheckoutOnlyEnv, workspace.ReviewGitExecEnv, "LEGION_REVIEW_COMPARISON"} {
+	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewBaseRefEnv, workspace.ReviewCheckoutOnlyEnv, workspace.ReviewGitExecEnv, "LEGION_REVIEW_COMPARISON", "LEGION_TASK_WORKTREE"} {
 		spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 		spec.Env[name] = "x"
 		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {
@@ -200,6 +220,92 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	for _, name := range []string{workspace.ReviewGitExecEnv, "LEGION_DEFAULT_BRANCH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"} {
 		if value, told := env[name]; told {
 			t.Errorf("the tester is told unexpected %s=%q", name, value)
+		}
+	}
+}
+
+func TestPodWorktreeCheckStartsAtConfirmedRevision(t *testing.T) {
+	// Not parallel: role-init changes the process environment and current directory.
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := workerSpec(t)
+	spec.Repository = ghrepo.MustParse("acme/widgets")
+	layout := fixturegit.NewIssueLayout(t, claim.IssueBranch(spec.Issue), strings.ToLower(spec.Issue))
+	git := fixturegit.CompiledGit(t)
+	head := func(dir string) string { return layout.Do(dir, git, "rev-parse", "HEAD") }
+	issueHead := head(layout.Issue)
+	joined := layout.Commit("", map[string]string{"base.txt": "joined\n"}, "joined inputs")
+	layout.Do(layout.Clone, git, "fetch", layout.Seed, joined)
+	if joined == issueHead {
+		t.Fatal("the joined and issue commits must differ")
+	}
+	writeFile(t, filepath.Join(layout.Issue, "base.txt"), "tracked edit\n")
+	writeFile(t, filepath.Join(layout.Issue, "local"), "untracked edit\n")
+	status := layout.Do(layout.Issue, git, "status", "--porcelain=v2", "--branch")
+	next := layout.Commit("", map[string]string{"base.txt": "next\n"}, "updated join")
+	layout.Do(layout.Clone, git, "fetch", layout.Seed, next)
+	t.Chdir(layout.Root)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(workspace.ReviewGitExecEnv, "")
+	startCheck := func(revision, body string) string {
+		t.Helper()
+		spec.TaskWorktree = &runtime.TaskWorktree{Name: workspace.NativeTaskWorktree(spec.Issue, "check"), Revision: revision}
+		spec.ReviewHead = revision
+		start := launcherCommand(launchOf(t, r, spec), r)
+		for _, pair := range start.Env {
+			name, value, _ := strings.Cut(pair, "=")
+			switch name {
+			case "LEGION_WORKSPACE":
+				value = filepath.Join(layout.Root, "state", strings.TrimPrefix(value, TreeRoot))
+			case "PATH":
+				value = filepath.Dir(git) + ":" + filepath.Dir(layout.JJ) + ":" + value
+			case "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME":
+				value = filepath.Join(layout.Root, name)
+			case "TMPDIR":
+				value = layout.Root
+			}
+			t.Setenv(name, value)
+		}
+		if err := launcher.EnterRoleWorkspace(t.Context(), os.Getenv("LEGION_WORKSPACE"), nil); err != nil {
+			t.Fatal(err)
+		}
+		dir, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := head(dir); got != revision || dir == layout.Issue {
+			t.Fatalf("role-init started the check in %s at %s, want a separate checkout of %s (issue HEAD %s)", dir, got, revision, issueHead)
+		}
+		if err := fileHolds(filepath.Join(dir, "base.txt"), body); err != nil {
+			t.Error(err)
+		}
+		if got := os.Getenv("LEGION_WORKSPACE"); got != layout.Issue {
+			t.Errorf("LEGION_WORKSPACE = %s, want the issue directory %s", got, layout.Issue)
+		}
+		return dir
+	}
+	first := startCheck(joined, "joined\n")
+	writeFile(t, filepath.Join(first, "base.txt"), "prior check edit\n")
+	writeFile(t, filepath.Join(first, "scratch"), "prior check output\n")
+	spec.Generation++
+	spec.ReviewBase, spec.ReviewCheckoutOnly = issueHead, true
+	startCheck(next, "next\n")
+	if head(first) != joined {
+		t.Error("the next check moved the earlier check's HEAD")
+	}
+	for name, body := range map[string]string{"base.txt": "prior check edit\n", "scratch": "prior check output\n"} {
+		if err := fileHolds(filepath.Join(first, name), body); err != nil {
+			t.Error(err)
+		}
+	}
+	if head(layout.Issue) != issueHead || layout.Do(layout.Issue, git, "status", "--porcelain=v2", "--branch") != status {
+		t.Error("the check changed the issue's HEAD or edits")
+	}
+	for name, body := range map[string]string{"base.txt": "tracked edit\n", "local": "untracked edit\n"} {
+		if err := fileHolds(filepath.Join(layout.Issue, name), body); err != nil {
+			t.Error(err)
 		}
 	}
 }

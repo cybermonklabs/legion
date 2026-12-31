@@ -2473,7 +2473,7 @@ func taskCIFailureRepairs(snapshot dispatch.WorkflowSnapshot, failure dispatch.W
 		return false
 	}
 	source, found := taskAttemptOf(snapshot, failure.Source)
-	reported := taskCloseReportedPull(source)
+	reported := taskReportedPull(source)
 	return found && reported != nil && reported.Number == pull.Number && strings.EqualFold(reported.Repository, pull.Repository)
 }
 
@@ -3056,7 +3056,7 @@ func closesDelivered(snapshot dispatch.WorkflowSnapshot) bool {
 			if !*slot.DeliveryReady {
 				return false
 			}
-			if pull := taskCloseReportedPull(attempt); slot.Key != "" && slot.Key == attempt.TaskKey &&
+			if pull := taskReportedPull(attempt); slot.Key != "" && slot.Key == attempt.TaskKey &&
 				pull != nil && pull.Repository != "" && pull.Number > 0 {
 				joined[pullKey{strings.ToLower(pull.Repository), pull.Number}] = true
 				proven = true
@@ -3085,7 +3085,7 @@ func closesDelivered(snapshot dispatch.WorkflowSnapshot) bool {
 	return delivered
 }
 
-func taskCloseReportedPull(attempt dispatch.WorkflowAttempt) *report.ResultPullRequest {
+func taskReportedPull(attempt dispatch.WorkflowAttempt) *report.ResultPullRequest {
 	if attempt.Report == nil {
 		return nil
 	}
