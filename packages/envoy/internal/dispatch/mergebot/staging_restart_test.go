@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -134,22 +135,42 @@ func TestStagingConsecutiveCancelledGroupsUseCooldownWithoutNewHeads(t *testing.
 		t.Fatal("healthy work remained held after repeated cancels")
 	}
 }
-func TestStagingMultiUnitCancelHoldDoesNotApplyToALargerCandidate(t *testing.T) {
+func TestStagingMultiUnitCancelHoldsItsMembersInsideALargerCandidate(t *testing.T) {
 	t.Parallel()
-	r := newStagingRig(t)
-	r.group.Members = r.group.Members[:2]
-	r.recordGroup(t)
-	for _, run := range []int64{100, 200, 300} {
-		r.g.jobs[run] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
-	}
-	for range 3 {
-		r.step(t)
-	}
-	r.group.Members = append(r.group.Members, mergebot.Member{Number: 3, Head: "head-3"})
-	r.recordGroup(t)
-	r.g.jobs[100] = greenStagingJobs()
-	r.step(t)
-	if all := r.all(t); len(all) != 2 || len(all[1].Members) != 3 || all[1].Verdict != mergebot.StagingPassed {
-		t.Fatalf("whole-group hold incorrectly became a prefix hold: %+v", all)
+	for _, tc := range []struct {
+		name  string
+		added []mergebot.Member
+		alone []int
+	}{
+		{"other_units_stage_without_them", []mergebot.Member{{Number: 3, Head: "head-3"}}, []int{3}},
+		{"a_layer_on_a_waiting_member_waits_too", []mergebot.Member{{Number: 3, Head: "head-3", Lower: 2}, {Number: 4, Head: "head-4"}}, []int{4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.group.Members = r.group.Members[:2]
+			r.recordGroup(t)
+			for _, run := range []int64{100, 200, 300} {
+				r.g.jobs[run] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
+			}
+			for range 3 {
+				r.step(t)
+			}
+			if s := r.first(t); s.Verdict != mergebot.StagingCancelledThrice || len(s.Members) != 2 {
+				t.Fatalf("control: the two-unit group did not end after its third cancel: %+v", s)
+			}
+			r.group.Members = append(r.group.Members, tc.added...)
+			r.recordGroup(t)
+			ageStagingEndings(t, r, 29*time.Minute)
+			r.step(t)
+			if all := r.all(t); len(all) != 2 || !slices.Equal(stagedNumbers(all[1]), tc.alone) || all[1].Verdict != mergebot.StagingPassed {
+				t.Fatalf("29 minutes after the third cancel the larger group staged %+v; want %v alone while #1 and #2 wait", all, tc.alone)
+			}
+			ageStagingEndings(t, r, 2*time.Minute)
+			r.step(t)
+			if all := r.all(t); len(all) != 3 || !slices.Contains(stagedNumbers(all[2]), 1) || !slices.Contains(stagedNumbers(all[2]), 2) || all[2].Verdict != mergebot.StagingPassed {
+				t.Fatalf("31 minutes after the third cancel #1 and #2 did not stage again: %+v", all)
+			}
+		})
 	}
 }

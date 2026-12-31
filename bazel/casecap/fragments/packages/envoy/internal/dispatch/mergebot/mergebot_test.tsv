@@ -322,7 +322,7 @@
 ["TestStagingMissingBoundRunGraceIsTheBotsInterval"]	300
 ["TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown"]	300
 ["TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict"]	300
-["TestStagingMultiUnitCancelHoldDoesNotApplyToALargerCandidate"]	300
+["TestStagingMultiUnitCancelHoldsItsMembersInsideALargerCandidate"]	300
 ["TestStagingNewerJudgementAtTheSameInputKeepsItsVerdict"]	300
 ["TestStagingNonHoldReadinessIsJudgedAtConclusion"]	300
 ["TestStagingObservedTimeoutSurvivesAnAnnotationReadFailure"]	300
