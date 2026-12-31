@@ -322,8 +322,8 @@ module wayA {
         Map("publish" -> 2, "follow" -> 1, "takeover" -> 1, "ageLog" -> 2, "tick" -> 1, "startLoss" -> 1)
       // `initRowLoss`: a row falls back once, a takeover, the log's first entries and the session's copies end by age,
       // one more message, and the session's program reads its mailbox. "rowLossZero" lets the row fall back only to
-      // "gone".
-      else if (p == "rowLoss" or p == "rowLossZero")
+      // "gone". "rowLoss71" starts an hour earlier.
+      else if (p == "rowLoss" or p == "rowLossZero" or p == "rowLoss71")
         Map("publish" -> 1, "takeover" -> 1, "ageLog" -> 4, "tick" -> 1, "rowBack" -> 1, "age" -> 3, "sread" -> 3)
       // The start an hour after its stores, with fan-out's copy of 4 (`initRowLoss`): the list written again, a
       // takeover, the 72 hours, the log's first entries and the copies end, one more message, the session's reads.
@@ -467,7 +467,8 @@ module wayA {
   // The start of profiles "rowLoss" and "rowLossZero": s1's first list at 1, messages at 2, 3 and 4, and the list
   // written again at 5, all stored 72 hours ago. Fan-out's owner r1 has copied 2 and 3 (copies 1 and 2), written s1's
   // row (2, after 1, naming list 1) and the slice's place (3), and has 4 still to copy. s1's program has read nothing
-  // yet. Both replicas are connected; the read service does not run. The aged starts are that state after the first
+  // yet. Both replicas are connected; the read service does not run. "rowLoss71" is the same state 71 hours after the
+  // stores, from when a copy can end; an entry of the log ends at 72. The aged starts are that state after the first
   // steps of the scripted traces, so that a breadth-first search reaches the rest: in "rowAged", s1's program reads
   // copy 1 and the row falls back to 1; in "rowAgedZero", the row is gone; in both, entries 1 to 3 and copies 1 and 2
   // then end by age, and r1, still the owner, knows nothing of it. "rowRenew" is an hour after the stores, and r1 has
@@ -478,6 +479,7 @@ module wayA {
     val aged = p == "rowAged" or p == "rowAgedZero"
     val renew = p == "rowRenew"
     val pub = p == "rowAgedPub"
+    val start = if (p == "rowLoss71") MAXAGE - HOUR else MAXAGE
     val lst1 = listEntry(1, "s1", Set("A", "B"), 1, Set("P"), 1, 0)
     val ents = Map(1 -> lst1, 2 -> msgEntry(2, "A"), 3 -> msgEntry(3, "B"), 4 -> msgEntry(4, "A"),
       5 -> listEntry(5, "s1", Set("A", "B"), 1, Set("P"), 1, 0))
@@ -495,8 +497,8 @@ module wayA {
       damaged: Set(), noIndex: Set(), full: false, lead: if (pub) 3 else n,
     }
     val rep: Rep = {
-      role: "standby", paused: false, conn: 1, end: MAXAGE + LIFE, late: 0, up: true, idRead: true, rev: 1, knownLog: 1,
-      knownMbox: 1, lk: true, lpriv: false, lat: MAXAGE,
+      role: "standby", paused: false, conn: 1, end: start + LIFE, late: 0, up: true, idRead: true, rev: 1, knownLog: 1,
+      knownMbox: 1, lk: true, lpriv: false, lat: start,
       sc: SESSIONS.mapBy(s => if (renew) 5 else 4), lst: SESSIONS.mapBy(s => if (s == "s1") lst1 else NOLIST),
       key: SESSIONS.mapBy(s => if (s == "s1") kr else ZERO), krev: SESSIONS.mapBy(s => if (s == "s1") n else 0),
       pend: SESSIONS.mapBy(s => IDLE), dirty: Set(), mseen: n, fpos: n, funtil: -1,
@@ -509,7 +511,7 @@ module wayA {
     } else { ...rep, role: "owner" }
     all {
       env' = {
-        profile: p, budget: budgetsOf(p), now: if (renew) HOUR else MAXAGE, wid: 0, uid: 5, bad: Set(),
+        profile: p, budget: budgetsOf(p), now: if (renew) HOUR else start, wid: 0, uid: 5, bad: Set(),
         stored: Map(1 -> 0, 2 -> 1, 3 -> 2, 4 -> 3, 5 -> 4),
       },
       log' = { id: 1, first: if (aged) 4 else if (pub) 5 else 1, last: 5, ents: ents, high: 5 },
@@ -1527,9 +1529,10 @@ module wayA {
   // missing-row gap (`row_lost`) first where the row was lost (`rowLost`) and its list is not new; fault
   // "zero-row-no-gap" never owes it. A row that names an entry E: where E is 71 hours old or more, a copy that the row
   // does not know may have ended, so the gap comes first; the test is E's age alone, and a change of log identity is
-  // none; fault "older-row-no-age-check" leaves it out. Else nothing has ended that the row does not know, and the
-  // owner reads the session's newest number in the mailbox and, where it is higher than its own, raises its number and
-  // mark to it, so the row follows (rule B; also the rebuild of a missing row). `withB` false leaves out rule B.
+  // none; fault "older-row-no-age-check" leaves it out, and "older-row-at-72" begins it only at 72 hours. Else nothing
+  // has ended that the row does not know, and the owner reads the session's newest number in the mailbox and, where it
+  // is higher than its own, raises its number and mark to it, so the row follows (rule B; also the rebuild of a missing
+  // row). `withB` false leaves out rule B.
   pure def leaveCmp(me: Rep, s: str): Rep =
     val rest = me.cmp.exclude(Set(s))
     {
@@ -1541,7 +1544,8 @@ module wayA {
     val lost =
       if (ev == 0) FAULT != "zero-row-no-gap" and not(isNew(s, me.lst.get(s), me.sc.get(s)))
         and rowLost(me, s, me.readPlace, me.readBegan)
-      else FAULT != "older-row-no-age-check" and env.now >= utime(ev) / SUB + AGE71
+      else FAULT != "older-row-no-age-check"
+        and env.now >= utime(ev) / SUB + (if (FAULT == "older-row-at-72") MAXAGE else AGE71)
     val n = natsLast(s)
     val c = readAt(n)
     if (not(me.cmp.contains(s))) me

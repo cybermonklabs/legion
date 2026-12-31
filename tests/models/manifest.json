@@ -3444,6 +3444,12 @@
       ],
       "faults": [
         {
+          "name": "older-row-at-72",
+          "patch": "tests/models/way-a/faults/older-row-at-72.patch",
+          "violates": "LossTold",
+          "tests": ["olderRowAt72FaultRowTest"]
+        },
+        {
           "name": "older-row-no-age-check",
           "patch": "tests/models/way-a/faults/older-row-no-age-check.patch",
           "violates": "LossTold",

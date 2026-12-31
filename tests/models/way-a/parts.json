@@ -3,7 +3,7 @@
   "files": [
     {
       "name": "way_a.qnt",
-      "sha256": "9634e6767df5c7d7ea15df76691e6f8812f867add04b36b4ca123080284ccde2",
+      "sha256": "3bfa45681051467453e0b7af13a2287eb4848b0b7a6c3a5a52a0ebc82e45d693",
       "modules": ["wayA"]
     },
     {
@@ -428,7 +428,7 @@
     },
     {
       "name": "way_a_row_loss_5_test.qnt",
-      "sha256": "2073a77f42950ef69f98f55cba07c8f51304470e27c92f536b23da4f2b640b1e",
+      "sha256": "41711130200449fa6e2575ffc9f03733f1d24ef536a3afb22fb5ff7895854af5",
       "modules": ["way_a_row_loss_5_test"]
     },
     {
@@ -443,7 +443,7 @@
     },
     {
       "name": "way_a_row_loss_checks.qnt",
-      "sha256": "21c086a3c7a4671db69de6d1927390bcbc182e51fb26e20c7fc7307af15b5d79",
+      "sha256": "b11412545e153d6334209726432020d2d43e467130344027dc949aeeb35b9333",
       "modules": ["way_a_row_loss_checks"]
     },
     {
