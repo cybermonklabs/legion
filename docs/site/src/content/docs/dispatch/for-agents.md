@@ -226,7 +226,10 @@ EOF
 ```
 
 Only one flag of a call may read stdin. The command refuses `--body -`, and its refusal names
-`--body-file -`.
+`--body-file -`. A text flag that has a `-file` twin, such as `--question`, `--body`, `--summary` or
+`--query`, refuses a value that is only `/dev/stdin`, `/dev/fd/0` or `/proc/self/fd/0`, which would
+send that path as the text; the refusal names the twin, such as `--question-file -`.
+`artifact --path /dev/stdin` still uploads what stdin holds.
 
 ## Reading delivery rank
 
@@ -700,7 +703,9 @@ resolve, reopen, accept, reject or reply, or of an issue message's edit or reply
 it stands now.
 Any other repeat gets the first answer, or, where Dispatch gives no copy (a first
 answer over 1 MiB, or a success holding a comment or an issue message deleted before the repeat or
-a document version a delete renamed), the first answer's status and the code `ANSWER_NOT_KEPT`.
+a document version a delete renamed, or, while a project is private, an answer or a refusal that names
+no project and that your person or another of their agents got), the first answer's status and the code
+`ANSWER_NOT_KEPT`.
 When the write landed but Dispatch has no answer to give for it (`409 KEY_COMMITTED`, or a replayed
 2xx reading `ANSWER_NOT_KEPT`), the command exits 0 and says it was made: read it back to see it.
 `dispatch issue blocker add` and `dispatch issue blocker remove` instead exit 1 when the write's answer is lost.

@@ -25,7 +25,7 @@ BUS = ENVOY + '/internal/bus'
 TELEMETRY = ENVOY + '/internal/dispatch/telemetry'
 CONTROLS = f'//{PROGRAMS}/listener:control_'
 CONTROL_PATCHES = PROGRAMS + '/listener/faults/'
-PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'controls', 'other'}
+PARTS = {'layout', 'web', 'scripts', 'infra', 'writer', 'client', 'tools', 'plugins', 'programs', 'api', 'events', 'vets', 'dispatch', 'controls', 'other'}
 
 
 def inside(package, root):
@@ -39,11 +39,13 @@ def plan(packages):
     dispatch = PROGRAMS + '/dispatch' in packages
     if dispatch and touches(API):
         packages = packages | {API}
+    plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     if WEB in packages and not touches(ENVOY):
+        if plugins and {'', 'scripts', CLIENT} <= packages:
+            return ['layout', 'web', 'plugins', 'other']
         if any(not inside(package, WEB) for package in packages):
             return ['layout', 'web', 'other']
         return ['layout', 'other']
-    plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     mixed_scripts = 'scripts' in packages and (dispatch or (plugins and {'packages/daemon', ENVOY} <= packages))
     infra_subpackage = any(package.startswith(INFRA + '/') for package in packages)
     mixed_listener = PROGRAMS + '/listener' in packages and (
@@ -70,8 +72,13 @@ def plan(packages):
             return ['programs', 'other']
         if plugins and {'', 'scripts', CLIENT, BUS} <= packages:
             return ['plugins', 'other']
+        if (CLIENT not in packages and not touches(INFRA) and
+                {'packages/daemon', 'packages/daemon/internal/daemon', ENVOY} <= packages):
+            return ['vets', 'other']
         if {'', 'packages/daemon/internal/daemon', INFRA + '/gcp'} <= packages:
             return ['tools', 'other']
+        if {CLIENT, API, 'packages/pi-legion'} <= packages:
+            return ['client', 'vets', 'other']
         return []
     parts = []
     if WEB in packages:
@@ -93,7 +100,8 @@ def plan(packages):
             ('tools' in parts and touches(PROGRAMS))):
         parts.append('programs')
     three_commands = dispatch and {PROGRAMS + '/cipherd', PROGRAMS + '/listener'} <= packages
-    if API in packages and (three_commands or packages.intersection({SCRIPTS, BUS, TELEMETRY})):
+    listener_with_scripts = dispatch and PROGRAMS + '/listener' in packages and parts == ['scripts', 'programs']
+    if listener_with_scripts or (API in packages and (three_commands or packages.intersection({SCRIPTS, BUS, TELEMETRY}))):
         parts.append('api')
     if server and BUS in packages and TELEMETRY in packages:
         parts.append('events')
@@ -104,6 +112,8 @@ def plan(packages):
 
 def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
     package = label[2:].partition(':')[0]
+    if 'dispatch' in parts and package == PROGRAMS + '/dispatch':
+        return 'dispatch'
     if listener_on_tools and package == PROGRAMS + '/listener':
         return 'tools'
     if separate_listener and package == PROGRAMS + '/listener':
@@ -116,6 +126,8 @@ def assign(label, parts, *, separate_listener, listener_on_tools, share_tools):
                                                '//packages/dispatch:e2e_multiprocess_dashboard_')):
         return 'layout'
     if 'vets' in parts and label.startswith('//packages/envoy:go_vet_'):
+        return 'vets'
+    if parts == ['vets', 'other'] and label.startswith('//packages/daemon:go_vet_'):
         return 'vets'
     if 'events' in parts and (inside(package, BUS) or inside(package, TELEMETRY)):
         return 'events'
@@ -182,6 +194,8 @@ def planned_parts(base, head):
     parts = plan(packages | modules)
     if PROGRAMS + '/listener' in packages and any(
             path.startswith(CONTROL_PATCHES) and path.endswith('.patch') for path in paths):
+        if not parts and PROGRAMS + '/dispatch' in packages:
+            return ['dispatch', 'controls', 'other']
         return [*parts[:-1], 'controls', 'other']
     return parts
 

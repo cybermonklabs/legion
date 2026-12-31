@@ -180,8 +180,8 @@ func endRefusedSends(ctx context.Context, deps Deps, holder uuid.UUID, event *ba
 }
 
 func endRefusedSend(ctx context.Context, deps Deps, holder uuid.UUID, item pendingEvent, dest destination, ended roleSendEnded) error {
-	return inHolderTransaction(ctx, deps, holder, func(tx pgx.Tx) (holderWrite, error) {
-		commit, err := deps.QueueUndelivered(ctx, tx, rolesend.End{
+	return inHolderTransaction(ctx, deps, holder, func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
+		commit, err := deps.Undelivered.Queue(ctx, tx, rolesend.End{
 			Role: dest.role, Known: rolesend.TellAnswer(deps.earlierTryCause(item.attempts > 0), ended.answer), EventID: item.event.ID,
 		})
 		if err != nil {
