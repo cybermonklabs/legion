@@ -3,8 +3,11 @@ package daemon
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -148,26 +151,50 @@ func TestAnAgentCausesOneNoticeOfAnUnsavedConversationAnHour(t *testing.T) {
 	}
 }
 
+type marksThatMeet struct {
+	record.Store
+	first   sync.Once
+	begin   func()
+	reached chan struct{}
+}
+
+func (m *marksThatMeet) MarkProcessed(ctx context.Context, tx pgx.Tx, source, event string) (bool, error) {
+	first := false
+	m.first.Do(func() { first = true })
+	if first {
+		m.begin()
+		select {
+		case <-m.reached:
+		case <-time.After(500 * time.Millisecond):
+		}
+	} else {
+		select {
+		case m.reached <- struct{}{}:
+		default:
+		}
+	}
+	return m.Store.MarkProcessed(ctx, tx, source, event)
+}
+
 func TestFailuresThatTheStoreTakesAtOnceCauseOneNotice(t *testing.T) {
 	t.Parallel()
-	const failures = 16
 	st := taskCustodyTestStore(t)
 	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
 	rig := newUnsavedRig(t, st)
 	token := rig.agent(custodyTestIssue, claim.RoleImplementer)
-	start, kept := make(chan struct{}), make(chan error, failures)
-	for at := range failures {
-		go func() {
-			<-start
-			_, err := notices.keep(t.Context(), custodyTestIssue, token, shimwire.LauncherUnsaved{Since: rig.since.Add(time.Duration(at) * time.Minute), Error: "the store is away"})
-			kept <- err
-		}()
+	keep := func(since time.Time) error {
+		_, err := notices.keep(t.Context(), custodyTestIssue, token, shimwire.LauncherUnsaved{Since: since, Error: "the store is away"})
+		return err
 	}
-	close(start)
-	for range failures {
-		if err := testwait.Receive(t, "a failure to be kept or held back", kept); err != nil {
-			t.Fatal(err)
-		}
+	second := make(chan error, 1)
+	notices.records = &marksThatMeet{Store: notices.records, reached: make(chan struct{}, 1), begin: func() {
+		go func() { second <- keep(rig.since.Add(time.Minute)) }()
+	}}
+	if err := keep(rig.since); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the second failure to be held back", second); err != nil {
+		t.Fatal(err)
 	}
 	rig.heard(custodyTestIssue, 1)
 }
