@@ -39,11 +39,16 @@ func wantOneCreditOfEachIssue(t *testing.T, rig closeEvidenceRig, number string)
 
 func answerClosePullOnBase(t *testing.T, rig closeEvidenceRig, base string) {
 	t.Helper()
+	changeAnsweredClosePull(t, rig, func(pull map[string]any) { pull["base"].(map[string]any)["ref"] = base })
+}
+
+func changeAnsweredClosePull(t *testing.T, rig closeEvidenceRig, change func(pull map[string]any)) {
+	t.Helper()
 	var pulls []map[string]any
 	if err := json.Unmarshal(*rig.answer, &pulls); err != nil {
 		t.Fatal(err)
 	}
-	pulls[0]["base"].(map[string]any)["ref"] = base
+	change(pulls[0])
 	answer, err := json.Marshal(pulls)
 	if err != nil {
 		t.Fatal(err)
@@ -77,6 +82,46 @@ func TestAVerifiedCloseStoresAnotherMergeBesideItsDelivery(t *testing.T) {
 			}
 			if credits, finalized := rig.Events(t, model.IssuePullRequestAttributionChanged.Type()), rig.Events(t, delivery.FinalizedEventType); credits != 0 || finalized != 1 {
 				t.Errorf("the close appended %d credit events and %d finalization events, want none and one", credits, finalized)
+			}
+		})
+	}
+}
+
+func TestAVerifiedCloseStoresTheCreditThatAStoredPullRequestLacks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, project string
+		named, own    bool
+	}{
+		{name: "of no issue", project: "VCFY"},
+		{name: "of another issue", project: "VCFZ", named: true},
+		{name: "of the issue being closed", project: "VCGA", named: true, own: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseEvidenceRig(t, tc.project, "merged", "merged", false, !tc.own, tc.own)
+			credited := rig.other
+			if tc.own {
+				credited = rig.Issue
+			}
+			if !tc.named {
+				credited = ""
+				changeAnsweredClosePull(t, rig, func(pull map[string]any) {
+					pull["title"] = "The work"
+					pull["head"].(map[string]any)["ref"] = "fix"
+				})
+			}
+			apitest.SeedExec(t, rig.Database, "storage holds the merge without its credit", `
+				update pull_request_heads set head_sha = $2, issue_key = null, attribution_source = default, attribution_complete = false, event_at = null
+				where repo = $1 and number = 91`, rig.repo, closeEvidenceHead)
+			expected := rig.Revision(t)
+			record := testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), expected), core.CloseOutcomeClosedForTest)
+			if record.ExpectedRevision != int64(expected) || record.Revision != int64(rig.Revision(t)) {
+				t.Errorf("the close answered %+v, want the expected revision %d and the issue's revision %d", record, expected, rig.Revision(t))
+			}
+			if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
+				where repo = $1 and number = 91 and attribution_complete and issue_key is not distinct from nullif($2, '')`, rig.repo, credited); got != 1 {
+				t.Errorf("the close stored %d merges credited to %q, want one", got, credited)
 			}
 		})
 	}

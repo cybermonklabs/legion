@@ -464,9 +464,14 @@ func respellLatestVersion(t *testing.T, database *store.Store, artifactID, markd
 	t.Helper()
 	var number int
 	if err := database.Pool.QueryRow(context.Background(), `
-		update artifact_versions set markdown = $2, renderer_version = $3
-		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
-		returning number
+		with respelled as (
+			update artifact_versions set markdown = $2, renderer_version = $3
+			where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)
+			returning id, number
+		), unnamed as (
+			update artifact_version_forms form set schema_digest = '' from respelled where form.version_id = respelled.id
+		)
+		select number from respelled
 	`, artifactID, markdown, renderer).Scan(&number); err != nil {
 		t.Fatalf("store renderer version %d's spelling as the latest version: %v", renderer, err)
 	}
@@ -5920,23 +5925,6 @@ func joinedReplaceTextNaming(service *Service, artifactID, markdown string, acto
 	return stored.Markdown, err
 }
 
-func ownTextUpload(opening string) (act func(*testing.T, *Service, string) error, want func(before string) string) {
-	act = func(t *testing.T, service *Service, artifactID string) error {
-		current, err := service.Text(context.Background(), artifactID)
-		if err != nil {
-			return err
-		}
-		installCounterIDs(t, "minted")
-		_, err = joinedReplaceText(service, artifactID, current+"\nAn added line.\n", model.Actor{Kind: "user", ID: "alice"})
-		return err
-	}
-	want = func(before string) string {
-		copied := strings.LastIndex(before, opening)
-		return before[:copied] + "{#minted-1 " + before[copied+len(opening):] + "\nAn added line.\n"
-	}
-	return act, want
-}
-
 func joinedApplyOps(service *Service, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
 	var outcome EditOutcome
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
@@ -6097,12 +6085,12 @@ func waitForPersistedProofText(t *testing.T, database *store.Store, artifactID, 
 	})
 }
 
-func editLiveTree(t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
+func editLiveTree(t testing.TB, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	editLiveTreeUnder(context.Background(), t, service, artifactID, edit)
 }
 
-func editLiveTreeUnder(ctx context.Context, t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
+func editLiveTreeUnder(ctx context.Context, t testing.TB, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)

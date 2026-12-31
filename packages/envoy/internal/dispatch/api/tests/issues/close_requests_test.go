@@ -102,10 +102,10 @@ func closeRequestGets(counter *githubtest.Counter, path string) int {
 	return gets
 }
 
-// A close request reads the check runs of each head from GitHub once: the checks of two CI jobs
-// select their runs from that one read, and the read the request takes again after a stale
-// confirmation fetches no head again.
-func TestACloseRequestReadsTheCheckRunsOfEachHeadOnce(t *testing.T) {
+// A close reads the check runs of each head from GitHub once in each attempt: the checks of two CI
+// jobs select their runs from that one read, and the attempt after a stale confirmation reads them
+// again, since a run can turn in between.
+func TestACloseReadsTheCheckRunsOfEachHeadOnceInEachAttempt(t *testing.T) {
 	t.Parallel()
 	const (
 		headX = "4c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"
@@ -149,12 +149,12 @@ func TestACloseRequestReadsTheCheckRunsOfEachHeadOnce(t *testing.T) {
 			for _, head := range heads {
 				got := runs.Reads(head) - before[head]
 				fetched += got
-				if got > 1 {
-					t.Errorf("the close fetched the check runs of %s at %s %d times in one request, want once", apitest.CloseCheckRepo, head, got)
+				if got != 0 && int64(got) != reads.Load() {
+					t.Errorf("the close fetched the check runs of %s at %s %d times in %d attempts, want once in each", apitest.CloseCheckRepo, head, got, reads.Load())
 				}
 			}
 			if fetched == 0 {
-				t.Errorf("the close fetched no check runs, want each head it reads once")
+				t.Errorf("the close fetched no check runs, want each head it reads once in each attempt")
 			}
 		})
 	}
@@ -296,31 +296,26 @@ func TestARereadOfACloseComparesNoCommitWithABranchTheRequestCompared(t *testing
 	}
 }
 
-// A close request asks GitHub for the pull requests of a commit once, whichever spelling of its
-// repository a closing issue's result names: the two issues of a status change whose results
-// name one commit of acme/tools as Acme/Tools and as acme/tools read it once, though storing
-// the answer fails and so releases each read's claim.
+// A close request asks GitHub for the pull requests of a commit once for an issue, whichever
+// spelling of its repository a result names: two checks whose results name one commit of
+// acme/tools as Acme/Tools and as acme/tools read it once, though storing the answer fails and so
+// releases each read's claim.
 func TestACloseRequestAsksForACommitsPullRequestsOnceAcrossSpellingsOfItsRepository(t *testing.T) {
 	t.Parallel()
 	const shared = "4c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"
 	spellings := []string{"Acme/Tools", "acme/tools"}
 	handler, database, served, fake := testserver.ReadThroughGitHub(t, apitest.CloseCheckRepo, spellings[0], spellings[1])
-	parent := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A group close whose results spell one repository two ways").Key
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": "CLOSE", "title": "The child the group close closes first", "parent": parent}, "alice")
-	apitest.RequireTaken(t, "create the child", created, http.StatusCreated)
-	child := apitest.DecodeBody[model.Issue](t, created).Key
+	issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A close whose results spell one repository two ways").Key
 	other := apitest.CreateOutcomeIssue(t, handler, "CLOSE", "Another issue the pull request credits")
-	members, checks := []string{parent, child}, []string{"k1", "k2"}
-	for index, issue := range members {
-		number := 12 + index
-		apitest.WritePullRequestHeads(t, database, apitest.PullRequestHead{Repo: apitest.CloseCheckRepo, Number: number, State: "merged", Issue: issue, MergedAt: &apitest.MergedHeadsAt})
-		apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock(checks[index], apitest.CiCheckOrdinary))
-		testserver.CloseCheckResult(t, handler, issue, checks[index], "pass", fmt.Sprintf("%040d", number))
-		testserver.CloseCheckResult(t, handler, issue, checks[index], "pass", shared)
+	checks := []string{"k1", "k2"}
+	apitest.WritePullRequestHeads(t, database, apitest.PullRequestHead{Repo: apitest.CloseCheckRepo, Number: 12, State: "merged", Issue: issue, MergedAt: &apitest.MergedHeadsAt})
+	apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock(checks[0], apitest.CiCheckOrdinary)+"\n"+apitest.CiCheckBlock(checks[1], apitest.CiCheckOrdinary))
+	for index, check := range checks {
+		testserver.CloseCheckResult(t, handler, issue, check, "pass", fmt.Sprintf("%040d", 12))
+		testserver.CloseCheckResult(t, handler, issue, check, "pass", shared)
 		apitest.SeedExec(t, database, "the result at the shared commit names the repository in its own spelling", `
-			update check_results set commit_repo = $1 where issue_key = $2 and commit_sha = $3
-		`, spellings[index], issue, shared)
+			update check_results set commit_repo = $1 where issue_key = $2 and check_block_id = $3 and commit_sha = $4
+		`, spellings[index], issue, check, shared)
 	}
 	fake.Answers(func(repo, sha string) string {
 		if sha != shared {
@@ -330,18 +325,18 @@ func TestACloseRequestAsksForACommitsPullRequestsOnceAcrossSpellingsOfItsReposit
 	})
 	apitest.RefuseHeadWrites(t, database, 91)
 	testserver.ForgetCommitPullReads(t, served)
-	for index, issue := range members {
-		if stands := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), checks[index]).PassStands; stands.Answer != model.PassStandsYes {
-			t.Fatalf("before the close %s's %s stands %+v, want yes", issue, checks[index], stands)
+	results := apitest.ReadResults(t, handler, issue)
+	for _, check := range checks {
+		if stands := apitest.CheckOf(t, results, check).PassStands; stands.Answer != model.PassStandsYes {
+			t.Fatalf("before the close %s stands %+v, want yes", check, stands)
 		}
 	}
 	testserver.ForgetCommitPullReads(t, served)
 	asks := func() int { return fake.Asks(spellings[0]) + fake.Asks(spellings[1]) }
 	before := asks()
 
-	answer := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.LegionStatusChangePath(parent),
-		map[string]any{"status": "done", "include_children": true}, "alice")
-	apitest.RequireTaken(t, "the group close", answer, http.StatusOK)
+	answer := closeRequestClose(t, handler, issue, closeRequestPaths[1])
+	apitest.RequireTaken(t, "the close", answer, http.StatusOK)
 	if got := asks() - before; got != 1 {
 		t.Errorf("the close asked GitHub for the pull requests of %s %d times across %v, want once", shared, got, spellings)
 	}
@@ -537,8 +532,8 @@ func TestACloseStoresTheWholeReadRequestOfAHeadOnlyItsStoredViewNames(t *testing
 
 	answer := closeCheckPatch(t, handler, issue, "done")
 	apitest.RequireTaken(t, "the close", answer, http.StatusOK)
-	if got := runs.Reads(headY) - readsAtY; got != 1 {
-		t.Errorf("the close fetched the check runs at %s %d times, want once, by the pre-run", headY, got)
+	if got := runs.Reads(headY) - readsAtY; got != 2 {
+		t.Errorf("the close fetched the check runs at %s %d times, want once by the pre-run and once by the attempt after it", headY, got)
 	}
 	if asked := apitest.CiReadWholeSHA(t, database, apitest.CloseCheckRepo, 13); asked != headY {
 		t.Errorf("after the close %s#13 asks a whole read at %q, want %s, the head only the stored view names", apitest.CloseCheckRepo, asked, headY)
@@ -754,7 +749,7 @@ func TestACloseRequestReadsStoredCIEvidenceAgainOnEachAttempt(t *testing.T) {
 	}
 }
 
-func TestACloseRequestReadsListenerRecordsAgainAndListsEachHeadOnceAsItsJobsChange(t *testing.T) {
+func TestACloseReadsListenerRecordsAndCheckRunsAgainInEachAttempt(t *testing.T) {
 	t.Parallel()
 	for _, path := range closeRequestPaths {
 		t.Run(path.name, func(t *testing.T) {
@@ -790,8 +785,8 @@ func TestACloseRequestReadsListenerRecordsAgainAndListsEachHeadOnceAsItsJobsChan
 			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
 				t.Errorf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
 			}
-			if got := runs.Reads(merged) - before; got != 1 {
-				t.Errorf("the close listed the check runs of %s at %s %d times in one request, want once", apitest.CloseCheckRepo, merged, got)
+			if got := runs.Reads(merged) - before; int64(got) != reads.Load() {
+				t.Errorf("the close listed the check runs of %s at %s %d times in %d attempts, want once in each", apitest.CloseCheckRepo, merged, got, reads.Load())
 			}
 		})
 	}

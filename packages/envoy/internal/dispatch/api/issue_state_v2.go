@@ -222,6 +222,9 @@ func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, e
 		lookups, stale = lookups+1, nil
 		for _, key := range discovery.keys {
 			projection := discovery.projections[key]
+			if preparation.checks[key].read != nil {
+				core.ForgetFailedCloseLookupsOf(ctx, key)
+			}
 			read, err := run.server.ReadProjectedCloseChecks(ctx, key, nil, (&apiissues.Server{Server: run.server.Server}).StepCloseAuthority(run.writer, key, run.change.DryRun), projection)
 			if err != nil {
 				return core.StatusChangeAnswer{}, err

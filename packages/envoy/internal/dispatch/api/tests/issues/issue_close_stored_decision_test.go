@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func countVerifiedCloseConfirmations(rig testserver.VerifiedCloseRig, before func()) *atomic.Int64 {
+func countVerifiedCloseConfirmations(rig testserver.CloseRig, before func()) *atomic.Int64 {
 	var confirmations atomic.Int64
 	(*api.ServerCloseConfirmingForTest(rig.Served)) = func(context.Context, string) func() {
 		if confirmations.Add(1) == 1 && before != nil {
@@ -37,7 +37,7 @@ func countVerifiedCloseConfirmations(rig testserver.VerifiedCloseRig, before fun
 	return &confirmations
 }
 
-func newDocumentCloseRig(t *testing.T, project string, routes ...apitest.GitHubRoute) testserver.VerifiedCloseRig {
+func newDocumentCloseRig(t *testing.T, project string, routes ...apitest.GitHubRoute) testserver.CloseRig {
 	t.Helper()
 	rig := testserver.NewCloseRig(t, project, routes...)
 	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
@@ -45,7 +45,7 @@ func newDocumentCloseRig(t *testing.T, project string, routes ...apitest.GitHubR
 	return rig
 }
 
-func storedCarries(t *testing.T, rig testserver.VerifiedCloseRig, sha string) int64 {
+func storedCarries(t *testing.T, rig testserver.CloseRig, sha string) int64 {
 	t.Helper()
 	return apitest.CountRows(t, rig.Database, `select count(*) from branch_commits where repo = lower($1) and sha = $2 and on_branch`, apitest.CloseRepo, sha)
 }
@@ -137,6 +137,36 @@ func TestAVerifiedCloseAsksAgainForALookupThatFailedInAStaleAttempt(t *testing.T
 	}
 }
 
+func TestAVerifiedCloseReadsTheDefaultBranchAgainAfterAStaleAttempt(t *testing.T) {
+	t.Parallel()
+	var renamed atomic.Bool
+	rig := newDocumentCloseRig(t, "VCFX", apitest.GitHubRoute{Pattern: "GET /repos/" + apitest.CloseRepo, Handler: func(w http.ResponseWriter, _ *http.Request) {
+		branch := "main"
+		if renamed.Load() {
+			branch = "trunk"
+		}
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, apitest.TestRepositoryIDOf(apitest.CloseRepo), apitest.CloseRepo, branch)
+	}})
+	rig.Record(t, "d1", "pass", apitest.MergeCommit)
+	rig.Record(t, "d1", "pass", apitest.MergeCommit)
+	(*api.ServerBranchesForTest(rig.Served)) = delivery.Branches{}
+	confirmations := countVerifiedCloseConfirmations(rig, func() {
+		renamed.Store(true)
+		apitest.SeedExec(t, rig.Database, "another request retracts the older pass", `
+			insert into check_result_retractions (result_id, reason, actor)
+			select id, 'Another request retracts it.', '{"kind":"user","id":"alice"}'
+			from check_results where issue_key = $1 order by created_at, id limit 1
+		`, rig.Issue)
+	})
+	testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseCheckPending, "d1")
+	if confirmations.Load() == 0 {
+		t.Fatal("premise: the close confirmed no read, so no attempt went stale")
+	}
+	if rig.Status(t) == "done" {
+		t.Errorf("the close closed %s on a check of a branch that is the default one no more", rig.Issue)
+	}
+}
+
 func TestAVerifiedCloseAsksAgainForACommitListThatFailedInAStaleAttempt(t *testing.T) {
 	t.Parallel()
 	const elsewhere = "5d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d"
@@ -153,8 +183,8 @@ func TestAVerifiedCloseAsksAgainForACommitListThatFailedInAStaleAttempt(t *testi
 	}}, apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", Handler: func(w http.ResponseWriter, _ *http.Request) {
 		if armed.Load() && lists.Add(1) == 1 {
 			moves()
-			w.WriteHeader(http.StatusBadGateway)
-			fmt.Fprint(w, `{"message":"Bad Gateway"}`)
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Internal Server Error"}`)
 			return
 		}
 		fmt.Fprintf(w, `[{"sha":%q,"commit":{"message":%q}}]`, elsewhere, "The work\n\nDispatch: "+other)
@@ -181,7 +211,7 @@ func TestAVerifiedCloseAsksAgainForACommitListThatFailedInAStaleAttempt(t *testi
 	}
 }
 
-func newUnreadMergeCloseRig(t *testing.T, project, mode string) (testserver.VerifiedCloseRig, *apitest.AfterMergeGitHub) {
+func newUnreadMergeCloseRig(t *testing.T, project, mode string) (testserver.CloseRig, *apitest.AfterMergeGitHub) {
 	t.Helper()
 	github := &apitest.AfterMergeGitHub{Pulls: map[int]map[string]any{}, PullStatus: map[int]int{}, PullReads: map[int]int{}}
 	rig := newDocumentCloseRig(t, project, apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/pulls/{number}", Handler: github.Pull}, closeCommitList)
@@ -305,7 +335,7 @@ func TestAVerifiedCloseReadsAgainABranchAnswerThatExpiredAfterItsRead(t *testing
 			}
 			t.Run(row.name+"/"+name, func(t *testing.T) {
 				t.Parallel()
-				var rig testserver.VerifiedCloseRig
+				var rig testserver.CloseRig
 				var age func()
 				var compared func() int
 				var comparedBefore atomic.Int64
@@ -322,7 +352,7 @@ func TestAVerifiedCloseReadsAgainABranchAnswerThatExpiredAfterItsRead(t *testing
 							return answers(base, head)
 						})
 					compared = func() int { return int(comparisons.Load()) }
-					rig = testserver.VerifiedCloseRig{RouteTour: &testserver.RouteTour{Handler: linked.handler, Database: linked.database, Served: linked.served},
+					rig = testserver.CloseRig{RouteTour: &testserver.RouteTour{Handler: linked.handler, Database: linked.database, Served: linked.served},
 						Project: "CLOSE", Issue: linked.issue}
 					apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseCheckRepo, 12)
 					apitest.VerifyFixturePullRepository(t, rig.Database, closeTools, 70)
@@ -458,7 +488,7 @@ func TestTheVerifiedCloseStateReadsAgainABranchRowThatChangesDuringTheRead(t *te
 	}
 }
 
-func newParentedDocumentCloseRig(t *testing.T, project string) (testserver.VerifiedCloseRig, string) {
+func newParentedDocumentCloseRig(t *testing.T, project string) (testserver.CloseRig, string) {
 	t.Helper()
 	rig := newDocumentCloseRig(t, project)
 	rig.Record(t, "d1", "pass", apitest.MergeCommit)
@@ -468,7 +498,7 @@ func newParentedDocumentCloseRig(t *testing.T, project string) (testserver.Verif
 	return rig, parent
 }
 
-func waitsOnALock(t testing.TB, rig testserver.VerifiedCloseRig, queries ...string) bool {
+func waitsOnALock(t testing.TB, rig testserver.CloseRig, queries ...string) bool {
 	var waiting bool
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		select exists (select from pg_stat_activity
@@ -479,7 +509,7 @@ func waitsOnALock(t testing.TB, rig testserver.VerifiedCloseRig, queries ...stri
 	return waiting
 }
 
-func writeBesideAClose(t *testing.T, rig testserver.VerifiedCloseRig, write func(context.Context) error, locks ...string) (written chan error, waited bool) {
+func writeBesideAClose(t *testing.T, rig testserver.CloseRig, write func(context.Context) error, locks ...string) (written chan error, waited bool) {
 	t.Helper()
 	written = make(chan error, 1)
 	go func() { written <- write(context.WithoutCancel(t.Context())) }()
@@ -495,7 +525,7 @@ func writeBesideAClose(t *testing.T, rig testserver.VerifiedCloseRig, write func
 	return written, waited
 }
 
-func writeDuringTheConfirmation(t *testing.T, rig testserver.VerifiedCloseRig, write func(context.Context) error) (*httptest.ResponseRecorder, bool) {
+func writeDuringTheConfirmation(t *testing.T, rig testserver.CloseRig, write func(context.Context) error) (*httptest.ResponseRecorder, bool) {
 	t.Helper()
 	var written chan error
 	var started, waited atomic.Bool
@@ -523,7 +553,7 @@ func TestTheWritersOfWhatACloseConfirmsWaitUntilItCommits(t *testing.T) {
 		parentHead = "7171717171717171717171717171717171717171"
 		finalMerge = "7474747474747474747474747474747474747474"
 	)
-	headWrite := func(rig testserver.VerifiedCloseRig, head delivery.PullRequestHead) func(context.Context) error {
+	headWrite := func(rig testserver.CloseRig, head delivery.PullRequestHead) func(context.Context) error {
 		head.PullRepositoryID, head.PullRequestID = apitest.TestPullIDs(head.Repo, head.Number)
 		head.URL = "https://github.com/" + head.Repo + "/pull/" + strconv.Itoa(head.Number)
 		return func(ctx context.Context) error {

@@ -2337,7 +2337,7 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 	if err != nil {
 		return nil, err
 	}
-	tx = watchOpened(tx)
+	tx = watchOpened(ctx, tx, options)
 	var request *requestTx
 	if settings != nil {
 		request = &requestTx{Tx: tx}
@@ -2482,7 +2482,8 @@ func (e *CommitNotSentError) Unwrap() error { return e.Err }
 // error once PostgreSQL has answered COMMIT, since PostgreSQL can raise one after that answer. Every
 // other error leaves the outcome unknown, since this list names only errors that are known to come
 // before the commit's record: a session ended while it waits for a synchronous standby has committed
-// already, and a cancellation without PostgreSQL's answer says nothing.
+// already, and a cancellation without PostgreSQL's answer says nothing. In the class of the rollbacks
+// (40), 40003 says that the outcome is unknown.
 // Use it only on an error of Commit, or of a COMMIT whose tag was read the same way (AnsweredCommit),
 // not on an arbitrary statement error, whose transaction can still commit. The proof does not
 // authorize a retry.
@@ -2495,7 +2496,7 @@ func CommitStoredNothing(err error) bool {
 	state := ReadSQLState(err)
 	refused := state.PgError()
 	return refused != nil && refused.SeverityUnlocalized == "ERROR" &&
-		(state.IntegrityConstraintViolation() || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
+		(state.IntegrityConstraintViolation() || state.TransactionRollback() && !state.Is(pgerrcode.StatementCompletionUnknown) || state.ObjectNotInPrerequisiteState() ||
 			pgerrcode.IsPLpgSQLError(refused.Code) || state.Is(pgerrcode.QueryCanceled))
 }
 
@@ -2575,18 +2576,6 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(WithoutRequestWriteCommit(WithoutTurnRequest(ctx)), beforeCommitKey{}, BeforeCommit(nil))
 }
 
-type commitCheckKey struct{}
-
-// WithCommitCheck returns ctx carrying check for the one Commit that ctx is given to. The pool's
-// transaction calls it after every BeforeCommit step, with only the database's COMMIT left to send,
-// since a step runs statements and what check compares can change while they run. An error rolls the
-// transaction back, and Commit returns it as a *BeforeCommitError. A transaction opened with no
-// BeforeCommit step on a context the pool does not track makes no such call: nothing runs between
-// its Commit and the database's, so its caller's own check there is already the last.
-func WithCommitCheck(ctx context.Context, check func() error) context.Context {
-	return context.WithValue(ctx, commitCheckKey{}, check)
-}
-
 type trackedTx struct {
 	pgx.Tx
 	release      func()
@@ -2608,12 +2597,6 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 	}
 	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
 		if err := t.beforeCommit(ctx, t.Tx); err != nil {
-			_ = Rollback(ctx, t.Tx)
-			return &BeforeCommitError{Err: err}
-		}
-	}
-	if check, held := ctx.Value(commitCheckKey{}).(func() error); held {
-		if err := check(); err != nil {
 			_ = Rollback(ctx, t.Tx)
 			return &BeforeCommitError{Err: err}
 		}

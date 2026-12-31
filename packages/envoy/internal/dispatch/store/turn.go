@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // AdvisoryLock is a transaction's advisory lock on something that is no owner, which a write takes
@@ -208,7 +210,8 @@ func (p *Pool) TurnLimits() TurnLimits {
 // of one kind.
 //
 // A request (WithTurnRequest) that waits past a limit gets a TurnRefusedError. The turn ends with the
-// transaction, or with the last HoldTurn after it.
+// transaction, or with the last HoldTurn after it. A step that repeats its write keeps its place
+// between the two transactions (KeepPlaceForRepeat).
 func (p *Pool) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
 	return p.beginInTurn(ctx, turnWriter{opening: opening})
 }
@@ -218,8 +221,10 @@ func (p *Pool) beginInTurn(ctx context.Context, w turnWriter) (pgx.Tx, error) {
 		return nil, err
 	}
 	watchInTurn(p)
-	w.pool, w.queue, w.request, w.limits = p, p.turns, turnRequestOf(ctx), p.TurnLimits()
+	w.pool, w.queue, w.request, w.limits, w.repeat = p, p.turns, turnRequestOf(ctx), p.TurnLimits(), turnRepeatOf(ctx)
 	w.limits.Wait = w.request.waitWithin(w.limits.Wait)
+	w.onLine = accesslog.EditOf(ctx)
+	w.onLine.AwaitTurn()()
 	return w.begin(ctx)
 }
 
@@ -239,20 +244,22 @@ type turnWriter struct {
 	queue   *turnQueue
 	limits  TurnLimits
 	request *turnRequest
+	repeat  *turnRepeat
 	load    *TurnLoad
 	start   TransactionStart
 	opening func(ctx context.Context, tx pgx.Tx) error
 	turn    *turn
 	started time.Time
+	onLine  accesslog.Edit
 }
 
 func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
-	w.turn, w.started = w.queue.join(w.request, w.load), time.Now()
+	w.turn, w.started = w.queue.join(w.request, w.repeat.number(w.queue), w.load), time.Now()
 	granted := false
 	defer func() {
 		took := time.Since(w.started)
 		if !granted {
-			w.queue.end(w.turn)
+			w.leave()
 		}
 		if w.request != nil {
 			w.request.noteWait(took)
@@ -270,6 +277,7 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 		}
 		if err == nil {
 			granted = true
+			w.repeat.leavePlace()
 			return tx, nil
 		}
 		if !errors.Is(err, errTurnBusy) {
@@ -278,6 +286,12 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 		if inLine, err = w.await(ctx, elsewhere); err != nil {
 			return nil, err
 		}
+	}
+}
+
+func (w *turnWriter) leave() {
+	if !w.repeat.keep(w.queue, w.turn) {
+		w.queue.end(w.turn)
 	}
 }
 
@@ -295,6 +309,7 @@ func turnOutcome(granted bool, err error) string {
 }
 
 func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool, err error) {
+	defer w.onLine.AwaitTurn()()
 	if lock, admitted := w.queue.admit(w.turn); !admitted {
 		return false, &TurnRefusedError{Owner: lock.owner, Full: true, Limit: w.limits}
 	}
@@ -365,6 +380,12 @@ func (w *turnWriter) try(ctx context.Context, inLine bool) (_ pgx.Tx, elsewhere 
 	if w.load != nil && len(known) == 1 && !inLine {
 		known = nil
 	}
+	answered := w.onLine.AwaitLock()
+	defer func() {
+		if !errors.Is(err, errTurnBusy) {
+			answered(granted)
+		}
+	}()
 	opened, err := w.pool.conn.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return nil, turnLock{}, err
@@ -519,6 +540,7 @@ type turnTx struct {
 	writer     *turnWriter
 	opening    bool
 	busy       bool
+	left       bool
 	rolledBack bool
 	elsewhere  turnLock
 	reached    int
@@ -550,16 +572,32 @@ func beginTurnSavepoint(ctx context.Context, tx pgx.Tx, root *turnTx) (pgx.Tx, e
 }
 
 func (t *turnTx) Commit(ctx context.Context) error {
-	defer t.writer.queue.end(t.writer.turn)
-	return t.Tx.Commit(ctx)
+	stored := true
+	defer func() { t.leave(stored) }()
+	err := t.Tx.Commit(ctx)
+	stored = !CommitStoredNothing(err)
+	return err
 }
 
 func (t *turnTx) Rollback(ctx context.Context) error {
 	t.rolledBack = true
 	if !t.opening {
-		defer t.writer.queue.end(t.writer.turn)
+		defer t.leave(false)
 	}
 	return t.Tx.Rollback(ctx)
+}
+
+func (t *turnTx) leave(stored bool) {
+	if t.left {
+		return
+	}
+	t.left = true
+	t.writer.onLine.ReleaseLock()
+	if stored {
+		t.writer.queue.end(t.writer.turn)
+	} else {
+		t.writer.leave()
+	}
 }
 
 func turnOf(tx any) *turnTx {

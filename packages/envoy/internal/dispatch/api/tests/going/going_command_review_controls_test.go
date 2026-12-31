@@ -676,6 +676,9 @@ func TestAKeyedReversalWhoseWriteFailsLandsThroughARetry(t *testing.T) {
 		"lost to another write": {func(w http.ResponseWriter, r *http.Request) {
 			core.WriteError(w, r, apicode.WriteConflict, "the graph changed")
 		}, http.StatusServiceUnavailable, "WRITE_CONFLICT", "1"},
+		"found the document service down": {func(w http.ResponseWriter, r *http.Request) {
+			core.WriteError(w, r, apicode.DocServiceUnavailable, "document service unavailable")
+		}, http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

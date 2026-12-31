@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -384,8 +385,8 @@ func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *delivery
 func (s *Server) ReadProjectedCloseChecks(
 	ctx context.Context, key string, edit *delivery.CloseBasisEdit, authorize CloseAuthority, projection *IssueStateVerification,
 ) (*CloseCheckRead, error) {
-	ctx = WithCloseRequest(ctx)
-	read, schema, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (*CloseCheckRead, error) {
+	ctx = withCloseOf(WithCloseRequest(ctx), key)
+	read, schema, err := docs.JudgeUnderSchema(ctx, func(schema pmdoc.Schema) (*CloseCheckRead, error) {
 		closeRequestOf(ctx).readUnder(schema)
 		return s.readCloseChecksUnderSchema(ctx, key, edit, authorize, projection)
 	})
@@ -1047,7 +1048,7 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 		return at == 0 || at < counts.shared
 	}
 	ctx = WithCloseRequest(ctx)
-	request := closeRequestOf(ctx)
+	request := closeSharedOf(ctx)
 	for slices.ContainsFunc(keys, due) {
 		for _, key := range keys {
 			if !due(key) {
@@ -1067,7 +1068,7 @@ func (s *Server) CloseWindows(ctx context.Context, keys []string, reads map[stri
 			}
 			switch {
 			case errors.Is(err, ErrStaleCloseChecks):
-				ForgetFailedCloseLookups(ctx)
+				request.answersOf(key).forgetStale()
 				if read := reads[key]; counts.Refusal != nil && read != nil && read.Refusal != nil {
 					counts.Refusal = read.Refusal
 				}

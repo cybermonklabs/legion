@@ -477,16 +477,19 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			s.SettleIssueBeforeClose(settleCtx, call.Key)
 		}
 		if call.CloseRead == nil {
-			closeRequestOf(ctx).startAttempt()
+			closeSharedOf(ctx).answersOf(call.Key).startAttempt()
 		}
 	}
 	return docs.UnderTransactionSchema(requestCtx, func(schemaCtx context.Context) (IssueWriteResult, error) {
 		readingClose = true
 		var verifiedRead *VerifiedCloseCheckRead
 		if readsChecks {
-			readCtx := requestCtx
-			if call.closeRetry != nil && call.closeRetry.ctx != nil {
-				readCtx = call.closeRetry.ctx
+			readCtx := schemaCtx
+			if call.Close != nil {
+				readCtx = requestCtx
+				if call.closeRetry.ctx != nil {
+					readCtx = call.closeRetry.ctx
+				}
 			}
 			var err error
 			if verifiedRead, err = s.readChecksOfClose(readCtx, &call, read, authorize); err != nil {
@@ -499,6 +502,7 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 
 func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, write issueWriteRead, authorize CloseAuthority) (*VerifiedCloseCheckRead, error) {
 	if call.Close != nil {
+		ctx = withCloseOf(ctx, call.Key)
 		call.Close.cancelled, call.Close.Record = false, nil
 		read, err := s.readVerifiedCloseChecks(ctx, call.Key, authorize, call.Close)
 		if err != nil || !read.readsExactBranches() {

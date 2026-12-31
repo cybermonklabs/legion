@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -17,42 +16,140 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A status change's dry run reads each issue it would close as a read of its own, its group's
-// members too: where a parent and its child each hold a merged pull request at one head, and GitHub
-// answers that head's check runs with a success to the dry run's first read and a failure after,
-// the second member the dry run reads, the parent, sees the failure, and the preview refuses it.
-func TestAStatusChangeDryRunReadsTheCIOfEachMemberOfItsGroup(t *testing.T) {
+// A close of a group, and its dry run, reads the CI of each member as a read of its own: where a
+// parent and its child each hold a merged pull request at one head, and GitHub answers that head's
+// check runs with a success to the first member's read and a failure after, the second member that
+// is read, the parent, sees the failure and refuses the group.
+func TestAGroupCloseReadsTheCIOfEachMember(t *testing.T) {
 	t.Parallel()
-	const head = "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
-	runs := apitest.NewCheckRunsFake()
-	runs.Set(head, apitest.CompletedRun(20, apitest.CiCheckRun, "success"))
-	var armed atomic.Bool
-	var fails sync.Once
-	handler, database, _ := closeCheckRunsServed(t, func(w http.ResponseWriter, r *http.Request) {
-		runs.Serve(w, r)
-		if armed.Load() {
-			fails.Do(func() { runs.Set(head, apitest.CompletedRun(20, apitest.CiCheckRun, "failure")) })
+	for _, path := range closeRequestPaths[1:] {
+		for _, row := range []struct {
+			name          string
+			fails, dryRun bool
+		}{
+			{name: "dry run, the head fails between the members", fails: true, dryRun: true},
+			{name: "the head fails between the members", fails: true},
+			{name: "the head stays green"},
+		} {
+			t.Run(path.name+", "+row.name, func(t *testing.T) {
+				t.Parallel()
+				groupCloseAtOneHead(t, path, row.fails, row.dryRun)
+			})
+		}
+	}
+}
+
+const closeRunsHead = "5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c"
+
+type closeRunsRig struct {
+	handler  http.Handler
+	database *store.Store
+	served   *api.ServerForTest
+	runs     *apitest.CheckRunsFake
+	fails    atomic.Bool
+	failed   func()
+}
+
+func newCloseRunsRig(t *testing.T) *closeRunsRig {
+	t.Helper()
+	rig := &closeRunsRig{runs: apitest.NewCheckRunsFake(), failed: func() {}}
+	rig.runs.Set(closeRunsHead, apitest.CompletedRun(20, apitest.CiCheckRun, "success"))
+	rig.handler, rig.database, rig.served = closeCheckRunsServed(t, func(w http.ResponseWriter, r *http.Request) {
+		rig.runs.Serve(w, r)
+		if rig.fails.CompareAndSwap(true, false) {
+			rig.runs.Set(closeRunsHead, apitest.CompletedRun(20, apitest.CiCheckRun, "failure"))
+			rig.failed()
 		}
 	}, nil)
+	return rig
+}
+
+func (rig *closeRunsRig) wantPassing(t *testing.T, issues ...string) {
+	t.Helper()
+	for _, issue := range issues {
+		if stands := apitest.CheckOf(t, apitest.ReadResults(t, rig.handler, issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
+			t.Fatalf("before the close %s's k1 stands %+v, want yes", issue, stands)
+		}
+	}
+}
+
+func TestACloseReadsTheCIAgainAfterAStaleAttempt(t *testing.T) {
+	t.Parallel()
+	const merge = "5c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"
+	for _, path := range closeRequestPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCloseRunsRig(t)
+			issue := testserver.IssueInRepository(t, rig.handler, "CLOSE", apitest.CloseCheckRepo, "An issue whose head turns red while it closes").Key
+			apitest.CloseCheckDocument(t, rig.handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckKept))
+			apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, 12, closeRunsHead, issue, "main", merge)
+			rig.wantPassing(t, issue)
+			confirmations := closeRequestStaleOnce(t, rig.served, rig.database, issue, 12)
+			rig.fails.Store(true)
+			apitest.CloseCheckRefusal(t, closeRequestClose(t, rig.handler, issue, path), http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)")
+			if confirmations.Load() == 0 {
+				t.Fatal("premise: the close confirmed no read, so no attempt went stale")
+			}
+			apitest.CloseCheckStatus(t, rig.database, issue, "triage", false)
+		})
+	}
+}
+
+func TestAStateWriteReadsTheCIAgainWhenItsVerificationChanges(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRunsRig(t)
+	issue := testserver.IssueInRepository(t, rig.handler, "CLOSE", apitest.CloseCheckRepo, "An issue whose Verification changes while it closes").Key
+	check := apitest.CiCheckBlock("k1", apitest.CiCheckKept)
+	apitest.CloseCheckDocument(t, rig.handler, issue, check+"\nA note beside the check.\n")
+	apitest.WriteHeadOnBase(t, rig.database, apitest.CloseCheckRepo, 12, closeRunsHead, "merged", issue, "main")
+	rig.wantPassing(t, issue)
+	testserver.AwaitBackgroundWrites(t, rig.served)
+	testserver.AwaitSettledDocuments(t, rig.database)
+	before := rig.runs.Reads(closeRunsHead)
+	rig.failed = func() {
+		if changed := apitest.UploadVerification(t, rig.handler, issue, check+"\nA changed note beside the check.\n"); changed.Code >= http.StatusMultipleChoices {
+			t.Errorf("change the Verification during the close: %d %s", changed.Code, changed.Body.String())
+		}
+	}
+	rig.fails.Store(true)
+
+	answer := apitest.DispatchRequest(t, rig.handler, http.MethodPut, apitest.IssueStatePath(issue), map[string]any{"state": "done", "reason": "Delivered."}, "alice")
+	apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)")
+	if got := rig.runs.Reads(closeRunsHead) - before; got != 2 {
+		t.Errorf("the state write read the check runs at %s %d times, want once for each of its two reads of the issue", closeRunsHead, got)
+	}
+	apitest.CloseCheckStatus(t, rig.database, issue, "triage", false)
+}
+
+func groupCloseAtOneHead(t *testing.T, path closeRequestPath, headFails, dryRun bool) {
+	t.Helper()
+	rig := newCloseRunsRig(t)
+	handler, database := rig.handler, rig.database
 	parent := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "A parent whose merge has its child's head").Key
 	child := apitest.CreateChildIssue(t, handler, "CLOSE", parent, "A child whose merge has its parent's head\n").Key
 	for number, issue := range map[int]string{12: parent, 13: child} {
 		apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckKept))
-		apitest.WriteHead(t, database, apitest.CloseCheckRepo, number, head, "merged", issue)
+		apitest.WriteHead(t, database, apitest.CloseCheckRepo, number, closeRunsHead, "merged", issue)
+	}
+	rig.wantPassing(t, parent, child)
+	before := rig.runs.Reads(closeRunsHead)
+	rig.fails.Store(headFails)
+
+	answer := apitest.DispatchRequest(t, handler, path.method, path.path(parent),
+		map[string]any{path.field: "done", "include_children": true, "dry_run": dryRun}, "alice")
+	if !headFails {
+		apitest.RequireTaken(t, "the group close", answer, http.StatusOK)
+		for _, issue := range []string{parent, child} {
+			apitest.CloseCheckStatus(t, database, issue, "done", true)
+		}
+		return
+	}
+	apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)", "dispatch results --issue "+parent)
+	if got := rig.runs.Reads(closeRunsHead) - before; got != 2 {
+		t.Errorf("the close read the check runs at %s %d times, want once for each of its two members", closeRunsHead, got)
 	}
 	for _, issue := range []string{parent, child} {
-		if stands := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
-			t.Fatalf("before the dry run %s's k1 stands %+v, want yes", issue, stands)
-		}
-	}
-	before := runs.Reads(head)
-	armed.Store(true)
-
-	answer := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.LegionStatusChangePath(parent),
-		map[string]any{"status": "done", "include_children": true, "dry_run": true}, "alice")
-	apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)", "dispatch results --issue "+parent)
-	if got := runs.Reads(head) - before; got != 2 {
-		t.Errorf("the dry run read the check runs at %s %d times, want once for each of its two members", head, got)
+		apitest.CloseCheckStatus(t, database, issue, "triage", false)
 	}
 }
 

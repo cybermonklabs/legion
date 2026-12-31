@@ -74,6 +74,41 @@ The other fields say why and hold no text of the error, which can carry what Git
 Where the answer relied on a failure that an earlier read left, `earlier_read` is that request's `log_id`, empty or absent where no request made the read, and the other fields describe that failure.
 To find the earlier request's access line and its own line for the failure, search for the value of `earlier_read` as `log_id`.
 
+### Where a document edit's time went
+
+The line of a `POST` to a document's `edits` route also has these fields:
+
+- `edit_queue_wait_ms`: its wait for its turn among the writes to the document's issue in this process, or to the document where it has no issue, before and after its load and without the load.
+
+- `edit_lock_wait_ms`: the time in which it opened its transaction once it had its turn.
+  In it the edit gets a database connection, takes the lock that all writes to the document's issue share, or all writes to the document where it has no issue, and makes its first checks under that lock.
+  It is long when another Dispatch process has the lock.
+  A try that found the lock busy, after which the edit waited for its turn again, is not in it.
+
+- `edit_lock_held_ms`: the time from then to the end of its commit or its rollback, with its waits for any further locks.
+  The database can release the lock earlier when it aborts the transaction.
+
+- `edit_load_ms`: its loads of the document from the database, whole or only the updates that a copy in memory lacks, with decoding and construction of the copy that the edit changes, including a check or copy of a document already in memory during the load.
+
+- `edit_servers_wait_ms`: its questions to other Dispatch processes about the document, from each send to the answer of the process that owns it or to the end of the wait, including a failed send.
+  It asks only when another process owns the document.
+  An edit that writes text asks what that process holds of it.
+  An edit that replaces the stored history of a document past the decode limit asks whether the document is open there, and can also ask whether that process still runs.
+
+- `edit_document_open`: whether this process had the document open when the edit first read it, including prevalidation.
+
+- `edit_history_bytes`: the size of the document's stored history, read before the edit waits for its turn.
+  A write that commits during that wait is not in it.
+
+A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
+An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.
+`edit_history_bytes` is also missing when its read failed or took longer than 250 ms: the edit goes on without it.
+An edit of an open document usually loads nothing.
+A true `edit_document_open` beside an `edit_load_ms` means that a later read needed the stored history: the open copy was behind the database, or it closed in between.
+An edit with operations or a `precondition` loads a document that is not open before it asks for the lock, so that load is not part of `edit_lock_held_ms`.
+A later load and the wait for another process are part of `edit_lock_held_ms` when they happen under the lock, so do not add them to it.
+After its commit, an edit that added text checks that the document kept it, and can load the document again: that time is in `elapsed_ms` alone.
+
 ## Access writer
 
 A log pipe that stops reading holds no request on its access line or on a diagnostic written to that pipe.

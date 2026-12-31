@@ -2,9 +2,13 @@
 
 package store
 
-import "github.com/jackc/pgx/v5"
+import (
+	"context"
 
-func watchOpened(tx pgx.Tx) pgx.Tx { return tx }
+	"github.com/jackc/pgx/v5"
+)
+
+func watchOpened(_ context.Context, tx pgx.Tx, _ pgx.TxOptions) pgx.Tx { return tx }
 
 func unwatched(tx pgx.Tx) pgx.Tx { return tx }
 

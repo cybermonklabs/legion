@@ -549,7 +549,7 @@ func NewCloseRemoteForTest(f CloseRemoteFieldsForTest) *closeRemote {
 }
 
 func NewCloseRequestForTest(f CloseRequestFieldsForTest) *closeRequest {
-	return &closeRequest{closeAnswers: f.CloseAnswers}
+	return &closeRequest{closeShared: &closeShared{}, closeAnswers: f.CloseAnswers}
 }
 
 func NewCloseRunForTest(f CloseRunFieldsForTest) *closeRun {

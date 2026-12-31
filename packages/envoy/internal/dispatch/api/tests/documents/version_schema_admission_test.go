@@ -206,6 +206,7 @@ func declaredLatestFootnotes(t *testing.T) {
 	}
 	stored := make([]string, len(variants))
 	for index, v := range variants {
+		apitest.StoreNewerElement(t, documents, database, issues[index].PrimaryArtifactID, 1, v)
 		stored[index] = apitest.StoreDeclaredVersion(t, database, issues[index].PrimaryArtifactID, 1, v)
 	}
 	type drawnTree struct{ target, path string }
@@ -533,6 +534,7 @@ func unloadableStoredText(t *testing.T, v apitest.DeclaredVariant) (http.Handler
 	if stored := apitest.VersionText(t, database, document.ID, latest); !strings.Contains(stored, "Which count goes first?") {
 		t.Fatalf("the settlement left version %d holding %q, want the browser's ask", latest, stored)
 	}
+	apitest.StoreNewerElement(t, service, database, document.ID, latest, v)
 	apitest.StoreDeclaredVersion(t, database, document.ID, latest, v)
 	halfDonePrune(t, database, document.ID)
 	// An open document that only lacks newer rows is read without a whole load.
