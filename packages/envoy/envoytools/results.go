@@ -230,18 +230,15 @@ type interestRow struct {
 
 func rowOf(session *agentsocket.Session, extra ...string) interestRow {
 	row := interestRow{Topics: []string{}}
-	if session == nil {
-		return row
-	}
-	row.SessionID, row.MachineID, row.Dir = session.Session, session.MachineID, session.Dir
-	seen := map[string]bool{}
-	for _, t := range session.Topics {
-		if !seen[t.Topic] {
-			seen[t.Topic] = true
-			row.Topics = append(row.Topics, t.Topic)
+	var topics []string
+	if session != nil {
+		row.SessionID, row.MachineID, row.Dir = session.Session, session.MachineID, session.Dir
+		for _, t := range session.Topics {
+			topics = append(topics, t.Topic)
 		}
 	}
-	for _, t := range extra {
+	seen := map[string]bool{}
+	for _, t := range append(topics, extra...) {
 		if !seen[t] {
 			seen[t] = true
 			row.Topics = append(row.Topics, t)

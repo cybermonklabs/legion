@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -19,7 +20,7 @@ const posterVar = "SLACKPOST_TEST_POSTER"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(posterVar) == "1" {
-		_ = slackpost.Serve(context.Background(), os.LookupEnv, os.Stdin, os.Stdout)
+		_ = slackpost.Serve(context.Background(), os.LookupEnv, "slackpost-test", os.Stdin, os.Stdout)
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -31,11 +32,21 @@ var reply = slackpost.Request{Channel: "C00000000", Thread: "1700000000.000100",
 
 func poster(t *testing.T) string {
 	t.Helper()
+	if err := posterCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	return exe
+}
+
+func posterCopyRefusal() error {
+	if value, ok := os.LookupEnv(posterVar); ok {
+		return fmt.Errorf("this process has %s=%s, so a test started it as the poster, but it runs the tests: this build of the tests has no TestMain that runs the poster, and a copy started here would run the tests again", posterVar, value)
+	}
+	return nil
 }
 
 func withSecret(env []string, name string) []string {

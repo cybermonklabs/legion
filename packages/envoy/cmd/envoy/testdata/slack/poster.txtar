@@ -1,12 +1,12 @@
 # envoy slack-poster serve is the poster child: one request object on stdin, one answer line on
-# stdout, exit 0 whatever the answer. It is hidden from help and the catalogue.
-fake-start slack API
+# stdout, exit 0 when the answer line can be written.
+fake-start slack API loopback
 fake-route slack GET /conversations.info channel-info.json
 fake-route slack POST /chat.postMessage posted.json
 
 env SLACK_POST_BOT_TOKEN=xoxb-granted
 env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
-exec sh -c 'printf ''{"api":"%s","channel":"C00000000","thread_ts":"1700000000.000100","text":"hi"}'' "$API" > request.json'
+exec sh -c 'printf ''{"api":" http:%s","channel":"C00000000","thread_ts":"1700000000.000100","text":"hi"}'' "${API#http://}" > request.json'
 stdin request.json
 exits 0 $CLI_BINARY slack-poster serve
 cmp stdout want-posted.txt
@@ -22,13 +22,14 @@ exits 0 $CLI_BINARY slack-poster serve
 cmp stdout want-unread-input.txt
 
 exec $CLI_BINARY help slack-poster serve
-stdout 'serve'
+stdout 'Usage:'
+stdout 'If writing the answer fails'
 exec $CLI_BINARY --help
-! stdout slack-poster
+stdout '(?m)^\s+slack-poster\s'
 exec $CLI_BINARY help --json
-! stdout slack-poster
+stdout '"path":\["slack-poster","serve"\]'
 exec $CLI_BINARY __complete ''
-! stdout slack-poster
+stdout '(?m)^slack-poster'
 exits 2 $CLI_BINARY slack-poster serve extra
 
 -- empty.txt --

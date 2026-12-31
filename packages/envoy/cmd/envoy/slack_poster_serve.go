@@ -6,22 +6,21 @@ import (
 )
 
 func addSlackPosterServe(program *clikit.Program, root *cobra.Command) {
-	group := &cobra.Command{Use: "slack-poster", Short: "Run the Slack poster child", Hidden: true}
-	root.AddCommand(group)
-	cmd := &cobra.Command{Use: "serve", Short: "Post one Slack message as the poster child of slack_post.", Hidden: true, RunE: runSlackPosterServe}
-	group.AddCommand(cmd)
+	parent := group(root, "slack-poster", "Run the Slack poster child")
+	cmd := &cobra.Command{Use: "serve", Short: "Post one Slack message as the poster child of slack_post.", RunE: runSlackPosterServe}
+	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
 		Kind: clikit.Protocol, Source: "local",
 		Description: "The poster child that agent-secrets runs for slack message send and slack_post, with the bot token in SLACK_POST_BOT_TOKEN. " +
 			"It reads conversations.info to refuse a direct message, then posts with chat.postMessage. Run it only through agent-secrets.",
 		Input:     `One JSON object on stdin: {"api","channel","thread_ts","text"}.`,
 		Output:    "One JSON line on stdout, with the token replaced by [redacted]: the posted message's ts and channel, or why nothing was posted or the post may have landed.",
-		Errors:    "Every answer is a line on stdout, and the command exits 0.",
+		Errors:    "If writing the answer fails, the command exits 1 and prints the reason on stderr. Otherwise it writes one answer line on stdout and exits 0.",
 		Authority: "Uses the Slack bot token that agent-secrets puts in SLACK_POST_BOT_TOKEN.",
 		Examples: []clikit.Example{{
-			Command: "agent-secrets ACME_SLACK_BOT_TOKEN=SLACK_POST_BOT_TOKEN --reason 'slack_post: new message in Slack channel C01234567' --wait 0s -- envoy slack-poster serve",
-			Class:   "syntax", Reason: "Posts to Slack with a released token; slack message send runs it.",
+			Command: "envoy slack-poster serve",
+			Class:   "syntax", Reason: "Run only through agent-secrets, which puts the token in SLACK_POST_BOT_TOKEN.",
 		}},
-		Marks: clikit.Marks{Writes: true, Idempotent: false},
+		Marks: clikit.Marks{Writes: true, EntryPoint: true},
 	})
 }

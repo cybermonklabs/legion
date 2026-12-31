@@ -8,9 +8,6 @@ import (
 	"unicode/utf8"
 )
 
-// The patterns of slack-post.ts, each anchored at a start the caller has already checked against
-// the pattern's look-behind; Go's leftmost-first matching picks the match a backtracking
-// JavaScript engine picks. bareHost consumes its look-ahead character outside group 1.
 var (
 	urlCandidate = regexp.MustCompile("^[A-Za-z][A-Za-z0-9+.-]{0,31}://" +
 		"[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff<>|\"'`]+")
@@ -35,8 +32,6 @@ var clusterPrefixes = func() []netip.Prefix {
 	return prefixes
 }()
 
-// match is one match of a global pattern: the whole match, where it starts and ends in the
-// text, and its groups, each with whether it took part.
 type match struct {
 	text       string
 	start, end int
@@ -44,8 +39,6 @@ type match struct {
 	took       []bool
 }
 
-// matchAll is String.prototype.matchAll of a global pattern whose first character has the
-// look-behind (?<![lookBehind]); group whole of pattern is the match.
 func matchAll(s string, pattern *regexp.Regexp, lookBehind string, whole int) []match {
 	var matches []match
 	for p := 0; p < len(s); {
@@ -72,8 +65,6 @@ func matchAll(s string, pattern *regexp.Regexp, lookBehind string, whole int) []
 	return matches
 }
 
-// linkInsideCluster is the first link of text to an address inside the cluster, as written;
-// found is false when it links none.
 func linkInsideCluster(text string, lookup func(string) (string, bool)) (link string, found bool) {
 	apiURL, _ := lookup("DISPATCH_URL")
 	publicURL, _ := lookup("DISPATCH_PUBLIC_URL")
@@ -128,8 +119,6 @@ func withoutTrailingPunctuation(url string) string {
 	return strings.TrimRight(url, ".,;:!?)]}")
 }
 
-// hostOf is new URL(value).hostname in lower case, without one final dot; ok is false when value
-// is empty, is not a URL, or names no host.
 func hostOf(value string) (string, bool) {
 	if value == "" {
 		return "", false
@@ -162,8 +151,6 @@ func insideCluster(host, dispatchHost string, fromURL bool) bool {
 	return fromURL && !strings.Contains(host, ".")
 }
 
-// clusterAddress is the BlockList of slack-post.ts: an IPv4-mapped IPv6 address matches the IPv4
-// ranges too.
 func clusterAddress(ip netip.Addr) bool {
 	for _, prefix := range clusterPrefixes {
 		if prefix.Contains(ip) || ip.Is4In6() && prefix.Contains(ip.Unmap()) {

@@ -25,7 +25,7 @@ const posterVariable = "ENVOYTOOLS_TEST_POSTER"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(posterVariable) == "1" {
-		_ = slackpost.Serve(context.Background(), os.LookupEnv, os.Stdin, os.Stdout)
+		_ = slackpost.Serve(context.Background(), os.LookupEnv, "envoytools-test", os.Stdin, os.Stdout)
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -61,6 +61,9 @@ func open(t *testing.T, r *envoyopstest.Rig) *mcp.ClientSession {
 
 func call(t *testing.T, session *mcp.ClientSession, name string, args any) (string, bool) {
 	t.Helper()
+	if m, ok := args.(map[string]any); ok && m == nil {
+		args = nil
+	}
 	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
 		t.Fatalf("%s: protocol error %v", name, err)

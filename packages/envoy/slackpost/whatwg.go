@@ -1,6 +1,7 @@
 package slackpost
 
 import (
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -8,11 +9,8 @@ import (
 	"golang.org/x/net/idna"
 )
 
-// parseURL reads value as JavaScript's new URL(value) does, far enough to give the URL's protocol
-// (its scheme in lower case, without the colon) and hostname; ok is false where new URL throws.
 func parseURL(value string) (scheme, hostname string, ok bool) {
-	input := strings.TrimFunc(value, func(r rune) bool { return r <= ' ' })
-	input = strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(input)
+	input := urlInput(value)
 	colon := strings.IndexByte(input, ':')
 	if colon < 1 || !asciiAlpha(input[0]) {
 		return "", "", false
@@ -42,14 +40,65 @@ func parseURL(value string) (scheme, hostname string, ok bool) {
 	return scheme, hostname, ok
 }
 
+func urlInput(value string) string {
+	value = strings.TrimFunc(value, func(r rune) bool { return r <= ' ' })
+	return strings.NewReplacer("\t", "", "\n", "", "\r", "").Replace(value)
+}
+
+func apiBase(value string) (string, bool) {
+	input := urlInput(value)
+	scheme, rest, hasScheme := strings.Cut(input, ":")
+	scheme = strings.ToLower(scheme)
+	if !hasScheme || (scheme != "https" && scheme != "http") || strings.ContainsAny(rest, "?#") {
+		return "", false
+	}
+	rest = strings.ReplaceAll(strings.TrimLeft(rest, `/\`), `\`, "/")
+	authority, _, _ := strings.Cut(rest, "/")
+	if strings.Contains(authority, "@") {
+		return "", false
+	}
+	host, ok := authorityHost(authority, true)
+	if !ok || scheme == "http" && host != "127.0.0.1" && host != "localhost" && host != "[::1]" {
+		return "", false
+	}
+	port := ""
+	if colon := strings.LastIndexByte(authority, ':'); colon > strings.LastIndexByte(authority, ']') && colon+1 < len(authority) {
+		digits := strings.TrimLeft(authority[colon+1:], "0")
+		if digits == "" {
+			digits = "0"
+		}
+		port = ":" + digits
+	}
+	base, err := url.Parse(scheme + "://" + host + port + apiPath(rest[len(authority):]))
+	if err != nil {
+		return "", false
+	}
+	return base.String(), true
+}
+
+func apiPath(path string) string {
+	segments := strings.Split(strings.TrimRight(path, "/"), "/")
+	kept := segments[:1]
+	for _, segment := range segments[1:] {
+		switch strings.ToLower(segment) {
+		case ".", "%2e":
+		case "..", ".%2e", "%2e.", "%2e%2e":
+			if len(kept) > 1 {
+				kept = kept[:len(kept)-1]
+			}
+		default:
+			kept = append(kept, segment)
+		}
+	}
+	return strings.Join(kept, "/")
+}
+
 func asciiAlpha(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 
 func asciiDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 func slashLike(c byte) bool { return c == '/' || c == '\\' }
 
-// authorityHost reads the authority at the start of rest: credentials up to the last @, the
-// host, and a port, which must be a number up to 65535.
 func authorityHost(rest string, special bool) (string, bool) {
 	end := strings.IndexFunc(rest, func(r rune) bool {
 		return r == '/' || r == '?' || r == '#' || special && r == '\\'
@@ -114,7 +163,6 @@ func fileHost(rest string) (string, bool) {
 
 const forbiddenHost = "\x00\t\n\r #/:<>?@[\\]^|"
 
-// parseHost is the URL standard's host parser; the result is the host as URL.hostname gives it.
 func parseHost(input string, opaque bool) (string, bool) {
 	if strings.HasPrefix(input, "[") {
 		if !strings.HasSuffix(input, "]") {
@@ -176,8 +224,6 @@ func percentDecode(input string) []byte {
 	return out
 }
 
-// decodeUTF8WithBOM is UTF-8 decode without BOM: invalid bytes become U+FFFD and a leading byte
-// order mark stays.
 func decodeUTF8WithBOM(data []byte) string {
 	if utf8.Valid(data) {
 		return string(data)
@@ -260,8 +306,6 @@ func parseIPv4(host string) (uint32, bool) {
 	return uint32(address), true
 }
 
-// parseIPv4Number reads one part of an IPv4 address: decimal, 0x hexadecimal or 0 octal. A value
-// past 2^32 is held at 2^32, which every caller refuses.
 func parseIPv4Number(part string) (uint64, bool) {
 	if part == "" {
 		return 0, false
@@ -292,7 +336,6 @@ func parseIPv4Number(part string) (uint64, bool) {
 	return n, true
 }
 
-// parseIPv6 is the URL standard's IPv6 parser.
 func parseIPv6(input string) ([8]uint16, bool) {
 	var address [8]uint16
 	piece, compress, p := 0, -1, 0

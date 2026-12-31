@@ -1,6 +1,7 @@
 package slackpost_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/slackpost"
@@ -104,7 +105,7 @@ func TestPostFindsTheLinksSlackPostTSFinds(t *testing.T) {
 	}
 }
 
-func TestPostAllowsTheAPIOverridesSlackPostTSAllows(t *testing.T) {
+func TestPostValidatesSlackAPIBaseURLs(t *testing.T) {
 	for _, row := range []struct {
 		override string
 		allowed  bool
@@ -130,7 +131,9 @@ func TestPostAllowsTheAPIOverridesSlackPostTSAllows(t *testing.T) {
 		{"https://a%2fb/", false},
 		{"http://[::ffff:127.0.0.1]/", false},
 		{"javascript:alert(1)", false},
-		{"https://u:p@x/", true},
+		{"https://u:p@x/", false},
+		{"https://x/api?tenant=example", false},
+		{"https://x/api#", false},
 		{"https://x\ty/", true},
 		{"https://x y/", false},
 		{"https://[::1/", false},
@@ -147,5 +150,44 @@ func TestPostAllowsTheAPIOverridesSlackPostTSAllows(t *testing.T) {
 				wantClass(t, refused, slackpost.APIURLInvalid, slackpost.NotPosted)
 			}
 		})
+	}
+}
+
+func TestServeRejectsMalformedRequestsWithoutContactingSlack(t *testing.T) {
+	slack := slackposttest.NewSlack(t, slackposttest.Fixed(slackposttest.Posted()), nil)
+	for _, row := range []struct {
+		name  string
+		stdin string
+	}{
+		{"non-string channel", `{"api":"` + slack.URL + `","channel":5,"text":"hello"}`},
+		{"null text", `{"api":"` + slack.URL + `","channel":"C00000000","text":null}`},
+		{"missing text", `{"api":"` + slack.URL + `","channel":"C00000000"}`},
+		{"array thread", `{"api":"` + slack.URL + `","channel":"C00000000","thread_ts":["1.2"],"text":"hello"}`},
+		{"query in API base", input(slack.URL+"?tenant=example", nil, "hello")},
+		{"fragment in API base", input(slack.URL+"#fragment", nil, "hello")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := serve(t, granted(), row.stdin); got != "{\"unsent\":\"the poster could not read the reply to post\"}\n" {
+				t.Errorf("line %q, want an unsent request", got)
+			}
+		})
+	}
+	if reads, posts := slack.Reads(), slack.Calls(); len(reads) != 0 || len(posts) != 0 {
+		t.Errorf("malformed input made %d reads and %d posts", len(reads), len(posts))
+	}
+}
+
+func TestServeCanonicalizesSlackAPIBase(t *testing.T) {
+	slack := slackposttest.NewSlack(t, slackposttest.Fixed(slackposttest.Posted()), nil)
+	api := strings.Replace(slack.URL, "127.0.0.1", "2130706433", 1)
+	if api == slack.URL {
+		t.Fatalf("fake Slack URL %q does not use the IPv4 loopback address", slack.URL)
+	}
+	api = strings.TrimSuffix(api, "/api") + "/old/%2E%2e/api/"
+	if got := serve(t, granted(), input(api, nil, "hello")); got != "{\"ts\":\"1700000000.000200\",\"channel\":\"C00000000\"}\n" {
+		t.Errorf("line %q, want a posted message", got)
+	}
+	if reads, posts := slack.Reads(), slack.Calls(); len(reads) != 1 || len(posts) != 1 {
+		t.Errorf("loopback got %d reads and %d posts, want one each", len(reads), len(posts))
 	}
 }

@@ -1,4 +1,4 @@
-// Command serverprobe calls each package that a server, which links no cobra, may import.
+// Command serverprobe makes the tool server as a server, which links no cobra, makes it.
 package main
 
 import (
@@ -9,5 +9,9 @@ import (
 )
 
 func main() {
-	_ = problem.Write(os.Stdout, len(os.Args) > 1, problem.Problem{Code: "PROBE", Detail: envoytools.Tools()[0].Name})
+	detail := envoytools.Tools()[0].Name
+	if _, err := envoytools.NewServer(envoytools.Options{Version: "probe"}); err != nil {
+		detail = err.Error()
+	}
+	_ = problem.Write(os.Stdout, len(os.Args) > 1, problem.Problem{Code: "PROBE", Detail: detail})
 }

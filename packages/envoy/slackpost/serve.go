@@ -15,10 +15,8 @@ import (
 	"golang.org/x/net/http/httpproxy"
 )
 
-// slackAnswerTimeout bounds each call to Slack, its answer's body included.
 const slackAnswerTimeout = 10 * time.Second
 
-// slackErrorCodes are the error codes of Slack's that the poster passes on.
 var slackErrorCodes = map[string]bool{}
 
 func init() {
@@ -49,12 +47,12 @@ var (
 
 const couldNotRead = "the poster could not read the reply to post"
 
-func serve(ctx context.Context, lookup func(string) (string, bool), stdin io.Reader, stdout io.Writer) error {
+func serve(ctx context.Context, lookup func(string) (string, bool), userAgent string, stdin io.Reader, stdout io.Writer) error {
 	if lookup == nil {
 		lookup = func(string) (string, bool) { return "", false }
 	}
 	token, _ := lookup(TokenVar)
-	line := answer(ctx, lookup, token, stdin)
+	line := answer(ctx, lookup, token, userAgent, stdin)
 	if token != "" {
 		line = strings.ReplaceAll(line, token, "[redacted]")
 	}
@@ -72,8 +70,7 @@ func notSlackJSON(status int) string {
 	return "HTTP " + strconv.Itoa(status) + " with a body that is not Slack's JSON"
 }
 
-// answer is the poster's one line, before the token is redacted from it.
-func answer(ctx context.Context, lookup func(string) (string, bool), token string, stdin io.Reader) string {
+func answer(ctx context.Context, lookup func(string) (string, bool), token, userAgent string, stdin io.Reader) string {
 	data, err := io.ReadAll(stdin)
 	if err != nil {
 		return unsentLine(couldNotRead)
@@ -89,11 +86,14 @@ func answer(ctx context.Context, lookup func(string) (string, bool), token strin
 		}
 		return unsentLine("the poster's environment carries no " + TokenVar + ", the token of " + secret)
 	}
-	if input.kind == jsNull {
+	api, channel, text, thread := input.get("api"), input.get("channel"), input.get("text"), input.get("thread_ts")
+	if api.kind != jsString || channel.kind != jsString || text.kind != jsString || thread.defined() && thread.kind != jsString {
 		return unsentLine(couldNotRead)
 	}
-	base := strings.TrimRight(input.get("api").String(), "/")
-	channel := input.get("channel")
+	base, ok := apiBase(api.s)
+	if !ok || ctx.Err() != nil {
+		return unsentLine(couldNotRead)
+	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	proxy := (&httpproxy.Config{
 		HTTPProxy:  proxyVariable(lookup, "http_proxy", "HTTP_PROXY"),
@@ -102,10 +102,15 @@ func answer(ctx context.Context, lookup func(string) (string, bool), token strin
 	}).ProxyFunc()
 	transport.Proxy = func(r *http.Request) (*url.URL, error) { return proxy(r.URL) }
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport}
+	client := &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 
 	query := strings.ReplaceAll(encodeURIComponent(channel.String()), "'", "%27")
-	read, ok := call(ctx, client, http.MethodGet, base+"/conversations.info?channel="+query, token, nil)
+	read, ok := call(ctx, client, http.MethodGet, base+"/conversations.info?channel="+query, token, userAgent, nil)
 	if !ok {
 		return unreadLine("Slack did not answer")
 	}
@@ -141,7 +146,7 @@ func answer(ctx context.Context, lookup func(string) (string, bool), token strin
 			body = append(body, jsQuote(name)+":"+value.stringify())
 		}
 	}
-	posted, ok := call(ctx, client, http.MethodPost, base+"/chat.postMessage", token, []byte("{"+strings.Join(body, ",")+"}"))
+	posted, ok := call(ctx, client, http.MethodPost, base+"/chat.postMessage", token, userAgent, []byte("{"+strings.Join(body, ",")+"}"))
 	if !ok {
 		return `{"unanswered":true}`
 	}
@@ -175,8 +180,6 @@ func answer(ctx context.Context, lookup func(string) (string, bool), token strin
 	return `{"ts":` + jsQuote(ts.s) + `,"channel":` + answered.stringify() + `}`
 }
 
-// proxyVariable reads a proxy variable as Bun's fetch does: the lower-case name when it is set,
-// else the upper-case one.
 func proxyVariable(lookup func(string) (string, bool), lower, upper string) string {
 	if value, ok := lookup(lower); ok {
 		return value
@@ -185,7 +188,6 @@ func proxyVariable(lookup func(string) (string, bool), lower, upper string) stri
 	return value
 }
 
-// header is fetch's Headers.get: the field's values joined with ", ", or "" when it is absent.
 func header(h http.Header, name string) string { return strings.Join(h.Values(name), ", ") }
 
 type slackAnswer struct {
@@ -194,8 +196,7 @@ type slackAnswer struct {
 	raw    string
 }
 
-// call is one fetch with a 10 s signal: ok is false where fetch or reading the body throws.
-func call(ctx context.Context, client *http.Client, method, target, token string, body []byte) (slackAnswer, bool) {
+func call(ctx context.Context, client *http.Client, method, target, token, userAgent string, body []byte) (slackAnswer, bool) {
 	ctx, cancel := context.WithTimeout(ctx, slackAnswerTimeout)
 	defer cancel()
 	var reader io.Reader
@@ -207,6 +208,7 @@ func call(ctx context.Context, client *http.Client, method, target, token string
 		return slackAnswer{}, false
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("User-Agent", userAgent)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json; charset=utf-8")
 	}
@@ -215,6 +217,9 @@ func call(ctx context.Context, client *http.Client, method, target, token string
 		return slackAnswer{}, false
 	}
 	defer response.Body.Close()
+	if response.StatusCode >= 300 && response.StatusCode < 400 {
+		return slackAnswer{}, false
+	}
 	data, err := io.ReadAll(response.Body)
 	if err != nil {
 		return slackAnswer{}, false

@@ -6,6 +6,11 @@ env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
 fake-route slack GET /conversations.info channel-info.json
 fake-route slack POST /chat.postMessage posted.json
 
+exits 2 $CLI_BINARY slack message send --channel C00000000 --thread= --message 'Must be a reply.'
+stderr 'Give --thread a message timestamp'
+! stdout .
+! exists $FAKE_ARGS
+
 stdin body.txt
 exec $CLI_BINARY slack message send --channel C00000000 --thread 1700000000.000100 --message-file - --json
 stdout '^\{"channel":"C00000000","ts":"1700000000\.000200","thread_ts":"1700000000\.000100"\}$'

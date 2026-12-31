@@ -17,7 +17,6 @@ const (
 	cobraPath  = "github.com/spf13/cobra"
 )
 
-// serverPackages may be imported by a server, which links no cobra.
 var serverPackages = []string{"github.com/sjawhar/envoy/clikit/problem", "github.com/sjawhar/envoy/envoytools"}
 
 // TestEnvoyLinksNoNATSClient builds envoy as the release builds it, with CGO_ENABLED=0, and reads

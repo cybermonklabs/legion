@@ -3,26 +3,21 @@ package main
 import (
 	"errors"
 	"io"
-	"os"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sjawhar/envoy/clikit"
-	"github.com/sjawhar/envoy/envoyops"
 	"github.com/sjawhar/envoy/envoytools"
-	"github.com/sjawhar/envoy/slackpost"
 	"github.com/spf13/cobra"
 )
 
 func runMCPServe(cmd *cobra.Command, _ []string) error {
-	executable, err := os.Executable()
+	slack, err := slackEnvironment()
 	if err != nil {
-		return clikit.Failure(clikit.Problem{Code: "FAILED", Detail: "The path of this envoy program, which slack_post runs as its poster, could not be read: " + err.Error() + "."})
+		return opsFailure(err)
 	}
 	server, err := envoytools.NewServer(envoytools.Options{
-		Config: envoyops.Config{
-			Lookup: settings.Lookup, Ancestry: processAncestry(), UserAgent: clikit.UserAgent(cmd, cmd.Root().Version), SocketTimeout: socketTimeout(),
-		},
-		Slack:   slackpost.Environment{Lookup: settings.Lookup, Poster: slackpost.PosterCommand(executable)},
+		Config:  opsConfig(cmd),
+		Slack:   slack,
 		Version: cmd.Root().Version,
 	})
 	if err != nil {

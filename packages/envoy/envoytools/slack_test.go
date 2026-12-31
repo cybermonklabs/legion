@@ -1,6 +1,7 @@
 package envoytools_test
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -14,6 +15,9 @@ import (
 
 func slackOptions(t *testing.T, r *envoyopstest.Rig, apiURL string) (envoytools.Options, *slackposttest.Broker) {
 	t.Helper()
+	if err := posterCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
 	broker := slackposttest.NewBroker(t)
 	env := append(broker.Env("granted", apiURL), "SLACK_POST_SECRET_NAME="+slackposttest.SecretName, posterVariable+"=1")
 	executable, err := os.Executable()
@@ -21,6 +25,13 @@ func slackOptions(t *testing.T, r *envoyopstest.Rig, apiURL string) (envoytools.
 		t.Fatal(err)
 	}
 	return envoytools.Options{Config: r.Config(), Slack: slackpost.Environment{Lookup: slackposttest.Lookup(env), Environ: env, Poster: []string{executable}}}, broker
+}
+
+func posterCopyRefusal() error {
+	if value, ok := os.LookupEnv(posterVariable); ok {
+		return fmt.Errorf("this process has %s=%s, so a test started it as the poster, but it runs the tests: this build of the tests has no TestMain that runs the poster, and a copy started here would run the tests again", posterVariable, value)
+	}
+	return nil
 }
 
 func TestSlackPostPostsThroughTheBrokerAndGivesTodaysResult(t *testing.T) {
@@ -67,5 +78,55 @@ func TestSlackPostWhoseAnswerIsLostMayHavePosted(t *testing.T) {
 	text := fail(t, connect(t, options), "slack_post", map[string]any{"channel": "C00000000", "text": "hi"})
 	if !strings.Contains(text, "\nApplied: unknown") || len(slack.Calls()) != 1 {
 		t.Errorf("a lost answer: %q after %d posts; want one post and its outcome unknown", text, len(slack.Calls()))
+	}
+}
+
+func TestSlackPostKeepsTheSessionTheSocketNamedFirst(t *testing.T) {
+	slack := slackposttest.NewSlack(t, slackposttest.Fixed(slackposttest.Posted()), nil)
+	changed := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""), socketSession(sessionB, ""))
+	options, broker := slackOptions(t, changed, slack.URL)
+	session := connect(t, options)
+	succeed(t, session, "envoy_whoami", nil)
+	if text := fail(t, session, "slack_post", map[string]any{"channel": "C00000000", "text": "hi"}); !strings.HasPrefix(text, "SESSION_CHANGED: ") {
+		t.Errorf("slack_post after the socket named another session: %q; want SESSION_CHANGED", text)
+	}
+	if calls := broker.Calls(t); len(calls) != 0 {
+		t.Errorf("the broker was asked %v after the session changed", calls)
+	}
+	if len(slack.Calls())+len(slack.Reads()) != 0 {
+		t.Error("Slack was called after the session changed")
+	}
+
+	same := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
+	sameOptions, _ := slackOptions(t, same, slack.URL)
+	control := connect(t, sameOptions)
+	succeed(t, control, "envoy_whoami", nil)
+	succeed(t, control, "slack_post", map[string]any{"channel": "C00000000", "text": "hi"})
+	if posts := len(slack.Calls()); posts != 1 {
+		t.Errorf("control: %d posts while the socket names the same session, want one", posts)
+	}
+}
+
+func TestSlackPostFailuresChangeAndAlternative(t *testing.T) {
+	for _, tc := range []struct {
+		name, today, applied string
+		answer               slackposttest.Answer
+	}{
+		{"a refusal", "Slack refused chat.postMessage: not_in_channel", "no", slackposttest.JSON(map[string]any{"ok": false, "error": "not_in_channel"})},
+		{"a lost answer", "Slack did not answer chat.postMessage: the message may have been posted, and posting it again may post it twice", "unknown", slackposttest.Answer{Drop: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slack := slackposttest.NewSlack(t, slackposttest.Fixed(tc.answer), nil)
+			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+			options, _ := slackOptions(t, r, slack.URL)
+			changed := fail(t, connect(t, options), "slack_post", map[string]any{"channel": "C00000000", "text": "hi"})
+			if !strings.Contains(changed, tc.today) || !strings.Contains(changed, "\nApplied: "+tc.applied) {
+				t.Errorf("change: %q; want the poster's message and Applied: %s", changed, tc.applied)
+			}
+			options.Choices = envoytools.Choices{TodaysErrorTexts: true}
+			if got := fail(t, connect(t, options), "slack_post", map[string]any{"channel": "C00000000", "text": "hi"}); got != tc.today {
+				t.Errorf("alternative: %q; want today's %q", got, tc.today)
+			}
+		})
 	}
 }

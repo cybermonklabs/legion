@@ -22,9 +22,6 @@ const (
 	jsObject
 )
 
-// jsValue is a value of JSON.parse as JavaScript holds it, so that the poster reads and writes a
-// request or an answer as the Bun poster does: property reads, String(), typeof and
-// JSON.stringify with JavaScript's key order.
 type jsValue struct {
 	kind  jsKind
 	b     bool
@@ -37,7 +34,6 @@ type jsValue struct {
 
 func stringValue(s string) jsValue { return jsValue{kind: jsString, s: s} }
 
-// parseJSON is JSON.parse: ok is false where JSON.parse throws.
 func parseJSON(text string) (jsValue, bool) {
 	dec := json.NewDecoder(strings.NewReader(text))
 	dec.UseNumber()
@@ -111,7 +107,6 @@ func readJSValue(dec *json.Decoder) (jsValue, error) {
 	return jsValue{}, errNotJSON
 }
 
-// get is the property read v[name] of an own data property; any other read is undefined.
 func (v jsValue) get(name string) jsValue {
 	if v.kind != jsObject {
 		return jsValue{}
@@ -121,10 +116,8 @@ func (v jsValue) get(name string) jsValue {
 
 func (v jsValue) defined() bool { return v.kind != jsUndefined }
 
-// nullish is v === null || v === undefined, as ?? reads it.
 func (v jsValue) nullish() bool { return v.kind == jsUndefined || v.kind == jsNull }
 
-// truthy is Boolean(v).
 func (v jsValue) truthy() bool {
 	switch v.kind {
 	case jsUndefined, jsNull:
@@ -139,10 +132,8 @@ func (v jsValue) truthy() bool {
 	return true
 }
 
-// isObject is typeof v === "object" for a value that is truthy: an object or an array.
 func (v jsValue) isObject() bool { return v.kind == jsObject || v.kind == jsArray }
 
-// String is JavaScript's String(v) and a template literal's ${v}.
 func (v jsValue) String() string {
 	switch v.kind {
 	case jsUndefined:
@@ -167,7 +158,6 @@ func (v jsValue) String() string {
 	return "[object Object]"
 }
 
-// stringify is JSON.stringify(v) for a defined value.
 func (v jsValue) stringify() string {
 	switch v.kind {
 	case jsNull, jsUndefined:
@@ -195,8 +185,6 @@ func (v jsValue) stringify() string {
 	return "{" + strings.Join(members, ",") + "}"
 }
 
-// ownKeys orders an object's keys as JavaScript does: array indexes ascending, then the other
-// keys in the order they were made.
 func ownKeys(keys []string) []string {
 	var indexes, names []string
 	for _, key := range keys {
@@ -225,7 +213,6 @@ func arrayIndex(key string) (int64, bool) {
 	return n, true
 }
 
-// jsNumberString is JavaScript's Number.prototype.toString() in base 10.
 func jsNumberString(f float64) string {
 	switch {
 	case math.IsNaN(f):

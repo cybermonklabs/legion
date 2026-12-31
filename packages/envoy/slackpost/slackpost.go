@@ -15,9 +15,10 @@
 //
 // Post refuses before asking the broker anything when the channel is not a Slack channel id (C...),
 // when the text links an address inside the cluster, when SLACK_POST_SECRET_NAME is unset or not an
-// upper-case broker secret name, when SLACK_POST_API_URL is neither https nor http on a loopback
-// host, or when agent-secrets is not on PATH. Every refusal is an *Error: NotPosted when nothing
-// was posted, MayHavePosted when the post may have landed and posting again may post twice.
+// upper-case broker secret name, when SLACK_POST_API_URL is neither an HTTPS nor a loopback HTTP
+// base URL without credentials, query or fragment, or when agent-secrets is not on PATH.
+// Every refusal is an *Error: NotPosted when nothing was posted, MayHavePosted when the post may
+// have landed and posting again may post twice.
 //
 // The package reads no process environment and prints nothing: the caller passes the lookup and
 // the poster child's environment.
@@ -33,7 +34,7 @@ import (
 const (
 	// SecretNameVar names the broker secret that holds the bot token.
 	SecretNameVar = "SLACK_POST_SECRET_NAME"
-	// APIURLVar replaces DefaultAPIURL: an https URL, or http on a loopback host.
+	// APIURLVar replaces DefaultAPIURL with an HTTPS or loopback HTTP base URL.
 	APIURLVar = "SLACK_POST_API_URL"
 	// TokenVar is the poster child's variable the broker puts the token in.
 	TokenVar = "SLACK_POST_BOT_TOKEN"
@@ -147,9 +148,9 @@ func Post(ctx context.Context, env Environment, request Request) (Posted, error)
 	return post(ctx, env, request)
 }
 
-// Serve is the poster child: it reads the request object from stdin, posts it with the token
-// that lookup gives for SLACK_POST_BOT_TOKEN, and writes its one answer line to stdout. Its only
-// error is a failed write of that line; the child exits 0 either way.
-func Serve(ctx context.Context, lookup func(name string) (value string, ok bool), stdin io.Reader, stdout io.Writer) error {
-	return serve(ctx, lookup, stdin, stdout)
+// Serve reads the request from stdin, posts it with the given User-Agent and the token lookup
+// gives for SLACK_POST_BOT_TOKEN, and writes its one answer line to stdout.
+// Its only error is a failed write of that line.
+func Serve(ctx context.Context, lookup func(name string) (value string, ok bool), userAgent string, stdin io.Reader, stdout io.Writer) error {
+	return serve(ctx, lookup, userAgent, stdin, stdout)
 }

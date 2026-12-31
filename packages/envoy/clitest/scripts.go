@@ -120,18 +120,16 @@ type FakeServer struct {
 
 // NewFakeServer starts a loopback HTTP server, or an HTTP server on the given Unix socket path.
 func NewFakeServer(socket string) (*FakeServer, error) {
-	var listener net.Listener
-	var err error
 	if socket == "" {
-		listener, err = testport.ListenLoopback()
-	} else {
-		listener, err = net.Listen("unix", socket)
+		listener, err := testport.ListenLoopback()
+		if err != nil {
+			return nil, err
+		}
+		return newFakeServer(listener, "http://"+listener.Addr().String()), nil
 	}
+	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		return nil, err
-	}
-	if socket == "" {
-		return newFakeServer(listener, "http://"+listener.Addr().String()), nil
 	}
 	return newFakeServer(listener, socket), nil
 }
@@ -238,26 +236,29 @@ func fakeStart(ts *testscript.TestScript, neg bool, args []string) {
 	if fixtures[args[0]] != nil {
 		ts.Fatalf("fixture %q already started", args[0])
 	}
-	var fake *FakeServer
+	fake := startFake(ts, form)
+	ts.Defer(func() { _ = fake.Close() })
+	fixtures[args[0]] = fake
+	ts.Setenv(args[1], fake.Endpoint)
+}
+
+func startFake(ts *testscript.TestScript, form string) *FakeServer {
 	switch form {
 	case "unix":
 		dir, err := os.MkdirTemp("", "clitest-socket-")
 		ts.Check(err)
 		ts.Defer(func() { _ = os.RemoveAll(dir) })
-		fake, err = NewFakeServer(filepath.Join(dir, "server.sock"))
+		fake, err := NewFakeServer(filepath.Join(dir, "server.sock"))
 		ts.Check(err)
+		return fake
 	case "loopback":
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		ts.Check(err)
-		fake = newFakeServer(listener, "http://"+listener.Addr().String())
-	default:
-		var err error
-		fake, err = NewFakeServer("")
-		ts.Check(err)
+		return newFakeServer(listener, "http://"+listener.Addr().String())
 	}
-	ts.Defer(func() { _ = fake.Close() })
-	fixtures[args[0]] = fake
-	ts.Setenv(args[1], fake.Endpoint)
+	fake, err := NewFakeServer("")
+	ts.Check(err)
+	return fake
 }
 
 func fixture(ts *testscript.TestScript, name string) *FakeServer {

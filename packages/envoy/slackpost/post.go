@@ -25,8 +25,7 @@ const (
 	channelsOnly  = "Legion posts only in Slack channels, by the operator's decision that Legion never sends a person a direct message"
 	mayHavePosted = "the message may have been posted, and posting it again may post it twice"
 	nothingPosted = "; nothing was posted"
-	// posterWaitDelay bounds the wait for the broker's output pipes after it exits or is killed,
-	// in case a process it started still holds them.
+
 	posterWaitDelay = 5 * time.Second
 )
 
@@ -58,10 +57,11 @@ func post(ctx context.Context, env Environment, request Request) (Posted, error)
 	}
 	api := DefaultAPIURL
 	if override, _ := lookup(APIURLVar); override != "" {
-		if !allowedAPIURL(override) {
+		normalized, ok := apiBase(override)
+		if !ok {
 			return Posted{}, refuse(APIURLInvalid, APIURLVar+" must be an https URL, or http on a loopback host"+nothingPosted)
 		}
-		api = override
+		api = normalized
 	}
 	searchPath, _ := lookup("PATH")
 	client := lookPath("agent-secrets", searchPath)
@@ -102,8 +102,6 @@ func post(ctx context.Context, env Environment, request Request) (Posted, error)
 	return answered(line, request)
 }
 
-// noAnswer reads a poster that wrote no answer line from agent-secrets' stderr and exit: the
-// broker's refusal, a timeout, or a poster that died after the broker released the token.
 func noAnswer(ctx context.Context, state *os.ProcessState, stderr, secretName string, timeout time.Duration) error {
 	var lines []string
 	for _, line := range strings.Split(jsTrim(stderr), "\n") {
@@ -152,7 +150,6 @@ func noAnswer(ctx context.Context, state *os.ProcessState, stderr, secretName st
 	return unknown(PosterNoAnswer, "slack_post's poster exited "+strconv.Itoa(code)+" without an answer"+detail+": "+mayHavePosted)
 }
 
-// answered reads the poster's answer line.
 func answered(line jsValue, request Request) (Posted, error) {
 	if unsent := line.get("unsent"); unsent.defined() {
 		return Posted{}, refuse(PosterUnsent, "slack_post's poster did not call Slack: "+unsent.String()+nothingPosted)
@@ -203,7 +200,6 @@ func answered(line jsValue, request Request) (Posted, error) {
 	return Posted{Channel: channel, TS: ts.String(), Thread: request.Thread}, nil
 }
 
-// posterRequest is the poster's stdin, JSON.stringify({api, channel, thread_ts, text}).
 func posterRequest(api string, request Request) string {
 	thread := ""
 	if request.Thread != "" {
@@ -229,7 +225,6 @@ func notAChannel(channel string) (string, bool) {
 	return what + ": " + channelsOnly + ". Name a channel by its id, which starts with C (a mention's channel_id)" + nothingPosted, false
 }
 
-// posterLine is the poster's answer: its last line of stdout, when that is a JSON object.
 func posterLine(stdout string) (jsValue, bool) {
 	lines := strings.Split(jsTrim(stdout), "\n")
 	last := lines[len(lines)-1]
@@ -240,16 +235,6 @@ func posterLine(stdout string) (jsValue, bool) {
 	return value, ok && value.isObject()
 }
 
-func allowedAPIURL(value string) bool {
-	scheme, host, ok := parseURL(value)
-	if !ok {
-		return false
-	}
-	return scheme == "https" || scheme == "http" && (host == "127.0.0.1" || host == "localhost" || host == "[::1]")
-}
-
-// lookPath is Bun.which(name, {PATH: searchPath}): the first executable file named name in a
-// directory of searchPath, or "" when there is none.
 func lookPath(name, searchPath string) string {
 	for _, dir := range filepath.SplitList(searchPath) {
 		if dir == "" {

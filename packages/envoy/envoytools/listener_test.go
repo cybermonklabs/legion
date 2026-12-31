@@ -3,13 +3,14 @@ package envoytools_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 	"github.com/sjawhar/envoy/envoytools"
@@ -163,6 +164,32 @@ func TestSessionsSelectAMachineByIDHostOrLabel(t *testing.T) {
 	}
 }
 
+func sameQuery(t *testing.T, what string, got, want url.Values) {
+	t.Helper()
+	if !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Errorf("%s asked the listener %q, want %q", what, got.Encode(), want.Encode())
+	}
+}
+
+func TestSessionsKeepAnUnresponsiveSessionAndAskForTheirSelectors(t *testing.T) {
+	live := `{"session_id":"` + sessionB + `","machine_id":"m-2","host":"h-2","machine_label":"lab-2","dir":"/work/src/other","port":4100,"title":"peer",` +
+		`"topics":[],"roles":[],"capabilities":["notify"],"self_subscribed":false,"last_seen":1793611500000,"state":"live","plugin":"claude-envoy","plugin_version":"0.9.0","delivery":"consumer"}`
+	stalled := `{"session_id":"` + sessionC + `","machine_id":"m-5","host":"h-5","machine_label":"lab-5","dir":"/work/src/legion","port":4317,"title":"stalled lead",` +
+		`"topics":["notifications.team.example"],"roles":["reviewer"],"capabilities":["notify"],"self_subscribed":true,"last_seen":1793610900000,"state":"unresponsive","plugin":"pi-envoy","plugin_version":"0.9.1","delivery":"stream"}`
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[` +
+		strings.TrimSuffix(live, "}") + `,"updated_at":1793611400000},` + strings.TrimSuffix(stalled, "}") + `,"updated_at":1793610800000}]`})
+	session := open(t, r)
+	sameJSON(t, "envoy_sessions by dir and title", succeed(t, session, "envoy_sessions", map[string]any{"dir": "src", "title": "e"}), `[`+live+`,`+stalled+`]`)
+	sameJSON(t, "envoy_sessions on h-5", succeed(t, session, "envoy_sessions", map[string]any{"machine": "h-5"}), `[`+stalled+`]`)
+	reads := r.Requests("/v1/sessions")
+	if len(reads) != 2 {
+		t.Fatalf("%d listing reads, want one for each call", len(reads))
+	}
+	sameQuery(t, "envoy_sessions by dir and title", reads[0].Query, url.Values{"dir": {"src"}, "title": {"e"}, "include": {"unresponsive"}})
+	sameQuery(t, "envoy_sessions on h-5", reads[1].Query, url.Values{"include": {"unresponsive"}})
+}
+
 var todaysSessionMembers = []string{"session_id", "machine_id", "host", "machine_label", "dir", "port", "title", "topics", "roles", "capabilities",
 	"self_subscribed", "last_seen", "state", "plugin", "plugin_version", "delivery"}
 
@@ -176,6 +203,27 @@ func TestRoleGetGivesTodaysMembers(t *testing.T) {
 		`{"role":"reviewer","holder":"`+sessionB+`","host":"h","last_seen":1762000000000,"state":"unresponsive","holder_state":"unresponsive"}`)
 	if text := fail(t, session, "envoy_role_get", map[string]any{"role": "missing"}); !strings.Contains(text, "missing") {
 		t.Errorf("a role nobody holds: %q", text)
+	}
+}
+
+func TestRoleGetGivesTodaysStateForTheListenersAnswer(t *testing.T) {
+	lastSeen := int64(1762000000000)
+	answer, err := json.Marshal(listenerwire.RoleHolder{Role: "reviewer", Holder: sessionB, HolderState: "unresponsive", Host: "h", LastSeen: &lastSeen,
+		Capabilities: []string{}, ClaimRevision: 3, Dir: "/work", MachineID: "m", Title: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(answer), `"state"`) {
+		t.Fatalf("the listener's role answer %s has a state member, so the missing state is not checked: UNKNOWN", answer)
+	}
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	r.Listener.Script(http.MethodGet, "/v1/roles/reviewer", listenerclienttest.Answer{Body: string(answer)})
+	r.Listener.Script(http.MethodGet, "/v1/roles/odd", listenerclienttest.Answer{Body: `{"role":"odd","holder":"` + sessionB + `","holder_state":"live","last_seen":1,"state":5}`})
+	session := open(t, r)
+	sameJSON(t, "envoy_role_get", succeed(t, session, "envoy_role_get", map[string]any{"role": "reviewer"}),
+		`{"role":"reviewer","holder":"`+sessionB+`","host":"h","last_seen":1762000000000,"state":"live","holder_state":"unresponsive"}`)
+	if text := fail(t, session, "envoy_role_get", map[string]any{"role": "odd"}); !strings.HasPrefix(text, "INVALID_ANSWER: ") {
+		t.Errorf("a role answer whose state is a number: %q, want INVALID_ANSWER", text)
 	}
 }
 
@@ -221,11 +269,10 @@ func TestABroadcastSendsToTheListingItReadsAtSendTime(t *testing.T) {
 	if result.InvocationID != invocation || len(result.Sent) != 2 || len(result.Failed) != 0 || len(sends) != 2 {
 		t.Fatalf("broadcast %s with %d sends; want two sent, to the listing read at send time", text, len(sends))
 	}
-	for i, recipient := range []string{sessionC, d} {
-		key := uuid.NewSHA1(uuid.MustParse(invocation), []byte(recipient)).String()
+	for i, want := range []struct{ recipient, key string }{{sessionC, "5c665a74-b8f2-5a8a-8893-dca6eb64e3ca"}, {d, "63ec816c-1c0a-542f-a346-a29bd6a3ad48"}} {
 		body := decoded(t, sends[i].Body)
-		if result.Sent[i].SessionID != recipient || result.Sent[i].Key != key || body["target_session"] != recipient || body["idempotency_key"] != key {
-			t.Errorf("step %d: %+v, body %s; want %s with key %s", i, result.Sent[i], sends[i].Body, recipient, key)
+		if result.Sent[i].SessionID != want.recipient || result.Sent[i].Key != want.key || body["target_session"] != want.recipient || body["idempotency_key"] != want.key {
+			t.Errorf("step %d: %+v, body %s; want %s with key %s", i, result.Sent[i], sends[i].Body, want.recipient, want.key)
 		}
 	}
 	lists := r.Requests("/v1/sessions")
@@ -235,6 +282,126 @@ func TestABroadcastSendsToTheListingItReadsAtSendTime(t *testing.T) {
 	for _, list := range lists {
 		if list.Query.Get("machine") != envoyopstest.Machine || list.Query.Get("exclude_ids") != sessionA {
 			t.Errorf("a broadcast listing asked %s, want machine %q without this session %s", list.Query.Encode(), envoyopstest.Machine, sessionA)
+		}
+	}
+}
+
+func TestABroadcastAsksTheListenerForItsSelectors(t *testing.T) {
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	session := open(t, r)
+	e, f := "019b1d2e-0000-7000-8000-00000000000e", "019b1d2e-0000-7000-8000-00000000000f"
+	for _, tc := range []struct {
+		name  string
+		args  map[string]any
+		ids   []string
+		query url.Values
+	}{
+		{"this machine", map[string]any{"dry_run": true}, []string{sessionB},
+			url.Values{"machine": {envoyopstest.Machine}, "subagents": {"false"}, "untitled": {"false"}, "exclude_ids": {sessionA}}},
+		{"a named machine", map[string]any{"dry_run": true, "machine": "pod-3f"}, []string{sessionC, e},
+			url.Values{"machine": {"pod-3f"}, "subagents": {"false"}, "untitled": {"false"}, "exclude_ids": {sessionA}}},
+		{"every machine by dir and title with subagents and untitled sessions", map[string]any{"dry_run": true, "all_machines": true, "dir": "src/legion", "title": "lead", "subagents": true, "untitled": true},
+			[]string{f}, url.Values{"dir": {"src/legion"}, "title": {"lead"}, "exclude_ids": {sessionA}}},
+	} {
+		var sessions []listenerwire.SessionInfo
+		for _, id := range tc.ids {
+			sessions = append(sessions, sessionInfo(id, "m-"+id[len(id)-1:], "", ""))
+		}
+		r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessions...))
+		before := len(r.Requests("/v1/sessions"))
+		var preview struct {
+			Items []struct {
+				SessionID string `json:"session_id"`
+			} `json:"items"`
+			Total int `json:"total"`
+		}
+		if err := json.Unmarshal([]byte(succeed(t, session, "envoy_broadcast", tc.args)), &preview); err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, item := range preview.Items {
+			ids = append(ids, item.SessionID)
+		}
+		if !slices.Equal(ids, tc.ids) || preview.Total != len(tc.ids) {
+			t.Errorf("%s: preview %v of %d, want %v", tc.name, ids, preview.Total, tc.ids)
+		}
+		reads := r.Requests("/v1/sessions")
+		if len(reads) != before+1 {
+			t.Fatalf("%s: %d listing reads, want one", tc.name, len(reads)-before)
+		}
+		sameQuery(t, tc.name, reads[before].Query, tc.query)
+	}
+	if sends := r.Requests("/v1/messages/send"); len(sends) != 0 {
+		t.Fatalf("dry runs sent %d messages", len(sends))
+	}
+
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionB, "m-2", "", ""), sessionInfo(sessionC, "m-3", "", "")))
+	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","state":"connected"}`})
+	before := len(r.Requests("/v1/sessions"))
+	succeed(t, session, "envoy_broadcast", map[string]any{"message": "rebase on main", "all_machines": true, "dir": "src/legion", "title": "lead"})
+	reads := r.Requests("/v1/sessions")
+	if len(reads) != before+1 {
+		t.Fatalf("the send made %d listing reads, want one", len(reads)-before)
+	}
+	sameQuery(t, "the send", reads[before].Query, url.Values{"dir": {"src/legion"}, "title": {"lead"}, "subagents": {"false"}, "untitled": {"false"}, "exclude_ids": {sessionA}})
+	var targets []string
+	for _, send := range r.Requests("/v1/messages/send") {
+		target, _ := decoded(t, send.Body)["target_session"].(string)
+		targets = append(targets, target)
+	}
+	if want := []string{sessionB, sessionC}; !slices.Equal(targets, want) {
+		t.Errorf("the send went to %v, want %v", targets, want)
+	}
+}
+
+func sentKeys(t *testing.T, sends []listenerclienttest.Request) map[string][]string {
+	t.Helper()
+	keys := map[string][]string{}
+	for _, send := range sends {
+		body := decoded(t, send.Body)
+		target, _ := body["target_session"].(string)
+		key, _ := body["idempotency_key"].(string)
+		if body["message"] != "rebase on main" {
+			t.Errorf("a send to %s carried %s, want the broadcast's message", target, send.Body)
+		}
+		if !slices.Contains(keys[target], key) {
+			keys[target] = append(keys[target], key)
+		}
+	}
+	return keys
+}
+
+func TestABroadcastThatLosesAnAnswerNamesEachOutcomeAndKeepsItsKeys(t *testing.T) {
+	invocation := "0f8fad5b-d9cb-469f-a165-70867728950e"
+	keys := map[string]string{sessionA: "0d5db34e-498b-5c79-90c5-d05ccd69cf5d", sessionB: "54984824-4698-58c1-8211-4f252df87bac"}
+	r := envoyopstest.New(t).UnderOhMyPi(sessionC)
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionA, envoyopstest.Machine, "", ""), sessionInfo(sessionB, envoyopstest.Machine, "", "")))
+	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionA + `","state":"connected"}`},
+		listenerclienttest.Answer{Drop: true})
+	session := open(t, r)
+	args := map[string]any{"message": "rebase on main", "invocation_id": invocation}
+	text := fail(t, session, "envoy_broadcast", args)
+	if !strings.HasPrefix(text, "BROADCAST_INCOMPLETE: ") || !strings.Contains(text, "\nInvocation ID: "+invocation+"\n") {
+		t.Errorf("a broadcast with a lost answer: %q, want BROADCAST_INCOMPLETE with its invocation ID", text)
+	}
+	lines := strings.Split(text, "\n")
+	for recipient, outcome := range map[string]string{sessionA: "yes", sessionB: "unknown"} {
+		if !slices.ContainsFunc(lines, func(line string) bool {
+			return strings.Contains(line, recipient) && strings.Contains(line, keys[recipient]) && slices.Contains(strings.Fields(line), outcome)
+		}) {
+			t.Errorf("a broadcast with a lost answer: %q has no line with %s, its key %s and applied %s", text, recipient, keys[recipient], outcome)
+		}
+	}
+	first := r.Requests("/v1/messages/send")
+	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-2","state":"connected"}`})
+	succeed(t, session, "envoy_broadcast", args)
+	firstKeys, secondKeys := sentKeys(t, first), sentKeys(t, r.Requests("/v1/messages/send")[len(first):])
+	if len(firstKeys) != len(keys) || len(secondKeys) != len(keys) {
+		t.Fatalf("the two calls sent to %v and %v, want both recipients each time", firstKeys, secondKeys)
+	}
+	for recipient, key := range keys {
+		if !slices.Equal(firstKeys[recipient], []string{key}) || !slices.Equal(secondKeys[recipient], firstKeys[recipient]) {
+			t.Errorf("%s got keys %v, then %v on the repeat; want %s both times", recipient, firstKeys[recipient], secondKeys[recipient], key)
 		}
 	}
 }

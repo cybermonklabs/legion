@@ -225,7 +225,7 @@ func TestHelpSystemCallsUnderStrace(t *testing.T) {
 		}
 		return slices.DeleteFunc(calls, func(call string) bool { return slices.Contains(baseline, call) })
 	}
-	for _, args := range [][]string{{"--help"}, {"help", "session", "send"}, {"topic", "publish", "--help"}} {
+	for _, args := range [][]string{{"--help"}, {"help", "session", "send"}, {"topic", "publish", "--help"}, {"mcp", "serve", "--help"}, {"slack-poster", "serve", "--help"}} {
 		if calls := extra(args...); len(calls) != 0 {
 			t.Errorf("envoy %s: file or network calls the empty program does not make: %q", strings.Join(args, " "), calls)
 		}

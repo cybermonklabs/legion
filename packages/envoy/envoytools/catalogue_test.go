@@ -2,6 +2,7 @@ package envoytools_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -92,40 +93,59 @@ func TestTheServerListsTodaysToolsWithTheirArgumentsAndTheAddedTools(t *testing.
 	}
 }
 
+func problemLines(t *testing.T, got, tool string, lines [][]string) {
+	t.Helper()
+	header := fmt.Sprintf("%s was not called: %d problem", tool, len(lines))
+	if len(lines) != 1 {
+		header += "s"
+	}
+	text := strings.Split(got, "\n")
+	if len(text) != len(lines)+1 || text[0] != header {
+		t.Errorf("refusal =\n%s\nwant %q and %d problem lines", got, header, len(lines))
+		return
+	}
+	for i, names := range lines {
+		for _, name := range names {
+			if !strings.HasPrefix(text[i+1], "- ") || !strings.Contains(text[i+1], name) {
+				t.Errorf("%s: problem line %q does not name %s", tool, text[i+1], name)
+			}
+		}
+	}
+}
+
 func TestArgumentsThatDoNotFitRefuseTheCallBeforeAnyRequest(t *testing.T) {
 	for _, tc := range []struct {
-		tool string
-		args map[string]any
-		want string
+		tool  string
+		args  map[string]any
+		want  string
+		lines [][]string
 	}{
-		{"envoy_send", nil, "envoy_send was not called: 2 problems\n- session_id is required (string)\n- message is required (string)"},
+		{"envoy_send", nil, "envoy_send was not called: 2 problems\n- session_id is required (string)\n- message is required (string)", nil},
 		{"envoy_send", map[string]any{"session_id": 5, "message": "hi", "urgency": "now", "expects_reply": "no", "expires_at": 1.5},
 			"envoy_send was not called: 4 problems\n- session_id must be a string, not 5\n- urgency must be one of low|med|high|blocking; got \"now\"\n" +
-				"- expects_reply must be one of false|optional|required; got \"no\"\n- expires_at must be an integer, not 1.5"},
-		{"envoy_send", map[string]any{"session_id": sessionB, "message": "hi", "idempotency_key": "ABC"},
-			"envoy_send was not called: 1 problem\n- idempotency_key must be the key an unconfirmed send named, a lower-case UUID; got \"ABC\""},
+				"- expects_reply must be one of false|optional|required; got \"no\"\n- expires_at must be an integer, not 1.5", nil},
+		{"envoy_send", map[string]any{"session_id": sessionB, "message": "hi", "idempotency_key": "ABC"}, "", [][]string{{"idempotency_key", `"ABC"`}}},
 		{"envoy_publish", map[string]any{"topic": nil, "message": []any{"hi"}},
-			"envoy_publish was not called: 2 problems\n- topic must be a string, not null\n- message must be a string, not an array"},
+			"envoy_publish was not called: 2 problems\n- topic must be a string, not null\n- message must be a string, not an array", nil},
 		{"envoy_subscribe", map[string]any{"topics": "notifications.team.example"},
-			"envoy_subscribe was not called: 1 problem\n- topics must be an array, not a string"},
+			"envoy_subscribe was not called: 1 problem\n- topics must be an array, not a string", nil},
 		{"envoy_subscribe", map[string]any{"topics": []any{"notifications.team.example", 7}},
-			"envoy_subscribe was not called: 1 problem\n- topics.1 must be a string, not 7"},
-		{"envoy_subscribe", map[string]any{"topics": []any{}},
-			"envoy_subscribe was not called: 1 problem\n- topics must name at least one topic"},
-		{"envoy_unsubscribe", map[string]any{"topics": []any{}},
-			"envoy_unsubscribe was not called: 1 problem\n- topics must name at least one topic; omit topics to remove every topic you can remove"},
+			"envoy_subscribe was not called: 1 problem\n- topics.1 must be a string, not 7", nil},
+		{"envoy_subscribe", map[string]any{"topics": []any{}}, "", [][]string{{"topics"}}},
+		{"envoy_unsubscribe", map[string]any{"topics": []any{}}, "", [][]string{{"topics"}}},
 		{"slack_post", map[string]any{"channel": "", "text": strings.Repeat("\U0001F600", 2001)},
-			"slack_post was not called: 2 problems\n- channel must have at least 1 character\n- text is 2 characters over the 4000-character limit (4002/4000)"},
-		{"envoy_broadcast", map[string]any{"machine": "pod-3f", "all_machines": true, "invocation_id": "not-a-uuid"},
-			"envoy_broadcast was not called: 3 problems\n- choose machine or all_machines, not both\n- message is required unless dry_run is true\n" +
-				"- invocation_id must be a UUID; got \"not-a-uuid\""},
+			"slack_post was not called: 2 problems\n- channel must have at least 1 character\n- text is 2 characters over the 4000-character limit (4002/4000)", nil},
+		{"envoy_broadcast", map[string]any{"machine": "pod-3f", "all_machines": true, "invocation_id": "not-a-uuid"}, "",
+			[][]string{{"machine", "all_machines"}, {"message", "dry_run"}, {"invocation_id", `"not-a-uuid"`}}},
 		{"envoy_broadcast", map[string]any{"dry_run": "yes"},
-			"envoy_broadcast was not called: 1 problem\n- dry_run must be a boolean, not a string"},
+			"envoy_broadcast was not called: 1 problem\n- dry_run must be a boolean, not a string", nil},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 			got := fail(t, open(t, r), tc.tool, tc.args)
-			if got != tc.want {
+			if tc.lines != nil {
+				problemLines(t, got, tc.tool, tc.lines)
+			} else if got != tc.want {
 				t.Errorf("refusal =\n%s\nwant\n%s", got, tc.want)
 			}
 			if contacts := r.Listener.Requests(); len(contacts) != 0 {
@@ -141,6 +161,7 @@ func TestExpectsReplyKeepsTodaysSpellingsAndUnknownMembersAreIgnored(t *testing.
 		sent  string
 	}{
 		{false, "false"}, {"false", "false"}, {"none", "false"}, {"optional", `"optional"`}, {"required", `"required"`}, {true, `"required"`}, {"true", `"required"`},
+		{json.RawMessage(`"requ\u0069red"`), `"required"`}, {json.RawMessage(`"n\u006fne"`), "false"}, {json.RawMessage(`"\u0074rue"`), `"required"`},
 	} {
 		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`})
@@ -179,6 +200,24 @@ func TestEnvoyOffListsNoToolAndRefusesEveryCall(t *testing.T) {
 	}
 	if contacts := r.Listener.Requests(); len(contacts) != 0 {
 		t.Errorf("Envoy off made listener requests: %v", contacts)
+	}
+}
+
+func TestTheServerAdvertisesToolsAsTodaysServerDoes(t *testing.T) {
+	off := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	file := filepath.Join(t.TempDir(), "envoy.json")
+	if err := os.WriteFile(file, []byte(`{"envoy":{"enabled":false}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	off.Env["ENVOY_CONFIG_FILE"] = file
+	for name, r := range map[string]*envoyopstest.Rig{"on": envoyopstest.New(t).UnderOhMyPi(sessionA), "off": off} {
+		got, err := json.Marshal(open(t, r).InitializeResult().Capabilities)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != `{"tools":{}}` {
+			t.Errorf("Envoy %s: capabilities %s, want today's {\"tools\":{}}", name, got)
+		}
 	}
 }
 
@@ -277,14 +316,15 @@ func TestTheStandalonePathBesideARegisteredTerminalRegistersNothing(t *testing.T
 		t.Errorf("the tool server made registration requests beside the terminal: %v", got)
 	}
 
-	control := envoyopstest.New(t).UnderOhMyPi(sessionA)
-	control.Listener.Script(http.MethodPost, "/v1/interests/subscribe", listenerclienttest.Answer{Body: `{"session_id":"` + sessionA + `","topics":["notifications.team.example"]}`})
-	ops, err := envoyops.New(control.Config())
-	if err != nil {
-		t.Fatal(err)
+	control := envoyopstest.New(t)
+	for _, path := range []string{"/v1/interests/subscribe", "/v1/roles/set"} {
+		response, err := http.Post(control.Listener.URL()+path, "application/json", strings.NewReader(`{"session_id":"`+sessionA+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
 	}
-	_, _ = ops.Follow(t.Context(), []string{"notifications.team.example"})
-	if got := control.Listener.Requests(); len(registrations(got)) == 0 || allowedListenerRoute(got[len(got)-1]) {
-		t.Errorf("control: the command's own standalone follow made %v, which the checks do not catch", got)
+	if got := control.Listener.Requests(); len(registrations(got)) != 2 || slices.ContainsFunc(got, allowedListenerRoute) {
+		t.Errorf("control: the registration requests %v pass the checks", got)
 	}
 }

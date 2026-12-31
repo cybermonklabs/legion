@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ func serve(t *testing.T, env map[string]string, stdin string) string {
 	t.Helper()
 	var out bytes.Buffer
 	lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
-	if err := slackpost.Serve(t.Context(), lookup, strings.NewReader(stdin), &out); err != nil {
+	if err := slackpost.Serve(t.Context(), lookup, "slackpost-test", strings.NewReader(stdin), &out); err != nil {
 		t.Fatalf("Serve: %v", err)
 	}
 	return out.String()
@@ -193,17 +194,73 @@ func TestServeEncodesTheChannelAsTheBunPosterSendsIt(t *testing.T) {
 }
 
 func TestServeUsesTheProxyItsEnvironmentNames(t *testing.T) {
-	proxied := slackposttest.NewSlack(t, slackposttest.Fixed(slackposttest.Posted()), nil)
+	tunnels := make(chan string, 1)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tunnels <- r.Method + " " + r.Host
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
 	env := granted()
-	env["HTTP_PROXY"] = strings.TrimSuffix(proxied.URL, "/api")
+	env["HTTPS_PROXY"] = proxy.URL
+	env["HTTP_PROXY"] = proxy.URL
 	env["NO_PROXY"] = ""
 
-	got := serve(t, env, input("http://slack.example/api", nil, "x"))
+	got := serve(t, env, input("https:slack.invalid/api", nil, "x"))
 
-	if got != `{"ts":"1700000000.000200","channel":"C00000000"}`+"\n" {
+	if got != "{\"unread\":\"Slack did not answer\"}\n" {
 		t.Errorf("line %q", got)
 	}
-	if reads := proxied.Reads(); len(reads) != 1 {
-		t.Errorf("the proxy saw %d reads, want 1", len(reads))
+	select {
+	case tunnel := <-tunnels:
+		if tunnel != "CONNECT slack.invalid:443" {
+			t.Errorf("proxy request %q", tunnel)
+		}
+	default:
+		t.Error("the HTTPS proxy received no connection request")
+	}
+
+	got = serve(t, env, input("http://slack.invalid/api", nil, "x"))
+	if got != "{\"unsent\":\"the poster could not read the reply to post\"}\n" {
+		t.Errorf("line %q, want an unsent post", got)
+	}
+	select {
+	case request := <-tunnels:
+		t.Errorf("plain HTTP made a proxy request %q", request)
+	default:
+	}
+}
+
+func TestServeStopsAtSlackRedirects(t *testing.T) {
+	redirected := slackposttest.NewSlack(t, slackposttest.Fixed(slackposttest.Posted()), nil)
+	t.Run("conversation lookup", func(t *testing.T) {
+		redirect := slackposttest.Answer{
+			Status: http.StatusTemporaryRedirect,
+			Header: map[string]string{"Location": redirected.URL + "/conversations.info"},
+			Body:   `{"ok":true,"channel":{"is_im":false,"is_mpim":false}}`,
+		}
+		slack := slackposttest.NewSlack(t, slackposttest.Fixed(slackposttest.Posted()), slackposttest.Fixed(redirect))
+		if got := serve(t, granted(), input(slack.URL, nil, "hello")); got != "{\"unread\":\"Slack did not answer\"}\n" {
+			t.Errorf("line %q, want an unread conversation", got)
+		}
+		if reads, posts := slack.Reads(), slack.Calls(); len(reads) != 1 || len(posts) != 0 {
+			t.Errorf("Slack got %d reads and %d posts, want one read and no posts", len(reads), len(posts))
+		}
+	})
+	t.Run("post", func(t *testing.T) {
+		redirect := slackposttest.Answer{
+			Status: http.StatusTemporaryRedirect,
+			Header: map[string]string{"Location": redirected.URL + "/chat.postMessage"},
+			Body:   `{"ok":true,"ts":"1.2"}`,
+		}
+		slack := slackposttest.NewSlack(t, slackposttest.Fixed(redirect), nil)
+		if got := serve(t, granted(), input(slack.URL, nil, "hello")); got != "{\"unanswered\":true}\n" {
+			t.Errorf("line %q, want an unknown outcome", got)
+		}
+		if reads, posts := slack.Reads(), slack.Calls(); len(reads) != 1 || len(posts) != 1 {
+			t.Errorf("Slack got %d reads and %d posts, want one each", len(reads), len(posts))
+		}
+	})
+	if reads, posts := redirected.Reads(), redirected.Calls(); len(reads) != 0 || len(posts) != 0 {
+		t.Errorf("the redirect target got %d reads and %d posts, want zero", len(reads), len(posts))
 	}
 }

@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
+	"github.com/sjawhar/envoy/envoyops"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
-	"github.com/sjawhar/envoy/envoytools"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 )
 
@@ -21,19 +21,23 @@ func scriptListenerWrites(r *envoyopstest.Rig) {
 }
 
 func TestSubscribeGivesTodaysRowAndKeepsPartialRefusals(t *testing.T) {
-	for _, tc := range []struct{ name, answer, want string }{
-		{"refused and warned",
+	infraAll := `{"topic":"notifications.team.infra.all","source":"both"}`
+	for _, tc := range []struct{ name, followed, answer, want string }{
+		{"refused and warned", infraAll,
 			`{"added":["notifications.team.example"],"already":[],"refused":[{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}],"warnings":["w1"]}`,
 			`{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.infra.all","notifications.team.example"],"warnings":["w1"],"refused":[{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}]}`},
-		{"all added",
+		{"a followed topic refused", infraAll + `,{"topic":"notifications.github.acme.private.pr.7","source":"live"}`,
+			`{"added":["notifications.team.example"],"already":[],"refused":[{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}],"warnings":[]}`,
+			`{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.infra.all","notifications.team.example"],"refused":[{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}]}`},
+		{"all added", infraAll,
 			added,
 			`{"session_id":"` + sessionA + `","machine_id":"pod-3f","dir":"/work/src/legion","topics":["notifications.team.infra.all","notifications.team.example"]}`},
-		{"registration failed",
+		{"registration failed", infraAll,
 			`{"added":["notifications.team.example"],"already":[],"refused":[],"warnings":[],"registration_error":"not connected to Envoy: this holds from the next connection"}`,
 			`{"added":["notifications.team.example"],"registrationError":"not connected to Envoy: this holds from the next connection"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, `,"topics":[{"topic":"notifications.team.infra.all","source":"both"}],"refused":[]`))
+			r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, `,"topics":[`+tc.followed+`],"refused":[]`))
 			r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: tc.answer})
 			got := succeed(t, open(t, r), "envoy_subscribe", map[string]any{"topics": []any{"notifications.team.example", "notifications.github.acme.private.pr.7"}})
 			if got != tc.want {
@@ -293,6 +297,16 @@ func TestAGoHarnessSendsOnlyWhatItsTurnGrants(t *testing.T) {
 	body := decoded(t, sends[0].Body)
 	if body["target_session"] != g.Destination || body["idempotency_key"] != g.Key {
 		t.Errorf("the granted send %s, want target %s with key %s", sends[0].Body, g.Destination, g.Key)
+	}
+	succeed(t, session, "envoy_send", map[string]any{"session_id": g.Destination, "message": "hi", "idempotency_key": g.Key})
+	if sends = r.Requests("/v1/messages/send"); len(sends) != 2 || decoded(t, sends[1].Body)["idempotency_key"] != g.Key {
+		t.Errorf("a resend under the grant's key: %d sends; want a second one with key %s", len(sends), g.Key)
+	}
+	if text := fail(t, session, "envoy_send", map[string]any{"session_id": g.Destination, "message": "hi", "idempotency_key": "0123456789abcdef0123456789abcdef"}); !strings.HasPrefix(text, "refused: ") {
+		t.Errorf("a send under another 32-digit key: %q; want the socket's refusal", text)
+	}
+	if n := len(r.Requests("/v1/messages/send")); n != 2 {
+		t.Errorf("%d sends after a key the grant does not give, want two", n)
 	}
 }
 

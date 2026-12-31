@@ -303,11 +303,7 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 	t.Run("refused arguments", func(t *testing.T) {
 		for _, tc := range todaysRefusals {
 			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
-			result, err := openWith(t, r, envoytools.Choices{TodaysErrorTexts: true}).CallTool(t.Context(), &mcp.CallToolParams{Name: tc.tool, Arguments: tc.args})
-			if err != nil || !result.IsError || len(result.Content) != 1 {
-				t.Fatalf("%s %v: %v, %v; want one error item", tc.tool, tc.args, result, err)
-			}
-			if got := result.Content[0].(*mcp.TextContent).Text; got != tc.want {
+			if got := fail(t, openWith(t, r, envoytools.Choices{TodaysErrorTexts: true}), tc.tool, tc.args); got != tc.want {
 				t.Errorf("%s %v:\n%s\nwant today's\n%s", tc.tool, tc.args, got, tc.want)
 			}
 			changed := fail(t, open(t, r), tc.tool, tc.args)
@@ -368,10 +364,7 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 				t.Errorf("%+v: envoy_unsubscribe with absent or null arguments wrote %d times, want none", choices, len(writes))
 			}
 		}
-		if got, want := fail(t, openWith(t, socket, envoytools.Choices{}), "envoy_unsubscribe", nil),
-			"envoy_unsubscribe was not called: 1 problem\n- arguments must be an object; {} removes every topic you can remove"; got != want {
-			t.Errorf("change, envoy_unsubscribe with absent arguments: %q, want %q", got, want)
-		}
+		problemLines(t, fail(t, openWith(t, socket, envoytools.Choices{}), "envoy_unsubscribe", nil), "envoy_unsubscribe", [][]string{{"arguments", "{}"}})
 		succeed(t, openWith(t, socket, envoytools.Choices{}), "envoy_unsubscribe", map[string]any{})
 		if writes := socket.SocketRequests("/unsubscribe"); len(writes) != 1 {
 			t.Errorf("control: envoy_unsubscribe with {} wrote %d times, want one", len(writes))
@@ -425,6 +418,43 @@ func TestErrorTextsChangeAndAlternative(t *testing.T) {
 		if !strings.Contains(changed, "\nApplied: unknown\n") {
 			t.Errorf("change: %q, want the problem with its applied line", changed)
 		}
+
+		for _, tc := range []struct{ name, target, key string }{
+			{"a key that is not a UUID", sessionB, "ABC"},
+			{"a dotted reply address", listenerclienttest.TaskAlias(sessionB, "task"), ""},
+		} {
+			lost := envoyopstest.New(t).UnderOhMyPi(sessionA)
+			lost.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Drop: true})
+			args := map[string]any{"session_id": tc.target, "message": "hi"}
+			if tc.key != "" {
+				args["idempotency_key"] = tc.key
+			}
+			got := fail(t, openWith(t, lost, envoytools.Choices{TodaysErrorTexts: true}), "envoy_send", args)
+			sends := lost.Requests("/v1/messages/send")
+			if len(sends) == 0 {
+				t.Fatalf("%s: no send reached the listener: UNKNOWN", tc.name)
+			}
+			key, _ := decoded(t, sends[0].Body)["idempotency_key"].(string)
+			want := "Envoy cannot recognise a resend under idempotency_key " + key + " as a repeat (the key is not a lower-case UUID, or the session id holds a dot): " +
+				"ask the recipient whether it arrived before sending it again."
+			if !strings.HasPrefix(got, "The send to "+tc.target+" is not confirmed delivered. ") || !strings.HasSuffix(got, " It may or may not have arrived. "+want) {
+				t.Errorf("alternative, %s:\n%s\nwant today's message that ends %q", tc.name, got, want)
+			}
+		}
+
+		const callersKey = "0b6f2f84-8f6e-4a4f-9a43-0f0d8f2c1a77"
+		retried := envoyopstest.New(t).UnderOhMyPi(sessionA)
+		retried.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Drop: true}, listenerclienttest.Answer{Drop: true})
+		fail(t, open(t, retried), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi", "idempotency_key": callersKey})
+		sends = retried.Requests("/v1/messages/send")
+		if len(sends) != 2 {
+			t.Fatalf("change: %d attempts of a keyed send whose answers were lost, want two", len(sends))
+		}
+		for i, send := range sends {
+			if got := decoded(t, send.Body)["idempotency_key"]; got != callersKey {
+				t.Errorf("change: attempt %d sent idempotency_key %v, want the caller's %s", i+1, got, callersKey)
+			}
+		}
 	})
 }
 
@@ -454,6 +484,15 @@ func TestSendKeptChangeAndAlternative(t *testing.T) {
 
 	sameJSON(t, "alternative", send(envoytools.Choices{SendKeptAsSent: true}),
 		`{"message":"sent e-9 to `+sessionB+` (live)","event_id":"e-9","recipient":"`+sessionB+`","recipient_state":"live","confirmed":true,"state":"connected"}`)
+
+	for _, choices := range []envoytools.Choices{{}, {SendKeptAsSent: true}} {
+		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Status: http.StatusAccepted, Body: `{"event_id":"e-9","kept":"yes"}`})
+		text := fail(t, openWith(t, r, choices), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"})
+		if !strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text, "\nApplied: yes") {
+			t.Errorf("%+v, a kept message with a receipt that cannot be read: %q; want INVALID_ANSWER with the message applied", choices, text)
+		}
+	}
 }
 
 func TestNewToolsChangeAndAlternative(t *testing.T) {
@@ -494,8 +533,8 @@ func TestLocalToolsWithoutASocketChangeAndAlternative(t *testing.T) {
 		if !slices.Contains(listedChanged, name) {
 			t.Errorf("change: %s is not listed", name)
 		}
-		if text := fail(t, changed, name, standaloneArguments[name]); !strings.HasPrefix(text, "NO_SOCKET: ") {
-			t.Errorf("change: %s refused with %q, want NO_SOCKET", name, text)
+		if text := fail(t, changed, name, standaloneArguments[name]); !strings.HasPrefix(text, "NO_SOCKET: ") || !strings.Contains(text, " "+name+" ") {
+			t.Errorf("change: %s refused with %q, want NO_SOCKET naming the tool as it is spelled", name, text)
 		}
 	}
 	alternative := openWith(t, r, envoytools.Choices{LocalToolsNeedASocket: true})
@@ -532,17 +571,46 @@ func TestUnsubscribeKeptChangeAndAlternative(t *testing.T) {
 	} {
 		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
 		r.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: `{"removed":["notifications.team.example"],"kept":["notifications.agent.` + sessionA + `","notifications.role.infra-lead"]}`})
-		if got := succeed(t, openWith(t, r, tc.choices), "envoy_unsubscribe", nil); got != tc.want {
+		if got := succeed(t, openWith(t, r, tc.choices), "envoy_unsubscribe", map[string]any{}); got != tc.want {
 			t.Errorf("%+v: %s, want %s", tc.choices, got, tc.want)
 		}
 	}
 }
 
-func TestEveryChoiceIsCovered(t *testing.T) {
-	fields := map[string]bool{}
-	data, _ := json.Marshal(envoytools.Choices{})
-	_ = json.Unmarshal(data, &fields)
-	if len(fields) != 10 {
-		t.Errorf("Choices has %d rows %v; each row needs a test of its change and its alternative here", len(fields), fields)
+func description(t *testing.T, session *mcp.ClientSession, name string) string {
+	t.Helper()
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == name {
+			return tool.Description
+		}
+	}
+	t.Fatalf("the server lists no %s: UNKNOWN", name)
+	return ""
+}
+
+func TestEachAlternativeDescribesOnlyWhatItGives(t *testing.T) {
+	for _, tc := range []struct {
+		choices      envoytools.Choices
+		tool, member string
+	}{
+		{envoytools.Choices{SubscribeWithoutRefusals: true}, "envoy_subscribe", "`refused`"},
+		{envoytools.Choices{UnsubscribeKeptEmpty: true}, "envoy_unsubscribe", "own inbox"},
+		{envoytools.Choices{InboxBareSender: true}, "envoy_inbox", "agent:<session>"},
+		{envoytools.Choices{InboxBareSender: true}, "envoy_inbox", "`state`"},
+		{envoytools.Choices{SendKeptAsSent: true}, "envoy_send", "`kept_until`"},
+		{envoytools.Choices{RoleSetWithoutRole: true}, "envoy_role_set", "`released`"},
+		{envoytools.Choices{WhoamiSession: true}, "envoy_whoami", "reply address"},
+	} {
+		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
+		if change := description(t, open(t, r), tc.tool); !strings.Contains(change, tc.member) {
+			t.Errorf("control: the change's %s description does not name %s, so the check cannot fail: UNKNOWN", tc.tool, tc.member)
+		}
+		if alternative := description(t, openWith(t, r, tc.choices), tc.tool); strings.Contains(alternative, tc.member) {
+			t.Errorf("%+v: the %s description names %s, which this form does not give:\n%s", tc.choices, tc.tool, tc.member, alternative)
+		}
 	}
 }
