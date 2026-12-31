@@ -87,9 +87,20 @@ func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 		t.Fatalf("the backfill wrote %#v, want every one of the %d blocks, %d documents marked owed and the cutover complete",
 			blocks, len(before), len(documents))
 	}
-	if blocks.Tuples != 4*blocks.Rows {
-		t.Errorf("the backfill reports %d tuples for %d blocks, want %d: one in_document and three base attributes a block",
-			blocks.Tuples, blocks.Rows, 4*blocks.Rows)
+	if blocks.Tuples != 2*blocks.Rows {
+		t.Errorf("the backfill reports %d tuples for %d blocks, want %d: one in_document and one base attribute, the state, a block",
+			blocks.Tuples, blocks.Rows, 2*blocks.Rows)
+	}
+	var stating, others int64
+	if err := database.Pool.QueryRow(ctx, `
+		select count(distinct from_id) filter (where kind = $2), count(*) filter (where kind <> $2)
+		from graph_tuples where from_kind = $1 and to_kind = $3
+	`, refs.BlockNodeKind, graphstore.AttributeState, graphstore.KindValue).Scan(&stating, &others); err != nil {
+		t.Fatalf("read which attributes the blocks state: %v", err)
+	}
+	if stating != blocks.Rows || others != 0 {
+		t.Errorf("after the backfill %d of %d blocks state their state, and blocks state %d other attributes, want each block and none",
+			stating, blocks.Rows, others)
 	}
 	requireOneInDocumentPerBlock(t, database)
 
