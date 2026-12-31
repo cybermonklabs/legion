@@ -2,14 +2,14 @@ package refs
 
 import (
 	"context"
-	"maps"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestOutgoingRowsNamesEachCitedItemOnceWithItsDocument(t *testing.T) {
+func TestOutgoingRowsNamesEachCitedItemOnceInOrderWithItsDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -51,7 +51,7 @@ func TestOutgoingRowsNamesEachCitedItemOnceWithItsDocument(t *testing.T) {
 		t.Fatalf("OutgoingRows: %v", err)
 	}
 	type cited struct{ kind, id, document, refKey, slug, project string }
-	got := map[cited]int{}
+	got := make([]cited, 0, len(rows))
 	for _, row := range rows {
 		names := cited{kind: row.Kind, id: row.ToID}
 		if row.Artifact != nil {
@@ -60,15 +60,15 @@ func TestOutgoingRowsNamesEachCitedItemOnceWithItsDocument(t *testing.T) {
 				t.Errorf("the document of %s %s = %#v, want alice's doc with no versions", row.Kind, row.ToID, row.Artifact)
 			}
 		}
-		got[names]++
+		got = append(got, names)
 	}
-	want := map[cited]int{
-		{kind: "artifact", id: targetKey, document: targetID, refKey: targetKey, slug: "target", project: "CORE"}: 1,
-		{kind: "artifact", id: "CORE-1/missing"}: 1,
-		{kind: "block", id: liveBlockNode, document: targetID, refKey: targetKey, slug: "target", project: "CORE"}: 1,
-		{kind: "issue", id: "CORE-1"}: 1,
+	want := []cited{
+		{kind: "artifact", id: "CORE-1/missing"},
+		{kind: "artifact", id: targetKey, document: targetID, refKey: targetKey, slug: "target", project: "CORE"},
+		{kind: "block", id: liveBlockNode, document: targetID, refKey: targetKey, slug: "target", project: "CORE"},
+		{kind: "issue", id: "CORE-1"},
 	}
-	if !maps.Equal(got, want) {
+	if !slices.Equal(got, want) {
 		t.Fatalf("OutgoingRows names %v\nwant %v", got, want)
 	}
 }

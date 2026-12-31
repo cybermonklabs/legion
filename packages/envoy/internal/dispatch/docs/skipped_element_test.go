@@ -93,6 +93,19 @@ func TestAFindThatNamesTheElementInItIsTaken(t *testing.T) {
 	}
 }
 
+func TestAnElementThatTheFindNamesIsNotTheSkippedOne(t *testing.T) {
+	t.Parallel()
+	const line, find = "alpha<br>beta<hr>gamma<br>delta\n", "alpha&#32;beta<hr>gamma<br>delta"
+	requireEdited(t, parsedTree(t, line), []model.EditOp{{Op: "replace", Find: find, With: "epsilon<br>zeta"}}, "epsilon<br>zeta\n")
+	for _, op := range []model.EditOp{{Op: "replace", Find: find, With: "epsilon zeta"}, {Op: "delete", Find: find}} {
+		_, err := applyOperations(parsedTree(t, line), []model.EditOp{op})
+		var crossed *ErrFindCrossesSpan
+		if !errors.As(err, &crossed) || len(crossed.Skipped) != 1 || crossed.Skipped[0].Markdown != "<br>" {
+			t.Errorf("%s %q in %q = %v, want it refused for the one <br> that the find does not name", op.Op, op.Find, line, err)
+		}
+	}
+}
+
 func TestNewTextKeepsTheElementsThatItHolds(t *testing.T) {
 	t.Parallel()
 	const (

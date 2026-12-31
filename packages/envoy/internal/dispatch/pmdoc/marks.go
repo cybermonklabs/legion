@@ -358,31 +358,37 @@ func (at TextblockAt) InlineElementsWithin(r Range) []InlineElement {
 	return inlineElementsWithin(at.Node, Range{From: r.From - before, To: r.To - before})
 }
 
-// LostElements returns the elements of held that the quote does not write in their order and that the text written in
-// the quote's place does not hold. A written image that is the held one with a link around it holds it.
+// LostElements returns the elements of held that neither the quote names nor the text written in the quote's place
+// holds, each as often as it is missing. A written image that is the held one with a link around it holds it.
 func LostElements(held []InlineElement, quoted Spelling, written *Node) []InlineElement {
-	var lost []InlineElement
-	named := quoted.elements
+	named, kept := countElements(quoted.elements), countElements(inlineElements(written))
+	lost := make([]InlineElement, 0, len(held))
 	for _, element := range held {
-		if index := slices.Index(named, element); index >= 0 {
-			named = named[index+1:]
-			continue
+		if !takeOne(named, element) && !takeOne(kept, element) {
+			lost = append(lost, element)
 		}
-		lost = append(lost, element)
 	}
-	kept := inlineElements(written)
-	without := func(same func(lost, kept InlineElement) bool) {
-		lost = slices.DeleteFunc(lost, func(element InlineElement) bool {
-			index := slices.IndexFunc(kept, func(written InlineElement) bool { return same(element, written) })
-			if index >= 0 {
-				kept = slices.Delete(kept, index, index+1)
-			}
-			return index >= 0
-		})
+	unlinked := make(map[string]int, len(kept))
+	for element, count := range kept {
+		unlinked[element.withoutLink] += count
 	}
-	without(func(lost, kept InlineElement) bool { return lost == kept })
-	without(func(lost, kept InlineElement) bool { return lost.Markdown == kept.withoutLink })
-	return lost
+	return slices.DeleteFunc(lost, func(element InlineElement) bool { return takeOne(unlinked, element.Markdown) })
+}
+
+func countElements(elements []InlineElement) map[InlineElement]int {
+	counts := make(map[InlineElement]int, len(elements))
+	for _, element := range elements {
+		counts[element]++
+	}
+	return counts
+}
+
+func takeOne[K comparable](counts map[K]int, key K) bool {
+	if counts[key] == 0 {
+		return false
+	}
+	counts[key]--
+	return true
 }
 
 func inlineElements(doc *Node) []InlineElement {
