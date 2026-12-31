@@ -652,15 +652,11 @@ const server = Bun.serve({
       const { body: _, ...summary } = record;
       return Response.json(summary, { status: 201 });
     }
-    const handoffLatest = pathname.match(/^\/api\/v1\/issues\/DSP-1\/handoffs\/([a-z-]+)\/latest$/);
-    if (handoffLatest !== null) {
-      const latest = handoffs.filter((handoff) => handoff.phase === handoffLatest[1]).at(-1);
-      return latest === undefined
-        ? Response.json(
-            { code: "HANDOFF_NOT_FOUND", error: `issue DSP-1 has no ${handoffLatest[1]} handoff` },
-            { status: 404 }
-          )
-        : Response.json(latest);
+    if (pathname === "/api/v2/issues/DSP-1/handoffs") {
+      const phase = searchParams.get("phase") ?? "";
+      expect(search).toBe(`?phase=${phase}&sort=-version&limit=1&include=body`);
+      const items = handoffs.filter((handoff) => handoff.phase === phase).reverse();
+      return Response.json({ items: items.slice(0, 1), total: items.length, limit: 1, offset: 0 });
     }
     if (pathname === "/api/v2/issues/DSP-1/handoffs") {
       const items = handoffs.map(({ body: _, ...summary }) => summary).reverse();

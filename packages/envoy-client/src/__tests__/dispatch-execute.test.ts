@@ -5688,9 +5688,11 @@ describe("executeDispatchTool", () => {
       const result = await run(
         "dispatch_handoff_read",
         { issue: "DSP-1", phase: "implement" },
-        serve(requests, () => response({ ...summary(handoffId, 2), body }))
+        serve(requests, () =>
+          response({ items: [{ ...summary(handoffId, 2), body }], total: 2, limit: 1, offset: 0 })
+        )
       );
-      expect(requests).toEqual(["GET /api/v1/issues/DSP-1/handoffs/implement/latest"]);
+      expect(requests).toEqual(["GET /api/v2/issues/DSP-1/handoffs"]);
       expect(result.text).toBe(
         `DSP-1 implement handoff, version 2 (id ${handoffId}), written by session session-1 at 2026-10-26T00:00:02Z\n${body}`
       );
@@ -5756,9 +5758,7 @@ describe("executeDispatchTool", () => {
         run(
           "dispatch_handoff_read",
           { issue: "DSP-1", phase: "plan" },
-          serve([], () =>
-            response({ code: "HANDOFF_NOT_FOUND", error: "issue DSP-1 has no plan handoff" }, 404)
-          )
+          serve([], () => response({ items: [], total: 0, limit: 1, offset: 0 }))
         )
       ).rejects.toThrow("HANDOFF_NOT_FOUND: issue DSP-1 has no plan handoff");
     });
