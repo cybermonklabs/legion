@@ -224,17 +224,24 @@ func checkNearestArchiveCases(t *testing.T, all storetest.Filled) {
 	for _, every := range cutReadsChangeEveries {
 		for _, c := range cutReadsCasesOf(every) {
 			t.Run(c.Name(), func(t *testing.T) {
+				phase := time.Now()
+				var cleanupStart time.Time
+				t.Cleanup(func() { nearestPhase(t, "variant cleanup", cleanupStart) })
+				defer func() { cleanupStart = time.Now() }()
 				filled := all
 				if c.few {
 					filled = few
 				}
 				database := storetest.OpenFilled(t, filled)
+				phase = nearestPhase(t, "open clone", phase)
 				if err := searchcorpus.FromArchive(t.Context(), database); err != nil {
 					t.Fatal(err)
 				}
 				database.TextVersionsReachMargin = searchcorpus.CutReadsReachMargin
+				phase = nearestPhase(t, "archive marker", phase)
 				if c.every == 0 && !c.few {
 					check = newNearestReadCheck(t, database)
+					phase = nearestPhase(t, "first archive validation and raw counts", phase)
 				}
 				if check == nil {
 					t.Fatal("the unmodified nearest archive did not validate")
@@ -242,6 +249,7 @@ func checkNearestArchiveCases(t *testing.T, all storetest.Filled) {
 				for _, change := range cutReadsChangeEveries {
 					if change > 0 {
 						cutReadsChangeEvery(t, database, change, "")
+						phase = nearestPhase(t, fmt.Sprintf("rewrite and vacuum 1/%d", change), phase)
 					}
 					if change == c.every {
 						break
@@ -253,6 +261,13 @@ func checkNearestArchiveCases(t *testing.T, all storetest.Filled) {
 	}
 }
 
+func nearestPhase(t *testing.T, label string, began time.Time) time.Time {
+	t.Helper()
+	now := time.Now()
+	t.Logf("nearest phase %s: %.6f s", label, now.Sub(began).Seconds())
+	return now
+}
+
 type nearestReadCheck struct {
 	live, main explaintest.Statement
 	raw        map[string]map[string]int
@@ -260,10 +275,12 @@ type nearestReadCheck struct {
 
 func newNearestReadCheck(t *testing.T, database *store.Store) *nearestReadCheck {
 	t.Helper()
+	phase := time.Now()
 	project, _, cut, err := searchcorpus.CheckNearestRestored(t.Context(), database)
 	if err != nil {
 		t.Fatal(err)
 	}
+	phase = nearestPhase(t, "restored census, heaps and digest", phase)
 	args := searchMeaningArgumentsAtACut(t, database, cut, *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: project, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), true, (&apitest.FakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(core.SearchAsOfMeaningScopedQueryForTest(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
@@ -276,23 +293,37 @@ func newNearestReadCheck(t *testing.T, database *store.Store) *nearestReadCheck 
 	}
 	live, main := explaintest.Statement{SQL: liveSQL, Args: args}, explaintest.Statement{SQL: mainSQL, Args: args[:core.SearchWordsParamForTest-1]}
 	checkNearestCutClock(t, live.SQL, main.SQL, cutWalkRawCountsSQL)
-	return &nearestReadCheck{live: live, main: main, raw: cutWalkRawCounts(t, database, cut, live)}
+	phase = nearestPhase(t, "bind both statements", phase)
+	raw := cutWalkRawCounts(t, database, cut, live)
+	nearestPhase(t, "raw window counts", phase)
+	return &nearestReadCheck{live: live, main: main, raw: raw}
 }
 
 func (check *nearestReadCheck) caseHolds(t *testing.T, database *store.Store, c cutReadsCase) {
 	t.Helper()
+	phase := time.Now()
 	checkNearestCutCase(t, database, c)
+	phase = nearestPhase(t, "case census", phase)
 	sampler := cutReadsSampler{database: database}
 	label := c.label()
 	live, main := check.live, check.main
 	kinds := searchKindsAsked(core.SearchMeaningUnindexedKindsForTest)
-	cutWalksHold(t, database, check.raw, main, cutWalkSides(t, database, live, kinds), cutWalkSides(t, database, main, kinds), label)
+	heads := cutWalkSides(t, database, live, kinds)
+	phase = nearestPhase(t, "head walk query", phase)
+	mains := cutWalkSides(t, database, main, kinds)
+	phase = nearestPhase(t, "main walk query", phase)
+	cutWalksHold(t, database, check.raw, main, heads, mains, label)
+	phase = nearestPhase(t, "walk assertions and any unlimited queries", phase)
 	headReads, mainReads := cutReadsHold(t, sampler, live, main, label)
+	phase = nearestPhase(t, "counted reads for head and main", phase)
 	if c.every == 0 && !c.few {
 		cutControlReadsMainAsHead(t, sampler, main, mainReads, label)
+		phase = nearestPhase(t, "main-as-head and planted project read", phase)
 		cutControlReadsExtraScan(t, sampler, live, mainReads, label, false)
+		phase = nearestPhase(t, "extra embeddings scan control", phase)
 	}
 	cutControlReadsDoubledCheck(t, sampler, live, headReads, label)
+	nearestPhase(t, "doubled check control", phase)
 }
 
 func checkNearestCutCase(t *testing.T, database *store.Store, c cutReadsCase) {

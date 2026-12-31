@@ -742,6 +742,7 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 
 func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int, inputsHeld bool) (json.RawMessage, []int64) {
 	t.Helper()
+	phase := time.Now()
 	ctx := t.Context()
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -787,6 +788,9 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 		t.Fatalf("prepare the %s: %v", what, err)
 	}
 	explain := "explain (" + options + ", format json) " + execute
+	if what == "meaning statement" {
+		phase = nearestPhase(t, "explain sample setup", phase)
+	}
 	var message []string
 	send := func(statement string) int {
 		message = append(message, statement)
@@ -812,6 +816,9 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 		}
 	}
 	results, err := tx.Conn().PgConn().Exec(ctx, strings.Join(message, ";\n")).ReadAll()
+	if what == "meaning statement" {
+		phase = nearestPhase(t, "explain sample SQL message", phase)
+	}
 	if err != nil {
 		t.Fatalf("run the message the %s is explained in: %v", what, err)
 	}
@@ -859,6 +866,9 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 	}
 	if fenced {
 		t.Logf("the counted runs of the %s read %v blocks of the catalogs", what, catalogReads)
+	}
+	if what == "meaning statement" {
+		nearestPhase(t, "explain counted-plan comparison", phase)
 	}
 	return chosen, catalogReads
 }
@@ -1006,6 +1016,7 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 	const warmups, countedRuns = 1, 2
 	database := sampler.database
 	plan, catalogReads := explainSearchSamplesWithPlannerFence(t, database, statement, *core.SearchMeaningScanForTest, "analyze, buffers, verbose, timing off", "meaning statement", warmups, countedRuns, sampler.inputsHeld)
+	phase := time.Now()
 	tree := apitest.NewSearchPlanTree(t, plan)
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.MeaningArms(t, catalog)
@@ -1042,6 +1053,7 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 		}
 		read[kind] = arm
 	}
+	nearestPhase(t, "attribute reads by arm", phase)
 	return read
 }
 
