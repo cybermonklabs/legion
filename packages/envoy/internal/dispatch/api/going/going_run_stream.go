@@ -78,8 +78,7 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	asker, ok := s.ActingPersonWithCredential(w, r)
-	if !ok {
+	if _, ok := s.ActingPerson(w, r); !ok {
 		return
 	}
 	var input goingRunInput
@@ -135,7 +134,7 @@ func (s *Server) createGoingRun(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.GoingInput, "line must be ask, do, file or empty")
 		return
 	}
-	run := goingrun.NewRun{ID: uuid.NewString(), Asker: asker, Words: words, Context: chip,
+	run := goingrun.NewRun{ID: uuid.NewString(), Login: grant.Login, Words: words, Context: chip,
 		Kind: input.Kind, Level: level, Mode: mode, Line: input.Line, Origin: searchorigin.ForAnswerRun(r)}
 	if continues := strings.TrimSpace(input.Continues); continues != "" {
 		id, err := uuid.Parse(continues)
@@ -224,7 +223,7 @@ func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := goingrun.WithRecordLogger(r.Context(), nil, s.Deps.BuildCommit)
-	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, caller, goingStoppedByPerson); err != nil {
+	if err := goingrun.Stop(ctx, s.Deps.Store.Pool, id, model.CanonicalLogin(caller.ID), goingStoppedByPerson); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeGoingRunNotFound(w, r)
 		} else {
@@ -236,6 +235,7 @@ func (s *Server) stopMyGoingRun(w http.ResponseWriter, r *http.Request) {
 	s.writeGoingRun(w, r, id, caller)
 }
 
+<<<<<<< 7a303d5e4d6267470edad41837967b252eb30f53
 // The kept answer of a stop holds the run's plan, with the titles of the items that it changes. A stopped run doesn't
 // change any more, so a repeat reads it anew once a row can be hidden, and the read leaves out a plan that its owner no
 // longer sees.
@@ -258,8 +258,82 @@ func (s *Server) rereadStoppedGoingRun(w http.ResponseWriter, r *http.Request, _
 }
 
 func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) bool {
+||||||| merged common ancestors
+<<<<<<<<< Temporary merge branch 1
+// The kept answer of a stop holds the run's plan, with the titles of the items that it changes. A stopped run doesn't
+// change any more, so a repeat reads it anew once a row can be hidden, and the read leaves out a plan that its owner no
+// longer sees.
+func (s *Server) rereadStoppedGoingRun(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	id, caller, ok := s.callGoingRun(w, r)
+	if !ok {
+		return false
+	}
+	_, hides, err := s.ViewerHidingRows(r, s.RequestReader(r))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	if !hides {
+		return true
+	}
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	s.writeGoingRun(w, r, id, caller)
+	return false
+}
+
+func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) bool {
+||||||||| 15472a1335d
+func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id, login string) bool {
+=========
+// The kept answer of a stop holds the run's plan, with the titles of the items that it changes. A stopped run doesn't
+// change any more, so a repeat reads it anew once a row can be hidden, and the read leaves out a plan that its owner no
+// longer sees.
+func (s *Server) rereadStoppedGoingRun(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	id, caller, ok := s.callGoingRun(w, r)
+	if !ok {
+		return false
+	}
+	_, hides, err := s.ViewerHidingRows(r, s.RequestReader(r))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	if !hides {
+		return true
+	}
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	s.writeGoingRun(w, r, id, caller)
+	return false
+}
+
+func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id, login string) bool {
+>>>>>>>>> Temporary merge branch 2
+=======
+// The kept answer of a stop holds the run's plan, with the titles of the items that it changes. A stopped run doesn't
+// change any more, so a repeat reads it anew once a row can be hidden, and the read leaves out a plan that its owner no
+// longer sees.
+func (s *Server) rereadStoppedGoingRun(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	id, caller, ok := s.callGoingRun(w, r)
+	if !ok {
+		return false
+	}
+	_, hides, err := s.ViewerHidingRows(r, s.RequestReader(r))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	if !hides {
+		return true
+	}
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	s.writeGoingRun(w, r, id, caller)
+	return false
+}
+
+func (s *Server) requireOwnGoingRun(w http.ResponseWriter, r *http.Request, id, login string) bool {
+>>>>>>> 0c4ea07fd276477c84f2a0e72b20c01e01a4f023
 	stop := core.AuthTimeOf(r.Context()).Span()
-	_, err := goingrun.Read(r.Context(), s.Deps.Store.Pool, id, caller)
+	_, err := goingrun.Read(r.Context(), s.Deps.Store.Pool, id, login)
 	stop()
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -275,10 +349,11 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.requireOwnGoingRun(w, r, id, caller) {
+	login := model.CanonicalLogin(caller.ID)
+	if !s.requireOwnGoingRun(w, r, id, login) {
 		return
 	}
-	release, refusal := s.GoingReaders.Admit(id, model.CanonicalLogin(caller.ID))
+	release, refusal := s.GoingReaders.Admit(id, login)
 	if refusal != "" {
 		core.WriteError(w, r, apicode.GoingRunReadersFull, refusal)
 		return
@@ -305,7 +380,7 @@ func (s *Server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	pass := func() bool {
 		woken, done := s.GoingRunEvents.Wait(id)
 		defer done()
-		state, frames, err := goingrun.Frames(r.Context(), s.Deps.Store.Pool, id, caller, after)
+		state, frames, err := goingrun.Frames(r.Context(), s.Deps.Store.Pool, id, login, after)
 		if err != nil {
 			return false
 		}

@@ -10,7 +10,6 @@ depends_on:
   dispatch-lib: build
   dispatch-model: build
   dispatch-pmdoc: build
-  dispatch-projects: build
   dispatch-search: build
   dispatch-store: build
   dispatch-text: build

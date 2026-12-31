@@ -37,7 +37,8 @@ func (s *Server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingRunWithPlan, bool) {
 	ctx, pool := r.Context(), s.Deps.Store.Pool
-	run, err := goingrun.Read(ctx, pool, id, caller)
+	login := model.CanonicalLogin(caller.ID)
+	run, err := goingrun.Read(ctx, pool, id, login)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
@@ -46,7 +47,7 @@ func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		s.WriteHandlerError(w, r, err)
 		return goingRunWithPlan{}, false
 	}
-	plan, err := goingplan.PlanOf(ctx, pool, id, model.CanonicalLogin(caller.ID))
+	plan, err := goingplan.PlanOf(ctx, pool, id, login)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return goingRunWithPlan{}, false
