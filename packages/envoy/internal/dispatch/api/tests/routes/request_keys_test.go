@@ -1056,7 +1056,9 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			t.Parallel()
 			checks := apitest.NewCheckRunsFake()
 			standIn := testserver.NewReadThroughStandInWithChecks(t, checks.Serve, apitest.CloseCheckRepo)
-			handler, database, served := standIn.Process(t, nil)
+			fault := &apitest.RestingFault{FailingStatement: apitest.FailingStatement{Marker: "select text from document_block_history where artifact_id = $1 and block_id = $2 and version = $3"}}
+			database := storetest.Open(t)
+			handler, database, served := standIn.Process(t, storetest.TracedStore(t, database, fault))
 			issue := testserver.IssueInRepository(t, handler, "CLOSE", apitest.CloseCheckRepo, "Keep the refresh after an answer error").Key
 			apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("manual", apitest.CiCheckOrdinary)+"\n"+apitest.CiCheckBlock("job", apitest.CiCheckKept))
 			apitest.CloseCheckStoredMerge(t, database, issue)
@@ -1068,8 +1070,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			standIn.Fake.Answers(apitest.OpenPullAt(91, issue))
 			testserver.ForgetCommitPullReads(t, served)
 			checks.Set(apitest.HeadCommit, apitest.CompletedRun(91, apitest.CiCheckRun, "success"))
-			fault := &apitest.FailingStatement{Marker: "select text from document_block_history where artifact_id = $1 and block_id = $2 and version = $3"}
-			api.ServerDepsForTest(served).Store = storetest.TracedStore(t, database, fault)
+			fault.Armed.Store(true)
 			ctx := t.Context()
 			switch route {
 			case "results":

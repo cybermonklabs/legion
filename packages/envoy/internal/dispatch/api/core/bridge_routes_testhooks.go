@@ -164,6 +164,8 @@ const KeyedBookkeepingForTest = KeyedBookkeeping
 
 const KindLogForTest = KindLogForAPI
 
+const KindStreamForTest = KindStreamForAPI
+
 var MarkCISupersessionForTest = MarkCISupersession
 
 const MaxEventIDsForTest = MaxEventIDs
