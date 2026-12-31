@@ -63,6 +63,7 @@ go_test(
         "consumer_audit_test.go",
         "download_test.go",
         "durability_test.go",
+        "fetch_recheck_withdrawal_test.go",
         "fixture_test.go",
         "gate_test.go",
         "gate_withdrawal_test.go",

@@ -648,16 +648,16 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 		return Prepared{}, err
 	}
 	index, complete, _, err := c.readConsumerIndex(ctx, bucket, repo, repositoryID, engine, "")
+	var recheckErr error
 	if err != nil {
-		recheckErr := fmt.Errorf("recheck generation %s in %s: %w", entry.Generation, bucket, err)
-		if errors.Is(err, ErrIndexPartial) && indexWithdraws(index, entry.Generation) {
-			return Prepared{}, errors.Join(recheckErr, c.markWithdrawal(bucket, repo, repositoryID, engine, entry.Generation))
+		recheckErr = fmt.Errorf("recheck generation %s in %s: %w", entry.Generation, bucket, err)
+		if !errors.Is(err, ErrIndexPartial) || !indexWithdraws(index, entry.Generation) {
+			return Prepared{}, recheckErr
 		}
-		return Prepared{}, recheckErr
 	}
 	if indexWithdraws(index, entry.Generation) {
 		err := c.markWithdrawal(bucket, repo, repositoryID, engine, entry.Generation)
-		return Prepared{}, errors.Join(fmt.Errorf("%w: %w: generation %s was withdrawn during download from %s", ErrBaseMissing, errNamedWithdrawal, entry.Generation, bucket), err)
+		return Prepared{}, errors.Join(fmt.Errorf("%w: %w: generation %s was withdrawn during download from %s", ErrBaseMissing, errNamedWithdrawal, entry.Generation, bucket), recheckErr, err)
 	}
 	if !complete {
 		return Prepared{}, fmt.Errorf("%w: incomplete index for %s in %s after download", ErrObjectIntegrity, repo, bucket)
@@ -687,16 +687,16 @@ func (c Consumer) verifyInstalledSupplier(ctx context.Context, base, repo string
 		return nil
 	}
 	index, complete, _, err := c.readConsumerIndex(ctx, supplier, repo, repositoryID, engine, generation)
+	var recheckErr error
 	if err != nil {
-		recheckErr := fmt.Errorf("recheck installed supplier %s for generation %s: %w", supplier, generation, initializedIndexError(err))
-		if errors.Is(err, ErrIndexPartial) && indexWithdraws(index, generation) {
-			return errors.Join(recheckErr, c.markWithdrawal(supplier, repo, repositoryID, engine, generation))
+		recheckErr = fmt.Errorf("recheck installed supplier %s for generation %s: %w", supplier, generation, initializedIndexError(err))
+		if !errors.Is(err, ErrIndexPartial) || !indexWithdraws(index, generation) {
+			return recheckErr
 		}
-		return recheckErr
 	}
 	if indexWithdraws(index, generation) {
 		err := c.markWithdrawal(supplier, repo, repositoryID, engine, generation)
-		return errors.Join(fmt.Errorf("%w: %w: generation %s is withdrawn in installed supplier %s", ErrBaseMissing, errNamedWithdrawal, generation, supplier), err)
+		return errors.Join(fmt.Errorf("%w: %w: generation %s is withdrawn in installed supplier %s", ErrBaseMissing, errNamedWithdrawal, generation, supplier), recheckErr, err)
 	}
 	if !complete {
 		return fmt.Errorf("%w: incomplete index for generation %s in installed supplier %s", ErrObjectIntegrity, generation, supplier)
