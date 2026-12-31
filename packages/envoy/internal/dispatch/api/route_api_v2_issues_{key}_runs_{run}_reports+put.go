@@ -5,13 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	replay := replayRecovered(s, s.replayRunReport)
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/reports", Caller: callerRule{Kind: callerReportSession}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	replay := core.ReplayRecovered(s, (&server{Server: s}).replayRunReport)
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/reports", Caller: core.CallerRule{Kind: core.CallerReportSessionForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Submit a report for a launch bound for durable reports and its binding_id under a required Idempotency-Key. " +
 			"The worker's credential must prove the bound session. " +
 			"Only the issue's own proven daemon supplies session, when forwarding that worker's report. " +
@@ -25,20 +26,22 @@ var _ = declareRow(func(s *server) routeRow {
 			"A closed task or retired task launch can submit authenticated historical evidence. A retired step launch cannot submit a fresh report. " +
 			"An identical submission returns its original accepted or historical reply, including after the Idempotency-Key expires. " +
 			"Read the named receipt for its current disposition. A step correction names the latest returned receipt for the same launch in after_receipt.",
-		Handler: s.putRunReport, Resource: "report", Kind: kindCollection, Key: "{run}",
-		Body: requestBody{Kind: bodyJSON, Type: report.Submission{}}, Shape: routeShape{Status: http.StatusOK, Response: report.Receipt{}},
-		BodyLimit: handoffBodyLimit, Scope: scopeProject, ProjectOf: projectPathIssue, NoCommand: "program-only:run-report",
+		Handler: (&server{Server: s}).putRunReport, Resource: "report", Kind: core.KindCollectionForAPI, Key: "{run}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: report.Submission{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Receipt{}},
+		BodyLimit: handoffBodyLimit, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoCommand: "program-only:run-report",
 		Replay: replay,
-		KeyedFor: func(*http.Request) (keyedRoute, bool) {
-			return keyedRoute{replay: replay, replayBeforeClaim: s.replayRunReportDecision}, true
+		KeyedFor: func(*http.Request) (core.KeyedRoute, bool) {
+			return core.KeyedRoute{Replay: replay, ReplayBeforeClaim: (&server{Server: s}).replayRunReportDecision}, true
 		},
 		AnswerHoldsSecret:   true,
 		RequiresRequestKey:  true,
 		NoWriteRecipients:   true,
-		AuthorizeRequestKey: s.authorizeRunReportKey,
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, issueClosedRefusal,
-			runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal, runReportConflictRefusal,
+		AuthorizeRequestKey: (&server{Server: s}).authorizeRunReportKey,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal,
+			runReportInputRefusal, runReportForbiddenRefusal, runReportNoSessionRefusal, runReportMissingRefusal, runReportConflictRefusal,
+			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable},
-			valuePastBoundRefusal, bodyDecisionBlockRefusal},
+			core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

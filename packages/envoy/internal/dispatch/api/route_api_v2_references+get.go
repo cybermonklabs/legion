@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/references", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
-		Read:  readNoHistoryNoted("Writes nothing itself. With an after position, readReferences waits on the event horizon; the observation may persist event_horizon through writePersisted on its own context, as with since on /api/v1. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/references", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  core.ReadNoHistoryNoted("Writes nothing itself. With an after position, readReferences waits on the event horizon; the observation may persist event_horizon through writePersisted on its own context, as with since on /api/v1. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."),
 		Description: "Edges of one node in the reference graph: to=<dispatch ref> its backlinks or from=<dispatch ref> its " +
 			"links, exactly one (400 INVALID_REFERENCE); kind=<kind>,<kind>... keeps those edge kinds, and a kind this build " +
 			"does not emit is listed in unknown_kinds beside the page rather than refused. dependency_kind=build or runtime " +
@@ -26,19 +27,20 @@ var _ = declareRow(func(s *server) routeRow {
 			"shown. before=<source_seq> keeps the mentions below it. sort=-created_at (the default, newest first), " +
 			"created_at, source_seq or -source_seq, and with no sort an after reads up source_seq and a before alone down it. " +
 			"limit 1 to 200 (default 50) and offset; total the exact count " +
-			"of the edges the filters keep. 404 NOT_FOUND for a node nothing holds, 409 ID_AMBIGUOUS for a short id two items " +
+			"of the edges the filters keep. 404 NOT_FOUND for a node nothing holds, 410 ARTIFACT_DELETED for a document deleted, 409 ID_AMBIGUOUS for a short id two items " +
 			"carry; an after above the highest event id written, or an after or a before that is no integer of 0 or more, is " +
 			"400 POSITION_INVALID naming the parameter and source_seq. The edges can cross projects, and a node the " +
 			"caller may not read, of any kind, answers as a node nothing holds: read as the node, it is 404 NOT_FOUND, in the " +
 			"same words; as an edge's other end, or as the block an edge is at, its edge is in no page and counts in no " +
 			"total; as the parent or the issue_key that a node the caller may read names, it is withheld: the parent is null and the issue_key is left out. A restricted member gets 403 RESTRICTED_MEMBER. " + referenceBlockIndexOwedDescription(),
-		Handler:  s.listReferencesV2,
-		Resource: "references", Kind: kindLog, Position: sourceSeqPosition,
+		Handler:  (&server{Server: s}).listReferencesV2,
+		Resource: "references", Kind: core.KindLogForAPI, Position: sourceSeqPosition,
 		Query: referencesV2Query{},
-		Shape: routeShape{Status: http.StatusOK, Response: referencesV2{}},
-		Refusals: listRefusals(positionRefusal, referenceInvalidRefusal,
+		Shape: core.RouteShape{Status: http.StatusOK, Response: referencesV2{}},
+		Refusals: core.ListRefusals(core.PositionRefusal, referenceInvalidRefusal,
 			apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
 			apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
-			refPrefixAmbiguousRefusal),
+			core.RefPrefixAmbiguousRefusal, core.DocumentDeletedRefusal, core.DocumentServiceDownRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

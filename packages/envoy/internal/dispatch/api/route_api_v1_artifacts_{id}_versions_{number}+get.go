@@ -4,15 +4,16 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
-var _ = declareRoute(routeDecl{
+var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}/versions/{number}",
-	Caller:  callerRule{Kind: callerSignedIn},
-	Sight:   sightPath,
-	Description: "One version of a document, a file or an image. A named or settled document version answers as JSON; a file or an image version answers its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name, -v<number> before the extension for an older version (report-v2.pdf), and Cache-Control: " + versionCacheControl + ". With ?download=true every kind answers Content-Disposition: attachment with that name and Cache-Control: private, no-cache, and a document answers its Markdown as text/markdown, its name ending in .md when the stored name has no Markdown extension. {number} is a version from 1 to 2147483647 (the largest the store holds), and any other is 400 INVALID_VERSION. A version's author carries proven: true only when the credential of every write that author made to the version proved it. With ?blocks=true a document version's JSON carries that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it." +
+	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
+	Sight:   core.SightPathForAPI,
+	Description: "One version of a document, a file or an image. A named or settled document version answers as JSON; a file or an image version answers its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name and -v<number> before the extension for an older version (report-v2.pdf). Successful answers carry Cache-Control: private, no-cache so each use revalidates the request's caller. With ?download=true every kind answers Content-Disposition: attachment with that name, and a document answers its Markdown as text/markdown, its name ending in .md when the stored name has no Markdown extension. {number} is a version from 1 to 2147483647 (the largest the store holds), and any other is 400 INVALID_VERSION. A version's author carries proven: true only when the credential of every write that author made to the version proved it. With ?blocks=true a document version's JSON carries that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it." +
 		"\n\n" +
 		"For a version stored in the bucket, a failed bucket read gives 502 FILE_STORE_UNAVAILABLE. With no " +
 		"configured bucket the v1 route gives 503 FILE_STORE_UNAVAILABLE.\n\n" +
@@ -24,11 +25,12 @@ var _ = declareRoute(routeDecl{
 		"JavaScript MIME type as text/plain; charset=utf-8. This includes every JavaScript type in the MIME " +
 		"Sniffing standard, even one part of a comma-separated list. With nosniff, a browser cannot run the " +
 		"upload as a script under the page policy's script-src 'self'.\n\n" +
-		"For file or image bytes without ?download=true, Dispatch sends Cache-Control: " + versionCacheControl +
-		" and the bytes' SHA-256 as ETag. The bytes of a version do not change and " +
-		"the route requires authentication. Document JSON and error responses carry no version cache header." +
-		" A browser can still reuse a version response stored under a JavaScript type by an earlier build " +
-		"for the immutable cache lifetime above without contacting Dispatch. A ?download=true response " +
+		"For file or image bytes without ?download=true, Dispatch sends the bytes' SHA-256 as ETag. " +
+		"The bytes of a version do not change, but its caller metadata is private and requires revalidation. " +
+		"Answers vary on Authorization, Cookie, X-Dispatch-User and X-Goog-IAP-JWT-Assertion, beside their other " +
+		"Vary fields. Caller-bearing errors carry private, no-store unless they already prohibit storage. " +
+		"A browser can still reuse a version response stored under a JavaScript type by an earlier build " +
+		"for that response's immutable cache lifetime without contacting Dispatch. A ?download=true response " +
 		"requires revalidation before every use and receives text/plain; charset=utf-8 instead." +
 		"\n\n" +
 		"The web app's Download links use ?download=true. Only the exact value true selects a download. Every " +
@@ -46,12 +48,12 @@ var _ = declareRoute(routeDecl{
 		"task-identities=true to include block_id on plan_task blocks only: the graph address " +
 		"(artifact ref_key, #, and the block's id), followed by @ and the first version in which that " +
 		"block was present as a plan_task without interruption up to the requested version.",
-	Handler:   (*server).getArtifactVersion,
-	Successor: successorIs(http.MethodGet, "/artifacts/{id}/versions/{number}"),
-	ID:        &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut a version made after the cut is 404, as JSON and as a download."},
-	Shape: routeShape{
-		Status: http.StatusOK, Response: artifactVersionText{}, Params: artifactVersionAsOfQuery{},
+	Handler:   (*core.Server).GetArtifactVersion,
+	Successor: core.SuccessorIs(http.MethodGet, "/artifacts/{id}/versions/{number}"),
+	ID:        &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut a version made after the cut is 404, as JSON and as a download."},
+	Shape: core.RouteShape{
+		Status: http.StatusOK, Response: core.ArtifactVersionText{}, Params: artifactVersionAsOfQuery{},
 		Opaque:             "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
 		OpaqueContentTypes: []string{"application/octet-stream", "text/markdown"},
 	},

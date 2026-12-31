@@ -2,6 +2,7 @@ package natscallout
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -24,6 +25,8 @@ const answerLimit = 838_860
 const unencodable = math.MaxInt
 
 const measuredSession = "00000000-0000-7000-8000-000000000000"
+
+var measuredContext = strings.Repeat("0", sha256.Size*2)
 
 // A label is as long whatever its record's id is, so any id measures it.
 const measuredID = "measured"
@@ -96,11 +99,11 @@ func answerSizes(settings Settings, deps Deps, level int, issuer, xkey nkeys.Key
 	if err != nil {
 		return nil, err
 	}
-	now := deps.now()
+	req.Received = deps.now()
 	sizes := make([]answerSize, 0, len(admitted))
 	for _, a := range admitted {
-		a.decision.Expires = now.Add(natsgrant.CalloutUserLife)
-		user, refused := admit(account, settings.Protected, level, req, now, a.decision, nil)
+		a.decision.Expires = req.Received.Add(natsgrant.CalloutUserLife)
+		user, refused := admit(account, settings.Protected, level, req, a.decision, nil, req.Received)
 		if refused != nil {
 			return nil, fmt.Errorf("natscallout: the sign-in answer to %s cannot be measured: %w", a.subject, refused)
 		}
@@ -154,10 +157,16 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 	session := labels(sessionRecords(measuredLogin, measuredID)...)
 	clients := []admittedClient{{answerSubject{kind: credentialSession}, session, func(layout natslayout.Layout) (Decision, bool, error) {
 		decision, err := sessionDecision(measuredSession, layout)
+		if err != nil {
+			return Decision{}, false, err
+		}
+		sends, err := natsgrant.RoleSession(measuredSession, measuredContext)
+		decision.Grant = joined(decision.Grant, sends)
 		return decision, true, err
 	}}}
 	if deps.NativeGrant != nil {
-		clients = append(clients, admittedClient{answerSubject{kind: credentialSession, path: sessionpath.Native}, session, func(layout natslayout.Layout) (Decision, bool, error) {
+		native := labels(append(sessionRecords(measuredLogin, measuredID), record{"list", measuredID})...)
+		clients = append(clients, admittedClient{answerSubject{kind: credentialSession, path: sessionpath.Native}, native, func(layout natslayout.Layout) (Decision, bool, error) {
 			decision, err := sessionDecision(measuredSession, layout)
 			if err != nil {
 				return Decision{}, false, err

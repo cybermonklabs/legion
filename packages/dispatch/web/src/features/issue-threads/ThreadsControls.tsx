@@ -10,6 +10,7 @@ import { capSearchQuery } from "../../lib/page-address";
 import { DIMENSION_LABELS, filterCounts } from "../inbox/grouping";
 import type { InboxListRow } from "../inbox/list-row";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
+import type { ThreadsRow } from "./handoff-rows";
 import {
   type ClosedOf,
   inThreadsFilters,
@@ -36,14 +37,17 @@ function pick<T extends string>(values: readonly T[], next: string): T | undefin
 }
 
 function fieldCounts(
-  rows: readonly InboxListRow[],
+  rows: readonly ThreadsRow[],
   field: ThreadsFilterField,
   view: ThreadsView,
   viewer: string,
   closedOf: ClosedOf
 ): ReadonlyMap<string, number> {
-  const kept = (row: InboxListRow) => inThreadsFilters(row, view.filters, viewer, closedOf, field);
-  if (field !== "state") return filterCounts(rows, field, kept, viewer);
+  const kept = (row: ThreadsRow) => inThreadsFilters(row, view.filters, viewer, closedOf, field);
+  if (field !== "state") {
+    const posts = rows.filter((row): row is InboxListRow => row.kind !== "handoff");
+    return filterCounts(posts, field, kept, viewer);
+  }
   const counts = new Map<string, number>();
   for (const row of rows) {
     if (!kept(row)) continue;
@@ -53,8 +57,11 @@ function fieldCounts(
   return counts;
 }
 
+const NEW_THREAD_GLYPH = "pencil";
+
 export function ThreadsControls({
   closedOf,
+  onNewThread,
   onView,
   rows,
   tight,
@@ -63,8 +70,9 @@ export function ThreadsControls({
   waiting,
 }: {
   closedOf: ClosedOf;
+  onNewThread: (opener?: HTMLElement) => void;
   onView: (next: ThreadsView) => void;
-  rows: readonly InboxListRow[];
+  rows: readonly ThreadsRow[];
   tight: boolean;
   view: ThreadsView;
   viewer: string;
@@ -169,6 +177,7 @@ export function ThreadsControls({
       chips={chips}
       clear={chips.length === 0 ? undefined : () => onView({ ...view, filters: {} })}
       display={display}
+      main={{ icon: NEW_THREAD_GLYPH, label: "New thread", onPress: onNewThread }}
       narrowClearInMore
       narrowDisplayInMore
       search={{

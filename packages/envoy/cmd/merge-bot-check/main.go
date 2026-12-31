@@ -75,7 +75,7 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 }
 
 const usage = "usage: merge-bot-check <staging|cause|github-stack|required-set|writer|goal|untouched|verdict-time|failed-targets|executed-inputs> [flags]"
-const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
+const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (for example, unreadable or empty evidence)."
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

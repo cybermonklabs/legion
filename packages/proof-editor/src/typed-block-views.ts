@@ -3,7 +3,7 @@ import { type EditorState, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 
-import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
+import { blockIdOf } from "./editor/schema/block-ids";
 
 let nextHostKey = 0;
 
@@ -94,7 +94,7 @@ export class AnchoredBlockView extends SlottedBlockView {
     super(node);
     const drawn = renderBlockSpec(node, document);
     this.contentDOM = drawn.contentDOM;
-    if (node.attrs[BLOCK_ID_ATTR] !== blockId) {
+    if (blockIdOf(node) !== blockId) {
       this.dom = drawn.dom;
       this.slots = [];
       return;
@@ -164,11 +164,11 @@ export function readingsInOpenAsks(doc: ProseMirrorNode, askStateOf: AskStateOf)
     if (node.type.name !== "ask") {
       return true;
     }
-    const ask = String(node.attrs[BLOCK_ID_ATTR]);
-    if (askStateOf(ask) === "open") {
+    const ask = blockIdOf(node);
+    if (ask !== null && askStateOf(ask) === "open") {
       node.forEach((child) => {
         if (child.type.name === "reading") {
-          found.add(`${ask}/${String(child.attrs[BLOCK_ID_ATTR])}`);
+          found.add(`${ask}/${blockIdOf(child)}`);
         }
       });
     }

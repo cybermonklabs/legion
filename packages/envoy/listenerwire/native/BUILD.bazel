@@ -1,3 +1,5 @@
+load("@rules_go//go:def.bzl", "go_test_binary")  # keep
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
@@ -10,10 +12,13 @@ go_library(
         "catchup.go",
         "context.go",
         "context_records.go",
+        "copy_generated.go",
         "dead_letter.go",
         "digest.go",
         "doc.go",
         "envelope_generated.go",
+        "fanout_generated.go",
+        "forms.go",
         "frame.go",
         "frames_generated.go",
         "gap.go",
@@ -38,6 +43,10 @@ go_library(
         "role_service.go",
         "role_service_generated.go",
         "roles_generated.go",
+        "session_list.go",
+        "session_list_generated.go",
+        "session_mail.go",
+        "session_mail_generated.go",
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",
@@ -62,6 +71,7 @@ go_test(
         "envelope_number_test.go",
         "envelope_vectors_test.go",
         "fanout_marker_vectors_test.go",
+        "fanout_vectors_test.go",
         "frames_vectors_test.go",
         "heartbeat_vectors_test.go",
         "lane_message_id_vectors_test.go",
@@ -76,6 +86,8 @@ go_test(
         "role_pass_test.go",
         "role_push_vectors_test.go",
         "role_service_vectors_test.go",
+        "session_list_vectors_test.go",
+        "session_mail_vectors_test.go",
         "sizes_test.go",
         "sourced_head_test.go",
         "subjects_vectors_test.go",
@@ -92,6 +104,8 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/dead-letter.json",  # keep
         "//packages/contracts:fixtures/envoy-native/digest.json",  # keep
         "//packages/contracts:fixtures/envoy-native/envelope.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/fanout.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/fanout-numbers.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
         "//packages/contracts:fixtures/envoy-native/heartbeat.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
@@ -105,6 +119,8 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-push.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-service.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/session-list.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/session-mail.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
         "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
@@ -130,10 +146,70 @@ go_tagged_test(
 )
 
 # keep
+go_test_binary(
+    name = "fanout_vectors_control_test",
+    testonly = True,
+    srcs = [
+        "fanout_vectors_test.go",
+        "subjects_vectors_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/envoy-native/fanout.json",
+        "//packages/contracts:fixtures/envoy-native/fanout-numbers.json",
+        "//packages/contracts:fixtures/envoy-native/subjects.json",
+    ],
+    embed = [":native"],
+    gotags = ["natslive"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+_CONTROLS = [(
+    "control_" + fault.replace("-", "_"),
+    fault,
+    filter,
+    message,
+) for fault, filter, message in [
+    ("began-strict-reader", "TestFanoutFormVectors/a_place_whose_began_is_not_known", "(native: FanoutPlace began: not a JSON object), want"),
+    ("reader-refuses-unknown", "TestFanoutFormVectors/a_gap_reason_that_fan-out_does_not_list", "(native: FanoutGap: reason \"future\" is none of"),
+]]
+
+# keep
+[go_control_run_test(
+    name = name,
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = filter,
+    library = ":native",
+    message = message,
+    patch = "faults/" + fault + ".patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":fanout_vectors_control_test",
+) for name, fault, filter, message in _CONTROLS]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/listenerwire/native/faults/"],
+    runs = [":" + control[0] for control in _CONTROLS],
+)
+
+# keep
 filegroup(
     name = "reads_contracts",
     srcs = [
+        "copy_generated.go",
         "envelope_generated.go",
+        "fanout_generated.go",
         "frames_generated.go",
         "heartbeat_generated.go",
         "marks_generated.go",
@@ -142,6 +218,8 @@ filegroup(
         "role_chain_generated.go",
         "role_service_generated.go",
         "roles_generated.go",
+        "session_list_generated.go",
+        "session_mail_generated.go",
         "subjects_generated.go",
         "token_generated.go",
     ],

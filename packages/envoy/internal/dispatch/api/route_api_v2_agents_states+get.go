@@ -5,13 +5,15 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/agents/states", Caller: callerRule{Kind: callerSignedIn},
-		Sight: sightUntilPrivate,
-		Read:  s.declaredRead("GET /api/v1/agents"),
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/agents/states", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/agents"),
 		Description: fmt.Sprintf("The state of each session a page draws, from the copy of the Envoy listener's session "+
 			"list that GET /api/v1/agents and GET /api/v2/agents list, at most 5 s old: each session whose id an id "+
 			"parameter names and the session that holds each role a role parameter names (a role's claim names one "+
@@ -27,16 +29,19 @@ var _ = declareRow(func(s *server) routeRow {
 			"bytes is 400 INVALID_QUERY naming the parameter. 503 ENVOY_UNAVAILABLE where Dispatch has no listener "+
 			"configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills its list, and 503 for as "+
 			"long as the listener has not answered.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
-			contracts.KnownSessionsMax, contracts.KnownSessionsMax, knownSessionIDMax),
-		Handler:  s.listAgentStates,
-		Resource: "states", Kind: kindCollection,
+			contracts.KnownSessionsMax, contracts.KnownSessionsMax, core.KnownSessionIDMax),
+		Handler:  (&server{Server: s}).listAgentStates,
+		Resource: "states", Kind: core.KindCollectionForAPI,
 		Query: agentStatesQuery{},
-		List:  listBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
-		Shape: routeShape{
-			Status: http.StatusOK, Response: page[agentStateRow]{},
+		List:  core.ListBoundsForAPI{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
+		Shape: core.RouteShape{
+			Status: http.StatusOK, Response: core.Page[agentStateRow]{},
 			TaggedAtV1: "Every page polls the states of the sessions and roles it draws, and most polls find them as " +
 				"they were: a poll that names the tag of the answer it holds is answered 304 with no body.",
 		},
-		Refusals: listRefusals(envoyListenerRefusals()...),
+		Refusals: core.ListRefusals(core.EnvoyListenerRefusals(
+			apicode.Refusal{Condition: apicode.AgentStatesNamesInvalid, Code: apicode.InvalidQuery},
+		)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

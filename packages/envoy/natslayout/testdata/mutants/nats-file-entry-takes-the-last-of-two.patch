@@ -1,0 +1,14 @@
+# nats-file-entry-takes-the-last-of-two: a file with two entries of its own is read as one with the last of them.
+# package: ./natslayout/
+# must fail: TestFileEntryOfAFileWithNoneOfItsOwnIsRefused/two_entries
+--- a/packages/envoy/natslayout/file_entry.go
++++ b/packages/envoy/natslayout/file_entry.go
+@@ -128,7 +128,7 @@
+ 	found := map[string]string{}
+ 	for _, entry := range metadataEntry.FindAllSubmatch(authConf[at[2]:at[3]], -1) {
+ 		key, value := string(entry[1]), string(entry[2])
+-		if _, twice := found[key]; twice {
++		if _, twice := found[key]; twice && key != FileEntryKey {
+ 			return fileEntryText{}, errMetadataForm
+ 		}
+ 		found[key] = value

@@ -10,49 +10,103 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
 
+# With an argument n/K the script still writes every fixture and makes every
+# change of the cases below, but runs check-release-credentials.sh only for
+# every K-th check run, starting at run n, and makes only the checks that
+# follow those runs. Each check is made in exactly one of the K parts; with no
+# argument, one part makes them all. Each check run starts Python, loads PyYAML
+# and parses every workflow (about 0.1 s), and the cases make hundreds of them
+# one after another, so one part that runs them all reads 35-136 s.
+part=${1:-1/1}
+if ! [[ $part =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || ((BASH_REMATCH[1] > BASH_REMATCH[2])); then
+  echo "usage: $0 [n/K], with 1 <= n <= K" >&2
+  exit 2
+fi
+part_n=${BASH_REMATCH[1]} part_k=${BASH_REMATCH[2]}
+check_runs=0
+part_runs=0
+# A check made before the first check run belongs to part 1.
+part_owns_run=$((part_n == 1))
+
+eval "lib_$(declare -f check)"
+check() {
+  if ((part_owns_run)); then lib_check "$@"; fi
+}
+
+# contains and line_of feed only check's arguments, so after a run this part
+# does not make they answer at once and start no grep: that check is not made.
+eval "lib_$(declare -f contains)"
+contains() {
+  if ((part_owns_run)); then lib_contains "$@"; else echo false; fi
+}
+
+# Every fixture is a copy of the green tree, which is written once before the
+# first case.
+green="$work/.green"
+
 fixture() {
   local root="$work/$1"
   if [ -e "$root" ]; then
     echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
     return 1
   fi
-  mkdir -p "$root/.github/scripts" "$root/.github/workflows"
-  ln -s "$check_script" "$root/.github/scripts/check-release-credentials.sh"
-  ln -s "$script_dir/shell_commands.py" "$root/.github/scripts/shell_commands.py"
-  ln -s "$script_dir/workflow_conditions.py" "$root/.github/scripts/workflow_conditions.py"
-  write_green "$root/.github/workflows"
-  printf 'jobs: {}\n' > "$root/.github/workflows/dispatch-ci-inputs.yaml"
+  cp -a "$green" "$root"
   echo "$root"
 }
 
 run_check() {
   local root=$1
+  check_runs=$((check_runs + 1))
+  if (((check_runs - 1) % part_k != part_n - 1)); then
+    part_owns_run=0 out='' status=0
+    return 0
+  fi
+  part_owns_run=1 part_runs=$((part_runs + 1))
   set +e
   out=$(cd "$root" && "./.github/scripts/check-release-credentials.sh" 2>&1 | tr -d '\000')
   status=$?
   set -e
 }
 
+# Replaces the one occurrence of $2 in file $1 with $3; with a fourth argument
+# n, replaces the n-th occurrence instead, where an occurrence may overlap the
+# one before it. Bash string operations, not a program per call: the cases
+# make about 260 changes.
 mutate() {
-  python3 - "$1" "$2" "$3" "${4:-0}" <<'PY'
-import sys
-
-path, old, new, nth = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-text = open(path).read()
-count = text.count(old)
-if nth == 0 and count != 1:
-    sys.exit(f"{path}: expected exactly one occurrence of {old!r}, found {count}")
-if nth > count:
-    sys.exit(f"{path}: expected at least {nth} occurrence(s) of {old!r}, found {count}")
-start = -1
-for _ in range(max(nth, 1)):
-    start = text.index(old, start + 1)
-open(path, "w").write(text[:start] + new + text[start + len(old):])
-PY
+  # Byte strings, not characters: about twice as fast, and the same offsets for
+  # every operation below.
+  local LC_ALL=C
+  local path=$1 old=$2 new=$3 nth=${4:-0} text rest count start=-1 i
+  # read answers 0 only when it stops at a NUL byte. A bash string holds no NUL,
+  # so such a file is refused rather than written back cut short.
+  if IFS= read -r -d '' text <"$path"; then
+    echo "$path: mutate changes no file that holds a NUL byte" >&2
+    return 1
+  fi
+  if [ -z "$old" ]; then
+    echo "$path: mutate needs a text to replace" >&2
+    return 1
+  fi
+  rest=${text//"$old"/}
+  count=$(((${#text} - ${#rest}) / ${#old}))
+  if ((nth == 0 && count != 1)); then
+    printf '%s: expected exactly one occurrence of %q, found %d\n' "$path" "$old" "$count" >&2
+    return 1
+  fi
+  if ((nth > count)); then
+    printf '%s: expected at least %d occurrence(s) of %q, found %d\n' "$path" "$nth" "$old" "$count" >&2
+    return 1
+  fi
+  for ((i = 0; i < (nth > 1 ? nth : 1); i++)); do
+    rest=${text:start+1}
+    rest=${rest%%"$old"*}
+    start=$((start + 1 + ${#rest}))
+  done
+  printf '%s' "${text:0:start}$new${text:start+${#old}}" >"$path"
 }
 
 line_of() {
-  grep -n -m1 -- "$2" "$1" | cut -d: -f1
+  if ((part_owns_run)); then grep -n -m1 -- "$2" "$1" | cut -d: -f1; else echo 0; fi
 }
 
 SHA=3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -76,7 +130,8 @@ on:
         required: true
         type: string
 concurrency:
-  group: release-packages-${{ github.event_name == 'push' && 'main' || github.run_id }}
+  group: >-
+    release-packages-${{ github.event_name == 'push' && ((endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\n"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\r"')) || endsWith(github.event.head_commit.message, fromJSON('"\nRelease-Lane: urgent\r\n"'))) && 'main-urgent' || 'main') || github.run_id }}
   cancel-in-progress: false
 permissions: {}
 jobs:
@@ -230,7 +285,7 @@ jobs:
       id-token: write
       attestations: write
   infra_publish:
-    needs: [plan_and_reserve, infra_build, nats_hub_build, postgres_fixture_build]
+    needs: [plan_and_reserve, infra_check, infra_build, nats_hub_build, postgres_fixture_build]
     if: always() && !cancelled() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success'
     uses: ./.github/workflows/release-envoy-infra.yaml
     with:
@@ -323,6 +378,12 @@ jobs:
   envoy_archive_build:
     needs: plan_and_reserve
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.legion_envoy_state == 'reserved'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  infra_check:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved'
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
@@ -638,6 +699,7 @@ jobs:
   publish_worker:
     needs: publish
     if: ${{ !cancelled() && needs.publish.outputs.worker == 'true' }}
+    concurrency: {group: release-publish-legion, cancel-in-progress: false, queue: max}
     runs-on: ubuntu-24.04
     environment: {name: release, deployment: false}
     permissions:
@@ -878,6 +940,13 @@ add_publish_step() {
 add_run_step() {
   add_publish_step "$1" "      - name: $2"$'\n        run: |\n'"$3"
 }
+
+mkdir -p "$green/.github/scripts" "$green/.github/workflows"
+ln -s "$check_script" "$green/.github/scripts/check-release-credentials.sh"
+ln -s "$script_dir/shell_commands.py" "$green/.github/scripts/shell_commands.py"
+ln -s "$script_dir/workflow_conditions.py" "$green/.github/scripts/workflow_conditions.py"
+write_green "$green/.github/workflows"
+printf 'jobs: {}\n' > "$green/.github/workflows/dispatch-ci-inputs.yaml"
 
 echo "case: production, test image and backfill jobs hold their credential boundaries"
 root=$(fixture green)
@@ -2245,16 +2314,23 @@ refuses "$RELEASE" planning-caller-actions-read $'    uses: ./'"$BACKFILL"$'\n'"
   $'    uses: ./'"$BACKFILL"$'\n'"$planning_lock"$'    permissions:\n      contents: write\n      actions: read\n' \
   "job 'plan_and_reserve' must call planning with contents: write only"
 
-echo "case: every push run shares one group that never cancels the running run, and each manual run has a group of its own"
-release_group=$'concurrency:\n  group: release-packages-${{ github.event_name == \'push\' && \'main\' || github.run_id }}\n  cancel-in-progress: false\n'
-release_rule="release.yaml must hold one fixed group for every push run"
+echo "case: push runs share one group, urgent push runs a second, neither cancels its running run, and each manual run has a group of its own"
+release_group=$'concurrency:\n  group: >-\n    release-packages-${{ github.event_name == \'push\' && ((endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent"\')) || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\n"\')) || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\r"\')) || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\r\\n"\'))) && \'main-urgent\' || \'main\') || github.run_id }}\n  cancel-in-progress: false\n'
+release_rule="release.yaml must hold one fixed group for push runs, a second fixed group for push runs whose commit message ends with the line Release-Lane: urgent"
 refuses "$RELEASE" group-missing "$release_group" '' "$release_rule"
 refuses "$RELEASE" group-cancels "$release_group" "${release_group/false/true}" "$release_rule"
 refuses "$RELEASE" group-cancels-pushes "$release_group" \
   "${release_group%  cancel-in-progress:*}"$'  cancel-in-progress: ${{ github.event_name == \'push\' }}\n' "$release_rule"
 refuses "$RELEASE" group-keeps-every-push "$release_group" "$release_group"$'  queue: max\n' "$release_rule"
-refuses "$RELEASE" group-push-by-commit "&& 'main' ||" '&& github.sha ||' "$release_rule"
-refuses "$RELEASE" group-manual-with-pushes "github.event_name == 'push' && 'main' || github.run_id" "'main'" "$release_rule"
+refuses "$RELEASE" group-push-by-commit "|| 'main') ||" '|| github.sha) ||' "$release_rule"
+refuses "$RELEASE" group-urgent-by-commit "&& 'main-urgent' ||" '&& github.sha ||' "$release_rule"
+refuses "$RELEASE" group-urgent-shares-main "&& 'main-urgent' ||" "&& 'main' ||" "$release_rule"
+refuses "$RELEASE" group-urgent-anywhere-in-message $'endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent"\'))' \
+  $'contains(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent"\'))' "$release_rule"
+refuses "$RELEASE" group-urgent-line-start-missed $'fromJSON(\'"\\nRelease-Lane: urgent"\')' "'Release-Lane: urgent'" "$release_rule"
+refuses "$RELEASE" group-urgent-final-lf-missed $' || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\n"\'))' '' "$release_rule"
+refuses "$RELEASE" group-urgent-crlf-missed $' || endsWith(github.event.head_commit.message, fromJSON(\'"\\nRelease-Lane: urgent\\r\\n"\'))' '' "$release_rule"
+refuses "$RELEASE" group-manual-with-pushes "|| 'main') || github.run_id" "|| 'main') || 'main'" "$release_rule"
 refuses "$RELEASE" group-manual-by-ref '|| github.run_id' '|| github.ref' "$release_rule"
 refuses "$RELEASE" group-held-by-job $'  image_source:\n' $'  image_source:\n    concurrency: release-packages-main\n' \
   "job 'image_source' must not hold the group of release.yaml's runs"
@@ -2447,14 +2523,24 @@ refuses "$INFRA" postgres-wrong-subject "subject-name: \${{ env.POSTGRES_IMAGE }
 refuses "$INFRA" postgres-wrong-attestation "subject-digest: \${{ inputs.postgres_digest }}" "subject-digest: \${{ inputs.nats_digest }}" \
   "job 'publish_postgres' step 'Attest the PostgreSQL fixture'"
 
-echo "case: a signer's queue belongs to its job 'publish' alone"
+echo "case: a signer's queue belongs to its job 'publish' alone, and release-publish-legion to the worker's publish_worker"
 refuses "$PROVIDER" provider-signer-queue 'group: release-production' 'group: release-publish-infra' \
   "job 'reserve' must not hold a signer's queue"
-refuses "$WORKER" worker-unqueued-queue $'  publish_worker:\n' \
-  $'  publish_worker:\n    concurrency: {group: release-publish-worker, cancel-in-progress: false, queue: max}\n' \
-  "job 'publish_worker' must hold no queue"
+legion_queue='concurrency: {group: release-publish-legion, cancel-in-progress: false, queue: max}'
+legion_rule="job 'publish_worker' must hold release-publish-legion with cancel-in-progress: false and queue: max"
+refuses "$WORKER" legion-queue-missing $'    '"$legion_queue"$'\n' '' "$legion_rule"
+refuses "$WORKER" legion-queue-worker-signer "$legion_queue" "${legion_queue/legion,/worker,}" "$legion_rule"
+per_run=$'\'release-publish-legion-${{ github.run_id }}\','
+refuses "$WORKER" legion-queue-per-run "$legion_queue" "${legion_queue/release-publish-legion,/$per_run}" "$legion_rule"
+refuses "$WORKER" legion-queue-single "$legion_queue" "${legion_queue/, queue: max/}" "$legion_rule"
+refuses "$WORKER" legion-queue-cancels "$legion_queue" "${legion_queue/false/true}" "$legion_rule"
+refuses "$WORKER" legion-queue-in-publish $'    concurrency: {group: release-publish-worker, cancel-in-progress: false, queue: max}\n' \
+  $'    concurrency: {group: release-publish-legion, cancel-in-progress: false, queue: max}\n' \
+  "job 'publish' must hold release-publish-worker"
+refuses "$LISTENER" legion-queue-elsewhere $'  publish_indexes:\n' $'  publish_indexes:\n    '"$legion_queue"$'\n' \
+  "job 'publish_indexes' must not hold a signer's queue"
 
-echo "case: the unqueued signer jobs write only what their commit or version fixes, behind their own guard"
+echo "case: the signer jobs outside the signer's queue write only what their commit or version fixes, behind their own guard"
 refuses "$WORKER" worker-unqueued-npm 'run: skopeo copy --all --preserve-digests oci:worker "docker://$WORKER_IMAGE:sha-${GITHUB_SHA::12}"' \
   $'run: \'"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-envoy 1.0.0 package.tgz\'' \
   "job 'publish_worker' step 'Push the worker commit tag' moves a shared name"
@@ -2484,4 +2570,6 @@ refuses "$LISTENER" listener-unqueued-latest-input \
   $'        uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          push: true\n          tags: ghcr.io/example/listener:latest' \
   "job 'publish_indexes' step 'Publish the commit index' moves a shared name"
 
+echo "part $part_n/$part_k made $part_runs of $check_runs check runs"
+if ((part_runs == 0)); then lib_check "part $part_n/$part_k makes at least one check run" false; fi
 summary "check-release-credentials.sh"
