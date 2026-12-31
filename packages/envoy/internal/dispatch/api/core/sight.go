@@ -89,12 +89,14 @@ func HoldListed(lazy *LazyViewer, token *model.Credential, viewer model.Viewer, 
 	lazy.hold.Store(&viewer)
 }
 
-func ListedCredential(ctx context.Context, caller string) access.Credential {
+// ListedCredential is what caller covers for the request's viewer. A request that carries none has no
+// person whose sight could narrow it.
+func ListedCredential(ctx context.Context, caller ProjectTie) access.Credential {
 	viewer, held := ViewerFrom(ctx)
 	if !held {
-		return access.Credential{Listed: []string{caller}}
+		viewer = *model.ServerViewer
 	}
-	return access.CredentialOf(nil, viewer, caller)
+	return caller.Credential(viewer, nil)
 }
 
 func ViewerHidesRows(ctx context.Context) bool {
@@ -134,6 +136,15 @@ func SeenProjects(ctx context.Context, named []string) []string {
 		return append([]string{}, viewer.Sees...)
 	}
 	return slices.DeleteFunc(append([]string{}, named...), func(project string) bool { return !slices.Contains(viewer.Sees, project) })
+}
+
+// ShownIssueKey is key, the key of an issue that a row names beside its own, or nil where the request's
+// viewer does not read that issue's project.
+func ShownIssueKey(ctx context.Context, key *string) *string {
+	if key == nil || IssueKeySeen(ctx)(*key) {
+		return key
+	}
+	return nil
 }
 
 // ProjectRowsSeen is what a statement that binds no argument adds to its where clause to keep only the rows whose

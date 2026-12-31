@@ -104,7 +104,11 @@ import {
   IDEMPOTENCY_LEASE_MS,
   IDEMPOTENCY_REPLAYED_HEADER,
   IDEMPOTENCY_RUN_LIMIT_MS,
+  ISSUE_CHECKS_CHANGED,
+  ISSUE_CHECKS_NOT_PASSING,
+  ISSUE_CHECKS_UNREADABLE,
   ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
+  ISSUE_CLOSE_BASIS_CHANGED,
   ISSUE_LABEL_MAX,
   ISSUE_TITLE_MAX,
   JSON_REQUEST_MAX_BYTES,
@@ -155,6 +159,7 @@ import {
   STALE_EPOCH_CODE,
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
+  WITHHELD_EVENT_TYPE,
 } from "../src/dispatch-api";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
@@ -944,6 +949,11 @@ var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
 }
 
+// DispatchWithheldEvent is the type of the row that one issue's event list shows in place of a child event whose child its reader
+// may not see. Dispatch writes no event of this type. Generated from WITHHELD_EVENT_TYPE in packages/contracts, which Dispatch's web
+// app reads to draw no line for the row.
+const DispatchWithheldEvent = ${JSON.stringify(WITHHELD_EVENT_TYPE)}
+
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
 // the one such case where the job ended at the head: a run beside which the job recorded a result
@@ -1334,6 +1344,14 @@ const NoRouteRollingReleaseMessage = ${JSON.stringify(NO_ROUTE_ROLLING_RELEASE_M
 // handoff after a later settle. Generated from CHECK_STATES_UNSETTLED in packages/contracts so the
 // server's code and the clients' reading of it cannot drift apart.
 const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
+
+// Close refusal codes shared by Dispatch and its clients.
+const (
+	IssueChecksChanged = ${JSON.stringify(ISSUE_CHECKS_CHANGED)}
+	IssueChecksNotPassing = ${JSON.stringify(ISSUE_CHECKS_NOT_PASSING)}
+	IssueChecksUnreadable = ${JSON.stringify(ISSUE_CHECKS_UNREADABLE)}
+	IssueCloseBasisChanged = ${JSON.stringify(ISSUE_CLOSE_BASIS_CHANGED)}
+)
 
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from

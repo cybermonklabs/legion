@@ -28,7 +28,7 @@ type Name struct {
 // RoleTopic is the topic that a test expects Dispatch to send to role on. It does not call
 // subjectnames.RoleTopic, which the test checks.
 func RoleTopic(role string) string {
-	return contracts.RoleTopicPrefix + role
+	return contracts.RoleSubject(contracts.RoleProject(role), role)
 }
 
 // Names is every shape a recorded subject can have: a session's agent subject in each form, the

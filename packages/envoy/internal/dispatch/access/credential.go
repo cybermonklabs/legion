@@ -7,12 +7,13 @@ import (
 )
 
 // Credential is what CredentialCovers reads of a caller, who may be a person or none: it holds no
-// person's own limit. CredentialOf builds it from the person's member kind as the request's viewer
-// reads it, for every check of internal/dispatch/api; withinProjectScope also sets Restricted for a
-// results token. Listed is the credential's list of projects, and Restricted whether its list
+// person's own limit. ProjectTie.Credential builds it, for every check of internal/dispatch/api, from
+// what the request's viewer reads and its member kind; withinProjectScope takes a results token's
+// reader as restricted before it. Listed is the credential's list of projects, and Restricted whether its list
 // narrows every project it reaches or only the private ones (CredentialCovers): a restricted
 // member's list narrows every one, and so does a results token's one project, the project of the CI
-// run it was minted for (api's withinProjectScope).
+// run it was minted for (api's withinProjectScope). Lost is whether it listed projects and may reach
+// none of them any more.
 //
 // Unseen is whether the person the credential acts for does not see the project it lists, so its
 // list lets it reach no private project. It is false for a credential of no person. For the two that
@@ -22,6 +23,7 @@ type Credential struct {
 	Listed     []string
 	Restricted bool
 	Unseen     bool
+	Lost       bool
 }
 
 // WritesByItsListAlone reports whether token writes for the project it lists and not for the person
@@ -45,12 +47,12 @@ func CredentialOf(token *model.Credential, viewer model.Viewer, listed string) C
 //
 // A full member's credential, and a credential that names no person, are covered for every
 // project that is not private, whatever they list, and for a private project only when they list
-// it and their person sees it (Unseen): a list decides only which private projects they reach. A restricted member's credential that
-// lists projects is covered for those alone, private or public: its list narrows what its person
-// sees further. One that lists none is covered as a full member's is, for the projects that are
-// not private. A results token's credential is covered for its one project alone, as a restricted
-// member's that lists that project is. A browser lists nothing and is its person, so this rule is
-// not asked of it.
+// it and their person sees it (Unseen): a list decides only which private projects they reach. A
+// restricted member's credential that lists projects is covered for those alone, private or public:
+// its list narrows what its person sees further. One that lists none is covered as a full member's
+// is, for the projects that are not private, but one that lost its whole list is covered for none.
+// A results token's credential is covered for its one project alone, as a restricted member's that
+// lists that project is. A browser lists nothing and is its person, so this rule is not asked of it.
 //
 // It decides projects only. A write of the whole deployment is no project's, and a later slice
 // decides what a credential that lists projects may write of it: a list decides which private
@@ -72,7 +74,7 @@ func CredentialOf(token *model.Credential, viewer model.Viewer, listed string) C
 // matches (resolveCheck) and for a result's check when the server retries or writes it.
 func CredentialCovers(cred Credential, project string, private bool) bool {
 	listed := slices.Contains(cred.Listed, project) && !(private && cred.Unseen)
-	if cred.Restricted && len(cred.Listed) > 0 {
+	if cred.Restricted && (cred.Lost || len(cred.Listed) > 0) {
 		return listed
 	}
 	return !private || listed

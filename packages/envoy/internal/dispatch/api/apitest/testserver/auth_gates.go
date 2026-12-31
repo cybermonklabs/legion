@@ -61,6 +61,11 @@ var UnmarkedGates = []string{
 	"select p.key, p.proven_sessions, coalesce(h.role, '')",
 	"select e.id, coalesce(e.project_key, i.project_key, ar.project_key, '')",
 	"select issue_key from check_results where id = $1",
+	"select number from pull_request_former_heads",
+	"select project_key from issues where repo = $1 and project_key is not null",
+	"select members from merge_bot_stagings where repo=$1 and id=any($2)",
+	"select coalesce(bool_and(newest.login = $2), false) from",
+	"c.number, 1 as depth",
 }
 
 type GateReads struct {
