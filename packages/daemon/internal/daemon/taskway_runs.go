@@ -264,7 +264,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	state := taskway.AgentState{Connection: connection, Generation: child.Generation}
 	if child.Agent != nil {
 		state.Session, state.Conversation = child.Agent.Session, child.Agent.Conversation
-		state.Turn, state.Ended = child.Agent.Turn, child.Agent.Ended
+		state.Turn, state.Ended, state.Compacting = child.Agent.Turn, child.Agent.Ended, child.Agent.Compacting
 	}
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken

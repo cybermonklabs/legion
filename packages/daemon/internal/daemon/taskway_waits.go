@@ -88,7 +88,7 @@ type waitLook struct {
 }
 
 func (n *taskwayNotices) lookAtWaits(ctx context.Context, token claim.Token, open []store.SavedTaskLaunch, rest agentRest, seen time.Time) error {
-	if !rest.known {
+	if !rest.known || rest.state.Compacting {
 		return nil
 	}
 	n.mu.Lock()

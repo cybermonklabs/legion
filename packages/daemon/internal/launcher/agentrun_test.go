@@ -45,10 +45,10 @@ func TestTheStateOfARunSaysWhichTurnEndedLast(t *testing.T) {
 	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}, writer: shimwire.NewWriter(out)}
 	m.child = &child{generation: 9, pid: 42}
 	daemon := &agentDaemon{m: m, generation: 9, active: m.child}
-	daemon.Changed(agentrun.State{Conversation: "ses-1", Turn: "turn-2", Ended: "turn-1"})
+	daemon.Changed(agentrun.State{Conversation: "ses-1", Turn: "turn-2", Ended: "turn-1", Compacting: true})
 	testwait.Eventually(t, "the launcher sends its state", func() bool { return strings.Count(out.String(), "\n") > 0 })
-	if last := decodeStates(t, out.String())[0].Child; last == nil || last.Agent == nil || last.Agent.Turn != "turn-2" || last.Agent.Ended != "turn-1" {
-		t.Errorf("the state = %#v, want the open turn and the last one that ended", last)
+	if last := decodeStates(t, out.String())[0].Child; last == nil || last.Agent == nil || last.Agent.Turn != "turn-2" || last.Agent.Ended != "turn-1" || !last.Agent.Compacting {
+		t.Errorf("the state = %#v, want the open turn, which is a compaction, and the last one that ended", last)
 	}
 }
 

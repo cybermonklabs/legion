@@ -69,6 +69,8 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-1"}}}},
 		{"a state after a turn", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","ended":"turn-1"}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Ended: "turn-1"}}}},
+		{"a state in a compaction", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-2","ended":"turn-1","compacting":true}}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-2", Ended: "turn-1", Compacting: true}}}},
 		{"an order", `{"type":"launcher_start","id":"start-3","generation":9,"argv":["/bin/sh","-c","exec \"$@\"","legion-start","/opt/adapter"],"env":["A=B"],` +
 			`"agent":{"program":"claude-code","issue":"ACME-945","role":"implementer-2","roleType":"implementer","directory":"/legion/work/ACME-945",` +
 			`"conversation":"7f1d2c3b-1111-4222-8333-444455556666","executable":"/state/g9/claude","model":"claude-opus-5-6","roleTextFile":"/state/g9/role.md",` +

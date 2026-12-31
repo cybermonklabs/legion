@@ -90,7 +90,8 @@ func (r *startAgainRig) tellState() {
 		return
 	}
 	r.up.AgentStateTold(r.token, "pod-8", r.connection, shimwire.LauncherChild{Generation: startTaskGeneration, PID: 42,
-		Agent: &shimwire.LauncherAgent{Session: startTaskSession, Conversation: r.said.Conversation, Turn: r.said.Turn, Ended: r.said.Ended}})
+		Agent: &shimwire.LauncherAgent{Session: startTaskSession, Conversation: r.said.Conversation, Turn: r.said.Turn, Ended: r.said.Ended,
+			Compacting: r.said.Compacting}})
 }
 
 func (r *startAgainRig) Changed(state agentrun.State) {

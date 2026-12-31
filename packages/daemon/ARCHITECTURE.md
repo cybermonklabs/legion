@@ -100,6 +100,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An agent run becoming idle wakes its issue's task pass, including when a restarted daemon learns that its turn ended, because command tasks carry no pending delivery to wake that pass.
   A launch reserved for the run answers `wait` until its session is bound, and tells the agent to end its turn so that binding can happen.
   The launcher names in its state the last turn that ended and was no compaction, also after its own restart, so that the daemon can tell an idle agent from one whose report still waits for an answer.
+  It also says when the turn that runs is a compaction: the agent does no work in it, so it ends no declared wait.
   An agent that has its task and is idle for half a minute without a report or a declared wait gets one question for each attempt, and the architect hears of it after each later turn that leaves it idle in the same way.
   An architect is not asked, and nobody is told of it, because a notice would start its next turn.
   That question also reaches an agent that read its task and could not start then: Dispatch records only the first reading of a task's text, so nothing else says that such an agent has not begun.

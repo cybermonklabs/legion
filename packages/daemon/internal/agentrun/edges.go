@@ -112,11 +112,13 @@ type StartAnswer struct {
 }
 
 // State is the conversation that is open and the turn that runs. Turn is empty when none runs. Ended is the
-// last turn of the conversation that ended, and is empty before the first one.
+// last turn of the conversation that ended, and is empty before the first one. Compacting says that the turn
+// that runs is a compaction, so the agent does no work in it.
 type State struct {
 	Conversation string
 	Turn         string
 	Ended        string
+	Compacting   bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then

@@ -18,6 +18,7 @@ type AgentState struct {
 	Conversation string
 	Turn         string
 	Ended        string
+	Compacting   bool
 	Thumbprint   string
 	PodToken     string
 }

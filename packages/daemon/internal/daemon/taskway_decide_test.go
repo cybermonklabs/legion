@@ -327,7 +327,8 @@ func (r *bootedRunner) TurnEnded(ctx context.Context, end journal.End) error {
 
 func (r *bootedRunner) Changed(state agentrun.State) {
 	r.b.runs.AgentStateTold(r.b.worker, "pod-1", r.b.conn.Sequence(), shimwire.LauncherChild{Generation: r.b.claim.Generation, PID: 42,
-		Agent: &shimwire.LauncherAgent{Session: r.b.claim.Session, Conversation: r.b.claim.Session, Turn: state.Turn, Ended: state.Ended}})
+		Agent: &shimwire.LauncherAgent{Session: r.b.claim.Session, Conversation: r.b.claim.Session, Turn: state.Turn, Ended: state.Ended,
+			Compacting: state.Compacting}})
 	r.roleDaemon.Changed(state)
 }
 

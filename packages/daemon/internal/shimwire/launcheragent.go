@@ -88,11 +88,14 @@ type LauncherToolServer struct {
 // Ended is the last turn of the conversation that ended, and is empty before the first one. The launcher can
 // still hold the LauncherTurnEnded of that turn back, for example for a report that has no answer yet. A
 // launcher from before this field leaves it out.
+//
+// Compacting says that Turn compacts the conversation, so the agent does no work in it.
 type LauncherAgent struct {
 	Session      string `json:"session"`
 	Conversation string `json:"conversation"`
 	Turn         string `json:"turn,omitempty"`
 	Ended        string `json:"ended,omitempty"`
+	Compacting   bool   `json:"compacting,omitempty"`
 }
 
 type LauncherTaskLaunch struct {

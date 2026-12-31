@@ -469,7 +469,7 @@ func (r *runner) announce() {
 	}
 	state := State{Conversation: r.conversation}
 	if r.turn != nil {
-		state.Turn = r.turn.id
+		state.Turn, state.Compacting = r.turn.id, r.turn.kind == journal.KindCompact
 	}
 	if last, found := r.journal.LastTurn(); found {
 		state.Ended = last.Turn

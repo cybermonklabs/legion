@@ -69,7 +69,7 @@ func TestCompactionIsATurnThatTheProgramConfirms(t *testing.T) {
 		wantPrompts(t, r, "/compact "+keep)
 		wantReasons(t, r, launcherwire.EndReasonCompleted)
 		states := r.daemon.all()[before:]
-		if len(states) != 2 || states[0].Turn == "" || states[1].Turn != "" || r.daemon.ends()[0].Turn != states[0].Turn {
+		if len(states) != 2 || states[0].Turn == "" || !states[0].Compacting || states[1].Turn != "" || states[1].Compacting || r.daemon.ends()[0].Turn != states[0].Turn {
 			t.Fatalf("the daemon got the states %+v, want the start and the end of the compaction's turn", states)
 		}
 		if states[1].Ended != "" {

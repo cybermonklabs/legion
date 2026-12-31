@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
@@ -388,6 +389,31 @@ func TestAWaitStandsWhileTheLaunchersStateIsLate(t *testing.T) {
 			rig.wantWaits(t, "in the next turn")
 		})
 	}
+}
+
+func TestAWaitStandsWhileItsAgentIsCompacted(t *testing.T) {
+	t.Parallel()
+	rig := newAskedRig(t)
+	runs := newTaskwayRuns()
+	runs.agents, runs.runs = rig.notices.agents, rig.notices.registry
+	runs.post = func(claim.Token, supervise.Event) bool { return true }
+	tells := func(agent shimwire.LauncherAgent) {
+		agent.Session, agent.Conversation = startTaskSession, startTaskSession
+		runs.AgentStateTold(rig.token, "pod-8", 1, shimwire.LauncherChild{Generation: rig.generation, PID: 42, Agent: &agent})
+	}
+	rig.endsTurn("turn-1", rig.saysItWaits("wait-1", true))
+	rig.passes(time.Minute)
+	tells(shimwire.LauncherAgent{Turn: "turn-2", Ended: "turn-1", Compacting: true})
+	rig.passes(time.Hour)
+	rig.wantWaits(t, "during the compaction", "wait-1")
+	rig.wantRests(t, "during the compaction", true)
+	tells(shimwire.LauncherAgent{Ended: "turn-1"})
+	rig.passes(time.Hour)
+	rig.wantWaits(t, "after the compaction", "wait-1")
+	rig.wantHeard(t, "after the compaction", 0, 0)
+	rig.beginsTurn("turn-3")
+	rig.passes(time.Minute)
+	rig.wantWaits(t, "in the next turn of work")
 }
 
 func TestAWaitOfATurnThatEndsWhileTheDaemonLooksStands(t *testing.T) {
