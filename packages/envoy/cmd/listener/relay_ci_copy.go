@@ -80,6 +80,12 @@ func (m *sessionRelays) storedCICopy(ctx context.Context, subject string, refere
 	eventline.APIError("sessionRelays.resolveCICopy", "STREAM.MSG.GET", err)
 	switch {
 	case errors.Is(err, nats.ErrMsgNotFound):
+		proof := m.cfg.client.ReadSequencePresence(ctx, cievidence.CopiesStream, bus.SequenceBinding{Epoch: reference.RawEpoch},
+			[]bus.SequenceTarget{{Sequence: reference.RawSequence}})[0]
+		if proof.Presence != bus.SequenceAbsent && !errors.Is(proof.Err, bus.ErrNewerStreamLacksSequence) {
+			return contracts.Envelope{}, false, fmt.Errorf("CI copy sequence %d remains unresolved after exact GET not-found: %w",
+				reference.RawSequence, errors.Join(err, proof.Err))
+		}
 		return contracts.Envelope{}, false, nil
 	case errors.Is(err, nats.ErrStreamNotFound):
 		return contracts.Envelope{}, false, bus.MissingStore(cievidence.CopiesStream, m.cfg.client.StreamsOperatorMade(), false, err)

@@ -218,6 +218,11 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   A message whose delay ends after the cap stays outstanding and arrives after the hold, as it would have on the dead pod.
   Only the durable's own work waits for the hold (wake reports, hand-offs, the fan-out): the session relays start before it.
   The tests bound it at 15 s, except for an idle session after a node or network loss.
+  A server lost with the dead pod's node can leave a request of the take-over unanswered.
+  So each read of the durable through `readListenerDurable` (among them the take-over's preparation, the bind and the bind's claim, the reconnect check, the probe, the settle hold's reads, the hand-back read and the start's read) sends its `CONSUMER.INFO` again 1, 3 and 7 s after its first request while none is answered, leaves every request open until the read's bound, and takes the first answer to any of them (`readDurableAgain`).
+  The bound is the caller's deadline, or 10 s (`bus.RequestTimeout`) where the caller sets none, and a repeat due after it is not sent.
+  One lost answer then costs the take-over about a second, not the bound and a `durablePoll`.
+  An error answer and a lost connection end the read at once; `/healthz` reads the durable with one request.
   The server keeps the lost pod's pull request on the session's consumer for up to 30 s (`sessionPullExpires`).
   Where nothing awaits an ack at the take-over, the new relay pulls beside that request, and the request can take the session's next message, or a later one while it lasts.
   A message it took comes back only after the consumer's ack wait (60 s, `bus.SessionConsumerAckWait`), so the session gets it that late, and behind later ones.
@@ -784,5 +789,6 @@ Each fact has its own proof and ownership.
 | CI repair folding, wake reports and presence observations remain process-owned | They run independently of receive terms. A wake liveness report proves no delivery ownership. | `TestARepairAnswerFoldsOnlyOntoHeldRecords`, `TestAWakeReportIsRetriedUntilTheBusTakesIt`, `TestPresenceReadsAreBoundedAndNoneIsDropped` |
 | Holder-produced gauges remain last-pass observations | Only holder passes write `envoy_ci_legacy_records_held` and `envoy_role_kept_sweep_hold_age_seconds`; each process retains its last value after handover. They are not live fleet totals. | `TestTheHeldBacklogIsCountedAndLoggedOnce`, `TestTheSweepReportsTheCopiesItWalkedAndTheCopyThatHoldsItsWalk` |
 | Shutdown ends term work before HTTP and connection drains | The graceful hand-back keeps its release before drain and uses a second fenced write afterward. | `TestTwoPodsGracefulStopDeliversWithin10s`, `TestASIGTERMDuringADurableReadTheServerDoesNotAnswerStopsTheListener` |
+| A take-over that loses one answer of NATS delivers as one that loses none | Each receive-loop read of the durable sends its request again 1, 3 and 7 s after the first, keeps every request open, takes the first answer, and ends at an error answer. | `TestADurableReadWhoseFirstRequestIsLostIsAnsweredByItsRepeat`, `TestADurableReadTakesItsFirstRequestsAnswerThatComesAfterTheRepeat`, `TestADurableReadEndsAtItsFirstErrorAnswer`, `TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s` |
 
 `natsgrant.TestTheTestGrantFixturesAreTheRenderedGrants` compares both static test grants with their rendered grants at the machine placeholder, including every publish and subscribe allow and deny list.

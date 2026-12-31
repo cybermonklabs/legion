@@ -8,8 +8,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,61 +27,446 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T) {
 	t.Parallel()
-	for _, expired := range []bool{false, true} {
-		name, maxAge := "retained copy", 12*time.Hour
-		if expired {
-			name, maxAge = "expired copy", 100*time.Millisecond
-		}
-		t.Run(name, func(t *testing.T) {
-			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-			js := rig.harness.client.JS()
-			addCICopies(t, js, maxAge)
-			const follower, wildcard = "ses_ci_split_follower", "ses_ci_split_wildcard"
-			registerFollowedSession(t, rig.sessionConsumerRig, follower, "first", contracts.LegacyAgentSubject(follower), ciLaneTopic)
-			registerFollowedSession(t, rig.sessionConsumerRig, wildcard, "first", contracts.LegacyAgentSubject(wildcard), "notifications.github.acme.widgets.>")
-			awaitSessionConsumerStored(t, rig.harness.client.Conn, follower)
-			awaitSessionConsumerStored(t, rig.harness.client.Conn, wildcard)
-			copied, input := ciDelivery(t, "d1")
-			rawSeq := storeCIBody(t, js, copied)
-			receipt := ciReceipt(t, input, rawSeq, testCopyEpoch(t, js))
-			receiptSeq := storeCIEnvelope(t, js, receipt)
-			refSeq := storeCIEnvelope(t, js, ciReference(t, copied, receipt, receiptSeq))
-			if expired {
-				testwait.Until(t, "the raw copy to age out", func() (error, bool) {
-					_, err := js.GetMsg("ENVOY_CI_COPIES", rawSeq, testnats.MaxWait(t))
-					return err, err == natsgo.ErrMsgNotFound
+	for _, grant := range []string{"unrestricted", "Listener", "ListenerHost", "Edge"} {
+		t.Run(grant, func(t *testing.T) {
+			for _, state := range []string{"retained copy", "expired copy", "unknown final proof", "denied final proof"} {
+				t.Run(state, func(t *testing.T) {
+					testCICopyReferenceResumeStream(t, grant, state)
 				})
 			}
-			client := startSessionStandIn(t, rig.url, follower, answerDone)
-			rig.subscribe(t, consumerRegistration(follower, "resume", contracts.LegacyAgentSubject(follower), ciLaneTopic))
-			other := startSessionStandIn(t, rig.url, wildcard, answerDone)
-			rig.subscribe(t, consumerRegistration(wildcard, "resume", contracts.LegacyAgentSubject(wildcard), "notifications.github.acme.widgets.>"))
-			rig.relays.setOwned(true)
-			first := client.receive(t, 1)[0]
-			if first.seq != receiptSeq || first.item.Topic != receipt.Topic || first.item.Source != receipt.Source ||
-				first.item.EventID != receipt.EventID || first.item.Payload != receipt.Payload {
-				t.Fatalf("the session was sent %+v at %d first, want the receipt at %d", first.item, first.seq, receiptSeq)
-			}
-			if !expired {
-				second := client.receive(t, 1)[0]
-				if second.seq != refSeq || second.item.Payload != ciCopyBody || second.item.Topic != ciCopyTopic {
-					t.Fatalf("reference was not delivered as the original copy on notification sequence %d: %+v", refSeq, second.item)
-				}
-				if second.msg.Reply == first.msg.Reply {
-					t.Fatalf("the copy and its receipt have one reply subject, %s", second.msg.Reply)
-				}
-			}
-			awaitAcked(t, rig.consumers, follower, refSeq)
-			if expired {
-				rig.noneThroughMarker(t, client, follower)
-			}
-			rig.noneThroughMarker(t, other, wildcard)
 		})
 	}
+}
+
+func testCICopyReferenceResumeStream(t *testing.T, grant, state string) {
+	t.Helper()
+	expired := state == "expired copy"
+	unresolved := state == "unknown final proof" || state == "denied final proof"
+	proofRequested := make(chan struct{}, 1)
+	var unreadable atomic.Bool
+	rig := newCICopyGrantRelayRigUnowned(t, grant, state == "denied final proof", func(uri string) string {
+		if !unresolved {
+			return uri
+		}
+		fault := testnats.StartPublishRewriteRelayOn(t, uri, "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", func(data []byte) ([]byte, error) {
+			if unreadable.Load() {
+				return []byte(`{"seq":18446744073709551615}`), nil
+			}
+			return data, nil
+		})
+		info := testnats.StartPublishRewriteRelayOn(t, fault.URL(), "$JS.API.STREAM.INFO.ENVOY_CI_COPIES", func(data []byte) ([]byte, error) {
+			if unreadable.Load() {
+				select {
+				case proofRequested <- struct{}{}:
+				default:
+				}
+				if state == "unknown final proof" {
+					return []byte(`{"deleted_details":"invalid"}`), nil
+				}
+			}
+			return data, nil
+		})
+		return info.URL()
+	})
+	maxAge := 12 * time.Hour
+	if expired {
+		maxAge = 100 * time.Millisecond
+	}
+	ctx := testwait.Context(t)
+	js := rig.harness.client.JS()
+	if _, err := js.AddStream(&natsgo.StreamConfig{
+		Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}, MaxAge: maxAge,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const kind = "notifications.github.acme.widgets.ci.>"
+	const follower, wildcard = "ses_ci_split_follower", "ses_ci_split_wildcard"
+	registerFollowedSession(t, rig.sessionConsumerRig, follower, "first", contracts.LegacyAgentSubject(follower), kind)
+	registerFollowedSession(t, rig.sessionConsumerRig, wildcard, "first", contracts.LegacyAgentSubject(wildcard), "notifications.github.acme.widgets.>")
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, follower)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, wildcard)
+	const body = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
+	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "d1", EventID: "raw", TraceID: "trace"}
+	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := contracts.GithubCICopy(input, []byte(body))
+	if !ok {
+		t.Fatal("fixture has no raw copy")
+	}
+	delivery := raw
+	raw.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
+	store := func(item contracts.Envelope) uint64 {
+		t.Helper()
+		ack, err := js.Publish(item.Topic, marshalListenerEnvelope(t, item), natsgo.Context(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ack.Sequence
+	}
+	rawSeq := store(raw)
+	input.EventID = "receipt"
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, rawSeq, testCopyEpoch(t, js))
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiptSeq := store(receipt)
+	refSeq := store(ciReference(t, delivery, receipt, receiptSeq))
+	_, fenceSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(follower))
+	if expired {
+		testwait.Until(t, "the raw copy to age out", func() (error, bool) {
+			_, err := js.GetMsg("ENVOY_CI_COPIES", rawSeq, testnats.MaxWait(t))
+			return err, err == natsgo.ErrMsgNotFound
+		})
+	}
+	unreadable.Store(unresolved)
+	client := startSessionStandIn(t, rig.url, follower, answerDone)
+	rig.subscribe(t, consumerRegistration(follower, "resume", contracts.LegacyAgentSubject(follower), kind))
+	other := startSessionStandIn(t, rig.url, wildcard, answerDone)
+	rig.subscribe(t, consumerRegistration(wildcard, "resume", contracts.LegacyAgentSubject(wildcard), "notifications.github.acme.widgets.>"))
+	rig.relays.setOwned(true)
+	first := client.receive(t, 1)[0]
+	if first.seq != receiptSeq || first.item.Topic != receipt.Topic || first.item.Source != receipt.Source ||
+		first.item.EventID != receipt.EventID || first.item.Payload != receipt.Payload {
+		t.Fatalf("the session was sent %+v at %d first, want the receipt at %d", first.item, first.seq, receiptSeq)
+	}
+	if !expired && !unresolved {
+		second := client.receive(t, 1)[0]
+		if second.seq != refSeq || second.item.Payload != body || second.item.Topic != "notifications.github.acme.widgets.ci.workflow_job.completed" {
+			t.Fatalf("reference was not delivered as the original copy on notification sequence %d: %+v", refSeq, second.item)
+		}
+		if second.msg.Reply == first.msg.Reply {
+			t.Fatalf("the copy and its receipt have one reply subject, %s", second.msg.Reply)
+		}
+	}
+	if fence := client.receive(t, 1)[0]; fence.seq != fenceSeq {
+		t.Fatalf("the session was sent %+v at %d, want the message at %d behind the reference", fence.item, fence.seq, fenceSeq)
+	}
+	if unresolved {
+		testwait.Receive(t, "the final CI-copy proof request", proofRequested)
+		testwait.Until(t, "the CI-copy resolution attempt to finish", func() (string, bool) {
+			logs := rig.harness.logs.String()
+			unresolved := len(linesIn(logs, "listener could not resolve a CI copy reference; the consumer will retry it",
+				map[string]any{"session_id": follower, "stream_seq": float64(refSeq)})) > 0
+			settled := len(linesIn(logs, "listener withheld a frame from a session",
+				map[string]any{"session_id": follower, "subject": delivery.Topic, "reason": "ci_copy_absent"})) > 0
+			return logs, unresolved || settled
+		})
+		requireUnsettledBefore(t, rig.consumers, follower, refSeq, fenceSeq)
+		stored, err := js.GetMsg("ENVOY_CI_COPIES", rawSeq, natsgo.Context(ctx))
+		if err != nil || stored == nil || !bytes.Equal(stored.Data, marshalListenerEnvelope(t, raw)) {
+			t.Fatalf("the unresolved proof lost the retained raw copy: %+v, %v", stored, err)
+		}
+		if _, err := js.GetMsg(bus.Stream, refSeq, natsgo.Context(ctx)); err != nil {
+			t.Fatalf("the unresolved proof lost its notification reference: %v", err)
+		}
+		unreadable.Store(false)
+		retried := client.receive(t, 1)[0]
+		if retried.seq != refSeq || retried.item.Payload != body || retried.item.Topic != delivery.Topic {
+			t.Fatalf("the retained copy was not delivered after its read recovered: %+v", retried)
+		}
+	}
+	if expired {
+		requireSettledBefore(t, rig.consumers, follower, refSeq, fenceSeq)
+		rig.noneThroughMarker(t, client, follower)
+	} else {
+		awaitAcked(t, rig.consumers, follower, fenceSeq)
+	}
+	if unresolved {
+		rig.noneThroughMarker(t, client, follower)
+	}
+	rig.noneThroughMarker(t, other, wildcard)
+}
+
+func newCICopyGrantRelayRigUnowned(t *testing.T, name string, denyInfo bool, resolverURL func(string) string) *relayRig {
+	t.Helper()
+	const machine = "ci-copy-grant"
+	var permissions natsgrant.Permissions
+	switch name {
+	case "unrestricted":
+		permissions = natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}
+	case "Listener":
+		permissions = natsgrant.Listener(machine, storeWords)
+	case "ListenerHost":
+		permissions = natsgrant.ListenerHost(machine, storeWords)
+	case "Edge":
+		var err error
+		permissions, err = natsgrant.Edge(machine, []string{"PRIV"})
+		if err != nil {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatalf("unknown resolver grant %q", name)
+	}
+	if denyInfo {
+		permissions.PublishDeny = append(permissions.PublishDeny, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES")
+	}
+	seed, public := testnats.User(t)
+	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: permissions.Publish, Deny: permissions.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: permissions.Subscribe, Deny: permissions.SubscribeDeny},
+	}})
+	owner := relayRigClient(t, server.AdminURL, bus.WithEnvironment(testnats.SeedOnly("")))
+	rig := newSessionConsumerRigOn(t, owner, server.AdminURL)
+	options := []bus.ConnectOption{answeredRequests(t), bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithStreamMessageReads()}
+	if name == "Edge" {
+		options = append(options, bus.WithInboxPrefix(natsgrant.EdgeInboxPrefix(machine)))
+	}
+	resolver, err := bus.Connect([]string{resolverURL(server.URL())}, options...)
+	if err != nil {
+		t.Fatalf("connect CI-copy resolver with %s grant: %v", name, err)
+	}
+	t.Cleanup(resolver.Close)
+	rig.harness.config.client = resolver
+	relay := startUnownedRelayRig(t, rig, server.AdminURL, nil)
+	shortenEdgeNakLadder(relay.relays)
+	return relay
+}
+
+func TestSessionRelayKeepsAnUnreadableCICopyForRetry(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		readableProof bool
+		unknownProof  bool
+	}{
+		{name: "copy remains indexed"},
+		{name: "proof reads retained copy", readableProof: true},
+		{name: "unknown final proof", unknownProof: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			testSessionRelayUnresolvedCICopy(t, row.readableProof, row.unknownProof)
+		})
+	}
+}
+
+func testSessionRelayUnresolvedCICopy(t *testing.T, readableProof, unknownProof bool) {
+	t.Helper()
+	uri := testnats.URL(t)
+	direct := testnats.Connect(t, uri)
+	t.Cleanup(direct.Close)
+	var unreadable atomic.Bool
+	var reads atomic.Uint64
+	fault := testnats.StartPublishRewriteRelayOn(t, uri, "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", func(data []byte) ([]byte, error) {
+		if unreadable.Load() && (!readableProof || reads.Add(1)%2 == 1) {
+			return []byte(`{"seq":18446744073709551615}`), nil
+		}
+		return data, nil
+	})
+	info := testnats.StartPublishRewriteRelayOn(t, fault.URL(), "$JS.API.STREAM.INFO.ENVOY_CI_COPIES", func(data []byte) ([]byte, error) {
+		if unknownProof && unreadable.Load() {
+			return []byte(`{"deleted_details":"invalid"}`), nil
+		}
+		return data, nil
+	})
+	rig := newRelayRigUnownedOn(t, relayRigClient(t, info.URL()), info.URL(), relayPauseFirst, relayPauseMax)
+	shortenEdgeNakLadder(rig.relays)
+	ctx := testwait.Context(t)
+	js := rig.harness.client.JS()
+	if _, err := js.AddStream(&natsgo.StreamConfig{
+		Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const follower = "ses_ci_unreadable"
+	const kind = "notifications.github.acme.widgets.ci.>"
+	registerFollowedSession(t, rig.sessionConsumerRig, follower, "first", contracts.LegacyAgentSubject(follower), kind)
+	awaitSessionConsumerStored(t, direct, follower)
+	const body = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
+	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "unreadable", EventID: "raw", TraceID: "trace"}
+	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := contracts.GithubCICopy(input, []byte(body))
+	if !ok {
+		t.Fatal("fixture has no raw copy")
+	}
+	delivery := raw
+	raw.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
+	store := func(item contracts.Envelope) uint64 {
+		t.Helper()
+		ack, err := js.Publish(item.Topic, marshalListenerEnvelope(t, item), natsgo.Context(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ack.Sequence
+	}
+	rawSeq := store(raw)
+	if _, err := js.GetMsg("ENVOY_CI_COPIES", rawSeq, natsgo.Context(ctx)); err != nil {
+		t.Fatalf("read the retained copy before the fault: %v", err)
+	}
+	input.EventID = "receipt"
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, rawSeq, testCopyEpoch(t, js))
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiptSeq := store(receipt)
+	refSeq := store(ciReference(t, delivery, receipt, receiptSeq))
+	_, fenceSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(follower))
+	if unknownProof {
+		if err := js.DeleteMsg("ENVOY_CI_COPIES", rawSeq, natsgo.Context(ctx)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unreadable.Store(true)
+	client := startSessionStandIn(t, rig.url, follower, answerDone)
+	rig.subscribe(t, consumerRegistration(follower, "resume", contracts.LegacyAgentSubject(follower), kind))
+	rig.relays.setOwned(true)
+	frames := client.receive(t, 2)
+	if frames[0].seq != receiptSeq || frames[0].item.EventID != receipt.EventID || frames[1].seq != fenceSeq {
+		t.Fatalf("an unreadable copy reached the session before the message behind it: %+v", frames)
+	}
+	requireUnsettledBefore(t, rig.consumers, follower, refSeq, fenceSeq)
+	const warning = "listener could not resolve a CI copy reference; the consumer will retry it"
+	var unresolvedLog string
+	testwait.Until(t, "the unresolved CI copy to be logged", func() (string, bool) {
+		logs := rig.harness.logs.String()
+		lines := linesIn(logs, warning, map[string]any{"session_id": follower, "stream_seq": float64(refSeq)})
+		if len(lines) > 0 {
+			unresolvedLog, _ = lines[0]["error"].(string)
+		}
+		return logs, len(lines) > 0
+	})
+	if unresolvedLog == "" {
+		t.Error("the unresolved CI-copy warning omitted its cause")
+	}
+	unreadable.Store(false)
+	if !unknownProof {
+		retried := client.receive(t, 1)[0]
+		if retried.seq != refSeq || retried.item.Payload != body || retried.item.Topic != delivery.Topic {
+			t.Fatalf("the retained copy was not delivered after its read recovered: %+v", retried)
+		}
+	}
+	awaitAcked(t, rig.consumers, follower, fenceSeq)
+	rig.noneThroughMarker(t, client, follower)
+}
+
+type ciCopyStreamCase struct {
+	name           string
+	madeAgain      bool
+	infoUnanswered bool
+	retryCause     string
+}
+
+func TestSessionRelaySettlesACICopyOnlyWhereANewerCopyStreamLacksIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []ciCopyStreamCase{
+		{name: "copy stream missing", retryCause: "ENVOY_CI_COPIES is missing"},
+		{name: "final proof unanswered", madeAgain: true, infoUnanswered: true, retryCause: "context deadline exceeded"},
+		{name: "copy stream made again empty", madeAgain: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			testSessionRelayCICopyStreamCase(t, row)
+		})
+	}
+}
+
+func testSessionRelayCICopyStreamCase(t *testing.T, row ciCopyStreamCase) {
+	t.Helper()
+	uri := testnats.URL(t)
+	direct := testnats.Connect(t, uri)
+	t.Cleanup(direct.Close)
+	reads := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES")
+	info := testnats.StartUnansweredRelayOn(t, reads.URL(), "$JS.API.STREAM.INFO.ENVOY_CI_COPIES")
+	rig := newRelayRigUnownedOn(t, relayRigClient(t, info.URL()), info.URL(), relayPauseFirst, relayPauseMax)
+	shortenEdgeNakLadder(rig.relays)
+	ctx := testwait.Context(t)
+	js := rig.harness.client.JS()
+	copies := natsgo.StreamConfig{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}}
+	if _, err := js.AddStream(&copies); err != nil {
+		t.Fatal(err)
+	}
+	const follower = "ses_ci_copy_stream"
+	const kind = "notifications.github.acme.widgets.ci.>"
+	registerFollowedSession(t, rig.sessionConsumerRig, follower, "first", contracts.LegacyAgentSubject(follower), kind)
+	awaitSessionConsumerStored(t, direct, follower)
+	const body = `{"action":"completed","repository":{"full_name":"acme/widgets"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
+	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "copy-stream", EventID: "raw", TraceID: "trace"}
+	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := contracts.GithubCICopy(input, []byte(body))
+	if !ok {
+		t.Fatal("fixture has no raw copy")
+	}
+	delivery := raw
+	raw.Topic = contracts.GitHubCICopyReferenceStreamSubject(raw.Topic)
+	store := func(item contracts.Envelope) uint64 {
+		t.Helper()
+		ack, err := js.Publish(item.Topic, marshalListenerEnvelope(t, item), natsgo.Context(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ack.Sequence
+	}
+	rawSeq := store(raw)
+	epoch := testCopyEpoch(t, js)
+	input.EventID = "receipt"
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, rawSeq, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiptSeq := store(receipt)
+	refSeq := store(ciReference(t, delivery, receipt, receiptSeq))
+	_, fenceSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(follower))
+	if err := js.DeleteStream(copies.Name); err != nil {
+		t.Fatal(err)
+	}
+	if row.madeAgain {
+		if _, err := js.AddStream(&copies); err != nil {
+			t.Fatal(err)
+		}
+		if newer := testCopyEpoch(t, js); newer <= epoch {
+			t.Fatalf("the copy stream was made again at epoch %d, not after the reference's %d", newer, epoch)
+		}
+	}
+	attempts := reads
+	if row.madeAgain {
+		attempts = info
+	}
+	if row.infoUnanswered {
+		info.Arm(math.MaxInt)
+	}
+	before := attempts.Sent()
+	client := startSessionStandIn(t, rig.url, follower, answerDone)
+	rig.subscribe(t, consumerRegistration(follower, "resume", contracts.LegacyAgentSubject(follower), kind))
+	rig.relays.setOwned(true)
+	frames := client.receive(t, 2)
+	if frames[0].seq != receiptSeq || frames[0].item.EventID != receipt.EventID || frames[1].seq != fenceSeq {
+		t.Fatalf("the reference reached the session before the message behind it: %+v", frames)
+	}
+	const withheld = "listener withheld a frame from a session"
+	absent := map[string]any{"session_id": follower, "subject": delivery.Topic, "reason": "ci_copy_absent"}
+	if row.retryCause == "" {
+		requireSettledBefore(t, rig.consumers, follower, refSeq, fenceSeq)
+		if logs := rig.harness.logs.String(); len(linesIn(logs, withheld, absent)) == 0 {
+			t.Errorf("the settled reference was not withheld as ci_copy_absent:\n%s", logs)
+		}
+		rig.noneThroughMarker(t, client, follower)
+		return
+	}
+	const warning = "listener could not resolve a CI copy reference; the consumer will retry it"
+	unresolved := map[string]any{"session_id": follower, "stream_seq": float64(refSeq)}
+	logs := testwait.Until(t, "the relay to retry or settle the reference", func() (string, bool) {
+		logs := rig.harness.logs.String()
+		return logs, len(linesIn(logs, warning, unresolved)) > 0 || len(linesIn(logs, withheld, absent)) > 0
+	})
+	if len(linesIn(logs, withheld, absent)) != 0 {
+		t.Fatalf("the reference was withheld as ci_copy_absent without a proof:\n%s", logs)
+	}
+	if cause, _ := linesIn(logs, warning, unresolved)[0]["error"].(string); !strings.Contains(cause, row.retryCause) {
+		t.Errorf("the reference was retried for %q, want a cause naming %q", cause, row.retryCause)
+	}
+	testwait.Until(t, "the relay to try the reference a second time", func() (int, bool) {
+		sent := attempts.Sent() - before
+		return sent, sent >= 2
+	})
+	requireUnsettledBefore(t, rig.consumers, follower, refSeq, fenceSeq)
 }
 
 const (
@@ -347,6 +735,10 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 	copy := store(raw)
 	raw.Topic = "envoy.ci.copies.acme.third.workflow_job.completed"
 	third := store(raw)
+	gone := store(raw)
+	if err := js.DeleteMsg("ENVOY_CI_COPIES", gone.Sequence, natsgo.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
 		name, renames string
 		seq           uint64
@@ -358,7 +750,7 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 		{"unconfigured alias", "", copy.Sequence, false, false, ""},
 		{"different alias target", "acme/old-widgets=acme/else", copy.Sequence, false, false, ""},
 		{"another repository at the referenced sequence", "acme/old-widgets=acme/widgets", third.Sequence, true, false, ""},
-		{"no message at the referenced sequence", "acme/old-widgets=acme/widgets", third.Sequence + 1, true, false, ""},
+		{"no message at the referenced sequence", "acme/old-widgets=acme/widgets", gone.Sequence, true, false, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			renames, err := ghrename.Parse(row.renames)
@@ -424,6 +816,9 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 	for _, row := range []string{"just registered", "disconnected", "live-only control"} {
 		t.Run(row, func(t *testing.T) {
 			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			if row == "live-only control" {
+				rig.relays.setOwned(true)
+			}
 			js := rig.harness.client.JS()
 			for _, stream := range []natsgo.StreamConfig{
 				{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}},
@@ -675,6 +1070,36 @@ func TestAGitHubWildcardSessionReceivesNeitherNamedKind(t *testing.T) {
 			}
 		}
 		rig.awaitPending(t, session, 0)
+	}
+}
+
+func TestCICopyWebhookAsksAgainForTheLeaderOfTheInterestStream(t *testing.T) {
+	t.Parallel()
+	member := testnats.StartLeaderlessMember(t, testnats.URL(t), "KV_"+bus.InterestBucket)
+	member.Answers(testnats.AnswersNever, testnats.AnswersNever)
+	client := setupPublishTestClient(t)
+	harness := newListenerDeliveryHarnessOver(t, client, setupPublishTestClientOn(t, member.URL()).Conn, nil, nil)
+	js := client.JS()
+	for _, stream := range []natsgo.StreamConfig{
+		{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}},
+		{Name: "ENVOY_CI_RECEIPTS", Subjects: []string{"envoy.ci.receipts.>"}},
+	} {
+		if _, err := js.AddStream(&stream); err != nil {
+			t.Fatal(err)
+		}
+	}
+	epoch := testCopyEpoch(t, js)
+	handler := webhook.GitHubHandler(webhookSecret, "@legion", "", client, nil,
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+		webhook.WithCICopies(true, func() int64 { return epoch }, func(context.Context) (int64, error) { return epoch, nil }),
+		webhook.WithCISessionFollowers(func(ctx context.Context, topic string) (bool, error) {
+			member.Answers(testnats.AnswersFirst, testnats.AnswersNever)
+			return harness.registry.CaughtUpInterest(ctx, topic)
+		}))
+	const delivery = "5b0a6c1e-3f0e-4d53-9a55-0d0f3f7f9c21"
+	answer := testwait.Receive(t, "the webhook to answer delivery "+delivery, startWebhookDelivery(handler, githubDelivery("workflow_job", delivery, copyEpochJob)))
+	if answer.Code != http.StatusOK {
+		t.Fatalf("delivery %s answered HTTP %d (%s) where a server that knows no leader of the interest stream answers before the leader, want 200", delivery, answer.Code, answer.Body.String())
 	}
 }
 
