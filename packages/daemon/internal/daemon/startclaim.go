@@ -80,7 +80,9 @@ func endClaim(ctx context.Context, machine *supervise.Machine, request supervise
 	if err != nil && !errors.Is(err, supervise.ErrInTurn) && !errors.As(err, &refused) {
 		return supervise.Claim{}, fmt.Errorf("end the session of claim %s (%s): %w", request.Claim, request.Reason, err)
 	}
-	return machine.Claim(), nil
+	// The published claim, read after the end without the machine's lock, so a start that takes the machine next does
+	// not hold this answer until it ends.
+	return machine.View().Claim, nil
 }
 
 func afterCloseStart(payload record.SuperviseRequest) bool {
