@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -66,7 +67,8 @@ func TestAPodThatTheClusterNoLongerKnowsHasEndedItsTask(t *testing.T) {
 	spec := workerSpec(t)
 	spec.Generation = 17
 	loc := g.spawn(spec)
-	restarted := secondRuntime(t, g, func(*Options) {})()
+	// A stop waits this long for a launcher that is not connected.
+	restarted := secondRuntime(t, g, func(o *Options) { o.BootTimeout = 100 * time.Millisecond })()
 	var unread atomic.Bool
 	g.kube.PrependReactor("get", "pods", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
 		return unread.Load(), nil, apierrors.NewInternalError(errors.New("the cluster does not answer"))
