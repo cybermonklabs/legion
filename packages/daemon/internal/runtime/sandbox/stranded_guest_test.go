@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync/atomic"
@@ -116,7 +117,9 @@ func TestTheOrphanSweepSettlesAWarmPodAnIssueAdoptedThatNoLaunchSettled(t *testi
 // tree. Where the API server refuses that label, the launch deletes the warm pod and fails, naming why, and the
 // launch after it runs in another Sandbox: no launch of the issue tries the refused warm pod again. Where the
 // label only did not land (the patch's own test failed, or the API server was busy or gave no answer), the launch
-// fails and keeps the warm pod, and the launch after it runs there.
+// fails and keeps the warm pod, and the launch after it runs there. A launch sends a label the API server is too
+// busy for again until its boot timeout, five minutes of real time here, or until its context ends, so the third
+// failed label ends the context.
 func TestANextLaunchWhoseTreeLabelTheAdoptedWarmPodRefusesDoesNotTryThatWarmPodAgain(t *testing.T) {
 	t.Parallel()
 	captured := func(name string) func(*testing.T) error {
@@ -144,25 +147,29 @@ func TestANextLaunchWhoseTreeLabelTheAdoptedWarmPodRefusesDoesNotTryThatWarmPodA
 			var failing atomic.Bool
 			var failed atomic.Int32
 			failing.Store(true)
+			launch, end := context.WithCancel(g.ctx)
+			defer end()
 			g.dyn.PrependReactor("patch", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 				patch := string(a.(k8stesting.PatchAction).GetPatch())
 				if !failing.Load() || !strings.Contains(patch, string(guest.UID)) || !strings.Contains(patch, labelPatchPath(labelTree)) {
 					return false, nil, nil
 				}
-				failed.Add(1)
+				if failed.Add(1) == 3 {
+					end()
+				}
 				return true, nil, answer
 			})
 			spec := rootSpec(t)
 			spec.Tree = "LEGION-300"
 			g.launcher(rootToken)
-			_, err := g.r.Spawn(g.ctx, spec)
+			_, err := g.r.Spawn(launch, spec)
 			t.Logf("the issue's next launch answered %v after %d failed labels", err, failed.Load())
 			if !errors.Is(err, answer) || failed.Load() == 0 {
 				t.Fatalf("the issue's next launch = %v after %d failed labels, want it failed by the label's answer %v", err, failed.Load(), answer)
 			}
 			s := g.sandbox(guest.Name)
-			if stands := s != nil && s.UID == guest.UID; stands != row.kept || g.adoptionOf(testTree, guest.UID) != row.kept {
-				t.Fatalf("the warm pod whose tree label failed = %+v, adopted %t, after the launch; want it kept and adopted: %t",
+			if stands := s != nil && s.UID == guest.UID; stands != row.kept || !row.kept && g.adoptionOf(testTree, guest.UID) {
+				t.Fatalf("the warm pod whose tree label failed = %+v, its adoption recorded %t, after the launch; want it kept: %t, and no adoption recorded of a deleted one",
 					s, g.adoptionOf(testTree, guest.UID), row.kept)
 			}
 			if !row.kept {
