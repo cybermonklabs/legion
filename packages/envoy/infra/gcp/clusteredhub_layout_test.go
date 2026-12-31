@@ -127,9 +127,9 @@ func TestStaticPublishDenyReachesEveryStaticUserOfTheHeldRenderAtEachStep(t *tes
 	}
 }
 
-// A static user that publishes `>` passes the protected-subject refusal when its four required
-// denies come only through staticPublishDeny, and is refused, naming the subject left admitted,
-// when one of the four is missing from it. An entry that is no subject pattern is refused naming
+// A static user that publishes `>` passes the protected-subject refusal when its required denies
+// come only through staticPublishDeny, and is refused, naming the subject left admitted, when one
+// of them is missing from it. An entry that is no subject pattern is refused naming
 // staticPublishDeny.
 func TestStaticPublishDenyCountsForTheProtectedSubjectsRefusal(t *testing.T) {
 	t.Parallel()

@@ -71,7 +71,6 @@ var (
 	checkpointGet         = streamLevelGet + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutCheckpointKeyPrefix + "*"
 	mailboxMsgDelete      = jsAPI + "STREAM.MSG.DELETE." + native.MailboxStream
 	notificationMsgDelete = jsAPI + "STREAM.MSG.DELETE." + bus.Stream
-	roleMailPurge         = jsAPI + "STREAM.PURGE." + native.RoleMailboxStream
 	controlGets           = []string{jsAPI + "DIRECT.GET." + topology.ControlStream, jsAPI + "DIRECT.GET." + topology.ControlStream + ".>"}
 )
 
@@ -415,16 +414,17 @@ func clickHouseAccount(j *judge) {
 }
 
 func deleteImport(j *judge) {
+	type deletion struct{ subject, taker string }
+	deletions := []deletion{{mailboxMsgDelete, natslayout.FanoutAccount}, {notificationMsgDelete, ""}}
+	for n := range topology.RoleMailStreams {
+		deletions = append(deletions, deletion{jsAPI + "STREAM.PURGE." + n.Name(), natslayout.RoleAccount})
+	}
 	for _, a := range j.l.Accounts {
 		for _, i := range a.ServiceImports {
 			if j.firstHoldAPI(a.Name, i) {
 				continue
 			}
-			for _, d := range []struct{ subject, taker string }{
-				{mailboxMsgDelete, natslayout.FanoutAccount},
-				{roleMailPurge, natslayout.RoleAccount},
-				{notificationMsgDelete, ""},
-			} {
+			for _, d := range deletions {
 				if a.Name != d.taker && natsgrant.SubjectsOverlap(i.Subject, d.subject) {
 					j.refuse(RuleDeleteImport, a.Name, i.Subject, "it imports %s, which %s may not take", d.subject, a.Name)
 				}

@@ -19,7 +19,7 @@ type Call struct{ Name, Key string }
 // Writes says whether the call changes the store.
 func (c Call) Writes() bool {
 	_, does, _ := strings.Cut(c.Name, ".")
-	return slices.Contains([]string{"Write", "Delete", "Put", "End", "Store", "Push", "Take"}, does)
+	return slices.Contains([]string{"Write", "Delete", "Put", "End", "EndStray", "Store", "Push", "Take"}, does)
 }
 
 // Hook decides what becomes of a call. do makes the call and says whether it failed. The engine gets the
@@ -85,8 +85,8 @@ type aroundMail struct {
 	hook Hook
 }
 
-func (m aroundMail) Identity(ctx context.Context) (string, error) {
-	return around(ctx, m.hook, Call{Name: "Mail.Identity"}, func() (string, error) { return m.Store.Identity(ctx) })
+func (m aroundMail) Identity(ctx context.Context, of rolemailbox.Name) (string, error) {
+	return around(ctx, m.hook, Call{"Mail.Identity", string(of)}, func() (string, error) { return m.Store.Identity(ctx, of) })
 }
 
 func (m aroundMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
@@ -99,6 +99,18 @@ func (m aroundMail) Read(ctx context.Context, subject string) (rolemailbox.Copy,
 
 func (m aroundMail) Subjects(ctx context.Context, of rolemailbox.Name) ([]string, error) {
 	return around(ctx, m.hook, Call{"Mail.Subjects", string(of)}, func() ([]string, error) { return m.Store.Subjects(ctx, of) })
+}
+
+func (m aroundMail) Parts(ctx context.Context) []rolemailbox.Part {
+	parts, err := around(ctx, m.hook, Call{Name: "Mail.Parts"}, func() ([]rolemailbox.Part, error) { return m.Store.Parts(ctx), nil })
+	if err != nil {
+		return []rolemailbox.Part{{Err: err}}
+	}
+	return parts
+}
+
+func (m aroundMail) EndStray(ctx context.Context, part int, subject string, keep func(c rolemailbox.Copy) bool) error {
+	return m.hook(ctx, Call{"Mail.EndStray", subject}, func() error { return m.Store.EndStray(context.WithoutCancel(ctx), part, subject, keep) })
 }
 
 func (m aroundMail) End(ctx context.Context, subject string, sequence uint64) error {

@@ -112,6 +112,15 @@ func theActs() []actRow {
 					s.fails("the holder's page after the end = %+v, want a gap and no copy", got)
 				}
 			}},
+		{name: "the pass that deletes a message outside every mailbox", before: func(s *scene) {
+			s.holds(agent(sessionA))
+			s.world.Mail.Aim("notifications.agent.ses_1")
+		}, act: ends, want: "done",
+			after: func(s *scene) {
+				if left := s.world.Mail.Stored(); len(left) != 0 {
+					s.fails("after the pass the mailboxes' streams hold %q", left)
+				}
+			}},
 		{name: "who holds the role", before: holds(sessionA), act: func(s *scene) any {
 			answer, err := s.engine.ReadHolder(s.Context(), agent(sessionA), native.RoleLeaseReadRequest{Role: "reviewer", Project: "ACME"})
 			if err != nil {

@@ -77,7 +77,9 @@ func stores() []store {
 		{bus.Stream, JetStreamAccount, todaysCalls},
 		{natsgrant.HoldBarrierStream, JetStreamAccount, flowReplies},
 		{native.MailboxStream, MailboxesAccount, flowReplies},
-		{native.RoleMailboxStream, MailboxesAccount, noCalls},
+	}
+	for n := range topology.RoleMailStreams {
+		rows = append(rows, store{n.Name(), MailboxesAccount, noCalls})
 	}
 	bucket := func(name, account string, clients clientCalls) {
 		rows = append(rows, store{kvStream + name, account, clients})
@@ -525,17 +527,21 @@ func clientsFamilies() []string {
 type writerFamily struct{ account, stream, subject string }
 
 func writerFamilies() []writerFamily {
-	return []writerFamily{
+	families := []writerFamily{
 		{BrokerWakeAccount, bus.Stream, native.BrokerWakePrefix + "*"},
 		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
 		{FanoutAccount, native.MailboxStream, native.MailboxFencePrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
-		{RoleAccount, native.RoleMailboxStream, native.RoleMailboxPrefix + "*.*.*"},
-		{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
-		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
 	}
+	for n := range topology.RoleMailStreams {
+		families = append(families, writerFamily{RoleAccount, n.Name(), n.Prefix() + "*.*.*"})
+	}
+	return append(families,
+		writerFamily{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
+		writerFamily{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
+	)
 }
 
 func clientsKeyWrites() []string {
