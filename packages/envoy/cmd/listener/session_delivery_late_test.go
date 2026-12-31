@@ -99,8 +99,9 @@ func TestARegistrationAdoptingALateCreatedConsumerReportsTheFailedCreateAndDeliv
 	if kept := delivery.keptStart(sessionID); kept.start != fixed || kept.cause != cause {
 		t.Fatalf("failed create kept %+v, want answered start %d and cause %q", kept, fixed, cause)
 	}
-	if original.Sent() != 1 || retries.Sent() != 1 || confirmation.Sent() != 2 {
-		t.Fatalf("after the failed landing, retained creates=%d submitted creates=%d consumer reads=%d; want 1, 1, 2", original.Sent(), retries.Sent(), confirmation.Sent())
+	// The failed landing starts the session's relay, whose run can already have read the consumer once more.
+	if original.Sent() != 1 || retries.Sent() != 1 || confirmation.Sent() < 2 || confirmation.Sent() > 3 {
+		t.Fatalf("after the failed landing, retained creates=%d submitted creates=%d consumer reads=%d; want 1, 1 and 2 or 3", original.Sent(), retries.Sent(), confirmation.Sent())
 	}
 	rig.requireNoConsumer(t, sessionID)
 	confirmation.Arm(0)
