@@ -1096,7 +1096,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
 
   const settleAnswered = async (turnId: string, engine: WriterHost | undefined): Promise<void> => {
     const hasAnswer = (row: WatchedRow | StoredPrompt): boolean =>
-      row.awaitsAnswer === true && row.isRequested === true
+      row.awaitsAnswer === true && row.isCarried === true
     settlePrompts([...storedPrompts].filter(([, prompt]) => hasAnswer(prompt)))
     const isNoted = claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)
     for (const [uuid, row] of [...watched]) {
@@ -1117,7 +1117,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     if (armed !== undefined) withdrawal = undefined
     const engine = options.engine()
     interrupted = reason === "aborted"
-    if (!interrupted) readStep?.()
     readStep = undefined
     leavePrompts(turnId, reason)
     const leaveTurn = (): Promise<void> => {

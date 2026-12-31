@@ -1021,6 +1021,34 @@ test("a prompt whose turn ends by itself before a request stands, and the next r
   expect(submits).toHaveLength(1)
 })
 
+test.each([
+  ["while a tool ran", "answer"],
+  ["while a tool ran", "error"],
+  ["before the model's first answer", "answer"],
+  ["before the model's first answer", "error"],
+] as const)(
+  "a card that came %s is not read by a step that ended before its request: after the %s a prompt quotes it",
+  async (came, reason) => {
+    const { card, events, keepRows, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    writer.turnStarted("turn")
+    const requested = writer.stepBegins()
+    if (came === "before the model's first answer") await card("The build is green.")
+    requested()
+    writer.modelAnswered()
+    if (came === "while a tool ran") await card("The build is green.")
+    keepRows("row-1")
+    writer.stepBegins()
+    await writer.turnEnded("turn", reason)
+    expect(readRows(events)).toEqual([])
+
+    writer.pointAtTurnEnd("turn")
+    await settled()
+    expect(submits.map(({ args }) => args.text)).toEqual([
+      expect.stringContaining("The build is green."),
+    ])
+  },
+)
+
 test("a step that fails has read the rows it began with, and no prompt quotes them", async () => {
   const running = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   const { card, events, submits, writer } = running
@@ -1028,7 +1056,7 @@ test("a step that fails has read the rows it began with, and no prompt quotes th
   writer.turnStarted("turn")
   writer.stepRequested()
   await card("The build is green.")
-  writer.stepBegins()
+  writer.stepBegins()()
   await card("The deploy is out.")
   await writer.turnEnded("turn", "error")
   expect(readRows(events)).toEqual(["p1", "row-1"])
