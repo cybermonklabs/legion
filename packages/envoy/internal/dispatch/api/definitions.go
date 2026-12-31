@@ -331,10 +331,8 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{
-		Event: model.Event{
-			Type: "message.created", Actor: core.ReviewerActor,
-			Payload: core.MessageReplyThread{}.Payload(message, model.ReferenceChanges{}),
-		},
+		Event: core.MessageEvent(message, model.MessageCreated, core.ReviewerActor,
+			core.MessageReplyThread{}.Payload(message, model.ReferenceChanges{})),
 		Delivery: map[string]any{"attempt": 1, "mode": frame.mode},
 	})
 	if err != nil {
@@ -550,7 +548,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person st
 		if err := core.RefuseDeletedAskDocument(ctx, s.Deps.Store.Pool, subject.DocumentID); err != nil {
 			return defineSubject{}, err
 		}
-		subject.Reader = person
+		subject.Reader, subject.Viewer = person, viewer
 		rewrites, err := s.AskReads().RewordingsUnchecked(ctx, []string{askID})
 		if err != nil {
 			return defineSubject{}, err

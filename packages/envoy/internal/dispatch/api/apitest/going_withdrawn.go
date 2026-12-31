@@ -4,12 +4,28 @@ package apitest
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+func QuotingFrames(kind, id, phrase string) []going.Event {
+	return []going.Event{
+		going.Text("The note says " + phrase + "."),
+		going.Item(going.Hit{Kind: kind, ID: id, Title: "Posts an answer reads", Href: "/items/" + id}),
+		going.End(4, 1),
+	}
+}
+
+func QuotingStream(kind, id, phrase string) string {
+	return fmt.Sprintf("id: 1\nevent: text\ndata: {\"text\":\"The note says %s.\"}\n\n", phrase) +
+		fmt.Sprintf("id: 2\nevent: item\ndata: {\"id\":%q,\"href\":\"/items/%s\",\"kind\":%q,\"title\":\"Posts an answer reads\"}\n\n", id, id, kind) +
+		"id: 3\nevent: end\ndata: {\"items\":1,\"words\":4}\n\n"
+}
 
 func GraphFrameOf(t *testing.T, sequence int, name string, data []byte) model.GraphFrame {
 	t.Helper()

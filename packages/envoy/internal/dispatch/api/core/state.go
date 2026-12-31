@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type UserIssueState struct {
-	Pinned      bool     `json:"pinned"`
-	LastReadSeq int      `json:"last_read_seq"`
-	Dismissed   []string `json:"dismissed"`
-	Seq         int64    `json:"seq"`
-}
-
 type UserAgentState struct {
 	ClearedBefore *string `json:"cleared_before,omitempty"`
 	ReadThrough   *string `json:"read_through,omitempty"`

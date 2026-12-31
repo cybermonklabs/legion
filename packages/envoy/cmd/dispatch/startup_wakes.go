@@ -19,11 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-const (
-	blockIndexWakeSetting     = "DISPATCH_TEST_BLOCK_INDEX_WAKE"
-	blockIndexTestWakeChannel = "dispatch_test_block_index"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 func (state *startupState) configureWakes() {
@@ -43,10 +39,6 @@ func (state *startupState) configureWakes() {
 	}
 	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
 	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
-	var blockIndexTestWake <-chan struct{}
-	if state.boot.BlockIndexTestWake {
-		blockIndexTestWake = wakeFor(jobBlockIndexReconciliation, blockIndexTestWakeChannel)
-	}
 	eventsWake := wakeFor(jobSuggestionOutcomeSweep, core.EventsChannel)
 	checkStatesWake := wakeFor(jobCheckStates, api.CheckStatesOwedChannel)
 	factsEventsWake := wakeFor(jobLegionFacts, core.EventsChannel)
@@ -103,11 +95,18 @@ func (state *startupState) configureWakes() {
 		pushReleased = wakeFor(jobPushSender, duty.HoldReleasedChannel)
 	}
 	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, core.EventsChannel)
+	fileTextWakes := api.FileTextWakes{
+		Fresh:   wakeFor(jobFileTextExtractor, core.EventsChannel),
+		Backlog: wakeFor(jobFileTextExtractor, core.EventsChannel),
+		// kept for one release: file-search-roll-repair
+		Membership: wakeFor(jobFileTextExtractor, processes.MembershipChannel),
+	}
 	taskProgressOwedWake := wakeFor(jobTaskProgressReconciliation, docs.TaskProgressOwedChannel)
 	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
 	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
 	announcerAnnouncedWake := wakeFor(jobStartupAnnouncer, startup.AnnouncedChannel)
 	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
+	upkeepWake := wakeFor(jobSearchUpkeep, upkeep.Channel)
 	state.wakes = startupWakes{
 		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),
 		embeddings:             embeddingsWake,
@@ -117,7 +116,7 @@ func (state *startupState) configureWakes() {
 		gitHubAuthority:        gitHubAuthorityWake,
 		excerpts:               excerptsWake,
 		editNotices:            editNoticesWake,
-		blockIndexTest:         blockIndexTestWake,
+		blockIndexTest:         blockIndexTestWakeOf(boot, wakeFor),
 		events:                 eventsWake,
 		checkStates:            checkStatesWake,
 		factsEvents:            factsEventsWake,
@@ -134,6 +133,7 @@ func (state *startupState) configureWakes() {
 		pushEvents:             pushEvents,
 		pushReleased:           pushReleased,
 		searchItemsEvents:      searchItemsEventsWake,
+		fileText:               fileTextWakes,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
 		announcerMembership:    announcerMembershipWake,
@@ -141,5 +141,6 @@ func (state *startupState) configureWakes() {
 		privateProjects:        privateProjectsWake,
 		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
+		upkeep:                 upkeepWake,
 	}
 }

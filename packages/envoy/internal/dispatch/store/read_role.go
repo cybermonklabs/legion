@@ -62,33 +62,42 @@ func makeReadRole(ctx context.Context, tx pgx.Tx, role string) error {
 	return fmt.Errorf("make the read role %s: %w", role, err)
 }
 
-var readRoleVersionColumns = slices.Concat([]string{"version", "applied_at"}, pgmigrate.IdentityColumnNames)
+var readRoleRunnerColumns = []struct {
+	table   string
+	columns []string
+}{
+	{versionTable, slices.Concat([]string{"version", "applied_at"}, pgmigrate.IdentityColumnNames)},
+	{declarationsTable, []string{"version", "schema", "table_name", "index_name", "unique_build", "owed_since"}},
+}
 
-const readRoleVersionColumnsUnread = `
+const readRoleRunnerColumnsUnread = `
 select coalesce(pg_catalog.string_agg(pg_catalog.quote_ident(a.attname), ', ' order by a.attnum), '')
   from pg_catalog.pg_attribute a
   cross join (select pg_catalog.to_regrole($1) as oid) r
  where r.oid is not null
-   and a.attrelid = '` + versionTable + `'::pg_catalog.regclass and a.attnum > 0 and not a.attisdropped
+   and a.attrelid = pg_catalog.to_regclass($3::text) and a.attnum > 0 and not a.attisdropped
    and a.attname::text = any ($2::text[])
    and case when r.oid is null then false
-            else not pg_catalog.has_column_privilege(r.oid, a.attrelid, a.attnum, 'SELECT') end`
+            else not pg_catalog.has_column_privilege(r.oid, a.attrelid, a.attnum, 'SELECT') end
+   and pg_catalog.has_column_privilege(a.attrelid, a.attnum, 'SELECT WITH GRANT OPTION')`
 
-func (s *Store) grantVersionTable(ctx context.Context, locking pgmigrate.Locking) error {
+func (s *Store) grantRunnerTables(ctx context.Context, locking pgmigrate.Locking) error {
 	return locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			if err := locking.Pin(ctx, tx); err != nil {
 				return fmt.Errorf("pin the runner's settings: %w", err)
 			}
-			var unread string
-			if err := tx.QueryRow(ctx, readRoleVersionColumnsUnread, pgx.QueryExecModeExec, s.theReadRole(), readRoleVersionColumns).Scan(&unread); err != nil {
-				return fmt.Errorf("read the columns of %s that %s cannot read: %w", versionTable, s.theReadRole(), err)
-			}
-			if unread == "" {
-				return nil
-			}
-			if _, err := tx.Exec(ctx, "grant select ("+unread+") on "+versionTable+" to "+pgx.Identifier{s.theReadRole()}.Sanitize(), pgx.QueryExecModeExec); err != nil {
-				return fmt.Errorf("grant %s the columns of %s: %w", s.theReadRole(), versionTable, err)
+			for _, runner := range readRoleRunnerColumns {
+				var unread string
+				if err := tx.QueryRow(ctx, readRoleRunnerColumnsUnread, pgx.QueryExecModeExec, s.theReadRole(), runner.columns, runner.table).Scan(&unread); err != nil {
+					return fmt.Errorf("read the columns of %s that %s cannot read: %w", runner.table, s.theReadRole(), err)
+				}
+				if unread == "" {
+					continue
+				}
+				if _, err := tx.Exec(ctx, "grant select ("+unread+") on "+runner.table+" to "+pgx.Identifier{s.theReadRole()}.Sanitize(), pgx.QueryExecModeExec); err != nil {
+					return fmt.Errorf("grant %s the columns of %s: %w", s.theReadRole(), runner.table, err)
+				}
 			}
 			return nil
 		})

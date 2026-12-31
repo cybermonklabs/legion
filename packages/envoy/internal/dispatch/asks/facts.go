@@ -129,8 +129,12 @@ func (r *Reads) ProjectUnchecked(ctx context.Context, id string) (string, error)
 	return nonNil(facts.Project), err
 }
 
-// OwnerProject is the project of an issue or a document, or "" where there is none.
+// OwnerProject is the project of an issue or a document, or "" where there is none, or where the
+// request may not see it (access.Hide).
 func (r *Reads) OwnerProject(ctx context.Context, issueKey, artifactID *string) (string, error) {
+	if access.HidesTarget(ctx, nonNil(artifactID), nonNil(issueKey)) {
+		return "", nil
+	}
 	project, _, err := graphstore.ScopeOf(ctx, r.db, issueKey, artifactID)
 	return project, err
 }
@@ -138,6 +142,7 @@ func (r *Reads) OwnerProject(ctx context.Context, issueKey, artifactID *string) 
 // InProjectOf says that viewer reads the project of the ask with the id. A rewording by a model
 // takes this rule beside the one on who may open an ask, since the model reads the whole issue.
 func (r *Reads) InProjectOf(ctx context.Context, viewer model.Viewer, id string) (bool, error) {
+	defer access.Span(ctx)()
 	var project string
 	err := r.db.QueryRow(ctx, `
 		select coalesce(a.project_key, '') from `+rows.Judged(rows.ID, rows.ProjectKey)+` a where a.id = $1`, id).Scan(&project)

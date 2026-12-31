@@ -9,13 +9,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
-	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var FakeClockEpoch = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -46,19 +42,4 @@ func (b *CountingBody) Read(p []byte) (int, error) {
 	n, err := b.Reader.Read(p)
 	b.ReadField.Add(int64(n))
 	return n, err
-}
-
-func SettleDocumentNow(t *testing.T, documents *docs.Service, database *store.Store, artifactID string) {
-	t.Helper()
-	documents.SettleNow(artifactID)
-	ctx := testwait.Context(t)
-	testwait.Until(t, "the document's settlement to clear its pending row", func() (bool, bool) {
-		var pending bool
-		if err := database.Pool.QueryRow(ctx, `
-			select exists (select 1 from doc_settlements_pending where artifact_id = $1)
-		`, artifactID).Scan(&pending); err != nil {
-			t.Fatalf("read the document's pending settlement: %v", err)
-		}
-		return pending, !pending
-	})
 }
