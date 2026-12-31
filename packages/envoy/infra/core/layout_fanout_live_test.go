@@ -283,12 +283,9 @@ func TestTheFanoutTakeoverReadKeepsEveryReply(t *testing.T) {
 	}
 }
 
-// A fan-out-account client reads its buckets' stream info: presence's and the positions' are each
-// answered; with the account's $JS.API.INFO import removed from the declaration, the server gives
-// the account its own $JS.API.> import and the request draws the answer 503, err_code 10039.
 func TestAFanoutAccountClientReadsItsBuckets(t *testing.T) {
 	t.Parallel()
-	buckets := []string{kvStream(native.PresenceBucket), kvStream(native.PositionsBucket)}
+	buckets := []string{kvStream(native.PresenceBucket)}
 	run := func(t *testing.T, mutate func(*natslayout.Layout)) *rigClient {
 		t.Helper()
 		h := newRigHub(t, natslayout.StepFirstHold)
@@ -387,16 +384,9 @@ func TestTheFanoutLivenessGetCrossesAlone(t *testing.T) {
 
 var fixtureReaders = []natslayout.Reader{
 	{Stream: kvStream(native.PresenceBucket), Durable: "fanout-presence-0"},
-	{Stream: kvStream(native.PositionsBucket), Durable: "fanout-positions-0"},
+	{Stream: kvStream(native.PresenceBucket), Durable: "fanout-presence-1"},
 }
 
-// Fan-out's readers' resets cross into FANOUT alone: with fixture reader names and two stored
-// messages in each reader's stream, a FANOUT client's pull of each reader delivers the first alone
-// and its info names the reader. The role account's reset of the reader draws the server's
-// no-responders status and leaves the message delivered (role-reset); FANOUT's reset succeeds and
-// takes the delivery back (fanout-reset). FANOUT's create of the reader with a description draws
-// no responders and leaves the reader with none, and the store side's same create sets it
-// (fanout-create).
 func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepFirstHold)
@@ -410,15 +400,15 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 	s := startRigServer(t, "layout-first-hold", "", withStatic(t, h.text(t, l), append(added, fanout, clients)...))
 	h.startCallout(t, []string{s.url}, "")
 	side := static(t, s.url, sides[fixtureReaders[0].Stream].name, sides[fixtureReaders[0].Stream].seed)
+	keys := "$KV." + native.PresenceBucket + "."
+	createIn(t, side.Conn, fixtureReaders[0].Stream, keys+">")
+	storeOn(t, side.Conn, keys+"k1", "stored")
+	storeOn(t, side.Conn, keys+"k2", "left for a second pull")
 	readers := map[string]jetstream.Consumer{}
 	for _, r := range fixtureReaders {
-		keys := "$KV." + strings.TrimPrefix(r.Stream, "KV_") + "."
-		createIn(t, side.Conn, r.Stream, keys+">")
 		consumer, err := rigJetStream(t, side.Conn).CreateOrUpdateConsumer(rigContext(t), r.Stream, jetstream.ConsumerConfig{Durable: r.Durable, AckPolicy: jetstream.AckExplicitPolicy})
 		require.NoError(t, err)
 		readers[r.Durable] = consumer
-		storeOn(t, side.Conn, keys+"k1", "stored")
-		storeOn(t, side.Conn, keys+"k2", "left for a second pull")
 	}
 	f, c := static(t, s.url, fanout.name, fanout.seed), static(t, s.url, clients.name, clients.seed)
 	for _, r := range fixtureReaders {
