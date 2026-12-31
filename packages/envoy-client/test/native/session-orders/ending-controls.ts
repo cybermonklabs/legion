@@ -68,13 +68,7 @@ export const ENDING_CONTROLS: readonly Control[] = [
   },
   {
     name: "89 the end does not wait for a sign-in that is out",
-    edits: [
-      [
-        "session-calls.ts",
-        "        isSigningIn ||\n",
-        "",
-      ],
-    ],
+    edits: [["session-calls.ts", "        isSigningIn ||\n", ""]],
     expects: /^end: the end goes out before the answer/,
     isAlone: true,
   },
