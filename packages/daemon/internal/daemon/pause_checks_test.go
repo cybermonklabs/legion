@@ -40,6 +40,10 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	// E's relaunch is under way when the pause asks its stop, so the supervisor's end of E records in the
 	// same transaction that the pause owes E its launch, and ends E's stop row there
 	// (store.OwePauseLaunchTx), as TestPauseHoldsAcrossRestart checks of its parked relaunch.
+	// The stops of A and D wait for their turns: each asks again once the daemon's clock, which the
+	// outbox reads, passes its wait (pauseStopWait), and ends once its role's turn has ended. D's turn
+	// fails and leaves D its task launch, so the supervisor's end of D owes D its launch and ends D's
+	// stop row there, as of E.
 	stopped := []claim.Token{B, C, controller}
 
 	now := r.clock.Now().UTC()
@@ -159,6 +163,13 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		}
 		return letOut()
 	})
+	// Ten minutes in, the stops of A and D have come due on the daemon's clock, found the turns running,
+	// and wait past that clock again. The turns end only after this, so no stop lands inside a turn.
+	r.eventually("the stops of A and D asked again ten minutes into the pause, and wait for their turns to end", func() bool {
+		return r.count(`select count(*) from outbox where kind = 'supervise' and payload->>'op' = 'pause_stop'
+			and ((issue = $1 and payload->>'role' = $2) or (issue = $3 and payload->>'role' = $4)) and next_at > $5`,
+			X, string(claim.RolePlanner), W, string(claim.RoleImplementer), r.clock.Now().UTC()) == 2
+	})
 
 	r.handle(A, supervise.StreamTurnEnd{Claim: A})
 	if a := r.claim(A); a.State != supervise.StateIdle || a.Pending == nil || a.Pending.ID != planning.ID {
@@ -183,6 +194,12 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		}
 		return letOut()
 	})
+	// Thirty minutes in, the daemon's clock has passed the waits of the stops of A and D, whose turns
+	// have ended, so the pause stops both: each is queued with its conversation kept.
+	for _, token := range []claim.Token{A, D} {
+		r.awaitState(token, supervise.StateQueued, "the pause stops a role once its turn has ended")
+	}
+	stopped = append(stopped, A)
 	r.noPrompt(dShim, "D is sent nothing while the project is paused")
 
 	if fault := letOut(); fault != "" {
@@ -210,12 +227,14 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	if lines := r.linesAfter(paused, pauseStoppedLine); len(lines) != len(stopped) {
 		t.Fatalf("%d `%s` lines, want one for each of the %d roles the pause stopped", len(lines), pauseStoppedLine, len(stopped))
 	}
-	if lines := r.linesOf(pauseOwedLaunchLine, E); len(lines) != 1 {
-		t.Fatalf("%d `%s` lines name %s, want one: the pause ended its relaunch under way", len(lines), pauseOwedLaunchLine, E)
-	}
-	if n := r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and ended_as = $3 and launch_owed`,
-		pause.ID, string(E), string(store.PauseStopStopped)); n != 1 {
-		t.Fatalf("the pause holds %d stops of %s ended stopped with its launch owed, want one", n, E)
+	for _, token := range []claim.Token{D, E} {
+		if lines := r.linesOf(pauseOwedLaunchLine, token); len(lines) != 1 {
+			t.Fatalf("%d `%s` lines name %s, want one: the pause's stop ended a role that holds a launch", len(lines), pauseOwedLaunchLine, token)
+		}
+		if n := r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and ended_as = $3 and launch_owed`,
+			pause.ID, string(token), string(store.PauseStopStopped)); n != 1 {
+			t.Fatalf("the pause holds %d stops of %s ended stopped with its launch owed, want one", n, token)
+		}
 	}
 
 	started := r.linesAfter(paused, turnStartedLine())

@@ -274,7 +274,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 	}
-	if err := st.RetireObsoleteWorkAtBoot(boot, cfg.Project); err != nil {
+	if err := st.RetireObsoleteWorkAtBoot(boot, cfg.Project, plan.clock.Now()); err != nil {
 		abandonStart()
 		return err
 	}

@@ -165,6 +165,11 @@ func TestAPauseStopsEveryLiveRoleAndRefusesASecond(t *testing.T) {
 		and payload->>'kind' = 'project-paused' and (payload->'pause'->>'id')::bigint = $1`, pause.ID); got != 1 {
 		t.Fatalf("project-paused notices = %d, want the operator's pause to tell the controller once", got)
 	}
+	// pausedAt lies long behind the database's clock: each row the pause queued is due at the pause's
+	// moment, by the daemon's clock its outbox reads due rows by, and not at the database's now().
+	if got := pauseCount(t, st, `select count(*) from outbox where kind in ('supervise', 'controller_notice') and next_at <> $1`, pausedAt); got != 0 {
+		t.Fatalf("%d rows the pause queued are due at another moment than the pause's %s, want none", got, pausedAt)
+	}
 	if got := pauseCount(t, st, `select count(*) from outbox where issue like 'INFRA-%'`); got != 0 {
 		t.Fatalf("rows of another project = %d, want none: its claims are not this project's", got)
 	}

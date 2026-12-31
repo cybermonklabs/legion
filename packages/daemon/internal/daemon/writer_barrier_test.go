@@ -325,7 +325,7 @@ var writerRows = []writerRow{
 	onOwner("daemon: the backfill's fill of the records' repositories", backfillOwner("fill")),
 	onOwner("daemon: the backfill's naming of the records' repositories", backfillOwner("name")),
 	onBarrierRig("boot: RetireObsoleteWorkAtBoot", nil, func(ctx context.Context, rig *barrierRig) error {
-		return rig.st.RetireObsoleteWorkAtBoot(ctx, testpg.Project)
+		return rig.st.RetireObsoleteWorkAtBoot(ctx, testpg.Project, time.Now())
 	}),
 	onBarrierRig("boot: the starts that a project release held (expediteReleaseHeldStarts)", nil, func(ctx context.Context, rig *barrierRig) error {
 		rig.runner.expediteReleaseHeldStarts(ctx)
