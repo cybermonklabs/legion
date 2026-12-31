@@ -903,6 +903,15 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 		if !sent || !failed || cause != readErr.Error() || !strings.HasPrefix(cause, "GET "+base+"/repos/acme/web: ") {
 			t.Fatalf("sent %v, failed %v, cause %q; want sent and the read's own error %q", sent, failed, cause, readErr)
 		}
+		zipped, zip := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+		if _, _, _, err := client.ArtifactZip(zipped, "installation-token", "acme", "web", 7, 1<<20); err == nil {
+			t.Fatal("a zip from a port that refuses every dial was read")
+		}
+		for what, refused := range map[string]*githubreads.Attempt{"a read": attempt, "a zip": zip} {
+			if kind := refused.Failure().Kind; kind != githubreads.NoAnswer {
+				t.Errorf("%s that no one answered is of the kind %q, want %q", what, kind, githubreads.NoAnswer)
+			}
+		}
 	})
 
 	t.Run("the client's own timeout", func(t *testing.T) {

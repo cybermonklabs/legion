@@ -119,13 +119,13 @@ type readRecorder struct {
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
-	cause     string
+	failure   githubreads.Failure
 }
 
 func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, failure githubreads.Failure) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, cause: failure.Cause})
+	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, failure: failure})
 	return nil
 }
 
@@ -437,7 +437,7 @@ func TestAReadGitHubFailedIsLeftUnreadAndOneItRefusesIsGivenUp(t *testing.T) {
 		t.Fatalf("the head given up is named at no line:\n%s", h.logs.String())
 	}
 	got := reads.take()
-	if len(got) != 1 || got[0].read != githubreads.CIReconcile || got[0].succeeded || !strings.Contains(got[0].cause, "502") {
+	if len(got) != 1 || got[0].read != githubreads.CIReconcile || got[0].succeeded || !strings.Contains(got[0].failure.Cause, "502") {
 		t.Fatalf("the pass recorded %+v, want one failed attempt whose cause is the 502", got)
 	}
 
@@ -1042,7 +1042,10 @@ func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *te
 	if len(got) != 1 || got[0].read != githubreads.CIReconcile || got[0].succeeded {
 		t.Fatalf("the pass recorded %+v, want one failed CI reconcile attempt", got)
 	}
-	cause := got[0].cause
+	if kind := got[0].failure.Kind; kind != githubreads.Refused {
+		t.Errorf("the failure is recorded as %q, want %q", kind, githubreads.Refused)
+	}
+	cause := got[0].failure.Cause
 	if !strings.Contains(cause, "the App installation on Frozen is suspended") || !strings.Contains(cause, "frozen/tools") {
 		t.Errorf("the cause was %q, want a suspended installation cause for Frozen and frozen/tools", cause)
 	}

@@ -1576,7 +1576,7 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 		return Source{}, fmt.Errorf("%w: its token cannot read %s/%s", ErrNoInstallation, owner, repo)
 	}
 	if status != http.StatusOK {
-		return Source{}, githubreads.OfKind(kindOfStatus(status), fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body)))
+		return Source{}, &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
 	}
 	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}, nil
 }
@@ -1819,7 +1819,7 @@ func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (st
 		return "", fmt.Errorf("%w: %s on %s/%s", ErrNoBranch, branch, owner, repo)
 	}
 	if status != http.StatusOK {
-		return "", githubreads.OfKind(kindOfStatus(status), fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body)))
+		return "", &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
 	}
 	sha := strings.TrimSpace(string(body))
 	if !commitid.Valid(sha) {
@@ -1853,7 +1853,7 @@ func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) 
 	case http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity:
 		return "", noBranch
 	default:
-		return "", githubreads.OfKind(kindOfStatus(status), fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body)))
+		return "", &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
 	}
 	var ref struct {
 		Ref    string `json:"ref"`
@@ -1926,7 +1926,7 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 		return Dir{}, nil
 	}
 	if status != http.StatusOK {
-		return Dir{}, githubreads.OfKind(kindOfStatus(status), fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body)))
+		return Dir{}, &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
 	}
 	var tree struct {
 		gitTreeResponse

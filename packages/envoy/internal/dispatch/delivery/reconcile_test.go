@@ -616,13 +616,13 @@ type readRecorder struct {
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
-	cause     string
+	failure   githubreads.Failure
 }
 
 func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, failure githubreads.Failure) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, cause: failure.Cause})
+	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, failure: failure})
 	return nil
 }
 
@@ -736,7 +736,7 @@ func TestAReconcilePassRunsTheCloseAfterTheHeadRefresh(t *testing.T) {
 			}
 			got := reads.take()
 			if len(got) != 1 || got[0].read != githubreads.DeliveryReconcile ||
-				got[0].succeeded != wantSucceeded || got[0].cause != wantCause {
+				got[0].succeeded != wantSucceeded || got[0].failure.Cause != wantCause {
 				t.Fatalf("the pass recorded %+v, want one %s attempt with succeeded = %v, cause = %q",
 					got, githubreads.DeliveryReconcile, wantSucceeded, wantCause)
 			}
@@ -786,13 +786,13 @@ func TestEachLeasedReconcilePassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	installation := "/repos/acme/widgets/installation"
 	got := reads.take()
 	if len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || got[0].succeeded ||
-		!strings.Contains(got[0].cause, installation) || !strings.Contains(got[0].cause, "status 503") {
+		!strings.Contains(got[0].failure.Cause, installation) || !strings.Contains(got[0].failure.Cause, "status 503") {
 		t.Fatalf("the pass GitHub answered 503 recorded %+v, want one failed %s attempt whose cause is that 503", got, githubreads.DeliveryReconcile)
 	}
 
 	fake.answerInstallation("acme/widgets", 0)
 	pass()
-	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded || got[0].cause != "" {
+	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 		t.Fatalf("the pass GitHub answered recorded %+v, want one succeeded %s attempt with no cause", got, githubreads.DeliveryReconcile)
 	}
 	settings, err := GetSettings(ctx, pool)
@@ -816,6 +816,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		succeeded   bool
 		causeHas    []string
 		causeStarts string
+		kind        githubreads.Kind
 		after       func(t *testing.T, ctx context.Context, pool *store.Pool)
 	}{{
 		name: "a deploy repository the App is not installed on",
@@ -824,6 +825,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			return nil
 		},
 		causeHas: []string{"not installed", "acme/widgets"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "an installation lacking Actions read",
 		arrange: func(_ *testing.T, _ context.Context, _ *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc {
@@ -831,6 +833,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			return nil
 		},
 		causeHas: []string{"lacks Actions: read", "acme/widgets"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "an installation lacking Pull requests read",
 		arrange: func(_ *testing.T, _ context.Context, _ *store.Pool, fake *fakeGitHub) map[string]http.HandlerFunc {
@@ -838,12 +841,14 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			return nil
 		},
 		causeHas: []string{"lacks Pull requests: read", "acme/widgets"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a PR-checks workflow path GitHub answers 404 for",
 		arrange: func(*testing.T, context.Context, *store.Pool, *fakeGitHub) map[string]http.HandlerFunc {
 			return map[string]http.HandlerFunc{prChecksRunsRoute: answer(http.StatusNotFound, "Not Found")}
 		},
 		causeHas: []string{"reconcile PR-checks workflow runs", "status 404"},
+		kind:     githubreads.NotFound,
 	}, {
 		name: "a partial pull request GitHub answers 403 with no limit",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -859,6 +864,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"complete partial pull request acme/widgets #7"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a merged partial pull request whose commit messages GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -889,6 +895,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"complete partial pull request acme/widgets #11", "422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a pull request head whose re-read GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -898,6 +905,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"re-read the head of acme/widgets PR #8", "422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a pull request head whose commit messages GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -919,6 +927,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"attribute the head of acme/widgets PR #9 without its commit messages", "422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a stored pull request whose attribution read GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -934,6 +943,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			}
 		},
 		causeHas: []string{"read attribution inputs of acme/widgets PR #10", "422"},
+		kind:     githubreads.Refused,
 	}, {
 		name: "a page GitHub answers 502 on every try",
 		arrange: func(*testing.T, context.Context, *store.Pool, *fakeGitHub) map[string]http.HandlerFunc {
@@ -941,6 +951,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 		},
 		causeStarts: "GET ",
 		causeHas:    []string{"pr-checks.yml", "status 502"},
+		kind:        githubreads.NoAnswer,
 	}, {
 		name: "a page GitHub answers 502 once and then reads",
 		arrange: func(t *testing.T, _ context.Context, _ *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
@@ -1010,7 +1021,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 				row.after(t, ctx, pool)
 			}
 			if row.succeeded {
-				if !got[0].succeeded || got[0].cause != "" {
+				if !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 					t.Fatalf("the pass recorded %+v, want succeeded with no cause", got[0])
 				}
 				return
@@ -1018,12 +1029,15 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			if got[0].succeeded {
 				t.Fatal("the pass recorded succeeded, want failed")
 			}
-			if !strings.HasPrefix(got[0].cause, row.causeStarts) {
-				t.Fatalf("the recorded cause %q does not begin with %q", got[0].cause, row.causeStarts)
+			if !strings.HasPrefix(got[0].failure.Cause, row.causeStarts) {
+				t.Fatalf("the recorded cause %q does not begin with %q", got[0].failure.Cause, row.causeStarts)
+			}
+			if got[0].failure.Kind != row.kind {
+				t.Errorf("the failure %q is recorded as %q, want %q", got[0].failure.Cause, got[0].failure.Kind, row.kind)
 			}
 			for _, text := range row.causeHas {
-				if !strings.Contains(got[0].cause, text) {
-					t.Fatalf("the recorded cause %q does not name %q", got[0].cause, text)
+				if !strings.Contains(got[0].failure.Cause, text) {
+					t.Fatalf("the recorded cause %q does not name %q", got[0].failure.Cause, text)
 				}
 			}
 		})
@@ -1056,7 +1070,7 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 
 	pass()
 
-	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded || got[0].cause != "" {
+	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 		t.Fatalf("the pass recorded %+v, want one succeeded %s attempt with no cause", got, githubreads.DeliveryReconcile)
 	}
 	pr := readStoredPullRequest(t, ctx, pool, 20)
@@ -1092,8 +1106,8 @@ func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *
 		t.Fatalf("the pass recorded %+v, want one failed %s attempt", got, githubreads.DeliveryReconcile)
 	}
 	for _, text := range []string{"/repos/acme/widgets/pulls/22/commits", fmt.Sprintf("exceeds the %d-byte limit", commitPageLimit)} {
-		if !strings.Contains(got[0].cause, text) {
-			t.Fatalf("the recorded cause %q does not name %q", got[0].cause, text)
+		if !strings.Contains(got[0].failure.Cause, text) {
+			t.Fatalf("the recorded cause %q does not name %q", got[0].failure.Cause, text)
 		}
 	}
 	if large := readStoredPullRequest(t, ctx, pool, 22); large.Attribution != nil {

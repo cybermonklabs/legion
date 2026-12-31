@@ -69,8 +69,13 @@ func (e *ofKind) Unwrap() error { return e.error }
 
 func (e *ofKind) FailureKind() Kind { return e.kind }
 
-// OfKind is err as a failure of kind.
-func OfKind(kind Kind, err error) error { return &ofKind{error: err, kind: kind} }
+// OfKind is err as a failure of kind, and nil where err is.
+func OfKind(kind Kind, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &ofKind{error: err, kind: kind}
+}
 
 func failureOf(err error) Failure {
 	return Failure{Kind: kindOf(err), Cause: Cause(err.Error())}

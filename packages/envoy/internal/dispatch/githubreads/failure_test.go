@@ -23,6 +23,9 @@ func TestAFailureTellsItsKindAndTheLogItsWords(t *testing.T) {
 	if unreached == nil {
 		t.Fatal("a database answers on port 1")
 	}
+	if err := OfKind(Refused, errors.Join()); err != nil {
+		t.Fatalf("no error is a failure of a kind: %T", err)
+	}
 	sentences := map[string]Kind{}
 	for _, failed := range []struct {
 		err  error

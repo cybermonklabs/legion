@@ -604,7 +604,7 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 			noAnswer = true
 		default:
 			_, transportError := err.(*url.Error)
-			noAnswer = response == nil && transportError
+			noAnswer = response == nil && (transportError || call.oneTrip)
 			err = fmt.Errorf("%s %s: %w", method, target, ShownErr(err))
 		}
 		if noAnswer {

@@ -205,19 +205,23 @@ func (h *Held) Reached() bool {
 }
 
 func (a *Attempt) Outcome() (sent, failed bool, cause string) {
-	if a == nil {
-		return false, false, ""
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.sent, a.failed, a.failure.Cause
+	sent, failed, failure := a.met()
+	return sent, failed, failure.Cause
 }
 
 // Failure is the first failure that the attempt met, and empty where it met none.
 func (a *Attempt) Failure() Failure {
+	_, _, failure := a.met()
+	return failure
+}
+
+func (a *Attempt) met() (sent, failed bool, failure Failure) {
+	if a == nil {
+		return false, false, Failure{}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.failure
+	return a.sent, a.failed, a.failure
 }
 
 func Cause(value string) string {
@@ -240,8 +244,8 @@ func Finish(caller context.Context, attempt *Attempt, record Recorder, logger *s
 	if logger == nil {
 		logger = slog.Default()
 	}
-	read, failure := attempt.read, attempt.Failure()
-	sent, failed, _ := attempt.Outcome()
+	read := attempt.read
+	sent, failed, failure := attempt.met()
 	if !sent && !failed {
 		return
 	}

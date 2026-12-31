@@ -253,13 +253,12 @@ func (p *dispatchProcess) failedReadLogged(t *testing.T, read githubreads.Read) 
 	t.Helper()
 	failed := logLine("dispatch: a GitHub read failed", "read", string(read), "kind", string(githubreads.NoAnswer))
 	p.awaitLoggedLine(t, failed)
-	var line struct {
-		Cause string `json:"cause"`
+	line := p.linesMatching(failed)[0]
+	cause, held := line.Field("cause")
+	if !held {
+		t.Fatalf("the log's line of the failed %s holds no cause: %s", read, line.Raw)
 	}
-	if err := json.Unmarshal([]byte(p.linesMatching(failed)[0].Raw), &line); err != nil {
-		t.Fatalf("decode the log's line of the failed %s: %v", read, err)
-	}
-	return line.Cause
+	return cause
 }
 
 func attemptTime(t *testing.T, answer healthzAnswer, read githubreads.Read) time.Time {

@@ -142,7 +142,7 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 		return fmt.Errorf("POST %s: status %d: %w", ShownBody(target), status, ErrNoDelivery)
 	}
 	if status != http.StatusAccepted {
-		return githubreads.OfKind(kindOfStatus(status), fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body)))
+		return &failedAnswer[[]byte]{method: http.MethodPost, target: target, status: status, detail: body}
 	}
 	return nil
 }
