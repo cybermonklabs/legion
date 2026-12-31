@@ -54,7 +54,9 @@ import { NO_MODEL_WORDS } from "../going/answer-status";
 import { HISTORY_PATH } from "../going/history/history-route";
 import { askInPanel, keepAtSide } from "../going/panel/panel-store";
 import { StepWords } from "../going/plan-card/DoRow";
+import { NewReply } from "../going/plan-card/NewReply";
 import { Spinner } from "../going/plan-card/plan-parts";
+import { RunHead } from "../going/plan-card/RunHead";
 import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
 import { RunControls } from "../going/RunControls";
@@ -124,11 +126,14 @@ const RECENT_GROUP_ID = "search-group-recent";
 const RESULTS_ID = "search-results";
 const ALL_HITS_ID = "search-option-all-hits";
 function boxPlaceholder(asks: boolean, changes: boolean): string {
-  if (asks && changes) return "Search, ask, or say what to change";
-  if (changes) return "Search, or say what to change";
-  return asks ? "Search, or ask" : "Search";
+  if (asks) return "Search or ask…";
+  return changes ? "Search or say what to change…" : "Search…";
 }
 const NEXT_STEP_ID = "search-next-step";
+const SECOND_ROW_NAMES: Readonly<Record<string, string>> = {
+  [ASK_OPTION_ID]: "Ask",
+  [NEW_ISSUE_OPTION_ID]: "New issue",
+};
 const OPERATOR_WORDS = /"|(?:^|\s)-\S|\sOR\s/u;
 const ISSUE_KEY_LEAD = /^([A-Z][A-Z0-9]*-[1-9][0-9]*) (.+)$/u;
 const BAND = `flex min-w-0 items-center border-y px-3 py-1 text-xs font-semibold first:border-t-0 ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`;
@@ -816,6 +821,12 @@ function PaletteDialog({
     words: searchText,
   });
   const listed = changeBar.view === undefined;
+  const listedBefore = useRef(listed);
+  useLayoutEffect(() => {
+    const was = listedBefore.current;
+    listedBefore.current = listed;
+    if (listed && !was) inputRef.current?.focus();
+  }, [listed]);
   const hitsShown = showHits && results.length > 0;
   const stepsBelow = actionNamed || ((keyOrTitle || !changeBar.marked) && hitsShown);
   const lead: OfferRow | undefined = fileLeads
@@ -825,13 +836,18 @@ function PaletteDialog({
       : changeBar.lead;
   const leadMarked = lead !== undefined && (fileLeads || changeBar.marked);
   const doRow = changeBar.lead?.line === "do" ? changeBar.lead : changeBar.foot;
+  const askRow = changeBar.lead?.line === "ask" ? changeBar.lead : changeBar.askBelow;
   const fileBelow = answered?.fileSecond === true && !fileLeads ? newIssue?.row : undefined;
-  const secondRows: readonly OfferRow[] =
-    fileLeads && doRow !== undefined
-      ? [doRow]
-      : leadMarked && fileBelow !== undefined
-        ? [fileBelow]
-        : [];
+  const fileRow = fileLeads ? undefined : newIssue?.row;
+  const secondRows: readonly OfferRow[] = (
+    !leadMarked
+      ? []
+      : fileLeads
+        ? [askRow, doRow]
+        : lead === askRow
+          ? [fileRow]
+          : [askRow, fileBelow]
+  ).filter((row): row is OfferRow => row !== undefined);
   const leadRows = lead === undefined ? [] : [lead];
   const footDoRows = [changeBar.lead, doRow].filter(
     (row, place, all): row is NonNullable<typeof row> =>
@@ -933,7 +949,9 @@ function PaletteDialog({
   const newIssueSection = offerSection(
     NEW_ISSUE_GROUP_ID,
     "New issue",
-    fileLeads || secondRows.length + fileAfterHit.length > 0 ? undefined : newIssue
+    fileLeads || fileAfterHit.length > 0 || secondRows.some((row) => row.id === NEW_ISSUE_OPTION_ID)
+      ? undefined
+      : newIssue
   );
   const moreActions: CommandSection = {
     id: MORE_ACTIONS_GROUP_ID,
@@ -1266,7 +1284,7 @@ function PaletteDialog({
         <div
           aria-label="Search"
           aria-modal="true"
-          className={`pointer-events-auto flex h-full max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl md:h-auto md:max-w-180 md:rounded-lg ${card} ${borderDefault}`}
+          className={`pointer-events-auto flex h-full max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl md:max-w-180 md:rounded-lg ${runOpen ? "md:h-[80dvh]" : "md:h-auto"} ${card} ${borderDefault}`}
           ref={dialog.containerRef}
           role="dialog"
         >
@@ -1280,20 +1298,23 @@ function PaletteDialog({
               </Button>
             </div>
           ) : (
-            <runView.RunHead
-              issue={changeBar.head.issue}
+            <RunHead
               onClose={onClose}
               onHistory={() => {
                 onClose();
                 void navigate(HISTORY_PATH);
               }}
+              onNew={changeBar.fresh}
               onSide={changeBar.handOff === undefined ? undefined : keepAtTheSide}
-              title={changeBar.head.title}
+              title={changeBar.head.first ?? changeBar.head.title}
             />
           )}
           {runOpen ? null : boxBlock}
           {changeBar.view === undefined || runView === undefined ? null : (
-            <runView.RunView {...changeBar.view} />
+            <div className="relative flex min-h-0 flex-1 flex-col">
+              <runView.RunView {...changeBar.view} />
+              <NewReply onClick={changeBar.newReply} />
+            </div>
           )}
           {runOpen ? boxBlock : null}
           {changeBar.kept === undefined || runView === undefined ? null : (
@@ -1340,7 +1361,7 @@ function PaletteDialog({
                 <div aria-label="Search results" id={RESULTS_ID} role="listbox">
                   {secondRows.map((row) => (
                     <fieldset
-                      aria-label={row === fileBelow ? "New issue" : "Change"}
+                      aria-label={SECOND_ROW_NAMES[row.id] ?? "Change"}
                       className="min-w-0"
                       key={row.id}
                     >

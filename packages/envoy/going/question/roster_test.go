@@ -33,7 +33,7 @@ func rosterRun(versions ...[]string) *fakeRun {
 			rows[at] = append(rows[at], agentRow(id))
 		}
 	}
-	run.lists = append(run.lists, servedList("/api/v2/agents", []string{""}, rows...))
+	run.lists = append(run.lists, servedList("/api/v2/agents", []string{"sort=session_id"}, rows...))
 	return run
 }
 
@@ -110,18 +110,18 @@ func reachedIssue(holder, state string) string {
 		fmt.Sprintf(`,"reach":{"route_status":null,"route_holder":null,"route_status_reason":null,"holder_state":%q,"last_seen":null,"takeable_at":null}}`, state)
 }
 
-func TestAClaimantThatAHeartbeatMovesPastThePageEdgeIsNotGone(t *testing.T) {
+func TestAClaimantThatAHeartbeatMovesIsOnTheRosterReadInSessionOrder(t *testing.T) {
 	run := rosterRun(slices.Concat([]string{"s-a"}, sessions(1, 199), []string{"s-x"}), slices.Concat([]string{"s-x"}, sessions(1, 199), []string{"s-new"}))
 	ask(t, run, "what is the agent doing on FERRY-7")
 	facts := factsOf(run)
-	if strings.Contains(facts, "but it is gone") || strings.Contains(facts, "judges it gone") {
-		t.Errorf("the live session s-x, which a heartbeat moved past the edge of the first page, is said to be gone:\n%s", facts)
+	if strings.Contains(facts, "but it is gone") || strings.Contains(facts, "judges it gone") || strings.Contains(facts, notConfirmed) {
+		t.Errorf("the live session s-x, which a heartbeat moved up the roster's own order, is said to be gone or unconfirmed:\n%s", facts)
 	}
-	if !strings.Contains(facts, notConfirmed) {
-		t.Errorf("the claimant that no read answered for is not said to be unconfirmed:\n%s", facts)
+	if !strings.Contains(facts, `The agent session "Agent s-x" (s-x) is live`) {
+		t.Errorf("the roster read in session order does not hold the live session s-x:\n%s", facts)
 	}
-	if !slices.Contains(slices.Collect(maps.Values(run.steps)), claimantStates) {
-		t.Errorf("the claimant missing from the roster is not read alone; the reads are %v", run.steps)
+	if slices.Contains(slices.Collect(maps.Values(run.steps)), claimantStates) {
+		t.Errorf("the claimant on the roster is read alone; the reads are %v", run.steps)
 	}
 }
 
@@ -190,7 +190,7 @@ func TestTheSessionThatHoldsTheClaimOfASubIssueIsSaidWithIt(t *testing.T) {
 		run := ferryRun("[FERRY-8](1) is in testing.")
 		run.yes = map[string]bool{aspectRecords: true, aspectWork: true, aspectChildren: true}
 		run.reads["/api/v2/issues?limit=250&parent=FERRY-7"] = `{"items":[` + child + `],"total":1}`
-		run.reads["/api/v2/agents?limit=200&offset=0"] = c.roster
+		run.reads["/api/v2/agents?limit=200&sort=session_id"] = c.roster
 		run.reads["/api/v2/agents/states?id=s-tester"] = `{"items":[{"session_id":"s-tester","title":"Tester of the winter timetable","state":"live","last_seen":1763467140000}]}`
 		if _, err := Answer(t.Context(), run, Request{Words: "how is the winter side of FERRY-7 going", Issue: "FERRY-7", Path: "/issues/FERRY-7", Now: noon}); err != nil {
 			t.Fatal(err)
@@ -215,14 +215,14 @@ func TestASessionsItemSaysItsStateWhatItHoldsWhatRoutesToItAndItsNewestWords(t *
 		`{"key":"FERRY-6","title":"Alert: disk usage","status":"todo","route":"session:s-oncall","created_at":"2026-11-01T09:00:00Z"},` +
 		`{"key":"FERRY-9","title":"Rotate the certificates","status":"in_progress","created_at":"2026-11-01T09:00:00Z",` +
 		`"claim":{"actor":{"kind":"session","id":"s-oncall"},"at":"2026-11-17T09:00:00Z"}}],"total":3}`
-	run.reads["/api/v2/agents?limit=200&offset=0"] = `{"items":[{"session_id":"s-oncall","title":"On-call agent of FERRY","state":"live","last_seen":1795003140000,"last_activity":"2026-11-18T11:50:00Z"}],"total":1}`
+	run.reads["/api/v2/agents?limit=200&sort=session_id"] = `{"items":[{"session_id":"s-oncall","title":"On-call agent of FERRY","state":"live","last_seen":1795003140000,"last_activity":"2026-11-18T11:50:00Z"}],"total":1}`
 	run.reads["/api/v2/issues/FERRY-2/messages?limit=50"] = `{"items":[{"id":"m1","issue_key":"FERRY-2","author":{"kind":"session","id":"s-oncall"},"body":"Rollback done at 10:05Z.","created_at":"2026-11-18T10:06:00Z"}],"total":1}`
 	run.reads["/api/v2/issues/FERRY-2/comments?limit=100"] = `{"items":[{"id":"c9","issue_key":"FERRY-2","author":{"kind":"session","id":"s-oncall"},` +
 		`"body":"Watching the queue latency alert on FERRY-2. FERRY-6 is next.","created_at":"2026-11-18T11:50:00Z"}],"total":1}`
 	ask(t, run, "what is on-call doing right now")
 	lines := strings.Split(run.inputs[0], "\n")
 	at := slices.IndexFunc(lines, func(line string) bool {
-		return strings.HasPrefix(line, "[") && strings.Contains(line, `agent session "On-call agent of FERRY" (s-oncall)`)
+		return strings.HasPrefix(line, "[") && strings.Contains(line, `] agent session "On-call agent of FERRY" (s-oncall)`)
 	})
 	if at < 0 {
 		t.Fatalf("no item gives the session:\n%.3000s", run.inputs[0])
@@ -243,7 +243,7 @@ func TestAQuestionAboutTheAgentsWorkSaysWhichSessionHoldsWhichClaimAndWhereEachR
 		`{"key":"FERRY-6","title":"Alert: disk usage","status":"todo","route":"session:s-oncall","created_at":"2026-11-01T09:00:00Z"},` +
 		`{"key":"FERRY-9","title":"Rotate the certificates","status":"in_progress","created_at":"2026-11-01T09:00:00Z",` +
 		`"claim":{"actor":{"kind":"session","id":"s-impl"},"at":"2026-11-17T09:00:00Z"}}],"total":3}`
-	run.reads["/api/v2/agents?limit=200&offset=0"] = `{"items":[` +
+	run.reads["/api/v2/agents?limit=200&sort=session_id"] = `{"items":[` +
 		`{"session_id":"s-impl","title":"Implementer of FERRY-9","state":"live","last_seen":1795003140000},` +
 		`{"session_id":"s-oncall","title":"On-call agent of FERRY","state":"live","last_seen":1795003140000}],"total":2}`
 	ask(t, run, "which agents are working now and on what")
@@ -263,6 +263,20 @@ func TestASessionTheRosterDoesNotListIsNamedByItsIDOnItsItem(t *testing.T) {
 		return strings.HasPrefix(line, "[") && strings.Contains(line, `] agent session s-x, titled "Implementer of FERRY-7" · gone, so it no longer runs · holds the claim of FERRY-7`)
 	}) {
 		t.Errorf("the session that no longer runs is not named by its id on its item:\n%.3000s", run.inputs[0])
+	}
+}
+
+func TestADraftThatNamesAGoneSessionOnlyByItsTitleIsWrittenAgainOnceWithItsID(t *testing.T) {
+	const first, second = "The Implementer of FERRY-7 no longer runs and still holds the claim of [FERRY-7](1).",
+		"The session s-x, the Implementer of FERRY-7, no longer runs and still holds the claim of [FERRY-7](1)."
+	run := rosterRun([]string{"s-001"})
+	run.written = []string{first, second}
+	run.reads["/api/v2/issues/FERRY-7"] = strings.Replace(heldIssue, `"id":"s-x"}`, `"id":"s-x","origin":{"session_title":"Implementer of FERRY-7"}}`, 1)
+	run.reads[claimantStates] = `{"items":[],"total":0,"limit":100,"offset":0}`
+	run.reads[claimantReach] = reachedIssue("s-x", "gone")
+	outcome := ask(t, run, "what happened to the agent on FERRY-7")
+	if len(run.inputs) != 2 || !strings.Contains(run.inputs[1], "s-x") || !strings.Contains(outcome.Answer, "The session s-x, the [Implementer of FERRY-7](") {
+		t.Errorf("the draft that names the gone session s-x only by its title is answered after %d drafts as %q", len(run.inputs), outcome.Answer)
 	}
 }
 

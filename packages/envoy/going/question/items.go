@@ -239,17 +239,17 @@ func statusWords(status string) string {
 	return status
 }
 
-func (c commentRead) whole(issue string, now time.Time) string {
-	return fmt.Sprintf("comment on %s by %s at %s:\n%s\n", issue, c.Author.named(), when(c.CreatedAt, now), c.Body)
+func (c commentRead) whole(issue, by string, now time.Time) string {
+	return fmt.Sprintf("comment on %s by %s at %s:\n%s\n", issue, by, when(c.CreatedAt, now), c.Body)
 }
 
-func (m messageRead) whole(issue string, now time.Time) string {
-	return fmt.Sprintf("message on %s from %s at %s:\n%s\n", issue, m.Author.named(), when(m.CreatedAt, now), m.Body)
+func (m messageRead) whole(issue, by string, now time.Time) string {
+	return fmt.Sprintf("message on %s from %s at %s:\n%s\n", issue, by, when(m.CreatedAt, now), m.Body)
 }
 
-func (k askRead) whole(issue string, now time.Time) string {
+func (k askRead) whole(issue, by string, now time.Time) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "ask on %s by %s at %s, %s", issue, k.Author.named(), when(k.CreatedAt, now), k.State)
+	fmt.Fprintf(&b, "ask on %s by %s at %s, %s", issue, by, when(k.CreatedAt, now), k.State)
 	if k.WaitingOnPerson != nil && k.State == "open" {
 		fmt.Fprintf(&b, ", waiting on %s", *k.WaitingOnPerson)
 	}

@@ -39,8 +39,10 @@ import (
 // this one makes as a person asks for it ("PATCH /issues/{key}"), so the bar offers that one alone,
 // and this one where the catalogue holds no such write; Beyond, beside Same, names the body members
 // that only this write carries ("include_children"), so the bar offers it too, for a change that
-// asks for one of them; and Edits says the write changes a document's text by a batch the bar
-// builds from a person's words.
+// asks for one of them; Edits says the write changes a document's text by a batch the bar
+// builds from a person's words; Evented says each change the write makes appends an event, so
+// a write that answers 2xx and names no event in its write_recipients changed nothing; and Copied
+// names the body members a write takes from the record its path names.
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -66,7 +68,29 @@ type Declared struct {
 	Same          string
 	Beyond        []string
 	Edits         Edits
+	Evented       bool
+	Copied        Copied
 }
+
+// Copied is how a write fills body members from the record its path names, which the bar reads as
+// the person once it has chosen the path. Read is the method and pattern of that read
+// ("GET /asks/{id}"). Members maps a body member to the member of the record whose value it takes,
+// a dotted path for a nested one ("answer.at"); the write sends null where the record holds none.
+// Options names the body member that holds the person's choice among the record's own options, and
+// Labels the dotted path of the labels of those options in the record ("options.label"): the bar
+// asks which of them the person's words choose, and the write sends the one chosen as a list of
+// one. Rest names the body member that holds the person's words beyond the option they choose, or
+// all of their words where they choose none. A member the write's body does not hold is not filled.
+type Copied struct {
+	Read    string
+	Members map[string]string
+	Options string
+	Labels  string
+	Rest    string
+}
+
+// Made says whether the declaration states such a read at all.
+func (c Copied) Made() bool { return c.Read != "" }
 
 // Choice is the values one body member takes where its schema lists none. Values holds each with
 // the words a row shows for it ("steer": "now"), and Default the value a write carries where the
@@ -214,8 +238,9 @@ type Parameter struct {
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
 // Records, Prefix, Fills, Choices, People, Label, Of, Noun, Row, Heading, Count, Words, Example,
-// Same, Beyond and Edits are as the route declares them, Records naming each read and Same a write by the name of
-// its operation in the catalogue, and Of a served pattern; Needs holds the arm's.
+// Same, Beyond, Edits, Evented and Copied are as the route declares them, Records naming each
+// read, Copied its read and Same a write by the name of its operation in the catalogue, and Of a
+// served pattern; Needs holds the arm's.
 type Operation struct {
 	Name          string
 	Method        string
@@ -251,6 +276,8 @@ type Operation struct {
 	Same          string
 	Beyond        []string
 	Edits         Edits
+	Evented       bool
+	Copied        Copied
 }
 
 // Waits is why a write of the operation waits for the person when the run is in Auto-review, or ""
@@ -288,8 +315,9 @@ type Catalogue struct {
 }
 
 // New orders the operations by name and holds them in one catalogue. It refuses two operations of
-// one name, an operation whose method or pattern is empty, and a member of Records that names no
-// read of the catalogue.
+// one name, an operation whose method or pattern is empty, a member of Records that names no
+// read of the catalogue, and a Copied whose read is no read of the catalogue that the write's own
+// path names.
 func New(operations []Operation, left []LeftOut, definitions map[string]json.RawMessage) (Catalogue, error) {
 	held := make([]Operation, len(operations))
 	copy(held, operations)
@@ -336,6 +364,9 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return Catalogue{}, fmt.Errorf("%s gives a member a default that is not one of its values, or values with no words: %v", operation.Name, operation.Choices)
 		case len(operation.Beyond) != 0 && operation.Same == "":
 			return Catalogue{}, fmt.Errorf("%s names the members %v that only it carries, and no write that makes its other changes", operation.Name, operation.Beyond)
+		case !operation.Copied.Made() && (len(operation.Copied.Members) != 0 || operation.Copied.Options != "" || operation.Copied.Rest != ""),
+			(operation.Copied.Options == "") != (operation.Copied.Labels == ""):
+			return Catalogue{}, fmt.Errorf("%s copies members from a record with no read of it, or names options without their labels: %+v", operation.Name, operation.Copied)
 		}
 		if taken, clash := index[operation.Name]; clash {
 			return Catalogue{}, fmt.Errorf("two operations are named %q: %s %s and %s %s", operation.Name,
@@ -354,11 +385,30 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 					operation.Name, member, read)
 			}
 		}
+		if read := operation.Copied.Read; read != "" {
+			at, named := index[read]
+			if !named || held[at].Method != http.MethodGet || slices.ContainsFunc(placeholders(held[at].Pattern), func(name string) bool {
+				return !slices.Contains(placeholders(operation.Pattern), name)
+			}) {
+				return Catalogue{}, fmt.Errorf("%s copies members from the record %s reads, and the catalogue holds no such read of a record its path names",
+					operation.Name, read)
+			}
+		}
 	}
 	kept := make([]LeftOut, len(left))
 	copy(kept, left)
 	slices.SortFunc(kept, func(a, b LeftOut) int { return strings.Compare(a.Name, b.Name) })
 	return Catalogue{operations: held, definitions: definitions, left: kept, index: index}, nil
+}
+
+func placeholders(pattern string) []string {
+	var names []string
+	for _, segment := range strings.Split(pattern, "/") {
+		if name, held := strings.CutPrefix(segment, "{"); held {
+			names = append(names, strings.TrimSuffix(name, "}"))
+		}
+	}
+	return names
 }
 
 // Operations is every operation the catalogue offers, ordered by name.

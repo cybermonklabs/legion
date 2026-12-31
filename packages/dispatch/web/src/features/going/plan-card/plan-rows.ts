@@ -20,7 +20,9 @@ import type { ChangePlan, PlanRow, PlanValue } from "./run-api";
 
 export type { RowEdits } from "./plan-edits";
 
-export type Part =
+export type PartMark = "added" | "removed";
+
+export type Part = (
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "none"; readonly text: string }
   | { readonly kind: "label"; readonly name: string }
@@ -31,7 +33,8 @@ export type Part =
       readonly key: string | undefined;
       readonly row: number;
       readonly title: string;
-    };
+    }
+) & { readonly mark?: PartMark };
 
 export interface ValueChange {
   readonly after: readonly Part[];
@@ -221,6 +224,64 @@ export function planCount(rows: readonly PlanRow[]): string {
     : `${changes} on ${plural(new Set(targets).size, "issue")}`;
 }
 
+const NO_ITEMS: Part = { kind: "none", text: NO_VALUE_WORD };
+
+const MESSAGE_PATH = /\/(?:messages|broadcasts)$/u;
+
+function isMessage(row: PlanRow): boolean {
+  if (row.class === "send") return true;
+  const { method, path } = valuesOf(row.arguments);
+  return (
+    row.class === "call" && method === "POST" && typeof path === "string" && MESSAGE_PATH.test(path)
+  );
+}
+
+function isMove(row: PlanRow): boolean {
+  return row.class === "field" && row.fields?.length === 1 && row.fields[0] === "parent";
+}
+
+function changedPart(rows: readonly PlanRow[], filed: boolean): string {
+  const verb = rows.every(isMove) ? "move" : "change";
+  const targets = rows.map((row) => row.issue ?? row.item);
+  const keys = new Set(targets);
+  if (!targets.every((target) => target !== undefined && ISSUE_KEY.test(target))) {
+    return `make ${plural(rows.length, "change")}`;
+  }
+  const [only] = keys;
+  if (keys.size === 1 && only !== undefined) return `${verb} ${only}`;
+  return filed ? `${verb} ${keys.size}` : `${verb} ${plural(keys.size, "issue")}`;
+}
+
+export function planTitle(rows: readonly PlanRow[]): string {
+  const filed = rows.filter((row) => row.class === "create_plain").length;
+  const sent = rows.filter(isMessage).length;
+  const changed = rows.filter((row) => row.class !== "create_plain" && !isMessage(row));
+  const parts = [
+    ...(filed === 0 ? [] : [`file ${plural(filed, "issue")}`]),
+    ...(changed.length === 0 ? [] : [changedPart(changed, filed > 0)]),
+    ...(sent === 0 ? [] : [`send ${plural(sent, "message")}`]),
+  ];
+  const last = parts.pop();
+  if (last === undefined) return "Plan";
+  const said = parts.length === 0 ? last : `${parts.join(", ")} and ${last}`;
+  return `${said.charAt(0).toUpperCase()}${said.slice(1)}`;
+}
+
+const LEAD_SENTENCES = 3;
+
+export function specLead(spec: string): string {
+  const prose = spec
+    .split(/\n\s*\n/u)
+    .map((paragraph) => paragraph.trim())
+    .filter((paragraph) => paragraph !== "" && !/^(?:#|[-*+] |\d+\. |>|```)/u.test(paragraph))
+    .join(" ")
+    .replace(/\s+/gu, " ");
+  return prose
+    .split(/(?<=[.!?])\s+/u)
+    .slice(0, LEAD_SENTENCES)
+    .join(" ");
+}
+
 function inheritedLevel(
   before: Values
 ): { readonly from: string; readonly level: 0 | 1 | 2 | 3 } | undefined {
@@ -344,15 +405,18 @@ class RowReader {
     if (LIST_FIELDS[field] !== undefined && listed(field, before, after)) {
       const was = words(before?.[field]);
       const now = words(after[field]);
+      if (before === null) {
+        return { after: this.listParts(field, now), before: [], field, label };
+      }
+      const side = (items: readonly string[], other: readonly string[], mark: PartMark) =>
+        items.length === 0
+          ? [NO_ITEMS]
+          : this.listParts(field, items).map((part, at) =>
+              other.includes(items[at] ?? "") ? part : { ...part, mark }
+            );
       return {
-        after: this.listParts(
-          field,
-          now.filter((item) => !was.includes(item))
-        ),
-        before: this.listParts(
-          field,
-          was.filter((item) => !now.includes(item))
-        ),
+        after: side(now, was, "added"),
+        before: side(was, now, "removed"),
         field,
         label,
       };
@@ -449,9 +513,15 @@ class RowReader {
   }
 }
 
+function markedCount(parts: readonly Part[], mark: PartMark): number {
+  return parts.filter((part) => part.mark === mark).length;
+}
+
 function fieldVerb(change: ValueChange): string {
-  const adds = change.after.length > 0;
-  const removes = change.before.length > 0;
+  const marks = markedCount(change.after, "added") + markedCount(change.before, "removed") > 0;
+  const removed = marks ? markedCount(change.before, "removed") : change.before.length;
+  const adds = marks ? markedCount(change.after, "added") > 0 : change.after.length > 0;
+  const removes = removed > 0;
   const cleared = change.after[0]?.kind === "none";
   switch (change.field) {
     case "parent":
@@ -465,7 +535,7 @@ function fieldVerb(change: ValueChange): string {
     case "labels":
       if (adds && removes) return "Change the labels of";
       if (adds) return "Label";
-      return change.before.length > 1 ? "Remove labels from" : "Remove a label from";
+      return removed > 1 ? "Remove labels from" : "Remove a label from";
     case "blocked_by":
       if (adds && removes) return "Change what blocks";
       return adds ? "Block" : "Unblock";
@@ -741,7 +811,8 @@ function classView(
       const parent = typeof after.parent === "string" ? [reader.issue(after.parent)] : [];
       const under = parent.length === 0 ? [] : [text(`in ${row.item}, under`), ...parent];
       const where = under.length === 0 ? [text(`in ${row.item}`)] : under;
-      const made = { ...base, chips, spec: textOf(after.spec) };
+      const typed = edits[row.row]?.spec;
+      const made = { ...base, chips, spec: typeof typed === "string" ? typed : textOf(after.spec) };
       if (row.created === undefined && row.state === "waiting") {
         return {
           ...made,

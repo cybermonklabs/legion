@@ -39,7 +39,7 @@ type CommentInput struct {
 	ReplyToBlock *string            `json:"reply_to_block"`
 	Quote        *string            `json:"quote"`
 	Occurrence   *int               `json:"occurrence"`
-	AskID        *string            `json:"ask_id"`
+	AskID        *string            `json:"ask_id" description:"The id of an ask of the issue that the comment replies to, in that ask's own thread. The reply does not answer the ask, which stays open."`
 	Mentions     []struct {
 		Target string `json:"target" required:"true"`
 	} `json:"mentions"`

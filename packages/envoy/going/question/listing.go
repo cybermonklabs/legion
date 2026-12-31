@@ -270,10 +270,10 @@ func (a *answer) list(ctx context.Context, targets []string) error {
 			return err
 		}
 	}
-	if parent == "" {
+	l.steps, l.rows, l.source = source.steps, source.rows, source
+	if parent == "" && !l.countsEachStatus() {
 		a.sayPart(source)
 	}
-	l.steps, l.rows, l.source = source.steps, source.rows, source
 	return a.show(ctx, l)
 }
 
@@ -584,7 +584,8 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	group, within := groupings[l.group], ""
 	groups, unheld := l.chain.Run(l.rows)
 	// No row holds the group's field where nobody holds a claim, so all the rows are one group.
-	if one := unheld != nil || len(groups) == 1; grouped && (unheld != nil || l.shape != shapeChart && (itemsAsked || one)) {
+	byStatus := l.countsEachStatus()
+	if one := unheld != nil || len(groups) == 1; grouped && !byStatus && (unheld != nil || l.shape != shapeChart && (itemsAsked || one)) {
 		grouped, l.chain = false, l.filters()
 		if !one {
 			within = group.field
@@ -623,6 +624,8 @@ func (a *answer) show(ctx context.Context, l listing) error {
 	}
 	a.citeRows(matched, l.asks)
 	switch {
+	case byStatus:
+		return a.drawEachStatus(ctx, l)
 	case grouped && len(groups) == 0:
 		return nil
 	case grouped:
@@ -725,6 +728,10 @@ func (a *answer) countFact(ctx context.Context, l listing, rows []map[string]any
 			a.keepCount(l.described[0], 0)
 			a.facts = append(a.facts, fmt.Sprintf("Number of %s: 0.", l.described[0]))
 			return nil
+		case counted && l.countsEachStatus():
+			a.keepCount(l.described[0], total)
+			a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d. This number is the server's count.", l.described[0], total))
+			return nil
 		case counted:
 			a.keepCount(l.described[0], total)
 			a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d. This number is the server's count. The items and any block below are the %d rows Dispatch read, not all of them.",
@@ -781,6 +788,72 @@ func (a *answer) openCount(ctx context.Context, l listing) error {
 		a.facts = append(a.facts, fmt.Sprintf("Dispatch could not count the %s. Say so, and give no number for them.", of))
 	}
 	return nil
+}
+
+// countsEachStatus says that the listing shows its issues by status, and Dispatch read only some of
+// them, so that one count of the server for each status gives the block its rows.
+func (l listing) countsEachStatus() bool {
+	return l.group == "status" && l.countable && !l.asks && !l.source.whole && len(l.source.steps) > 0 && (!l.items || l.shape == shapeChart)
+}
+
+// drawEachStatus draws the listing's issues by status from one count read of the server for each status.
+func (a *answer) drawEachStatus(ctx context.Context, l listing) error {
+	var refs []going.StepRef
+	counted := 0
+	for _, status := range statuses {
+		values := url.Values{}
+		for key, held := range l.query {
+			values[key] = slices.Clone(held)
+		}
+		values.Set("status", status)
+		total, held, err := a.count(ctx, "/api/v2/issues", "Count the "+l.described[0]+" in status "+statusWords(status), values)
+		switch {
+		case err != nil:
+			return err
+		case !held:
+			a.facts = append(a.facts, fmt.Sprintf("Dispatch could not count the %s in status %s, so it shows no count of them by status. Say so.", l.described[0], statusWords(status)))
+			return nil
+		case total > 0:
+			counted += total
+			refs = append(refs, going.StepRef{Step: a.made["/api/v2/issues?"+values.Encode()].Step, Call: 1, Total: countColumn, With: map[string]string{"status": status}})
+		}
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	block := going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: refs, Chain: going.Chain{{Op: going.TransformSort, Field: countColumn, Order: "desc"}},
+		Columns: []string{"status", countColumn}}
+	if l.shape == shapeChart && len(refs) > 1 {
+		block.Kind, block.Columns, block.X, block.Y = going.BlockChart, nil, "status", countColumn
+	}
+	drawn := len(a.blocks)
+	if err := a.draw(ctx, block, len(refs)); err != nil || len(a.blocks) == drawn {
+		return err
+	}
+	fact := fmt.Sprintf("The %s counts %d %s by status, the server's count of each status.", blockWords(block.Kind), counted, l.described[0])
+	if whole, held := a.countedTotal(l.query); held && whole > counted {
+		fact += fmt.Sprintf(" The server counts %d of them in all, so %d are in a status Dispatch did not count: say so.", whole, whole-counted)
+	}
+	a.facts = append(a.facts, fact)
+	return nil
+}
+
+// countedTotal is the total of the count read of the query that the answer made, if it made one.
+func (a *answer) countedTotal(query url.Values) (int, bool) {
+	values := url.Values{}
+	for key, held := range query {
+		values[key] = slices.Clone(held)
+	}
+	values.Set("limit", "1")
+	values.Set("offset", "0")
+	var body struct {
+		Total *int `json:"total"`
+	}
+	read, made := a.made["/api/v2/issues?"+values.Encode()]
+	if !made || decode(read.Body, &body) != nil || body.Total == nil {
+		return 0, false
+	}
+	return *body.Total, true
 }
 
 // otherIssues are the issues of a whole read that the question's filters left out, each with its
@@ -870,6 +943,15 @@ func (a *answer) sessionTitle(session string) string {
 	return "the agent session " + session
 }
 
+// authorNamed names the author of a comment, a message or an ask; a session by its title too where
+// the answer knows it, so that its words are said to be the words of the session the answer names.
+func (a *answer) authorNamed(author actorRead) string {
+	if author.Kind == "session" && (author.Origin == nil || author.Origin.SessionTitle == "") {
+		return a.sessionNamed(author.ID)
+	}
+	return author.named()
+}
+
 func (a *answer) sessionNamed(session string) string {
 	if title := a.sessionTitle(session); title != "the agent session "+session {
 		return fmt.Sprintf("the agent session %q (%s)", title, session)
@@ -910,7 +992,7 @@ func (a *answer) citeRows(rows []map[string]any, asks bool) {
 			var ask askRead
 			if remarshal(row, &ask) == nil && ask.IssueKey != nil {
 				a.cite(Item{Kind: "ask", ID: ask.ID, Title: "an ask on " + *ask.IssueKey, Href: "dispatch://" + *ask.IssueKey + "/ask/" + ask.ID},
-					cut(ask.whole(*ask.IssueKey, a.request.Now), itemChars))
+					cut(ask.whole(*ask.IssueKey, a.authorNamed(ask.Author), a.request.Now), itemChars))
 			}
 			continue
 		}

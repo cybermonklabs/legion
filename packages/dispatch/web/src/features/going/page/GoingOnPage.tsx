@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -12,15 +12,17 @@ import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
-import { askOpenRun } from "../open-ask";
+import { askOpenRun, runGoingOn } from "../open-ask";
 import { usePanelCovers } from "../panel/panel-covers";
 import { panelRun, panelState, subscribePanel } from "../panel/panel-store";
 import { choicesFit, type Ticks } from "../plan-card/plan-review";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
-import { runEnded } from "../plan-card/run-api";
+import { readChangeRun, runEnded } from "../plan-card/run-api";
+import { RUN_READS } from "../plan-card/run-reads";
 import {
   endSeen,
   forgetRun,
+  type KeptRun,
   keptChoices,
   keptRuns,
   subscribeKeptRuns,
@@ -41,6 +43,63 @@ type DrewHere = { readonly named: string; readonly path: string } | undefined;
 function ticksOf(id: string | undefined, plan: ChangePlan | undefined): Ticks {
   const kept = keptChoices(id);
   return kept !== undefined && plan !== undefined && choicesFit(kept, plan) ? kept.ticks : NO_TICKS;
+}
+
+const URGENCY: Readonly<Record<ChipKind, number>> = {
+  approval: 0,
+  done: 3,
+  failed: 1,
+  stopped: 4,
+  working: 2,
+};
+
+const OTHERS_READ_MS = 5_000;
+
+const NO_KEPT: readonly KeptRun[] = [];
+
+type AtSide = ReturnType<typeof panelRun>;
+
+function shownAtSide(id: string, atSide: AtSide): boolean {
+  return atSide !== undefined && (atSide.id === id || atSide.earlier.includes(id));
+}
+
+// The person's conversations that the panel does not show, each with its chip's kind once read; the
+// most urgent first, and the newest first among those as urgent.
+function useRanked(
+  mine: readonly KeptRun[],
+  atSide: AtSide
+): { readonly first: string | undefined; readonly more: number } {
+  const free = mine.filter((one) => !shownAtSide(one.id, atSide));
+  const seen = useSyncExternalStore(subscribeKeptRuns, () =>
+    free.map((one) => (endSeen(one.id) ? "1" : "0")).join("")
+  );
+  const reads = useQueries({
+    queries: free.map((one) => ({
+      enabled: free.length > 1,
+      gcTime: 0,
+      queryFn: ({ signal }: { readonly signal: AbortSignal }) => readChangeRun(one.id, signal),
+      queryKey: [RUN_READS, one.id],
+      refetchInterval: (query: { readonly state: { readonly data: ChangeRun | undefined } }) =>
+        query.state.data === undefined || runEnded(query.state.data.state) ? false : OTHERS_READ_MS,
+      retry: false,
+    })),
+  });
+  const kinds = free.map((one, at) => ({
+    id: one.id,
+    kind: seen[at] === "1" ? undefined : chipKind(reads[at]?.data),
+  }));
+  const shown = kinds.filter((one) => one.kind !== undefined);
+  const first = shown.reduce<(typeof shown)[number] | undefined>(
+    (best, one) =>
+      best?.kind === undefined || (one.kind !== undefined && URGENCY[one.kind] < URGENCY[best.kind])
+        ? one
+        : best,
+    undefined
+  );
+  return {
+    first: first?.id ?? mine[0]?.id,
+    more: first === undefined ? 0 : shown.length - 1,
+  };
 }
 
 function titleOf(run: ChangeRun | undefined, typed: string): string {
@@ -113,13 +172,16 @@ function RunOnPage({
 }): ReactNode {
   const login = useQuery(whoAmIQuery()).data?.login;
   const kept = useSyncExternalStore(subscribeKeptRuns, keptRuns);
-  const mine = login === undefined ? undefined : kept.find((run) => run.login === login);
-  const id = mine?.id;
   const atSide = useSyncExternalStore(subscribePanel, panelRun);
+  const ranked = useRanked(
+    login === undefined ? NO_KEPT : kept.filter((run) => run.login === login),
+    atSide
+  );
+  const mine = kept.find((run) => run.id === ranked.first);
+  const id = mine?.id;
   const covered = usePanelCovers();
-  const hidden =
-    barOpen ||
-    (id !== undefined && atSide !== undefined && (atSide.id === id || atSide.earlier.includes(id)));
+  const atPanel = id !== undefined && shownAtSide(id, atSide);
+  const hidden = barOpen || atPanel;
   const live = useRun(hidden ? undefined : id, login);
   const read = useRunRead(hidden ? id : undefined);
   const run = live.run ?? read.run;
@@ -129,6 +191,11 @@ function RunOnPage({
   const panelOpen = useSyncExternalStore(subscribePanel, () => panelState().open);
   const kindNow = run === undefined || seen ? undefined : chipKind(run);
   const notice = useEndNotice(id, kindNow, hidden || barOpen || panelOpen);
+  const goesOn = !atPanel && (kindNow === "working" || kindNow === "approval") ? id : undefined;
+  useEffect(() => {
+    runGoingOn(goesOn);
+    return () => runGoingOn(undefined);
+  }, [goesOn]);
   const ticks = ticksOf(id, plan);
   useEffect(() => {
     setPagePlan(id === undefined || plan === undefined ? undefined : { plan, runId: id, ticks });
@@ -178,6 +245,7 @@ function RunOnPage({
   const shown = (
     <RunChip
       kind={kind}
+      more={ranked.more}
       notice={notice.shown ? NOTICE_WORDS[kind] : undefined}
       onDismiss={runEnded(run.state) ? () => forgetRun(id) : undefined}
       onHold={notice.hold}

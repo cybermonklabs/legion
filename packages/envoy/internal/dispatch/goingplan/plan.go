@@ -54,8 +54,9 @@ type Observation struct {
 }
 
 // Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
-// key of the issue a done row filed, and Reason says in words why a row failed or was skipped;
-// only a read of the plan fills them, from what the rows' landings recorded.
+// key of the issue a done row filed, Reason says in words why a row failed or was skipped, and
+// Unchanged says a done row's write found its change already made and changed nothing; only a
+// read of the plan fills them, from what the rows' landings recorded.
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
@@ -65,6 +66,7 @@ type Row struct {
 	Needs     []int                 `json:"needs"`
 	Created   string                `json:"created,omitempty"`
 	Reason    string                `json:"reason,omitempty"`
+	Unchanged bool                  `json:"unchanged,omitempty"`
 	Review    *RowReview            `json:"review,omitempty"`
 	Observation
 }
