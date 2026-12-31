@@ -516,8 +516,8 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 
 	const parkSeq = 3
 	applyMirrored(t, pool, admission, "child-backlog", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
-		Seq: parkSeq, StatusMoveSeq: parkSeq, Type: "issue.updated", Status: "backlog",
-		Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person"}, admission.engine)
+		Seq: parkSeq, Type: "issue.updated", Status: "backlog", Title: spChild, Parent: spParent,
+		Rank: spChild, PersonActor: "a-person", StatusChanged: true}, admission.engine)
 	if got := issue(t, pool, spChild); got.StoppedBy != spChild || got.StopSeq != parkSeq || got.Phase != phase.Done || got.Generation != closed.Generation {
 		t.Fatalf("the child after the witnessed park = phase %s at generation %d, stopped by %q at %d; want the closed generation stopped by itself at %d",
 			got.Phase, got.Generation, got.StoppedBy, got.StopSeq, parkSeq)
@@ -528,8 +528,11 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 
 	assertNoStartWhileStopped()
 
-	apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
-		Seq: 4, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild}, admission.engine)
+	unproved := intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
+		Seq: 4, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild}
+	if _, err := applyRankedFact(t, t.Context(), pool, "dispatch", "child-reopened", unproved, spStopCustody{}, admission.engine, admission); err != nil {
+		t.Fatalf("apply the child's unproved Todo: %v", err)
+	}
 	if got := issue(t, pool, spChild); got.StoppedBy != spChild || got.Phase != phase.Done || got.Generation != closed.Generation {
 		t.Fatalf("the child after an unattributed todo = phase %s at generation %d, stopped by %q; want the stopped generation kept",
 			got.Phase, got.Generation, got.StoppedBy)
@@ -537,8 +540,12 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 	assertNoStartWhileStopped()
 	applyMirrored(t, pool, admission, "child-backlog-again", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
 		Seq: 5, Type: "issue.updated", Status: "backlog", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person", StatusChanged: true}, admission.engine)
-	applyMirrored(t, pool, admission, "child-person-todo", intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
-		Seq: 6, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person", StatusChanged: true}, admission.engine)
+	proved := intake.DispatchIssue{Key: spChild, ResolvedRepo: "acme/widgets",
+		Seq: 6, Type: "issue.updated", Status: "todo", Title: spChild, Parent: spParent, Rank: spChild, PersonActor: "a-person", StatusChanged: true}
+	mirror := blockers.NewMirror(record.NewStore(), testProject)
+	if _, err := applyRankedFact(t, t.Context(), pool, "dispatch", "child-person-todo", proved, spStopCustody{}, mirror, admission.engine, admission); err != nil {
+		t.Fatalf("apply the child's authorized Todo: %v", err)
+	}
 
 	if got := issue(t, pool, spChild); got.Tree != spParent || got.Generation != closed.Generation+1 ||
 		got.Phase != phase.Admitted || got.Status != "todo" || !record.InWorkflow(got) {
@@ -550,6 +557,27 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 		t.Fatalf("the parent after its child reopened = phase %s, held start %+v; want awaiting_children holding implementing for %s (todo)",
 			got.Phase, got.ChildrenWait, spChild)
 	}
+}
+
+// spStopCustody applies the issue worker's release of a child's recorded stop
+// before the mirror and workflow read the same event.
+type spStopCustody struct{}
+
+func (spStopCustody) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	move, ok := fact.(intake.DispatchIssue)
+	if !ok {
+		return intake.Result{}, nil
+	}
+	records := record.NewStore()
+	child, err := records.Issue(ctx, tx, move.Key)
+	if err != nil || child == nil {
+		return intake.Result{}, err
+	}
+	if !workflow.TodoMoveClearsStop(*child, move) || !child.TodoClearsHold(move.Seq) {
+		return intake.Result{}, nil
+	}
+	_, err = records.ResumeStopped(ctx, tx, move.Key)
+	return intake.Result{}, err
 }
 
 func TestAParentWhosePullRequestMergedGoesBackToTheStartItHeld(t *testing.T) {
