@@ -40,6 +40,7 @@ production() {
     [ -n "${!name:-}" ] || refuse "set $name for production mode"
   done
   [ -z "${REVOCATION_CHECK_CONTROL:-}" ] || refuse "production mode takes no negative control"
+  [ -z "${REVOCATION_CHECK_SCALAR_SECONDS:-}" ] || refuse "REVOCATION_CHECK_SCALAR_SECONDS is an input of tenfold mode alone"
   [ -n "${REVOCATION_CHECK_SUMMARY:-}" ] || refuse "set REVOCATION_CHECK_SUMMARY"
   [ ! -s "$REVOCATION_CHECK_SUMMARY" ] || refuse "REVOCATION_CHECK_SUMMARY already holds rows"
   [ -n "${TMPDIR:-}" ] && [ -d "$TMPDIR" ] || refuse "set TMPDIR to a directory for the build"
@@ -104,6 +105,9 @@ if [ -n "$CONTROL" ] && [[ " $CONTROLS " != *" $CONTROL "* ]]; then
 fi
 RUN_SECONDS="${REVOCATION_CHECK_RUN_SECONDS:-$RUN_DEFAULT}"
 [[ "$RUN_SECONDS" =~ ^[1-9][0-9]*$ ]] || refuse "REVOCATION_CHECK_RUN_SECONDS must be a whole number of seconds, not '$RUN_SECONDS'"
+SCALAR_SECONDS="${REVOCATION_CHECK_SCALAR_SECONDS:-}"
+[ -z "$SCALAR_SECONDS" ] || [ "$MODE" = tenfold ] || refuse "REVOCATION_CHECK_SCALAR_SECONDS is an input of tenfold mode alone"
+[[ "$SCALAR_SECONDS" =~ ^[68]?$ ]] || refuse "REVOCATION_CHECK_SCALAR_SECONDS must be 8 or 6, not '$SCALAR_SECONDS'"
 NEEDS_BASELINE=false
 if [ "$MODE" = tokens ] || [ "$CONTROL" = baseline ]; then
   NEEDS_BASELINE=true
@@ -510,6 +514,7 @@ probe_args=("$MODE" --dir "$PROBE_DIR" --summary "$SUMMARY" --head "$CIPHER_COMM
 [ -z "$CONTROL" ] || probe_args+=(--control "$CONTROL")
 [ "$NEEDS_BASELINE" = false ] || probe_args+=(--baseline "$CIPHER_BASELINE_COMMIT")
 [ "$MODE" != airlock ] || probe_args+=(--watch-interval "$WATCH_INTERVAL")
+[ -z "$SCALAR_SECONDS" ] || probe_args+=(--scalar-cycle "${SCALAR_SECONDS}s")
 if [ "$MODE" = tokens ]; then
   probe_args+=(--cipher-binary "$CANDIDATE_ROLE_BINARY" --candidate-holder "$BIN/candidate-holder" --baseline-holder "$BIN/baseline-holder")
 fi

@@ -25,6 +25,7 @@ func HoldListedProject(ctx context.Context, viewer model.Viewer, listed string) 
 // RestrictedMember reports whether login is a restricted member, for the router's routes beside
 // the table, which resolve no viewer of the table's: the GitHub proxy refuses such a member.
 func RestrictedMember(ctx context.Context, database *store.Store, login string) (bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	kind, err := access.MemberKind(ctx, database.Pool, login)
 	return kind == model.MemberRestricted, err
 }

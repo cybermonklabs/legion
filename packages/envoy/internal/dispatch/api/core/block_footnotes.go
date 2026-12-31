@@ -110,7 +110,7 @@ func (d *FootnoteDocuments) WarnUnread(route string) {
 		"footnote_documents_max", FootnoteDocumentsMax)
 }
 
-func CalledFootnotes[K comparable](ctx context.Context, s *Server, keys []K, texts map[K]DrawnText, version int, budget *FootnoteDocuments) (called map[K]BlockTreeSource, placed map[K]string) {
+func CalledFootnotes[K comparable](ctx context.Context, s *Server, keys []K, texts map[K]DrawnText, version int, budget *FootnoteDocuments) (called map[K]BlockTreeSource, placed map[K]string, err error) {
 	var order []string
 	calling := map[string]map[K]DrawnText{}
 	ranged := map[string][]K{}
@@ -133,7 +133,7 @@ func CalledFootnotes[K comparable](ctx context.Context, s *Server, keys []K, tex
 		}
 	}
 	if len(order) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	called, placed = map[K]BlockTreeSource{}, map[K]string{}
 	for _, artifactID := range order {
@@ -150,6 +150,9 @@ func CalledFootnotes[K comparable](ctx context.Context, s *Server, keys []K, tex
 		}
 		budget.read++
 		stored, err := s.DocumentVersionAt(ctx, artifactID, version)
+		if errors.Is(err, docs.ErrSchemaChangedDuringRead) {
+			return nil, nil, err
+		}
 		if err != nil {
 			slog.Warn("dispatch: read a document's footnote definitions and nested blocks for its blocks' trees", "artifact", artifactID, "error", docs.LoggedError(err))
 			continue
@@ -159,7 +162,10 @@ func CalledFootnotes[K comparable](ctx context.Context, s *Server, keys []K, tex
 			continue
 		}
 		markdown := stored.Text
-		parse := footnoteParseOf(markdown, artifactID, version != 0 || len(ranged[artifactID]) > 0)
+		parse, err := footnoteParseOf(markdown, artifactID, version != 0 || len(ranged[artifactID]) > 0)
+		if err != nil {
+			return nil, nil, err
+		}
 		if wanted := calling[artifactID]; len(wanted) > 0 {
 			maps.Copy(called, footnotesCalledIn(parse, wanted))
 		}
@@ -169,7 +175,7 @@ func CalledFootnotes[K comparable](ctx context.Context, s *Server, keys []K, tex
 			}
 		}
 	}
-	return called, placed
+	return called, placed, nil
 }
 
 func (s *Server) DocumentVersionAt(ctx context.Context, artifactID string, version int) (versions.Stored, error) {
@@ -226,8 +232,18 @@ type footnoteParse struct {
 	Nested  [][2]int            `json:"nested,omitempty"`
 }
 
-func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
-	sum, schema := pmdoc.TextSum(markdown), pmdoc.SchemaVersion()
+func footnoteParseOf(markdown, artifactID string, ranged bool) (footnoteParse, error) {
+	parse, _, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (footnoteParse, error) {
+		return footnoteParseUnder(markdown, artifactID, ranged, schema), nil
+	})
+	if errors.Is(err, pmdoc.ErrSchemaChangedTwice) {
+		return footnoteParse{}, docs.ErrSchemaChangedDuringRead
+	}
+	return parse, err
+}
+
+func footnoteParseUnder(markdown, artifactID string, ranged bool, schema pmdoc.Schema) footnoteParse {
+	sum := pmdoc.TextSum(markdown)
 	held, ok := footnoteParses.Get(footnoteParseKey{sum: sum, schema: schema, ranged: true})
 	if !ok && !ranged {
 		held, ok = footnoteParses.Get(footnoteParseKey{sum: sum, schema: schema})
@@ -257,8 +273,10 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 			parse.Nested = nestedBlocks(markdown, tree)
 		}
 	}
-	encoded, _ := json.Marshal(parse)
-	footnoteParses.PutSize(footnoteParseKey{sum: sum, schema: schema, ranged: ranged || !parse.Read}, encoded, int64(len(encoded))+footnoteParseEntryBytes)
+	if pmdoc.ServedSchema() == schema {
+		encoded, _ := json.Marshal(parse)
+		footnoteParses.PutSize(footnoteParseKey{sum: sum, schema: schema, ranged: ranged || !parse.Read}, encoded, int64(len(encoded))+footnoteParseEntryBytes)
+	}
 	return parse
 }
 
@@ -282,7 +300,7 @@ const footnoteParsesBytes = 1 << 20
 
 type footnoteParseKey struct {
 	sum    [32]byte
-	schema int
+	schema pmdoc.Schema
 	ranged bool
 }
 

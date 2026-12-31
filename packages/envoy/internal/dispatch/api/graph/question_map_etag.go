@@ -42,8 +42,8 @@ func NewQuestionMapETagSeal(keys [][]byte) core.QuestionMapETagSeal {
 func (s *Server) questionMapAAD(trees bool, kind, canonicalID string, who model.Actor) []byte {
 	cred, _ := graphstore.ActingCredentialBytes(who)
 	return fmt.Appendf(nil,
-		"trees=%t\nparser=%d\nbuild=%q\nroute=%q\nkind=%q\nid=%q\ncred=%q\n",
-		trees, pmdoc.DisplayTreeVersionNow(), s.Deps.BuildCommit,
+		"trees=%t\nparser=%d\nschema=%q\nbuild=%q\nroute=%q\nkind=%q\nid=%q\ncred=%q\n",
+		trees, pmdoc.DisplayTreeVersionNow(), pmdoc.ServedSchema().Digest(), s.Deps.BuildCommit,
 		questionMapRoute, kind, canonicalID, string(cred),
 	)
 }

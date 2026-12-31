@@ -79,13 +79,14 @@ func documentNameExtension(name string) (stem, extension string) {
 
 type searchItemSource struct {
 	// selected is the select list and the from clause, with no where.
-	// filter is the predicate every row of the kind meets, "" where the joins alone decide.
+	// filter is the predicate every row of the source meets, "" where the joins alone decide.
 	// key is the source's primary key, which the worker reads by, and keyType the type its values
 	// compare as: text for an issue's key, uuid for the others.
 	kind         string
 	selected     string
 	filter       string
 	key, keyType string
+	fileText     bool
 	// nameParts makes the name from the two parts the statement answers; nil is the empty name
 	// of a comment, an ask and a message.
 	nameParts func(first, second string) string
@@ -120,6 +121,25 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
 			filter: `a.kind = 'doc'`,
 			key:    "a.id", keyType: "uuid",
+			nameParts: SearchNameOfDocument,
+		},
+		{
+			kind: "document",
+			selected: `
+		select a.id::text, a.project_key, a.issue_key, a.created_by::text, v.created_at, 'artifact', a.ref_key,
+		       a.name, a.slug,
+		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || t.text,
+		       search_vector('', t.text)::text
+		  from artifacts a
+		  join projects p on p.key = a.project_key
+		  join file_text f on f.artifact_id = a.id and f.state = 'text'
+		  join artifact_versions v on v.artifact_id = a.id and v.number = f.number
+		  -- A left join, since Postgres copies a cross join's expression into both columns that
+		  -- read it and so converts the text twice.
+		  left join lateral (select search_document_text(f.text) as text) t on true`,
+			filter: `a.kind = 'file'`,
+			key:    "a.id", keyType: "uuid",
+			fileText:  true,
 			nameParts: SearchNameOfDocument,
 		},
 		{

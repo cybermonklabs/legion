@@ -59,8 +59,8 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 	refuse := func(reason string) (agentwire.CallAnswer, error) {
 		return agentwire.CallAnswer{}, core.GoingArgumentError{Action: name, Reason: reason}
 	}
-	var args map[string]any
-	if err := json.Unmarshal(raw, &args); err != nil || args == nil {
+	args, err := goingtools.DecodeArguments(raw)
+	if err != nil || !goingtools.NumbersFitFloat64(raw) {
 		return refuse("arguments must be an object")
 	}
 	if reason := core.CheckGoingArguments(tool.Spec.Arguments, args); reason != "" {
@@ -74,10 +74,7 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 		}
 		return refuse("no installed candidate read for those arguments")
 	}
-	issue, _ := args["issue"].(string)
-	project, _ := args["project"].(string)
-	artifact, _ := args["artifact"].(string)
-	ref, _ := args["ref"].(string)
+	issue, project, artifact, ref := args.Text("issue"), args.Text("project"), args.Text("artifact"), args.Text("ref")
 	if _, atCut := args["as_of"]; atCut {
 		return refuse("candidate reads use the current records, not as_of")
 	}
@@ -90,7 +87,7 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 
 	switch name {
 	case "dispatch_search":
-		query := url.Values{"q": {args["query"].(string)}}
+		query := url.Values{"q": {args.Text("query")}}
 		if project != "" {
 			query.Set("project", project)
 		}
@@ -98,7 +95,7 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 			if field.Name != "limit" && field.Name != "offset" {
 				continue
 			}
-			if value, named := args[field.Name].(float64); named {
+			if value, named := args.Number(field.Name); named {
 				number := strconv.FormatFloat(value, 'f', -1, 64)
 				if _, err := strconv.Atoi(number); err != nil || field.Min != nil && value < *field.Min || field.Max != nil && value > *field.Max {
 					return refuse(field.Name + " must be a whole number within its bounds")
@@ -106,12 +103,11 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 				query.Set(field.Name, number)
 			}
 		}
-		if kinds, ok := args["kind"].([]any); ok {
+		if kinds, ok := goingtools.ArgumentList[string](args["kind"]); ok {
 			if len(kinds) == 0 || len(kinds) > 2 {
 				return refuse("name one or both candidate kinds: issue and document")
 			}
-			for _, item := range kinds {
-				kind := item.(string)
+			for _, kind := range kinds {
 				if kind != "issue" && kind != "document" {
 					return refuse("candidate search takes only issue and document kinds")
 				}
@@ -168,7 +164,7 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 		}
 	}
 	if name == "dispatch_read" {
-		if issue == "" || project != "" || artifact != "" || args["message"] != nil || args["events"] != nil || args["all_events"] == true || args["history"] == true || args["view"] != nil {
+		if issue == "" || project != "" || artifact != "" || args.Given("message") || args.Given("events") || args.Picks("all_events", goingtools.GuardTrue{}) || args.Picks("history", goingtools.GuardTrue{}) || args.Given("view") {
 			return refuse("candidate issue reads name one issue or its children")
 		}
 		query := url.Values{"exclude": {"artifacts"}}
@@ -183,7 +179,7 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 	}
 
 	version := ""
-	if number, present := args["version"].(float64); present {
+	if number, present := args.Number("version"); present {
 		version = strconv.FormatFloat(number, 'f', -1, 64)
 		if n, err := strconv.Atoi(version); err != nil || n < 1 || pinned != 0 && n != pinned {
 			return refuse("name one positive document version")
@@ -191,7 +187,7 @@ func (s *Server) GoingReadCandidates(ctx context.Context, doer core.GoingDoer, n
 	} else if pinned != 0 {
 		version = strconv.Itoa(pinned)
 	}
-	blocks := args["blocks"] == true
+	blocks := args.Picks("blocks", goingtools.GuardTrue{})
 	if version != "" && blocks {
 		return refuse("blocks lists the live document's blocks")
 	}

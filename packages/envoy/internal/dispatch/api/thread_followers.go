@@ -74,11 +74,11 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	eventType := "thread.follower_removed"
+	kind := model.ThreadFollowerRemoved
 	if follow {
-		eventType = "thread.follower_added"
+		kind = model.ThreadFollowerAdded
 	}
-	event, err := s.AppendEvent(ctx, tx, own.Event(eventType, actor, model.ThreadFollowerEventPayload{
+	event, err := s.AppendEvent(ctx, tx, kind.New(own.Event("", actor, nil), actor, model.ThreadFollowerEventPayload{
 		CommentID: root, SessionID: sessionID, By: actor,
 	}))
 	if err != nil {

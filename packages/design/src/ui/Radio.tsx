@@ -1,7 +1,7 @@
 import { Radio as BaseRadio } from "@base-ui/react/radio";
 import { RadioGroup as BaseRadioGroup } from "@base-ui/react/radio-group";
-import { createContext, type ReactNode, useContext, useId } from "react";
-import { CHOICE, CONTROL_ROW } from "./control-size";
+import { createContext, type ReactNode, useContext, useId, useRef } from "react";
+import { CHOICE, CHOICE_ROW } from "./control-size";
 import { isInputMethodKey } from "./layers";
 import { usePaletteMark } from "./PaletteScope";
 import { passSendKey } from "./send-key";
@@ -11,12 +11,21 @@ type RadioLayout = "row" | "list";
 const Layout = createContext<RadioLayout>("row");
 
 const GROUP: Readonly<Record<RadioLayout, string>> = {
-  row: CONTROL_ROW,
+  row: CHOICE_ROW,
   list: "flex flex-col",
 };
 
 const LIST_CHOICE =
   "flex min-h-9 w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-sm text-text hover:bg-surface-hover has-data-checked:font-medium md:min-h-7 any-pointer-coarse:min-h-11";
+
+function submitForm(form: HTMLFormElement | null | undefined): void {
+  const submitter = [...(form?.elements ?? [])].find(
+    (control) =>
+      (control instanceof HTMLButtonElement || control instanceof HTMLInputElement) &&
+      control.type === "submit"
+  );
+  if (submitter instanceof HTMLElement) submitter.click();
+}
 
 export type RadioGroupProps<Value = string> = Omit<
   BaseRadioGroup.Props<Value>,
@@ -63,7 +72,7 @@ export function RadioGroup<Value = string>({
 
 export type RadioProps<Value = string> = Omit<
   BaseRadio.Root.Props<Value>,
-  "children" | "className" | "nativeButton" | "render" | "style"
+  "children" | "className" | "inputRef" | "nativeButton" | "render" | "style"
 > & {
   readonly detail?: ReactNode;
   readonly label: string;
@@ -78,6 +87,7 @@ export function Radio<Value = string>({
 }: RadioProps<Value>) {
   const ownId = useId();
   const controlId = id ?? ownId;
+  const input = useRef<HTMLInputElement>(null);
   const palette = usePaletteMark();
   return (
     <label
@@ -88,14 +98,18 @@ export function Radio<Value = string>({
       <BaseRadio.Root<Value>
         {...props}
         {...palette}
-        className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border-choice bg-bg text-primary data-[checked]:border-primary"
+        className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border-choice bg-bg text-primary aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary"
         data-design-focus=""
         id={controlId}
+        inputRef={input}
         nativeButton
-        onKeyDown={(event) => {
-          if (isInputMethodKey(event.nativeEvent)) event.preventBaseUIHandler();
-          passSendKey(onKeyDown)(event);
-        }}
+        onKeyDown={passSendKey<Parameters<NonNullable<typeof onKeyDown>>[0]>((event) => {
+          const composing = isInputMethodKey(event.nativeEvent);
+          if (composing) event.preventBaseUIHandler();
+          onKeyDown?.(event);
+          if (composing || event.key !== "Enter" || event.ctrlKey || event.metaKey) return;
+          if (!event.defaultPrevented && !event.repeat) submitForm(input.current?.form);
+        })}
         render={<button type="button" />}
       >
         <BaseRadio.Indicator

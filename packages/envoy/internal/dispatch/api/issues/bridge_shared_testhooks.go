@@ -16,6 +16,8 @@ import (
 
 type CheckBlockRefForTest = CheckBlockRef
 
+type CheckResultRecordedForTest = checkResultRecorded
+
 var ClosureBoundHitForTest = closureBoundHit
 
 const CodeNodeGoneForTest = codeNodeGone
@@ -42,6 +44,8 @@ var ErrClosureBudgetSpentForTest = errClosureBudgetSpent
 
 var EveryIssueReadPartForTest = everyIssueReadPart
 
+var GoneNodeUnderIssueQueryForTest = goneNodeUnderIssueQuery
+
 const HandoffRequestLimitForTest = handoffRequestLimit
 
 var IndexedCheckBlockForTest = indexedCheckBlock
@@ -61,10 +65,6 @@ type IssueDesignGatesForTest = issueDesignGates
 type IssueProposedForTest = issueProposed
 
 type IssueRoleHolderForTest = issueRoleHolder
-
-type IssueRoleHolderRecordForTest = issueRoleHolderRecord
-
-type IssueRoleHoldersChangeForTest = issueRoleHoldersChange
 
 type IssueRoleHoldersForTest = issueRoleHolders
 

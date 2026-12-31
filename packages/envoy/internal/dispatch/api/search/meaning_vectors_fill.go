@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -13,36 +12,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type MeaningVectorsPacing struct {
-	Duty              float64
-	WALBytesPerSecond int64
-}
-
-var DefaultMeaningVectorsPacing = MeaningVectorsPacing{Duty: 0.25, WALBytesPerSecond: 2 << 20}
-
-const MeaningVectorsMinDuty = 0.001
-
-func (p MeaningVectorsPacing) pause(elapsed time.Duration, walBytes int64) time.Duration {
-	dutyWait := float64(elapsed) * (1/p.Duty - 1)
-	walWait := float64(walBytes)/float64(p.WALBytesPerSecond)*float64(time.Second) - float64(elapsed)
-	wait := max(dutyWait, walWait, 0)
-	if wait >= math.MaxInt64 {
-		return math.MaxInt64
-	}
-	return time.Duration(wait)
-}
+var DefaultMeaningVectorsPacing = FillPacing{Duty: 0.25, WALBytesPerSecond: 2 << 20}
 
 const meaningVectorsFillRetry = time.Minute
 
-func RunMeaningVectorsFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing MeaningVectorsPacing, retry time.Duration) {
+func RunMeaningVectorsFill(ctx context.Context, database *store.Store, leases duty.Leases, pacing FillPacing, retry time.Duration) {
 	runMeaningVectorsFillOn(ctx, clock.Real(), database, leases, pacing, retry)
 }
 
-func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing MeaningVectorsPacing, retry time.Duration) {
+func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing FillPacing, retry time.Duration) {
 	retry = cmp.Or(retry, meaningVectorsFillRetry)
 	saidPaused := false
-	runLeasedFill(ctx, c, leases, "meaning-vectors-fill", fillLoop{
-		fill: func(ctx context.Context) (int64, error) {
+	RunLeasedFill(ctx, c, leases, "meaning-vectors-fill", FillLoop{
+		Fill: func(ctx context.Context) (int64, error) {
 			var written int64
 			began, lastLog := c.Now(), c.Now()
 			var batches, walBytes int64
@@ -85,19 +67,19 @@ func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store
 						"wal_bytes_per_second", float64(walBytes)/span.Seconds(), "duty", work.Seconds()/span.Seconds())
 					lastLog, walBytes, work = now, 0, 0
 				}
-				if err := c.Sleep(ctx, pacing.pause(elapsed, batch.WALBytes)); err != nil {
+				if err := c.Sleep(ctx, pacing.Pause(elapsed, batch.WALBytes)); err != nil {
 					return written, err
 				}
 			}
 			return written, ctx.Err()
 		},
-		done:           database.MeaningVectorsFillDone,
-		retry:          retry,
-		gone:           store.ErrMeaningVectorsFillProgressGone,
-		table:          "meaning_vectors_fill",
-		expectedRetry:  store.ErrMeaningVectorsFillPaused,
-		failedLine:     "dispatch: meaning vector fill failed",
-		doneFailedLine: "dispatch: reading whether the meaning vector fill is finished failed",
-		goneLine:       "dispatch: the meaning vector fill cannot read its progress row, or a table or function it uses is missing, so this process will not try again",
+		Done:           database.MeaningVectorsFillDone,
+		Retry:          retry,
+		Gone:           store.ErrMeaningVectorsFillProgressGone,
+		Table:          "meaning_vectors_fill",
+		ExpectedRetry:  store.ErrMeaningVectorsFillPaused,
+		FailedLine:     "dispatch: meaning vector fill failed",
+		DoneFailedLine: "dispatch: reading whether the meaning vector fill is finished failed",
+		GoneLine:       "dispatch: the meaning vector fill cannot read its progress row, or a table or function it uses is missing, so this process will not try again",
 	})
 }

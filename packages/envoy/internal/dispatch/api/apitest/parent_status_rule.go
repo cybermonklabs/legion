@@ -28,6 +28,10 @@ func CreateUnder(parent, title string) RuleWrite {
 	return RuleWrite{http.MethodPost, "/api/v1/issues", body}
 }
 
+func PatchOf(key string, body map[string]any) RuleWrite {
+	return RuleWrite{http.MethodPatch, "/api/v1/issues/" + key, body}
+}
+
 func AwaitNoSettlementOwed(t *testing.T, database *store.Store) {
 	t.Helper()
 	testwait.Until(t, "every document to settle (the settlements owed)", func() (int, bool) {

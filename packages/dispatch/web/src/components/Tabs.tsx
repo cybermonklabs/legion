@@ -70,7 +70,7 @@ export function Tabs<Id extends string>({
 
   return (
     <TabRoot
-      className={`${compact ? "mb-0" : "mb-3"} flex flex-wrap items-end gap-1 border-b border-border md:any-pointer-coarse:gap-y-4`}
+      className={`${compact ? "mb-0" : "mb-3"} flex flex-wrap items-end gap-1 border-b border-border [overflow-anchor:none] md:any-pointer-coarse:gap-y-4`}
       value={activeTab}
     >
       <TabList aria-label={ariaLabel} lineBelow={false}>

@@ -9,17 +9,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type testEventInput struct {
 	Type    string          `json:"type" required:"true"`
 	Payload json.RawMessage `json:"payload"`
 }
-
-const (
-	testEventArtifactRemoved  = "artifact.removed"
-	testEventArtifactRestored = "artifact.restored"
-)
 
 func (s *Server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 	actor, _, ok := s.AdmittedCaller(w, r)
@@ -31,19 +28,21 @@ func (s *Server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var eventType string
+	kind := model.ArtifactRemoved
 	switch input.Type {
-	case testEventArtifactRemoved:
-		eventType = testEventArtifactRemoved
-	case testEventArtifactRestored:
-		eventType = testEventArtifactRestored
+	case model.ArtifactRemoved.Type():
+	case model.ArtifactRestored.Type():
+		kind = model.ArtifactRestored
 	default:
 		core.WriteError(w, r, apicode.InvalidBody, `type must be "artifact.removed" or "artifact.restored"`)
 		return
 	}
-	payload := input.Payload
-	if len(payload) == 0 || string(payload) == "null" {
-		payload = json.RawMessage(`{}`)
+	var payload model.ArtifactRemovalEventPayload
+	if len(input.Payload) > 0 {
+		if err := json.Unmarshal(input.Payload, &payload); err != nil {
+			core.WriteError(w, r, apicode.InvalidBody, "payload is not that of "+kind.Type()+": "+err.Error())
+			return
+		}
 	}
 	ctx := r.Context()
 	key := r.PathValue("key")
@@ -61,7 +60,7 @@ func (s *Server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
-	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(key).Event(eventType, actor, payload))
+	event, err := s.AppendEvent(ctx, tx, kind.New(core.IssueOwner(key).Event("", actor, nil), actor, payload))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

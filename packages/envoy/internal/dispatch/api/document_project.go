@@ -74,7 +74,7 @@ func (s *server) seenDocumentSocket(socket apiMoveDocuments.DocumentSocket) http
 			return
 		}
 		if apiform.CanonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.Actor) {
-			if !s.refusedBySocketCheck(w, r) {
+			if !(&apiaccess.Server{Server: s.Server}).RefusedBySocketCheck(w, r) {
 				socket.RefuseHiddenDocument(w)
 			}
 			return
@@ -86,7 +86,7 @@ func (s *server) seenDocumentSocket(socket apiMoveDocuments.DocumentSocket) http
 			if read.Epoch != s.SocketAccess.Epoch() {
 				viewer, err := s.ViewerOf(ctx, actor)
 				if err != nil {
-					if s.refusedBySocketCheck(w, r) {
+					if (&apiaccess.Server{Server: s.Server}).RefusedBySocketCheck(w, r) {
 						return
 					}
 					s.Log().Error("dispatch: renew the document socket's reader before admission", "error", err)
@@ -99,38 +99,31 @@ func (s *server) seenDocumentSocket(socket apiMoveDocuments.DocumentSocket) http
 		} else {
 			ctx = apiaccess.WithSocketRequestReader(ctx, actor)
 		}
-		if s.refusedBySocketCheck(w, r) {
+		if (&apiaccess.Server{Server: s.Server}).RefusedBySocketCheck(w, r) {
 			return
 		}
-		reader.HandOff.At = s.Clock().Now()
-		close(reader.HandOff.Done)
-		socket.ServeHTTP(w, r.WithContext(ctx))
+		r = core.ObserveAndClearAuthTime(r.WithContext(ctx))
+		reader.HandOff <- s.Clock().Now()
+		socket.ServeHTTP(w, r)
 	}
-}
-
-func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bool {
-	ended := apiaccess.SocketCheckEndOf(r)
-	if ended == nil {
-		return false
-	}
-	s.WriteAuthenticationError(w, r, apiaccess.SocketCheckRefusal(ended))
-	return true
 }
 
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
-	project, _, err := artifactProject(r.Context(), s.Deps.Store.Pool, room)
-	if err == nil && project == "" {
-		return true
+	reads, err := s.callerReadsRoom(r.Context(), reader, room)
+	if err != nil {
+		s.Log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
 	}
-	if err == nil {
-		var reads bool
-		if reads, err = s.callerReads(r.Context(), reader, project); err == nil {
-			return reads
-		}
+	return reads
+}
+
+func (s *server) callerReadsRoom(ctx context.Context, caller model.Actor, room string) (bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
+	project, _, err := artifactProject(ctx, s.Deps.Store.Pool, room)
+	if err != nil || project == "" {
+		return err == nil, err
 	}
-	s.Log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
-	return false
+	return s.callerReads(ctx, caller, project)
 }
 
 func (s *server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {

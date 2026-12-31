@@ -13,6 +13,8 @@ const AgentStreamWatchIntervalForTest = agentStreamWatchInterval
 
 const AgentTokenPrefixLengthForTest = agentTokenPrefixLength
 
+const DocumentProjectsByIDForTest = documentProjectsByID
+
 var HoldListedProjectForTest = HoldListedProject
 
 var HoldsSegmentsForTest = HoldsSegments
@@ -42,3 +44,5 @@ var NewAgentTokenForTest = newAgentToken
 type ProjectDefaultRepositoryForTest = projectDefaultRepository
 
 const SelectNowQueryForTest = SelectNowQuery
+
+type UnsubscribeRequestForTest = unsubscribeRequest

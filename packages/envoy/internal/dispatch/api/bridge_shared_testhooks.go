@@ -48,6 +48,8 @@ var AllowedStepForTest = allowedStep
 
 type AskRewriteRunForTest = askRewriteRun
 
+const AuthSecondsMetricForTest = authSecondsMetric
+
 const BodyNoneForTest = bodyNone
 
 var BuildGoingCatalogueForTest = buildGoingCatalogue
@@ -57,6 +59,8 @@ var CallerHeaderValueForTest = callerHeaderValue
 var CallerRuleAuthForTest = callerRuleAuth
 
 var CallerRuleScopesForTest = callerRuleScopes
+
+type CapabilityCheckAnswerForTest = capabilityCheckAnswer
 
 func CommandCallStandInsForTest(v *commandCall) []core.StandIn { return v.standIns }
 
@@ -111,6 +115,8 @@ type HandlerRefusalForTest = handlerRefusal
 
 func HandlerRefusalStatusForTest(v *handlerRefusal) int { return v.status }
 
+var HeldV2AnswersForTest = &heldV2Answers
+
 var HoldsForForTest = holdsFor
 
 type HubClockOfFieldsForTest struct {
@@ -128,6 +134,8 @@ func LayerJudgementInputRefusalForTest(v *layerJudgement) error { return v.input
 func LayerJudgementRefusalForTest(v *layerJudgement) error { return v.refusal }
 
 const ListAnswerCacheBytesForTest = listAnswerCacheBytes
+
+const SocketAccessRefreshIntervalForTest = socketAccessRefreshInterval
 
 const MaintenanceLeaseForTest = maintenanceLease
 
@@ -223,11 +231,15 @@ var RouteLayerTableForTest = routeLayerTable
 
 var RouteMountedAtForTest = routeMountedAt
 
+var RoutePolicyReportForTest = &routePolicyReport
+
 var RunMaintenanceSweepOnForTest = runMaintenanceSweepOn
 
 var RunSuggestionOutcomeSweepForTest = runSuggestionOutcomeSweep
 
 var ServedAtForTest = servedAt
+
+func ServerAccessWakeForTest(v *server) <-chan struct{} { return v.AccessWake }
 
 var ServerActingPersonForTest = (*server).ActingPerson
 
@@ -281,9 +293,7 @@ func ServerBrokerTokenStillLiveFuncForTest(v *server) func(r *http.Request) erro
 
 var ServerCallerOfForTest = (*server).callerOf
 
-var ServerCallerStillResolvesForTest = func(apiMoveServer *server, arg0 *apiMoveHttp.Request) error {
-	return (&apiaccess.Server{Server: apiMoveServer.Server}).CallerStillResolves(arg0)
-}
+var ServerCallerStillResolvesForTest = (*server).CallerStillResolves
 
 func ServerCapabilityRoutesForTest(v *server) []core.ApiRoute { return v.CapabilityRoutes }
 
@@ -323,7 +333,7 @@ var ServerEventFeedHeadForTest = func(apiMoveServer *server, arg0 apiMoveContext
 
 func ServerEventHorizonForTest(v *server) **events.Horizon { return &v.EventHorizon }
 
-func ServerEventRelayForTest(v *server) **core.EventStreamRelay { return &v.EventRelay }
+func ServerEventRelayForTest(v *server) **events.EventStreamRelay { return &v.EventRelay }
 
 type ServerForTest = server
 
@@ -405,7 +415,7 @@ func ServerLiveKindsForTest(v *server) map[string]core.LiveKind { return v.LiveK
 
 var ServerLiveSocketHandlerForTest = (*server).liveSocketHandler
 
-func ServerLiveSocketHandlerFuncForTest(v *server) func(serve http.HandlerFunc) http.Handler {
+func ServerLiveSocketHandlerFuncForTest(v *server) func(open http.HandlerFunc) http.Handler {
 	return v.liveSocketHandler
 }
 
@@ -473,6 +483,10 @@ func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receivi
 
 var ServerRecordGoingRequestForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveModel.Actor, arg2 string, arg3 string) (apigoing.GoingRequest, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).RecordGoingRequest(arg0, arg1, arg2, arg3)
+}
+
+var ServerRecordGoingSourcesForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string, arg2 []going.Hit, arg3 map[string]going.Body, arg4 []string) error {
+	return (&apigoing.Server{Server: apiMoveServer.Server}).RecordGoingSources(arg0, arg1, arg2, arg3, arg4)
 }
 
 var ServerRecordedActorForTest = (*server).RecordedActor
@@ -560,6 +574,8 @@ func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, st
 var ServerSubscribersOfForTest = (*server).SubscribersOf
 
 func ServerSuggestionTimeoutForTest(v *server) *time.Duration { return &v.SuggestionTimeout }
+
+var ServerTimeAuthForTest = (*server).timeAuth
 
 var ServerUndecidableWritesForTest = (*server).undecidableWrites
 

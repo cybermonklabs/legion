@@ -167,24 +167,24 @@ func seedCollaboratorsParityCase(t *testing.T, c collaboratorsParityCase, option
 	}
 	writes := make([]write, 0, len(c.publications)+len(c.events))
 	daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionOfForTest(key)}
-	stored := []issues.IssueRoleHolderRecordForTest{}
+	stored := []model.IssueRoleHolderRecord{}
 	for _, publication := range c.publications {
-		next := make([]issues.IssueRoleHolderRecordForTest, 0, len(publication.holders))
+		next := make([]model.IssueRoleHolderRecord, 0, len(publication.holders))
 		for _, holder := range publication.holders {
 			recordedAt := publication.at
-			if kept := slices.IndexFunc(stored, func(pair issues.IssueRoleHolderRecordForTest) bool {
+			if kept := slices.IndexFunc(stored, func(pair model.IssueRoleHolderRecord) bool {
 				return pair.Role == holder.Role && pair.Session == holder.Session
 			}); kept >= 0 {
 				recordedAt = stored[kept].RecordedAt
 			}
-			next = append(next, issues.IssueRoleHolderRecordForTest{Role: holder.Role, Session: holder.Session, RecordedAt: recordedAt})
+			next = append(next, model.IssueRoleHolderRecord{Role: holder.Role, Session: holder.Session, RecordedAt: recordedAt})
 		}
-		slices.SortFunc(next, func(left, right issues.IssueRoleHolderRecordForTest) int {
+		slices.SortFunc(next, func(left, right model.IssueRoleHolderRecord) int {
 			return legionclaim.CompareRoles(left.Role, right.Role)
 		})
 		if !issues.SameRoleHoldersForTest(stored, next) {
 			writes = append(writes, write{publication.at, "issue.role_holders_changed", daemon,
-				issues.IssueRoleHoldersChangeForTest{Key: key, Holders: next, PreviousHolders: stored}})
+				model.IssueRoleHoldersChangedEventPayload{Key: key, Holders: next, PreviousHolders: stored}})
 		}
 		stored = next
 	}

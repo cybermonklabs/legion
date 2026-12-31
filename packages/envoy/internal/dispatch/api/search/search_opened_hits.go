@@ -113,7 +113,9 @@ func (s *Server) requireOpenedHitAtRank(ctx context.Context, caller model.Actor,
 	if err != nil {
 		return fmt.Errorf("read what the caller may read: %w", err)
 	}
+	stop := core.AuthTimeOf(readCtx).Span()
 	reading, err := s.readSearchRecordTargets(readCtx, tx, caller, viewer, []searchRecordShown{stored})
+	stop()
 	if err != nil {
 		return err
 	}

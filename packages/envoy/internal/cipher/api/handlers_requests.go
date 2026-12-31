@@ -158,8 +158,10 @@ type createRequestBody struct {
 	// not be later is refused 409 SUCCESSOR_NOT_LATER, naming the replaced grant's end in
 	// replaced_expires_at, with no request, grant or audit row written.
 	// A broker from before this field refuses it 400 INVALID_REQUEST and requests nothing.
-	Replaces   *string `json:"replaces"`
-	FreshGrant bool    `json:"fresh_grant"`
+	Replaces *string `json:"replaces"`
+	// True to create a new request without reusing a live grant or joining a pending request.
+	// The broker refuses this option with replaces or github_app.
+	FreshGrant bool `json:"fresh_grant"`
 }
 
 // lifetimeRefusal is the body of POST /v1/requests's 400 GRANT_REQUIRES_LIFETIME, beside the code
@@ -266,7 +268,8 @@ type createRequestResponse struct {
 	// or no such field from a broker before it, was not given that lifetime.
 	LifetimeSeconds *int `json:"lifetime_seconds"`
 	// True when the request joined an identical pending request of the same session.
-	Coalesced  bool `json:"coalesced,omitempty"`
+	Coalesced bool `json:"coalesced,omitempty"`
+	// True when the broker committed a new request in response to fresh_grant.
 	FreshGrant bool `json:"fresh_grant,omitempty"`
 	// The broker's one sentence about why it denied the request: the secret that refused it and
 	// the rule that did, as "GCLOUD_DEMO: requester-not-listed", several joined with "; ". Null
@@ -500,6 +503,12 @@ type grantValuesResponse struct {
 	ExpiresAt *time.Time `json:"expires_at"`
 	// Each granted name's value, read fresh from the secret store.
 	Values map[string]string `json:"values"`
+	// For each name in "values" whose value the broker minted, when that value stops working,
+	// where the broker knows it. For a github-installations secret it is when the broker stops
+	// serving the stored token, 20 minutes before that token ends. It is not the grant's
+	// "expires_at": a value read before the grant ends works until its own time here. Absent when
+	// no value has one.
+	ValueExpiresAt map[string]time.Time `json:"value_expires_at,omitempty"`
 	// For each GitHub profile whose permissions this release cut to what an installation holds,
 	// by profile name and then account, every entry the cut left out: "<permission>" for a
 	// permission the installation holds none of, "<permission>:<level>" for one it holds at a
@@ -815,7 +824,7 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal r
 	if values == nil {
 		values = map[string]string{}
 	}
-	response := grantValuesResponse{ExpiresAt: release.Expires, Values: values}
+	response := grantValuesResponse{ExpiresAt: release.Expires, Values: values, ValueExpiresAt: release.ValueExpires}
 	if narrowing != nil {
 		response.GitHubApp = &gitHubAppAnswer{Owner: narrowing.Owner, Repositories: narrowing.Repositories, ReadOnly: narrowing.ReadOnly}
 	} else {

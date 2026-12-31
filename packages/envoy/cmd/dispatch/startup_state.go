@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -60,6 +61,7 @@ type startupState struct {
 	holdStop     bool
 	ctx          context.Context
 	cancel       context.CancelFunc
+	cancelWork   context.CancelCauseFunc
 
 	listener     net.Listener
 	server       *http.Server
@@ -77,6 +79,7 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
+	natsTries        bus.StartTries
 	natsClient       *bus.Client
 	replyPath        *bus.ReplyPath
 	outboxLaneWindow int
@@ -175,6 +178,7 @@ type startupWakes struct {
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
 	searchItemsEvents                                 <-chan struct{}
+	fileText                                          documents.FileTextWakes
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}

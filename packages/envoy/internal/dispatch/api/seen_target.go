@@ -36,7 +36,9 @@ func (s *server) withinSeenTarget(route core.ApiRoute, handler http.HandlerFunc)
 			handler(w, r)
 			return
 		}
+		stop := core.AuthTimeOf(r.Context()).Span()
 		hide, err := hides(asof.WithoutCut(r.Context()), s.Deps.Store.Pool, r, viewer)
+		stop()
 		switch {
 		case err != nil:
 			s.WriteHandlerError(w, r, err)
@@ -65,7 +67,9 @@ func (s *server) seenStepTarget(ctx context.Context, q core.Queryer, route *core
 	if hides == nil || access.SeesEveryRow(viewer) {
 		return ctx, nil
 	}
+	stop := core.AuthTimeOf(ctx).Span()
 	hide, err := hides(asof.WithoutCut(ctx), q, path, viewer)
+	stop()
 	if err != nil || !hide {
 		return ctx, err
 	}

@@ -38,7 +38,7 @@ func TestMeaningVectorFillWorkerPausesAndResumes(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		search.RunMeaningVectorsFillOnForTest(ctx, c, db, leases, search.MeaningVectorsPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}, 0)
+		search.RunMeaningVectorsFillOnForTest(ctx, c, db, leases, search.FillPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}, 0)
 	}()
 	armed := c.AwaitArmed(t, "paused fill retry", 1)
 	var count int
@@ -69,7 +69,7 @@ func TestMeaningVectorFillStopsWhenProgressIsMissing(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		search.RunMeaningVectorsFillOnForTest(ctx, c, db, leases, search.MeaningVectorsPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}, 0)
+		search.RunMeaningVectorsFillOnForTest(ctx, c, db, leases, search.FillPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}, 0)
 	}()
 	testwait.Receive(t, "fill to stop without a progress row", done)
 }
@@ -87,7 +87,7 @@ func TestMeaningVectorFillStopsWhenAnotherPassFinishes(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		search.RunMeaningVectorsFillOnForTest(ctx, c, db, leases, search.MeaningVectorsPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}, 0)
+		search.RunMeaningVectorsFillOnForTest(ctx, c, db, leases, search.FillPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}, 0)
 	}()
 	armed := c.AwaitArmed(t, "paused fill retry", 1)
 	inside, release := make(chan struct{}), make(chan struct{})
@@ -141,7 +141,7 @@ func TestMeaningVectorFillYieldsAndRetriesAfterWriterUnlocks(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		search.RunMeaningVectorsFillOnForTest(ctx, c, db, leases, search.MeaningVectorsPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}, 0)
+		search.RunMeaningVectorsFillOnForTest(ctx, c, db, leases, search.FillPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}, 0)
 	}()
 	armed := c.AwaitArmed(t, "fill retry after writer lock", 1)
 	var count int

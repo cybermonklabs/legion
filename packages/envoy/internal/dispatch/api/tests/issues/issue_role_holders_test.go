@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -99,9 +100,9 @@ type roleHolderEvent struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
 	} `json:"actor"`
-	Notify    bool                                 `json:"notify"`
-	CreatedAt time.Time                            `json:"created_at"`
-	Payload   issues.IssueRoleHoldersChangeForTest `json:"payload"`
+	Notify    bool                                      `json:"notify"`
+	CreatedAt time.Time                                 `json:"created_at"`
+	Payload   model.IssueRoleHoldersChangedEventPayload `json:"payload"`
 }
 
 func roleHolderEvents(t *testing.T, handler http.Handler, issueKey string) []roleHolderEvent {
@@ -147,9 +148,9 @@ func TestEachChangeOfTheRoleHoldersIsOneIssueEvent(t *testing.T) {
 
 	changes := roleHolderEvents(t, handler, issue)
 	want := []struct {
-		previous, holders []issues.IssueRoleHolderRecordForTest
+		previous, holders []model.IssueRoleHolderRecord
 	}{
-		{[]issues.IssueRoleHolderRecordForTest{}, first.Holders},
+		{[]model.IssueRoleHolderRecord{}, first.Holders},
 		{first.Holders, second.Holders},
 		{second.Holders, third.Holders},
 	}
@@ -613,7 +614,7 @@ func TestTheRoleHoldersOfAnIssueReadInWorkflowOrder(t *testing.T) {
 	}
 }
 
-func sortedPairs(holders []issues.IssueRoleHolderRecordForTest) []issues.IssueRoleHolderForTest {
+func sortedPairs(holders []model.IssueRoleHolderRecord) []issues.IssueRoleHolderForTest {
 	pairs := []issues.IssueRoleHolderForTest{}
 	for _, holder := range holders {
 		pairs = append(pairs, issues.IssueRoleHolderForTest{Role: holder.Role, Session: holder.Session})

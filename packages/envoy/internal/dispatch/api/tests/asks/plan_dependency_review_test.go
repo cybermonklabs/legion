@@ -20,6 +20,7 @@ import (
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -122,9 +123,9 @@ func TestWholeIssueDependencyRequiresTheAcceptedDeliverySubject(t *testing.T) {
 			}
 			writePull(landed, api.ServerDepsForTest(tour.Served).Events)
 			finalized := testserver.DependencyEventAfter(t, tour, source.Issue.Key, delivery.FinalizedEventType, 0)
-			var payload delivery.PullRequestFinalizedEventPayload
+			var payload model.PullRequestFinalizedEventPayload
 			if err := tour.Database.Pool.QueryRow(ctx, `select payload from events where id = $1`, finalized).Scan(&payload); err != nil ||
-				payload != (delivery.PullRequestFinalizedEventPayload{
+				payload != (model.PullRequestFinalizedEventPayload{
 					Repository: repo, Number: 42, Head: actual, Merge: merge, Base: "main", State: "merged", Protected: true,
 				}) {
 				t.Fatalf("finalization %d = %+v, want the exact protected merge: %v", finalized, payload, err)

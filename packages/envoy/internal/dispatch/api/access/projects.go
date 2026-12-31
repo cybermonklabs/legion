@@ -20,12 +20,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-var projectListQuery = `
+var projectListSelect = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
 			p.created_at, ` + store.ProjectRankRevisionColumn + ` as rank_revision
-		from projects p` + projectOpenAsksJoin + store.ProjectRankRevisionJoin + `
+		from projects p` + projectOpenAsksJoin + store.ProjectRankRevisionJoin
+
+const projectListOrder = `
 		order by p.key
 	`
+
+var projectListQuery = projectListSelect + `
+		where ` + access.ProjectClause("p.key", "$1") + projectListOrder
 
 var projectOpenAsksJoin = `
 		left join (
@@ -36,7 +41,7 @@ var projectOpenAsksJoin = `
 			group by a.project_key
 		) open_asks on open_asks.project_key = p.key`
 
-var projectRowQuery = `select * from (` + projectListQuery + `) listed where listed.key = $1`
+var projectRowQuery = `select * from (` + projectListSelect + projectListOrder + `) listed where listed.key = $1`
 
 func scanListedProject(row pgx.Row) (model.Project, error) {
 	var project model.Project
@@ -50,7 +55,12 @@ func scanListedProject(row pgx.Row) (model.Project, error) {
 }
 
 func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectListQuery)
+	viewer, err := s.RequestViewer(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectListQuery, access.VisibilityArgument(viewer))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

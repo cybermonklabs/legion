@@ -357,7 +357,10 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 			compatNodes = append(compatNodes, entry.Node)
 		}
 	}
-	called := s.entryFootnotes(ctx, entries, reader)
+	called, err := s.entryFootnotes(ctx, entries, reader)
+	if err != nil {
+		return nil, nil, err
+	}
 	for index := range entries {
 		entry := &entries[index]
 		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text, called[entry.Node])
@@ -370,9 +373,9 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	return entries, decisions, nil
 }
 
-func (s *Server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *texttrees.Reader) map[decisionEntryNode]core.BlockTreeSource {
+func (s *Server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *texttrees.Reader) (map[decisionEntryNode]core.BlockTreeSource, error) {
 	if reader == nil {
-		return nil
+		return nil, nil
 	}
 	var keys []decisionEntryNode
 	var texts map[decisionEntryNode]core.DrawnText
@@ -390,12 +393,12 @@ func (s *Server) entryFootnotes(ctx context.Context, entries []decisionEntry, re
 		}
 	}
 	if len(keys) == 0 {
-		return nil
+		return nil, nil
 	}
 	var budget core.FootnoteDocuments
-	called, _ := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &budget)
+	called, _, err := core.CalledFootnotes(ctx, s.Server, keys, texts, 0, &budget)
 	budget.WarnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
-	return called
+	return called, err
 }
 
 // kept for one release: compat-objects

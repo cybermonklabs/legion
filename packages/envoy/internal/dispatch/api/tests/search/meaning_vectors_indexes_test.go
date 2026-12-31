@@ -4,11 +4,17 @@ package search_test
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -44,4 +50,89 @@ func TestMeaningVectorIndexPassBuildsAfterPartitionListFailure(t *testing.T) {
 		where indexrelid=to_regclass('public.meaning_vectors_p_vect_hnsw')), false)`).Scan(&valid); err != nil || !valid {
 		t.Fatalf("index after maintenance failure: valid=%t error=%v", valid, err)
 	}
+}
+
+func meaningVectorGraph(t *testing.T, database *store.Store, key string) (found, valid bool) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `select to_regclass($1) is not null,
+		coalesce((select indisvalid and indisready and indislive from pg_index where indexrelid = to_regclass($1)), false)`,
+		"public.meaning_vectors_p_"+strings.ToLower(key)+"_hnsw").Scan(&found, &valid); err != nil {
+		t.Fatalf("read %s's graph: %v", key, err)
+	}
+	return found, valid
+}
+
+// requireThePassWaitsBeside runs a pass of the meaning-vector build (runMeaningVectorIndexPass) for
+// a new project whose partition awaits its graph, beside the session that hold starts: the pass
+// builds no graph, writes line once at INFO and no failure at ERROR. Once hold's end has let go, the
+// next pass builds the project's graph.
+func requireThePassWaitsBeside(t *testing.T, project, line string, hold func(*store.Store) (end func())) {
+	t.Helper()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
+		t.Fatal(err)
+	}
+	end := hold(database)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	search.RunMeaningVectorIndexPassForTest(ctx, database)
+	if found, _ := meaningVectorGraph(t, database, project); found {
+		t.Fatalf("%s's graph stands after the pass beside the other session; want no build started", project)
+	}
+	if lines := apitest.LinesOf(records, slog.LevelInfo, line); len(lines) != 1 {
+		t.Fatalf("the pass beside the other session wrote %d lines %q at INFO; want 1", len(lines), line)
+	}
+	for _, record := range records.Records() {
+		if record.Level == slog.LevelError {
+			t.Fatalf("the pass beside the other session wrote %q at ERROR; want no failure", record.Message)
+		}
+	}
+	end()
+	search.RunMeaningVectorIndexPassForTest(ctx, database)
+	if found, valid := meaningVectorGraph(t, database, project); !found || !valid {
+		t.Fatalf("%s's graph found %t, valid %t after the pass once the other session let go; want it valid", project, found, valid)
+	}
+}
+
+// A pass of the meaning-vector build waits while another session builds a partial index, whose
+// table scan its own last wait would wait for: S builds a partial index of scanned, held in its
+// scan, and the pass beside it writes the wait line.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
+func TestTheMeaningVectorIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
+	requireThePassWaitsBeside(t, "MVWAIT", search.MeaningVectorIndexBuildDeferredLineForTest, func(database *store.Store) func() {
+		return apitest.StartPartialIndexScan(t, database, "scanned_scan", "scanned")
+	})
+}
+
+// A pass of the meaning-vector build that finds the build's key held, as another process's
+// meaning-vector build holds it and a search index build does while it builds, writes the held
+// line, which names both holders. The control is a pass that passes over the held key and writes
+// no line.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
+func TestTheMeaningVectorIndexBuildSaysWhoHoldsItsKey(t *testing.T) {
+	requireThePassWaitsBeside(t, "MVHELD", search.MeaningVectorIndexBuildHeldLineForTest, func(database *store.Store) func() {
+		ctx := context.Background()
+		holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { holder.Close(context.Background()) })
+		if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", store.MeaningVectorsIndexLockKeyForTest); err != nil {
+			t.Fatalf("hold the meaning vector index build's key: %v", err)
+		}
+		return func() {
+			if _, err := holder.Exec(ctx, "select pg_advisory_unlock($1)", store.MeaningVectorsIndexLockKeyForTest); err != nil {
+				t.Fatalf("free the meaning vector index build's key: %v", err)
+			}
+		}
+	})
 }

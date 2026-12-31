@@ -166,8 +166,6 @@ var RefPrefixAmbiguousRefusalForTest = RefPrefixAmbiguousRefusal
 
 var RelatedRecordRetryableForTest = relatedRecordRetryable
 
-func RelaySubscriptionWakeForTest(v *RelaySubscription) func() { return v.Wake }
-
 const ReplyChainQueryForTest = ReplyChainQuery
 
 var RequestSessionForTest = RequestSession
@@ -198,6 +196,11 @@ const ServerTransactionBoundForTest = ServerTransactionBound
 
 var SocketRouteForTest = SocketRoute
 
+type StatusChangeRefusalForTest = StatusChangeRefusal
+
+const TestHookTimeoutForTest = testHookTimeout
+
+type TestHookWaitForTest = TestHookWait
 type TransactionBoundKeyForTest = TransactionBoundKey
 
 var UnaddressedForTest = Unaddressed

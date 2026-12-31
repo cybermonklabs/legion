@@ -27,10 +27,8 @@ func (s *Server) RunRankOrders(ctx context.Context, wake <-chan struct{}) {
 			more, err := s.publishPendingRankOrder(ctx)
 			if err != nil {
 				slog.ErrorContext(ctx, "dispatch: publish committed project order", "error", err)
-				select {
-				case <-ctx.Done():
+				if s.Clock().Sleep(ctx, time.Second) != nil {
 					return
-				case <-time.After(time.Second):
 				}
 				continue
 			}

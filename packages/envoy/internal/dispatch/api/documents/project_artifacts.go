@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -33,7 +34,11 @@ func (s *Server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 		query += ` and artifact_deletions.deleted_at is null`
 	}
 	query += ` order by created_at, id`
-	s.WriteArtifactList(w, r, query, project)
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		s.WriteArtifactList(w, r, query, project)
+		return
+	}
+	s.streamProjectArtifacts(w, r, query, project)
 }
 
 func (s *Server) uploadProjectArtifact(w http.ResponseWriter, r *http.Request) {

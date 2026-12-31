@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -23,6 +24,7 @@ func graphTestInput(options GraphTestOptions) api.GraphDepsInput {
 
 func graphTestServed(options GraphTestOptions, served *api.ServerForTest) {
 	(*api.ServerReferencesBoundForTest(served)) = cmp.Or(options.ReferencesBound, apitest.TestReferencesClosureBound)
+	served.ReferenceReadHooks = options.ReferenceReadHooks
 }
 
 func graphTestQuestionMaps(options GraphTestOptions, served *api.ServerForTest, logs *slog.Logger) {
@@ -38,5 +40,6 @@ type GraphTestOptions struct {
 	QuestionMapETagKeys [][]byte
 	QuestionBlocksCache *refs.QuestionBlocksCache
 	QuestionMapHooks    *refs.QuestionHooks
+	ReferenceReadHooks  *core.ReferenceReadHooks
 	GraphExcerptLogs    *slog.Logger
 }

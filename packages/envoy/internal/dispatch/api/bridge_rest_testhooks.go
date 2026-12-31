@@ -42,6 +42,8 @@ var BeginSuggestionPageForTest = beginSuggestionPage
 
 type BodyKindForTest = bodyKind
 
+var BoundedTransactionForTest = core.BoundedTransaction
+
 type CallerWriterForTest = callerWriter
 
 var CliBindingStepsForTest = cliBindingSteps
@@ -107,6 +109,10 @@ func NewSuccessorWriterForTest(f SuccessorWriterFieldsForTest) *successorWriter 
 	return &successorWriter{ResponseWriter: f.ResponseWriter, linked: f.Linked}
 }
 
+func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanout {
+	return &core.TestHookFanout{Server: f.Server.Server, Waiting: f.Waiting}
+}
+
 var OpenAPIDocumentForForTest = openAPIDocumentFor
 
 var PathObjectOfForTest = pathObjectOf
@@ -162,6 +168,8 @@ var ServerGateCredentialCreationStatesForTest = (*server).gateCredentialCreation
 var ServerGateDelegatedWriteForTest = (*server).gateDelegatedWrite
 
 var ServerGoingGrantOfForTest = (*server).GoingGrantOf
+
+func ServerGoingRunEventsForTest(v *server) *core.GoingRunEventSignal { return v.GoingRunEvents }
 
 var ServerHoldToSightClassForTest = func(apiMoveServer *server, arg0 apiMoveCore.ApiRoute, arg1 apiMoveHttp.HandlerFunc) apiMoveHttp.HandlerFunc {
 	return (&apiaccess.Server{Server: apiMoveServer.Server}).HoldToSightClass(arg0, arg1)
@@ -221,6 +229,8 @@ var ServerStatusChangeKeyedRouteForTest = func(apiMoveServer *server) apiMoveCor
 	return (&apiissues.Server{Server: apiMoveServer.Server}).StatusChangeKeyedRoute()
 }
 
+func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
+
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
 
 var ServerWithinProjectScopeForTest = (*server).withinProjectScope
@@ -253,6 +263,11 @@ type SuccessorWriterFieldsForTest struct {
 const SuggestionPageStatementTimeoutForTest = suggestionPageStatementTimeout
 
 type TaggingWriterForTest = taggingWriter
+
+type TestHookFanoutFieldsForTest struct {
+	Server  *server
+	Waiting map[string]*core.TestHookWait
+}
 
 var TestHookRoutesForTest = testHookRoutes
 

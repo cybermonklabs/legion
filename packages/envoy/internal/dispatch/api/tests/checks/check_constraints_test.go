@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -51,7 +53,7 @@ func TestTheCheckRowsAgreeWithValidDelivery(t *testing.T) {
 func TestTheCheckRowsAgreeWithValidMessageUrgency(t *testing.T) {
 	t.Parallel()
 	holdStringCheckRows(t, storetest.Open(t), "message_deliveries_urgency_check", "urgency", core.ValidMessageUrgencyForTest,
-		"low", "med", "high", "blocking", "", "Low", "medium")
+		slices.Concat(pmdoc.AskUrgencyChoices, []string{"", "Low", "medium"})...)
 }
 
 func TestTheCheckRowsAgreeWithParseIssuePriority(t *testing.T) {

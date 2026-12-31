@@ -14,12 +14,12 @@ import (
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second
 // (defaultSocketCheckBound says what that gives a sign-in and a personal token). A broker token's
 // live socket and document socket close later: the answer each check reuses holds until its
-// introspection's send plus the validity the broker stated (ciphertoken.ValidFor, at most eight
-// seconds), and that send comes no later than the revoke. The check at that answer's end asks the
+// introspection's send plus the validity the broker stated, of which at most six seconds count
+// (ciphertoken.ValidFor), and that send comes no later than the revoke. The check at that answer's end asks the
 // broker again (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a
 // not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
-// which asks the broker afresh (brokerTokenStillLive). So it closes within about eight seconds of
-// the revoke when the broker answers at once, and at most about nine seconds after it. An upgrade
+// which asks the broker afresh (brokerTokenStillLive). So it closes within about six seconds of
+// the revoke when the broker answers at once, and at most about seven seconds after it. An upgrade
 // the live socket's sight gate holds in its viewer read is checked so too, since its checks run
 // from its resolution on, beside that read (liveSocketViewer): the gate's wait adds nothing to
 // either figure.
@@ -31,11 +31,20 @@ const DefaultCredentialCheck = time.Second
 // or its own broker deadline is errCheckPastBound, which is 500 INTERNAL, not a token refusal.
 // A prompt broker failure keeps its 503 and retry interval; an established socket uses that
 // same cause to reconnect instead (whileCallerResolves).
-func SocketCheckRefusal(ended error) error {
+func socketCheckRefusal(ended error) error {
 	if refusal, refused := core.BrokerTokenRefusal(ended); refused {
 		return refusal
 	}
 	return ended
+}
+
+func (s *Server) RefusedBySocketCheck(w http.ResponseWriter, r *http.Request) bool {
+	ended := socketCheckEndOf(r)
+	if ended == nil {
+		return false
+	}
+	s.WriteAuthenticationError(w, r, socketCheckRefusal(ended))
+	return true
 }
 
 // socketCheckEndKey carries, on the request whileCallerResolves hands its handler, the
@@ -44,12 +53,10 @@ type SocketCheckEndKey struct{}
 
 // socketCheckEnd is the error of the check that closed a socket (whileCallerResolves' closeFor),
 // held only where the socket's context was still live, so a close the client caused holds none.
-// The live socket's sight gate reads it once its viewer read has failed (liveSocketViewer), and
-// serveLiveSocket once its read of the page's build has returned (retiredBuild), before it
-// upgrades; the document socket's gate reads it once its viewer read has failed
-// (documentSocketViewer), and seenDocumentSocket once its room's reads have returned, before it
-// hands the socket on. A check that closes the socket while any of those reads waits cancels that
-// read, and the upgrade answers the check.
+// Both sockets' sight gates read it through writeSocketRefusal, serveLiveSocket through
+// refusedBySocketCheck after retiredBuild, and seenDocumentSocket through refusedBySocketCheck
+// after its room reads and before handing the socket on. A check that closes the socket while any
+// of those reads waits cancels that read, and the upgrade answers the check.
 type SocketCheckEnd struct {
 	mu  sync.Mutex
 	err error
@@ -63,7 +70,7 @@ func (e *SocketCheckEnd) Hold(err error) {
 
 // socketCheckEndOf is the error the check that closed r's socket ended with, or nil where none has
 // or r carries no socketCheckEnd.
-func SocketCheckEndOf(r *http.Request) error {
+func socketCheckEndOf(r *http.Request) error {
 	end, ok := r.Context().Value(SocketCheckEndKey{}).(*SocketCheckEnd)
 	if !ok {
 		return nil

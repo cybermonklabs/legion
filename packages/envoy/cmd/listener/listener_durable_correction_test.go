@@ -54,18 +54,24 @@ func TestTheListenersStoredDurableNeedsNoCorrection(t *testing.T) {
 	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)
 	ctx := testwait.Context(t)
+	twoHoursAgo := time.Now().Add(-2 * time.Hour).UTC()
 	for _, c := range []struct {
 		name, suffix string
 		setting      map[string]any
+		startTime    *time.Time
 		changed      bool
 	}{
 		{name: "as the listener creates it", suffix: "AS"},
 		{name: "control: stored with max deliver 5", suffix: "CONTROL", setting: map[string]any{"max_deliver": 5}, changed: true},
+		{name: "started by time, with max deliver 5", suffix: "TIME", setting: map[string]any{"max_deliver": 5}, startTime: &twoHoursAgo, changed: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			candidate := r.durable + "-" + c.suffix
 			made := listenerDurableConfig(r.client, candidate)
 			made.DeliverPolicy, made.OptStartSeq = natsgo.DeliverByStartSequencePolicy, 1
+			if c.startTime != nil {
+				made.DeliverPolicy, made.OptStartSeq, made.OptStartTime = natsgo.DeliverByStartTimePolicy, 0, c.startTime
+			}
 			createRawConsumer(t, r.conn, made, c.setting)
 			info, err := r.client.JS().ConsumerInfo(bus.Stream, candidate, natsgo.Context(ctx))
 			if err != nil {
@@ -81,6 +87,10 @@ func TestTheListenersStoredDurableNeedsNoCorrection(t *testing.T) {
 			}
 			if corrected.Config.MaxDeliver != -1 {
 				t.Fatalf("the corrected durable has max deliver %d, want -1, no limit", corrected.Config.MaxDeliver)
+			}
+			if at := corrected.Config.OptStartTime; corrected.Config.DeliverPolicy != made.DeliverPolicy || corrected.Config.OptStartSeq != made.OptStartSeq ||
+				(at == nil) != (c.startTime == nil) || at != nil && !at.Equal(*c.startTime) {
+				t.Fatalf("the corrected durable starts at %+v, want the start it was made with, %+v", corrected.Config, made)
 			}
 		})
 	}

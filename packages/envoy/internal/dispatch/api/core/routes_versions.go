@@ -3,10 +3,12 @@ package core
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -115,7 +117,7 @@ const (
 type RequestBody struct {
 	Kind        BodyKind
 	Type        any
-	Arms        map[string]any
+	Arms        map[string]reflect.Type
 	Optional    bool
 	Opaque      string
 	TextChecked bool
@@ -214,11 +216,12 @@ type RouteRow struct {
 	Position     PositionFieldForAPI
 	CrossProject bool
 
-	Query    any
-	Body     RequestBodyForAPI
-	Shape    RouteShape
-	Refusals []apicode.Refusal
-	List     ListBoundsForAPI
+	Query       any
+	Body        RequestBodyForAPI
+	Shape       RouteShape
+	Refusals    []apicode.Refusal
+	RefusalForm RefusalForm
+	List        ListBoundsForAPI
 
 	Authorities             []AuthorityRuleForAPI
 	CreatesCredential       bool
@@ -315,6 +318,9 @@ func (route ApiRoute) ShapeForAPI() RouteShape {
 	}
 	if !route.Columns {
 		return shape
+	}
+	if route.RefusalFormForAPI() == apirefusal.V2Problem && slices.ContainsFunc(route.Refusals, func(refusal apicode.Refusal) bool { return refusal.Code == apicode.ArtifactDeleted }) {
+		shape.Refusals = append(slices.Clone(shape.Refusals), RouteAnswer{Status: apicode.ArtifactDeleted.Status(), Body: ArtifactDeletedBody{}})
 	}
 	shape.Params = route.Query
 	switch route.Body.Kind {

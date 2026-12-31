@@ -9,17 +9,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiMoveModel "github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
 const AnswerEndedQueryForTest = answerEndedQuery
-
-const AuthSecondsMetricForTest = authSecondsMetric
 
 var DeploysOnlyRefusalForTest = deploysOnlyRefusal
 
@@ -31,12 +32,14 @@ var RegisterAuthSecondsForTest = registerAuthSeconds
 
 var RouteFactsOfForTest = routeFactsOf
 
-func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
+func ServerAuthSecondsForTest(v *server) **metrics.Histogram { return &v.AuthSeconds }
+func ServerBetweenPersonPageReadsForTest(v *server) *func()  { return &v.BetweenPersonPageReads }
 
 var ServerChangeIssueStatusForTest = func(apiMoveServer *server, arg0 http.ResponseWriter, arg1 *http.Request) {
 	(&apiissues.Server{Server: apiMoveServer.Server}).ChangeIssueStatus(arg0, arg1)
 }
 
+var ServerDefineSubjectForTest = (*server).DefineSubject
 var ServerDocumentSocketStillReadsRoomForTest = func(apiMoveServer *server, arg0 *http.Request) error {
 	return (&documents.Server{Server: apiMoveServer.Server}).DocumentSocketStillReadsRoom(arg0)
 }
@@ -59,9 +62,11 @@ func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
 
 func ServerSearchLogKeyForTest(v *server) []byte { return v.SearchLogKey }
 
-var ServerSignInLoginForTest = (*server).SignInLogin
+var ServerRecheckBrokerWriterForTest = func(apiMoveServer *server, arg0 *http.Request, arg1 core.Queryer, arg2 apiMoveModel.Actor) error {
+	return (&apiissues.Server{Server: apiMoveServer.Server}).RecheckBrokerWriter(arg0, arg1, arg2)
+}
 
-var ServerTimeAuthForTest = (*server).timeAuth
+var ServerSignInLoginForTest = (*server).SignInLogin
 
 var ServerWhileCallerResolvesForTest = (*server).whileCallerResolves
 

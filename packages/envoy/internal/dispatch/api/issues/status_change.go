@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -102,6 +103,7 @@ func (plan StatusChangePlan) DryRunAnswer() core.StatusChangeAnswer {
 func (s *Server) planStatusChange(
 	ctx context.Context, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
 ) (StatusChangePlan, error) {
+	core.MarkDependencyWrite(ctx)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return StatusChangePlan{}, err
@@ -371,9 +373,9 @@ func (run *StatusChangeRun) sweep() {
 	case run.named.Closed:
 		s.SweepClosedIssueAsks(run.Outliving, run.Key, run.named.Withdrawn, run.Writer.Actor)
 	case run.Resumed.Closes(run.Key):
-		withdrawn := make([]model.Ask, 0, len(run.Resumed.Withdrawn))
+		withdrawn := make([]asks.Ask, 0, len(run.Resumed.Withdrawn))
 		for _, id := range run.Resumed.Withdrawn {
-			withdrawn = append(withdrawn, model.Ask{ID: id})
+			withdrawn = append(withdrawn, asks.Ask{ID: id})
 		}
 		s.SweepClosedIssueAsks(run.Outliving, run.Key, withdrawn, run.Writer.Actor)
 	}

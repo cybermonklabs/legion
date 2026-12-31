@@ -30,11 +30,11 @@ func theV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, routes []core.ApiR
 	})
 	t.Run("a fixed body member the tool takes as an argument fails the build", func(t *testing.T) {
 		table := maps.Clone(v2)
-		table["dispatch_search"] = []goingtools.Route{{
-			Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{}, Body: map[string]any{"query": "fixed"},
+		table["dispatch_state"] = []goingtools.Route{{
+			Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{}, State: goingtools.StateResolved,
 		}}
 		_, err := going.BuildGoingCatalogueWithForTest(routes, core.ApiV2ForTest, table, nil)
-		if err == nil || !strings.Contains(err.Error(), `fixes the body member "query", which is an argument of the tool`) {
+		if err == nil || !strings.Contains(err.Error(), `dispatch_state: POST /api/v2/projects fixes the body member "state", which is an argument of the tool`) {
 			t.Fatalf("the build answered %v, want the fixed member refused", err)
 		}
 	})

@@ -33,6 +33,7 @@ type taskGateResult struct {
 	verification      []string
 	verificationBasis checkapply.VerificationBasis
 	sourceReceipt     string
+	forwardFrom       string
 	joinedProof       *workflowstore.JoinedMergeProof
 }
 
@@ -56,7 +57,7 @@ func taskGateResultOf(w *workflowstore.TaskWorkflow, decided workflowstore.Merge
 	}
 	result.accepted, result.sourceTask, result.snapshot, result.basis = decided.Accepted, decided.Producer.Task, w, decided.Basis
 	result.carried, result.sourceReceipt = decided.Carried, decided.Producer.Report.ID
-	result.joinedProof = decided.JoinedProof
+	result.forwardFrom, result.joinedProof = decided.ForwardFrom, decided.JoinedProof
 	return result
 }
 
@@ -258,7 +259,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 		}
 		source := w.MergeProducer(c.repo, c.number)
 		if source == nil || !source.PassStands ||
-			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID) || w.AwaitsJoinedApproval(source, pull)) {
+			!(w.NeedsJoinedCarry(source, pull) || w.HasJoinedApproval(pull, source.Report.ID)) {
 			continue
 		}
 		if _, err := g.ResultsAt(ctx, issue, c.head, c.repo, c.base, c.number); err != nil {
@@ -297,9 +298,6 @@ func (g *GateReader) settleMergedJoinedInputs(ctx context.Context, prior *workfl
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return err
-	}
 	held, err := lockMergeEvidence(ctx, tx, prior.Issue, prior.EvidenceBasis(pull.Repository, pull.Number, receipts))
 	if err != nil {
 		return err
@@ -357,9 +355,6 @@ func (g *GateReader) recordTaskCarry(ctx context.Context, issue, repo string, nu
 	if evidence.snapshot == nil || decided.Pull.State != "open" || decided.Pull.Head != head || decided.Pull.Number != number ||
 		!strings.EqualFold(decided.Pull.Repository, repo) || !strings.EqualFold(decided.Pull.HeadRepository, repo) {
 		return core.ErrReportStale
-	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return err
 	}
 	// The decision read its snapshot and GitHub outside this transaction. Under the locks of the
 	// issue and of each owner of a deciding report, lockMergeEvidence confirms that the stored rows
@@ -439,8 +434,9 @@ func (g *GateReader) publishTaskCarry(ctx context.Context, tx pgx.Tx, held *work
 	if err := workflowstore.TaskReadinessChanged(ctx, tx, held.Plan, []string{task}); err != nil {
 		return err
 	}
-	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(held.Issue).Event(
-		report.TaskChangedEvent, model.Actor{Kind: "system", ID: "dispatch"}, report.TaskChanged{Task: task}))
+	actor := model.Actor{Kind: "system", ID: "dispatch"}
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowTaskChanged.New(
+		core.IssueOwner(held.Issue).Event("", actor, nil), actor, report.TaskChanged{Task: task}))
 	if err != nil {
 		return err
 	}

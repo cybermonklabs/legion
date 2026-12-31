@@ -104,6 +104,8 @@ const ReferenceReadsAtOnceForTest = referenceReadsAtOnce
 
 type ReferenceReadsQueryForTest = referenceReadsQuery
 
+type ReferencedByCountV2ForTest = referencedByCountV2
+
 var ReferencesQueryForForTest = referencesQueryFor
 
 func WalkedChainIdsForTest(v *walkedChain) []string { return v.ids }

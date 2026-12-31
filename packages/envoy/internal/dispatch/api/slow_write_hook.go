@@ -5,8 +5,11 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 )
+
+func slowWriteLayerCodes() []apicode.Code { return []apicode.Code{apicode.SlowWriteCutOff} }
 
 func (s *server) slowed(handler http.HandlerFunc) http.HandlerFunc {
 	if !s.Deps.TestHooks.Enabled {

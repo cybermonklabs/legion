@@ -7,8 +7,6 @@ package issues
 
 var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
-type CheckResultRecordedForTest = checkResultRecorded
-
 const EventFeedRouteForTest = eventFeedRoute
 
 var FindEndUnderIssueForTest = findEndUnderIssue

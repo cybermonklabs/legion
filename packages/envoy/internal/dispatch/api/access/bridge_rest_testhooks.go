@@ -7,4 +7,6 @@ package access
 
 type CreatedProjectForTest = createdProject
 
+const DefaultCredentialCheckForTest = DefaultCredentialCheck
+
 var LockSessionMovesForTest = lockSessionMoves

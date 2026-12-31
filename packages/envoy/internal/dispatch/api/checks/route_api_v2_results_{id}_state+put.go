@@ -2,6 +2,7 @@ package checks
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -25,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the caller does not read.",
 		Handler:  (&Server{Server: s}).putResultStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{"retracted": RetractResultStateInput{}}},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{"retracted": reflect.TypeFor[RetractResultStateInput]()}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.CheckResult{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathResultForAPI, HidesRow: core.MissingResultV2,
 		IDs: &core.IdRoute{Reason: "a check result id"},

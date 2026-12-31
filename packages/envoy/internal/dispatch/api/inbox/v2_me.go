@@ -50,13 +50,13 @@ func markWriteRefusals() []apicode.Refusal {
 
 var markKinds = []string{"issue", "agent", "document", "thread", "message", "ask"}
 
-var MarkArms = map[string]any{
-	"issue":    issueMarkV2Input{},
-	"agent":    agentMarkV2Input{},
-	"document": documentMarkV2Input{},
-	"thread":   threadMarkV2Input{},
-	"message":  messageMarkV2Input{},
-	"ask":      AskMarkV2Input{},
+var MarkArms = map[string]reflect.Type{
+	"issue":    reflect.TypeFor[issueMarkV2Input](),
+	"agent":    reflect.TypeFor[agentMarkV2Input](),
+	"document": reflect.TypeFor[documentMarkV2Input](),
+	"thread":   reflect.TypeFor[threadMarkV2Input](),
+	"message":  reflect.TypeFor[messageMarkV2Input](),
+	"ask":      reflect.TypeFor[AskMarkV2Input](),
 }
 
 const markText = "A mark is the caller's own state on one object, a field that is null left " +
@@ -340,7 +340,7 @@ func markItemWrite(item MarkItemV2) (markWrite, error) {
 	if !known {
 		return markWrite{}, core.Errorf(apicode.InvalidKind, "kind must be one of %s", strings.Join(slices.Sorted(maps.Keys(MarkArms)), ", "))
 	}
-	value := reflect.New(reflect.TypeOf(arm))
+	value := reflect.New(arm)
 	if err := json.Unmarshal(item.members, value.Interface()); err != nil {
 		return markWrite{}, core.Errorf(apicode.InvalidJSON, "the %s mark on %s: %s", item.Kind, item.ID, core.JSONFaultText(err))
 	}
@@ -400,8 +400,9 @@ func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	updated, events, err := s.writeMarksIn(r.Context(), actor, steps, dismissals)
 	var stale *markStale
 	if errors.As(err, &stale) {
-		code, status := core.RefusalPair(r, apicode.StateStale)
-		core.WriteJSON(w, status, markStaleV2{Code: code, Error: stale.Error(), State: stale.mark})
+		core.WriteBody(w, r, apicode.StateStale, 0, func(name string) any {
+			return markStaleV2{Code: name, Error: stale.Error(), State: stale.mark}
+		})
 		return 0, false
 	}
 	if err != nil {
@@ -523,7 +524,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 
 func lockMarkThreads(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, threads, roots []string,
-	owners func(context.Context, store.OwnerLocker, ...store.Owner) error,
+	owners func(context.Context, pgx.Tx, ...store.Owner) error,
 ) (markHeld, []string, error) {
 	read := newInboxReadThreads()
 	if len(threads) > 0 {

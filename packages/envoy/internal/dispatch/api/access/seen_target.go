@@ -135,6 +135,7 @@ func (s *Server) unseenAsks(ctx context.Context, asks []string) ([]string, error
 	if err != nil || access.SeesEveryRow(viewer) {
 		return nil, err
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	rows, err := s.Deps.Store.Pool.Query(asof.WithoutCut(ctx), unseenAsksStatement, asks, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which asks a request names its caller does not see: %w", err)

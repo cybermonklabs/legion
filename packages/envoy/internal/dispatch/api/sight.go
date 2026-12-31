@@ -55,9 +55,6 @@ func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Vie
 	r = core.RequestWithViewer(r, reader.Actor)
 	viewer, err := s.RequestViewer(r.Context())
 	if err != nil {
-		if ended := apiaccess.SocketCheckEndOf(r); ended != nil && r.Context().Err() != nil {
-			return r, model.Viewer{}, false, apiaccess.SocketCheckRefusal(ended)
-		}
 		return r, model.Viewer{}, false, err
 	}
 	return r.WithContext(context.WithValue(r.Context(), apiaccess.LiveSocketReadKey{}, core.LiveSocketRead{Epoch: epoch, Viewer: &viewer})), viewer, true, nil

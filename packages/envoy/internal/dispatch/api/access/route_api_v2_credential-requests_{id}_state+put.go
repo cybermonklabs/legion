@@ -2,6 +2,7 @@ package access
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -54,9 +55,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"may dismiss nothing: state dismissed is 403 APPROVE_ONLY_TOKEN. " + core.BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).putCredentialRequestStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"approved": credentialRequestStateV2Input{}, "denied": credentialRequestStateV2Input{},
-			"dismissed": credentialRequestDismissV2Input{},
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+			"approved": reflect.TypeFor[credentialRequestStateV2Input](), "denied": reflect.TypeFor[credentialRequestStateV2Input](),
+			"dismissed": reflect.TypeFor[credentialRequestDismissV2Input](),
 		}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: wire.RecordResponse{},

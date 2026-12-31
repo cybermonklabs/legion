@@ -256,6 +256,57 @@ func TestTwoCutOffStepsInARowPauseTheirIndexAlone(t *testing.T) {
 	}
 }
 
+// A pass leaves an index to a VACUUM without a word and without a failure, and the index after it
+// still gets its step. After half an hour of that it says so once. An index that got a step, or owes
+// none any more, starts that time anew.
+//
+// Negative controls: a pass that counts the VACUUM as a failure ends as failed; one that keeps what it
+// noted of a VACUUM that is done says nothing of the next one.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the passes.
+func TestAPassLeavesAnIndexToAVacuum(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	fake := clocktest.New(time.Unix(0, 0))
+	compactor := &scriptedCompactor{t: t}
+	pass := search.NewSearchIndexCompactionForTest(fake, compactor)
+	vacuum := scriptedStep{index: "first", err: store.ErrSearchIndexStepBesideVacuum}
+	run := func(when string, lines int, owing []string, steps ...scriptedStep) {
+		t.Helper()
+		compactor.expect(owing, steps...)
+		if !search.SearchIndexCompactionRunForTest(pass, t.Context()) {
+			t.Fatalf("%s the pass failed", when)
+		}
+		compactor.requireDone(when)
+		if told := compactionLines(records, search.SearchIndexVacuumLongLineForTest); len(told) != lines {
+			t.Fatalf("%s the passes say %v, want %d such lines", when, told, lines)
+		}
+	}
+
+	run("beside a VACUUM of the first index", 0, []string{"first", "second"}, vacuum, scriptedStep{index: "second"}, vacuum)
+	fake.Advance(search.SearchIndexVacuumLongForTest - time.Second)
+	run("shortly before half an hour", 0, []string{"first"}, vacuum)
+	fake.Advance(time.Second)
+	run("after half an hour", 1, []string{"first"}, vacuum)
+	fake.Advance(time.Hour)
+	run("an hour later", 1, []string{"first"}, vacuum)
+	if told := compactionLines(records, search.SearchIndexVacuumLongLineForTest)[0]; told["level"] != "WARN" || told["index"] != "first" || told["for"] != "30m0s" {
+		t.Errorf("the line of a long VACUUM is %v, want a WARN with the index and the time", told)
+	}
+
+	run("once the VACUUM is done", 1, []string{"first"}, scriptedStep{index: "first"})
+	run("beside the next VACUUM", 1, []string{"first"}, vacuum)
+	fake.Advance(search.SearchIndexVacuumLongForTest)
+	run("half an hour later", 2, []string{"first"}, vacuum)
+	run("with nothing owed after it", 2, nil)
+	run("beside a third VACUUM", 2, []string{"first"}, vacuum)
+	fake.Advance(search.SearchIndexVacuumLongForTest)
+	run("half an hour into the third", 3, []string{"first"}, vacuum)
+	if failed := compactionLines(records, search.SearchIndexStepFailedLineForTest); len(failed) != 0 {
+		t.Errorf("the passes beside a VACUUM say %v, want no failure", failed)
+	}
+}
+
 // A step of more than five seconds logs its line at INFO, and a shorter one at DEBUG, since steps
 // are short and many. A step that gave up its wait for a lock is tried again at a later pass, and
 // the index after it still gets its step.

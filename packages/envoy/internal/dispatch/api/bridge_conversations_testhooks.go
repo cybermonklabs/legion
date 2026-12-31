@@ -11,7 +11,6 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -19,15 +18,6 @@ import (
 // names has a package of its own.
 
 var CommentPostAttemptsReadForTest = conversations.CommentPostAttempts.Read
-
-func EventStreamRelayServerForTest(v *core.EventStreamRelay) *server {
-	return func(state *core.Server) *server {
-		if state == nil {
-			return nil
-		}
-		return &server{Server: state}
-	}(v.Server)
-}
 
 type LiveUpgradeResolvedKeyForTest = liveUpgradeResolvedKey
 
@@ -65,7 +55,7 @@ var ServerSendResolvedDeliveryForTest = func(apiMoveServer *server, arg0 context
 	return (&conversations.Server{Server: apiMoveServer.Server}).SendResolvedDelivery(arg0, arg1)
 }
 
-var ServerStartAgentSubscriptionForTest = func(apiMoveServer *server, arg0 context.Context, arg1 apiMoveCore.LiveStreamer, arg2 string, arg3 string) apiMoveCore.LiveSubscription {
+var ServerStartAgentSubscriptionForTest = func(apiMoveServer *server, arg0 context.Context, arg1 core.LiveStreamer, arg2 string, arg3 string) core.LiveSubscription {
 	return (&apiaccess.Server{Server: apiMoveServer.Server}).StartAgentSubscription(arg0, arg1, arg2, arg3)
 }
 

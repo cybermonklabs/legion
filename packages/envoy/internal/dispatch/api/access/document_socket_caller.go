@@ -11,8 +11,8 @@ import (
 )
 
 func (s *Server) PageLogin(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool) {
-	r = s.ResolvePersonalToken(r)
-	w = core.NameTokenExpiry(w, r)
+	r = s.WithResolvedCaller(r)
+	core.SetTokenExpiryHeader(w, r)
 	page, err := s.PageCallerOf(r)
 	switch {
 	case err != nil && core.PresentsAuthorization(r):

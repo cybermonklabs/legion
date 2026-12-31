@@ -172,7 +172,9 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 		t.Helper()
 		event, err := f.Deps.Events.Append(ctx, tx, model.Event{
 			IssueKey: new(issue), Type: "comment.edited", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"id": comment.ID},
+			Payload: model.CommentEventPayload{Comment: model.Comment{
+				ID: comment.ID, IssueKey: new(issue), Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
+			}},
 		})
 		if err != nil {
 			t.Fatalf("append the edit of comment %s: %v", comment.ID, err)

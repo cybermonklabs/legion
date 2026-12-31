@@ -158,15 +158,15 @@ func liveLegionBoard(at time.Time, started bool) core.LegionBoardResponseForTest
 		BlockedBy: []string{}, Needs: []string{}, Tree: "ACME-3",
 	}
 	segments := []telemetry.IssueSegment{
-		{Project: "ACME", IssueKey: "ACME-1", IssueType: "task", Kind: "stage", Segment: "design", Segments: 1, Minutes: 120, ComputedAt: liveLegionAt.Add(-10 * time.Minute)},
-		{Project: "ACME", IssueKey: "ACME-2", IssueType: "task", Kind: "stage", Segment: "implementing", Segments: 1, Minutes: 180 + grown, Open: 1, ComputedAt: liveLegionAt.Add(-10 * time.Minute)},
+		{Project: "ACME", IssueKey: "ACME-1", IssueType: "task", Kind: "stage", Segment: "design", Segments: 1, Minutes: new(120.0), ComputedAt: new(liveLegionAt.Add(-10 * time.Minute))},
+		{Project: "ACME", IssueKey: "ACME-2", IssueType: "task", Kind: "stage", Segment: "implementing", Segments: 1, Minutes: new(180 + grown), Open: 1, ComputedAt: new(liveLegionAt.Add(-10 * time.Minute))},
 	}
 	slots := 1
 	if started {
 		queued.Slot, queued.Roles, queued.SlotUse = new(1), []string{"architect"}, new(legion.SlotUseWorking)
 		cards[legion.ColumnDesign] = []core.LegionBoardCardForTest{queued}
 		segments = append(segments, telemetry.IssueSegment{
-			Project: "ACME", IssueKey: "ACME-3", IssueType: "task", Kind: "stage", Segment: "design", Segments: 1, Minutes: 15, Open: 1, ComputedAt: at.Add(-time.Minute),
+			Project: "ACME", IssueKey: "ACME-3", IssueType: "task", Kind: "stage", Segment: "design", Segments: 1, Minutes: new(15.0), Open: 1, ComputedAt: new(at.Add(-time.Minute)),
 		})
 		slots = 2
 	} else {
@@ -192,7 +192,7 @@ func liveLegionBoard(at time.Time, started bool) core.LegionBoardResponseForTest
 		Segments: segments,
 		Stages: []telemetry.IssueStage{{
 			Project: "ACME", IssueKey: "ACME-2", IssueType: "task", Stage: "implementing", Visits: 2, OpenVisits: 1,
-			Minutes: 45, SendBacks: 1, RepeatVisits: 1, OpenSince: new(liveLegionAt.Add(-3 * time.Hour)), ComputedAt: liveLegionAt.Add(-10 * time.Minute),
+			Minutes: new(45.0), SendBacks: 1, RepeatVisits: 1, RepeatMinutes: new(0.0), OpenSince: new(liveLegionAt.Add(-3 * time.Hour)), ComputedAt: new(liveLegionAt.Add(-10 * time.Minute)),
 		}},
 		StageStats: []telemetry.StageStat{{
 			Project: "ACME", IssueType: "task", Kind: "stage", Segment: "implementing", Ended: 4,

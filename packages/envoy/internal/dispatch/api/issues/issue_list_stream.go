@@ -22,7 +22,7 @@ const (
 	defaultIssueStreamBlockSize        = 50
 	defaultIssueStreamBlockCap         = 4000
 	defaultIssueStreamRun              = 40000
-	defaultIssueStreamStatementTimeout = 30 * time.Second
+	DefaultIssueStreamStatementTimeout = 30 * time.Second
 	issueStreamWorkMem                 = "16MB"
 	// DefaultIssueStreamBound is the bound of one streamed listing (Deps.IssueStreamBound): twice
 	// the longest unpaged listing of the 7 days before 2026-12-03 (60,158 ms), rounded up to a whole
@@ -53,16 +53,23 @@ type IssueStream struct {
 	written                int
 }
 
-func (s *Server) issueStreamBound() time.Duration {
+func (s *Server) IssueStreamBound() time.Duration {
 	return cmp.Or(s.Deps.IssueStreamBound, DefaultIssueStreamBound)
+}
+
+func SetListStreamDeadline(controller *http.ResponseController, line accesslog.Stream, deadline time.Time) {
+	line.Deadline(deadline)
+	if err := controller.SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		slog.Warn("dispatch: set a listing stream's read deadline", "error", err)
+	}
+	if err := controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		slog.Warn("dispatch: set a listing stream's write deadline", "error", err)
+	}
 }
 
 func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing string, arguments []any, moved bool, roster *core.RouteRoster) {
 	line := accesslog.StartStream(r.Context())
-	if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		slog.Warn("dispatch: a streamed issue listing could not set its connection's write deadline", "error", err)
-	}
-	line.Deadline(deadline)
+	SetListStreamDeadline(http.NewResponseController(w), line, deadline)
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 
@@ -74,7 +81,7 @@ func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline t
 	stream := &IssueStream{
 		S: s.Server, w: w, r: r, line: line, listing: listing, arguments: arguments, Reader: newIssueBlock(moved), roster: *roster, now: s.Clock().Now(),
 	}
-	if cause, err := stream.run(ctx, s.issueStreamBound()); err != nil {
+	if cause, err := stream.run(ctx, s.IssueStreamBound()); err != nil {
 		stream.fail(ctx, cause, err)
 	}
 }
@@ -91,12 +98,12 @@ func (stream *IssueStream) run(ctx context.Context, bound time.Duration) (string
 	})
 	defer release()
 
-	statementBound := cmp.Or(stream.S.IssueStreamStatementTimeout, defaultIssueStreamStatementTimeout)
+	statementBound := cmp.Or(stream.S.IssueStreamStatementTimeout, DefaultIssueStreamStatementTimeout)
 	first := max(cmp.Or(stream.S.IssueStreamBlockSize, defaultIssueStreamBlockSize), cmp.Or(stream.S.IssueStreamBlockCap, defaultIssueStreamBlockCap))
 	if err := read.begin(ctx, func(batch *pgx.Batch) {
 		store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
 			"select set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), "+issueStreamPlanSettings,
-			fmt.Sprintf("%dms", wholeMilliseconds(statementBound)), fmt.Sprintf("%dms", wholeMilliseconds(bound)))
+			fmt.Sprintf("%dms", WholeMilliseconds(statementBound)), fmt.Sprintf("%dms", WholeMilliseconds(bound)))
 		store.QueueExec(batch, "declare the cursor of a streamed issue listing",
 			"declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...)
 		queueIssueKeys(batch, &stream.keys, issueStreamFetch(first))
@@ -247,6 +254,6 @@ func (stream *IssueStream) fail(ctx context.Context, cause string, err error) {
 	panic(http.ErrAbortHandler)
 }
 
-func wholeMilliseconds(d time.Duration) int64 {
+func WholeMilliseconds(d time.Duration) int64 {
 	return max(int64((d+time.Millisecond-1)/time.Millisecond), 1)
 }

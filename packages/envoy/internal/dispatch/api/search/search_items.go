@@ -7,22 +7,16 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-const searchItemsWorkerGap = time.Second
-
-const (
-	searchItemsWorkerRetry    = time.Second
-	searchItemsWorkerRetryMax = time.Minute
-)
-
 // RunSearchItemsWorker keeps search_items up to date with the writes of the five searched kinds:
 // it drains the queue 20261201082432's triggers fill (store.TryDrainSearchItemsQueue) once at start,
-// then on each signal of wake, a wake on EventsChannel, at most once each searchItemsWorkerGap,
+// then on each signal of wake, a wake on events.EventsChannel, at most once each searchItemsWorkerGap,
 // until ctx ends. A statement that queued a row
 // notifies that channel at its commit (migration 20261222175301_search_items_queue_notify), as
 // every commit that appends an event does, so the worker also wakes on events that queued nothing:
@@ -33,10 +27,11 @@ const (
 // process while the hub had no connection are drained then. Every process whose roles include
 // worker starts it (cmd/dispatch/roles.go).
 //
-// A pass drains again at once while a batch takes every row it asked for, which the time of the one
-// before decides (store.SearchItemsQueueBatchTarget), or while the statement_timeout ends a batch of
-// several rows, which goes on with fewer. It drains once more after its first batch that took rows
-// and was not full, where the queue holds a row by then. Rows that a person commits
+// A pass drains again at once while a batch leaves rows behind (store.SearchItemsBatch's More): one that
+// took every row it asked for, which the time of the one before decides
+// (store.SearchItemsQueueBatchTarget), one that left text files, and one of several rows that a limit
+// of the server ended, which goes on with fewer. It drains once more after its first batch that
+// left none, where the queue holds a row by then. Rows that a person commits
 // while a batch runs wake every worker process, but the pass they wake in another process is refused
 // while this batch runs, so the one batch more writes them without a wait for this process's next
 // pass. It is one and no more: each batch costs its statements however few rows it takes, and a pass
@@ -71,14 +66,14 @@ const (
 )
 
 func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
-	retry := duty.Backoff{First: searchItemsWorkerRetry, Max: searchItemsWorkerRetryMax}
-	return duty.WokenLoop{Wake: wake, MinGap: searchItemsWorkerGap, Clock: c, Pass: func(ctx context.Context) time.Time {
+	retry := duty.Backoff{First: core.SearchItemsWorkerRetry, Max: core.SearchItemsWorkerRetryMax}
+	return duty.WokenLoop{Wake: wake, MinGap: core.SearchItemsWorkerGap, Clock: c, Pass: func(ctx context.Context) time.Time {
 		drain := drainSearchItemsQueue(ctx, database)
 		if drain == searchItemsDrainFailed && ctx.Err() == nil {
 			return c.Now().Add(retry.Next())
 		}
 		if drain == searchItemsHeldElsewhere {
-			return c.Now().Add(searchItemsWorkerRetry)
+			return c.Now().Add(core.SearchItemsWorkerRetry)
 		}
 		retry.Reset()
 		return time.Time{}
@@ -156,15 +151,15 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 	if latency != nil {
 		pause = sessionanswers.Pause(latency, c.Now, c.Sleep, slog.Default(), bm25CountsFillPauseLines)
 	}
-	loop := fillLoop{
-		fill:           func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, pause) },
-		done:           database.BM25CountsFillDone,
-		retry:          cmp.Or(retry, bm25CountsFillRetry),
-		gone:           store.ErrBM25CountsFillGone,
-		table:          "search_items_bm25_terms_fill",
-		failedLine:     "dispatch: BM25 count fill failed",
-		doneFailedLine: "dispatch: reading BM25 count fill progress failed",
-		goneLine:       "dispatch: BM25 count fill cannot read its progress row, or a table or function it uses is missing, so it cannot resume",
+	loop := FillLoop{
+		Fill:           func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, pause) },
+		Done:           database.BM25CountsFillDone,
+		Retry:          cmp.Or(retry, bm25CountsFillRetry),
+		Gone:           store.ErrBM25CountsFillGone,
+		Table:          "search_items_bm25_terms_fill",
+		FailedLine:     "dispatch: BM25 count fill failed",
+		DoneFailedLine: "dispatch: reading BM25 count fill progress failed",
+		GoneLine:       "dispatch: BM25 count fill cannot read its progress row, or a table or function it uses is missing, so it cannot resume",
 	}
 	if _, err := database.ReopenStaleBM25CountsFill(ctx); err != nil {
 		if ctx.Err() != nil || loop.progressRowGone(err) {
@@ -172,16 +167,16 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 		}
 		slog.Error("dispatch: reopening the BM25 count fill for counts of another fingerprint failed", "error", err)
 	}
-	done, err := loop.done(ctx)
+	done, err := loop.Done(ctx)
 	if err != nil {
 		if ctx.Err() != nil || loop.progressRowGone(err) {
 			return
 		}
-		slog.Error(loop.doneFailedLine, "error", err)
+		slog.Error(loop.DoneFailedLine, "error", err)
 	} else if done {
 		return
 	}
-	runLeasedFill(ctx, c, leases, bm25CountsFillLease, loop)
+	RunLeasedFill(ctx, c, leases, bm25CountsFillLease, loop)
 }
 
 const searchWordCountsFillLease = "search-word-counts-fill"

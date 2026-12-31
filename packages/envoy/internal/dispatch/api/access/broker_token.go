@@ -12,15 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func (s *Server) CallerStillResolves(r *http.Request) error {
-	if _, presented := ciphertoken.Presented(r); presented {
-		return s.BrokerTokenCheck(r)
-	}
-	_, _, err := s.OptionalActor(r)
-	return err
-}
-
 func (s *Server) BrokerTokenStillLive(r *http.Request) error {
+	if s.Deps.BrokerTokens == nil {
+		return core.ErrNoBrokerConfigured()
+	}
 	kept, _ := r.Context().Value(core.BrokerSocketKeptKey{}).(*core.BrokerSocketKept)
 	var from time.Time
 	if kept != nil {
@@ -28,13 +23,6 @@ func (s *Server) BrokerTokenStillLive(r *http.Request) error {
 	}
 	if from.IsZero() {
 		from = s.Clock().Now()
-	}
-	return s.brokerTokenLiveFrom(r, kept, from)
-}
-
-func (s *Server) brokerTokenLiveFrom(r *http.Request, kept *core.BrokerSocketKept, from time.Time) error {
-	if s.Deps.BrokerTokens == nil {
-		return core.ErrNoBrokerConfigured()
 	}
 	window := s.Deps.CredentialCheck
 	if window <= 0 {

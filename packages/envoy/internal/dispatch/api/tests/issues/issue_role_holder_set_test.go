@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -177,7 +178,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			t.Fatalf("make ses-z the older holder: %v", err)
 		}
 		clearLegacyRoleHolderFold(t, database, issue)
-		want := issues.IssueRoleHoldersForTest{Issue: issue, Holders: []issues.IssueRoleHolderRecordForTest{
+		want := issues.IssueRoleHoldersForTest{Issue: issue, Holders: []model.IssueRoleHolderRecord{
 			{Role: "tester", Session: "ses-a", RecordedAt: published.Holders[0].RecordedAt},
 		}}
 		for _, path := range []string{
@@ -210,7 +211,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			t.Fatalf("the two changing publications appended %d events, want two: %+v", len(changes), changes)
 		}
 		change := changes[1]
-		wantPrevious := issues.IssueRoleHoldersForTest{Issue: issue, Holders: []issues.IssueRoleHolderRecordForTest{
+		wantPrevious := issues.IssueRoleHoldersForTest{Issue: issue, Holders: []model.IssueRoleHolderRecord{
 			{Role: "tester", Session: "ses-a", RecordedAt: before.Holders[0].RecordedAt},
 		}}
 		if previous := (issues.IssueRoleHoldersForTest{Issue: change.Payload.Key, Holders: change.Payload.PreviousHolders}); !testserver.SameRoleHolderAnswer(previous, wantPrevious) {
@@ -255,7 +256,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 				if legacy := apitest.ReadStoredRoleHolders(t, database, issue); len(legacy) != 0 {
 					t.Fatalf("the legacy copy holds %+v after the drift, want no rows", legacy)
 				}
-				want := issues.IssueRoleHoldersForTest{Issue: issue, Holders: []issues.IssueRoleHolderRecordForTest{
+				want := issues.IssueRoleHoldersForTest{Issue: issue, Holders: []model.IssueRoleHolderRecord{
 					{Role: "architect", Session: "ses-o", RecordedAt: set.Holders[0].RecordedAt},
 				}}
 				beforeEvents := roleHolderEvents(t, handler, issue)
