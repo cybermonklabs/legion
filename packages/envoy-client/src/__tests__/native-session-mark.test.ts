@@ -46,7 +46,7 @@ const beat = (rig: Rig, word: Partial<ReturnType<typeof known>>) =>
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(1n), ...word },
     })
     .run();

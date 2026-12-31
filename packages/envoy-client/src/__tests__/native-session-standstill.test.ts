@@ -202,7 +202,7 @@ test.each([
     const reads = rig.calls("mail").length;
     rig.advance(20_000);
     for (const { regular, newest } of beats) {
-      const fence = heartbeatFence(rig.state);
+      const fence = heartbeatFence(rig.state, rig.now);
       rig.event({ kind: "heartbeat", fence, mail: known(newest), regular }).run();
     }
     expect(rig.advance(MINUTE + 4_999).calls("mail")).toHaveLength(reads);

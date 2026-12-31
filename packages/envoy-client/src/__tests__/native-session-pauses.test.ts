@@ -240,7 +240,7 @@ function twoWaits() {
     result: page([], 0n, { mailbox_id: "m2", retry_after_ms }),
   });
   answerTo(rig, first, waits(60_000));
-  const between = heartbeatFence(rig.state);
+  const between = heartbeatFence(rig.state, rig.now);
   answerTo(rig.advance(6_000), second, waits(30_000)).advance(7_000);
   return { rig, between, reads: rig.calls("mail").length };
 }
@@ -265,7 +265,7 @@ test("rule 11: a heartbeat from after both pages ends both waits, and without on
 test("rule 6: a copy that cannot be read and comes from a connection that was given up counts for nothing", () => {
   const rig = idle();
   saveAll(rig);
-  const { connection } = heartbeatFence(rig.state);
+  const { connection } = heartbeatFence(rig.state, rig.now);
   reconnect(rig).answer("mail", page());
   const before = rig.state;
   const unreadable = {
@@ -276,7 +276,7 @@ test("rule 6: a copy that cannot be read and comes from a connection that was gi
   rig.event({ ...unreadable, connection }).run();
   expect(rig.state).toEqual(before);
   const reads = rig.calls("mail").length;
-  rig.event({ ...unreadable, connection: heartbeatFence(rig.state).connection }).run();
+  rig.event({ ...unreadable, connection: heartbeatFence(rig.state, rig.now).connection }).run();
   expect(rig.calls("mail")).toHaveLength(reads + 1);
 });
 
@@ -421,7 +421,7 @@ test("rule 7: the pause of a change that was overtaken goes on where the service
   answerTo(rig, older, { result });
   saveAll(rig);
   const { length } = rig.calls("list");
-  const fence = heartbeatFence(rig.state);
+  const fence = heartbeatFence(rig.state, rig.now);
   rig.event({ kind: "heartbeat", regular: true, fence, mail: { ...known(), list_seq: 9n } }).run();
   expect(rig.advance(19_999).calls("list")).toHaveLength(length);
   expect(rig.advance(20_000).calls("list")).toHaveLength(length + 1);

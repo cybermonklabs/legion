@@ -300,7 +300,7 @@ test("FO24.14: such a heartbeat that went out before the last answer to a list m
   const rig = signedIn(hear(running(), 2n).answer("list", changed(2n))).answer("list", stored(3n));
   saveAll(rig);
   hear(rig, 4n);
-  const fence = heartbeatFence(rig.state);
+  const fence = heartbeatFence(rig.state, rig.now);
   saveAll(rig.answer("list", changed(4n)));
   const mail = { ...known(), list_seq: null };
   rig

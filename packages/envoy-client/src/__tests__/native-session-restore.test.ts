@@ -23,7 +23,7 @@ test("LO1: an unanswered refusal follows its id to the restored number, not the 
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), mailbox_id: "m2", newest: new Map([[session, 8n]]) },
     })
     .run();
@@ -76,7 +76,7 @@ test("LO1: five open and two handled copies take restored numbers without duplic
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), mailbox_id: "m2" },
     })
     .run();
@@ -106,7 +106,7 @@ for (const noList of [false, true]) {
     rig
       .event({
         kind: "heartbeat",
-        fence: heartbeatFence(rig.state),
+        fence: heartbeatFence(rig.state, rig.now),
         mail: { ...known(), log_id: "l2", list_seq: noList ? null : 3n },
       })
       .run();
@@ -181,7 +181,7 @@ test("LO7: a lower first list in a restored log admits otherwise-next live mail"
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), log_id: "l2", list_seq: 3n },
     })
     .run();
@@ -249,14 +249,14 @@ test("LO9: replaces_wanted signs in once without a host change or predecessor na
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), replaces_wanted: true },
     })
     .run();
   expect(rig.last("list").request).toMatchObject({ request: { start: true, add: [] } });
   rig.answer("list", { status: "stored", list, added: [], refused: [] });
   const count = rig.calls("list").length;
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known() }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known() }).run();
   expect(rig.calls("list")).toHaveLength(count);
 });
 
@@ -265,7 +265,7 @@ for (const heartbeat of [false, true]) {
     const rig = idle();
     rig.event({ kind: "changes", changes: [{ id: "x", topic: "X", kind: "follow" }] }).run();
     const old = rig.last("list");
-    const fence = heartbeatFence(rig.state);
+    const fence = heartbeatFence(rig.state, rig.now);
     if (!heartbeat) rig.advance(5000);
     rig.answer("list", {
       status: "stored",
@@ -308,7 +308,7 @@ test("LO1: a late receipt answer of the old mailbox settles nothing in the new o
   const receipt = rig.last("receipt");
   const { places } = currentReceipt(rig);
   const mail = { ...known(), mailbox_id: "m2" };
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
   const answer = { request_id: "old", result: { mailbox_id: "m1", log_id: "l1", places } };
   rig.event({ kind: "answer", call: receipt.call, answer }).run();
   rig.answer("mail", page([copy(8, { message_id: "m1" })], 8n, { mailbox_id: "m2" }));
@@ -328,7 +328,7 @@ test("FO27 v34: changed rights preserve a nonempty whole recovery through its re
     .answer("mail", page());
   saveAll(rig);
   const mail = { ...known(), list_seq: 2n };
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
   rig.answer("list", { status: "no_list", last_write: null });
   saveAll(rig);
   const before = rig.last("list").request;
@@ -349,7 +349,7 @@ describe("rule 13: the pause of a put-off copy holds no first read of another ma
     rig
       .event({
         kind: "heartbeat",
-        fence: heartbeatFence(rig.state),
+        fence: heartbeatFence(rig.state, rig.now),
         mail: { ...known(), mailbox_id },
       })
       .run();

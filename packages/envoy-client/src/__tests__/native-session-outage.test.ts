@@ -40,7 +40,7 @@ for (const random of [0, 0.999]) {
       if (verb === "list")
         rig.event({ kind: "changes", changes: [{ id: "t", topic: "T", kind: "follow" }] }).run();
       else if (verb === "mail")
-        rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+        rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) }).run();
       else
         rig
           .event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(1) } })
@@ -147,7 +147,7 @@ function unanswered(verb: "list" | "mail" | "receipt"): Rig {
   if (verb === "list")
     rig.event({ kind: "changes", changes: [{ id: "t", topic: "T", kind: "follow" }] });
   else if (verb === "mail")
-    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(9n) });
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(9n) });
   else rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(1) } });
   rig.run();
   return verb === "receipt" ? rig.word("m1", "handled") : rig;
@@ -185,7 +185,7 @@ for (const verb of ["list", "mail", "receipt"] as const) {
       if (code === "unavailable") rig.advance(at + MINUTE);
       else {
         const mail = { ...known(9n), list_seq: verb === "list" ? 2n : 1n };
-        rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail });
+        rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail });
         rig.event({ kind: "beat" }).run();
       }
       expect(rig.calls(verb).length).toBeGreaterThan(calls);

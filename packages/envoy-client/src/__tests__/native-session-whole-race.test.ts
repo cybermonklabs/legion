@@ -19,7 +19,7 @@ for (const cut of ["before-topics", "before-list", "after-list"] as const) {
     rig
       .event({
         kind: "heartbeat",
-        fence: heartbeatFence(rig.state),
+        fence: heartbeatFence(rig.state, rig.now),
         mail: { ...known(), log_id: "l2", list_seq: null },
       })
       .run();

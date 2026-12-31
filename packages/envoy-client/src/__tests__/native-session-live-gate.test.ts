@@ -49,7 +49,7 @@ test("rule 2: what comes while the connection is down, from a former one or afte
   }
   const rig = reconnect(idle());
   rig.answer("mail", page());
-  const { connection } = heartbeatFence(rig.state);
+  const { connection } = heartbeatFence(rig.state, rig.now);
   unchanged(rig, comesOn(connection - 1));
   rig.event(comesOn(connection)).run();
   expect(messages(rig)).toEqual(["m1"]);

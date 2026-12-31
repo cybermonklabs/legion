@@ -24,7 +24,7 @@ import {
 for (const first of ["page", "unavailable"] as const) {
   test(`RD10.${first === "page" ? "2" : "3"}: the first ${first} answer alone controls its request`, () => {
     const rig = idle();
-    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(300n) }).run();
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(300n) }).run();
     const request = rig.last("mail");
     expect(request.request).toEqual(
       expect.objectContaining({
@@ -125,7 +125,7 @@ for (const verb of ["list", "mail"] as const)
         .event(
           verb === "list"
             ? { kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }
-            : { kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }
+            : { kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) }
         )
         .run();
       const { call } = rig.last(verb);
@@ -144,7 +144,7 @@ for (const verb of ["list", "mail"] as const) {
   const asks = (rig: Rig, seq: number): SessionEvent =>
     verb === "list"
       ? { kind: "changes", changes: [{ id: `c${seq}`, topic: `T${seq}`, kind: "follow" }] }
-      : { kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(BigInt(seq)) };
+      : { kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(BigInt(seq)) };
   const refused = (rig: Rig, call: number, named: number): Rig => {
     const refusal = { code: "unavailable", retry_after_ms: named } as const;
     return rig.event({ kind: "answer", call, answer: { request_id: `${call}`, refusal } }).run();
@@ -225,7 +225,7 @@ test("a definite size refusal retires all tries without settling a later wish", 
 
 test("RD10.2: a second answer to an answered read does not hold back the read that follows it", () => {
   const rig = idle();
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(2n) }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(2n) }).run();
   const { call } = rig.last("mail");
   rig.answer("mail", page([copy(1)], 1n, { more: true }));
   const next = rig.last("mail");

@@ -266,7 +266,7 @@ test.each([
 test("RC7: a refused message that a page shows once more under a higher number is not refused again", () => {
   const rig = new Rig().start().answer("mail", page([copy(1)]));
   rig.word("m1", "never").answer("refuse", { status: "refused" });
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(5n) }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(5n) }).run();
   expect(rig.last("mail").request).toEqual(
     expect.objectContaining({
       request: expect.objectContaining({ after: new Map([[session, 1n]]) }),
@@ -425,7 +425,7 @@ test("RC14: an empty visible page is receipted immediately with its own through"
       .advance(hour * 3_600_000)
       .event({
         kind: "heartbeat",
-        fence: heartbeatFence(rig.state),
+        fence: heartbeatFence(rig.state, rig.now),
         mail: known(43n),
       })
       .run();
@@ -449,7 +449,7 @@ for (const hole of [false, true]) {
       rig.answer("mail", page([copy(42), copy(43, { message_id: "X" })], 43n));
       expect(messages(rig)).toEqual(["X", "m41", "m42"]);
     } else {
-      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(45n) }).run();
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(45n) }).run();
       rig.answer("mail", page([copy(42), copy(43), copy(44), copy(45, { message_id: "X" })], 45n));
       rig.word("X", "handled");
       ack(rig);
@@ -472,7 +472,7 @@ for (const alone of ["own", "answered"] as const)
     const places = new Map([[session, { seq, log_seq: seq * 10n, log_id: "l1" }]]);
     for (let n = 0; n < 2; n++) rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places });
     expect(currentReceipt(rig).places.get(session)?.seq).toBe(alone === "own" ? 3n : 1n);
-    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(4n) }).run();
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(4n) }).run();
     rig.answer("mail", page([copy(4, { message_id: "X" })], 4n));
     expect(messages(rig)).toEqual(["m1", "m2", "X"]);
   });
@@ -514,7 +514,7 @@ test("RC12: a numbered page does not replace the service's recorded handled id",
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(1n), gaps: true },
     })
     .run();

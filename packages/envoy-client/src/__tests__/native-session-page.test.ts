@@ -22,7 +22,7 @@ test("RD1: exactly one page is buffered and each next page waits for delivery", 
   const copies = (start: number, count: number) =>
     Array.from({ length: count }, (_, at) => copy(start + at));
   rig.answer("mail", page(copies(1, 100), 100n, { more: true }));
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(250n) }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(250n) }).run();
   expect(rig.calls("mail")).toHaveLength(1);
   for (let seq = 1; seq <= 100; seq++) {
     expect(
@@ -67,7 +67,7 @@ test("RD2: page wait drops live mail and delays the next read for three seconds"
 
 const numberedRead = () => {
   const rig = idle();
-  return rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+  return rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) }).run();
 };
 
 for (const [fault, isFirst, broken] of [
@@ -233,10 +233,10 @@ test("RD8: bad_request unblocks on the regular heartbeat and tells once", () => 
     .run();
   rig.advance(10_000);
   expect(rig.calls("mail")).toHaveLength(1);
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) }).run();
   expect(rig.calls("mail")).toHaveLength(1);
   rig
-    .event({ kind: "heartbeat", regular: true, fence: heartbeatFence(rig.state), mail: known(1n) })
+    .event({ kind: "heartbeat", regular: true, fence: heartbeatFence(rig.state, rig.now), mail: known(1n) })
     .run();
   expect(rig.calls("mail")).toHaveLength(2);
   expect(
@@ -265,7 +265,7 @@ test("RD9: a gap beside seventy-three-hour open calls does not cancel them", () 
     .advance(73 * 3_600_000)
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(7n), gaps: true },
     })
     .run();
@@ -303,7 +303,7 @@ test("RD10: answered heartbeats and unavailable reads never count as mail progre
     rig.advance(now + 19_999);
     expect(rig.calls("mail")).toHaveLength(reads);
     expect(rig.state.mailbox.reading).toBe("none");
-    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) }).run();
     expect(silences()).toHaveLength(now + 19_999 < 120_000 ? 0 : 1);
   }
   expect(silences()).toEqual([{ kind: "tell", notice: { kind: "mail-silent", since: 0 } }]);
@@ -333,7 +333,7 @@ test("RD11: a late numbered page cannot undo a receipted live advance", () => {
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(10n), gaps: true },
     })
     .run();

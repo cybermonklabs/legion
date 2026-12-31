@@ -70,7 +70,7 @@ test.each(CASES)(
   ({ start, other }) => {
     const rig = start();
     const sent = reads(rig);
-    const fence = { ...heartbeatFence(rig.state), pages: heartbeatFence(rig.state).pages - 1 };
+    const fence = { ...heartbeatFence(rig.state, rig.now), pages: heartbeatFence(rig.state, rig.now).pages - 1 };
     comes(rig, copy(2), other);
     rig.event({ kind: "heartbeat", fence, mail: { ...known(1n), mailbox_id: other } }).run();
     expect(reads(rig)).toBe(sent);

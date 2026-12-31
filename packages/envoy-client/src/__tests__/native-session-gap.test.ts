@@ -21,11 +21,11 @@ test("GP1: gap heartbeats coalesce while held and stale pre-receipt gap answers 
   const rig = idle();
   const mail = { ...known(), gaps: true };
   rig
-    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail })
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail })
     .run()
     .answer("mail", page([], 0n, { gaps: [gap()] }));
   expect(rig.given().filter((act) => act.item.kind === "gap")).toHaveLength(1);
-  const fence = heartbeatFence(rig.state);
+  const fence = heartbeatFence(rig.state, rig.now);
   for (let now = 90_000; now <= 600_000; now += 90_000)
     rig.advance(now).event({ kind: "heartbeat", fence, mail }).run();
   rig.advance(600_000);
@@ -42,7 +42,7 @@ test("GP1: gap heartbeats coalesce while held and stale pre-receipt gap answers 
 test("GP2: a gap with an open start reaches the host as it came, and its receipt has no such word", () => {
   const rig = idle();
   const mail = { ...known(), gaps: true };
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
   rig.answer("mail", page([], 0n, { gaps: [{ ...gap(), open_start: true }] }));
   expect(rig.given().at(-1)?.item).toEqual({ kind: "gap", gap: { ...gap(), open_start: true } });
   giveGap(rig, "handled");
@@ -53,7 +53,7 @@ test("GP2: a gap with an open start reaches the host as it came, and its receipt
 test("GP1: a heartbeat before the first page does not make its read stale", () => {
   const rig = new Rig().start();
   const first = rig.last("mail");
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) }).run();
   rig
     .event({
       kind: "answer",
@@ -67,11 +67,11 @@ test("GP1: a heartbeat before the first page does not make its read stale", () =
 
 test("GP1: a gap heartbeat after a read was sent requires a later read", () => {
   const rig = idle();
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) }).run();
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(1n), gaps: true },
     })
     .run();
@@ -91,7 +91,7 @@ test("GP1: an unseen store loss does not delay a valid live copy before its gap 
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(1n), gaps: true },
     })
     .run();
@@ -109,7 +109,7 @@ test("GP1: one gap-only receipt restores every standing mailbox place", () => {
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(1n), gaps: true },
     })
     .run();
@@ -211,7 +211,7 @@ test("GP3: successive unnumbered losses are distinguished by their since", () =>
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), gaps: true },
     })
     .run()
@@ -239,7 +239,7 @@ for (const isLater of [false, true]) {
   test(`GP1: a confirmed gap in the page of a read asked for ${isLater ? "later" : "before"} is not given again, and one more receipt names it`, () => {
     const rig = idle();
     const mail = { ...known(), gaps: true };
-    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
     const first = rig.last("mail").call;
     rig.advance(rig.now + 5_000);
     const second = rig.last("mail").call;
@@ -254,7 +254,7 @@ for (const isLater of [false, true]) {
     const given = rig.given().length;
     const receipts = rig.calls("receipt").length;
     if (isLater) {
-      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
       rig.advance(rig.now + 60_000);
     }
     const asked = rig.last("mail").call;
@@ -293,7 +293,7 @@ for (const broken of [false, true]) {
       rig
         .event({
           kind: "heartbeat",
-          fence: heartbeatFence(rig.state),
+          fence: heartbeatFence(rig.state, rig.now),
           mail: { ...known(20n), gaps: true },
         })
         .run();

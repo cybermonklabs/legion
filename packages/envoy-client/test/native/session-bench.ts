@@ -238,7 +238,7 @@ export function moves(rig: Rig, mail: SessionMailPage): Rig {
 }
 
 export const beat = (rig: Rig, mail: HeartbeatMail = known()) =>
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
 
 export const comes = (rig: Rig, copy: SessionMailCopy, mailbox_id = "m1") =>
   rig.event({ kind: "live", own: true, live: { mailbox_id, copy } }).run();

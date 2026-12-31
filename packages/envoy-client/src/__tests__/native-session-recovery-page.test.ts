@@ -32,7 +32,7 @@ for (const at of ["marker-save", "host-callback", "list-save", "after-sign-in"] 
       rig
         .event({
           kind: "heartbeat",
-          fence: heartbeatFence(rig.state),
+          fence: heartbeatFence(rig.state, rig.now),
           mail: { ...known(), log_id: "l2", list_seq: null },
         })
         .run();
@@ -157,7 +157,7 @@ for (const request of ["change", "saved"] as const) {
       rig
         .event({
           kind: "heartbeat",
-          fence: heartbeatFence(rig.state),
+          fence: heartbeatFence(rig.state, rig.now),
           mail: { ...known(1n), list_seq: 10n, taken_off },
         })
         .run();
