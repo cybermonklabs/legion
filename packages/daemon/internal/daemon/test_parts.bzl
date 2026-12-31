@@ -55,6 +55,10 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
         "unplanned-takeover",
         "subset",
         "outside-verified-close",
+        "review-pass-first",
+        "review-pass-merge-only",
+        "review-pass-ci-ok",
+        "review-pass-ci-ok-after-merge",
     ]:
         go_test_part(
             name = "composed_" + case.replace("-", "_") + "_test",
