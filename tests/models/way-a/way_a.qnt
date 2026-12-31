@@ -16,7 +16,7 @@ module wayA {
   pure val MIN = 12      // one minute.
   pure val LIFE = 120    // 600 s, natsgrant.MailLoginLife: the hub ends each connection of fan-out and the read service.
   pure val MAXAGE = 51840   // 72 hours: the log removes a message by its age.
-  pure val AGE71 = 51120    // 71 hours: the takeover's look counts a missing message as ended by age from this age on.
+  pure val AGE71 = 51840    // 71 hours: the takeover's look counts a missing message as ended by age from this age on.
   pure val HOUR = 720       // an hour: an owner that has read everything writes its place again this often.
   // The log's stored time, in SUB parts of a step: an entry takes the step's first free part, so no two entries have
   // the same stored time and each says which message it was. The leader with a clock that is behind, which gives one
