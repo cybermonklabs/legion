@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt: two broker sessions of one job
@@ -454,6 +455,9 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		apitest.RequireTaken(t, "the other session's fresh lens", fresh, http.StatusCreated)
 		freshLens := apitest.DecodeBody[issues.LensInvokedForTest](t, fresh)
 		oneWrite := reasoningRows(t) - before
+		if oneWrite <= 0 {
+			t.Fatalf("the other session's fresh lens moved %d rows of reasoning nodes and tuples, so the count could not see a second write", oneWrite)
+		}
 		holder, err := rig.Database.Pool.Begin(context.Background())
 		if err != nil {
 			t.Fatalf("begin the transaction that holds the key: %v", err)
@@ -469,17 +473,23 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 			otherSends(t, http.MethodPost, path, key, body),
 		}
 		before = reasoningRows(t)
-		answers := make(chan *httptest.ResponseRecorder, len(requests))
+		answers := make(chan servedAnswer, len(requests))
 		for _, request := range requests {
-			go func() { answers <- rig.Serve(request) }()
+			go func() { answers <- servedAnswer{rig.Serve(request)} }()
 		}
-		storetest.WaitForLockWaiters(t, holder, len(requests))
+		testwait.UntilBeforeAnswer(t, "both repeats to queue behind the held row", "a repeat", answers, func() (int, bool) {
+			waiting, err := storetest.LockWaiters(context.Background(), holder)
+			if err != nil {
+				t.Fatalf("read the repeats waiting on the held row: %v", err)
+			}
+			return waiting, waiting >= len(requests)
+		})
 		if err := holder.Rollback(context.Background()); err != nil {
 			t.Fatalf("let the repeats read the key: %v", err)
 		}
 		var ran, second *httptest.ResponseRecorder
 		for range requests {
-			repeat := <-answers
+			repeat := (<-answers).ResponseRecorder
 			requireNamesKey(t, "one of two simultaneous repeats", repeat, key)
 			requireNamesNoFinding(t, "one of two simultaneous repeats", finding, repeat)
 			if repeat.Code == http.StatusCreated && !apitest.Replayed(repeat) && ran == nil {
@@ -669,4 +679,10 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		apitest.RequireTaken(t, "the person's session's lens", first, http.StatusCreated)
 		requireKept(t, "the person's sign-in's repeat", first, person(t, http.MethodPost, under+"/lenses", key, body), lensAddress)
 	})
+}
+
+type servedAnswer struct{ *httptest.ResponseRecorder }
+
+func (answer servedAnswer) String() string {
+	return fmt.Sprintf("%d %s", answer.Code, answer.Body.String())
 }
