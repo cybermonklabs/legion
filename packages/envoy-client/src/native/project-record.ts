@@ -47,11 +47,8 @@ export function decodeProjectRecord(text: ProjectRecord): ProjectLosses | "lost"
     : "lost";
 }
 
-export function encodeProjectRecord(record: ProjectLosses): ProjectRecord {
-  const text = JSON.stringify(record);
-  if (!fits(text)) throw new Error("a project record is above 64 KiB");
-  return text;
-}
+/** @internal A record that `fitted` has bounded. */
+export const encodeProjectRecord = (record: ProjectLosses): ProjectRecord => JSON.stringify(record);
 
 /**
  * The record as it can be saved. One above the bound gives up the losses that have ended, which the host has heard,

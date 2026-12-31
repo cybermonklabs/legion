@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import {
   ack,
+  answerTo,
+  beat,
+  comes,
   copy,
   gap,
   idle,
@@ -13,7 +16,7 @@ import {
   session,
   zero,
 } from "../../test/native/session-bench";
-import { heartbeatFence, openCalls, status } from "../native/session";
+import { heartbeatFence, heartbeatMail, openCalls, status } from "../native/session";
 
 test("LV1: consecutive live copies are given without reading each one", () => {
   const rig = new Rig().start().answer("mail", page());
@@ -51,7 +54,9 @@ test("LV2: a hole drops live text, names reach, and honors the page wait", () =>
 
 test("LV3: a lost last live message is recovered from heartbeat reach", () => {
   const rig = idle();
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) })
+    .run();
   expect(rig.last("mail").request).toMatchObject({ verb: "mail", request: { reach: 1n } });
   rig.answer("mail", page([copy(1)]));
   expect(messages(rig)).toEqual(["m1"]);
@@ -221,16 +226,10 @@ test("LV12: a restored live identity replaces the in-flight read without either 
 });
 
 test("LV12: other_mailbox discards the old read and sends an unnumbered one", () => {
-  const rig = new Rig().start();
-  const call = rig.last("mail");
-  rig
-    .event({
-      kind: "answer",
-      call: call.call,
-      answer: { request_id: "x", refusal: { code: "other_mailbox", mailbox_id: "m2" } },
-    })
-    .run();
-  expect(rig.calls("mail")).toHaveLength(2);
+  const rig = beat(new Rig().start().answer("mail", page()), known(2n));
+  const reads = rig.calls("mail").length;
+  answerTo(rig, rig.last("mail"), { refusal: { code: "other_mailbox", mailbox_id: "m2" } });
+  expect(rig.calls("mail")).toHaveLength(reads + 1);
   expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
   rig.answer(
     "mail",
@@ -242,7 +241,7 @@ test("LV12: other_mailbox discards the old read and sends an unnumbered one", ()
 
 test("LV12: a stale page of the new mailbox still names the wait before its reset read", () => {
   const rig = new Rig().start();
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known() }).run();
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known() }).run();
   const older = rig.last("mail");
   rig.event({ kind: "live", own: true, live: { mailbox_id: "m2", copy: copy(1) } }).run();
   const count = rig.calls("mail").length;
@@ -265,12 +264,14 @@ test("LV12: a stale page of the new mailbox still names the wait before its rese
 
 test("LV12: a mailbox restore waits for the one in-flight read then replaces its stale page", () => {
   const rig = idle();
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) })
+    .run();
   const old = rig.last("mail");
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), mailbox_id: "m2" },
     })
     .run();
@@ -290,11 +291,13 @@ test("LV12: a mailbox restore waits for the one in-flight read then replaces its
 
 test("LV12: a lost answer after a reset repeats at the original five-second bound", () => {
   const rig = idle();
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: known(1n) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) })
+    .run();
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), mailbox_id: "m2" },
     })
     .run();
@@ -311,7 +314,7 @@ test("LV12: a page-specific wait ends with its mailbox identity", () => {
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), mailbox_id: "m2" },
     })
     .run();
@@ -393,6 +396,15 @@ for (const header of ["Envoy-Mailbox-Before", "Envoy-List-Seq", "Envoy-Message-I
     expect(messages(rig)).toEqual(["m1"]);
   });
 }
+
+test("LV15: a copy under the subject of another session raises no number at the host", () => {
+  const rig = idle();
+  comes(rig, copy(1));
+  const before = heartbeatMail(rig.state);
+  const live = { mailbox_id: "m1", copy: { ...copy(5), message_id: copy(1).message_id } };
+  rig.event({ kind: "live", own: false, live }).run();
+  expect(heartbeatMail(rig.state)).toEqual(before);
+});
 
 test("LV15: foreign live mailbox subjects change no number and start no read", () => {
   const rig = idle();

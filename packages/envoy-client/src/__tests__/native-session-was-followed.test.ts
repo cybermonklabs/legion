@@ -314,7 +314,7 @@ for (const between of ["another change", "restart before save", "restart after s
     rig.answer("list", { ...STORED, list: { ...list, list_seq: 13n, topics: [...other, "T"] } });
     host.saveAll(rig);
     const mail = { ...known(), list_seq: 13n, gaps: true };
-    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
     rig.answer("mail", page([], 0n, { gaps: [gap(20)] }));
     expect(rig.given().at(-1)?.item).toEqual({ kind: "gap", gap: gap(20) });
     expect(host.options.changes).toEqual([]);

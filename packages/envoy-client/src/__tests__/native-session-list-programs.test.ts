@@ -13,6 +13,7 @@ import {
   STORED,
   saveAll,
   serve,
+  under,
   withOptions,
 } from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
@@ -45,13 +46,13 @@ test("LO12.1: the unchanged older program sends nothing before the newer program
   saveAll(b);
   b.event({
     kind: "heartbeat",
-    fence: heartbeatFence(b.state),
+    fence: heartbeatFence(b.state, b.now),
     mail: { ...known(), list_seq: 90180n },
   }).run();
   expect(b.calls("list")).toHaveLength(1);
   a.event({
     kind: "heartbeat",
-    fence: heartbeatFence(a.state),
+    fence: heartbeatFence(a.state, a.now),
     mail: { ...known(), list_seq: 90180n },
   }).run();
   expect(a.last("list").request).toMatchObject({
@@ -66,7 +67,7 @@ test("LO12.1: the unchanged older program sends nothing before the newer program
   for (const list_seq of [90180n, null, 90212n])
     a.event({
       kind: "heartbeat",
-      fence: heartbeatFence(a.state),
+      fence: heartbeatFence(a.state, a.now),
       mail: { ...known(), list_seq },
     }).run();
   expect(a.calls("list")).toHaveLength(count);
@@ -74,7 +75,7 @@ test("LO12.1: the unchanged older program sends nothing before the newer program
   saveAll(a);
   a.event({
     kind: "heartbeat",
-    fence: heartbeatFence(a.state),
+    fence: heartbeatFence(a.state, a.now),
     mail: { ...known(), list_seq: 90212n, gaps: true },
   }).run();
   a.answer("mail", page([], 0n, { gaps: [gap()] }));
@@ -91,7 +92,7 @@ test("LO13.3: a saved-only request retries the acknowledgement on changed's retu
   rig
     .event({
       kind: "heartbeat",
-      fence: heartbeatFence(rig.state),
+      fence: heartbeatFence(rig.state, rig.now),
       mail: { ...known(), taken_off },
     })
     .run();
@@ -138,7 +139,7 @@ test("LO15.1: a null-base start receiving no_list uses one durable host whole ca
     rig
       .event({
         kind: "heartbeat",
-        fence: heartbeatFence(rig.state),
+        fence: heartbeatFence(rig.state, rig.now),
         mail: { ...known(), log_id: "l2", list_seq },
       })
       .run();
@@ -175,7 +176,7 @@ test("FO3.1: simultaneous follows reconcile to both stored topics in both host r
   expect(both.topics).toEqual(["T", "U"]);
   a.event({
     kind: "heartbeat",
-    fence: heartbeatFence(a.state),
+    fence: heartbeatFence(a.state, a.now),
     mail: { ...known(), list_seq: 3n },
   }).run();
   serve(a, both);
@@ -233,16 +234,51 @@ describe("rule 7: another program stores a list before each try of ours", () => 
     expect(changed(rig)).toBe(sent + 1);
   });
 
-  test("a sign-in is spaced out as well, and a new connection lets it go at once, one time", () => {
+  test("a sign-in that is stored after two tries ends the row, also where a follow comes with that answer", () => {
+    const rig = new Rig().event({ kind: "up" }).run();
+    changed(rig);
+    changed(rig);
+    waits(rig, 5_000);
+    const { call } = rig.last("list");
+    const result = { ...STORED, list: { ...list, list_seq: seq + 1n } };
+    rig.event({ kind: "answer", call, answer: { request_id: "x", result } });
+    saveAll(follows(rig, "T"));
+    const sent = rig.calls("list").length;
+    expect(changed(rig)).toBe(sent + 1);
+  });
+
+  test("a sign-in is spaced out as well, and a new connection does not shorten its pause", () => {
     const rig = new Rig().event({ kind: "up" }).run();
     expect(changed(rig)).toBe(2);
     changed(rig);
     waits(rig, 5_000);
     changed(rig);
-    const sent = rig.calls("list").length;
-    expect(reconnect(rig).calls("list")).toHaveLength(sent + 1);
-    changed(rig);
-    waits(rig, 20_000);
+    reconnect(rig.advance(rig.now + 4_000));
+    waits(rig, 6_000);
+  });
+
+  test("the pauses go on where each such answer is followed by a new connection, or by a token with its rights", () => {
+    for (const hasToken of [false, true]) {
+      const rig = followed();
+      const sent: number[] = [];
+      for (let n = 0; n < 6; n += 1) {
+        const lists = rig.calls("list").length;
+        const context_id = hasToken ? `c${n}` : under.context_id;
+        rig.answer("list", { ...newer(), context_id });
+        saveAll(rig);
+        if (!hasToken) reconnect(rig);
+        while (rig.calls("list").length === lists) {
+          if (rig.state.follows.under.signingIn !== undefined) {
+            const own = { ...under, context_id };
+            rig.event({ kind: "signed-in-again" }).event({ kind: "rights", under: own });
+            rig.event({ kind: "up", under: own }).run();
+            saveAll(rig);
+          } else rig.advance(rig.at ?? Infinity);
+        }
+        sent.push(rig.now);
+      }
+      expect(sent).toEqual([0, 5_000, 15_000, 35_000, 65_000, 95_000]);
+    }
   });
 
   test("a retry that has no answer goes again after five seconds", () => {
@@ -260,7 +296,7 @@ describe("rule 7: another program stores a list before each try of ours", () => 
     saveAll(rig);
     for (let n = 0; n < 4; n++) {
       const mail = { ...known(), list_seq: seq + 1n };
-      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
       expect(changed(rig)).toBe(n + 2);
     }
     const sent = follows(rig, "T").calls("list").length;
@@ -341,6 +377,19 @@ describe("rule 7: another program stores a list before each try of ours", () => 
   test("a wait that the service has named stays, though nothing is left to send", () => {
     const rig = overtaken();
     closes(rig);
+    const sent = rig.calls("list").length;
+    hears(rig, []);
+    expect(follows(rig, "D").calls("list")).toHaveLength(sent);
+    waits(rig, 60_000);
+  });
+
+  test("so does one that a newer try has heard before the older one was overtaken", () => {
+    const rig = overtaken();
+    const older = rig.last("list");
+    rig.advance(rig.now + 5_000);
+    closes(rig);
+    answerTo(rig, older, { result: newer() });
+    saveAll(rig);
     const sent = rig.calls("list").length;
     hears(rig, []);
     expect(follows(rig, "D").calls("list")).toHaveLength(sent);

@@ -118,7 +118,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 An actor carries out what `step` (`role.ts`) says, and `step` joins two parts: the lease (who holds the role) and the hand-over (what the host has of its mail).
 Three parts know nothing of a role, so that session mail can use them as they are.
 The row (`row.ts`) alone decides which item the host gets next and when: 16 open at most, in the order that its caller names, and again 5 seconds after a "not now".
-After a "not now" a role's row gives nothing for those 5 seconds, and a session's row gives what stands before the item that was put off.
+It can pause in two ways after a "not now", one for each kind of mail.
+A role's row gives nothing for those 5 seconds, and a session's row gives what stands before the item that was put off.
 In a session each item waits out the 5 seconds of its own "not now", and no answer to another item makes them longer.
 It then comes again once nothing behind it is open, so the host never has an earlier message start beside a later one that it still has.
 The loop (`actor.ts`) decides nothing: it takes one event at a time, carries out the acts in order, holds one timer and drops the requests that nobody waits for any more.
@@ -456,6 +457,22 @@ The library keeps both in memory alone: the host saves `listConfirmedAt` with wh
 
 The tests play the step without a connection, on answers that they write themselves (`test/native/session-bench.ts`).
 `test/native/session-record.ts` is a host's disk: only a write that ended counts there, and a program that starts again gets nothing else.
+
+The wide search plays the step on orders of events instead, against a stand-in for the service (`test/native/session-mail/`), and judges each state from outside.
+`test/native/session-judge/` is that judge: it reads the calls, the answers, the saves and what the host is given, and imports nothing of the library, so it cannot repeat a mistake of it.
+Where the rules leave the library a choice, the judge allows each way, and it asks for a call only once the longest pause is over that the rules allow.
+Where an answer can count or not, the judge follows both ways side by side (`ways.ts`), and a fault counts only where each way has one.
+More than eight open ways are a fault of the judge itself, so no order can hide behind too many of them.
+`test/native/session-orders/` holds the 44 starts, the 95 events and the search.
+Beside what the network and the host can do, another program of the session, an operator's restore and a second copy of the service act there: the latter answers one call with another mailbox, and the next call reaches the first copy again.
+The service can also give an answer that a right one never sends (`wrong-answers.ts`), since the library must not go round without a pause for it.
+From each start all orders of two events are played, and random walks go on to fourteen.
+After each order everything is healed (`way-out.ts`), and then no message, no gap and no notice may be missing, so a fault that only delays shows as well.
+The search takes two states for one where `known.ts` gives them the same text, which is why each new field of the step's state or of the judge's facts belongs into that text, or the orders behind it are passed over without a word.
+Time stands there as what is over and what is not, and a number as its rank, or no two states would ever be the same.
+`bun test/native/session-orders/run-controls.ts <numbers|all> [order]` plants one fault at a time in a copy of the library: each has to be found by its own statement, and the same orders have to be clean without it.
+`control-results.json` holds the start, the order and the statement of each.
+An order in which the library or the judge was wrong once stays as a fixed order in `src/__tests__/native-session-orders-*.test.ts`.
 
 ## Decisions
 
