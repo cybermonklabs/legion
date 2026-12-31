@@ -239,9 +239,20 @@ const volumeCommandBound = 30 * time.Second
 
 // prepareVolume has the role itself make the directories that its environment names for temporary files and
 // caches, and the links to the gh extensions of the image, so a link that a role left on the volume leads
-// only where a role can write.
-func (h *agentHost) prepareVolume(ctx context.Context, env []string) error {
-	argv := podsafety.VolumeCommand(env, cmp.Or(h.m.cfg.ghExtensions, podsafety.GhExtensionsDir))
+// only where a role can write. Oh My Pi keeps its state in the role's state home only where its directory
+// exists there, and else in the home directory, so its role makes that one too.
+func (h *agentHost) prepareVolume(ctx context.Context, program string, env []string) error {
+	var others []string
+	if program == shimwire.AgentProgramOhMyPi {
+		state, err := podsafety.StateHome(env)
+		if err != nil {
+			return err
+		}
+		if state != "" {
+			others = append(others, state)
+		}
+	}
+	argv := podsafety.VolumeCommand(env, cmp.Or(h.m.cfg.ghExtensions, podsafety.GhExtensionsDir), others...)
 	if argv == nil {
 		return nil
 	}
@@ -819,7 +830,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		}
 	}()
 	host := &agentHost{m: m, generation: command.Generation, active: active}
-	if err := host.prepareVolume(life, env); err != nil {
+	if err := host.prepareVolume(life, command.Agent.Program, env); err != nil {
 		return err
 	}
 	warm := shimwire.EnvValue(env, shimwire.WarmCodegraphEnv) == "1"
