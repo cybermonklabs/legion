@@ -259,11 +259,6 @@ func (s *server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 		return nil, core.Errorf(apicode.GoingPlanSourceLost,
 			"you can no longer see something this plan was made from, so you cannot approve it; reject it, or ask again")
 	}
-	if input.Decision != "reject" && !s.worksRuns() {
-		return nil, core.Errorf(apicode.GoingChangesOff, "this deployment carries out no command-bar changes now: it sets no decision "+
-			"model (DISPATCH_DECISION_MODEL) or no command-bar model, so the plan still waits for you; reject it, or approve it "+
-			"once both are set")
-	}
 	_, err = core.ReadGoingGrant(ctx, tx, id, true)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

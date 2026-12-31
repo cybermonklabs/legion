@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestTheLastTryGivesEachLaterChangeOneCallAndThenItsFinalCallWithNoWait(t *testing.T) {
+func TestTheLastTryGivesEachChangeItsRetriesAndItsFinalCall(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	keys := []string{testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work"), w.FileIssue(t, "Harbour work"), w.FileIssue(t, "Pier work")}
@@ -43,12 +43,9 @@ func TestTheLastTryGivesEachLaterChangeOneCallAndThenItsFinalCallWithNoWait(t *t
 		if row := plan.Rows[i]; row.State != "failed" || row.Reason != "the edit queue is full" {
 			t.Fatalf("change %d is %s %q, want failed with the queue's refusal", i+1, row.State, row.Reason)
 		}
-		if i > 0 && calls[key] != 2 {
-			t.Fatalf("change %d was called %d times on the run's last try, after change 1 used up its try; want one call and the final one", i+1, calls[key])
+		if calls[key] < 3 {
+			t.Errorf("change %d was called %d times on the run's last try, want three tries at least: its retries and then its final call", i+1, calls[key])
 		}
-	}
-	if calls[keys[0]] < 3 {
-		t.Fatalf("change 1 was called %d times, want its retries and then the final call", calls[keys[0]])
 	}
 }
 

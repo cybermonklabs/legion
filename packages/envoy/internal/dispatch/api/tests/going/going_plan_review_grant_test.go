@@ -224,7 +224,7 @@ func TestAnApprovalFromAnEndedSignInARemovedMemberOrAnAgentTokenOfThePersonLeave
 	}
 }
 
-func TestAPlanApprovedWhereNothingCarriesOutRunsKeepsWaitingAndCanStillBeRejected(t *testing.T) {
+func TestAPlanApprovedWhileThePlannerIsOffWaitsQueuedAndIsCarriedOutOnceThePlannerIsOn(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
@@ -248,24 +248,25 @@ func TestAPlanApprovedWhereNothingCarriesOutRunsKeepsWaitingAndCanStillBeRejecte
 		t.Fatalf("store the plan: HTTP %d %s, %v", proposed.Status, proposed.Body, err)
 	}
 	worker.Close(clock.Real(), time.Now().Add(time.Second))
-	plan := w.ReadPlan(t, path)
-	var before string
-	if err := w.Db.Pool.QueryRow(t.Context(), `select state from going_runs where id = $1`, id).Scan(&before); err != nil {
-		t.Fatal(err)
+	can := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v1/going/capability", nil, "")
+	apitest.RequireCommandStatus(t, "read the capability", can, http.StatusOK)
+	if apitest.DecodeBody[struct {
+		CanChange bool `json:"can_change"`
+	}](t, can).CanChange {
+		t.Fatalf("control: a server with no planner says that it plans changes: %s", can.Body)
 	}
 
-	refused := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true})
-	apitest.RequireRefused(t, refused, http.StatusServiceUnavailable, apicode.GoingChangesOff.Name())
-	if kept := w.ReadPlan(t, path); kept.State != "waiting" || kept.Version != plan.Version || kept.Rows[0].State != "waiting" {
-		t.Fatalf("the refused approval changed the plan: %+v", kept)
+	approved := w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true})
+	apitest.RequireCommandStatus(t, "approve the plan while the planner is off", approved, http.StatusOK)
+	if plan := w.ReadPlan(t, path); plan.State != "approved" || plan.Rows[0].State != "approved" {
+		t.Fatalf("the approval while the planner is off left the plan %s with the change %s, want both approved", plan.State, plan.Rows[0].State)
 	}
-	requireCommandRunState(t, w, id, before)
-
-	rejected := apitest.DispatchRequest(t, w.Alice, http.MethodPut, path+"/plan-review", api.GoingReviewInputForTest{
-		Decision: "reject", Plan: plan.Number, Version: plan.Version}, "")
-	apitest.RequireCommandStatus(t, "reject the plan nothing would carry out", rejected, http.StatusOK)
-	requireCommandRunState(t, w, id, "stopped")
+	requireCommandRunState(t, w, id, "queued")
 	apitest.E4IssueTitle(t, w.Alice, issue, "", "Original ferry work")
+
+	w.PlannerCarriesOut(t, time.Hour)
+	w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
+	apitest.E4IssueTitle(t, w.Alice, issue, "", "Renamed ferry work")
 }
 
 func requireCommandRunState(t *testing.T, w testserver.CommandWitness, id, want string) {

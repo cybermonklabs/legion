@@ -100,8 +100,6 @@ var ServerHidesRunWordsForTest = (*server).HidesRunWords
 
 var ServerHoldShortCardForTest = (*server).holdShortCard
 
-var ServerKeepRefusedGoingUndoForTest = (*server).keepRefusedGoingUndo
-
 var ServerReadFirstLineForTest = (*server).readFirstLine
 
 var ServerReadGoingRequestForTest = (*server).readGoingRequest

@@ -102,7 +102,6 @@ func (a *AgentListener) Close(c clock.Clock, by time.Time) {
 
 func (a *AgentListener) Accept() {
 	defer close(a.Closed)
-	defer a.S.AgentSockets.Add(-1)
 	defer os.Remove(a.Dir)
 	defer a.wg.Wait()
 	for {

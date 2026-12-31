@@ -19,9 +19,10 @@ import (
 
 type goingRunWithPlan struct {
 	goingrun.Run
-	Reply    string          `json:"reply,omitempty"`
-	Plan     *goingplan.Plan `json:"plan,omitempty"`
-	Undoable bool            `json:"undoable"`
+	Reply     string               `json:"reply,omitempty"`
+	Plan      *goingplan.Plan      `json:"plan,omitempty"`
+	Undoable  bool                 `json:"undoable"`
+	Reversals []goingplan.UndoLine `json:"reversals,omitempty"`
 }
 
 func (s *server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -74,9 +75,18 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 			return goingRunWithPlan{}, false
 		}
 	}
+	landings, err := goingplan.Landings(ctx, pool, id)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return goingRunWithPlan{}, false
+	}
+	var reversals []goingplan.UndoLine
 	undoable := false
-	if plan != nil && goingrun.Ended(run.State) {
-		undoable, err = goingplan.UndoOf(ctx, pool, id)
+	if len(landings) != 0 {
+		reader, err := s.GoingPlanReader(ctx, pool, caller)
+		if err == nil {
+			reversals, undoable, err = goingRunReversals(ctx, reader, landings, goingrun.Ended(run.State))
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return goingRunWithPlan{}, false
@@ -91,7 +101,7 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		s.WriteHandlerError(w, r, err)
 		return goingRunWithPlan{}, false
 	}
-	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable}, true
+	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable, Reversals: reversals}, true
 }
 
 func (s *server) readableGoingWords(ctx context.Context, caller model.Actor, run *goingrun.Run, plan *goingplan.Plan) (string, *goingplan.Plan, error) {

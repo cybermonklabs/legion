@@ -72,25 +72,42 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 	return true
 }
 
-func toldGoingReversal(held json.RawMessage, receipts []goingplan.UndoLine) ([]goingplan.UndoLine, bool) {
+func toldGoingReversal(held json.RawMessage, landings []goingplan.Landing) ([]goingplan.UndoLine, bool) {
 	var told []goingplan.UndoLine
-	if json.Unmarshal(held, &told) != nil || len(told) != len(receipts) {
+	if json.Unmarshal(held, &told) != nil || len(told) != len(landings) {
 		return nil, false
 	}
-	expected := make([]goingplan.UndoLine, len(receipts))
-	for i, receipt := range receipts {
-		if len(told[i].Fields) != len(receipt.Fields) {
+	for i, l := range landings {
+		if (l.Reversal == nil || !sameGoingReceipt(told[i], *l.Reversal)) && !refusedGoingUndo(told[i]) {
 			return nil, false
 		}
-		expected[i] = receipt
-		expected[i].Fields = slices.Clone(receipt.Fields)
-		for j, field := range told[i].Fields {
-			if field.Message == core.GoingKeptRefusedWords && strings.HasPrefix(receipt.Fields[j].Message, core.GoingKeptRefusedWords+": ") {
-				expected[i].Fields[j].Message = field.Message
-			}
+	}
+	return told, goingplan.SameValue(held, core.GoingValue(told))
+}
+
+func sameGoingReceipt(told, receipt goingplan.UndoLine) bool {
+	if len(told.Fields) != len(receipt.Fields) {
+		return false
+	}
+	expected := receipt
+	expected.Fields = slices.Clone(receipt.Fields)
+	for j, field := range told.Fields {
+		if field.Message == core.GoingKeptRefusedWords && strings.HasPrefix(receipt.Fields[j].Message, core.GoingKeptRefusedWords+": ") {
+			expected.Fields[j].Message = field.Message
 		}
 	}
-	return told, goingplan.SameValue(held, core.GoingValue(expected))
+	return goingplan.SameValue(core.GoingValue(told), core.GoingValue(expected))
+}
+
+func refusedGoingUndo(line goingplan.UndoLine) bool {
+	refused := false
+	for _, field := range line.Fields {
+		if field.OK {
+			return false
+		}
+		refused = refused || field.Message == core.GoingKeptRefusedWords || strings.HasPrefix(field.Message, core.GoingKeptRefusedWords+": ")
+	}
+	return refused
 }
 
 func storedGoingReversalVisible(ctx context.Context, reader *core.PlanBackend, run string, held json.RawMessage, plans, rowNumbers []int32) (bool, error) {
@@ -110,19 +127,16 @@ func storedGoingReversalVisible(ctx context.Context, reader *core.PlanBackend, r
 	if err != nil || len(landings) != len(plans) {
 		return false, err
 	}
-	receipts := make([]goingplan.UndoLine, 0, len(landings))
-	keys := make([]string, 0, len(landings))
-	for _, l := range landings {
-		var ok bool
-		keys, ok = appendGoingReversalTargets(keys, l, l.Reversal)
-		if !ok {
-			return false, nil
-		}
-		receipts = append(receipts, *l.Reversal)
-	}
-	told, matches := toldGoingReversal(held, receipts)
+	told, matches := toldGoingReversal(held, landings)
 	if !matches {
 		return false, nil
+	}
+	keys := make([]string, 0, len(landings))
+	for i, l := range landings {
+		var ok bool
+		if keys, ok = appendGoingReversalTargets(keys, l, &told[i]); !ok {
+			return false, nil
+		}
 	}
 	readable, err := reader.ReadableUndo(ctx, told)
 	if err != nil || !goingplan.SameValue(held, core.GoingValue(readable)) {
@@ -238,12 +252,7 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 	if err != nil {
 		return out, err
 	}
-	var keys []string
-	type reversalTargets struct {
-		end    int
-		effect *goingplan.Effect
-	}
-	var targets []reversalTargets
+	var found []goingReversal
 	for i := len(landings) - 1; i >= 0; i-- {
 		l := landings[i]
 		if l.Effect == nil {
@@ -254,46 +263,94 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 			return out, err
 		}
 		if visible {
-			next, ok := appendGoingReversalTargets(keys, l, &line)
-			if ok {
-				keys = next
-				targets = append(targets, reversalTargets{end: len(keys), effect: l.Effect})
-				out.Lines = append(out.Lines, line)
-			}
+			found = append(found, goingReversal{landing: l, line: line})
 		}
 	}
 	if err := s.ConfirmGoingSignInOn(ctx, pool, signIn); err != nil {
 		return out, err
 	}
-	if len(keys) != 0 {
+	if len(found) != 0 {
 		reader, err := s.GoingPlanReader(ctx, pool, person)
 		if err != nil {
 			return out, err
 		}
-		visible, err := reader.VisibleIssues(ctx, keys)
-		if err != nil {
-			return out, err
-		}
-		lines := out.Lines[:0]
-		start := 0
-		for i, line := range out.Lines {
-			end := targets[i].end
-			if goingReversalTargetsVisible(visible, keys[start:end]) {
-				stillVisible, err := goingReversalArtifactVisible(ctx, reader, targets[i].effect)
-				if err != nil {
-					return out, err
-				}
-				if stillVisible {
-					lines = append(lines, line)
-				}
-			}
-			start = end
-		}
-		if out.Lines, err = reader.ReadableUndo(ctx, lines); err != nil {
+		if out.Lines, err = readableGoingReversals(ctx, reader, found); err != nil {
 			return out, err
 		}
 	}
 	return out, nil
+}
+
+type goingReversal struct {
+	landing goingplan.Landing
+	line    goingplan.UndoLine
+}
+
+func readableGoingReversals(ctx context.Context, reader *core.PlanBackend, found []goingReversal) ([]goingplan.UndoLine, error) {
+	lines := []goingplan.UndoLine{}
+	var keys []string
+	var ends []int
+	var named []goingReversal
+	for _, reversal := range found {
+		next, ok := appendGoingReversalTargets(keys, reversal.landing, &reversal.line)
+		if ok {
+			keys = next
+			ends = append(ends, len(keys))
+			named = append(named, reversal)
+		}
+	}
+	if len(keys) == 0 {
+		return lines, nil
+	}
+	visible, err := reader.VisibleIssues(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	start := 0
+	for i, reversal := range named {
+		if goingReversalTargetsVisible(visible, keys[start:ends[i]]) {
+			stillVisible, err := goingReversalArtifactVisible(ctx, reader, reversal.landing.Effect)
+			if err != nil {
+				return nil, err
+			}
+			if stillVisible {
+				lines = append(lines, reversal.line)
+			}
+		}
+		start = ends[i]
+	}
+	if len(lines) == 0 {
+		return lines, nil
+	}
+	return reader.ReadableUndo(ctx, lines)
+}
+
+func goingRunReversals(ctx context.Context, reader *core.PlanBackend, landings []goingplan.Landing, ended bool) ([]goingplan.UndoLine, bool, error) {
+	var found []goingReversal
+	undoable := false
+	for i := len(landings) - 1; i >= 0; i-- {
+		l := landings[i]
+		switch {
+		case l.Effect == nil:
+		case l.Reversal != nil:
+			found = append(found, goingReversal{landing: l, line: *l.Reversal})
+		case ended && !undoable:
+			err := goingEffectVisible(ctx, reader, l.Effect)
+			var hidden goingplan.Refusal
+			if err != nil && !errors.As(err, &hidden) {
+				return nil, false, err
+			}
+			undoable = err == nil
+		}
+	}
+	if len(found) == 0 {
+		return nil, undoable, nil
+	}
+	lines, err := readableGoingReversals(ctx, reader, found)
+	if len(lines) == 0 {
+		lines = nil
+	}
+	return lines, undoable, err
 }
 
 func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing) (goingplan.UndoLine, bool, error) {
@@ -380,7 +437,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			return nil
 		}
 		var refused error
-		lasting, reason := "", ""
+		why := ""
 		if call.Method == "" {
 			err := s.keepUnchangedGoingUndo(ctx, mutation)
 			if err == nil {
@@ -404,10 +461,10 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			case code == apicode.IssueChanged.Name():
 			case core.GoingPassingCodes[code]:
 				refused = fmt.Errorf("the write route refused reversal of row %d for now (HTTP %d %s)", l.Row, answer.Status, code)
-			case goingUndoRefusalPasses(answer.Status, code):
+			case answer.Status == http.StatusUnauthorized || code == apicode.GoingPlanChanged.Name() || code == apicode.GoingRunNotEnded.Name():
 				refused = core.Errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 			default:
-				lasting, reason = goingKeptUndoWords(code, core.GoingAnswerMessage(answer))
+				why = core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(answer)
 			}
 		}
 		l.Reversal, err = receipt(ctx, pool)
@@ -417,7 +474,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		if l.Reversal != nil {
 			return *l.Reversal, true, nil
 		}
-		if refused != nil || lasting != "" {
+		if refused != nil || why != "" {
 			current, err := s.GoingPlanReader(ctx, pool, person)
 			if err != nil {
 				return line, false, err
@@ -428,12 +485,8 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				}
 				return line, false, err
 			}
-			if lasting != "" {
-				kept := keptGoingLine(line, lasting)
-				if err := s.keepRefusedGoingUndo(ctx, id, login, signIn, l, kept, reason); err != nil {
-					return line, false, err
-				}
-				return kept, true, nil
+			if why != "" {
+				return keptGoingLine(line, why), true, nil
 			}
 			if err := s.ConfirmGoingSignInOn(ctx, pool, signIn); err != nil {
 				return line, false, err
@@ -469,17 +522,6 @@ func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *core.Goin
 	return tx.Commit(ctx)
 }
 
-func goingUndoRefusalPasses(status int, code string) bool {
-	return status == http.StatusUnauthorized || code == apicode.GoingPlanChanged.Name() || code == apicode.GoingRunNotEnded.Name()
-}
-
-func goingKeptUndoWords(code, told string) (lasting, reason string) {
-	if code == apicode.DependencyCycle.Name() {
-		return goingKeptLoopWords, goingKeptLoopWords
-	}
-	return core.GoingKeptRefusedWords + ": " + told, core.GoingKeptRefusedWords
-}
-
 func keptGoingReason(line goingplan.UndoLine) string {
 	for _, field := range line.Fields {
 		if !field.OK {
@@ -497,24 +539,6 @@ func keptGoingLine(line goingplan.UndoLine, reason string) goingplan.UndoLine {
 		}
 	}
 	return kept
-}
-
-func (s *server) keepRefusedGoingUndo(ctx context.Context, id, login string, signIn core.GoingGrant, l goingplan.Landing, kept goingplan.UndoLine, reason string) error {
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, _, err := goingrun.LockOwned(ctx, tx, id, login); err != nil {
-		return err
-	}
-	if err := goingplan.KeepReversal(ctx, tx, id, l, kept, reason); err != nil {
-		return err
-	}
-	if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 
 func goingEffectVisible(ctx context.Context, reader *core.PlanBackend, effect *goingplan.Effect) error {
