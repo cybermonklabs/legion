@@ -1,6 +1,6 @@
 import { afterEach, beforeEach } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { bazelBudgetLeft, useRowGuard } from "./deadline";
+import { bazelBudgetLeftMs, useRowGuard } from "./deadline";
 
 export interface Wait {
   readonly part: string;
@@ -167,14 +167,14 @@ export async function spawnWithinAsync(
 interface Bound {
   readonly timeout: number;
   readonly of: string | undefined;
-  readonly budget: string | undefined;
+  readonly fromBudget: boolean;
 }
 
 function timeoutOf(wait: Wait, running: Clock | undefined): Bound {
   const now = performance.now();
   let timeout = wait.boundMs;
   let of: string | undefined;
-  let budget: string | undefined;
+  let fromBudget = false;
   if (running !== undefined) {
     const left = Math.floor(running.limitMs - (now - running.started) - ROW_MARGIN_MS);
     if (left < timeout) {
@@ -182,25 +182,27 @@ function timeoutOf(wait: Wait, running: Clock | undefined): Bound {
       of = running.of;
     }
   }
-  const end = currentScope()?.hook ? undefined : bazelBudgetLeft(now, `the child of ${wait.part}`);
-  if (end !== undefined) {
-    const left = Math.floor(end.leftMs);
+  const budgetLeft = currentScope()?.hook
+    ? undefined
+    : bazelBudgetLeftMs(now, `the child of ${wait.part}`);
+  if (budgetLeft !== undefined) {
+    const left = Math.floor(budgetLeft);
     if (left < timeout) {
       timeout = left;
       of = undefined;
-      budget = end.source;
+      fromBudget = true;
     }
   }
-  return { timeout: Math.max(1, timeout), of, budget };
+  return { timeout: Math.max(1, timeout), of, fromBudget };
 }
 
 function timedOut(wait: Wait, bound: Bound, stderr: Uint8Array): Error {
   const tail = stderrTail(stderr);
   const written = tail === "" ? "" : `; its standard error before the kill:\n${tail}`;
-  if (bound.budget !== undefined) {
+  if (bound.fromBudget) {
     return new Error(
       `${wait.part} did not end within the ${bound.timeout} ms left before the end of ` +
-        `${bound.budget}${written}`
+        `the target's budget (LEGION_DEADLINE_END)${written}`
     );
   }
   if (bound.of === undefined) {

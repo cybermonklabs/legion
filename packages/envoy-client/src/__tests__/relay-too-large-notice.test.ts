@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { decode } from "@toon-format/toon";
 import { renderInbound } from "../delivery";
+import { frameIdentity } from "../host/frame-identity";
+import { heldAs, repeats, STILL_HELD } from "../host/identity";
 
 interface NoticeCase {
   readonly name: string;
@@ -39,6 +41,28 @@ describe("the relay's notice of a message too large to relay", () => {
       "bare:true",
       "full:false",
     ]);
+  });
+
+  test("a notice that the listener makes again for another copy of the same message is a repeat, and one for another message is not", () => {
+    const full = fixture.cases.find(({ bare }) => !bare);
+    if (full === undefined) throw new Error("the fixture holds no full notice");
+    const { session, subject } = full;
+    const again = (eventId: string) => {
+      const envelope = JSON.parse(full.notice);
+      const payload = JSON.parse(envelope.payload);
+      return JSON.stringify({
+        ...envelope,
+        event_id: "the-second-notice",
+        dedupe_key: "envoy.too_large.the-second-notice",
+        source_event_id: eventId,
+        payload: JSON.stringify({ ...payload, stream_seq: payload.stream_seq + 1 }),
+      });
+    };
+    const identityOf = (raw: string) =>
+      frameIdentity(session, renderInbound(raw, session, subject));
+    const shown = heldAs(identityOf(full.notice), STILL_HELD);
+    expect(repeats(shown, identityOf(again(full.event_id)), 0)).toBe(true);
+    expect(repeats(shown, identityOf(again("another-event")), 0)).toBe(false);
   });
 
   for (const notice of fixture.cases) {
