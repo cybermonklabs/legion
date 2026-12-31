@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -461,9 +462,9 @@ func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read sco
 	r.exchanges[scopedReadVariant(read, trees)] = exchanges
 	r.Serve(t, target, trees, "", read.wantStatus(), "the warming")
 	r.coldConnections(t)
-	(*api.ServerListAnswersForTest(r.served)), (*api.ServerCommentListsForTest(r.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), api.NewCommentListCacheForTest(api.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(r.served)), (*api.ServerCommentListsForTest(r.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	_, counts["cold"], exchanges["cold"] = r.measure(t, target, trees, "", read.wantStatus(), "cold")
-	(*api.ServerListAnswersForTest(r.served)), (*api.ServerCommentListsForTest(r.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), api.NewCommentListCacheForTest(api.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(r.served)), (*api.ServerCommentListsForTest(r.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	warm, warmCount, warmExchanges := r.measure(t, target, trees, "", read.wantStatus(), "warm")
 	counts["warm"], exchanges["warm"] = warmCount, warmExchanges
 	if read.kept && !read.asOf {

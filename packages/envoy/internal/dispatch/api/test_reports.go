@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireport"
@@ -358,7 +359,7 @@ func (s *server) testReportChecksOf(ctx context.Context, q core.Queryer, project
 	if !access.CredentialCovers(access.Credential{Listed: []string{project}, Restricted: true}, issueProject, private) {
 		return nil, nil
 	}
-	artifact, held, err := verificationOf(ctx, q, issue)
+	artifact, held, err := apidelivery.VerificationOf(ctx, q, issue)
 	if err != nil || !held {
 		return nil, err
 	}
