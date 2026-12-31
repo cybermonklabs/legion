@@ -199,14 +199,15 @@ func (s *server) judgeAskDecline(ctx context.Context, q core.Queryer, caller cor
 	if _, err := core.ActSessionOf(ctx, q, person, body.Actor); err != nil {
 		return nil, err
 	}
-	if _, err := askroutes.DeclineNoteOf(body.Reason); err != nil {
+	decline, err := askroutes.DeclineOf(body.Reason, body.ExpectedEditedAt)
+	if err != nil {
 		return nil, err
 	}
 	stored, err := s.judgeAskUnderOwner(ctx, q, ask.ID, core.OwnerOf(ask.IssueKey, ask.ArtifactID))
 	if err != nil {
 		return nil, err
 	}
-	if err := asking.RefuseDeclining(stored); err != nil {
+	if err := asking.RefuseDeclining(stored, decline); err != nil {
 		return nil, err
 	}
 	return blockStateAtCall(stored), nil

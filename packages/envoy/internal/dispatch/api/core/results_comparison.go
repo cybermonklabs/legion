@@ -224,7 +224,7 @@ const noMergedBranch = ""
 
 const noDefaultBranchNamed = ""
 
-func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
+func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) (comparison, error) {
 	if repo, answered := c.RepositoryOf(ctx, check.IssueKey); answered && repo != nil {
 		check.Repo = *repo
 	}
@@ -235,7 +235,7 @@ func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	compared.exactRefs = c.supersessionBranchCommits(ctx, *check, compared.live)
 	c.prefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.Annotate(ctx, c.server.Deps.Store.Pool, check); err != nil {
-		return err
+		return comparison{}, err
 	}
 	for index := range check.Results {
 		result := &check.Results[index]
@@ -245,7 +245,7 @@ func (c *ComparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
 	check.CIUnread = ciUnread(*check, compared)
-	return nil
+	return compared, nil
 }
 
 func (c *ComparisonReader) prefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
@@ -833,18 +833,23 @@ func (c comparison) derivedAt(result displaymodel.CheckResult) *model.CheckBasis
 	return nil
 }
 
-func basisAt(bases []model.CheckBasis, sha string) *model.CheckBasis {
-	for _, basis := range bases {
-		if basis.Commit == sha {
-			found := basis
-			return &found
+func basisAt(bases []model.CheckBasis, stands func(model.CheckBasis) bool) *model.CheckBasis {
+	at := -1
+	for index, basis := range bases {
+		if stands(basis) && (at < 0 || bases[at].Merged && !basis.Merged) {
+			at = index
 		}
 	}
-	return nil
+	if at < 0 {
+		return nil
+	}
+	found := bases[at]
+	return &found
 }
 
 func (c *ComparisonReader) resultBasisAt(ctx context.Context, issueKey string, bases []model.CheckBasis, result displaymodel.CheckResult) *model.CheckBasis {
-	found := basisAt(bases, result.CommitSHA)
+	atCommit := func(basis model.CheckBasis) bool { return basis.Commit == result.CommitSHA }
+	found := basisAt(bases, atCommit)
 	if found == nil || found.Kind == model.CheckBasisNamed {
 		return found
 	}
@@ -852,16 +857,13 @@ func (c *ComparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 		return found
 	}
 	repo := c.commitRepositoryName(ctx, issueKey, result.CommitRepo)
-	for _, basis := range bases {
+	return basisAt(bases, func(basis model.CheckBasis) bool {
 		against := basis.Repo
 		if basis.HeadRepo != "" {
 			against = c.commitRepositoryName(ctx, issueKey, &basis.HeadRepo)
 		}
-		if basis.Commit == result.CommitSHA && strings.EqualFold(against, repo) {
-			return &basis
-		}
-	}
-	return nil
+		return atCommit(basis) && strings.EqualFold(against, repo)
+	})
 }
 
 func (c *ComparisonReader) onNamedBranch(
