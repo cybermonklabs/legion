@@ -34,7 +34,7 @@ fn three(scratch: &Scratch, locked: bool) -> Closures<'_> {
         let _ = fs::remove_file(&path);
         fs::write(&path, bytes(name.as_bytes()[0])).unwrap();
         if locked && name == "b" {
-            fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         }
         with_path(done(name, Vec::new()), "out", &format!("{name}.bin"))
     };
@@ -52,9 +52,12 @@ fn words(scratch: &Scratch, word: &str) -> String {
     word.replace(&scratch.path("").display().to_string(), "<root>/")
 }
 
+/// How each unit ended, with its words.
+type Ends = BTreeMap<String, (Ended, Option<String>)>;
+
 /// Starts the three at once, so that all of them ended by the time the engine hears the first, and hears them to the end:
 /// how each ended, with its words, and how often each of the three files was read by the time the first end was heard.
-fn at_once(scratch: &Scratch, plugin: &mut Closures) -> (BTreeMap<String, (Ended, Option<String>)>, Vec<usize>) {
+fn at_once(scratch: &Scratch, plugin: &mut Closures) -> (Ends, Vec<usize>) {
     let mut engine = scratch.engine(plugin);
     engine.hold(&[unit("a"), unit("b"), unit("c")]).unwrap();
     let all = ["a", "b", "c"].map(|name| (name.to_owned(), Why::NoRecord));
@@ -90,7 +93,7 @@ fn a_file_that_can_not_be_read_fails_its_own_unit_alone_in_todays_words() {
     let run = |name: &str| {
         let path = alone.path("b.bin");
         fs::write(&path, bytes(b'b')).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         with_path(done(name, Vec::new()), "out", "b.bin")
     };
     let mut one = Closures::new(vec![unit("b")], |_, asked| yes(asked), run);

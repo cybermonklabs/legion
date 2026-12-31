@@ -4008,7 +4008,19 @@ impl<'a> Engine<'a> {
         let plugin = self.plugin.as_deref_mut().ok_or_else(|| Error::new("there is no plug-in to wait for"))?;
         let Some(event) = plugin.event(until)? else { return Ok(None) };
         if ended(&event).is_some() {
-            while let Some(more) = plugin.event(Some(Instant::now()))? {
+            // Only while a request that started has not said that all of its units ended: the plug-in owes nothing more.
+            let mut owed: HashSet<u64> = self.open.keys().copied().collect();
+            for said in std::iter::once(&event).chain(&self.said) {
+                if let Event::Done(id) = said {
+                    owed.remove(id);
+                }
+            }
+            while !owed.is_empty()
+                && let Some(more) = plugin.event(Some(Instant::now()))?
+            {
+                if let Event::Done(id) = &more {
+                    owed.remove(id);
+                }
                 self.said.push_back(more);
             }
             self.take_in_ahead(std::iter::once(&event).chain(&self.said));
