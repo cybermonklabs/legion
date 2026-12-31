@@ -85,7 +85,6 @@ var _ taskAdmissionClient = (*dispatch.HTTPClient)(nil)
 // whether its task work needs a slot, and checks each reserved slot with Dispatch before it grants it.
 func (w *workflowRuntime) useTaskAdmission(client taskAdmissionClient) {
 	w.admission.UseTaskReader(func(issue string) {
-		w.readAdmittedTask(issue)
 		w.wakeAdmittedArchitect(issue)
 	})
 	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
