@@ -465,12 +465,16 @@ impl Program {
             Some(until) => self.from.recv_timeout(until.saturating_duration_since(Instant::now())),
         };
         drop(span);
+        self.process.hand_on_errors();
         match said {
             Ok(Ok(Reply::Failed(why))) => Err(self.wrong(&why)),
             Ok(Ok(reply)) => Ok(Some(reply)),
             Ok(Err(error)) => Err(self.wrong(&error.to_string())),
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => Err(self.wrong("it ended before it had answered")),
+            Err(RecvTimeoutError::Disconnected) => {
+                let why = self.process.lost().map(|why| format!(": {why}")).unwrap_or_default();
+                Err(self.wrong(&format!("it ended before it had answered{why}")))
+            }
         }
     }
 
@@ -882,5 +886,45 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(before, None);
         assert!(after.is_some());
+    }
+
+    /// Where the output of a program goes is where the engine speaks too, and no word of the engine about what it heard comes before that.
+    #[test]
+    fn what_a_program_wrote_to_its_errors_goes_on_before_its_word_counts() {
+        use std::{cell::Cell, rc::Rc};
+        #[derive(Clone)]
+        struct Says(Rc<Cell<usize>>);
+        impl Start for Says {
+            fn start(&mut self, _: &[OsString], _: &Path) -> Result<Box<dyn Started>> {
+                Ok(Box::new(self.clone()))
+            }
+        }
+        impl Started for Says {
+            fn pipes(&mut self) -> Option<crate::start::Pipes> {
+                let (mut its, ours) = UnixStream::pair().unwrap();
+                writeln!(its, r#"{{"plugin": {{"speaks": {SPEAKS}, "name": "says", "version": "1"}}}}"#).unwrap();
+                Some((Box::new(ours.try_clone().unwrap()), Box::new(ours)))
+            }
+            fn is_marked(&mut self, _: &str) -> bool {
+                false
+            }
+            fn seen(&mut self, _: &str, _: &[PathBuf], _: &[PathBuf]) -> Option<Seen> {
+                None
+            }
+            fn beside(&mut self) -> Vec<(Question, Answer)> {
+                Vec::new()
+            }
+            fn hand_on_errors(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+            fn kill(&mut self) {}
+            fn wait(&mut self) -> Result<Option<String>> {
+                Ok(None)
+            }
+        }
+        let handed = Rc::new(Cell::new(0));
+        let plugin =
+            Program::start_with(Box::new(Says(handed.clone())), vec!["says".into()], std::env::temp_dir()).unwrap();
+        assert_eq!((handed.get(), &plugin.name[..]), (1, "says"));
     }
 }

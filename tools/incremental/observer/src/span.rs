@@ -458,8 +458,9 @@ pub struct Spans {
     starts: Vec<Start>,
     /// The files that some process sent to another one. `None` where nobody can tell which.
     sent: Option<Files>,
-    /// The first process, once it is there.
+    /// The first process, once it is there, and the keeper above it.
     first: i32,
+    keeper: i32,
     /// Whether the client answers for what one family hands to another.
     by_family: bool,
     families: HashMap<Root, usize>,
@@ -479,7 +480,6 @@ pub struct Spans {
     forks: HashMap<i32, Vec<u64>>,
     /// Every process of the work that was ever seen.
     known: HashSet<i32>,
-    heard: mem::Heard,
     /// The spans in which a process was made.
     forked: HashSet<usize>,
     /// How many lists there were, with those that went into a longer one.
@@ -504,6 +504,7 @@ impl Spans {
             starts: vec![Start::default()],
             sent: Some(Files::new()),
             first: 0,
+            keeper: -1,
             by_family,
             families: HashMap::new(),
             groups: HashMap::new(),
@@ -517,21 +518,15 @@ impl Spans {
             known: HashSet::new(),
             now: Arc::default(),
             over: Vec::new(),
-            heard: mem::Heard::default(),
             forked: HashSet::new(),
             named: 0,
             name,
         }
     }
 
-    /// No process of the work is left.
-    pub fn is_over(&mut self) {
-        self.heard.is_over();
-    }
-
     /// The first process of the work is there.
-    pub fn begins(&mut self, first: i32) {
-        self.first = first;
+    pub fn begins(&mut self, first: i32, keeper: i32) {
+        (self.first, self.keeper) = (first, keeper);
         self.lines.clear();
     }
 
@@ -782,7 +777,8 @@ impl Spans {
         let Target { root, at, .. } = self.targets[target];
         let is_adopted = |parent: i32, began: u64| self.is_adopted(parent, began);
         let is_others = |orphan: i32| self.is_others(root, orphan);
-        let orphans = mem::Orphans { first: self.first, is_adopted: &is_adopted, is_others: &is_others };
+        let orphans =
+            mem::Orphans { first: self.first, keeper: self.keeper, is_adopted: &is_adopted, is_others: &is_others };
         mem::started_below(by, at, &orphans)
     }
 
@@ -792,11 +788,10 @@ impl Spans {
         self.reapers.contains(&parent) && !made.iter().any(|at| (*at..at + 20).contains(&began))
     }
 
-    /// Whether an orphan is of another family than this one and of none below it, or of the work of another recorder.
+    /// Whether an orphan is of another family than this one and of none below it.
     fn is_others(&self, of: Option<Root>, orphan: i32) -> bool {
         let line = self.new_line(mem::parents(orphan));
         of.zip(line.root).is_some_and(|(of, root)| root != of && !line.above.contains(&of))
-            || self.heard.is_anothers(orphan, (line.began, line.stack))
     }
 
     /// A unit is over, so what it used and what it used together with others can be handed on.
@@ -923,7 +918,9 @@ impl Spans {
         let roots: BTreeSet<Option<Root>> = units.iter().map(|one| self.targets[*one].root).collect();
         let is_adopted = |parent: i32, began: u64| self.is_adopted(parent, began);
         let is_others = |orphan: i32| roots.iter().all(|root| self.is_others(*root, orphan));
-        let orphans = mem::Orphans { first: self.first, is_adopted: &is_adopted, is_others: &is_others }.all()?;
+        let orphans =
+            mem::Orphans { first: self.first, keeper: self.keeper, is_adopted: &is_adopted, is_others: &is_others }
+                .all()?;
         let makers =
             roots.iter().flatten().filter(|(who, began)| mem::process(*who).is_some_and(|(_, now)| now == *began));
         let around = makers.map(|(who, _)| *who).chain(orphans).collect();
@@ -967,9 +964,6 @@ impl Spans {
             self.forked.extend(self.open_in(&chain));
             chain.first().copied()
         } else {
-            // Another recorder has to know whose the new process is, also where this one tells no processes apart.
-            let who = mem::group(tid);
-            mem::program(who).into_iter().for_each(|now| self.heard.hears(who, now));
             None
         };
         self.forks.entry(who.unwrap_or_else(|| mem::group(tid))).or_default().push(mem::now());
@@ -1030,11 +1024,6 @@ impl Spans {
         units(who) == asking
     }
 
-    /// Every process of the work that was ever seen.
-    pub fn known(&self) -> Vec<i32> {
-        self.known.iter().copied().collect()
-    }
-
     /// Whether what is kept of where a thread is holds still.
     fn holds(&mut self, tid: i32) -> bool {
         let is_seen = STOPPED.get() == Some((tid, true));
@@ -1061,9 +1050,6 @@ impl Spans {
             let mut line = self.new_line(all);
             line.lasts &= holds;
             self.known.extend(&line.chain);
-            if let Some(who) = line.chain.first().filter(|_| line.began != 0) {
-                self.heard.hears(*who, (line.began, line.stack));
-            }
             if let Some(who) = line.chain.first().filter(|_| line.stack != 0) {
                 self.stacks.insert(*who, (line.began, line.stack));
                 if let Some(root) = line.root.filter(|root| *root == (*who, line.began)) {
@@ -1405,7 +1391,7 @@ mod tests {
             let mut says = std::io::BufRead::lines(std::io::BufReader::new(shell.stdout.take().unwrap()));
             let tid: i32 = says.next().unwrap().unwrap().parse().unwrap();
             let mut spans = Spans::new(None, by_family, "process".to_owned());
-            spans.begins(by);
+            spans.begins(by, -1);
             spans.begins_or_ends(by, "one".to_owned(), true);
             waits();
             let unit = spans.target(tid);
@@ -1458,7 +1444,7 @@ mod tests {
         for by_family in [false, true] {
             let (three, mut spans) = (Three::new(), Spans::new(None, by_family, "process".to_owned()));
             let [top, middle, last] = three.pids;
-            spans.begins(top);
+            spans.begins(top, -1);
             assert_eq!(spans.line(last).chain, [last, middle, top]);
             spans.fork(top);
             assert!(spans.holds(last), "another new process changes nothing for this one");
@@ -1497,7 +1483,7 @@ mod tests {
         assert!(spans.line(last).root.is_none());
         spans.fork(top);
         assert!(!spans.holds(last));
-        spans.begins(top);
+        spans.begins(top, -1);
         assert!(spans.line(last).root.is_some());
         // A process that takes in orphans is above it now.
         spans.reaps(three.pids[1]);
@@ -1508,7 +1494,7 @@ mod tests {
     fn a_program_that_is_asked_for_is_looked_for_each_time() {
         let (three, mut spans) = (Three::new(), Spans::new(None, true, "process".to_owned()));
         let [top, middle, last] = three.pids;
-        spans.begins(top);
+        spans.begins(top, -1);
         assert_eq!(spans.line(last).root.map(|(who, _)| who), Some(top));
         spans.exec(middle);
         assert_eq!(spans.line(last).root.map(|(who, _)| who), Some(top), "the kernel has not started it");

@@ -50,7 +50,8 @@ struct Found {
     needless: usize,
 }
 
-fn killed(what: &str, many: usize, way: Way) -> Found {
+/// Each is killed `step` microseconds later after its start than the one before, 120 of them.
+fn killed(what: &str, many: usize, way: Way, step: usize) -> Found {
     let scratch = Scratch::new("killed");
     let dir = |number: usize| scratch.at.join(format!("d{number}"));
     for number in 0..many {
@@ -65,7 +66,7 @@ fn killed(what: &str, many: usize, way: Way) -> Found {
     let looks = common::run(&scratch.at, &common::settings(&scratch.at), "cat d0/f; [ -L d0/g ]; :").1;
     let before = common::asked(&common::all(&looks), &ask(0)).expect("it looks there");
     let settings = Settings { way, variables: vec!["PATH".to_owned()], ..common::settings(&scratch.at) };
-    let words = [env!("CARGO_BIN_EXE_odd"), "killed", what, &many.to_string()];
+    let words = [env!("CARGO_BIN_EXE_odd"), "killed", what, &many.to_string(), &step.to_string()];
     let mut worker = Worker::start(&words, &scratch.at, &settings);
     let mut never_made = Vec::new();
     for number in 0..many {
@@ -100,8 +101,9 @@ fn what_a_process_was_to_change_that_was_killed_in_its_call_is_not_the_works_own
     let mut wrong = Vec::new();
     for way in ways() {
         for what in DOINGS {
-            // Where the recorder is fast, a whole round can pass in which nobody was killed while it had the call.
-            let mut rounds = (0..20).map(|_| killed(what, many, way));
+            // Where the recorder is fast, a whole round can pass in which nobody was killed while it had the call. Where the machine is
+            // slow, all can be killed before they come to it.
+            let mut rounds = (0..20).map(|round| killed(what, many, way, 5 * (1 + round % 4)));
             let shows = rounds.find(|found| found.named + found.silent != 0);
             let Some(Found { never_made, named, silent, needless }) = shows else {
                 panic!("{what}, {way:?}: none was killed in its call, so this shows nothing");

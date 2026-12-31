@@ -146,7 +146,7 @@ pub mod tests {
             listens.heard().iter().map(|lost| lost.error).collect::<Vec<_>>()
         };
         for error in [ENOENT, ENOTDIR, EACCES, EPERM, ESRCH] {
-            assert_eq!(says(error), [], "{error}");
+            assert!(says(error).is_empty(), "{error}");
         }
         for error in [EMFILE, ENFILE, ENOMEM, EIO, ESTALE, EINTR, ENOTCONN, ELOOP, ENAMETOOLONG, EINVAL] {
             assert_eq!(says(error), [error]);

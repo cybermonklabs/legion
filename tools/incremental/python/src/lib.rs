@@ -29,6 +29,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 use pythonize::{depythonize, pythonize};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::ErrorKind;
@@ -147,7 +148,29 @@ fn python(error: impl std::fmt::Display) -> Error {
     Error::new(format!("the host: {error}"))
 }
 
+/// How often a wait looks whether somebody wants the run to end. The program that starts the units is in a session of its own, so
+/// Ctrl-C at a terminal comes to this process alone.
+const LOOKS: Duration = Duration::from_millis(100);
+
+thread_local! {
+    /// What Python raises for a signal that came while this thread was in a run.
+    static INTERRUPTED: Cell<Option<PyErr>> = const { Cell::new(None) };
+}
+
 impl Inside {
+    /// Does what Python does for the signals that came, and where that raises something, ends the program that starts the units.
+    fn may_go_on(&mut self) -> Result<()> {
+        let Err(raised) = Python::attach(|py| py.check_signals()) else {
+            return Ok(());
+        };
+        INTERRUPTED.set(Some(raised));
+        if let Some((mut process, pipes)) = self.process.take() {
+            drop(pipes);
+            process.interrupt();
+        }
+        Err(Error::new("the run was told to end"))
+    }
+
     fn end(mut self) -> Result<()> {
         let _span = Span::new(Class::End);
         let Some((mut process, pipes)) = self.process.take() else {
@@ -298,12 +321,23 @@ impl Plugin for Inside {
                 return Ok(Some(event));
             }
             let _span = Span::new(Class::Plugin);
-            let said = match until {
-                None => self.from.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                Some(until) => self
-                    .from
-                    .recv_timeout(until.saturating_duration_since(Instant::now())),
+            let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+            // Only while a program runs: units that the host runs itself hear of Ctrl-C from the host.
+            let looks = self.process.is_some();
+            let said = match left {
+                None if !looks => self.from.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(left) if !looks || left <= LOOKS => self.from.recv_timeout(left),
+                _ => match self.from.recv_timeout(LOOKS) {
+                    Err(RecvTimeoutError::Timeout) => {
+                        self.may_go_on()?;
+                        continue;
+                    }
+                    said => said,
+                },
             };
+            if let Some((process, _)) = &mut self.process {
+                process.hand_on_errors();
+            }
             match said {
                 Ok(said) => self.take(said?)?,
                 Err(RecvTimeoutError::Timeout) => return Ok(None),
@@ -522,6 +556,8 @@ struct Asked {
     given: Vec<String>,
     accepted: Vec<String>,
     command: Vec<OsString>,
+    /// Whether what starts the units has the terminal of the host ([`Watch::terminal`]).
+    terminal: bool,
     name: String,
     version: String,
     /// What the host read of the project before, and since when.
@@ -597,6 +633,7 @@ fn whole(
     let world = World::new(root)
         .accepting(asked.accepted.clone())
         .starting(Some(asked.given.clone()), asked.command.clone())
+        .with_terminal(asked.terminal)
         .hiding(key, asked.plain.clone())
         .checking_out(asked.checkouts.clone());
     // A host that claims its units shuts out other runs unit by unit, and who only asks shuts out nobody.
@@ -613,7 +650,7 @@ fn whole(
     let begins = store.begins_alone()?;
     // Only who is alone here can tell what a killed engine left from what a living one is at.
     let put_back = || store.put_back(world.root());
-    let (_lock, left) = if !asked.does_run {
+    let (lock, left) = if !asked.does_run {
         let alone = world.lock_if_alone()?;
         let left = alone.as_ref().map(|_| put_back()).transpose()?;
         // Not by closing it alone: a program that is being started can have it too.
@@ -643,11 +680,15 @@ fn whole(
             accepted: asked.accepted,
             stamps: store.stamps()?,
             unmarked: false,
+            terminal: asked.terminal,
+            lock: lock.as_ref().map(|lock| lock.held().clone()),
             ..Watch::default()
         }))
     } else {
         Some(Starter::Plain(Plain {
             given: Some(asked.given),
+            terminal: asked.terminal,
+            lock: lock.as_ref().map(|lock| lock.held().clone()),
         }))
     };
     // Once, so that every question after it costs nothing: a host says with `takes_put` that its `answer` takes the outputs
@@ -730,7 +771,11 @@ fn whole(
 /// `command` starts the units, and starts itself with the first one that runs. Where it is empty the host starts them, and
 /// then nobody can watch. Where `watch` is true it runs under the general
 /// recorder, which says what each unit used beside what the host says. Where it is false nobody watches, and a unit is kept
-/// only where the host vouches for its record.
+/// only where the host vouches for its record. It has no terminal, and what it writes to its errors goes through this process, but
+/// where `terminal` is true: then it has the host's, and a unit is kept only where there is one again, or again none.
+///
+/// Where Python hears of Ctrl-C while `command` runs, that and all that it started has two seconds to end, then it is ended, and
+/// this raises what Python raises then. Nothing of a unit that did not end before is kept.
 ///
 /// `loaded` holds questions about what the host read of the project before this call and answers from, and `loaded_since`
 /// how many nanoseconds ago it began to, and the system's time then in nanoseconds. Where a unit makes one of these anew,
@@ -773,7 +818,7 @@ fn whole(
 ///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None, terminal = false))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -801,6 +846,7 @@ fn settle(
     checkouts: Vec<PathBuf>,
     start: Vec<(PathBuf, String, Option<PathBuf>)>,
     stamps: Option<PathBuf>,
+    terminal: bool,
 ) -> PyResult<Py<PyAny>> {
     if does_run && !start.is_empty() {
         return Err(PyValueError::new_err(
@@ -854,6 +900,7 @@ fn settle(
         given,
         accepted,
         command,
+        terminal,
         name,
         version,
         loaded,
@@ -865,6 +912,9 @@ fn settle(
         writable,
     };
     let told = py.detach(|| whole(asked, host, from, clock));
+    if let Some(raised) = INTERRUPTED.take() {
+        return Err(raised);
+    }
     if profile::is_on() {
         profile::write(began);
     }

@@ -10,16 +10,14 @@
 //! ([`fork`]).
 
 use crate::filter::Filter;
+use crate::keeper::{self, Both, Setup};
 use libc::*;
-use std::ffi::{CStr, CString, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{Error, Read, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::mpsc::{Sender, channel};
-use std::thread::JoinHandle;
 
 const SECCOMP_SET_MODE_FILTER: c_ulong = 1;
 /// A listener for the filter's stops, and a wait that only a fatal signal ends once the recorder has the call.
@@ -35,21 +33,78 @@ const LAST_DESCRIPTOR: c_uint = c_int::MAX as c_uint;
 /// what the child did before it is the recorder's own.
 pub const CANARY: &CStr = c"/incremental-observer-canary";
 
-/// A process that waits to be let go.
+/// What the keeper and the child say to this process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Word {
+    /// One of them could not do its part.
+    Failed(i32),
+    /// The child is there, with its number and its listener or 0, and nobody but this process has anything open that this one had.
+    Born(i32, i32),
+    /// Its next step is the start of its program.
+    Ready,
+    /// It has ended, with this status.
+    Ended(i32),
+}
+
+impl Word {
+    pub fn bytes(self) -> [u8; 12] {
+        let words = match self {
+            Word::Failed(error) => [0, error, 0],
+            Word::Born(pid, listener) => [1, pid, listener],
+            Word::Ready => [2, 0, 0],
+            Word::Ended(status) => [3, status, 0],
+        };
+        let mut all = [0; 12];
+        for (place, word) in all.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+            *place = word.to_ne_bytes();
+        }
+        all
+    }
+
+    fn of(bytes: [u8; 12]) -> Self {
+        let word = |at: usize| i32::from_ne_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+        match word(0) {
+            0 => Word::Failed(word(4)),
+            1 => Word::Born(word(4), word(8)),
+            2 => Word::Ready,
+            _ => Word::Ended(word(4)),
+        }
+    }
+}
+
+/// How the work is started, beside what it is.
+#[derive(Clone, Copy, Debug)]
+pub struct How<'a> {
+    /// It gets an input and an output of its own. Else it has all that this process has open.
+    pub piped: bool,
+    /// Its standard error goes into its output too, where it is piped.
+    pub errors_into_output: bool,
+    /// It has the session of this process, with its terminal, and its standard error where nothing else is said. Else it has a session
+    /// of its own, and where it is piped its standard error is a pipe too.
+    pub terminal: bool,
+    /// A file whose lock is held as long as anything of the work is there, also once this process is gone.
+    pub lock: Option<&'a File>,
+}
+
+/// A process that waits to be let go, with its keeper.
 pub struct Child {
     pub pid: i32,
+    /// The process between this one and the work ([`keeper`]), until this process has waited for it.
+    pub keeper: Option<i32>,
     /// Its input and its output.
     pub pipes: Option<(File, File)>,
-    /// Where its stops come, if it was started with a keeper.
+    /// What it writes to its standard error, where that is a pipe of its own.
+    pub errors: Option<File>,
+    /// Where its stops come, if its filter has a listener.
     pub listener: Option<OwnedFd>,
     go: OwnedFd,
     said: File,
-    /// Whether somebody waited for it. Its number can be another process's from then on.
-    waited: bool,
+    /// Why something of the work can still be there though its keeper has ended ([`Child::lost`]).
+    lost: Option<Lost>,
 }
 
 /// All that the child needs. After the fork it may take no memory and no lock.
-struct Plan {
+struct Plan<'a> {
     arguments: Vec<CString>,
     given: Vec<CString>,
     /// Where it tries to start the program, in order ([`places`]).
@@ -63,10 +118,10 @@ struct Plan {
     hold: OwnedFd,
     /// The recorder's end of that, by its number.
     go: i32,
-    /// Its input and its output.
+    /// Its input, its output, and its standard error where that is not this process's.
     ends: Option<(OwnedFd, OwnedFd)>,
-    /// Whether its standard error goes into its output as well.
-    errors: bool,
+    errors: Option<OwnedFd>,
+    how: How<'a>,
     /// The signals that are blocked in the thread that asked for the start.
     mask: sigset_t,
 }
@@ -111,24 +166,19 @@ fn all_signals() -> sigset_t {
     all
 }
 
-/// Starts `command` in `dir` with exactly this environment. It waits until [`Child::go`]. `piped` gives it an input and an
-/// output of its own, and beside them only the standard error of this process, or with `errors` its own output there too;
-/// else it has all that this process has open.
-///
-/// With a keeper it is a fork of that thread and ends with it, and its filter has a listener. Else it ends with the thread that
-/// calls this.
+/// Starts `command` in `dir` with exactly this environment, and with a keeper that ends with it. It waits until [`Child::go`]. With
+/// `listens` its filter has a listener.
 pub fn start(
     command: &[OsString],
     dir: &Path,
-    env: &[(String, OsString)],
-    keeper: Option<&Keeper>,
+    env: &[(impl AsRef<OsStr>, OsString)],
     filter: Option<Filter>,
-    piped: bool,
-    errors: bool,
+    listens: bool,
+    how: How,
 ) -> Result<Child> {
     let text = |bytes: Vec<u8>| CString::new(bytes).map_err(|_| Error::from_raw_os_error(EINVAL));
     let arguments = command.iter().map(|word| text(word.as_bytes().to_vec())).collect::<Result<Vec<_>>>()?;
-    let given = env.iter().map(|(name, value)| text([name.as_bytes(), b"=", value.as_bytes()].concat()));
+    let given = env.iter().map(|(name, value)| text([name.as_ref().as_bytes(), b"=", value.as_bytes()].concat()));
     let given = given.collect::<Result<Vec<_>>>()?;
     if arguments.is_empty() {
         return Err(Error::from_raw_os_error(EINVAL));
@@ -141,42 +191,71 @@ pub fn start(
         fd => above(unsafe { OwnedFd::from_raw_fd(fd) })?,
     };
     let ((said, say), (hold, go)) = (pipe()?, pipe()?);
-    let (ends, pipes) = if piped {
+    let (mut ends, mut pipes, mut errors, mut its_errors) = (None, None, None, None);
+    if how.piped {
         let ((input, to), (from, output)) = (pipe()?, pipe()?);
-        (Some((input, output)), Some((File::from(to), File::from(from))))
-    } else {
-        (None, None)
-    };
+        if how.errors_into_output {
+            its_errors = Some(output.try_clone()?);
+        } else if !how.terminal {
+            let (from, to) = pipe()?;
+            (errors, its_errors) = (Some(File::from(from)), Some(to));
+        }
+        (ends, pipes) = (Some((input, output)), Some((File::from(to), File::from(from))));
+    }
     let mask = block(&all_signals());
-    let (go_is, listens) = (go.as_raw_fd(), keeper.is_some());
-    let plan = Plan { arguments, given, places, dir, filter, listens, say, hold, go: go_is, ends, errors, mask };
-    let plan = Arc::new(plan);
-    let pid = crate::mem::own(|| match keeper {
-        Some(keeper) => keeper.fork(&plan),
-        None => fork(&plan),
-    });
+    let (go_is, said) = (go.as_raw_fd(), File::from(said));
+    let plan = Plan {
+        arguments,
+        given,
+        places,
+        dir,
+        filter,
+        listens,
+        say,
+        hold,
+        go: go_is,
+        ends,
+        errors: its_errors,
+        how,
+        mask,
+    };
+    let what = if plan.filter.is_some() { "watched" } else { "started" };
+    let keeper = fork(&plan);
     block(&mask);
-    let pid = pid?;
-    let mut said = File::from(said);
-    let heard = hear(&mut said, pid);
+    let keeper = keeper?;
+    crate::mem::keeps(keeper);
+    let mut child = Child { pid: 0, keeper: Some(keeper), pipes, errors, listener: None, go, said, lost: None };
+    let born = child.hear();
     // With it go this process's copies of the child's ends. Until the child has said something, they can be the child's own.
     drop(plan);
-    let listener = match heard {
-        // SAFETY: the filter of the child made it in the table that was this process's too, and nothing else has it.
-        Ok(listener) => listens.then(|| unsafe { OwnedFd::from_raw_fd(listener) }),
-        Err(error) => {
-            wait(pid);
-            return Err(Error::new(error.kind(), format!("the work can not be watched: {error}")));
+    let failed = match born {
+        Ok(Word::Born(pid, listener)) => {
+            child.pid = pid;
+            // SAFETY: the filter of the child made it in the table that was this process's too, and nothing else has it.
+            child.listener = listens.then(|| unsafe { OwnedFd::from_raw_fd(listener) });
+            return Ok(child);
         }
+        Ok(word) => ended_early(word),
+        Err(error) => error,
     };
-    Ok(Child { pid, pipes, listener, go, said, waited: false })
+    Err(Error::new(failed.kind(), format!("the work can not be {what}: {failed}")))
+}
+
+const TOO_EARLY: &str = "the process ended before its program could start";
+
+/// What a word means that comes in place of the one that the child says there.
+fn ended_early(word: Word) -> Error {
+    match word {
+        Word::Failed(error) => Error::from_raw_os_error(error),
+        _ => Error::other(TOO_EARLY),
+    }
 }
 
 /// The paths at which the child tries to start `program`, in order, as `execvp` does in a process that has exactly the
 /// environment `env`: the path itself where it has a slash, else the program in each directory of `PATH` there
 /// (`/bin:/usr/bin` where it has none, as glibc takes), an empty one being this directory. `execvpe` of glibc would look
 /// in the `PATH` of this process instead, and Lake looks in that of the step.
-fn places(program: &[u8], env: &[(String, OsString)]) -> Result<Vec<CString>> {
+fn places(program: &[u8], env: &[(impl AsRef<OsStr>, OsString)]) -> Result<Vec<CString>> {
     let text = |bytes: Vec<u8>| CString::new(bytes).map_err(|_| Error::from_raw_os_error(EINVAL));
     if program.is_empty() {
         return Err(Error::from_raw_os_error(ENOENT));
@@ -184,28 +263,58 @@ fn places(program: &[u8], env: &[(String, OsString)]) -> Result<Vec<CString>> {
     if program.contains(&b'/') {
         return Ok(vec![text(program.to_vec())?]);
     }
-    let path = env.iter().find(|(name, _)| name == "PATH").map_or(&b"/bin:/usr/bin"[..], |(_, value)| value.as_bytes());
+    let path = env
+        .iter()
+        .find(|(name, _)| name.as_ref() == "PATH")
+        .map_or(&b"/bin:/usr/bin"[..], |(_, value)| value.as_bytes());
     let dirs = path.split(|byte| *byte == b':').map(|dir| if dir.is_empty() { &b"."[..] } else { dir });
     dirs.map(|dir| text([dir, b"/", program].concat())).collect()
 }
 
-/// Forks this thread, in which all signals have to be blocked. Gives the number of the child.
+/// Says why the program of this command can not start in this directory, as far as that can be known before: its place is empty, or
+/// nobody may run what is there. Else the one that starts it hears only that it has ended.
+pub fn may_start(command: &[OsString], dir: &Path, env: &[(impl AsRef<OsStr>, OsString)]) -> Result<()> {
+    let program = command.first().ok_or_else(|| Error::from_raw_os_error(EINVAL))?;
+    let mut failed = Error::from_raw_os_error(ENOENT);
+    for place in places(program.as_bytes(), env)? {
+        // The work goes to that directory before it starts the program.
+        let place = CString::new(dir.join(OsStr::from_bytes(place.as_bytes())).into_os_string().into_vec())?;
+        if unsafe { faccessat(AT_FDCWD, place.as_ptr(), X_OK, AT_EACCESS) } == 0 {
+            return Ok(());
+        }
+        let error = Error::last_os_error();
+        if error.raw_os_error() == Some(EACCES) {
+            failed = error;
+        }
+    }
+    Err(failed)
+}
+
+/// Forks this thread, in which all signals have to be blocked. That is the keeper, which makes the child. Gives its number.
 ///
-/// Where the filter is to have a listener, the child has this process's table of descriptors, and nothing in the plan may be closed
-/// until the child says that it has one of its own. Only where it is killed in that moment, the listener stays open here and
-/// nobody knows its number: one descriptor, with nobody left whose stops could come there.
+/// Where the filter is to have a listener, both have this process's table of descriptors, and nothing in the plan may be closed until
+/// the child says that it and the keeper have one of their own. Only where it is killed in that moment, the listener stays open here
+/// and nobody knows its number: one descriptor, with nobody left whose stops could come there.
 ///
-/// From its own table on it has a copy of all that is open here. A work with an input and an output of its own closes them a few
-/// calls later ([`let_go_of_the_rest`]), any other one has them until its program starts.
+/// From its own table on each has a copy of all that is open here. The keeper closes it at once, and so does a work with an input and
+/// an output of its own ([`let_go_of_the_rest`]), before the child says that it is there. Any other work has it until its program
+/// starts.
 fn fork(plan: &Plan) -> Result<i32> {
     let (arguments, given, places) = (pointers(&plan.arguments), pointers(&plan.given), pointers(&plan.places));
     // The words for `sh` where a program has no `#!`: its path comes in place of the second.
-    let mut script = vec![c"/bin/sh".as_ptr(), std::ptr::null()];
-    script.extend_from_slice(&arguments[1..]);
+    let script = std::cell::RefCell::new(vec![c"/bin/sh".as_ptr(), std::ptr::null()]);
+    script.borrow_mut().extend_from_slice(&arguments[1..]);
+    let (by, say) = (std::process::id().cast_signed(), plan.say.as_raw_fd());
+    let How { terminal, lock, .. } = plan.how;
+    let holds = lock.map_or(-1, AsRawFd::as_raw_fd);
+    let setup = Setup { by, say, shares: plan.listens, terminal, watched: plan.filter.is_some(), holds };
     let shares = if plan.listens { CLONE_FILES } else { 0 };
-    // SAFETY: the child calls nothing that takes a lock or memory until its exec.
+    let places = &places[..places.len() - 1];
+    // SAFETY: neither the keeper nor the child calls anything that takes a lock or memory.
+    let work: &dyn Fn(&Both) =
+        &|both| unsafe { be_the_child(plan, both, &arguments, &given, places, &mut script.borrow_mut()) };
     match unsafe { syscall(SYS_clone, SIGCHLD | shares, 0, 0, 0, 0) } as i32 {
-        0 => unsafe { be_the_child(plan, &arguments, &given, &places[..places.len() - 1], &mut script) },
+        0 => unsafe { keeper::keep(&setup, work) },
         pid if pid < 0 => Err(Error::last_os_error()),
         pid => Ok(pid),
     }
@@ -214,6 +323,7 @@ fn fork(plan: &Plan) -> Result<i32> {
 /// What the child does until its program starts.
 unsafe fn be_the_child(
     plan: &Plan,
+    both: &Both,
     arguments: &[*const c_char],
     given: &[*const c_char],
     places: &[*const c_char],
@@ -221,43 +331,48 @@ unsafe fn be_the_child(
 ) -> ! {
     unsafe {
         prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if getppid() != both.keeper {
+            _exit(126);
+        }
         // The recorder's own program may ignore it, as each one written in Rust does.
         signal(SIGPIPE, SIG_DFL);
-        let say = |answer: i32| {
-            write(plan.say.as_raw_fd(), (&raw const answer).cast(), 4);
-            if answer < 0 {
+        let say = |word: Word| {
+            let bytes = word.bytes();
+            write(plan.say.as_raw_fd(), bytes.as_ptr().cast(), bytes.len());
+            if let Word::Failed(_) = word {
                 _exit(126);
             }
         };
         // Until the table is its own, each number in it is the recorder's too, and the child closes none but the listener that it made.
         let listener = plan.filter.as_ref().map_or(0, |filter| install(filter, plan.listens));
         if listener < 0 {
-            say(listener);
+            say(Word::Failed(-listener));
         }
         if plan.listens && !has_own_table() {
             let error = errno();
             close(listener);
-            say(-error);
+            say(Word::Failed(error));
         }
         // Else the wait below never ends where the recorder ended before the first line.
         close(plan.go);
         let_go_of_the_rest(plan);
-        say(listener);
+        both.alone();
+        say(Word::Born(getpid(), listener));
         let mut byte = 0u8;
         if read(plan.hold.as_raw_fd(), (&raw mut byte).cast(), 1) != 1 {
             _exit(126);
         }
         // The filter is there and a tracer too, so either way of watching sees this one. It asks whether the work may begin here.
         if fchdir(plan.dir.as_raw_fd()) != 0 {
-            say(-errno());
+            say(Word::Failed(errno()));
         }
         let has_ends = plan.ends.as_ref().is_none_or(|(input, output)| {
             dup2(input.as_raw_fd(), 0) >= 0
                 && dup2(output.as_raw_fd(), 1) >= 0
-                && (!plan.errors || dup2(output.as_raw_fd(), 2) >= 0)
+                && plan.errors.as_ref().is_none_or(|errors| dup2(errors.as_raw_fd(), 2) >= 0)
                 && close_the_rest()
         });
-        say(if has_ends { 0 } else { -errno() });
+        say(if has_ends { Word::Ready } else { Word::Failed(errno()) });
         // By a call that hardly any program makes, so that hiding a common one does not hide this.
         syscall(SYS_faccessat, AT_FDCWD, CANARY.as_ptr(), F_OK);
         block(&plan.mask);
@@ -282,51 +397,6 @@ unsafe fn be_the_child(
     }
 }
 
-/// Fork this thread, and say the number of the child there.
-type Order = (Arc<Plan>, Sender<Result<i32>>);
-
-/// A thread of this process that starts the work and lives until the work has ended ([`Keeper::end`]): the kernel ends the work
-/// with the thread that forked it, and the one that asks for the start can end long before.
-pub struct Keeper {
-    orders: Option<Sender<Order>>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Keeper {
-    pub fn new() -> Result<Self> {
-        let (orders, ordered) = channel::<Order>();
-        let thread = std::thread::Builder::new().spawn(move || {
-            block(&all_signals());
-            for (plan, say) in ordered {
-                let pid = fork(&plan);
-                // First, so that the one that hears the answer has the last one.
-                drop(plan);
-                let _ = say.send(pid);
-            }
-        })?;
-        Ok(Self { orders: Some(orders), thread: Some(thread) })
-    }
-
-    fn is_gone() -> Error {
-        Error::other("the thread that starts the work has ended")
-    }
-
-    fn fork(&self, plan: &Arc<Plan>) -> Result<i32> {
-        let (say, said) = channel();
-        let orders = self.orders.as_ref().ok_or_else(Self::is_gone)?;
-        orders.send((plan.clone(), say)).map_err(|_| Self::is_gone())?;
-        said.recv().map_err(|_| Self::is_gone())?
-    }
-
-    /// Ends it.
-    pub fn end(&mut self) {
-        self.orders = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
 /// Lets no descriptor but the first three outlive the start of the program. Whoever started this process can have left one open
 /// by accident, and then the work would have it in one run and not in the next.
 unsafe fn close_the_rest() -> bool {
@@ -348,7 +418,8 @@ unsafe fn close_the_rest() -> bool {
 /// is so. The table has to be this process's own.
 unsafe fn let_go_of_the_rest(plan: &Plan) {
     let Some((input, output)) = &plan.ends else { return };
-    let mut own = [&plan.dir, &plan.say, &plan.hold, input, output].map(|one| one.as_raw_fd().cast_unsigned());
+    let errors = plan.errors.as_ref().unwrap_or(output);
+    let mut own = [&plan.dir, &plan.say, &plan.hold, input, output, errors].map(|one| one.as_raw_fd().cast_unsigned());
     own.sort_unstable();
     let mut from = 3;
     for to in own.into_iter().chain([LAST_DESCRIPTOR]) {
@@ -363,28 +434,6 @@ unsafe fn let_go_of_the_rest(plan: &Plan) {
 /// Gives this process a table of descriptors of its own, as it is now. The call `unshare` would stop at the filter.
 unsafe fn has_own_table() -> bool {
     unsafe { syscall(SYS_close_range, LAST_DESCRIPTOR, LAST_DESCRIPTOR, CLOSE_RANGE_UNSHARE) == 0 }
-}
-
-/// Waits for the next number that the child says: an error, if it is below zero. At the end of the pipe nothing comes any more. It
-/// does not always end with the child, since another process that this one started at the same moment has the other end too until its
-/// program starts, and before the first number this process has it itself. So a child that is dead is asked for as well, which takes a
-/// free descriptor: without one this goes on until there is one, or until everybody else has let go of the other end.
-fn hear(said: &mut File, pid: i32) -> Result<i32> {
-    loop {
-        let mut poll = pollfd { fd: said.as_raw_fd(), events: POLLIN, revents: 0 };
-        let mut answer = [0; 4];
-        if unsafe { libc::poll(&raw mut poll, 1, 50) } == 1 {
-            return match said.read_exact(&mut answer).map(|()| i32::from_ne_bytes(answer)) {
-                Ok(answer) if answer < 0 => Err(Error::from_raw_os_error(-answer)),
-                Ok(answer) => Ok(answer),
-                Err(_) => break,
-            };
-        }
-        if crate::mem::is_dead(pid) {
-            break;
-        }
-    }
-    Err(Error::other("the process ended before its program could start"))
 }
 
 /// Installs the filter. Gives the listener or 0, or the error as a negative number.
@@ -412,43 +461,105 @@ fn errno() -> i32 {
     unsafe { *__errno_location() }
 }
 
+/// Why something that a work started can still be there though the work is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// Somebody killed the process that watches over the work and ends all of it. The first process of the work ends with that one.
+    /// What it had started can go on, and nobody can find all of it.
+    Killed,
+    /// That process was not allowed to end some of them.
+    Refused,
+}
+
+impl std::fmt::Display for Lost {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        to.write_str(match self {
+            Self::Killed => "the process that watches over this one was killed, by it or from outside",
+            Self::Refused => "the process that watches over this one may not end all that it started",
+        })
+    }
+}
+
 impl Child {
+    /// Waits for the next word. The pipe ends with the keeper, but not always at once, since another process that this one started at
+    /// the same moment has the other end too until its program starts. So a keeper that is dead is asked for as well, which takes a free
+    /// descriptor: without one this goes on until the other process lets go too.
+    fn hear(&mut self) -> Result<Word> {
+        let (mut pause, mut is_dead) = (50, false);
+        loop {
+            let mut poll = pollfd { fd: self.said.as_raw_fd(), events: POLLIN, revents: 0 };
+            let mut word = [0; 12];
+            if unsafe { libc::poll(&raw mut poll, 1, pause) } == 1 {
+                match self.said.read_exact(&mut word) {
+                    Ok(()) => return Ok(Word::of(word)),
+                    Err(_) => break,
+                }
+            }
+            if is_dead {
+                break;
+            }
+            // Its last word can have come since the look above.
+            is_dead = self.keeper.is_none_or(crate::mem::is_dead);
+            pause = if is_dead { 0 } else { (pause * 2).min(500) };
+        }
+        Err(Error::other(TOO_EARLY))
+    }
+
     /// Lets the work start, once somebody serves its stops.
     pub fn go(&mut self) -> Result<()> {
         if unsafe { write(self.go.as_raw_fd(), b"g".as_ptr().cast(), 1) } != 1 {
             return Err(Error::last_os_error());
         }
-        hear(&mut self.said, self.pid).map(drop)
-    }
-
-    /// The process has ended, and somebody waited for it. Its number can be another process's from now on, and what it
-    /// started went to this process when it ended. So nothing is ended or waited for by that number any more.
-    pub fn waited(&mut self) {
-        self.waited = true;
-    }
-
-    /// Ends the process and all that is below it, unless somebody waited for it already.
-    pub fn kill(&mut self) {
-        if self.pid > 0 && !self.waited {
-            // First each is stopped, so that none starts another one while this looks for them.
-            let mut all = Vec::new();
-            for _ in 0..100 {
-                let new: Vec<i32> = crate::mem::below(self.pid).into_iter().filter(|pid| !all.contains(pid)).collect();
-                if new.is_empty() {
-                    break;
-                }
-                for pid in &new {
-                    unsafe { libc::kill(*pid, SIGSTOP) };
-                }
-                all.extend(new);
-            }
-            all.push(self.pid);
-            for pid in all {
-                unsafe { libc::kill(pid, SIGKILL) };
-            }
-            wait(self.pid);
-            self.pid = -1;
+        match self.hear()? {
+            Word::Ready => Ok(()),
+            word => Err(ended_early(word)),
         }
+    }
+
+    /// Waits for the first process of the work, and says how it ended. What it started can live on until [`Child::kill`]. It is to
+    /// be asked once.
+    pub fn wait(&mut self) -> i32 {
+        match self.hear() {
+            Ok(Word::Ended(status)) => code(status),
+            // It ends with its keeper.
+            _ => 128 + SIGKILL,
+        }
+    }
+
+    /// Ends the process and all that is below it. Only the keeper is told, so no number is used that can be another process's by now.
+    pub fn kill(&mut self) {
+        self.end(keeper::END);
+    }
+
+    /// Asks the process and all that is below it to end, as Ctrl-C does, and ends what is still there a while later.
+    pub fn interrupt(&mut self) {
+        self.end(keeper::ASK);
+    }
+
+    fn end(&mut self, how: c_int) {
+        let Some(keeper) = self.keeper.take() else { return };
+        let mut status = 0;
+        unsafe {
+            // It is a child of this process that nobody else waits for, so the number is its own, also where it has ended.
+            libc::kill(keeper, how);
+            while waitpid(keeper, &raw mut status, 0) < 0 && errno() == EINTR {}
+        }
+        crate::mem::keeps_no_more(keeper);
+        self.lost = if WIFSIGNALED(status) { Some(Lost::Killed) } else { (status != 0).then_some(Lost::Refused) };
+    }
+
+    /// Why nobody can say that all of the work is gone, once its keeper has ended.
+    pub fn lost(&mut self) -> Option<Lost> {
+        // SAFETY: zero is a value of each field, and the call writes only to this. The keeper stays unburied.
+        let has_ended = |keeper: i32| unsafe {
+            let mut about: siginfo_t = std::mem::zeroed();
+            let how = WEXITED | WNOHANG | WNOWAIT;
+            waitid(P_PID, keeper.cast_unsigned(), &raw mut about, how) == 0 && about.si_pid() != 0
+        };
+        if self.keeper.is_some_and(has_ended) {
+            self.kill();
+        }
+        self.lost
     }
 }
 
@@ -456,38 +567,6 @@ impl Drop for Child {
     fn drop(&mut self) {
         self.kill();
     }
-}
-
-/// Waits for this very process. Another recorder in the same program waits for its own.
-pub fn wait(pid: i32) -> i32 {
-    // A wait also shows each stop of a process that the guard traces, and would take it from the guard. So this one comes only
-    // once the process has ended. There is no such descriptor where the guard has heard of the end already, nor before Linux
-    // 5.3, where there is no guard.
-    let end = unsafe { syscall(SYS_pidfd_open, pid, 0) } as c_int;
-    if end >= 0 {
-        let mut poll = pollfd { fd: end, events: POLLIN, revents: 0 };
-        while unsafe { libc::poll(&raw mut poll, 1, -1) } < 0 && Error::last_os_error().raw_os_error() == Some(EINTR) {}
-        unsafe { close(end) };
-    }
-    let mut tries = 0;
-    let status = loop {
-        let mut status = 0;
-        let ended = unsafe { waitpid(pid, &raw mut status, 0) };
-        let error = Error::last_os_error().raw_os_error();
-        match crate::mem::ended(pid) {
-            _ if ended == pid => break Some(status),
-            Some(status) => break Some(status),
-            None if error == Some(EINTR) => {}
-            // The guard has it, and says it in a moment. Where somebody has heard of the end before, it is owned no more.
-            None if error == Some(ECHILD) && crate::mem::is_owned(pid) && tries < 10_000 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_micros(100));
-            }
-            None => break None,
-        }
-    };
-    crate::mem::disown(pid);
-    status.map_or(125, code)
 }
 
 /// How a process ended, as a shell says it.
@@ -499,6 +578,8 @@ pub fn code(status: i32) -> i32 {
 mod tests {
     use super::*;
 
+    const NOTHING: [(OsString, OsString); 0] = [];
+
     /// A process that has closed its first three descriptors gets those numbers for what it opens next, and the child puts the ends of
     /// the work there. The harness writes to them, so it is another process that closes them.
     #[test]
@@ -509,12 +590,16 @@ mod tests {
                 unsafe { close(fd) };
             }
             let line = ["/bin/sh", "-c", "echo out; echo error >&2"].map(OsString::from);
-            let said = start(&line, &std::env::temp_dir(), &[], None, None, true, true).and_then(|mut work| {
+            let said = |errors_into_output, terminal| {
+                let how = How { piped: true, errors_into_output, terminal, lock: None };
+                let mut work = start(&line, &std::env::temp_dir(), &NOTHING, None, false, how)?;
                 work.go()?;
                 let (_, from) = work.pipes.take().ok_or(Error::other("it has no pipes"))?;
-                std::io::read_to_string(from)
-            });
-            std::fs::write(at, said.unwrap_or_else(|error| error.to_string())).unwrap();
+                let errors = work.errors.take().map(std::io::read_to_string).transpose()?;
+                Ok::<_, Error>(format!("{:?} {errors:?}\n", std::io::read_to_string(from)?))
+            };
+            let all = [said(true, true), said(false, false)].map(|said| said.unwrap_or_else(|error| error.to_string()));
+            std::fs::write(at, all.concat()).unwrap();
             std::process::exit(0);
         }
         let at = std::env::temp_dir().join(format!("observer-closed-{}", std::process::id()));
@@ -527,7 +612,8 @@ mod tests {
         }
         let _ = other.kill();
         other.wait().unwrap();
-        assert_eq!(std::fs::read_to_string(&at).unwrap_or_default(), "out\nerror\n");
+        let said = std::fs::read_to_string(&at).unwrap_or_default();
+        assert_eq!(said, "\"out\\nerror\\n\" None\n\"out\\n\" Some(\"error\\n\")\n");
         std::fs::remove_file(&at).unwrap();
     }
 
@@ -540,16 +626,15 @@ mod tests {
         use std::os::unix::fs::OpenOptionsExt;
         let _alone = crate::mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let at = std::env::temp_dir().join(format!("observer-written-{}", std::process::id()));
-        let mut ways = vec![None];
-        ways.extend(crate::notify::works().then(|| Some(Keeper::new().unwrap())));
+        let ways = [false, true].into_iter().filter(|listens| !listens || crate::notify::works());
         let mut came = Vec::new();
-        for keeper in &ways {
+        for listens in ways.clone() {
             let mut program = File::options().create(true).write(true).truncate(true).mode(0o755).open(&at).unwrap();
             program.write_all(b"#!/bin/sh\nexit 7\n").unwrap();
             assert_eq!(unsafe { flock(program.as_raw_fd(), LOCK_EX) }, 0);
-            let filter = keeper.as_ref().map(|_| crate::filter::build(crate::filter::RET_USER_NOTIF, &[], false));
-            let dir = std::env::temp_dir();
-            let work = start(&["/bin/true".into()], &dir, &[], keeper.as_ref(), filter, true, false).unwrap();
+            let filter = listens.then(|| crate::filter::build(crate::filter::RET_USER_NOTIF, &[], false));
+            let how = How { piped: true, errors_into_output: false, terminal: false, lock: None };
+            let work = start(&["/bin/true".into()], &std::env::temp_dir(), &NOTHING, filter, listens, how).unwrap();
             drop(program);
             // Another test of this program can start one at the same moment, and has a copy for an instant.
             let begin = std::time::Instant::now();
@@ -568,20 +653,21 @@ mod tests {
             drop(work);
             came.push((ended.map_err(|error| error.kind()), is_held));
         }
-        assert_eq!(came, vec![(Ok(Some(7)), [false; 2]); ways.len()], "program, lock and writer, by each way");
+        assert_eq!(came, vec![(Ok(Some(7)), [false; 2]); ways.count()], "program, lock and writer, by each way");
         std::fs::remove_file(&at).unwrap();
     }
 
-    /// After the wait, the number of the process can be another process's. Nothing of that one is stopped, ended or
-    /// waited for.
+    /// After the wait, the number of the process can be another process's. Nothing of that one is ended or waited for: only the
+    /// keeper is told, and nobody once that was waited for.
     #[test]
     fn a_process_that_was_waited_for_ends_nobody_at_its_number() {
         let _alone = crate::mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let mut other = std::process::Command::new("sleep").arg("30").spawn().unwrap();
-        let [go, said] = [File::open("/dev/null").unwrap(), File::open("/dev/null").unwrap()];
-        let mut child =
-            Child { pid: other.id().cast_signed(), pipes: None, listener: None, go: go.into(), said, waited: false };
-        child.waited();
+        let how = How { piped: true, errors_into_output: false, terminal: false, lock: None };
+        let mut child = start(&["/bin/true".into()], &std::env::temp_dir(), &NOTHING, None, false, how).unwrap();
+        child.kill();
+        assert_eq!(child.keeper, None);
+        child.pid = other.id().cast_signed();
         child.kill();
         drop(child);
         assert_eq!(other.try_wait().unwrap(), None, "the other process at that number runs on");

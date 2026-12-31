@@ -302,7 +302,6 @@ impl Tracer {
 
     fn stopped(&mut self, tid: i32, status: i32) {
         if !WIFSTOPPED(status) {
-            mem::heard(tid, status);
             lock(&self.shared.held).remove(&tid);
             lock(&self.shared.taken).remove(&tid);
             self.asked.remove(&tid);
