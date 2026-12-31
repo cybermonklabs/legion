@@ -841,9 +841,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 		return
 	}
 	names := slices.Sorted(maps.Keys(repos))
-	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-	issues, err := w.dispatch.ListIssues(attempt, w.dispatchProject, nil)
-	cancel()
+	issues, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	var deferred []dispatch.IssueSummary
 	scopedOn := map[string]string{}
 	var refused []string
@@ -881,7 +879,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 		w.log.Info("workflow: the recovery's listing was older than an issue fact the daemon applied for these issues, so they stay in the scope of its next pass",
 			"issues", refused)
 	}
-	attempt, cancel = context.WithTimeout(ctx, w.callBounds().attempt)
+	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancel()
 	w.deferUnreadIssues(ctx, attempt, deferred)
 	answered, told, dropped := w.settleRecovery(names, waits, marks)
@@ -1906,10 +1904,10 @@ func (w *workflowRuntime) followReasons() []string {
 }
 
 func (w *workflowRuntime) followListing(ctx context.Context, only map[string]bool) (left map[string]bool, err error) {
-	reading, cancelReads := context.WithTimeout(ctx, w.callBounds().attempt)
-	defer cancelReads()
+	stored, cancelStored := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancelStored()
 	var issues []record.Issue
-	if err := store.TransactWith(reading, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(stored, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		issues, err = w.records.Issues(ctx, tx)
 		return err
@@ -1919,10 +1917,12 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	listed, err := w.dispatch.ListIssues(reading, w.dispatchProject, nil)
+	listed, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	if err != nil {
 		return nil, fmt.Errorf("list Dispatch issues for the follow of Dispatch's resolution: %w", err)
 	}
+	reading, cancelReads := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancelReads()
 	records := recordsByKey(issues)
 	reads := followReads{}
 	size := len(records)

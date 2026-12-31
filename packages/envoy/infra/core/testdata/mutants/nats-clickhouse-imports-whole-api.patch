@@ -4,8 +4,8 @@
 # must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/clickhouse-api
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -329,6 +329,7 @@
- 		}
+@@ -370,6 +370,7 @@
+ 		b.service(holder(stream), MoveToolAccount, call, Response{})
  	}
  
 +	b.service(JetStreamAccount, ClickHouseAccount, jsAPI+">", streamedResponse)

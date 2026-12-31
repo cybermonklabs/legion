@@ -240,7 +240,7 @@ send_as_writer() {
 
 mint_personal_token() {
   local name="$1" scopes="$2" secret
-  person_send POST "/api/v1/me/agent-tokens" "$(jq -cn --arg n "writer-refusals ${name} ${project}" \
+  person_send POST "/api/v2/me/agent-tokens" "$(jq -cn --arg n "writer-refusals ${name} ${project}" \
     --argjson s "$scopes" '{name: $n, scopes: $s}')"
   [[ "$status" == "201" ]] || fixture_fail "mint alice's ${name} token" "HTTP ${status}: $(api_code) $(api_error)"
   secret="$(jq -er '.token' "$work/body")" || fixture_fail "mint alice's ${name} token" "the answer holds no token"
@@ -2169,12 +2169,12 @@ kept_ask_answer() {
 kept_proven_sessions_off() {
   local row="proven-sessions-off" listed='any(.[]; .key == $k and .proven_sessions == ($on == "on"))'
   make_project A
-  person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
+  person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":true}'
   fixture_want_status 200 "turn proven_sessions on in ${side_project}"
-  send DELETE "/api/v1/projects/${side_project}/proven-sessions"
+  send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":false}'
   kept_refused "$row" 403 OAUTH_SCOPE_REQUIRED settings || return 0
   kept_holds "$row" "/api/v1/projects" "$listed" --arg k "$side_project" --arg on on || return 0
-  person_send DELETE "/api/v1/projects/${side_project}/proven-sessions"
+  person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":false}'
   kept_admitted "$row" 200 || return 0
   kept_holds "$row" "/api/v1/projects" "$listed" --arg k "$side_project" --arg on off || return 0
   row_pass "$row"
@@ -2400,7 +2400,7 @@ kept_role_holder_not_proven() {
   local row="role-holder-not-proven"
   make_project B
   make_issue "$side_project"
-  person_send PUT "/api/v1/projects/${side_project}/proven-sessions"
+  person_send PATCH "/api/v2/projects/${side_project}" '{"proven_sessions":true}'
   fixture_want_status 200 "turn proven_sessions on in ${side_project}"
   send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "legion-daemon:${side_project}")"
   kept_refused "$row" 403 ROLE_HOLDER_NOT_PROVEN || return 0
