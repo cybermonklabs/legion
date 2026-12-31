@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -426,6 +427,15 @@ func DecodeBody[T any](t testing.TB, response *httptest.ResponseRecorder) T {
 	return value
 }
 
+func DecodeAnswer[T any](t *testing.T, body []byte) T {
+	t.Helper()
+	var decoded T
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	return decoded
+}
+
 func OverCapCases(limit int) map[string]struct {
 	Text   string
 	Length int
@@ -463,7 +473,18 @@ func (FailingLoadStore) LoadDocument(context.Context, string) (docs.LoadedDocume
 	return docs.LoadedDocument{}, errors.New("persistence unavailable")
 }
 
+func (FailingLoadStore) LoadForEdit(context.Context, string, crdt.ClientID) (docs.LoadedDocument, error) {
+	return docs.LoadedDocument{}, errors.New("persistence unavailable")
+}
+
 func AgentRequest(t *testing.T, handler http.Handler, method, target string, body any, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, NewAgentRequest(t, method, target, body, token))
+	return response
+}
+
+func NewAgentRequest(t testing.TB, method, target string, body any, token string) *http.Request {
 	t.Helper()
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -472,9 +493,7 @@ func AgentRequest(t *testing.T, handler http.Handler, method, target string, bod
 	request := httptest.NewRequest(method, target, bytes.NewReader(data))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+token)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
+	return request
 }
 
 type SocketStandIn func(http.ResponseWriter, *http.Request)

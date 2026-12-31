@@ -12,6 +12,7 @@ import { resetReachability } from "../api/reachability";
 import { resetTimestampTick } from "../components/list/age";
 import { loadPanelParts } from "../components/panel-parts-store";
 import { resetSendTakes } from "../features/agent-view/send-takes";
+import { resetTreeLineStores } from "../features/conversation-tree/tree-line-store";
 import { resetFormRefusals } from "../features/doc/form-refusals";
 import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
@@ -21,6 +22,7 @@ import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
 import { resetKnownSessions } from "../features/refs/known-sessions";
 import { resetOpenedHits } from "../features/search/opened-hits";
+import { loadDialogParts } from "../features/shell/dialog-parts-store";
 import { resetQuotes } from "../features/threads/quote-reply";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
@@ -39,6 +41,7 @@ import { resetRouteAnswers } from "./send-answers";
 expect.extend(reportableJestDomMatchers());
 
 await loadPanelParts();
+await loadDialogParts();
 
 (globalThis as unknown as { jest: typeof jest }).jest = jest;
 
@@ -70,6 +73,17 @@ afterEach(() => {
   for (const key of Object.keys(window.localStorage)) {
     if (key.startsWith("dispatch.inbox.view:")) window.localStorage.removeItem(key);
   }
+});
+
+const TODAYS_CONVERSATION_KEYS = ["alice", "bob", "carol"].map(
+  (login) => `dispatch.conversation.page:${login}`
+);
+
+beforeEach(() => {
+  for (const key of TODAYS_CONVERSATION_KEYS) window.localStorage.setItem(key, "today");
+});
+afterEach(() => {
+  for (const key of TODAYS_CONVERSATION_KEYS) window.localStorage.removeItem(key);
 });
 
 class WebSocketStub {
@@ -132,6 +146,7 @@ afterEach(resetAnswerDrafts);
 afterEach(resetDraftStorage);
 afterEach(resetSendTakes);
 afterEach(resetFormRefusals);
+afterEach(resetTreeLineStores);
 
 const madeStores = new Set<Writes>();
 watchWriteStores((store) => madeStores.add(store));

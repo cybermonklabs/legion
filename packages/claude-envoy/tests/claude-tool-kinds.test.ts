@@ -660,6 +660,36 @@ test("a record keeps the view its caps allow, not the raw patch, and its row's e
   ).toBeUndefined()
 })
 
+test("a task edit's record holds its change to the list, and a page's row-local record reads it from the session's store", () => {
+  const row = {
+    message: { content: [{ tool_use_id: "toolu_task", type: "tool_result" }], role: "user" },
+    timestamp: at(30),
+    toolUseResult: { success: true, taskId: "1", updatedFields: ["status"] },
+  }
+  const before = [{ content: "Read the notes", status: "pending" as const }]
+  const after = [{ content: "Read the notes", status: "completed" as const }]
+  const change = [{ content: "Read the notes", from: "pending", to: "completed" }]
+  const live = claudeToolRecord(row, (id) => (id === "toolu_task" ? { after, before } : undefined))
+  expect(live).toMatchObject({ group: "taskEdits", view: { changes: change, kind: "plan" } })
+  const local = claudeToolRecord(row)
+  expect(local).not.toHaveProperty("view")
+  const outcome = {
+    content: "Updated task #1 status",
+    details: local,
+    isError: false,
+    timestamp: STARTED,
+    toolCallId: "toolu_task",
+    toolName: "TaskUpdate",
+  }
+  const store = claudeToolRecords()
+  if (live !== undefined) store.keep(live)
+  expect(claudeToolDescriber(store.read).result(outcome).view).toMatchObject({ changes: change })
+  expect(claudeToolDescriber().result(outcome).view).toBeUndefined()
+  expect(
+    claudeToolDescriber(store.read).result({ ...outcome, toolName: "TaskGet" }).view,
+  ).toBeUndefined()
+})
+
 test("the session's store keeps the newest records and lets the oldest go", () => {
   const store = claudeToolRecords()
   const record = (index: number): ClaudeToolRecord => ({

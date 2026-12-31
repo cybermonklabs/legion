@@ -323,6 +323,10 @@ func sharedPath(c Command, overlay string) (string, error) {
 }
 
 func runBuild(c Command, overlay string, niced bool) (string, string) {
+	var err error
+	if c.Flags, err = stampedFlags(c.Flags); err != nil {
+		return "", err.Error()
+	}
 	if path, err := sharedPath(c, overlay); err != nil {
 		return "", err.Error()
 	} else if path != "" {
@@ -336,7 +340,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		return "", err.Error()
 	}
 	binary := filepath.Join(dir, c.Name)
-	args := []string{"build", "-buildvcs=false", "-o", binary}
+	args := []string{"build", "-o", binary}
 	if overlay != "" {
 		args = append(args, "-overlay", overlay)
 	}
@@ -364,7 +368,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 	cmd.WaitDelay = testwait.CleanupShare()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	_, err := testgo.Output(cmd)
+	_, err = testgo.Output(cmd)
 	if cmd.Process != nil {
 		procgroup.KillLeft(cmd.Process.Pid)
 	}
@@ -375,6 +379,44 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		return "", fmt.Sprintf("%v (go build in %s)", err, cmd.Dir)
 	}
 	return binary, ""
+}
+
+const stampHelper = "packages/envoy/scripts/nats-server-stamp.sh"
+
+func stampedFlags(flags []string) ([]string, error) {
+	var linker, rest []string
+	for i := 0; i < len(flags); i++ {
+		if value, joined := strings.CutPrefix(flags[i], "-ldflags="); joined {
+			linker = append(linker, value)
+		} else if flags[i] == "-ldflags" && i+1 < len(flags) {
+			i++
+			linker = append(linker, flags[i])
+		} else {
+			rest = append(rest, flags[i])
+		}
+	}
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return nil, err
+	}
+	helper := ""
+	for at := dir; helper == ""; {
+		if _, err := os.Stat(filepath.Join(at, stampHelper)); err == nil {
+			helper = filepath.Join(at, stampHelper)
+		} else if parent := filepath.Dir(at); parent != at {
+			at = parent
+		} else {
+			return nil, fmt.Errorf("no %s above %s, so the build cannot take the stamp rule's flags", stampHelper, dir)
+		}
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command("bash", append([]string{helper}, linker...)...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w: %s", stampHelper, err, strings.TrimSpace(stderr.String()))
+	}
+	return append(strings.Split(strings.TrimSpace(string(out)), "\n"), rest...), nil
 }
 
 type Process struct {
@@ -491,14 +533,29 @@ func (p *Process) Terminate(t testing.TB) time.Time {
 
 func (p *Process) WaitExit(t testing.TB, after string) {
 	t.Helper()
-	testwait.UntilChanged(t, fmt.Sprintf("%s to exit after %s", p.name, after), func() (*LockedBuffer, bool, <-chan struct{}) {
-		select {
-		case <-p.Exited:
-			return p.Output, true, nil
-		default:
-			return p.Output, false, p.Exited
+	exited := false
+	defer func() {
+		if !exited {
+			output := p.Output.String()
+			t.Logf("%s, which did not exit after %s, wrote:\n%s\nand answers SIGQUIT with:\n%s", p.name, after, output[max(0, len(output)-giveUpLimit):], p.stacks(len(output)))
 		}
-	})
+	}()
+	testwait.Receive(t, fmt.Sprintf("%s to exit after %s", p.name, after), p.Exited)
+	exited = true
+}
+
+const giveUpLimit = 128 << 10
+
+func (p *Process) stacks(written int) string {
+	if err := p.Cmd.Process.Signal(syscall.SIGQUIT); err != nil {
+		return err.Error()
+	}
+	end := "it still runs, so the end of this may be missing"
+	if exitedWithin(p.Exited, stopWait()) {
+		end = p.Cmd.ProcessState.String()
+	}
+	stacks := p.Output.String()[written:]
+	return fmt.Sprintf("%s\n(%s)", stacks[:min(len(stacks), giveUpLimit)], end)
 }
 
 func (p *Process) WaitForOutput(t testing.TB, lines ...string) {

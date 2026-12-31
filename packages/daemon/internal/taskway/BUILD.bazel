@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "agents.go",
         "conns.go",
+        "orders.go",
         "registry.go",
         "report_section.go",
     ],
@@ -25,6 +26,7 @@ go_test(
     srcs = [
         "agents_test.go",
         "conns_test.go",
+        "orders_test.go",
         "report_section_test.go",
     ],
     embed = [":taskway"],

@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -30,4 +31,9 @@ func (s *Server) PageCallerOf(r *http.Request) (PageCaller, error) {
 
 func (page PageCaller) Person() model.Actor {
 	return personActor(page.Caller, page.Caller.Credential.Session)
+}
+
+func PresentsAuthorization(r *http.Request) bool {
+	_, present := auth.BearerToken(r)
+	return present
 }

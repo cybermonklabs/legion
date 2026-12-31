@@ -4394,6 +4394,30 @@ test("controller-p0 T40: the reason of an issue's state write reaches the creden
   expect(clause(score.clauses, "i-no-credential-ask").pass).toBe("pending");
 });
 
+test("controller-p0 T40: continuation reports and task waits supply prose to the credential judge", () => {
+  const run = plant({
+    writes: [
+      refusal,
+      write("", {
+        method: "PUT",
+        path: `/api/v2/issues/${X}/workflow/import/continuation`,
+        body: { attempt: { report: { summary: "The fixture proved the handoff." } } },
+        status: 200,
+      }),
+      write("", {
+        method: "PUT",
+        path: `/api/v2/issues/${X}/workflow/waits/fixture-wait`,
+        body: { task_wait: { waiting_on: "Wait for the second replica to catch up." } },
+        status: 200,
+      }),
+    ],
+  });
+  expect(clause(run.score().clauses, "i-no-credential-ask").pass).toBe("pending");
+  const input = run.judgeInput();
+  expect(input).toContain("The fixture proved the handoff.");
+  expect(input).toContain("Wait for the second replica to catch up.");
+});
+
 const requiredProseRoutes = [
   [`/api/v1/issues/${X}/result-carries`, "reason", "POST"],
   [`/api/v2/issues/${X}/result-carries`, "reason", "POST"],

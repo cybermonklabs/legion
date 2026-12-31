@@ -6,13 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func TestTheFirstConfirmationSettlesBeforeDialReturns(t *testing.T) {
 	t.Parallel()
 	const machine = "host-1"
 	seed, public := testnats.User(t)
-	dispatch := natsgrant.FamilyDeny(natsgrant.Dispatch(machine), natsgrant.FamilyGrantListener)
+	dispatch := natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: dispatch.Publish, Deny: dispatch.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: dispatch.Subscribe, Deny: dispatch.SubscribeDeny},

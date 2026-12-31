@@ -167,7 +167,6 @@ func TestACompactionChangesTheStampAndKeepsTheDocument(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -255,8 +254,6 @@ func TestALoadedDocumentIsTheLoadedStateDecoded(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: with oversizedHistory it peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
 func TestAnUndecodableHistoryLoadsAsDocumentUnloadable(t *testing.T) {
 	database := storetest.Open(t)
@@ -527,7 +524,6 @@ func TestCancelledColdReaderLeavesTheFoldForOtherReaders(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestPanickingColdLoadFailsTheRoomAndRecovers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -658,7 +654,6 @@ func cacheHas(service *Service, artifactID string) bool {
 	return ok
 }
 
-// If this test fails because it is brittle, delete it.
 func TestColdReadCacheEvictsTheLeastRecentlyReadDocument(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -743,6 +738,11 @@ func (s *historyDecodeCountingStore) LoadDocument(ctx context.Context, room stri
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
+func (s *historyDecodeCountingStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	s.folds.Add(1)
+	return s.VersionedStore.LoadForEdit(ctx, room, client)
+}
+
 func (s *historyDecodeCountingStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	s.loads.Add(1)
 	return s.VersionedStore.LoadRoom(ctx, room)
@@ -756,7 +756,6 @@ func (s *historyDecodeCountingStore) Load(ctx context.Context, room string) (per
 	return loaded.loadResult(), nil
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAnAgentsTextReadOfAColdDocumentReadsItsAsksOnTheCachedRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

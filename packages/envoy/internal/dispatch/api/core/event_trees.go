@@ -51,7 +51,7 @@ func eventPayloadTexts(event model.Event, visit func(path, text string, mode pmd
 		return
 	}
 	if ask {
-		askEventPayloadTexts(payload, visit)
+		askEventPayloadTexts(event, payload, visit)
 		return
 	}
 	question := !strings.HasPrefix(event.Type, "message.")
@@ -66,29 +66,30 @@ func eventTypeHoldsBody(eventType string) bool {
 		strings.HasPrefix(eventType, "suggestion.")
 }
 
-type askEventTexts struct {
-	model.Ask
-	Body           string                 `json:"body"`
-	Previous       *model.AskEditPrevious `json:"previous"`
-	PreviousAnswer *model.AskAnswer       `json:"previous_answer"`
-}
-
-func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mode pmdoc.DisplayMode)) {
-	var payload askEventTexts
-	_ = json.Unmarshal(raw, &payload)
-	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "body", payload.Body)
-	visitAskContentTexts(visit, eventPayloadPrefix, texttrees.AskContentOf(payload.Ask))
-	if rewrite := payload.Rewrite; rewrite != nil {
-		const original = eventPayloadPrefix + ".rewrite.original"
-		visitText(visit, pmdoc.DisplayLatest, original, "body", rewrite.Original.Body)
-		visitAskContentTexts(visit, original, texttrees.AskContent{Options: rewrite.Original.Options})
+func askEventPayloadTexts(event model.Event, raw json.RawMessage, visit func(path, text string, mode pmdoc.DisplayMode)) {
+	var err error
+	if event.Payload, err = model.DecodeEventPayload(event.Type, raw); err != nil {
+		slog.Warn("dispatch: read the texts of an event payload", "event_id", event.ID, "event_type", event.Type, "error", err)
+		return
 	}
-	if payload.Previous != nil {
+	if ask, held := model.AskOf(event); held {
+		visitAskContentTexts(visit, eventPayloadPrefix, texttrees.AskContentOf(ask))
+	}
+	switch payload := model.DecodedEventPayload(event).(type) {
+	case model.AskRewriteEventPayload:
+		visitRewriteTexts(visit, payload.Rewrite.Original)
+	case model.AskEditEventPayload:
+		if payload.Rewrite != nil && payload.Rewrite.Original != nil {
+			visitRewriteTexts(visit, *payload.Rewrite.Original)
+		}
 		visitAskContentTexts(
-			visit, eventPayloadPrefix+".previous", texttrees.AskEditPreviousContent(*payload.Previous),
+			visit, eventPayloadPrefix+".previous", texttrees.AskEditPreviousContent(payload.Previous),
 		)
-	}
-	if previous := payload.PreviousAnswer; previous != nil {
+	case model.AskAnsweredEventPayload:
+		previous := payload.PreviousAnswer
+		if previous == nil {
+			return
+		}
 		if previous.Text != nil {
 			visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".previous_answer", "text", *previous.Text)
 		}
@@ -96,6 +97,12 @@ func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mod
 			visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".previous_answer.selected", strconv.Itoa(index), label)
 		}
 	}
+}
+
+func visitRewriteTexts(visit func(path, text string, mode pmdoc.DisplayMode), original model.TextWording) {
+	const path = eventPayloadPrefix + ".rewrite.original"
+	visitText(visit, pmdoc.DisplayLatest, path, "body", original.Body)
+	visitAskContentTexts(visit, path, texttrees.AskContent{Options: original.Options})
 }
 
 func visitAskContentTexts(visit func(path, text string, mode pmdoc.DisplayMode), path string, content texttrees.AskContent) {

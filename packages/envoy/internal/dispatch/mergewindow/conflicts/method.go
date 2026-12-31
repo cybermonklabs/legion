@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 const StackNotUpToDatePrefix = "the stack is not up to date:"
@@ -112,10 +114,11 @@ func (g *gitRunner) merge(ctx context.Context, options []string, leftName, leftS
 		return mergeResult{}, err
 	}
 	fields := bytes.Split(out, []byte{0})
-	if len(fields) == 0 || !shaRule.Match(fields[0]) {
+	tree := string(fields[0])
+	if !commitid.Valid(tree) {
 		return mergeResult{}, fmt.Errorf("git merge-tree returned no tree")
 	}
-	result := newMergeResult(string(fields[0]), err != nil)
+	result := newMergeResult(tree, err != nil)
 	if err == nil {
 		return result, nil
 	}
@@ -318,9 +321,9 @@ func parseMergeTreeFullStdin(out []byte, n int) ([]mergeResult, bool) {
 			return nil, false
 		}
 		status := string(fields[idx])
-		tree := fields[idx+1]
+		tree := string(fields[idx+1])
 		idx += 2
-		if !shaRule.Match(tree) {
+		if !commitid.Valid(tree) {
 			return nil, false
 		}
 		switch status {
@@ -329,9 +332,9 @@ func parseMergeTreeFullStdin(out []byte, n int) ([]mergeResult, bool) {
 				return nil, false
 			}
 			idx++
-			results = append(results, mergeResult{tree: string(tree)})
+			results = append(results, mergeResult{tree: tree})
 		case "0":
-			res := newMergeResult(string(tree), true)
+			res := newMergeResult(tree, true)
 			end, ok := parseConflictEntries(&res, fields, idx)
 			if !ok || end >= len(fields) {
 				return nil, false
@@ -587,7 +590,11 @@ func parseDiffTreeRaw(out []byte) ([]diffTreeEntry, error) {
 			return nil, fmt.Errorf("git diff-tree returned an unread header")
 		}
 		parts := bytes.Fields(meta[1:])
-		if len(parts) != 5 || !shaRule.Match(parts[2]) || !shaRule.Match(parts[3]) || len(parts[4]) == 0 {
+		if len(parts) != 5 {
+			return nil, fmt.Errorf("git diff-tree returned an unread header")
+		}
+		oldOID, newOID := string(parts[2]), string(parts[3])
+		if !commitid.Valid(oldOID) || !commitid.Valid(newOID) || len(parts[4]) == 0 {
 			return nil, fmt.Errorf("git diff-tree returned an unread header")
 		}
 		if parts[4][0] == 'R' || parts[4][0] == 'C' {
@@ -599,8 +606,8 @@ func parseDiffTreeRaw(out []byte) ([]diffTreeEntry, error) {
 		entries = append(entries, diffTreeEntry{
 			oldMode: string(parts[0]),
 			newMode: string(parts[1]),
-			oldOID:  string(parts[2]),
-			newOID:  string(parts[3]),
+			oldOID:  oldOID,
+			newOID:  newOID,
 			status:  parts[4][0],
 			path:    string(fields[i+1]),
 		})
@@ -669,7 +676,7 @@ func (r *repository) protSummary(ctx context.Context, g *gitRunner, parent, prot
 			return nil, err
 		}
 		mbs := strings.Fields(strings.TrimSpace(string(out)))
-		if len(mbs) != 1 || !shaRule.MatchString(mbs[0]) {
+		if len(mbs) != 1 || !commitid.Valid(mbs[0]) {
 			return &protSummary{eligible: false}, nil
 		}
 		mb := mbs[0]
@@ -794,7 +801,6 @@ func (r *repository) unlabelledBlobHashes(ctx context.Context, g *gitRunner, oid
 		return hashes, nil
 	}
 	var stdin bytes.Buffer
-	stdin.Grow(len(missing) * 41)
 	for _, oid := range missing {
 		stdin.WriteString(oid)
 		stdin.WriteByte('\n')

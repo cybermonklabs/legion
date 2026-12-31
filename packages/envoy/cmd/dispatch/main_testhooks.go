@@ -69,6 +69,7 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 }
 
 func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
+	built.TestHooks.ListenerRosterUncached = boot.ListenerRosterUncached
 	if testHooksOff {
 		return
 	}
@@ -112,6 +113,8 @@ func repairTestHooks(deps *core.Deps) {
 	deps.TestHooks.Enabled = true
 }
 
+const outsideTurnLine = "dispatch: a transaction waited for an owner's lock outside its turn"
+
 func logOutsideTurns() {
 	if testHooksOff {
 		return
@@ -125,14 +128,6 @@ func logOutsideTurns() {
 			slog.Info(outsideTurnLine, "opener", seen.Opener, "what", seen.What)
 		}
 	})
-}
-
-const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ended"
-
-func logDeferredIndexBuildDone() {
-	if !testHooksOff {
-		slog.Info(deferredIndexBuildDoneLine)
-	}
 }
 
 func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {

@@ -43,7 +43,10 @@ const (
 	advancesAnyValue  = "any"
 )
 
-const dispatchSharedPool = 48
+const (
+	dispatchSharedPool            = 42
+	dispatchIndexBuildConnections = 6
+)
 
 const unmeasured = "unmeasured: the log holds no line of it"
 

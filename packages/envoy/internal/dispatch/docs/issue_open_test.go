@@ -300,7 +300,9 @@ func TestAnIssuesCloseClosesARoomWhoseRecordAlreadyReadsItsIssueClosed(t *testin
 	requireRecordClosed(t, service, artifactID)
 
 	service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), "DOC-1")
-	waitForRoomGone(t, service, artifactID, "DOC-1", alicesRoom)
+	if service.srv.GetDoc(artifactID) == alicesRoom {
+		t.Fatal("the first wake left open the room that holds the write access alice got on the open issue")
+	}
 	requireEnds(t, alice, "the close of issue DOC-1 left alice's browser on the room of "+artifactID+" connected")
 	requireEnds(t, bob, "the first wake left bob on the room that held alice's old admission")
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
@@ -895,7 +897,11 @@ func TestCloseAndReopenBeforeEitherWakeRevokeTheInterveningReadOnlyAdmission(t *
 	writeIssueClosed(t, database, "DOC-1", false)
 	carol := connectWithScope(t, server.URL, artifactID, "carol", "read-write", "before\n")
 	requireRecordOpen(t, service, artifactID)
+	room := service.srv.GetDoc(artifactID)
 	service.issueOpenChanged(context.Background(), "DOC-1")
+	if service.srv.GetDoc(artifactID) == room {
+		t.Fatal("the first wake left open the room that holds the read-only access bob got on the closed issue")
+	}
 	for _, peer := range []*docstest.Peer{alice, bob, carol} {
 		requireEnds(t, peer, "the first wake must revoke the intervening read-only admission")
 	}
@@ -1177,21 +1183,43 @@ func TestAnIssueWakeClosesAResidentRoomWithoutARecord(t *testing.T) {
 	}
 }
 
-func TestAListenerReconnectRevokesAnOldWritableAdmissionOnAnAlreadyClosedRecord(t *testing.T) {
+func TestAListenerReconnectRevokesEveryCallerJoinedUnderTheOtherIssueState(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	service, server := newHeldAppendsService(t, database)
-	seedServiceText(t, service, artifactID, "before")
-	waitForLandedAppends(t, service, artifactID)
-	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
-	writeIssueClosed(t, database, "DOC-1", true)
-	bob := connectWithScope(t, server.URL, artifactID, "bob", "readonly", "before\n")
-	requireRecordClosed(t, service, artifactID)
-	runRoomSync(t, newRoomSync(service))
-	requireEnds(t, alice, "the listener reconnect must revoke the old writable browser")
-	requireEnds(t, bob, "the listener reconnect closes the room holding the old admission")
-	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
+	scope := map[bool]string{true: "readonly", false: "read-write"}
+	for _, closed := range []bool{true, false} {
+		for _, kind := range []string{"browser", "session", "read-only caller"} {
+			t.Run(fmt.Sprintf("closed=%t/%s", closed, kind), func(t *testing.T) {
+				t.Parallel()
+				database := storetest.Open(t)
+				artifactID := createDocuments(t, database, 1)[0]
+				service, ordinary := newHeldAppendsService(t, database)
+				server, granted := ordinary, scope[!closed]
+				switch kind {
+				case "session":
+					server, granted = handedCallerServer(t, service, SocketCaller{Actor: tokenSession()}), "readonly"
+				case "read-only caller":
+					server, granted = handedCallerServer(t, service, SocketCaller{Actor: PersonCaller("carol").Actor, ReadOnly: true}), "readonly"
+				}
+				writeIssueClosed(t, database, "DOC-1", !closed)
+				old := connectWithScope(t, server.URL, artifactID, "alice", granted, "Room cap probe.\n")
+				writeIssueClosed(t, database, "DOC-1", closed)
+				bob := connectWithScope(t, ordinary.URL, artifactID, "bob", scope[closed], "Room cap probe.\n")
+				if closed {
+					requireRecordClosed(t, service, artifactID)
+				} else {
+					requireRecordOpen(t, service, artifactID)
+				}
+				room := service.srv.GetDoc(artifactID)
+				rereadRooms(t, service)
+				if service.srv.GetDoc(artifactID) == room {
+					t.Fatalf("the listener reconnect left open the room of the %s that joined under the other issue state", kind)
+				}
+				requireEnds(t, old, "the listener reconnect must revoke the caller that joined under the other issue state")
+				requireEnds(t, bob, "the listener reconnect closes the room holding the old admission")
+				connectWithScope(t, ordinary.URL, artifactID, "alice", scope[closed], "Room cap probe.\n")
+			})
+		}
+	}
 }
 
 type queuedUpdate struct {
@@ -1428,6 +1456,62 @@ func TestAFailedRoomHandoverRereadsTheIssueOnEachHeldSuccessor(t *testing.T) {
 	}
 }
 
+func TestAFailedRereadAfterAHandoverReleasesEveryHeldRecord(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocuments(t, database, 1)[0]
+	service, _ := newHeldAppendsService(t, database)
+	ended := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		service.ServeHTTP(w, r)
+		ended <- struct{}{}
+	}))
+	testcleanup.Add(t, server.Close)
+	parked, release := make(chan struct{}), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, letGo)
+	service.afterSocketAdmitted = func(string) {
+		close(parked)
+		<-release
+	}
+	var reads atomic.Int32
+	service.beforeSocketIssueRecord = func(string) { reads.Add(1) }
+	dialed := connectBrowserAsync(server.URL, artifactID, "alice")
+	awaitSocketParked(t, parked)
+	first := service.lockExistingState(artifactID)
+	service.unlockState(artifactID, first)
+	service.failRoom(artifactID, errors.New("the admission's first room failed"))
+	testwait.Returns(t, "the failed record to hand over", service.evictions.Wait)
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		values ($1, now(), '{"kind":"user","id":"alice"}', 1)
+	`, artifactID); err != nil {
+		t.Fatalf("delete the document before the second read: %v", err)
+	}
+	letGo()
+	if refused := testwait.Receive(t, "the refused dial to return", dialed); refused.err == nil {
+		refused.peer.Close()
+		t.Fatal("the socket joined though its second issue read found no document")
+	}
+	testwait.Receive(t, "the refused socket's handler to release every admission hold", ended)
+	if recorded := reads.Load(); recorded != 1 {
+		t.Fatalf("the admission recorded %d issue reads, want the first alone", recorded)
+	}
+	first.mu.Lock()
+	held := first.admitting
+	first.mu.Unlock()
+	if held != 0 {
+		t.Fatalf("the failed second read left %d holds on the first record", held)
+	}
+	if current := service.lockExistingState(artifactID); current != nil {
+		held := current.admitting
+		service.unlockState(artifactID, current)
+		if held != 0 {
+			t.Fatalf("the failed second read left %d holds on the record that replaced it", held)
+		}
+	}
+}
+
 func TestAnAdmissionReadFailureReleasesItsRecord(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1451,22 +1535,36 @@ func TestAnAdmissionReadFailureReleasesItsRecord(t *testing.T) {
 
 func TestAnIssueStateChangeClosesAResidentRoomWithoutBrowsers(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before")
-	service, _ := newHeldAppendsService(t, database)
-	holdRoomsResident(t, service)
-	seedServiceText(t, service, artifactID, "before")
-	waitForLandedAppends(t, service, artifactID)
-	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
-		t.Fatalf("load the room without a browser: %v", err)
-	}
-	room := service.srv.GetDoc(artifactID)
-	if room == nil || connectedBrowsers(service, artifactID) != 0 {
-		t.Fatal("the issue has no resident room without browsers")
-	}
-	setIssueClosedHere(t, service, "DOC-1", true)
-	if service.srv.GetDoc(artifactID) == room {
-		t.Fatal("the issue's state changed but its empty room stayed resident")
+	for _, closed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("closed=%t", closed), func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			artifactID := createDocument(t, database, "before")
+			service, server := newHeldAppendsService(t, database)
+			holdRoomsResident(t, service)
+			seedServiceText(t, service, artifactID, "before")
+			waitForLandedAppends(t, service, artifactID)
+			if err := service.Evict(context.Background(), artifactID); err != nil {
+				t.Fatalf("evict the seeded room: %v", err)
+			}
+			writeIssueClosed(t, database, "DOC-1", !closed)
+			if err := service.warmLiveDocument(withOwnerVerified(context.Background()), artifactID); err != nil {
+				t.Fatalf("load the room without a browser: %v", err)
+			}
+			room := service.srv.GetDoc(artifactID)
+			if room == nil || connectedBrowsers(service, artifactID) != 0 {
+				t.Fatal("the issue has no resident room without browsers")
+			}
+			setIssueClosedHere(t, service, "DOC-1", closed)
+			if service.srv.GetDoc(artifactID) == room {
+				t.Fatal("the issue's state changed but its empty room stayed resident")
+			}
+			scope := "read-write"
+			if closed {
+				scope = "readonly"
+			}
+			connectWithScope(t, server.URL, artifactID, "alice", scope, "before\n")
+		})
 	}
 }
 
@@ -2310,7 +2408,7 @@ func TestAnIssueWakeLeavesOpenARoomThatLoadsWhileItsCloseBegins(t *testing.T) {
 				})
 				loads := service.currentLoad(artifactID)
 				setIssueClosedHere(t, service, "DOC-1", true)
-				if service.roomHeld(artifactID) || service.currentLoad(artifactID) != loads && service.currentLoad(artifactID) != nil {
+				if service.roomHeld(artifactID) || service.currentLoad(artifactID) != loads {
 					t.Fatal("the repeated wake loaded a room though none was there to close")
 				}
 			} else {
@@ -2512,7 +2610,6 @@ func TestABrowserThatJoinsDuringARebuildNeverHoldsTheReplacedHistory(t *testing.
 	var dialed chan dialedBrowser
 	var joined dialedBrowser
 	refused := false
-	before := service.currentLoad(artifactID)
 	err := joinedWrite(service, func(ctx context.Context) error {
 		op, err := service.openLiveOperation(ctx, artifactID)
 		if err != nil {
@@ -2532,7 +2629,7 @@ func TestABrowserThatJoinsDuringARebuildNeverHoldsTheReplacedHistory(t *testing.
 		case <-read:
 		case joined = <-dialed:
 			refused = true
-			if load := service.currentLoad(artifactID); joined.err == nil || load != nil && load != before {
+			if joined.err == nil || service.currentLoad(artifactID) != nil {
 				return fmt.Errorf("the join ended with error %v after a load of its own began", joined.err)
 			}
 		case <-testwait.Context(t).Done():
@@ -2588,8 +2685,8 @@ func TestAnIssueWakeLoadsNoRoomInPlaceOfTheOneItLost(t *testing.T) {
 	if !swept {
 		t.Fatal("the wake did not ask for the room, so nothing here is tested")
 	}
-	if service.roomHeld(artifactID) || service.currentLoad(artifactID) != load && service.currentLoad(artifactID) != nil {
-		t.Fatal("the wake loaded the document again in place of the room it lost")
+	if service.roomHeld(artifactID) || service.currentLoad(artifactID) != load {
+		t.Fatal("the wake loaded the document again in place of the room it lost, or dropped the record of its load")
 	}
 	adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
 	if _, err := adapter.LoadDocContext(withRoomClose(context.Background()), artifactID); !errors.Is(err, ErrServiceUnavailable) || !errors.Is(err, websocket.ErrRoomNotFound) {
@@ -2819,7 +2916,9 @@ func TestACloseDuringASettlementLosesNoQueuedEdit(t *testing.T) {
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n\nContext.\n")
 	settleCurrentGeneration(t, service, artifactID)
 	waitForLandedAppends(t, service, artifactID)
-	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", storedMarkdown(t, database, artifactID))
+	onTwoBuilds := page(pmdoc.SchemaVersion(), pmdoctest.MarkdownAnswersSchemaCreatable)
+	alice := requireScopeAndText(t, docstest.Dial(t, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/doc/"+artifactID+"?"+onTwoBuilds.Encode(),
+		http.Header{"X-Dispatch-User": []string{"alice"}}, artifactID, crdt.New()), "alice", "read-write", storedMarkdown(t, database, artifactID))
 	answerBlockAsk(t, service, artifactID)
 	live := service.srv.GetDoc(artifactID)
 	unstamped := func() int {

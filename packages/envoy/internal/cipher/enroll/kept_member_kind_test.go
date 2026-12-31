@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -71,7 +72,8 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls(t *testing.T) {
 	outsiderLogin := mintCredential(t, svc, str(outsider), nil, "outsider-laptop")
 	umaLogin := mintCredential(t, svc, str(unasked), nil, "uma-devbox")
 
-	svc.Projects = keeping(&logtest.Recorder{}, metrics.New())
+	before := keeping(&logtest.Recorder{}, metrics.New())
+	svc.Projects = before
 	if err := enrol(inesLogin, "ines-devbox-1"); err != nil || enrolled(t, inesLogin) != 1 {
 		t.Fatalf("Create under %s's machine login while Dispatch answers = %v with %d enrollments, want one", ines, err, enrolled(t, inesLogin))
 	}
@@ -79,6 +81,9 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullEnrolls(t *testing.T) {
 		t.Fatalf("Create under %s's machine login while Dispatch answers = %v, want ErrRestrictedMember", outsider, err)
 	}
 
+	if err := before.AwaitKept(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	dispatch.SetDown(true)
 	t.Cleanup(func() { dispatch.SetDown(false) })
 	svc.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)

@@ -5,10 +5,12 @@ package docs
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -109,7 +111,7 @@ func TestACompactionKeepsTheOldStateWhenTheMergeReadsOtherwise(t *testing.T) {
 				versioned.duringHistoryMerge = func(*crdt.Doc) *crdt.Doc { return other }
 			}
 			appendUpdates(t, versioned, artifactID, history...)
-			want, _, misread, err := fold(ctx, memoryUpdates(ctx, history), maxUpdateItems)
+			want, _, misread, err := fold(ctx, memoryUpdates(history), maxUpdateItems)
 			if err != nil || misread != nil {
 				t.Fatalf("fold the history: %v, misread %v", err, misread)
 			}
@@ -130,4 +132,50 @@ func TestACompactionKeepsTheOldStateWhenTheMergeReadsOtherwise(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestACompactionWhoseReadEndsBeforeTheMergeLeavesTheMergeToTheNext(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	versioned := NewPgVersioned(database)
+	readCtx, endRead := context.WithCancel(ctx)
+	defer endRead()
+	versioned.duringHistoryMerge = func(readBack *crdt.Doc) *crdt.Doc {
+		endRead()
+		return readBack
+	}
+	artifactID := createDocument(t, database, "history")
+	history := rewrittenRows(t)
+	appendUpdates(t, versioned, artifactID, history...)
+	ageUpdatesThrough(t, database, artifactID, everyVersion, time.Hour)
+	stored := storedRows(t, database, artifactID)
+	pool, err := database.Pool.Compaction()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if folded, _, err := versioned.readCompactionWithin(readCtx, pool, artifactID, tailRule); !errors.Is(err, context.Canceled) || folded.rows != nil {
+		t.Fatalf("the compaction's read that ended before the merge gave %d rows to store, and %v, want none and %v", len(folded.rows), err, context.Canceled)
+	}
+	compactCtx, endCompaction := context.WithCancel(ctx)
+	defer endCompaction()
+	endRead = endCompaction
+	if result, err := versioned.compactRoom(compactCtx, artifactID, tailRule, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the compaction whose read ended before the merge answered %+v and %v, want %v", result, err, context.Canceled)
+	}
+	requireRowsAsStored(t, database, artifactID, stored)
+	requireOwed(t, database, "the document whose compaction ended before its merge", artifactID)
+
+	if result := compactAged(t, versioned, database, artifactID); result.outcome != compactCompacted {
+		t.Fatalf("the next compaction ended as %+v, want the document compacted", result)
+	}
+	state, readBack, misread, err := fold(ctx, memoryUpdates(history), maxUpdateItems)
+	if err := errors.Join(misread, err); err != nil {
+		t.Fatalf("fold the history: %v", err)
+	}
+	merged, err := NewPgVersioned(nil).mergeDeleted(ctx, state, readBack)
+	if err != nil {
+		t.Fatalf("merge the deleted items: %v", err)
+	}
+	requireOneStoredRow(t, database, artifactID, merged)
 }

@@ -87,19 +87,23 @@ type reviewObjectStore struct {
 	entries     int
 }
 
-// reviewFormat is the object format of the repository a review reads: Git's name for it and the
-// bytes of one object id, 20 for SHA-1 and 32 for SHA-256. The store hashes every object it reads
-// in its own metadata repository of that format, fetches into it from origin, which Git refuses
-// across formats, and reads commit and tree bodies whose ids have that width.
 type reviewFormat struct {
 	name  string
 	bytes int
 }
 
 var (
-	reviewSHA1   = reviewFormat{"sha1", 20}
-	reviewSHA256 = reviewFormat{"sha256", 32}
+	reviewSHA1   = reviewFormatNamed(commitid.SHA1)
+	reviewSHA256 = reviewFormatNamed(commitid.SHA256)
 )
+
+func reviewFormatNamed(name string) reviewFormat {
+	width, ok := commitid.HexLength(name)
+	if !ok {
+		return reviewFormat{}
+	}
+	return reviewFormat{name, width / 2}
+}
 
 // valid says whether oid is a whole object id of this format: lower-case hex of its width.
 func (f reviewFormat) valid(oid string) bool {
@@ -551,10 +555,10 @@ func (store *reviewObjectStore) readChunk(ctx context.Context, objects, kind str
 	}
 	out := result.stdoutBytes
 	bodies := make([][]byte, len(oids))
-	var frame [96]byte // a 64-digit id, a space, "commit", a space and a size's digits
+	var header []byte
 	for i, oid := range oids {
 		headerEnd := bytes.IndexByte(out, '\n')
-		header := append(frame[:0], oid...)
+		header = append(header[:0], oid...)
 		header = append(header, ' ')
 		header = append(header, kind...)
 		header = strconv.AppendInt(append(header, ' '), sizes[i], 10)

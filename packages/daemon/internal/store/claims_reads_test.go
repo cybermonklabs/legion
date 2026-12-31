@@ -533,7 +533,7 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 	insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 	('LEGION-1', 'LEGION-1', 'legion', 'root', 'implementing', 1, 'in_progress', '1', 0),
 	('LEGION-2', 'LEGION-1', 'legion', 'child', 'done', 1, 'done', '2', 0)`)
-	const live, retired = claim.Token("legion-legion-legion-1-implementer"), claim.Token("legion-legion-legion-2-implementer")
+	const live = claim.Token("legion-legion-legion-1-implementer")
 	sent := &sentStatements{}
 	st := meteredStore(t, dsn, sent)
 
@@ -643,30 +643,16 @@ func TestTheLiveReadsKeepTheirPlannerSettingInsideTheRead(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for _, read := range []struct {
-			name string
-			read func() ([]supervise.Claim, error)
-			want []claim.Token
-		}{
-			{"LiveClaimsTx", func() ([]supervise.Claim, error) { return st.LiveClaimsTx(ctx, tx, "legion") }, []claim.Token{live}},
-			{"RecordClaimsTx", func() ([]supervise.Claim, error) {
-				return st.RecordClaimsTx(ctx, tx, "legion", "legion", time.Now().UTC(), []string{"LEGION-2"})
-			}, []claim.Token{live, retired}},
-		} {
-			mark := len(sent.statements())
-			claims, err := read.read()
-			if err != nil {
-				return fmt.Errorf("%s: %w", read.name, err)
-			}
-			if got := tokensOf(claims); !slices.Equal(got, read.want) {
-				t.Errorf("%s answered %v, want %v", read.name, got, read.want)
-			}
-			setFirst(read.name, mark)
-			if err := leftAsItWas(ctx, tx, read.name, id); err != nil {
-				return err
-			}
+		mark := len(sent.statements())
+		claims, err := st.LiveClaimsTx(ctx, tx, "legion")
+		if err != nil {
+			return fmt.Errorf("LiveClaimsTx: %w", err)
 		}
-		return nil
+		if got := tokensOf(claims); !slices.Equal(got, []claim.Token{live}) {
+			t.Errorf("LiveClaimsTx answered %v, want %v", got, []claim.Token{live})
+		}
+		setFirst("LiveClaimsTx", mark)
+		return leftAsItWas(ctx, tx, "LiveClaimsTx", id)
 	}); err != nil {
 		t.Fatal(err)
 	}

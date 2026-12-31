@@ -27,8 +27,8 @@ func seedShortCardReplayRun(t *testing.T, ctx context.Context, tx pgx.Tx, author
 		t.Fatal(err)
 	}
 	frames := []model.GraphFrame{
-		{Sequence: 1, Name: "text", Data: map[string]any{"text": "saved replay source data"}},
-		{Sequence: 2, Name: "end", Data: map[string]any{"words": json.Number("4"), "items": json.Number("0")}},
+		{Sequence: 1, Name: "text", Data: map[string]json.RawMessage{"text": json.RawMessage(`"saved replay source data"`)}},
+		{Sequence: 2, Name: "end", Data: map[string]json.RawMessage{"words": json.RawMessage(`4`), "items": json.RawMessage(`0`)}},
 	}
 	for _, frame := range frames {
 		data, err := json.Marshal(frame.Data)
@@ -44,6 +44,15 @@ func seedShortCardReplayRun(t *testing.T, ctx context.Context, tx pgx.Tx, author
 		t.Fatalf("write the saved run's interaction and frame tuples: %+v, error %v", written, err)
 	}
 	return run, frames
+}
+
+func rawJSON(t *testing.T, value any) json.RawMessage {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
 }
 
 func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.T) {
@@ -114,11 +123,11 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 				t.Fatalf("write the source-arm interaction and frames: %+v, error %v", written, err)
 			}
 			saved := []model.GraphFrame{
-				{Sequence: 2, Name: "text", Data: map[string]any{"text": "saved source-arm data"}},
-				{Sequence: 3, Name: "end", Data: map[string]any{"words": json.Number("3"), "items": json.Number("0")}},
+				{Sequence: 2, Name: "text", Data: map[string]json.RawMessage{"text": json.RawMessage(`"saved source-arm data"`)}},
+				{Sequence: 3, Name: "end", Data: map[string]json.RawMessage{"words": json.RawMessage(`3`), "items": json.RawMessage(`0`)}},
 			}
 			if one.statement == citation {
-				saved = append([]model.GraphFrame{{Sequence: 1, Name: "item", Data: map[string]any{"kind": one.kind, "id": one.id}}}, saved...)
+				saved = append([]model.GraphFrame{{Sequence: 1, Name: "item", Data: map[string]json.RawMessage{"kind": rawJSON(t, one.kind), "id": rawJSON(t, one.id)}}}, saved...)
 			}
 			for _, reader := range []struct {
 				who  model.Actor
@@ -132,7 +141,7 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 				if reader.who.ID == "alice" {
 					want := saved
 					if !reader.want {
-						want = []model.GraphFrame{{Sequence: 3, Name: "error", Data: map[string]any{"code": "ANSWER_WITHDRAWN"}}}
+						want = []model.GraphFrame{{Sequence: 3, Name: "error", Data: map[string]json.RawMessage{"code": json.RawMessage(`"ANSWER_WITHDRAWN"`)}}}
 					}
 					if got, err := interactionFrames(ctx, tx, reader.who, run); err != nil || !reflect.DeepEqual(got, want) {
 						t.Errorf("%s reads source-arm frames %+v, error %v, want %+v", reader.who.ID, got, err, want)

@@ -320,7 +320,10 @@ for (const [kind, frame] of [
       });
 
     const first = host({ dispatch });
-    await expect(frameComes(first)).rejects.toBeInstanceOf(DispatchWriteUnsettledError);
+    await expect(frameComes(first)).rejects.toMatchObject({
+      name: "TakeUnansweredError",
+      cause: expect.any(DispatchWriteUnsettledError),
+    });
     losesAnswers = false;
     if (!isKept) kept = undefined;
     const takes = stored.accepts.length;
@@ -809,6 +812,12 @@ describe("a person's direct post", () => {
   // If this test fails because it is brittle, delete it.
   test("a retained take that lost its answer stays pending when the frame comes again and finds no route, though the session forgot the attempt, and is the turn once the route answers", async () => {
     const storedAt = "2026-12-03T04:05:06.123456789Z";
+    const unanswered = (
+      cause: typeof DispatchWriteUnsettledError | typeof DispatchNoRouteError
+    ) => ({
+      name: "TakeUnansweredError",
+      cause: expect.any(cause),
+    });
     let kept: RetainedUserTurnRequest | undefined;
     let forgotten = 0;
     const retained = {
@@ -832,7 +841,7 @@ describe("a person's direct post", () => {
         retained,
       });
 
-    await expect(frameComes(0)).rejects.toBeInstanceOf(DispatchWriteUnsettledError);
+    await expect(frameComes(0)).rejects.toMatchObject(unanswered(DispatchWriteUnsettledError));
     const first = kept;
     expect(first).toEqual({
       key: expect.any(String),
@@ -841,9 +850,11 @@ describe("a person's direct post", () => {
     });
 
     answer = noRoute;
-    await expect(frameComes(500)).rejects.toBeInstanceOf(DispatchNoRouteError);
+    await expect(frameComes(500)).rejects.toMatchObject(unanswered(DispatchNoRouteError));
     expect(kept).toBe(first);
-    await expect(frameComes(700, host({ dispatch }))).rejects.toBeInstanceOf(DispatchNoRouteError);
+    await expect(frameComes(700, host({ dispatch }))).rejects.toMatchObject(
+      unanswered(DispatchNoRouteError)
+    );
     expect(kept).toBe(first);
 
     answer = () =>

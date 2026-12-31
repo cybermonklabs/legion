@@ -1,0 +1,14 @@
+# nats-private-daemon-subscribe-judged-alone: the named login may publish anything.
+# package: ./infra/core/
+# must fail: TestPrivateProjectsDaemonHoldsADaemonsRightsAlone/delete_every_reader
+--- a/packages/envoy/infra/core/nats_callout.go
++++ b/packages/envoy/infra/core/nats_callout.go
+@@ -147,7 +147,7 @@
+ 	daemon := natsgrant.Daemon()
+ 	return grantRefusal(u,
+ 		func(e string) bool {
+-			return slices.Contains(daemon.Publish, e) || natsgrant.DeletesDaemonEarlierConsumer(e)
++			return true
+ 		},
+ 		func(e string) bool { return slices.Contains(daemon.Subscribe, e) || e == daemonEngineSubjects })
+ }

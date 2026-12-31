@@ -19,7 +19,15 @@ func (agentProgramRuntime) AgentConnection(claim.Token, string, uint64) (uint64,
 	return 1, true
 }
 
-func (agentProgramRuntime) AgentTurn(claim.Token, string, uint64) (bool, bool) { return false, true }
+func (agentProgramRuntime) AgentTurn(claim.Token, string, uint64) (string, bool) { return "", true }
+
+func (agentProgramRuntime) AgentCancelTurn(context.Context, claim.Token, string, uint64, string) (bool, error) {
+	return false, nil
+}
+
+func (agentProgramRuntime) AgentCompact(context.Context, claim.Token, string, uint64, string) (bool, string, error) {
+	return false, "", nil
+}
 
 func (agentProgramRuntime) AgentEnrollment(context.Context, claim.Token, string, uint64, string) error {
 	return nil

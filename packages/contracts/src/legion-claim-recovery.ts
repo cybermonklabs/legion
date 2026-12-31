@@ -30,3 +30,9 @@ export const LegionCompactResponse = /* @__PURE__ */ lazySchema("LegionCompactRe
     reason: z.string().optional(),
   })
 );
+
+export const LegionCancelTurnResponse = /* @__PURE__ */ lazySchema("LegionCancelTurnResponse", () =>
+  z.object({
+    cancelled: z.boolean(),
+  })
+);

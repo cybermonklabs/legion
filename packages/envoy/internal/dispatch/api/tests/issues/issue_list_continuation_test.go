@@ -104,6 +104,9 @@ func newContinuationRig(t *testing.T, database *store.Store, listenerURL string)
 		Store: storetest.SentStore(t, database, sent), Tracer: trace, EnvoyURL: listenerURL, Clock: clocktest.Held(),
 	})
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0
+	if _, err := database.Pool.Exec(t.Context(), `update people set last_request_at = now()`); err != nil {
+		t.Fatalf("stamp each reader's request, which a stale stamp's next request writes in a transaction of its own: %v", err)
+	}
 	return &continuationRig{database: database, handler: handler, served: served, sent: sent, trace: trace}
 }
 
@@ -162,14 +165,18 @@ func isCommitStatement(sql string) bool {
 	return strings.EqualFold(strings.TrimSpace(sql), "commit")
 }
 
-func readsRouteRoster(sql string) bool { return strings.Contains(sql, "route_roster") }
+func readsRouteRoster(sql string) bool {
+	return strings.Contains(sql, "route_roster") && !asksWhichAgentsAreSeen(sql)
+}
+
+func asksWhichAgentsAreSeen(sql string) bool { return strings.Contains(sql, access.RosterSessionsSQL) }
 
 func namesContinuationTable(sql string) bool { return strings.Contains(sql, "issue_continuation") }
 
 func listStatements(statements []apitest.SpeedStatement) []string {
 	var texts []string
 	for _, statement := range statements {
-		if isBeginStatement(statement.Sent) || isCommitStatement(statement.Sent) || readsRouteRoster(statement.Sent) {
+		if isBeginStatement(statement.Sent) || isCommitStatement(statement.Sent) || readsRouteRoster(statement.Sent) || asksWhichAgentsAreSeen(statement.Sent) {
 			continue
 		}
 		texts = append(texts, statement.Sent)
@@ -1510,6 +1517,18 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 			append(aroundKeyStatement(texts, "plain_routes_continued"), texts["route_status_continued"], byKeyText), true)
 		requireSnapshot(t, continuationAnswer{resp: resp, statements: statements}, want, nil, "", "")
 	})
+
+	t.Run("a page asks which agents its reader sees only while a project is private", func(t *testing.T) {
+		target := fmt.Sprintf("/api/v2/projects/%s/issues?continuation=true&limit=%d&open=true", corpus.PublicProject, limit)
+		asked := func() int { return countMatching(rig.get(t, reader, target).statements, asksWhichAgentsAreSeen) }
+		if times := asked(); times != 1 {
+			t.Fatalf("while %s is private, GET %s asks %d times, want once", corpus.PrivateProject, target, times)
+		}
+		apitest.SeedExec(t, database, "every project made public", `update projects set visibility = 'public' where visibility <> 'public'`)
+		if times := asked(); times != 0 {
+			t.Errorf("while every project is public, GET %s asks %d times, want no question", target, times)
+		}
+	})
 }
 
 // TestAChangedAfterReadLinksItsNextCursor reads changed_after pages over newChangedAfterFixture
@@ -1530,7 +1549,7 @@ func TestAChangedAfterReadLinksItsNextCursor(t *testing.T) {
 	}
 	fixture := newChangedAfterFixture(t, database, corpus)
 	mux, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Clock: clocktest.Held(), Settle: apitest.PastTheRun})
-	handler := underTheSharedWaitCounted(t, "a changed_after read", mux)
+	handler := apitest.UnderTheSharedWait(t, "a changed_after read", mux)
 	read := func(t *testing.T, target string) *httptest.ResponseRecorder {
 		t.Helper()
 		resp := httptest.NewRecorder()
@@ -2070,8 +2089,11 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 		token  continuation.Token
 		total  int
 	}
+	var unchanged map[string]string
+	var unchangedIn string
 	firstPage := func(t *testing.T, login, path, query string) continued {
 		t.Helper()
+		unchanged = nil
 		resp := apitest.DispatchRequest(t, handler, http.MethodGet, path+"?"+query+"&continuation=true", nil, login)
 		if resp.Code != http.StatusOK {
 			t.Fatalf("the first page of %s?%s: status=%d body=%s", path, query, resp.Code, resp.Body.String())
@@ -2086,10 +2108,14 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 	refused := func(t *testing.T, row int, label, login, target string, status int, code apicode.Code) {
 		t.Helper()
 		label = fmt.Sprintf("row %d, %s", row, label)
-		before := apitest.DatabaseFingerprint(t, database)
+		before := unchanged
+		if before == nil || unchangedIn != t.Name() {
+			before = apitest.DatabaseFingerprint(t, database)
+		}
 		resp := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
 		requireListRefusal(t, label, resp, status, code)
-		apitest.AssertUnchanged(t, label, before, apitest.DatabaseFingerprint(t, database))
+		unchanged, unchangedIn = apitest.DatabaseFingerprint(t, database), t.Name()
+		apitest.AssertUnchanged(t, label, before, unchanged)
 		t.Logf("%s: GET %s as %s answered %d %s", label, target, login, resp.Code, apitest.ResponseCode(t, resp))
 	}
 	lists := map[string]continued{}
@@ -2194,6 +2220,7 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 			refused(t, 7, "a past expiry re-encoded against its live row on "+route.name, member, target, http.StatusGone, apicode.PageTokenExpired)
 			apitest.ExpireContinuation(t, database, list.token.ID)
 			api.MaintenancePassForTest(ctx, database.Pool)
+			unchanged = nil
 			var rows, keyRows int
 			if err := database.Pool.QueryRow(ctx, `
 				select (select count(*) from issue_continuations where id = $1::uuid),
@@ -2505,7 +2532,7 @@ func TestAContinuationBelongsToItsKeyOwner(t *testing.T) {
 		requireListRefusal(t, "another service", byReaderService(t, target), http.StatusBadRequest, apicode.PageTokenCaller)
 	})
 	t.Run("two callers of the shared agent token read one continuation", func(t *testing.T) {
-		reads(t, "the second caller", bySharedSecond, begin(t, bySharedFirst, api.RequestKeyAgentTokenForTest))
+		reads(t, "the second caller", bySharedSecond, begin(t, bySharedFirst, core.RequestKeyAgentTokenForTest))
 	})
 }
 
@@ -2538,6 +2565,9 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 	reader := testserver.NewBrokerCaller(t)
 	const readerToken = "a-reader-token-reading-a-continued-list-asynchronously"
 	rig.Broker.Says(readerToken, apitest.ReadOnlyToken(reader.Jkt))
+	if known := rig.Serve(reader.Presenting(t, http.MethodGet, "/api/v1/whoami", readerToken, nil)); known.Code != http.StatusOK {
+		t.Fatalf("record the session's first use, a transaction of its own: status=%d body=%s", known.Code, known.Body.String())
+	}
 	texts := apitest.BuiltV2IssueListTexts(rig.Served)
 	want := append(aroundKeyStatement(texts, "plain_project_index_continued"), texts["key_paged"])
 
