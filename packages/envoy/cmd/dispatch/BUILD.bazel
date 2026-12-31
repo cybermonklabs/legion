@@ -1477,21 +1477,31 @@ _BASEBUILD_GOTAGS = [
     "basebuild",
 ]
 
+_TWOBUILD_INNER_DATA = [
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
+    "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+    "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+]
+
 # keep
 dispatch_build_inner(
     name = "dispatch_twobuild_inner",
     of = "dispatch_test",
-    data = [
-        "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
-        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
-        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
-        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
-        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
-        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
-        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
-    ],
+    data = _TWOBUILD_INNER_DATA,
+    gotags = _TWOBUILD_GOTAGS,
+)
+
+# keep
+dispatch_build_inner(
+    name = "dispatch_twobuild_snapshot_inner",
+    of = "dispatch_test",
+    data = _TWOBUILD_INNER_DATA,
     gotags = _TWOBUILD_GOTAGS + ["dispatchsnapshotfixture"],
 )
 
@@ -1688,7 +1698,7 @@ postgres_seeded_snapshot(
     inputs = ["//packages/envoy/scripts:dispatch_previous_release"] + _TWOBUILD_SNAPSHOT_INPUTS,
     tags = ["manual"],
     target_compatible_with = ["@platforms//cpu:x86_64"],
-    test_binary = ":dispatch_twobuild_inner",
+    test_binary = ":dispatch_twobuild_snapshot_inner",
     visibility = ["//bazel/postgres:__pkg__"],
 )
 
@@ -1701,7 +1711,7 @@ postgres_seeded_snapshot(
     inputs = [":dispatch_current_build"] + _TWOBUILD_SNAPSHOT_INPUTS,
     tags = ["manual"],
     target_compatible_with = ["@platforms//cpu:x86_64"],
-    test_binary = ":dispatch_twobuild_inner",
+    test_binary = ":dispatch_twobuild_snapshot_inner",
     visibility = ["//bazel/postgres:__pkg__"],
 )
 
