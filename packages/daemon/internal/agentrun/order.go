@@ -31,6 +31,7 @@ func (r *runner) heard(signal Signal) {
 		return
 	}
 	if signal.ofJobs() {
+		r.came()
 		if signal.Died {
 			r.came()
 			r.cut, r.dead = append(r.cut, r.cutOff(running(signal.Lost)...)...), true
