@@ -11,6 +11,7 @@
 //! the lock ([`early`]), and its answer goes into the record as it is, with no check ([`taken_early`]).
 
 use super::*;
+use std::cell::RefCell;
 use std::sync::Condvar;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -30,6 +31,9 @@ pub enum Moment {
     Ways,
     /// Where the unit misses what it made itself: the lock is let go, and the thread that makes it is through with that call.
     Missed,
+    /// Where a call that changes something has worked out where the path leads, and has let the lock go to ask about the links on the
+    /// way ([`World::way_with`]).
+    Changes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +43,8 @@ enum Stage {
     Goes,
 }
 
-type Holds = Vec<(Vec<u8>, Moment, Stage)>;
+/// Each look that a scene holds up: where, when, how far it is, and how many looks still pass there before it.
+type Holds = Vec<(Vec<u8>, Moment, Stage, usize)>;
 
 /// The looks that the scenes hold up, by the path and the moment. Each scene has paths of its own.
 static HOLDS: Mutex<Holds> = Mutex::new(Vec::new());
@@ -51,17 +56,27 @@ fn holds() -> MutexGuard<'static, Holds> {
 }
 
 fn stage_of(all: &Holds, path: &[u8], moment: Moment) -> Option<Stage> {
-    all.iter().find(|(at, when, _)| at == path && *when == moment).map(|(.., stage)| *stage)
+    all.iter().find(|(at, when, ..)| at == path && *when == moment).map(|(_, _, stage, _)| *stage)
 }
 
 /// Holds up a look at this path at this moment, where a scene waits for one there, until the scene lets it go. Only the first
 /// look that comes there stands.
 pub fn stand(path: &[u8], moment: Moment) {
+    PASSED.with_borrow_mut(|passed| {
+        if let Some(passed) = passed {
+            passed.push((path.to_vec(), moment, mem::tick()));
+        }
+    });
     let mut all = holds();
-    if stage_of(&all, path, moment) != Some(Stage::Waits) {
+    let Some(one) = all.iter_mut().find(|(at, when, stage, _)| at == path && *when == moment && *stage == Stage::Waits)
+    else {
+        return;
+    };
+    if one.3 > 0 {
+        one.3 -= 1;
         return;
     }
-    set(&mut all, path, moment, Stage::Stands);
+    one.2 = Stage::Stands;
     TURNED.notify_all();
     while stage_of(&all, path, moment) == Some(Stage::Stands) {
         all = TURNED.wait(all).unwrap_or_else(|held| held.into_inner());
@@ -69,7 +84,7 @@ pub fn stand(path: &[u8], moment: Moment) {
 }
 
 fn set(all: &mut Holds, path: &[u8], moment: Moment, stage: Stage) {
-    for one in all.iter_mut().filter(|(at, when, _)| at == path && *when == moment) {
+    for one in all.iter_mut().filter(|(at, when, ..)| at == path && *when == moment) {
         one.2 = stage;
     }
 }
@@ -87,7 +102,12 @@ struct Hold {
 
 impl Hold {
     fn at(path: &[u8], moment: Moment) -> Self {
-        holds().push((path.to_vec(), moment, Stage::Waits));
+        Self::after(0, path, moment)
+    }
+
+    /// The same, where so many looks pass there first.
+    fn after(passing: usize, path: &[u8], moment: Moment) -> Self {
+        holds().push((path.to_vec(), moment, Stage::Waits, passing));
         Self { path: path.to_vec(), moment, is_over: AtomicBool::new(false) }
     }
 
@@ -122,7 +142,7 @@ impl Hold {
 impl Drop for Hold {
     fn drop(&mut self) {
         // A look that still stands goes on.
-        holds().retain(|(at, when, _)| !(*at == self.path && *when == self.moment));
+        holds().retain(|(at, when, ..)| !(*at == self.path && *when == self.moment));
         TURNED.notify_all();
     }
 }
@@ -130,6 +150,18 @@ impl Drop for Hold {
 thread_local! {
     /// Whether the looks of this thread have the planted fault.
     static EARLY: Cell<bool> = const { Cell::new(false) };
+    /// Where the looks of this thread came by, and at which tick of the clock, while a scene writes that down.
+    static PASSED: RefCell<Option<Passed>> = const { RefCell::new(None) };
+}
+
+/// Where looks came by: the path, the moment, and the tick of the clock.
+type Passed = Vec<(Vec<u8>, Moment, (i64, i64))>;
+
+/// Makes these calls on this thread, and says where its looks came by, each with the tick of the clock when it came there.
+fn passes(calls: impl FnOnce()) -> Passed {
+    PASSED.set(Some(Vec::new()));
+    calls();
+    PASSED.take().unwrap_or_default()
 }
 
 /// Whether this run of the scenes plants the fault.
@@ -360,6 +392,14 @@ fn judge_plain(seen: &Seen, ask: &Ask, plain: &Got) -> Result<String, String> {
     }
 }
 
+/// The same where unit `b` has the file open for writing: `a` raced with it.
+fn judge_raced(seen: &Seen) -> Result<String, String> {
+    match seen.raced.iter().find(|one| one.unit == "b") {
+        Some(Raced { path, .. }) => Ok(format!("not kept: raced with b, which has {path} open for writing")),
+        None => Err(format!("no race with b, which has the file open for writing: {:?}", seen.missing())),
+    }
+}
+
 /// A change that touches nothing that `a` looks at: a write to a file in a directory of its own.
 fn elsewhere(two: &Two) -> Vec<u8> {
     std::fs::create_dir_all(two.root.join("elsewhere")).unwrap();
@@ -392,6 +432,7 @@ fn play(prepare: &dyn Fn(&Two) -> Prepared, changes: &[Option<Who>], lines: &mut
             let (overtaken, seen) = run(&two, &scene, (&path, moment), who.unwrap_or(Who::Unit));
             let new = (prepared.now)();
             let said = match who {
+                None if prepared.is_open_beside => judge_raced(&seen),
                 None => judge_plain(&seen, &scene.ask, &old),
                 Some(_) if new == old => {
                     Err(format!("the change left the answer as it was ({old:?}), so this shows nothing"))
@@ -414,14 +455,19 @@ fn play(prepare: &dyn Fn(&Two) -> Prepared, changes: &[Option<Who>], lines: &mut
     }
 }
 
+/// The look of a case, made by a thread of `a`.
+type LookOf = Box<dyn Fn(&World, i32) + Sync>;
+
 /// One case of a scene, made for one world.
 struct Prepared {
     case: String,
     ask: Ask,
-    look: Box<dyn Fn(&World, i32) + Sync>,
+    look: LookOf,
     now: Box<dyn Fn() -> Got + Sync>,
     change: Box<dyn Fn(&By) + Sync>,
     stands: Vec<(Vec<u8>, Moment)>,
+    /// Unit `b` has the file open for writing, by a call that the recorder heard. Then `a` raced with it, whatever changed.
+    is_open_beside: bool,
 }
 
 /// Prints each run, and panics with those that kept what they may not.
@@ -488,6 +534,7 @@ fn looks_at_file(case: &str, path: Vec<u8>, change: Box<dyn Fn(&By) + Sync>, mom
         now: file_now(path.clone()),
         change,
         stands: at_all(&path, moments),
+        is_open_beside: false,
     }
 }
 
@@ -525,6 +572,7 @@ fn nothing_changed_while_a_look_stood_leaves_the_plain_answer_and_no_gap() {
                 now: link_now(ln.clone()),
                 change: Box::new(|_: &By| {}),
                 stands: at_all(&ln, &ALL),
+                is_open_beside: false,
             }
         },
         &|two| {
@@ -541,6 +589,7 @@ fn nothing_changed_while_a_look_stood_leaves_the_plain_answer_and_no_gap() {
                 now: names_now(d.clone()),
                 change: Box::new(|_: &By| {}),
                 stands: at_all(&d, &ALL),
+                is_open_beside: false,
             }
         },
         &|two| {
@@ -556,6 +605,7 @@ fn nothing_changed_while_a_look_stood_leaves_the_plain_answer_and_no_gap() {
                 now: may_now(f.clone(), "read"),
                 change: Box::new(|_: &By| {}),
                 stands: at_all(&f, &[Moment::Before, Moment::Walked, Moment::After, Moment::Ways]),
+                is_open_beside: false,
             }
         },
     ];
@@ -690,6 +740,7 @@ fn lists(two: &Two, case: &str, change: Box<dyn Fn(&By) + Sync>) -> Prepared {
         now: names_now(d.clone()),
         change,
         stands: at_all(&d, &ALL),
+        is_open_beside: false,
     }
 }
 
@@ -749,6 +800,7 @@ fn rights_above_that_changed_while_a_look_stood_are_not_kept_as_they_were() {
                 now: may_now(f.clone(), "read"),
                 change: Box::new(change),
                 stands: at_all(&f, &[Moment::Before, Moment::Walked, Moment::After, Moment::Ways]),
+                is_open_beside: false,
             }
         }],
     );
@@ -812,6 +864,7 @@ fn a_change_between_two_calls_of_one_look_is_no_mixture_kept_as_good() {
                     now: link_now(ln.clone()),
                     change: turns(two, "ln"),
                     stands: at_all(&ln, &[Moment::Between]),
+                    is_open_beside: false,
                 }
             },
             &|two| {
@@ -830,17 +883,20 @@ fn a_change_between_two_calls_of_one_look_is_no_mixture_kept_as_good() {
     );
 }
 
-/// g: a unit beside `a` has the file open for writing, or mapped, when `a` looks, and writes to it with no call that names it.
+/// g: somebody has the file open for writing, or mapped, when `a` looks, and writes to it with no call that names it. Where the recorder
+/// heard unit `b` open it, `b` can write at any time, so the record of `a` is not kept even where nothing changed; where it heard no
+/// such open, as of a file that a process from before the run holds, the write is found as a stranger's.
 #[test]
-fn a_file_that_a_unit_beside_has_open_or_mapped_and_writes_while_its_look_stood_is_not_kept_as_it_was() {
+fn a_file_that_somebody_has_open_or_mapped_and_writes_while_its_look_stood_is_not_kept_as_it_was() {
     use std::os::unix::fs::FileExt;
-    // Whoever writes opens the file before the look: a unit of the work, with a call that the recorder hears, or a stranger.
-    let opens = |two: &Two, case: &str, mapped: bool| {
+    let opens = |two: &Two, case: &str, mapped: bool, is_heard: bool| {
         let f = two.at("f");
         write(&f, "one");
         let file = std::fs::File::options().read(true).write(true).open(answer::path(&f)).unwrap();
-        let tid = two.works_for(two.b);
-        By { world: &two.world, tid: Some(tid) }.hears(|world, tid| world.open(tid, &f, O_RDWR));
+        if is_heard {
+            let tid = two.works_for(two.b);
+            By { world: &two.world, tid: Some(tid) }.hears(|world, tid| world.open(tid, &f, O_RDWR));
+        }
         let change: Box<dyn Fn(&By) + Sync> = if mapped {
             let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
             let map = unsafe { mmap(std::ptr::null_mut(), 3, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) };
@@ -855,7 +911,297 @@ fn a_file_that_a_unit_beside_has_open_or_mapped_and_writes_while_its_look_stood_
         } else {
             Box::new(move |_: &By| file.write_all_at(b"two", 0).unwrap())
         };
-        looks_at_file(case, f, change, &ALL)
+        let mut prepared = looks_at_file(case, f, change, &ALL);
+        prepared.is_open_beside = is_heard;
+        prepared
     };
-    file_scene("g", &[&|two| opens(two, "open for writing", false), &|two| opens(two, "mapped", true)]);
+    file_scene(
+        "g",
+        &[
+            &|two| opens(two, "open for writing", false, false),
+            &|two| opens(two, "mapped", true, false),
+            &|two| opens(two, "open for writing by b", false, true),
+            &|two| opens(two, "mapped by b", true, true),
+        ],
+    );
+}
+
+/// Lets `a` make its call on a thread of its own, and holds it up where `hold` says; meanwhile lets `change` run on another thread,
+/// which works for `by` or for nobody, and waits until it is through. A thread of a unit takes the lock to begin, so it comes
+/// through only where the call let the lock go.
+fn meanwhile(
+    two: &Two,
+    hold: &Hold,
+    by: Option<usize>,
+    calls: &(dyn Fn(i32) + Sync),
+    change: &(dyn Fn(i32) + Sync),
+) -> Result<(), String> {
+    std::thread::scope(|scope| {
+        let looks = scope.spawn(|| {
+            let tid = two.works_for(two.a);
+            EARLY.set(is_planted());
+            calls(tid);
+            hold.over();
+        });
+        if !hold.stands() {
+            looks.join().unwrap();
+            return Err(format!("the call never came to {:?} at {}", hold.moment, answer::text(&hold.path)));
+        }
+        let is_held = two.world.st.try_lock().is_err();
+        let (says, heard) = mpsc::channel();
+        let changes = scope.spawn(move || {
+            // A stranger needs no lock, so it comes also where the call holds it.
+            let tid = by.map_or_else(|| unsafe { libc::gettid() }, |by| two.works_for(by));
+            change(tid);
+            let _ = says.send(());
+        });
+        let came = heard.recv_timeout(LIMIT).is_ok() && hold.still_stands();
+        hold.go();
+        looks.join().unwrap();
+        changes.join().unwrap();
+        match (came, is_held) {
+            (true, _) => Ok(()),
+            (false, true) => {
+                Err("the change waited for the lock, which the call held where it was to be let go".to_owned())
+            }
+            (false, false) => Err("the change did not come while the call stood".to_owned()),
+        }
+    })
+}
+
+/// i: [`World::ask`] finds that `a` made `p` and that it is gone, so it lets its lock go and waits for the thread of `a` that makes it
+/// ([`mem::until_made`]). Meanwhile another thread of `a` changes the same path: it puts a link to the file `out/q` there, which
+/// nobody of the work made, or it writes to it. The record has what is there after that, or a gap. Not what was there before the wait:
+/// neither the place of `a`'s own with no question, nor that nothing is at `p`. Once more as a control, where the change comes before
+/// the look, so that nobody waits.
+#[test]
+fn a_change_by_another_thread_while_a_look_waits_for_what_the_unit_makes_is_not_kept_as_it_was() {
+    let (mut lines, mut bad) = (Vec::new(), Vec::new());
+    for (case, is_link) in [("a link to a file outside", true), ("a write", false)] {
+        for waits in [true, false] {
+            let two = Two::new();
+            dir(&two, "out");
+            write(&two.at("out/q"), "outside");
+            let (p, q) = (two.at("p"), two.at("out/q"));
+            let outside = (file_now(q.clone()))();
+            // A thread of `a` makes `p`: the recorder hears the call, and the kernel has not made it yet.
+            let maker = two.works_for(two.a);
+            By { world: &two.world, tid: Some(maker) }.hears(|world, tid| world.make(tid, &p, false));
+            // Something else came into the directory since that call, so `p` may have come and gone, or the call is under way.
+            write(&two.at("other"), "other");
+            let change = |tid: i32| {
+                // The kernel makes the first call, and then the other thread changes what it made.
+                write(&p, "made");
+                let by = By { world: &two.world, tid: Some(tid) };
+                if is_link {
+                    let new = two.at("p.new");
+                    by.hears(|world, tid| world.make(tid, &new, true));
+                    std::os::unix::fs::symlink("out/q", answer::path(&new)).unwrap();
+                    by.hears(|world, tid| world.rename(tid, &new, &p, true));
+                    std::fs::rename(answer::path(&new), answer::path(&p)).unwrap();
+                } else {
+                    by.hears(|world, tid| world.write(tid, &p));
+                    write(&p, "written");
+                }
+            };
+            let looks = |tid: i32| two.world.look(tid, &p);
+            let came = if waits {
+                meanwhile(&two, &Hold::at(&p, Moment::Missed), Some(two.a), &looks, &change)
+            } else {
+                std::thread::scope(|scope| {
+                    scope.spawn(|| change(two.works_for(two.a))).join().unwrap();
+                    scope.spawn(|| looks(two.works_for(two.a))).join().unwrap();
+                });
+                Ok(())
+            };
+            let seen = two.record();
+            let said = came.and_then(|()| match (seen.missing(), is_link) {
+                (Some(why), _) => Ok(format!("not kept: {why}")),
+                (None, true) => match answer_in(&seen, &file_ask(&q)) {
+                    Some(got) if *got == outside => Ok("kept, with what the link leads to".to_owned()),
+                    got => Err(format!("kept, with {got:?} for the file that the link leads to: {:?}", seen.asked)),
+                },
+                (None, false) => match answer_in(&seen, &file_ask(&p)) {
+                    Some(Got::Absent) => Err("kept, with nothing at p, as it was before the wait".to_owned()),
+                    _ => Ok("kept, with p as the unit's own".to_owned()),
+                },
+            });
+            let when = if waits { "while the look waits" } else { "before the look" };
+            let what = format!("{case} {when}: {}", said.as_ref().unwrap_or_else(|why| why));
+            if said.is_err() {
+                bad.push(what.clone());
+            }
+            lines.push(what);
+        }
+    }
+    verdict("i", &lines, &bad);
+}
+
+/// j: [`crate::name::Names`] takes a directory that was at its own text as it was for one tick of the clock, and until the next begin
+/// or end of a unit. `a` looks at `d/g`, so that `d` is known, and within the same tick at `d/f`. A stranger puts another directory
+/// in the place of `d`, or a link to another one: before the walk along the path, which then takes `d` as it was at the look at
+/// `d/g`, or between the walk and the look. A try proves that the walk took `d` as it was kept: the look at `d/g` came to its lock
+/// and that at `d/f` came to the end of its walk in the same tick, and no unit began or ended in between. A try in which the tick was
+/// over shows nothing, and another one is made.
+#[test]
+fn another_directory_put_in_the_place_between_the_walk_and_the_look_is_not_kept_as_it_was() {
+    const TRIES: usize = 60;
+    let (mut lines, mut bad) = (Vec::new(), Vec::new());
+    for case in ["another directory", "a link to another directory", "elsewhere"] {
+        for moment in [Moment::Before, Moment::Walked, Moment::After] {
+            let mut tries = 0;
+            let said = loop {
+                tries += 1;
+                if tries > TRIES {
+                    break None;
+                }
+                let two = Two::new();
+                for (name, what) in [("d", "one"), ("e", "two"), ("new", "two"), ("x", "x")] {
+                    dir(&two, name);
+                    write(&two.at(&format!("{name}/f")), what);
+                }
+                let (d, f, g) = (two.at("d"), two.at("d/f"), two.at("d/g"));
+                // A file that changed in this tick has the look wait until the tick is over.
+                for name in ["d/f", "e/f", "new/f"] {
+                    mem::outlast(answer::stamp(&answer::stat(&two.at(name), true).unwrap()).ctime);
+                }
+                let old = (file_now(f.clone()))();
+                let turns = two.world.state().owned.races.now.clone();
+                let passed = Mutex::new(Vec::new());
+                let looks = |tid: i32| {
+                    let had = passes(|| {
+                        // The whole tick is for the two looks.
+                        let tick = mem::tick();
+                        while mem::tick() == tick {
+                            std::hint::spin_loop();
+                        }
+                        two.world.look(tid, &g);
+                        two.world.look(tid, &f);
+                    });
+                    *passed.lock().unwrap() = had;
+                };
+                let begun = turns.load(SeqCst);
+                let is_same_turn = AtomicBool::new(false);
+                let swap = |_: i32| {
+                    is_same_turn.store(turns.load(SeqCst) == begun, SeqCst);
+                    let (gone, x) = (two.root.join("gone"), two.root.join("x"));
+                    match case {
+                        "another directory" => {
+                            std::fs::rename(answer::path(&d), &gone).unwrap();
+                            std::fs::rename(two.root.join("new"), answer::path(&d)).unwrap();
+                        }
+                        "a link to another directory" => {
+                            std::fs::rename(answer::path(&d), &gone).unwrap();
+                            std::os::unix::fs::symlink("e", answer::path(&d)).unwrap();
+                        }
+                        _ => {
+                            std::fs::rename(&x, &gone).unwrap();
+                            std::fs::rename(two.root.join("new"), &x).unwrap();
+                        }
+                    }
+                };
+                let came = meanwhile(&two, &Hold::at(&f, moment), None, &looks, &swap);
+                let tick_at = |path: &[u8], at: Moment| {
+                    let passed = passed.lock().unwrap();
+                    passed.iter().find(|(there, when, _)| there == path && *when == at).map(|(.., tick)| *tick)
+                };
+                let kept = tick_at(&g, Moment::Before);
+                if came.is_ok() && !(is_same_turn.load(SeqCst) && kept.is_some() && kept == tick_at(&f, Moment::Walked))
+                {
+                    continue;
+                }
+                let new = (file_now(f.clone()))();
+                let seen = two.record();
+                break Some(came.and_then(|()| match case {
+                    "elsewhere" => judge_plain(&seen, &file_ask(&f), &old),
+                    _ => judge(&seen, &file_ask(&f), &old, &new),
+                }));
+            };
+            let what = match &said {
+                None => format!(
+                    "{case} at {moment:?}: UNKNOWN: in none of {TRIES} tries did the walk come in the tick of the first look"
+                ),
+                Some(said) => format!("{case} at {moment:?}, try {tries}: {}", said.as_ref().unwrap_or_else(|why| why)),
+            };
+            if said.as_ref().is_some_and(Result::is_err) {
+                bad.push(what.clone());
+            }
+            lines.push(what);
+        }
+    }
+    verdict("j", &lines, &bad);
+}
+
+/// k: `a` writes to `ln/f`, or takes it away, while the link `ln` leads to `one`. [`World::way_with`] has worked out that the call
+/// changes `one/f` and has let the lock go to ask about `ln`; meanwhile `b` turns `ln` to `two` and ends. The kernel makes the call of
+/// `a` through the link as it is then, so it changes `two/f`. The change has to be noted at `two/f` and not at `one/f`, and a later
+/// read of `one/f` by `a` is a question about what is outside.
+#[test]
+fn a_change_through_a_link_that_turned_while_its_way_was_asked_is_noted_where_it_went() {
+    let (mut lines, mut bad) = (Vec::new(), Vec::new());
+    for (case, removes, waits) in [
+        ("a write", false, true),
+        ("a removal", true, true),
+        ("a write after the turn", false, false),
+        ("a removal after the turn", true, false),
+    ] {
+        let two = Two::new();
+        for (name, what) in [("one", "one"), ("two", "two")] {
+            dir(&two, name);
+            write(&two.at(&format!("{name}/f")), what);
+        }
+        link(&two, "one", "ln");
+        link(&two, "two", "ln.new");
+        let (path, one, other) = (two.at("ln/f"), two.at("one/f"), two.at("two/f"));
+        let outside = (file_now(one.clone()))();
+        let turn = turns(&two, "ln");
+        let calls = |tid: i32| {
+            By { world: &two.world, tid: Some(tid) }.hears(|world, tid| match removes {
+                true => world.take_away(tid, &path, false),
+                false => world.write(tid, &path),
+            });
+            // The kernel goes through the link as it is now.
+            match removes {
+                true => std::fs::remove_file(answer::path(&path)).unwrap(),
+                false => write(&path, "written"),
+            }
+        };
+        let change = |tid: i32| {
+            turn(&By { world: &two.world, tid: Some(tid) });
+            two.ends("b");
+        };
+        // As a control, the turn comes before the call, so that it is noted where it goes.
+        let came = if waits {
+            // The first way of the call is that of its note of a race ([`World::means`]); the second one is that of its change.
+            meanwhile(&two, &Hold::after(1, &path, Moment::Changes), Some(two.b), &calls, &change)
+        } else {
+            std::thread::scope(|scope| {
+                scope.spawn(|| change(two.works_for(two.b))).join().unwrap();
+                scope.spawn(|| calls(two.works_for(two.a))).join().unwrap();
+            });
+            Ok(())
+        };
+        std::thread::scope(|scope| scope.spawn(|| two.world.look(two.works_for(two.a), &one)).join().unwrap());
+        let is_own = |name: &[u8]| {
+            let state = two.world.state();
+            let at = Place { name: name.to_vec(), by: Vec::new() };
+            matches!(state.owner(&at, FILE, two.a), Owner::Own)
+        };
+        let (at_other, at_one) = (is_own(&other), is_own(&one));
+        let seen = two.record();
+        let read = answer_in(&seen, &file_ask(&one));
+        let said = came.and_then(|()| {
+            let what = format!(
+                "noted at two/f: {at_other}, at one/f: {at_one}; the later read of one/f: {}",
+                if read == Some(&outside) { "a question" } else { "no question" }
+            );
+            if at_other && !at_one && read == Some(&outside) { Ok(what) } else { Err(what) }
+        });
+        let what = format!("{case}: {}", said.as_ref().unwrap_or_else(|why| why));
+        if said.is_err() {
+            bad.push(what.clone());
+        }
+        lines.push(what);
+    }
+    verdict("k", &lines, &bad);
 }
