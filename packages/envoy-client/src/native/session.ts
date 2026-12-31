@@ -42,7 +42,7 @@ import {
 } from "./session-delivery";
 import { reconnect as reconnectElsewhere } from "./session-elsewhere";
 import { isAnswerBeingSaved } from "./session-news";
-import { paced, reconnect as reconnectRefusals } from "./session-refusals";
+import { numbered, paced, reconnect as reconnectRefusals } from "./session-refusals";
 import {
   type HeartbeatFence,
   later,
@@ -109,6 +109,7 @@ export function newSession(inputs: {
     changedTries: 0,
     wholeTries: 0,
     lost: { tries: 0 },
+    confirming: { tries: 0, newest: 0 },
     ready: false,
   };
 }
@@ -467,7 +468,7 @@ function watch(turn: Turn): void {
       ].filter(isRunning),
       progress: mailbox.pagedFrom + turn.state.quietBeats,
       receipts: standing(
-        [lanes.receipt, ...turn.state.refusals.pending.values()],
+        [lanes.receipt, ...numbered(turn.state.refusals, mailbox).values()],
         watched.receipts,
         ["receipt-answer", "receipt-pause"]
       ).filter(isRunning),

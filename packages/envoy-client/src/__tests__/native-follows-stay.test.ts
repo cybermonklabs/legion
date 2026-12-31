@@ -200,7 +200,7 @@ describe("rule 7: a saved list is compared only within its stay", () => {
     expect(state.news.map(({ news }) => [news.takenOff, news.takenOn])).toEqual([
       [[{ topic: "T", reason: "private_project" }], []],
       [[], [{ topic: "T", reason: "changed_elsewhere" }]],
-      [[], []],
+      [[{ topic: "T", reason: "changed_elsewhere" }], []],
     ]);
     const slow = saved(change(state, [marked]));
     expect(slow.savedList).toMatchObject({ at: { cameBy: 7n }, topics: [] });
