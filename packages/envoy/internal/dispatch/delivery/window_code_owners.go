@@ -73,9 +73,10 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 // code_owners_owed_at as the pass read them before it asked GitHub anything. Where a push moved the
 // stored tip since then, the file read at base is known to be the file of the stored tip only where
 // base is the tip the pass began with and each push since said it does not touch the file. Only
-// there is the read stored and counted; it is refused where base is another tip, or where a push
-// that owes the file landed: one that stamped code_owners_owed_at, or one that a release before
-// that column applied and that turned code_owners_owed on. It reports whether the read counts.
+// there is a good read stored, for the stored tip, and counted. Elsewhere the read is refused and
+// changes no stored file: where base is another tip, where GitHub refused the file, or where a push
+// that owes the file landed, one that stamped code_owners_owed_at or one that a release before that
+// column applied and that turned code_owners_owed on. It reports whether the read counts.
 func writeWindowCodeOwners(ctx context.Context, tx pgx.Tx, repo, branch, base, prior string, priorMovedAt *time.Time, priorOwed bool, priorOwedAt *time.Time, owners WindowCodeOwners) (bool, error) {
 	var stored, storedBranch string
 	var movedAt, owedAt *time.Time
@@ -85,12 +86,12 @@ func writeWindowCodeOwners(ctx context.Context, tx pgx.Tx, repo, branch, base, p
 	case errors.Is(err, pgx.ErrNoRows), stored == base && err == nil:
 	case err != nil:
 		return false, err
-	default:
-		moved := stored != prior || !sameMoment(movedAt, priorMovedAt)
+	case storedBranch == branch && (stored != prior || !sameMoment(movedAt, priorMovedAt)):
 		owedSince := owed && !priorOwed || !sameMoment(owedAt, priorOwedAt)
-		if storedBranch == branch && moved && (base != prior || owedSince) {
+		if base != prior || owners.Unread != "" || owedSince {
 			return false, nil
 		}
+		base = stored
 	}
 	// A refused read keeps the file stored for the same base, but it is no read of the file.
 	_, err := tx.Exec(ctx, `
