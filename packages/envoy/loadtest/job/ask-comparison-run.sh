@@ -306,6 +306,26 @@ prepare_part() {
   restored=$part
 }
 
+sampler='' sampler_session=ask-comparison-waits
+sample_waits() {
+  sql_dispatch -At >"$1" 2>>"$out/stack.log" <<SQL &
+set application_name = '$sampler_session';
+select to_char(clock_timestamp() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+  backend_type, coalesce(state, '-'), coalesce(wait_event_type, '-'), coalesce(wait_event, '-'), count(*)
+  from pg_stat_activity where pid <> pg_backend_pid() group by 2, 3, 4, 5 order by 6 desc \\watch i=1
+SQL
+  sampler=$!
+}
+
+stop_sampling() {
+  while kill -0 "$sampler" 2>/dev/null; do
+    sql_dispatch -At -c "select pg_terminate_backend(pid) from pg_stat_activity where application_name = '$sampler_session'" >/dev/null ||
+      fail 'could not end the sampling of what PostgreSQL waits for'
+    sleep 0.2
+  done
+  wait "$sampler" || true
+}
+
 token_limit() { printf '%s\n' "$((325000 * part_rate / 18))"; }
 
 measure_block() {
@@ -321,14 +341,17 @@ measure_block() {
   mkdir -p -- "$dir"
   start_dispatch_within "$start_seconds" "$settings" "$dir/$name.log"
   say "$part: block $name, $creates questions at $part_rate a minute"
+  sample_waits "$dir/$name.waits"
   stack loadgen ask-comparison block -side "$side" -build "$commit" -pair "$pair" -creates "$creates" -of "$of" -rate "$part_rate" \
     -url "http://127.0.0.1:$(jq -er .ports.dispatch "$LOADTEST_ROOT/stack.json")" -pg-file "$work/pg-url" -token-file "$work/token" \
     -log "$dir/$name.log" -embedder "$embedder" -model-url "http://$model_address" -out "$dir/$name.json" >"$dir/$name.txt" 2>&1 || status=$?
+  stop_sampling
   logged stack stop dispatch
-  gzip -f -- "$dir/$name.log"
+  gzip -f -- "$dir/$name.log" "$dir/$name.waits"
   where=$run_url/$part/$name
   [ "$status" = 0 ] || where=$run_url/$part/failed/$name-$started
   copy "$dir/$name.log.gz" "$where.log.gz"
+  copy "$dir/$name.waits.gz" "$where.waits.gz"
   copy "$dir/$name.txt" "$where.txt"
   if [ "$status" != 0 ]; then
     cat -- "$dir/$name.txt" >&2
