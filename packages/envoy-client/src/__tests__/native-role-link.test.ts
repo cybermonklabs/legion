@@ -10,8 +10,8 @@ import {
   sessionServiceReplyPrefix,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import { MemoryHub } from "../../test/native/memory-nats";
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
+import { MemoryHub } from "../../test/native/memory-nats";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import type { RoleRequest } from "../native/role";
 import { RoleLink } from "../native/role-link";

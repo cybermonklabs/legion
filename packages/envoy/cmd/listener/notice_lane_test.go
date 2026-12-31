@@ -39,12 +39,21 @@ func requireNoticeIdentity(t *testing.T, stored bus.StoredMessage) contracts.Env
 }
 func walkNoticeRole(t *testing.T, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) error {
 	t.Helper()
+	return walkNoticeRoleFor(t, cfg, role, "", now)
+}
+
+func walkNoticeRoleFor(t *testing.T, cfg listenerDeliveryHandlerConfig, role, holder string, now func() time.Time) error {
+	t.Helper()
+	var entry session.SessionEntry
+	if holder != "" {
+		entry = liveRoleActEntry
+	}
 	lane := keptLane{role: role}
 	head, err := readKeptLaneHead(t.Context(), cfg.client, lane)
 	if err != nil {
 		return err
 	}
-	_, err = walkKeptRole(t.Context(), cfg, lane, "", session.SessionEntry{}, head, now, reportsInline)
+	_, err = walkKeptRole(t.Context(), cfg, lane, holder, entry, head, now, reportsInline)
 	return err
 }
 
@@ -465,5 +474,18 @@ func TestAnUnkeptLetterKeepsItsIdentityOffTheNoticeLane(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func retireStreamSubject(t *testing.T, js nats.JetStreamContext, subject string) {
+	t.Helper()
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	config := info.Config
+	config.Subjects = slices.DeleteFunc(slices.Clone(config.Subjects), func(kept string) bool { return kept == subject })
+	if _, err := js.UpdateStream(&config); err != nil {
+		t.Fatalf("retire %s: %v", subject, err)
 	}
 }

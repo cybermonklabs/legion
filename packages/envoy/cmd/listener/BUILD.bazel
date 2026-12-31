@@ -88,11 +88,34 @@ _FANOUT_VISIBILITY = [
 ]
 
 # keep
+_KEPT_COPY_CHAINS = [
+    "TestAMessageNearTheSizeLimitArrivesPastOtherCopies",
+    "TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs",
+    "TestTheLastOfManyMessagesUnderOneKeyArrivesInOneDrain",
+]
+
+# keep
+_ROLE_PASS_LIFETIME = [
+    "TestAFailedEarlierReconnectHookDoesNotKeepTheListenerFromHandOvers",
+    "TestAFailedEarlierReconnectHookLetsNoHandOverInOverAnOpenHub",
+    "TestAFinalAnswerAfterAnUnansweredConfirmationIsLogged",
+    "TestAHandOverOverAnOpenHubStoresNothingAndAGuardedHubTakesThemAgain",
+    "TestAHandOverQueuedOnAnOpenHubIsNotServedAfterTheGuardedRecovery",
+    "TestAReconnectClearsTheSubscriptionGaugeUntilTheHandOversOwnHookRuns",
+    "TestAStopDuringAReconnectLeavesNoSubscriptionForHandOvers",
+    "TestAStopAnswersAHandOverThatItsSubscriptionAlreadyHolds",
+    "TestAStopWaitsForAHandOverSubscriptionWhoseInstallationHasNotReturned",
+    "TestAStoppedHandOverSubscriptionIsNotRestoredByARecoveryThatStillRuns",
+    "TestAnUnconfirmedHandOverSubscriptionClearsItsGaugeUntilTheRetryAnswers",
+]
+
+# keep
 _EXPIRY_RUNS = [
     "TestALossAfterANoticeWhoseEndWasNotSavedIsTold",
     "TestALossOfAHandedOutMessageIsToldByTheNextListener",
     "TestALossOfHandedOutMailAndOneOfWaitingMailAreEachToldAt1024",
     "TestALossOfHandedOutMailAndOneOfWaitingMailAreEachToldAt16",
+    "TestAMessageDeletedAtTheFrontReadsAsAnExpiredOne",
     "TestAPossibleLossIsToldAtTheFirstRegistrationAfterAnHourAcrossTwoRestartsAt1024",
     "TestAPossibleLossIsToldAtTheFirstRegistrationAfterAnHourAcrossTwoRestartsAt16",
     "TestASessionThatReadsItsOldMailSlowlyHearsOfNoLossAt1024",
@@ -224,10 +247,13 @@ go_library(
         "role_handover.go",
         "role_holder.go",
         "role_keep.go",
+        "role_keep_forward.go",
         "role_keep_lanes.go",
         "role_keep_sweep.go",
         "role_lane.go",
         "role_lane_refusal.go",
+        "role_pass.go",
+        "role_pass_send.go",
         "role_takeover.go",
         "send_role.go",
         "sender_limit.go",
@@ -237,10 +263,12 @@ go_library(
         "session_copy.go",
         "session_delivery.go",
         "session_filter_fence.go",
+        "session_presence.go",
         "session_relay.go",
         "session_rewrites.go",
         "session_successors.go",
         "shutdown_wait.go",
+        "source_rule.go",
         "start_rule.go",
         "starting_gate.go",
         "stored_copy.go",
@@ -299,6 +327,7 @@ go_library(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/pace",
+        "//packages/envoy/presence",
         "//packages/envoy/roleholder",
         "//packages/envoy/topology",
         "@com_github_gorilla_websocket//:websocket",
@@ -776,6 +805,7 @@ _LISTENER_FIXTURES = glob(
     "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
     "//packages/contracts:fixtures/envoy-native/delivery-mode.json",
+    "//packages/contracts:fixtures/envoy-native/source-session.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
     "//packages/contracts:fixtures/relayed-per-session-form-frames.json",
     "//packages/contracts:fixtures/takeover-host-frames.json",
@@ -1097,6 +1127,7 @@ go_test(
         "lost_reply_relay_test.go",
         "lost_reply_settle_test.go",
         "mail_authorization_test.go",
+        "main_hooks_test.go",
         "main_test.go",
         "marked_log_helpers_test.go",
         "marker_gate_test.go",
@@ -1139,6 +1170,7 @@ go_test(
         "notice_delivery_replay_test.go",
         "notice_lane_test.go",
         "notice_record_test.go",
+        "notice_source_guard_test.go",
         "notice_window_test.go",
         "notice_writer_test.go",
         "observation_barriers_test.go",
@@ -1332,6 +1364,7 @@ go_test(
         "role_handover_pending_test.go",
         "role_holder_stale_episode_test.go",
         "role_holder_unread_test.go",
+        "role_identity_output_test.go",
         "role_keep_claim_test.go",
         "role_keep_end_confirm_test.go",
         "role_keep_for_test.go",
@@ -1357,6 +1390,9 @@ go_test(
         "role_keep_test.go",
         "role_keep_unaccounted_counter_test.go",
         "role_keep_unaccounted_test.go",
+        "role_kept_refused_test.go",
+        "role_kept_repeat_test.go",
+        "role_kept_unread_test.go",
         "role_kv_reach_test.go",
         "role_lane_read_bound_test.go",
         "role_lane_test.go",
@@ -1365,6 +1401,14 @@ go_test(
         "role_late_forward_unread_test.go",
         "role_late_forward_window_test.go",
         "role_live_holder_handoff_test.go",
+        "role_pass_dispatch_test.go",
+        "role_pass_install_test.go",
+        "role_pass_lifetime_test.go",
+        "role_pass_mail_test.go",
+        "role_pass_repeat_test.go",
+        "role_pass_rig_test.go",
+        "role_pass_start_test.go",
+        "role_pass_test.go",
         "role_publish_no_session_test.go",
         "role_publish_stored_late_test.go",
         "role_renewal_set_test.go",
@@ -1397,6 +1441,7 @@ go_test(
         "role_window_unchanged_test.go",
         "roles_from_claims_hooks_test.go",
         "roles_from_claims_test.go",
+        "roll_window_topic_hooks_test.go",
         "roll_window_topic_test.go",
         "self_health_rebuild_read_shutdown_test.go",
         "self_health_replaced_test.go",
@@ -1406,6 +1451,7 @@ go_test(
         "send_request_bound_test.go",
         "send_role_no_source_test.go",
         "send_role_repeat_test.go",
+        "send_route_acceptance_hooks_test.go",
         "send_route_acceptance_test.go",
         "send_state_resume_test.go",
         "send_state_test.go",
@@ -1443,6 +1489,8 @@ go_test(
         "session_ids_query_test.go",
         "session_members_hooks_test.go",
         "session_members_test.go",
+        "session_presence_rig_test.go",
+        "session_presence_test.go",
         "session_read_fault_test.go",
         "session_relay_backoff_test.go",
         "session_relay_lapsed_record_test.go",
@@ -1481,6 +1529,14 @@ go_test(
         "slowbody_test.go",
         "soft_claim_copy_behind_test.go",
         "source_refusal_test.go",
+        "source_rule_destinations_test.go",
+        "source_rule_json_test.go",
+        "source_rule_kept_test.go",
+        "source_rule_routes_test.go",
+        "source_rule_session_test.go",
+        "source_rule_size_test.go",
+        "source_rule_subject_test.go",
+        "source_rule_test.go",
         "spent_proof_given_up_test.go",
         "start_account_limits_test.go",
         "start_broker_reconnect_test.go",
@@ -1539,7 +1595,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1643,6 +1699,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/modelreplay",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natsversion",
@@ -2037,6 +2094,36 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "listener_kept_copy_chains_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_KEPT_COPY_CHAINS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "listener_role_pass_lifetime_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_ROLE_PASS_LIFETIME),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+)
+
+# keep
+go_test_part(
     name = "listener_missing_store_line_test",
     size = "small",
     timeout = "short",
@@ -2131,7 +2218,7 @@ go_test_part(
     name = "listener_expiry_runs_test",
     of = "listener_test",
     args = [
-        "-test.parallel=8",
+        "-test.parallel=4",
         "-test.run",
         anchored(_EXPIRY_RUNS),
     ],

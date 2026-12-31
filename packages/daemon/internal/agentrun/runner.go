@@ -24,7 +24,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -61,6 +60,7 @@ const (
 // message of that prompt is there twice.
 //
 // The socket listens before the program starts, and answers not-open until the conversation is open.
+// Its file stays after Run, and the caller removes it with the directory of the start.
 func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
 	return run(ctx, settings, program, host, daemon, func() (net.Listener, error) {
 		if err := os.Remove(settings.Socket); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -70,6 +70,7 @@ func Run(ctx context.Context, settings Settings, program Program, host Host, dae
 		if err != nil {
 			return nil, fmt.Errorf("listen for the agent: %w", err)
 		}
+		listener.(*net.UnixListener).SetUnlinkOnClose(false)
 		return listener, nil
 	}, time.Now)
 }
@@ -92,11 +93,8 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		return err
 	}
 	defer func() { _ = listener.Close() }()
-	if err := os.Mkdir(settings.Saved, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("make the directory of the saved requests: %w", err)
-	}
-	if err := syncDirectory(filepath.Dir(settings.Saved)); err != nil {
-		return fmt.Errorf("sync the directory above the saved requests: %w", err)
+	if err := makeSaved(settings.Saved); err != nil {
+		return err
 	}
 	r := &runner{
 		settings: settings,

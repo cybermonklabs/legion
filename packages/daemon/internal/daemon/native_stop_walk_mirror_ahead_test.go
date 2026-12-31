@@ -134,6 +134,19 @@ func TestANativeStopWalkJudgesAnIntermediateByTheNewerMirrorAlone(t *testing.T) 
 				t.Fatalf("%s, done here and icebox in the newer mirror, after the backlog of %s stands at %s/%s, stopped by %q with receipt %d; want it left done, no claim, no hold",
 					mid, root, got.Phase, got.Status, got.StoppedBy, receipt(mid))
 			}
+
+			notice := intake.StopReached{Issue: mid, By: "OTHER-1", Seq: 3, BySeq: 9, Cause: record.StopBacklog}
+			if err := queue.applyStopNotice(ctx, 2003, notice); err != nil {
+				t.Fatalf("deliver the notice of %s at 3: %v", mid, err)
+			}
+			id := intake.DispatchEventID(2003)
+			taken, err := intake.Applied(ctx, pool, "dispatch", []string{id})
+			if err != nil {
+				t.Fatalf("read the processing receipt of the notice of %s at 3: %v", mid, err)
+			}
+			if !taken[id] {
+				t.Fatalf("the notice of %s at 3 was left unprocessed; want it settled because the newer mirror shows a parked intermediate", mid)
+			}
 		})
 	}
 }

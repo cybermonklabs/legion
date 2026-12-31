@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: the outside-press sites below are a pointerdown with no release, which user-event has no form for.
+// biome-ignore lint/style/noRestrictedImports: the turn of a wheel and the press that moves no focus below are events user-event has no form for.
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -7,6 +7,7 @@ import { useState } from "react";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
 import { panelOf, pickNamed } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
+import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { type ListMarks, MultiSelect } from "./MultiSelect";
 
 function Host({
@@ -296,8 +297,9 @@ function layOutList(
   height: (option: Element) => number = () => 44
 ): HTMLElement {
   const listbox = screen.getByRole("listbox");
-  const box = listbox.parentElement;
-  const head = screen.getByRole("combobox").parentElement;
+  const box = listbox.closest<HTMLElement>("[data-anchored-panel]");
+  const search = screen.getByRole("combobox");
+  const head = search.parentElement;
   if (box === null || head === null) throw new Error("the list is drawn outside its panel");
   const drawn = () => [...listbox.querySelectorAll('[role="option"]')];
   const tall = (options: readonly Element[]) =>
@@ -319,6 +321,7 @@ function layOutList(
   trigger.getBoundingClientRect = () => new DOMRect(0, 52, 120, 44);
   box.getBoundingClientRect = () => new DOMRect(0, 100, 256, 288);
   head.getBoundingClientRect = () => new DOMRect(1, 101, 254, 61);
+  search.getBoundingClientRect = () => new DOMRect(41, 109, 202, 44);
   const foot = clearFoot();
   if (foot !== null) layOutFoot(foot, box);
   for (const option of drawn()) {
@@ -336,6 +339,11 @@ function activeName(search: HTMLElement): string {
   return option?.textContent?.replace("✓", "") ?? "no option";
 }
 
+const PAGES = [
+  ["another page", undefined],
+  ["the new issue page", NoTooltips],
+] as const;
+
 const STATUSES = [
   "Triage",
   "Backlog",
@@ -347,73 +355,77 @@ const STATUSES = [
   "Retro",
 ];
 
-test("ArrowDown and ArrowUp scroll the list the least that shows the option they mark active whole below its text box, and scroll nothing else", async () => {
-  const user = userEvent.setup();
-  const view = render(<SingleHost initial="Triage" options={STATUSES} />);
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
-  try {
-    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
-    await user.click(trigger);
-    const box = layOutList(trigger);
-    const search = screen.getByRole("combobox", { name: "Search epics" });
-    expect(activeName(search)).toBe("Triage");
-    const walked: [string, number][] = [];
-    const down = Array<string>(7).fill("ArrowDown");
-    for (const key of [...down, "ArrowUp", "ArrowDown", "ArrowDown", "ArrowUp"]) {
-      await user.keyboard(`{${key}}`);
-      walked.push([activeName(search), box.scrollTop]);
+for (const [page, wrapper] of PAGES) {
+  test(`ArrowDown and ArrowUp scroll the list on ${page} the least that shows the option they mark active whole below its text box, and scroll nothing else`, async () => {
+    const user = userEvent.setup();
+    const view = render(<SingleHost initial="Triage" options={STATUSES} />, { wrapper });
+    const scrolls = spyOn(Element.prototype, "scrollIntoView");
+    try {
+      const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+      await user.click(trigger);
+      const box = layOutList(trigger);
+      const search = screen.getByRole("combobox", { name: "Search epics" });
+      expect(activeName(search)).toBe("Triage");
+      const walked: [string, number][] = [];
+      const down = Array<string>(7).fill("ArrowDown");
+      for (const key of [...down, "ArrowUp", "ArrowDown", "ArrowDown", "ArrowUp"]) {
+        await user.keyboard(`{${key}}`);
+        walked.push([activeName(search), box.scrollTop]);
+      }
+      expect(walked).toEqual([
+        ["Backlog", 0],
+        ["Todo", 0],
+        ["In progress", 0],
+        ["Blocked", 0],
+        ["Testing", 39],
+        ["Needs review", 83],
+        ["Retro", 127],
+        ["Needs review", 127],
+        ["Retro", 127],
+        ["Triage", 0],
+        ["Retro", 127],
+      ]);
+      expect(scrolls).not.toHaveBeenCalled();
+    } finally {
+      scrolls.mockRestore();
+      view.unmount();
     }
-    expect(walked).toEqual([
-      ["Backlog", 0],
-      ["Todo", 0],
-      ["In progress", 0],
-      ["Blocked", 0],
-      ["Testing", 39],
-      ["Needs review", 83],
-      ["Retro", 127],
-      ["Needs review", 127],
-      ["Retro", 127],
-      ["Triage", 0],
-      ["Retro", 127],
-    ]);
-    expect(scrolls).not.toHaveBeenCalled();
-  } finally {
-    scrolls.mockRestore();
-    view.unmount();
-  }
-});
+  });
+}
 
-test("the arrows scroll a multi-select's list the least that shows the option they mark active whole above its Clear foot", async () => {
-  const user = userEvent.setup();
-  const labels = ["api", "docs", "frontend", "infra", "mobile", "ops", "qa", "web"];
-  const view = render(<Host options={labels} />);
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
-  try {
-    const trigger = screen.getByRole("button", { name: "Labels" });
-    await user.click(trigger);
-    await user.click(screen.getByRole("option", { name: "api" }));
-    const box = layOutList(trigger);
-    const search = screen.getByRole("combobox", { name: "Search labels" });
-    expect(search).toHaveFocus();
-    const walked: [string, number][] = [];
-    for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp", "ArrowUp", "ArrowUp"]) {
-      await user.keyboard(`{${key}}`);
-      walked.push([activeName(search), box.scrollTop]);
+for (const [page, wrapper] of PAGES) {
+  test(`the arrows scroll a multi-select's list on ${page} the least that shows the option they mark active whole above its Clear foot`, async () => {
+    const user = userEvent.setup();
+    const labels = ["api", "docs", "frontend", "infra", "mobile", "ops", "qa", "web"];
+    const view = render(<Host options={labels} />, { wrapper });
+    const scrolls = spyOn(Element.prototype, "scrollIntoView");
+    try {
+      const trigger = screen.getByRole("button", { name: "Labels" });
+      await user.click(trigger);
+      await user.click(screen.getByRole("option", { name: "api" }));
+      const box = layOutList(trigger);
+      const search = screen.getByRole("combobox", { name: "Search labels" });
+      expect(search).toHaveFocus();
+      const walked: [string, number][] = [];
+      for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp", "ArrowUp", "ArrowUp"]) {
+        await user.keyboard(`{${key}}`);
+        walked.push([activeName(search), box.scrollTop]);
+      }
+      expect(walked).toEqual([
+        ["docs", 0],
+        ["frontend", 0],
+        ["infra", 12],
+        ["frontend", 12],
+        ["docs", 12],
+        ["api", 0],
+      ]);
+      expect(scrolls).not.toHaveBeenCalled();
+    } finally {
+      scrolls.mockRestore();
+      view.unmount();
     }
-    expect(walked).toEqual([
-      ["docs", 0],
-      ["frontend", 0],
-      ["infra", 12],
-      ["frontend", 12],
-      ["docs", 12],
-      ["api", 0],
-    ]);
-    expect(scrolls).not.toHaveBeenCalled();
-  } finally {
-    scrolls.mockRestore();
-    view.unmount();
-  }
-});
+  });
+}
 
 function layOutListsAsOpened(
   trigger: HTMLElement,
@@ -443,47 +455,49 @@ function layOutListsAsOpened(
   return { box: () => box, restore: () => spy.mockRestore() };
 }
 
-test("a single pick opens with its picked option shown whole below its text box, however it opens, and scrolls nothing else", async () => {
-  const user = userEvent.setup();
-  const view = render(<SingleHost initial="Testing" options={STATUSES} />);
-  const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
-  const lists = layOutListsAsOpened(trigger);
-  const scrolls = spyOn(Element.prototype, "scrollIntoView");
-  try {
-    const opened: [string, string, number | undefined][] = [];
-    const shown = (way: string) =>
-      opened.push([
-        way,
-        activeName(screen.getByRole("combobox", { name: "Search epics" })),
-        lists.box()?.scrollTop,
+for (const [page, wrapper] of PAGES) {
+  test(`a single pick opens on ${page} with its picked option shown whole below its text box, however it opens, and scrolls nothing else`, async () => {
+    const user = userEvent.setup();
+    const view = render(<SingleHost initial="Testing" options={STATUSES} />, { wrapper });
+    const trigger = screen.getByRole("button", { name: pickNamed("Epic") });
+    const lists = layOutListsAsOpened(trigger);
+    const scrolls = spyOn(Element.prototype, "scrollIntoView");
+    try {
+      const opened: [string, string, number | undefined][] = [];
+      const shown = (way: string) =>
+        opened.push([
+          way,
+          activeName(screen.getByRole("combobox", { name: "Search epics" })),
+          lists.box()?.scrollTop,
+        ]);
+      const opens: Readonly<Record<string, () => Promise<void>>> = {
+        "a click": () => user.click(trigger),
+        ArrowDown: () => user.keyboard("{ArrowDown}"),
+        Enter: () => user.keyboard("{Enter}"),
+      };
+      for (const [way, open] of Object.entries(opens)) {
+        await open();
+        shown(way);
+        await user.keyboard("{Escape}");
+      }
+      await user.click(trigger);
+      await user.keyboard("test{Enter}");
+      await user.click(trigger);
+      shown("a click after a search");
+      expect(opened).toEqual([
+        ["a click", "Testing", 39],
+        ["ArrowDown", "Testing", 39],
+        ["Enter", "Testing", 39],
+        ["a click after a search", "Testing", 39],
       ]);
-    const opens: Readonly<Record<string, () => Promise<void>>> = {
-      "a click": () => user.click(trigger),
-      ArrowDown: () => user.keyboard("{ArrowDown}"),
-      Enter: () => user.keyboard("{Enter}"),
-    };
-    for (const [way, open] of Object.entries(opens)) {
-      await open();
-      shown(way);
-      await user.keyboard("{Escape}");
+      expect(scrolls).not.toHaveBeenCalled();
+    } finally {
+      scrolls.mockRestore();
+      lists.restore();
+      view.unmount();
     }
-    await user.click(trigger);
-    await user.keyboard("test{Enter}");
-    await user.click(trigger);
-    shown("a click after a search");
-    expect(opened).toEqual([
-      ["a click", "Testing", 39],
-      ["ArrowDown", "Testing", 39],
-      ["Enter", "Testing", 39],
-      ["a click after a search", "Testing", 39],
-    ]);
-    expect(scrolls).not.toHaveBeenCalled();
-  } finally {
-    scrolls.mockRestore();
-    lists.restore();
-    view.unmount();
-  }
-});
+  });
+}
 
 test("a single pick keeps the option it opened on shown whole as its options and its box change, until the reader moves on in the list", async () => {
   const user = userEvent.setup();
@@ -802,11 +816,9 @@ test("an outside pointer press closes the popover", async () => {
   try {
     await user.click(screen.getByRole("button", { name: "Labels" }));
     expect(screen.getByRole("listbox")).toBeTruthy();
-    // popover's pointerdown listener is deliberately tested without.
-    fireEvent.pointerDown(screen.getByRole("option", { name: "docs" }));
+    await user.click(screen.getByRole("option", { name: "docs" }));
     expect(screen.getByRole("listbox")).toBeTruthy();
-    // The same press, landing outside: user-event has no press-only form for it either.
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
+    await user.click(screen.getByRole("button", { name: "Elsewhere" }));
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -998,8 +1010,7 @@ test("Escape, Tab and an outside press close a single pick with nothing picked a
     }
 
     await user.click(trigger);
-    // A press with no release, as the multi-select's outside press above is.
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
+    await user.click(document.body);
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
 
     expect(screen.getByTestId("handed").textContent).toBe("");
@@ -1569,8 +1580,7 @@ test("every close tells the host what closed the list: a pick, Escape, Tab, a pr
     await user.click(trigger);
     await user.tab();
     await user.click(trigger);
-    // A press with no release, as the outside presses above are.
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
+    await user.click(document.body);
     await user.click(trigger);
     await user.click(trigger);
     expect(screen.getByTestId("closings").textContent).toBe("pick,escape,tab,press,trigger");
@@ -1904,4 +1914,37 @@ test("a single pick tells its host where a focus arriving on its trigger came fr
   } finally {
     view.unmount();
   }
+});
+
+test("on the new issue page an open list stands on that page's ground, and its ticks keep the app's colours", async () => {
+  const user = userEvent.setup();
+  const seen: Record<string, (string | null | undefined)[]> = {};
+  for (const page of ["the issue page", "another page"]) {
+    const view = render(
+      page === "the issue page" ? (
+        <NoTooltips>
+          <Host options={["Bug", "Docs"]} />
+        </NoTooltips>
+      ) : (
+        <Host options={["Bug", "Docs"]} />
+      )
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: /^Labels/ }));
+      const list = screen.getByRole("listbox");
+      const panel = list.closest("[data-anchored-panel]");
+      seen[page] = [
+        panel?.getAttribute("data-palette"),
+        list.closest("[data-palette]") === panel ? "the panel alone" : "none",
+        String(panel?.querySelector("[data-palette]")),
+        [...(panel?.children ?? [])].includes(list) ? "in the panel itself" : "in a box of its own",
+      ];
+    } finally {
+      view.unmount();
+    }
+  }
+  expect(seen).toEqual({
+    "another page": [null, "none", "null", "in the panel itself"],
+    "the issue page": ["page", "the panel alone", "null", "in the panel itself"],
+  });
 });
