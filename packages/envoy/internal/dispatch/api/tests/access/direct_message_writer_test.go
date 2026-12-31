@@ -128,6 +128,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	asking := agent(askingAgent, apitest.SightOutsider, apitest.SightSeen)
 	// Dispatch sends no broadcast to an agent that its sender may not see. This one stands for a broadcast from before the project was private.
 	askedCopy := post(asking, apitest.SightHiddenSession, "Who is done?", "")
+	answer(hidden, askedCopy, "I am.")
 	var askedOfAll string
 	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `with sent as (
 			insert into broadcasts (id, author, body, delivery, created_at)
@@ -135,7 +136,6 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 		update messages set broadcast_id = (select id from sent) where id = $1 returning broadcast_id::text`, askedCopy).Scan(&askedOfAll); err != nil {
 		t.Fatalf("make the message a copy of a broadcast: %v", err)
 	}
-	answer(hidden, askedCopy, "I am.")
 	readBroadcasts := func(when string, holds bool) {
 		t.Helper()
 		for _, reader := range []messageCaller{asking, member} {
