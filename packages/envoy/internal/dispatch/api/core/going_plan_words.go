@@ -269,54 +269,59 @@ func goingNamesSplit(names []string) (issues, projects []string) {
 	return issues, projects
 }
 
-func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []string, before ...model.Viewer) (seen, mentioned []string, err error) {
+func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []string, before ...model.Viewer) (seen, mentioned, lost []string, err error) {
 	if len(names) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	issues, projects := goingNamesSplit(names)
 	after, err := s.ViewerOf(ctx, reader)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	visible := make(map[string]bool, len(names))
+	visible, stands := make(map[string]bool, len(names)), make(map[string]bool, len(names))
 	for _, viewer := range append(slices.Clone(before), after) {
-		rows, err := s.Deps.Store.Pool.Query(ctx, `select k.key, not `+access.IssueKeyHiddenClause("k.key", "$3")+` from unnest($1::text[]) as k(key)
-		union all select p.key, `+access.ProjectClause("p.key", "$3")+` from projects p where p.key = any($2::text[])`,
+		rows, err := s.Deps.Store.Pool.Query(ctx, `select k.key, not `+access.IssueKeyHiddenClause("k.key", "$3")+`,
+			exists (select 1 from issues i where i.key = k.key) from unnest($1::text[]) as k(key)
+		union all select p.key, `+access.ProjectClause("p.key", "$3")+`, true from projects p where p.key = any($2::text[])`,
 			issues, projects, access.VisibilityArgument(viewer))
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		var name string
-		var sees bool
-		if _, err := pgx.ForEachRow(rows, []any{&name, &sees}, func() error {
-			visible[name] = visible[name] || sees
+		var sees, held bool
+		if _, err := pgx.ForEachRow(rows, []any{&name, &sees, &held}, func() error {
+			visible[name], stands[name] = visible[name] || sees, stands[name] || held
 			return nil
 		}); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	for name, sees := range visible {
-		if sees {
+		switch {
+		case sees && stands[name]:
 			seen = append(seen, name)
-		} else {
+		case stands[name]:
+			mentioned, lost = append(mentioned, name), append(lost, name)
+		default:
 			mentioned = append(mentioned, name)
 		}
 	}
 	slices.Sort(seen)
 	slices.Sort(mentioned)
-	return seen, mentioned, nil
+	slices.Sort(lost)
+	return seen, mentioned, lost, nil
 }
 
 func (s *Server) readNames(ctx context.Context, reader model.Actor, before model.Viewer, path string, query url.Values, answer []byte) (read, mentioned []string, err error) {
 	answered, returned, addressed := goingNamesIn(goingAnswerWords(answer)), goingIdentityNames(path, answer), goingNamesIn(path)
-	seen, unseen, err := s.namesSeen(ctx, reader, slices.Concat(goingNamesIn(query.Encode()), answered, returned, addressed), before)
+	seen, unseen, lost, err := s.namesSeen(ctx, reader, slices.Concat(goingNamesIn(query.Encode()), answered, returned, addressed), before)
 	if err != nil {
 		return nil, nil, err
 	}
 	held := func(name string) bool {
 		_, sees := slices.BinarySearch(seen, name)
-		_, lost := slices.BinarySearch(unseen, name)
-		return sees || lost
+		_, gone := slices.BinarySearch(lost, name)
+		return sees || gone
 	}
 	read = slices.Concat(seen, slices.DeleteFunc(slices.Concat(returned, addressed), func(name string) bool { return !held(name) }))
 	mentioned = slices.DeleteFunc(unseen, func(name string) bool {
