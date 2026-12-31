@@ -802,7 +802,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		case listenerwire.DispatchOutcomeUnknown:
 			wake()
-			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, target.refusal(d.sessions, targetSession, hold))
+			refusal := target.refusal(d.sessions, targetSession, hold)
+			if target.unseen != nil {
+				refusal.State = session.Unresponsive
+			}
+			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, refusal)
 			return
 		case listenerwire.DispatchOutcomeRefused:
 			wake()
@@ -1496,7 +1500,15 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
 		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
-		for _, entry := range entries {
+		reread := false
+		for i := 0; i < len(entries); i++ {
+			if query.Limit == 0 && i == 2 && !reread {
+				reread = true
+				if later, err := list(include...); err == nil && len(later) > 2 {
+					entries = later
+				}
+			}
+			entry := entries[i]
 			if !strings.Contains(entry.Dir, query.Dir) || !strings.Contains(entry.Title, query.Title) {
 				continue
 			}
@@ -1506,6 +1518,9 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 				return
 			}
 			if hidden {
+				if query.Limit > 0 {
+					matched++
+				}
 				continue
 			}
 			shown, err := scope.showsConfirmed(ctx, sessions, entry.SessionID, entry.SessionEntry)
