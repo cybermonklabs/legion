@@ -3,12 +3,12 @@
 # must fail: TestWithoutABrokerOnlyOldNotesGo
 --- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
 +++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
-@@ -87,7 +87,7 @@
- // answers whether the request was full, since more can wait then.
- func (s *sender) send(ctx context.Context) (full bool, err error) {
+@@ -89,7 +89,7 @@
  	if s.broker == nil {
--		if _, err := s.pool.Exec(ctx, `delete from access_losses where recorded_at < $1`, s.clock.Now().Add(-unsentKept)); err != nil {
-+		if _, err := s.pool.Exec(ctx, `delete from access_losses where recorded_at < $1`, s.clock.Now()); err != nil {
+ 		deleting, end := s.clock.WithTimeout(ctx, statementTimeout)
+ 		defer end()
+-		if _, err := s.pool.Exec(deleting, `delete from access_losses where recorded_at < $1`, s.clock.Now().Add(-unsentKept)); err != nil {
++		if _, err := s.pool.Exec(deleting, `delete from access_losses where recorded_at < $1`, s.clock.Now()); err != nil {
  			return false, fmt.Errorf("delete the old notes of lost access: %w", err)
  		}
  	}

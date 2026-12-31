@@ -17,14 +17,15 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// OldestMetric is the gauge of the age, in whole seconds, of the oldest note that the last read of the
-// notes found and that the broker has not said yes to since; 0 where there is none. A process that runs
-// the sender serves it.
-const OldestMetric = "dispatch_access_loss_oldest_seconds"
+// OldestMetric is the gauge of the age, in whole seconds, of the oldest note that the broker has not said
+// yes to, and of the last good read of the notes where that found none. So it also rises while the notes
+// cannot be read. A process that runs the sender serves it from its start.
+const OldestMetric = "envoy_dispatch_access_loss_oldest_seconds"
 
 const (
 	lookEvery        = time.Second
 	failureLineEvery = time.Minute
+	statementTimeout = 5 * time.Second
 	// unsentKept outlasts every token, so an older note has nothing left to end.
 	unsentKept = 24 * time.Hour
 )
@@ -36,10 +37,11 @@ type Broker interface {
 }
 
 type sender struct {
-	pool        *store.Pool
-	broker      Broker
-	clock       clock.Clock
-	oldest      atomic.Pointer[time.Time]
+	pool   *store.Pool
+	broker Broker
+	clock  clock.Clock
+	// since is when the oldest note was written, or when the notes were last read if none is left.
+	since       atomic.Pointer[time.Time]
 	failureLine time.Time
 }
 
@@ -52,17 +54,15 @@ func Run(ctx context.Context, pool *store.Pool, broker Broker, registry *metrics
 
 func newSender(pool *store.Pool, broker Broker, c clock.Clock, registry *metrics.Registry) *sender {
 	s := &sender{pool: pool, broker: broker, clock: c}
+	started := c.Now()
+	s.since.Store(&started)
 	registry.NewGaugeFunc(OldestMetric,
-		"The age of the oldest note of lost access that the secrets broker has not said yes to, 0 where there is none.", s.oldestSeconds)
+		"The age of the oldest note of lost access that the secrets broker has not said yes to, or where there is none the time since the notes were last read.", s.oldestSeconds)
 	return s
 }
 
 func (s *sender) oldestSeconds() int64 {
-	oldest := s.oldest.Load()
-	if oldest == nil {
-		return 0
-	}
-	return int64(max(s.clock.Now().Sub(*oldest), 0) / time.Second)
+	return int64(max(s.clock.Now().Sub(*s.since.Load()), 0) / time.Second)
 }
 
 func (s *sender) run(ctx context.Context) {
@@ -87,25 +87,22 @@ func (s *sender) run(ctx context.Context) {
 // answers whether the request was full, since more can wait then.
 func (s *sender) send(ctx context.Context) (full bool, err error) {
 	if s.broker == nil {
-		if _, err := s.pool.Exec(ctx, `delete from access_losses where recorded_at < $1`, s.clock.Now().Add(-unsentKept)); err != nil {
+		deleting, end := s.clock.WithTimeout(ctx, statementTimeout)
+		defer end()
+		if _, err := s.pool.Exec(deleting, `delete from access_losses where recorded_at < $1`, s.clock.Now().Add(-unsentKept)); err != nil {
 			return false, fmt.Errorf("delete the old notes of lost access: %w", err)
 		}
 	}
-	rows, err := s.pool.Query(ctx, `
-		select id::text, person, project, limited, recorded_at from access_losses order by recorded_at, id limit $1
-	`, cipherwire.MaxAccessLosses)
-	if err != nil {
-		return false, fmt.Errorf("read the notes of lost access: %w", err)
-	}
-	losses, err := pgx.CollectRows(rows, pgx.RowToStructByPos[cipherwire.AccessLoss])
+	readAt := s.clock.Now()
+	losses, err := s.read(ctx)
 	if err != nil {
 		return false, fmt.Errorf("read the notes of lost access: %w", err)
 	}
 	if len(losses) == 0 {
-		s.oldest.Store(nil)
+		s.since.Store(&readAt)
 		return false, nil
 	}
-	s.oldest.Store(&losses[0].RecordedAt)
+	s.since.Store(&losses[0].RecordedAt)
 	if s.broker == nil {
 		return false, nil
 	}
@@ -116,9 +113,23 @@ func (s *sender) send(ctx context.Context) (full bool, err error) {
 	for i, loss := range losses {
 		sent[i] = loss.ID
 	}
-	if _, err := s.pool.Exec(ctx, `delete from access_losses where id = any($1::uuid[])`, sent); err != nil {
+	deleting, end := s.clock.WithTimeout(ctx, statementTimeout)
+	defer end()
+	if _, err := s.pool.Exec(deleting, `delete from access_losses where id = any($1::uuid[])`, sent); err != nil {
 		return false, fmt.Errorf("delete the notes that the secrets broker said yes to: %w", err)
 	}
-	s.oldest.Store(nil)
+	s.since.Store(&readAt)
 	return len(losses) == cipherwire.MaxAccessLosses, nil
+}
+
+func (s *sender) read(ctx context.Context) ([]cipherwire.AccessLoss, error) {
+	reading, end := s.clock.WithTimeout(ctx, statementTimeout)
+	defer end()
+	rows, err := s.pool.Query(reading, `
+		select id::text, person, project, limited, recorded_at from access_losses order by recorded_at, id limit $1
+	`, cipherwire.MaxAccessLosses)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[cipherwire.AccessLoss])
 }

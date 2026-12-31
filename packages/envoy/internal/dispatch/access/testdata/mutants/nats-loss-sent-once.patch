@@ -3,7 +3,7 @@
 # must fail: TestEachLossIsSentUntilItsYes
 --- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
 +++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
-@@ -109,9 +109,7 @@
+@@ -106,9 +106,7 @@
  	if s.broker == nil {
  		return false, nil
  	}

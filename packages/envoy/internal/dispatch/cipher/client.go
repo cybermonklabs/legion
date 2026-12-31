@@ -25,6 +25,10 @@ import (
 
 const CallTimeout = 5 * time.Second
 
+// LossesTimeout is TellLosses's own limit. The broker can wait for a lock before it ends anything, and a
+// request that is cut off starts from the beginning.
+const LossesTimeout = 20 * time.Second
+
 type Client struct {
 	URL      string
 	Account  *ciphertoken.AccountToken
@@ -215,7 +219,8 @@ func (c *Client) TellLosses(ctx context.Context, losses cipherwire.AccessLosses)
 	if err != nil {
 		return fmt.Errorf("agent-secrets: encode the losses: %w", err)
 	}
-	answer, err := c.do(ctx, http.MethodPost, "/v1/access-losses", body)
+	patient := &Client{URL: c.URL, Account: c.Account, HTTP: &http.Client{Transport: c.HTTP.Transport, Timeout: LossesTimeout}}
+	answer, err := patient.do(ctx, http.MethodPost, "/v1/access-losses", body)
 	if err == nil && len(answer) > 0 {
 		return errors.New("agent-secrets: POST /v1/access-losses was answered with a body, want 204 with none")
 	}

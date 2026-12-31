@@ -3,15 +3,17 @@
 # must fail: TestEachLossIsSentUntilItsYes
 --- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
 +++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
-@@ -114,9 +114,9 @@
+@@ -111,11 +111,11 @@
  	}
  	sent := make([]string, len(losses))
  	for i, loss := range losses {
 -		sent[i] = loss.ID
 +		sent[i] = loss.Person
  	}
--	if _, err := s.pool.Exec(ctx, `delete from access_losses where id = any($1::uuid[])`, sent); err != nil {
-+	if _, err := s.pool.Exec(ctx, `delete from access_losses where person = any($1::text[])`, sent); err != nil {
+ 	deleting, end := s.clock.WithTimeout(ctx, statementTimeout)
+ 	defer end()
+-	if _, err := s.pool.Exec(deleting, `delete from access_losses where id = any($1::uuid[])`, sent); err != nil {
++	if _, err := s.pool.Exec(deleting, `delete from access_losses where person = any($1::text[])`, sent); err != nil {
  		return false, fmt.Errorf("delete the notes that the secrets broker said yes to: %w", err)
  	}
- 	s.oldest.Store(nil)
+ 	s.since.Store(&readAt)

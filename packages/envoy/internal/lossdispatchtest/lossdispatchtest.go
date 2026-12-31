@@ -175,6 +175,18 @@ func (d *Dispatch) SendTo(baseURL, tokenFile string) {
 // broker took just before can come again.
 func (d *Dispatch) StopSending() { d.stopSending() }
 
+// AwaitTold waits until the broker has said yes to each note so far.
+func (d *Dispatch) AwaitTold(t testing.TB) {
+	t.Helper()
+	testwait.Until(t, "the broker's yes to each note", func() (int, bool) {
+		var left int
+		if err := d.database.Pool.QueryRow(t.Context(), `select count(*) from access_losses`).Scan(&left); err != nil {
+			t.Fatalf("count the notes: %v", err)
+		}
+		return left, left == 0
+	})
+}
+
 // AddPeople makes each person a full member who has signed in.
 func (d *Dispatch) AddPeople(t testing.TB, people ...string) {
 	t.Helper()

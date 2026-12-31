@@ -75,9 +75,7 @@ func (r *rig) broker() *cipher.Client {
 	if err := os.WriteFile(token, []byte("account-token"), 0o600); err != nil {
 		r.Fatalf("write the token file: %v", err)
 	}
-	client := cipher.New(server.URL, token)
-	client.HTTP.Timeout = 0
-	return client
+	return cipher.New(server.URL, token)
 }
 
 func (r *rig) run(broker Broker) {
@@ -135,7 +133,21 @@ func (r *rig) answered(status int) {
 
 func (r *rig) idle() {
 	r.Helper()
-	r.clock.AwaitArmed(r, "the sender's wait for its next look", 1)
+	r.clock.AwaitArmedAt(r, "the sender's wait for its next look", r.clock.Now().Add(lookEvery))
+}
+
+func (r *rig) hold(statement string) (release func()) {
+	r.Helper()
+	tx, err := r.database.Pool.Begin(context.Background())
+	if err != nil {
+		r.Fatalf("begin: %v", err)
+	}
+	release = func() { _ = tx.Rollback(context.Background()) }
+	r.Cleanup(release)
+	if _, err := tx.Exec(context.Background(), statement); err != nil {
+		r.Fatalf("%s: %v", statement, err)
+	}
+	return release
 }
 
 func (r *rig) wantOldest(when string, seconds int) {
@@ -155,6 +167,45 @@ func (r *rig) failureLines() (ages []int64) {
 		})
 	}
 	return ages
+}
+
+//nolint:paralleltest // logtest.SetDefault replaces the process's logger.
+func TestTheGaugeRisesWhileTheNotesCannotBeRead(t *testing.T) {
+	r := newRig(t)
+	release := r.hold(`lock table access_losses`)
+	r.run(r.broker())
+	for read := range 10 {
+		r.clock.AwaitArmedAt(r, "the end of a read that hangs", r.clock.Now().Add(statementTimeout))
+		if read == 0 {
+			r.wantOldest("at the start", 0)
+		}
+		r.clock.Advance(statementTimeout)
+		r.idle()
+		r.clock.Advance(lookEvery)
+	}
+	r.wantOldest("after a minute without a good read", 60)
+	release()
+	r.idle()
+	r.wantOldest("after the next good read", 0)
+}
+
+//nolint:paralleltest // logtest.SetDefault replaces the process's logger.
+func TestADeleteThatHangsIsGivenUp(t *testing.T) {
+	r := newRig(t)
+	note := r.note(start)
+	r.run(r.broker())
+	r.wantAsked("the request", note)
+	release := r.hold(`select from access_losses for update`)
+	r.answer <- http.StatusNoContent
+	r.clock.AwaitArmedAt(r, "the end of a delete that hangs", start.Add(statementTimeout))
+	r.clock.Advance(statementTimeout)
+	r.idle()
+	r.wantOldest("after a delete that hung", 5)
+	release()
+	r.clock.Advance(lookEvery)
+	r.wantAsked("the request after the delete that hung", note)
+	r.answered(http.StatusNoContent)
+	r.wantKept("after the next delete")
 }
 
 //nolint:paralleltest // logtest.SetDefault replaces the process's logger.
