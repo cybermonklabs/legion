@@ -453,9 +453,9 @@ test("a write survives a reload and resumes once, PUT included, and an old one c
     const tab = keptTab();
     const send = spyOn(api, "send").mockResolvedValue({ key: "CORE-1" } as never);
     const put: WriteRequest = {
-      body: { until: "2026-11-01T00:00:00Z" },
+      body: { restricted: true },
       method: "PUT",
-      path: "/api/v1/asks/ask-1/snooze",
+      path: "/api/v2/projects/CORE/access",
     };
     const before = new Writes(signedIn(), tab.page(), memoryFiles());
     try {
@@ -465,7 +465,7 @@ test("a write survives a reload and resumes once, PUT included, and an old one c
         .run({
           detail: null,
           kind: plainWrite,
-          label: "Ask snoozed",
+          label: "CORE restricted to its members",
           method: "PUT",
           presentation: "indicator",
           write: attemptOf(put, hang),
