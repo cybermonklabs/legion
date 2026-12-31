@@ -1418,9 +1418,9 @@ The listener reports three kinds of wake on `notifications.legion.wake`: `role_m
 role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
 topic a gone session follows, naming the session and the subject. A shared listener reports a
-followed-topic wake at most once for a session and a subject in each five minutes, and an edge
-listener or a listener of an earlier release reports none. The listener also publishes
-`listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
+followed-topic wake once for a session and a subject in each five minutes, and once more each time
+the session has run and stopped again within them. An edge listener reports none. The listener also
+publishes `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
 controller through the listener's HTTP API, not over NATS.
 
 The listener stores each wake of a known project a second time, on that project's own wake
