@@ -1095,6 +1095,14 @@ func soleIssueNotificationError(err error) error {
 		case interface{ Unwrap() []error }:
 			children := cause.Unwrap()
 			if len(children) != 1 {
+				var notStored *DispatchEventNotStoredError
+				if errors.As(err, &notStored) {
+					return notStored
+				}
+				var unconfirmed *DispatchEventUnconfirmedError
+				if errors.As(err, &unconfirmed) {
+					return unconfirmed
+				}
 				return nil
 			}
 			err = children[0]
