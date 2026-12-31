@@ -104,7 +104,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 			left join landing l on l.number = f.number and l.head = h.head_sha
 			where f.repo = $1 and (
 				f.github_readiness_invalidated_at >= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
-				or (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = f.repo)
+				or false and (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = f.repo)
 					>= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
 				or f.github_readiness_fence->>'retry' = 'true'
 				or l.number is not null and h.base_ref = w.default_branch and (
