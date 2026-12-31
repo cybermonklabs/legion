@@ -256,22 +256,18 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 	if err != nil {
 		return err
 	}
-	if holder.Holder != l.session || holder.ClientInstanceID != own.Instance {
+	if holder.ClientInstanceID == own.Instance && holder.Holder != own.Session && holder.Holder != l.session {
+		// The program ended between the listener's answer to an earlier conversation and its own note.
+		if err := l.change(func(a *asked) { a.Session = holder.Holder }); err != nil {
+			return err
+		}
+		own.Session = holder.Holder
+	}
+	if l.before(own) != "" || holder.Holder != l.session || holder.ClientInstanceID != own.Instance {
 		if l.wanting.IsZero() {
 			l.wanting = time.Now()
 		}
-		request := listenerwire.RoleSetRequest{Role: role, ClientInstanceID: own.Instance, Soft: true}
-		// The messages that wait for the agent's earlier conversation come here when the claim names it. The
-		// listener names no holder whose registration has ended. And the disk can miss one: the program may have
-		// ended between the listener's answer and its own note.
-		previous := own.Session
-		if holder.ClientInstanceID == own.Instance {
-			previous = holder.Holder
-		}
-		if previous != l.session {
-			request.PreviousSessionID = previous
-		}
-		_, err = l.claim(ctx, request)
+		_, err = l.claim(ctx, listenerwire.RoleSetRequest{Role: role, ClientInstanceID: own.Instance, Soft: true, PreviousSessionID: l.before(own)})
 	}
 	if err == nil {
 		l.wanting = time.Time{}
@@ -295,6 +291,15 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 		return err
 	}
 	return l.lose(func(a *asked) { a.Lost = a.News[len(a.News)-1].ID }, news+" It comes back when nobody else has it.")
+}
+
+// before is the agent's earlier conversation until a claim that named it was answered well. The listener hands its
+// messages over to the one that names it, also when it no longer has the role or a registration.
+func (l *link) before(own asked) string {
+	if own.Session == l.session {
+		return ""
+	}
+	return own.Session
 }
 
 // withhold takes the news that the role is lost back while this asks for the role: the role's mail comes with the
