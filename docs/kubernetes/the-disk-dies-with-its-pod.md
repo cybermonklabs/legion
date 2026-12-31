@@ -268,6 +268,11 @@ Oh My Pi's plugin reads its session's jobs every 5 seconds, and sends a report w
 No answer, no turn and no background work holds a round past its bound: a turn, a subagent or a background job that still runs then ends with the pod.
 So a round whose background work outlives the bound runs to the bound, where the answers alone would have ended it earlier.
 An async job that never ends, such as a file watcher, holds every round of its issue to the bound.
+An agent of a role in `acp_roles` is the exception.
+Its running turn, and a job in the pod that it declared a wait for (`dispatch declare-wait --own-job`), hold the round with no time limit.
+For such a job the daemon tells the controller once, at the bound, which roles the pod waits for.
+A declared wait ends at the time that the agent gave, and the turn that follows can declare it again.
+After a turn, the round also waits until the daemon knows if a job is left, but past the bound only while the agent's launcher is connected.
 An Oh My Pi run that was aborted sends no report at its end, so its claim holds the round until its next report or the bound.
 When an Oh My Pi run ends in a session other than the one its claim registered, the plugin logs a warning that it skipped the activity report.
 A Claude Code role has no report before its first `Stop`, so it holds the early end until that `Stop` or the bound.
