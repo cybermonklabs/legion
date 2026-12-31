@@ -660,9 +660,8 @@ func TestAnEditWhoseCatchUpQueryFailsAnswersUnavailable(t *testing.T) {
 		name        string
 		conditional bool
 		ops         func(tree *pmdoc.Node) []model.EditOp
-		fails       int
 	}{
-		{name: "a text edit", fails: 1, ops: func(*pmdoc.Node) []model.EditOp { return replaceOp("Alpha", "Able") }},
+		{name: "a text edit", ops: func(*pmdoc.Node) []model.EditOp { return replaceOp("Alpha", "Able") }},
 		{name: "a table row delete with a precondition", conditional: true, ops: func(tree *pmdoc.Node) []model.EditOp {
 			return []model.EditOp{{Op: "delete_row", Block: tree.Children[0].ID(), Index: []byte("1")}}
 		}},
@@ -694,8 +693,8 @@ func TestAnEditWhoseCatchUpQueryFailsAnswersUnavailable(t *testing.T) {
 			if _, err := service.ApplyOps(joined, artifactID, ops, preloadedAgent, precondition); !errors.Is(err, ErrServiceUnavailable) || !errors.Is(err, timeout) {
 				t.Fatalf("the edit whose catch-up query failed answered %v, want ErrServiceUnavailable (503 DOC_SERVICE_UNAVAILABLE) with the query's own error", err)
 			}
-			if failed := loggedLines(logs.String(), `msg="dispatch: a document room failed"`); len(failed) != row.fails {
-				t.Fatalf("the failed query failed the room %d times, want %d:\n%s", len(failed), row.fails, strings.Join(failed, "\n"))
+			if failed := loggedLines(logs.String(), `msg="dispatch: a document room failed"`); len(failed) != 1 {
+				t.Fatalf("the failed query failed the room %d times, want once:\n%s", len(failed), strings.Join(failed, "\n"))
 			}
 		})
 	}
@@ -1011,6 +1010,48 @@ func refusedPageFlushLossVerdict(t *testing.T, invalidated bool) {
 	}
 	if text := storedMarkdown(t, database, artifactID); text != "Alpha paragraph.\n\nBaker paragraph.\n\nCharlie paragraph.\n" {
 		t.Fatalf("the stored document after the refused flush is %q, want the cold edit intact", text)
+	}
+}
+
+func TestAGuardedRowEditIsCheckedInTheTreeOfItsCopy(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		open bool
+	}{{name: "no page has the document open"}, {name: "a page has the document open", open: true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, _, _, artifactID := newPreloadService(t, preloadedText)
+			if row.open {
+				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+					t.Fatalf("open the document: %v", err)
+				}
+			}
+			loaded, err := loadEdit(context.Background(), service, artifactID)
+			if err != nil {
+				t.Fatalf("prepare the edit before the lock: %v", err)
+			}
+			copied := loaded.Value(preloadedEditKey{}).(*preloadedEdit).read.tree.Node()
+			if copied == nil {
+				t.Fatal("the edit read no tree before the lock")
+			}
+			if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
+				write, err := service.joinLiveWrite(joined, ledgerFrom(joined), artifactID)
+				if err != nil {
+					return err
+				}
+				checked, err := service.prevalidationTree(joined, artifactID)
+				if err != nil {
+					return err
+				}
+				if checked != copied || checked != write.prepared.tree.Node() {
+					t.Error("the row was looked up in another tree than that of the copy that the edit changes")
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("look the row up under the lock: %v", err)
+			}
+		})
 	}
 }
 

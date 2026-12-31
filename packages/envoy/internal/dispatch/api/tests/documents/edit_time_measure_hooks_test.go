@@ -832,6 +832,9 @@ func (m *editTimeMeasure) freshEdit(t *testing.T, cell editCell, shape editShape
 	rig.linkIssues(t)
 	small := rig.uploadWarmUp(t)
 	rig.index(t)
+	if shape.bare {
+		dropStatistics(t, rig.database)
+	}
 	warmUp(t, rig, small)
 	control := m.controls[cell.shape].session(t, rig.database)
 	document := rig.uploadMeasured(t, shape)
