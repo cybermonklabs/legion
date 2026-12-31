@@ -228,6 +228,9 @@ func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, gen
 				continue
 			}
 			if release.ID != listing.ID && !sameReleaseCluster(listing, listingView, release, c.Issue) {
+				if otherReleaseCluster(listing, listingView, release, c.Issue) {
+					continue
+				}
 				started, err := store.IssueStartedAfterTx(ctx, tx, c.Issue, terminalSource, listing.StartedAt)
 				if err != nil {
 					return end, err
@@ -248,10 +251,17 @@ func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, gen
 }
 
 func sameReleaseCluster(listing store.ProjectRelease, listingView api.ProjectReleaseResponse, later store.ProjectRelease, issue string) bool {
-	return listing.Cluster != "" && later.Cluster == listing.Cluster &&
-		slices.ContainsFunc(listingView.Result.Sandboxes, func(pod api.ReleasedSandbox) bool {
-			return pod.Kind == runtime.ProjectSandboxIssue && pod.Issue == issue
-		})
+	return listing.Cluster != "" && later.Cluster == listing.Cluster && readIssueSandbox(listingView, issue)
+}
+
+func otherReleaseCluster(listing store.ProjectRelease, listingView api.ProjectReleaseResponse, later store.ProjectRelease, issue string) bool {
+	return listing.Cluster != "" && later.Cluster != "" && later.Cluster != listing.Cluster && readIssueSandbox(listingView, issue)
+}
+
+func readIssueSandbox(view api.ProjectReleaseResponse, issue string) bool {
+	return slices.ContainsFunc(view.Result.Sandboxes, func(pod api.ReleasedSandbox) bool {
+		return pod.Kind == runtime.ProjectSandboxIssue && pod.Issue == issue
+	})
 }
 
 func releaseStopOf(ended api.ReleasedClaimEnd) store.ReleaseStop {

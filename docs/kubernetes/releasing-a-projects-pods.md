@@ -253,7 +253,7 @@ Move nothing while such a pod stands, and recover it in this order:
    It asks the pod's roles and deletes the pod, and it exits 0 once no pod is left.
    Where a claim left queued ran an issue's task workflow that the daemon had still to import, the import, and with it the issue's task work, waits until it knows that claim's process ended.
    It counts this release's delete of the issue's pod as that end once a boot has ended this release, because each release records the cluster and namespace it ran in (the UID of the cluster's Sandbox CRD and the namespace) and this one ran where the earlier release left the pod.
-   A release in another cluster or namespace, or one an earlier daemon recorded, counts only where no role of the issue started after the earlier release.
+   A release in another cluster or namespace never counts, since the pod it deletes is another Sandbox of the issue; one an earlier daemon recorded, or one after an earlier release that read no pod of the issue, counts only where no role of the issue started after the earlier release.
    Only then restart the daemon on the configuration of the cluster the project moves to.
 
 A release that stopped short, or that a boot ended before it finished, can leave Sandboxes of the project too: list them (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`) before the project moves.
