@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -347,11 +348,11 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 		return err
 	}
 	if pass, err := s.RestoreAndConvert(ctx, "", true, false); err != nil {
-		s.log().Error("dispatch: decisions step restore and conversion; the next tick tries again", "error", err)
+		s.log().Error("dispatch: decisions step restore and conversion; the next tick tries again", "error", logform.Error(err))
 	} else {
 		for _, failure := range pass.Failed {
 			s.log().Error("dispatch: decisions step restore and conversion of an issue; the next tick tries again",
-				"issue", failure.Issue, "error", failure.Err)
+				"issue", failure.Issue, "error", logform.Error(failure.Err))
 		}
 	}
 	return nil
@@ -395,11 +396,11 @@ func (s *DecisionStep) Run(ctx context.Context, interval time.Duration) {
 		s.backfillStatus = "not_run"
 		err := s.Tick(ctx)
 		if err != nil && ctx.Err() == nil {
-			s.log().Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
+			s.log().Warn("dispatch: decisions step tick; the next tick tries again", "error", logform.Error(err))
 		}
 		// kept for one release: decisions-step
 		s.log().Info("dispatch: decisions step finished tick", "tick_started", s.tickStarted,
-			"backfill_status", s.backfillStatus, "succeeded", err == nil, "error", err)
+			"backfill_status", s.backfillStatus, "succeeded", err == nil, "error", logform.Error(err))
 		s.tickStarted = time.Time{}
 	})
 }

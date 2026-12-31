@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
@@ -587,6 +588,7 @@ func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 // lines there too.
 func HandlerOn(route string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) http.Handler {
 	clk = cmp.Or[clock.Clock](clk, clock.Real())
+	logform.Served.Learn(route)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serveLogged(w, r, route, auth.ForwardedAddress, next, clk, logger, shares)
 	})
@@ -1642,7 +1644,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 	attrs = append(attrs,
 		slog.String(fieldMethod, http.MethodGet),
 		slog.String(fieldRoute, route),
-		slog.String(fieldPath, Clip(path)),
+		slog.String(fieldPath, Clip(logform.Path(route, path))),
 		slog.String(fieldCallerKind, kind),
 		slog.String(fieldCaller, Clip(id)),
 		slog.String(fieldHost, Clip(r.Host)),
@@ -1840,7 +1842,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	attrs = append(attrs,
 		slog.String(fieldMethod, Clip(r.Method)),
 		slog.String(fieldRoute, rec.route),
-		slog.String(fieldPath, Clip(r.URL.EscapedPath())),
+		slog.String(fieldPath, Clip(logform.Path(rec.route, r.URL.EscapedPath()))),
 		slog.String(fieldCallerKind, lineKind),
 		slog.String(fieldCaller, Clip(lineID)),
 		slog.String(fieldHost, Clip(r.Host)),

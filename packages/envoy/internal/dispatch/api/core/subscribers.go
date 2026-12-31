@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -412,7 +413,7 @@ func (s *Server) UnsubscribeSession(
 	if len(listed) > 0 {
 		if err := s.unlistUnlessReported(ctx, actor, own, request.ID, sessionID, listed); err != nil {
 			s.Log().WarnContext(ctx, "dispatch: the topics of an unsubscribe request stay in the Envoy listener's record; the request stands",
-				append([]any{"operation", RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID, "topics", listed},
+				append([]any{"operation", RouteName(r.Context()), "session_id", sessionID, "event_id", request.ID, "topics", logform.Texts(listed)},
 					apirefusal.LogFields(err)...)...)
 		}
 	}

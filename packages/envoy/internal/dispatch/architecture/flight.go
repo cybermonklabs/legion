@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -296,3 +297,10 @@ type contentFailure struct {
 func (f *contentFailure) Error() string { return f.err.Error() }
 
 func (f *contentFailure) Unwrap() error { return f.err }
+
+func loggedFailure(err error) string {
+	if refused, held := errors.AsType[*contentFailure](err); held {
+		return "the component notes of tree " + refused.tree + " are refused: " + refused.kind
+	}
+	return logform.Error(err)
+}

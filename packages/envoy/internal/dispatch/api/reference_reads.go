@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -94,7 +95,7 @@ func (s *server) listReferenceReads(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					escaped, _, _ := strings.Cut(read, "?")
-					(&memberPanic{path: escaped, value: recovered, stack: debug.Stack()}).holdIn(&panicked)
+					(&memberPanic{path: logform.Served.Path(escaped), value: recovered, stack: debug.Stack()}).holdIn(&panicked)
 				}
 			}()
 			answers[index] = s.referenceRead(ctx, w, r, read)

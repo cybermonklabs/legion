@@ -72,7 +72,7 @@ func syncAll(ctx context.Context, importer *Importer) {
 			case errors.Is(err, context.Canceled):
 				return
 			default:
-				slog.Warn("dispatch architecture: sync failed", "project", enabled.Project, "repo", enabled.Repo, "error", err)
+				slog.Warn("dispatch architecture: sync failed", "project", enabled.Project, "repo", enabled.Repo, "error", loggedFailure(err))
 			}
 		}
 		log.Info("dispatch architecture: scheduled source", "pass_at", passAt, "project", enabled.Project, "repo", enabled.Repo,

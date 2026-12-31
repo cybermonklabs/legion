@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 )
 
 const (
@@ -103,7 +104,7 @@ func (t *SharedAgentTokens) notePreviousToken(r *http.Request, entry int) {
 		return
 	}
 	slog.Warn("dispatch: request authenticated with a previous shared agent token",
-		"entry", entry, "address", address, "user_agent", userAgent, "path", clipCallerField(r.URL.Path))
+		"entry", entry, "address", address, "user_agent", userAgent, "path", clipCallerField(logform.Served.Path(r.URL.EscapedPath())))
 }
 
 func ForwardedAddress(r *http.Request) string {

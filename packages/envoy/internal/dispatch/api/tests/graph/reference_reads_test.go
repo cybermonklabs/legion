@@ -395,7 +395,7 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 			}
 		} else {
 			member, ok := recovered.(*api.MemberPanicForTest)
-			if !ok || api.MemberPanicPathForTest(member) != "/api/v1/comments/panics" || api.MemberPanicValueForTest(member) != panicked {
+			if !ok || api.MemberPanicPathForTest(member) != "/api/v1/comments/{name}" || api.MemberPanicValueForTest(member) != panicked {
 				t.Fatalf("after %d aborts, the request's goroutine recovered %#v, want the panic of /api/v1/comments/panics", c.aborts, recovered)
 			}
 			message := member.Error()
@@ -497,7 +497,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	if len(members) != 1 {
 		t.Fatalf("member lines %q, want one, for the member that answered 503", members)
 	}
-	apitest.Carries(t, members[0], "method=GET", "route=/api/v1/comments/{id}", "path=/api/v1/comments/busy", "status=503",
+	apitest.Carries(t, members[0], "method=GET", "route=/api/v1/comments/{id}", "path=/api/v1/comments/{id}", "status=503",
 		"member_of=/api/v2/reference-reads")
 	if _, err := strconv.ParseInt(accesslogtest.Field(members[0], "elapsed_ms"), 10, 64); err != nil {
 		t.Errorf("member line %q carries no elapsed_ms: %v", members[0], err)

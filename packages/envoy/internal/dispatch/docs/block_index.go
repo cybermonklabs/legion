@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -241,7 +242,7 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	case ctx.Err() != nil:
 		return tick, ctx.Err()
 	case err != nil:
-		s.log().Error("dispatch: block index could not write the nodes of the rows another build wrote", "error", err)
+		s.log().Error("dispatch: block index could not write the nodes of the rows another build wrote", "error", logform.Error(err))
 	}
 	eventsFull = eventsFull || objectsLeft
 	owed, err := s.owedDocuments(ctx, after)

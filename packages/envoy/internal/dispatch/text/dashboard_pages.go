@@ -47,6 +47,19 @@ func IssueTab(segment string, reference bool) (page, ref string, ok bool) {
 	return "", "", false
 }
 
+// PagePatterns are the addresses of the dashboard's issue tabs and document pages, with a
+// placeholder for each value that an address holds.
+func PagePatterns() []string {
+	var patterns []string
+	for _, tab := range dashboardPages.Tabs {
+		patterns = append(patterns, "/issues/{key}/"+tab.Page)
+	}
+	for _, pages := range dashboardPages.DocumentPages {
+		patterns = append(patterns, pages...)
+	}
+	return patterns
+}
+
 type DocumentOwner struct {
 	IssueKey, Project, Session, Slug, Role string
 	Primary                                bool
