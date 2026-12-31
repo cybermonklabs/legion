@@ -321,18 +321,20 @@ func aPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T, options t
 		t.Fatalf("at the later cut the edited message's window does not add to its rank for \"rope\": %+v, %+v", laterRope.Results, laterKeywords.Results)
 	}
 
-	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
-	if at.Degraded != "" {
-		t.Fatalf("the search at the cut is degraded (%s): its meaning arms did not run", at.Degraded)
-	}
-	if at.hit("message", unchanged) == nil {
-		t.Errorf("the meaning search at the cut misses the message the cut left alone: %+v", at.Results)
-	}
-	if at.hit("message", changed) != nil {
-		t.Errorf("the meaning search at the cut finds the message edited after the cut by its window")
-	}
-	if at.hit("message", late) != nil {
-		t.Errorf("the meaning search at the cut finds the message whose window was embedded after the cut")
+	for _, query := range []url.Values{meaning(searchAtCutQuery), {"q": {searchAtCutQuery}, "author": {"alice"}}} {
+		at := w.searchAt(t, query, cut)
+		if at.Degraded != "" {
+			t.Fatalf("the search at the cut for %s is degraded (%s): its meaning arms did not run", query.Encode(), at.Degraded)
+		}
+		if at.hit("message", unchanged) == nil {
+			t.Errorf("the meaning search at the cut for %s misses the message the cut left alone: %+v", query.Encode(), at.Results)
+		}
+		if at.hit("message", changed) != nil {
+			t.Errorf("the meaning search at the cut for %s finds the message edited after the cut by its window", query.Encode())
+		}
+		if at.hit("message", late) != nil {
+			t.Errorf("the meaning search at the cut for %s finds the message whose window was embedded after the cut", query.Encode())
+		}
 	}
 
 	atRope := w.searchAt(t, meaning("rope"), cut)
