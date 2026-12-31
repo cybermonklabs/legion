@@ -230,6 +230,7 @@ type fakeBucket struct {
 	objects map[string]map[int64][]byte
 	gen     int64
 	reads   []string
+	refusal error
 }
 
 func newFakeBucket() *fakeBucket { return &fakeBucket{objects: map[string]map[int64][]byte{}} }
@@ -255,10 +256,20 @@ func (b *fakeBucket) writeGeneration(object string, generation int64, data []byt
 	b.gen = max(b.gen, generation)
 }
 
+// refuse makes each later read fail with err, or, where err is nil, answer again.
+func (b *fakeBucket) refuse(err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refusal = err
+}
+
 func (b *fakeBucket) Read(_ context.Context, object string, generation, limit int64) ([]byte, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.reads = append(b.reads, object)
+	if b.refusal != nil {
+		return nil, false, b.refusal
+	}
 	gens := b.objects[object]
 	if len(gens) == 0 {
 		return nil, false, nil

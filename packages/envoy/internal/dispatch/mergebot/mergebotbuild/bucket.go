@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 
 	"cloud.google.com/go/storage"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -12,6 +13,8 @@ import (
 // Bucket reads a run's objects from one Cloud Storage bucket.
 type Bucket struct {
 	Handle *storage.BucketHandle
+	// Limit bounds each read, from its request to its last byte; zero is bucketReadLimit.
+	Limit time.Duration
 }
 
 // Read reads object at generation, or its newest generation where generation is 0. A generation

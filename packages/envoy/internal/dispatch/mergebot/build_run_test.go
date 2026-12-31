@@ -1236,3 +1236,63 @@ func TestMergeBotBuildTesterChosenWithNoClientStartsNoStaging(t *testing.T) {
 		t.Fatalf("startStaging = %v, %v; want no staging and the missing tester's reason", moved, err)
 	}
 }
+
+// A bucket that refuses to read an ended run's results gives an error, and the run is read again,
+// until the grace after the last Job's completion, or after its deadline where the manager gives
+// no completion time. From then on the run is lost, with the bucket's error as the reason. A bucket
+// that answers before then gives the result.
+func TestBuildServiceBucketRefusalHasATimeLimit(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("the bucket refuses the read")
+	for _, tc := range []struct {
+		name         string
+		noCompletion bool
+		answers      bool
+	}{
+		{name: "refuses_until_the_limit"},
+		{name: "answers_before_the_limit", answers: true},
+		{name: "no_completion_time", noCompletion: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			parts := r.toParts(jobRun{})
+			for i, name := range parts {
+				r.run(name, jobRun{objects: r.partObjects(i+1, 0, nil)})
+			}
+			completed := r.now
+			grace := r.tester.Settings.EndGrace
+			limit := completed.Add(grace)
+			if tc.noCompletion {
+				for _, name := range append(r.jobsOf(BuildRolePlan), parts...) {
+					r.mgr.edit(r.jobName(name), func(j *fakeBuildJob) { j.job.CompletedAt = time.Time{} })
+				}
+				limit = completed.Add(r.tester.Settings.Deadline + grace)
+			}
+			r.bkt.refuse(refused)
+			for _, at := range []time.Time{completed.Add(time.Second), completed.Add(grace - time.Second), limit.Add(-time.Second)} {
+				if read, err := r.tester.Read(t.Context(), r.s, r.push, at); !errors.Is(err, refused) {
+					t.Fatalf("read at %v: state %v (%s), err %v; want the bucket's refusal before %v", at, read.State, read.Reason, err, limit)
+				}
+			}
+			if lost := r.jr.kinds(BuildJobLost); len(lost) != 0 {
+				t.Fatalf("a refusal before the limit lost the run: %+v", lost)
+			}
+			if tc.answers {
+				r.bkt.refuse(nil)
+				if read, err := r.tester.Read(t.Context(), r.s, r.push, limit.Add(-time.Second)); err != nil || read.State != BuildPassed {
+					t.Fatalf("read once the bucket answers: state %v (%s), err %v; want passed", read.State, read.Reason, err)
+				}
+				return
+			}
+			read, err := r.tester.Read(t.Context(), r.s, r.push, limit)
+			if err != nil {
+				t.Fatalf("read at the limit %v: %v", limit, err)
+			}
+			wantNoResult(t, read, refused.Error())
+			if lost := r.jr.kinds(BuildJobLost); len(lost) != 1 || !strings.Contains(lost[0].Reason, refused.Error()) {
+				t.Fatalf("lost events = %+v; want one that gives the bucket's refusal", lost)
+			}
+		})
+	}
+}
