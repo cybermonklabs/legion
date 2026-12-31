@@ -19,27 +19,31 @@ _CHECK_DATA = glob(["**"]) + [
     "//skills:owner_proxy_files",
 ]
 
-bun_test(
-    name = "bun_test",
-    size = "small",
-    srcs = glob(
+[
+    bun_test(
+        name = "bun_test_" + test_file.removeprefix("__tests__/").removesuffix(".test.ts").replace("/", "_").replace("-", "_"),
+        size = "small",
+        srcs = [test_file],
+        bun_args = [
+            "--preload",
+            "./scripts/owner-proxy/test-environment.ts",
+            "scripts/owner-proxy/" + test_file,
+        ] + (["--max-concurrency=8"] if test_file == "__tests__/judge-live-stages.test.ts" else []),
+        data = _DATA,
+        directory = "",
+        env = {"OWNER_PROXY_TEST_UNRECOGNIZED": "fixture-unknown"},
+        script = None,
+    )
+    for test_file in glob(
         ["**/*.test.ts"],
         exclude = [_WIRE_MATRIX],
-    ),
-    bun_args = [
-        "--preload",
-        "./scripts/owner-proxy/test-environment.ts",
-        "scripts/owner-proxy/",
-    ],
-    data = _DATA,
-    directory = "",
-    env = {"OWNER_PROXY_TEST_UNRECOGNIZED": "fixture-unknown"},
-    script = None,
-)
+    )
+]
 
 bun_test(
     name = "bun_test_github_wire",
     size = "small",
+    timeout = "short",
     srcs = [_WIRE_MATRIX],
     bun_args = [
         "--preload",
@@ -52,7 +56,10 @@ bun_test(
         "scripts/owner-proxy/" + _WIRE_MATRIX,
     ],
     data = glob(
-        ["__tests__/github-deployment-packet-*.ts", "__tests__/github-wire-*.ts"],
+        [
+            "__tests__/github-deployment-packet-*.ts",
+            "__tests__/github-wire-*.ts",
+        ],
         exclude = ["**/*.test.ts"],
     ) + [
         "__tests__/fixtures/dispatch-attestation.ts",
@@ -66,7 +73,6 @@ bun_test(
     install = False,
     script = None,
     shard_count = 1,
-    timeout = "short",
 )
 
 bun_script_test(

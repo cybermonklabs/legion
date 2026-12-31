@@ -147,6 +147,8 @@ function answerFor(
       return response(prioritiesBody());
     case "GET /api/v1/search":
       return response(fakeSearchResponse([]));
+    case "GET /auth/whoami":
+      return response({ kind: "user", login: "owner@example.org" });
     case "GET /api/v1/whoami":
       return response({ kind: "agent", owner: "person@example.com", session: SESSION });
     case "GET /api/v1/agents":

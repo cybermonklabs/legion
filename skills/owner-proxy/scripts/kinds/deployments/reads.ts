@@ -1,5 +1,6 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { asObject, field, stringField } from "../../lib/json.ts";
+import { githubAnsweredWithoutFact, githubJson } from "../github/request.ts";
 import {
   type GitHubRead,
   githubPage,
@@ -68,10 +69,8 @@ export class DeploymentReads {
 
   async jsonResponse(endpoint: string) {
     const response = await this.get(endpoint);
-    const body: unknown = await response.json().catch(() => {
-      throw githubReadError(this.path(endpoint), "invalid JSON");
-    });
-    return { body, date: response.headers.get("date") };
+    const body = await githubJson(response, githubResponsePath(response) ?? this.path(endpoint));
+    return { body, date: response.headers.get("date"), response };
   }
 
   async json(endpoint: string): Promise<unknown> {
@@ -80,11 +79,14 @@ export class DeploymentReads {
 
   async run(id: number): Promise<Run> {
     const endpoint = `/actions/runs/${id}`;
-    const value = await this.json(endpoint);
+    const { body, response } = await this.jsonResponse(endpoint);
+    const path = githubResponsePath(response) ?? this.path(endpoint);
     try {
-      return runOf(value);
+      const run = runOf(body);
+      if (run.id !== id) throw new Error(`returned workflow run ${run.id} for requested run ${id}`);
+      return run;
     } catch (error) {
-      throw githubReadError(this.path(endpoint), error);
+      return githubAnsweredWithoutFact(response, path, error);
     }
   }
 
@@ -108,9 +110,9 @@ export class DeploymentReads {
   async pageRows(endpoint: string, list?: string) {
     const accumulated: { row: Row; path: string }[] = [];
     let total: number | undefined;
-    let last = this.path(endpoint);
-    for await (const { body, path } of this.paginate(endpoint)) {
-      last = path;
+    let last: { path: string; response: Response } | undefined;
+    for await (const { body, path, response } of this.paginate(endpoint)) {
+      last = { path, response };
       try {
         if (list) {
           const nextTotal = field(body, "total_count");
@@ -127,11 +129,15 @@ export class DeploymentReads {
         for (const row of rows(list ? field(body, list) : body, list ?? endpoint))
           accumulated.push({ row, path });
       } catch (error) {
-        throw githubReadError(path, error);
+        return githubAnsweredWithoutFact(response, path, error);
       }
     }
-    if (total !== undefined && accumulated.length !== total) {
-      throw githubReadError(last, `returned ${accumulated.length} of ${total} ${list}`);
+    if (last && total !== undefined && accumulated.length !== total) {
+      return githubAnsweredWithoutFact(
+        last.response,
+        last.path,
+        `returned ${accumulated.length} of ${total} ${list}`
+      );
     }
     return accumulated;
   }

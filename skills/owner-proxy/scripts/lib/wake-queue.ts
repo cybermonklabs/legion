@@ -1,4 +1,5 @@
-import type { WakeEntry } from "./wake-state.ts";
+import type { JsonValue } from "../kinds/registry.ts";
+import { itemKey, stableRevision, type WakeEntry } from "./wake-state.ts";
 
 export const JUDGE_TIMEOUT_MS = 20 * 60_000;
 export const VERDICT_AFTER_FREE_MS = 30 * 60_000;
@@ -21,6 +22,33 @@ export interface JudgeActivity {
   started: number;
   ended?: number;
   slot?: number;
+}
+
+export function judgeActivity(records: readonly WakeEntry[]): Map<string, JudgeActivity> {
+  const judges = new Map<string, JudgeActivity>();
+  const claimedByItem = new Map<string, string>();
+  for (const entry of records) {
+    if (typeof entry.item !== "string" || entry.revision === undefined) continue;
+    const key = itemKey(entry.kind, entry.item) + stableRevision(entry.revision as JsonValue);
+    const session =
+      typeof entry.judge_session === "string" ? entry.judge_session : claimedByItem.get(key);
+    if (!session) continue;
+    if (entry.type === "judging") {
+      const started = Date.parse(typeof entry.started === "string" ? entry.started : entry.at);
+      if (!Number.isFinite(started)) continue;
+      judges.set(session, {
+        kind: entry.kind,
+        started,
+        slot: typeof entry.slot === "number" ? entry.slot : undefined,
+      });
+      claimedByItem.set(key, session);
+    } else if (entry.type === "retry" || entry.type === "verdict" || entry.type === "cancelled") {
+      const judge = judges.get(session);
+      if (judge?.ended === undefined && judge)
+        judge.ended = Date.parse(typeof entry.finished === "string" ? entry.finished : entry.at);
+    }
+  }
+  return judges;
 }
 
 export interface CapacityChange {

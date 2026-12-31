@@ -1,15 +1,8 @@
 import { effectiveMode, loadConfig, type ProxyConfig } from "../../lib/config.ts";
 import type { ProxyEntry } from "../../lib/entry.ts";
-import type { RepositoryPrinciplesScope } from "../../lib/judge-architecture.ts";
-import { finalJudgeMode, readJudgeInstructions } from "../../lib/judge-instructions.ts";
-import { loadActiveJudgeConfig, resumeJudge, startJudge } from "../../lib/judge-runtime.ts";
-import {
-  type JudgeJob,
-  type JudgeWork,
-  matchesWork,
-  readWork,
-  stopIsCurrent,
-} from "../../lib/judge-work.ts";
+import { readJudgeInstructions } from "../../lib/judge-instructions.ts";
+import { resumeJudge, startJudge } from "../../lib/judge-runtime.ts";
+import { type JudgeWork, matchesWork, readWork, stopIsCurrent } from "../../lib/judge-work.ts";
 import { LedgerConflictError, openLedger } from "../../lib/ledger.ts";
 import { requireCurrentLedger } from "../../lib/lifecycle-location.ts";
 import { withWakeDeadline } from "../../lib/wake-deadline.ts";
@@ -49,7 +42,8 @@ export function githubVerdictValidator(
     mode,
     instructions_revision,
   }: Pick<ProxyEntry, "kind" | "item" | "project" | "mode" | "instructions_revision">,
-  configPath?: string
+  configPath?: string,
+  verifyInstructions?: (config: ProxyConfig, snapshot: readonly ProxyEntry[]) => Promise<boolean>
 ) {
   if (kind !== "code_owner_reviews" && kind !== "deployments") return undefined;
   if (
@@ -80,33 +74,16 @@ export function githubVerdictValidator(
       throw changed();
     if (
       mode === "decide" &&
-      (await readJudgeInstructions(config, project, snapshot)).revision !== instructions_revision
+      !(await (verifyInstructions
+        ? verifyInstructions(config, snapshot)
+        : readJudgeInstructions(config, project, snapshot).then(
+            ({ revision }) => revision === instructions_revision
+          )))
     )
       throw new GitHubAuthorityChanged(
         "GitHub instructions changed before the verdict was recorded"
       );
   };
-}
-
-export async function verdictAuthority(
-  job: JudgeJob,
-  current: () => Promise<ProxyEntry[]>,
-  [judged, materialized, scope]: [
-    string | undefined,
-    string | undefined,
-    RepositoryPrinciplesScope?,
-  ]
-) {
-  const { work } = job;
-  const records = await current();
-  const mode = stopIsCurrent(records)
-    ? "off"
-    : await finalJudgeMode(loadActiveJudgeConfig(job), work, records, judged, materialized, scope);
-  const validate =
-    mode === "off"
-      ? undefined
-      : githubVerdictValidator({ ...work, mode, instructions_revision: judged }, job.configPath);
-  return { records, mode, validate };
 }
 
 function judgeWith(prepare: (work: WorkItem, config: ProxyConfig) => Promise<string>) {

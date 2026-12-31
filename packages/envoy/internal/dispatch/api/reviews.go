@@ -190,12 +190,12 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		appended = append(appended, event)
 		askID = &answered.ID
 	}
-	review, reviewEvents, err := s.QueueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID)
+	reviews, err := s.QueueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	appended = append(appended, reviewEvents...)
+	appended = append(appended, reviews.Events...)
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -204,25 +204,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 	if reason != nil {
 		s.StoreDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
-	core.WriteJSON(w, http.StatusCreated, *review)
-}
-
-func (s *server) queueApprovalReview(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifact model.Artifact,
-	document model.AskApprovalDocument, state string, actor model.Actor, reason, askID *string, review *model.ArtifactReview,
-) (*model.Event, error) {
-	if err := core.TaskApprovalReviewChanged(ctx, tx, artifact.ID, document.Version, state, askID != nil && document.RequestedVersion == document.Version); err != nil {
-		return nil, err
-	}
-	reviewEvent := new(model.Event)
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return ledger.QueueReview(b, s.Deps.Events, artifact, document.Version, state, docs.ReviewKindPerson,
-			actor, reason, askID, func(written model.ArtifactReview, event model.Event) {
-				*review, *reviewEvent = written, event
-			})
-	}); err != nil {
-		return nil, err
-	}
-	return reviewEvent, nil
+	core.WriteJSON(w, http.StatusCreated, *reviews.Primary)
 }
 
 type approvalRequestInput struct {

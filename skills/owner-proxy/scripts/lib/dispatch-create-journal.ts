@@ -37,8 +37,7 @@ type AttemptRow = AttemptIdentity &
   );
 
 async function readAttempts(file: FileHandle): Promise<AttemptRow[]> {
-  return (await readReportRows(file)).map<AttemptRow>((row) => {
-    if (!row) throw new Error("Invalid saved Dispatch create record");
+  return (await readReportRows(file, "create-attempt journal")).map<AttemptRow>((row) => {
     const { origin, path, key, type } = row;
     if (
       typeof origin !== "string" ||

@@ -34,6 +34,7 @@ function configFor(linux: Mode, vlx: Mode | null, owner: Mode) {
       JSON.stringify({
         owner: { github: "reviewer", email: "reviewer@example.test" },
         ledger: join(directory, "ledger.md"),
+        report_to: "file:./reports.jsonl",
         model: "fixture",
         github: { orgs: [organization] },
         kinds: {

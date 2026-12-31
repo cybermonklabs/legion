@@ -1,8 +1,7 @@
-import { observedGitHubFailure, reportGitHubRequests } from "../kinds/github/source-observation.ts";
-import type { GitHubReadObservation, SourcePartial, SourceResult } from "../kinds/registry.ts";
-import { asObject, field, isStrings } from "./json.ts";
+import type { GitHubReadObservation, SourceResult } from "../kinds/registry.ts";
+import type { ProxyFailure } from "./failure-report.ts";
+import { asObject, field } from "./json.ts";
 import {
-  discoverObservations,
   observationKey,
   type SourceObservation,
   type WakeSourceCheckpoints,
@@ -10,42 +9,30 @@ import {
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 import { DISPATCH_KINDS } from "./wake-events.ts";
 import { configuredDispatchDecide } from "./wake-grants.ts";
+import { SourceReadFailures } from "./wake-source-failures.ts";
+import { scopedRead } from "./wake-source-inputs.ts";
+import type { SourceRead, SourceReadPath } from "./wake-source-receipts.ts";
 import {
-  type Discovery,
-  lastOf,
-  type WakeEntry,
-  type WakeScope,
-  type WakeState,
-} from "./wake-state.ts";
+  type CompletedReads,
+  collectRecoveredObservations,
+  readStatus,
+  reportGitHubSourceReads,
+  type SourceHistory,
+  type SourceStatus,
+  sourceStatusHealthy,
+  summarizeSource,
+} from "./wake-source-status.ts";
+import { type Discovery, lastOf, type WakeScope, type WakeState } from "./wake-state.ts";
 
-export type SourceStatus = Record<string, unknown> & {
-  ok: boolean;
-  count: number;
-  error?: string;
-  at: string;
-  partial?: SourcePartial;
-};
+export type { SourceStatus } from "./wake-source-status.ts";
 
 const RECONCILE_MS = 24 * 60 * 60_000;
-const GITHUB_SOURCE_KINDS: Record<string, true> = { code_owner_reviews: true, deployments: true };
-
-interface SourceRead {
-  result: SourceResult;
-  at: string;
-  requests: GitHubReadObservation[];
-}
 
 interface PendingSource {
   scope: WakeScope;
   waiting: Promise<SourceRead>;
   full?: Promise<SourceRead>;
   gap?: Promise<SourceRead>;
-}
-
-function sourceSnapshot({ sources }: WakeEntry, kind: string) {
-  if (!sources || typeof sources !== "object") return;
-  const value = (sources as Record<string, unknown>)[kind];
-  if (value && typeof value === "object") return value as Record<string, unknown>;
 }
 
 function needsFullRead(state: WakeState, scope: WakeScope): boolean {
@@ -60,6 +47,30 @@ function needsFullRead(state: WakeState, scope: WakeScope): boolean {
   return state.runtime.now.getTime() - Date.parse(previous.at) >= RECONCILE_MS;
 }
 
+function priorContinuation(
+  state: WakeState,
+  scope: WakeScope,
+  path: SourceReadPath,
+  history: readonly SourceHistory[]
+): unknown {
+  const previous = history.findLast(
+    ({ sources }) => readStatus(asObject(asObject(sources)?.[scope.kind]), path)?.ok === true
+  );
+  const lastGood = readStatus(asObject(asObject(previous?.sources)?.[scope.kind]), path);
+  const scan = field(lastGood?.partial, "continuation");
+  if (scope.kind !== "code_owner_reviews") return scan;
+
+  const after = previous ? state.records.findLastIndex((entry) => entry === previous) : -1;
+  const eventHistory = new Map<string, unknown>();
+  for (const entry of state.records.slice(after + 1)) {
+    if (entry.type !== "wake" || (after === -1 && previous && entry.at < previous.at)) continue;
+    const checkpoint = entry.github_review_history;
+    const item = field(checkpoint, "item");
+    if (typeof item === "string") eventHistory.set(item, field(checkpoint, "continuation"));
+  }
+  return eventHistory.size ? { scan, event_history: Object.fromEntries(eventHistory) } : scan;
+}
+
 async function read(
   { runtime }: WakeState,
   scope: WakeScope,
@@ -67,138 +78,97 @@ async function read(
   continuation: unknown
 ): Promise<SourceRead> {
   checkWakeDeadline();
-  let result: SourceResult;
+  const startedAt = (runtime.clock?.() ?? runtime.now).toISOString();
   const requests: GitHubReadObservation[] = [];
+  let result: SourceResult;
   try {
-    result = await scope[method](continuation, (read) => requests.push(read));
+    result = await scope[method](continuation, (observation) => requests.push(observation));
   } catch (error) {
     if (error instanceof WakeDeadlineExceeded) throw error;
     result = { ok: false, error: error instanceof Error ? error.message : String(error) };
   }
   checkWakeDeadline();
-  return { result, at: (runtime.clock?.() ?? runtime.now).toISOString(), requests };
-}
-
-function unavailable(
-  state: WakeState,
-  scope: WakeScope,
-  path: Discovery,
-  reason: string,
-  previousFailed: boolean,
-  at: string
-): SourceStatus {
-  if (GITHUB_SOURCE_KINDS[scope.kind] !== true) {
-    state.sourceFailures.add(
-      { at, kind: scope.kind, cause: reason, read: `The ${scope.kind} ${path} read` },
-      previousFailed
-    );
+  const at = (runtime.clock?.() ?? runtime.now).toISOString();
+  if (result.ok && (!Array.isArray(result.items) || result.count !== result.items.length)) {
+    result = { ok: false, error: "Source count does not match its keys" };
   }
-  return { ok: false, count: 0, error: reason, at };
+  return { result, at, startedAt, ...(requests.length > 0 && { requests }) };
 }
 
-function readFailed(snapshot: unknown): boolean {
-  const failures = field(field(snapshot, "partial"), "failures");
-  return field(snapshot, "ok") === false || (isStrings(failures) && failures.length > 0);
-}
-
-function accept(
+function recoverReads(
   state: WakeState,
-  scope: WakeScope,
-  path: Discovery,
-  { result, at }: SourceRead,
-  previousFailed: boolean,
-  lastGood: Record<string, unknown> | undefined,
+  checkpoints: WakeSourceCheckpoints,
+  history: SourceHistory[],
   observations: SourceObservation[]
-): SourceStatus {
-  if (!result.ok) return unavailable(state, scope, path, result.error, previousFailed, at);
-  const { items, ...metadata } = result;
-  if (!Array.isArray(items) || result.count !== items.length) {
-    return unavailable(
-      state,
-      scope,
-      path,
-      "Source count does not match its keys",
-      previousFailed,
-      at
-    );
+) {
+  const wakes = new Map<string, Map<string, CompletedReads>>();
+  const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
+  for (const receipt of checkpoints.resumedReads.sort((a, b) => a.at.localeCompare(b.at))) {
+    const sources = wakes.get(receipt.wakeAt) ?? new Map<string, CompletedReads>();
+    const reads = sources.get(receipt.kind) ?? {};
+    reads[receipt.path] = receipt;
+    sources.set(receipt.kind, reads);
+    wakes.set(receipt.wakeAt, sources);
   }
-  const priorCount = lastGood?.population_count ?? lastGood?.count;
-  if (
-    items.length === 0 &&
-    !result.partial &&
-    result.emptyConfirmed !== true &&
-    typeof priorCount === "number" &&
-    priorCount > 0
-  ) {
-    return unavailable(
-      state,
-      scope,
-      path,
-      "Source returned no items after a populated read",
-      previousFailed,
-      at
-    );
+  const notices: ProxyFailure[] = [];
+  const statuses: { kind: string; reads: CompletedReads; status: SourceStatus }[] = [];
+  for (const [at, recovered] of [...wakes].sort(([a], [b]) => a.localeCompare(b))) {
+    const failures = new SourceReadFailures();
+    const sources: Record<string, SourceStatus> = {};
+    const previous = history.filter((entry) => entry.at <= at);
+    for (const scope of state.runtime.sources) {
+      const reads = recovered.get(scope.kind);
+      if (!reads) continue;
+      const status = summarizeSource(scope, reads, previous, failures);
+      if (status) {
+        sources[scope.kind] = status;
+        statuses.push({ kind: scope.kind, reads, status });
+      }
+    }
+    history.push({ at, sources });
+    history.sort((a, b) => a.at.localeCompare(b.at));
+    notices.push(...failures.notices(at));
   }
-  if (result.partial?.failures?.length && GITHUB_SOURCE_KINDS[scope.kind] !== true) {
-    state.sourceFailures.add(
-      {
-        at,
-        kind: scope.kind,
-        cause: result.partial.failures.join("\n"),
-        read: `The ${scope.kind} ${path} read`,
-      },
-      previousFailed
-    );
+  for (const receipt of checkpoints.resumedReads) {
+    const scope = scopes.get(receipt.kind);
+    if (!scope) continue;
+    const previous = history.filter(({ at }) => at < receipt.wakeAt);
+    collectRecoveredObservations(scope, receipt.path, receipt, previous, observations);
   }
-  for (const item of items) observations.push({ scope, path, item, at });
-  if (typeof result.partialError === "string") {
-    const failure = unavailable(state, scope, path, result.partialError, previousFailed, at);
-    return { ...metadata, ...failure, count: items.length };
-  }
-  return { ...metadata, at };
+  return { notices, statuses };
 }
 
 export function startSourceReads(state: WakeState, checkpoints: WakeSourceCheckpoints) {
+  const history: SourceHistory[] = state.records.filter(({ type }) => type === "wake");
+  const observations = [...checkpoints.resumed];
+  const recovered = recoverReads(state, checkpoints, history, observations);
   const firstReads = new Map<string, { path: Discovery; at: string }>();
-  for (const { scope, item, path, at } of checkpoints.resumed) {
+  for (const { scope, item, path, at } of observations) {
     const key = observationKey(scope.kind, item);
     const previous = firstReads.get(key);
     if (!previous || at < previous.at) firstReads.set(key, { path, at });
   }
   const legacyDispatch = process.env.OWNER_PROXY_SHADOW_DISPATCH_ORIGIN !== undefined;
   const deferredReads: (() => void)[] = [];
-  const observe = async (scope: WakeScope, path: Exclude<Discovery, "event">) => {
-    const full = path === "reconcile";
-    const previous = state.records.findLast((entry) => {
-      if (entry.type !== "wake") return false;
-      const snapshot = sourceSnapshot(entry, scope.kind);
-      return (full ? asObject(snapshot?.reconcile) : snapshot)?.ok === true;
-    });
-    const snapshot = previous && sourceSnapshot(previous, scope.kind);
-    const lastGood = full ? (asObject(snapshot?.reconcile) ?? undefined) : snapshot;
-    let continuation = field(lastGood?.partial, "continuation");
-    if (scope.kind === "code_owner_reviews") {
-      const history = new Map<string, unknown>();
-      const after = previous ? state.records.lastIndexOf(previous) + 1 : 0;
-      for (const entry of state.records.slice(after)) {
-        const checkpoint = entry.github_review_history;
-        const item = field(checkpoint, "item");
-        if (entry.type === "wake" && typeof item === "string")
-          history.set(item, field(checkpoint, "continuation"));
-      }
-      if (history.size)
-        continuation = { scan: continuation, event_history: Object.fromEntries(history) };
-    }
-    const response = await read(state, scope, full ? "full" : "waiting", continuation);
+  const observe = async (scope: WakeScope, path: SourceReadPath) => {
+    const { read: response } = scopedRead(
+      scope,
+      await read(
+        state,
+        scope,
+        path === "reconcile" ? "full" : "waiting",
+        priorContinuation(state, scope, path, history)
+      )
+    );
     const { result, at } = response;
-    if (result.ok && Array.isArray(result.items) && result.count === result.items.length) {
+    if (result.ok) {
       for (const item of result.items) {
         const key = observationKey(scope.kind, item);
         const previous = firstReads.get(key);
         if (!previous || at < previous.at) firstReads.set(key, { path, at });
       }
-      await checkpoints.save(scope, path, at, result.items);
     }
+    await checkpoints.capture(scope, path, response);
     return response;
   };
   const reads: PendingSource[] = state.runtime.sources.map((scope) => {
@@ -236,92 +206,43 @@ export function startSourceReads(state: WakeState, checkpoints: WakeSourceCheckp
         }
       }
     },
-    collect: () => collectSources(state, reads, checkpoints.resumed),
+    async reportRecoveredFailures() {
+      await checkpoints.reportIssues();
+      for (const { kind, reads, status } of recovered.statuses) {
+        await reportGitHubSourceReads(state, kind, status, reads);
+      }
+      for (const failure of recovered.notices) await state.report(failure);
+    },
+    async collect() {
+      const result = await collectSources(state, reads, history, observations);
+      await checkpoints.reportIssues();
+      return result;
+    },
   };
-}
-
-async function reportGitHubStatus(
-  state: WakeState,
-  kind: string,
-  path: "waiting_read" | "reconcile",
-  { ok, count, partial, error, at }: SourceStatus,
-  requests: readonly GitHubReadObservation[]
-) {
-  if (GITHUB_SOURCE_KINDS[kind] !== true) return;
-  const exactFailures = await reportGitHubRequests(state, kind, at, requests);
-  const scope = { kind, path };
-  if (ok && count > 0 && !partial) {
-    await state.observeGitHubRead(scope, { recovered: true });
-    return;
-  }
-  const failures = [...(partial?.failures ?? []), ...(error ? error.split("\n") : [])];
-  for (const cause of new Set(failures)) {
-    if (observedGitHubFailure(exactFailures, cause)) continue;
-    await state.observeGitHubRead(scope, {
-      read: cause,
-      at,
-      message: `The ${kind} ${path} read failed: ${cause}`,
-    });
-  }
 }
 
 async function collectSources(
   state: WakeState,
   reads: readonly PendingSource[],
-  resumed: readonly SourceObservation[]
+  history: readonly SourceHistory[],
+  observations: SourceObservation[]
 ) {
   const sources: Record<string, SourceStatus> = {};
   const fullSources: string[] = [];
-  const previousWakes = state.records.filter(({ type }) => type === "wake");
-  const observations = [...resumed];
   for (const { scope, waiting: waitingRead, full: fullRead, gap } of reads) {
-    const snapshots = previousWakes.map((entry) => sourceSnapshot(entry, scope.kind));
-    const last = snapshots.findLast((result) => result !== undefined);
-    const lastGood = snapshots.findLast((result) => result?.ok === true);
-    const waitingResponse = await waitingRead;
-    let waiting = accept(
-      state,
-      scope,
-      "waiting_read",
-      waitingResponse,
-      readFailed(asObject(last?.waiting_read) ?? last),
-      lastGood,
-      observations
-    );
-    await reportGitHubStatus(state, scope.kind, "waiting_read", waiting, waitingResponse.requests);
-    if (gap) {
-      const recovered = accept(
-        state,
-        scope,
-        "gap",
-        await gap,
-        readFailed(last?.gap_read),
-        waiting.ok ? waiting : lastGood,
-        observations
-      );
-      waiting = { ...recovered, waiting_read: waiting, gap_read: recovered };
+    const completed = {
+      waiting_read: await waitingRead,
+      gap: await gap,
+      reconcile: await fullRead,
+    };
+    const status = summarizeSource(scope, completed, history, state.sourceFailures, observations);
+    if (status) {
+      sources[scope.kind] = status;
+      await reportGitHubSourceReads(state, scope.kind, status, completed);
+      const reconciled = asObject(status.reconcile);
+      if (reconciled && sourceStatusHealthy(reconciled)) fullSources.push(scope.kind);
     }
-    if (fullRead) {
-      const fullResponse = await fullRead;
-      const full = scope.fullFromWaiting
-        ? waiting
-        : accept(
-            state,
-            scope,
-            "reconcile",
-            fullResponse,
-            readFailed(last?.reconcile),
-            waiting.ok ? waiting : lastGood,
-            observations
-          );
-      if (!scope.fullFromWaiting)
-        await reportGitHubStatus(state, scope.kind, "reconcile", full, fullResponse.requests);
-      if (full.ok && !full.partial) fullSources.push(scope.kind);
-      waiting = { ...waiting, reconcile: full };
-    }
-    sources[scope.kind] = waiting;
   }
   for (const failure of state.sourceFailures.notices(state.at)) await state.report(failure);
-  await discoverObservations(state, observations);
-  return { sources, fullSources };
+  return { sources, fullSources, observations };
 }

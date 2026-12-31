@@ -1,5 +1,6 @@
-import type { dispatchGet } from "./dispatch-ask.ts";
+import { type dispatchGet, UnreadableDispatchFact } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
+import { timestampMicros } from "./timestamp.ts";
 
 type DocumentVersions = readonly { artifact_id: string; version: number }[];
 
@@ -27,14 +28,14 @@ export async function approvalArrival(
   id: string,
   documents: DocumentVersions,
   get: typeof dispatchGet
-): Promise<string> {
+): Promise<{ arrived: string; request_seq: number }> {
   let before: number | undefined;
   for (;;) {
     const page = await get(`${path}?sort=-seq${before === undefined ? "" : `&before=${before}`}`);
     const events = field(page, "items");
     const total = field(page, "total");
     if (!Array.isArray(events) || typeof total !== "number")
-      throw new Error("The approval request event log is unreadable");
+      throw new UnreadableDispatchFact("The approval request event log is unreadable");
     for (const event of events) {
       const type = field(event, "type");
       if (
@@ -48,14 +49,20 @@ export async function approvalArrival(
       if (field(ask, "id") !== id || field(ask, "kind") !== "approval") continue;
       if (!requestsDocuments(field(ask, "approval"), documents)) continue;
       const arrived = stringField(event, "created_at");
-      if (Number.isNaN(Date.parse(arrived))) throw new Error("The arrival time is unreadable");
-      return arrived;
+      if (timestampMicros(arrived) === undefined)
+        throw new UnreadableDispatchFact("The arrival time is unreadable");
+      const request_seq = field(event, "seq");
+      if (typeof request_seq !== "number" || !Number.isSafeInteger(request_seq) || request_seq < 1)
+        throw new UnreadableDispatchFact("The approval request event sequence is unreadable");
+      return { arrived, request_seq };
     }
     if (events.length === total) break;
     const cursor = field(events.at(-1), "seq");
     if (typeof cursor !== "number" || (before !== undefined && cursor >= before))
-      throw new Error("The approval request event log did not advance");
+      throw new UnreadableDispatchFact("The approval request event log did not advance");
     before = cursor;
   }
-  throw new Error("Dispatch has no approval request event for the named document versions");
+  throw new UnreadableDispatchFact(
+    "Dispatch has no approval request event for the named document versions"
+  );
 }

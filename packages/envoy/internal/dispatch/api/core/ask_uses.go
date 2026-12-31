@@ -142,8 +142,8 @@ func (s askServer) ReviewRequested(
 	if err != nil {
 		return nil, err
 	}
-	_, reviews, err := s.QueueApprovalReviews(ctx, tx, ledger, artifact, request.Approval, lead, state, who, reason, &request.ID)
-	return reviews, err
+	reviews, err := s.QueueApprovalReviews(ctx, tx, ledger, artifact, request.Approval, lead, state, who, reason, &request.ID)
+	return reviews.Events, err
 }
 
 // RequestedDocument is the document that an approval request was opened on, and the request's entry

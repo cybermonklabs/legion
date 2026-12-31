@@ -7,7 +7,14 @@ import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 const commands = new URL("../../../skills/owner-proxy/scripts/lib/commands.ts", import.meta.url)
   .pathname;
 
-async function fixture(isolated: boolean, capped = false, updateOrigin = false, wrapped = false) {
+async function fixture(
+  isolated: boolean,
+  includeAdditionalWrites = false,
+  updateOrigin = false,
+  wrapped = false,
+  indirectMethod = false,
+  extraCommands: string[][] = []
+) {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-write-boundary-"));
   try {
     const log = join(dir, "dispatch.log");
@@ -39,7 +46,9 @@ for (const command of [
   ["agent-secrets", "READER=DISPATCH_TOKEN", "--", "dispatch", "api", "--method=POST", "--path", "/api/v1/issues/PROBE-1/asks"],
   ["dispatch", "api", "--method", "GET", "--method", "POST", "--path", "/api/v1/issues/PROBE-1/comments"],
   ${wrapped ? '["/usr/bin/env", "dispatch", "comment", "--ref", "dispatch://PROBE-4"], ["agent-secrets", "READER=DISPATCH_TOKEN", "--", "/usr/bin/env", "dispatch", "comment", "--ref", "dispatch://PROBE-5"],' : ""}
-  ${capped ? '["dispatch", "comment", "--ref", "dispatch://PROBE-2"], ["dispatch", "comment", "--ref", "dispatch://PROBE-3"],' : ""}
+  ${includeAdditionalWrites ? '["dispatch", "comment", "--ref", "dispatch://PROBE-2"], ["dispatch", "comment", "--ref", "dispatch://PROBE-3"],' : ""}
+  ${indirectMethod ? '["dispatch", "api", "--method-file", "method.txt", "--path", "/api/v1/issues/PROBE-1/comments"], ["agent-secrets", "READER=DISPATCH_TOKEN", "--", "dispatch", "api", "--method-file=method.txt", "--path", "/api/v1/issues/PROBE-1/comments"],' : ""}
+  ...${JSON.stringify(extraCommands)},
 ]) results.push((await execute(command)).code);
 return results;
 };
@@ -102,14 +111,14 @@ test("the same command boundary permits the explicit isolated comment and ask", 
   ]);
 });
 
-test("all person-visible command paths share one attempted-post cap in a fixed window", async () => {
+test("attested command paths permit additional writes in the same five-minute window", async () => {
   const { calls, codes, refusals } = await fixture(true, true);
-  expect(codes).toEqual([0, 0, 0, 0, 0, 78, 78]);
-  expect(calls).toHaveLength(5);
-  expect(refusals).toMatchObject([
-    { type: "report_post_refused", destination: "dispatch://PROBE-2" },
-    { type: "report_post_refused", destination: "dispatch://PROBE-3" },
+  expect(codes).toEqual([0, 0, 0, 0, 0, 0, 0]);
+  expect(calls.slice(5)).toEqual([
+    "comment --ref dispatch://PROBE-2",
+    "comment --ref dispatch://PROBE-3",
   ]);
+  expect(refusals).toEqual([]);
 });
 
 test("the subprocess uses the same updated origin that passed admission", async () => {
@@ -126,4 +135,33 @@ test("an unsupported wrapper cannot start a visible write directly or through th
   const { calls, codes } = await fixture(false, false, false, true);
   expect(codes).toEqual([0, 0, 77, 77, 77, 77, 77]);
   expect(calls).toHaveLength(2);
+});
+
+test("the Dispatch command boundary refuses indirect method input before spawning", async () => {
+  const { calls, codes } = await fixture(false, false, false, false, true);
+  expect(codes).toEqual([0, 0, 77, 77, 77, 77, 77]);
+  expect(calls).toEqual([
+    "api --path /api/v1/issues/PROBE-1",
+    "doc-edit --ref dispatch://PROBE/artifact/plain-md",
+  ]);
+});
+
+test("only the exact Markdown round-trip POST runs without a report destination", async () => {
+  const roundTrip = "/api/v1/markdown/round-trip";
+  const fileRoundTrip = "/api/v1/markdown/file-round-trip";
+  const { calls, codes, refusals } = await fixture(false, false, false, false, false, [
+    ["dispatch", "api", "--method", "POST", "--path", roundTrip],
+    ["dispatch", "api", "--method", "POST", "--path", fileRoundTrip],
+    ["dispatch", "api", "--method", "PUT", "--path", roundTrip],
+  ]);
+  expect(codes).toEqual([0, 0, 77, 77, 77, 0, 77, 77]);
+  expect(calls).toEqual([
+    "api --path /api/v1/issues/PROBE-1",
+    "doc-edit --ref dispatch://PROBE/artifact/plain-md",
+    `api --method POST --path ${roundTrip}`,
+  ]);
+  expect(refusals.slice(-2)).toMatchObject([
+    { type: "destination_refused", destination: fileRoundTrip },
+    { type: "destination_refused", destination: roundTrip },
+  ]);
 });

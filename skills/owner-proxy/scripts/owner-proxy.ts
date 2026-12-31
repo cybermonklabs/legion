@@ -1,4 +1,4 @@
-import { registerGitHubKinds } from "./kinds/github/register.ts";
+import { githubVerdictValidator, registerGitHubKinds } from "./kinds/github/register.ts";
 import { registeredKind, type WorkItem } from "./kinds/registry.ts";
 import { registerCommand, runCommand } from "./lib/cli.ts";
 import { judgeCommand } from "./lib/judge.ts";
@@ -13,7 +13,9 @@ registerCommand("judge", (args, configPath) =>
     registeredJudge: (kind) => registeredKind(kind)?.judge,
   })
 );
-registerCommand("record", recordCommand);
+registerCommand("record", (args, configPath) =>
+  recordCommand(args, configPath, { verdictValidator: githubVerdictValidator })
+);
 registerLoopCommands();
 
 await runCommand(Bun.argv.slice(2));

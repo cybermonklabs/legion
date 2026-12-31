@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { prepareDeploymentPackets } from "../../../skills/owner-proxy/scripts/kinds/deployments/packets.ts";
@@ -12,7 +12,6 @@ import {
   judgeInStages,
   LateStageUnavailable,
 } from "../../../skills/owner-proxy/scripts/lib/judge-stages.ts";
-import { runReportPath } from "../../../skills/owner-proxy/scripts/lib/run-report-file.ts";
 import {
   base,
   date,
@@ -32,12 +31,14 @@ const second = `${order}&page=2`;
 
 async function withPacket(
   table: Record<string, unknown>,
-  check: (facts: DeploymentFacts, argument: string) => Promise<void>
+  check: (facts: DeploymentFacts, argument: string, reportFile: string) => Promise<void>
 ) {
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-packet-report-test-"));
+  const reportFile = join(directory, "reports.jsonl");
   const config = {
     path: join(directory, "proxy.yaml"),
     ledger: join(directory, "ledger.md"),
+    report_to: `file:${reportFile}`,
     changed_at: date,
     owner: { github: "owner", email: "owner@example.com" },
     github: {
@@ -61,7 +62,7 @@ async function withPacket(
     const { facts } = await Bun.file(join(packet, "facts.json")).json();
     const { argument } = await Bun.file(join(packet, "argument.json")).json();
     expect(unexpected).toEqual([]);
-    await check(facts.deploymentFacts, argument);
+    await check(facts.deploymentFacts, argument, reportFile);
   } finally {
     if (previous === undefined) delete process.env.OMP_SESSION_ID;
     else process.env.OMP_SESSION_ID = previous;
@@ -143,16 +144,18 @@ test("the order-page 503 is reported during preparation and the proved rejection
     },
   ];
   Object.assign(table, jobProof(41, 851, olderHead, "completed"));
-  const start = (await readFile(runReportPath(), "utf8").catch(() => "")).length;
-  await withPacket(table, async (facts) => {
-    expect(deploymentVerdict(facts)).toMatchObject({ verdict: "act", action: "reject" });
+  await withPacket(table, async (facts, _argument, reportFile) => {
+    const verdict = deploymentVerdict(facts);
+    expect(verdict).toMatchObject({ verdict: "act", action: "reject" });
+    expect(verdict).toHaveProperty("reason", expect.stringContaining(second));
+    expect(verdict).toHaveProperty("reason", expect.stringContaining("HTTP 503"));
+    expect(verdict).toHaveProperty("reason", expect.stringContaining("did not use"));
     expect(facts.order).toMatchObject({
       status: "newer",
       replacement: { confirmation: "approved" },
       unread: [expect.stringContaining("HTTP 503")],
     });
-    const raw = (await readFile(runReportPath(), "utf8").catch(() => "")).slice(start);
-    const reports = raw
+    const reports = (await Bun.file(reportFile).text())
       .split("\n")
       .filter(Boolean)
       .map((row) => JSON.parse(row));

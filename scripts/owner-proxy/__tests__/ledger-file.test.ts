@@ -1,5 +1,6 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
@@ -137,6 +138,63 @@ test("file keeps the arrived day after midnight and returns the latest open stat
   expect(await ledger.openEntries()).toEqual([nextVersion]);
 });
 
+test.each([
+  { dimension: "arrival", arrived: "2026-12-10T23:59:00.000001Z", request_seq: 1 },
+  { dimension: "sequence", arrived: "2026-12-10T23:59:00.000000Z", request_seq: 2 },
+])(
+  "a same-version approval with a new $dimension must match the previous claim",
+  async (change) => {
+    const ledger = openLedger(tempPath());
+    const request = {
+      ...found,
+      kind: "approvals",
+      revision: { documents: [{ artifact_id: "fixture-document", version: 1 }] },
+      arrived: `${day}T23:59:00.000000Z`,
+      request_seq: 1,
+    };
+    const { arrived, request_seq } = change;
+    const later = {
+      ...request,
+      id: nextVersion.id,
+      at: nextVersion.at,
+      arrived,
+      request_seq,
+    };
+    await ledger.append(request, { ifLatest: null });
+    await expect(ledger.append(later, { ifLatest: null })).rejects.toThrow("Ledger claim conflict");
+    await ledger.append(later, { ifLatest: request.id });
+    const stale = newEntry({
+      ...request,
+      id: undefined,
+      type: "retry",
+      at: `${next}T00:05:00.000Z`,
+    });
+    await expect(ledger.append(stale, { ifLatest: later.id })).rejects.toThrow(
+      "Ledger claim conflict"
+    );
+    expect(await ledger.readDays()).toEqual([request, later]);
+    expect(await ledger.openEntries()).toEqual([later]);
+  }
+);
+
+test("a numeric question row without an arrival cannot join two dated claims", async () => {
+  const ledger = openLedger(tempPath());
+  const later = {
+    ...nextVersion,
+    revision: found.revision,
+    arrived: `${day}T23:59:01.000Z`,
+    revision_arrived: `${day}T23:59:01.000Z`,
+  };
+  const undated = newEntry({ ...retry, arrived: undefined, at: `${next}T00:05:00.000Z` });
+  await ledger.append(found, { ifLatest: null });
+  await ledger.append(later, { ifLatest: found.id });
+  await expect(ledger.append(undated, { ifLatest: later.id })).rejects.toThrow(
+    "Ledger claim conflict"
+  );
+  expect(await ledger.readDays()).toEqual([found, later]);
+  expect(await ledger.openEntries()).toEqual([later]);
+});
+
 test("file rejects a stale snapshot before inserting and the public writer rereads before retrying", async () => {
   const path = tempPath();
   const backend = fileBackend(path);
@@ -201,6 +259,40 @@ test("file append reports ambiguous when a written entry cannot be read back", a
   expect(await reopened.readDays()).toEqual([found]);
 });
 
+test("an append batch preserves the original arrival day and exact repeat receipts", async () => {
+  const path = tempPath();
+  const ledger = openLedger(path);
+  const batch = [wake, found, retry];
+  expect(await ledger.appendBatch(batch)).toEqual(batch);
+  expect(await ledger.readDays(day, day)).toEqual([found, retry]);
+  expect(await ledger.readDays(next, next)).toEqual([wake]);
+  const bytes = readFileSync(path);
+  expect(await openLedger(path).appendBatch(batch)).toEqual(batch);
+  expect(readFileSync(path)).toEqual(bytes);
+});
+
+test("an append batch refuses a conflicting row before writing its valid sibling", async () => {
+  const path = tempPath();
+  const ledger = openLedger(path);
+  await ledger.append(found);
+  const bytes = readFileSync(path);
+  await expect(ledger.appendBatch([wake, { ...found, event_id: 30 }])).rejects.toThrow(
+    /Ledger conflict/
+  );
+  expect(readFileSync(path)).toEqual(bytes);
+  expect(await ledger.readDays()).toEqual([found]);
+});
+
+test("an append batch refuses a backend without an atomic writer", async () => {
+  const path = tempPath();
+  const backend = fileBackend(path);
+  delete backend.insertBatch;
+  await expect(createLedger(backend).appendBatch([wake, found])).rejects.toThrow(
+    "This ledger does not support atomic batches"
+  );
+  expect(await openLedger(path).readDays()).toEqual([]);
+});
+
 const library = new URL("../../../skills/owner-proxy/scripts/lib/ledger.ts", import.meta.url).href;
 
 function separateWriter(path: string, entry: unknown) {
@@ -244,6 +336,51 @@ test("separate Bun processes preserve all records and refuse a single ID with di
   expect(records.map((entry) => entry.id).sort()).toEqual(
     [found.id, nextVersion.id, wake.id].sort()
   );
+});
+
+test("an uncontended file-ledger append starts no subprocess", async () => {
+  const ledger = openLedger(tempPath());
+  const spawn = spyOn(Bun, "spawn");
+  const spawnSync = spyOn(Bun, "spawnSync");
+  try {
+    expect(await ledger.append(found)).toEqual(found);
+    expect(await ledger.readDays()).toEqual([found]);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(spawnSync).not.toHaveBeenCalled();
+  } finally {
+    spawn.mockRestore();
+    spawnSync.mockRestore();
+  }
+});
+
+test("a contended file-ledger append waits for release before publishing", async () => {
+  const path = tempPath();
+  const ledger = openLedger(path);
+  await ledger.append(found);
+  await using holder = await open(`${path}.lock`, "a");
+  expect(
+    await Bun.spawn(["flock", "--exclusive", "--nonblock", "0"], { stdin: holder.fd }).exited
+  ).toBe(0);
+  const waiting = Promise.withResolvers<"waiting">();
+  const spawn = Bun.spawn;
+  const observer = spyOn(Bun, "spawn").mockImplementation(((...args: Parameters<typeof spawn>) => {
+    const child = spawn(...args);
+    if (Array.isArray(args[0]) && args[0][0] === "flock") waiting.resolve("waiting");
+    return child;
+  }) as typeof spawn);
+  const append = ledger.append(retry);
+  try {
+    expect(await Promise.race([waiting.promise, append])).toBe("waiting");
+    expect(await ledger.readDays()).toEqual([found]);
+    await holder.close();
+    expect(await append).toEqual(retry);
+    expect(await ledger.readDays()).toEqual([found, retry]);
+    expect(observer).toHaveBeenCalledTimes(1);
+  } finally {
+    observer.mockRestore();
+    await holder.close();
+    await Promise.allSettled([append]);
+  }
 });
 
 test("a held file lock rejects a write within its bound and releases when its holder dies", async () => {

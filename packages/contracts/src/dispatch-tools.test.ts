@@ -814,7 +814,7 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", history: false }).success).toBe(true);
   });
 
-  test("dispatch_api sends only POST /api/v2/session-moves under /api/v2", () => {
+  test("dispatch_api accepts POST to the exact v2 session-moves path", () => {
     const schema = schemaFor("dispatch_api");
     const path = "/api/v2/session-moves";
     expect(schema.safeParse({ path, method: "POST", body: "{}" }).success).toBe(true);

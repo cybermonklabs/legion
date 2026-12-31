@@ -2,27 +2,33 @@ import { expect } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { newEntry } from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
-import { sendFailure } from "../../../../skills/owner-proxy/scripts/lib/failure-delivery.ts";
-import { openLedger } from "../../../../skills/owner-proxy/scripts/lib/ledger.ts";
-import {
-  runWake,
-  type WakeRuntime,
-} from "../../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import type { ProxyEntry } from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
+import type { WakeResult } from "../../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import { attestDispatchFixture } from "./dispatch-attestation.ts";
 import { DispatchDocuments } from "./dispatch-documents.ts";
+import { matrixServer, readMatrixBody } from "./t2-matrix-http.ts";
 
 export type MatrixFault = "503" | "malformed" | "lost response" | "at deadline";
 export type MatrixCreate = "failure comment" | "project ledger document";
 
+const lib = new URL("../../../../skills/owner-proxy/scripts/lib/", import.meta.url).pathname;
 const at = "2026-12-30T09:00:00.000Z";
-const day = "2026-12-30";
-const dayName = "owner-proxy-record-2026-12-30.md";
-const daySlug = "owner-proxy-record-2026-12-30-md";
+const next = "2026-12-30T09:05:00.000Z";
+const day = at.slice(0, 10);
+const dayName = `owner-proxy-record-${day}.md`;
+const daySlug = `owner-proxy-record-${day}-md`;
+const dayText = `# Owner proxy record ${day}\n`;
 const reportPath = "/api/v1/issues/PROBE-1/comments";
 const artifactPath = "/api/v1/projects/PROBE/artifacts";
 const owner = "3c55c086-ef39-4d7c-921e-d2aec6d4fe04";
 const replacement = "8f92c95b-4a68-4054-b00d-f539928ffc0d";
+const failure = {
+  type: "missed_event",
+  kind: "questions",
+  item: "dispatch://PROBE-2/ask/12351253-4fb6-4c63-8954-821f22994a53",
+  key: "matrix-missed-event",
+  message: "The fixture question missed its event.",
+};
 
 const fakeDispatch = `#!${process.execPath}
 const [command, ...args] = Bun.argv.slice(2);
@@ -35,14 +41,15 @@ if (command === "api" && method === "POST") body = JSON.parse(await Bun.stdin.te
 if (command === "comment") {
   path = ${JSON.stringify(reportPath)};
   method = "POST";
-  body = { body: await Bun.stdin.text() };
+  body = { body: await Bun.stdin.text(), actor: { kind: "session", id: process.env.OMP_SESSION_ID } };
 }
 if (command === "artifact") {
   path = ${JSON.stringify(artifactPath)};
   method = "POST";
-  body = { name: flag("--name"), content: flag("--content") };
+  body = { name: flag("--name"), content: flag("--content"), actor: { kind: "session", id: process.env.OMP_SESSION_ID } };
 }
 if (command === "doc-edit") {
+  if (option("--project") !== "PROBE" || option("--artifact") !== ${JSON.stringify(daySlug)}) process.exit(88);
   path = "/fixture/document-edit";
   method = "PUT";
   body = { ops: JSON.parse(await Bun.stdin.text()), match: JSON.parse(flag("--precondition-json")) };
@@ -53,158 +60,447 @@ const headers = new Headers();
 if (key) headers.set("Idempotency-Key", key);
 if (body) headers.set("Content-Type", "application/json");
 if (args.includes("--keyed-outcome")) headers.set("X-Fixture-Keyed-Outcome", "true");
-const response = await fetch(process.env.DISPATCH_URL + path, {
-  method, headers, body: body ? JSON.stringify(body) : undefined,
-});
-const text = await response.text();
-if (response.status >= 400) {
-  console.error("dispatch: status: " + response.status);
-  console.log(text);
-  process.exit(1);
+try {
+  const response = await fetch(process.env.DISPATCH_URL + path, {
+    method, headers, body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await response.text();
+  if (response.status >= 400) {
+    console.error("dispatch: status: " + response.status);
+    console.log(JSON.parse(text));
+    process.exitCode = 1;
+  } else {
+    console.log(text);
+  }
+} catch (error) {
+  console.error("Fixture connection closed before a response: " + error);
+  process.exitCode = 1;
 }
-console.log(text);
 `;
+
+const wakeProbe = `
+import { existsSync, readFileSync } from "node:fs";
+import { newEntry } from ${JSON.stringify(`${lib}entry.ts`)};
+import { sendFailure } from ${JSON.stringify(`${lib}failure-delivery.ts`)};
+import { deliverFailure } from ${JSON.stringify(`${lib}failure-report.ts`)};
+import { openLedger } from ${JSON.stringify(`${lib}ledger.ts`)};
+import { runReportPath } from ${JSON.stringify(`${lib}run-report-file.ts`)};
+import { runWake } from ${JSON.stringify(`${lib}wake-engine.ts`)};
+import { pendingReports } from ${JSON.stringify(`${lib}wake-reports.ts`)};
+
+const session = process.env.OMP_SESSION_ID;
+const later = process.env.FIXTURE_PHASE === "later";
+const comment = process.env.FIXTURE_CREATE === "failure comment";
+const at = later ? ${JSON.stringify(next)} : ${JSON.stringify(at)};
+Date.now = () => Date.parse(at);
+const config = {
+  owner: { email: "owner@example.org", github: "owner" },
+  ledger: comment ? process.env.FIXTURE_LEDGER : "dispatch://PROBE",
+  ...(comment && { report_to: "dispatch://PROBE-1" }),
+  kinds: { questions: "shadow", approvals: "off", code_owner_reviews: "off", deployments: "off" },
+};
+const ledger = openLedger(config.ledger);
+let appendedWake;
+const append = async (fields) => {
+  const entry = newEntry({ ...fields, at, session, actor: session });
+  const result = await ledger.append(entry);
+  if (fields.type === "wake") appendedWake = entry;
+  return result;
+};
+const start = { kind: "proxy", type: "start" };
+if (comment && !later) await append(start);
+const records = comment ? await ledger.readDays() : [newEntry({ ...start, at, session, actor: session })];
+const empty = { ok: true, count: 0, items: [], emptyConfirmed: true };
+const reads = [];
+const deadlineMs = 240_000;
+let result;
+let ambiguity;
+try {
+  result = await runWake({
+    config,
+    session,
+    deadlineMs,
+    monotonicNow: () => !later && existsSync(process.env.FIXTURE_CUT_PATH) ? deadlineMs : 0,
+    now: new Date(at),
+    records,
+    sources: [{
+      kind: "questions",
+      mode: () => "shadow",
+      waiting: async () => {
+        reads.push("empty waiting");
+        return empty;
+      },
+      full: async () => empty,
+    }],
+    append,
+    alwaysAsk: [],
+    beforeWork: comment && !later ? (state) => state.report(${JSON.stringify(failure)}) : undefined,
+    report: (failure, previous) => deliverFailure(config, failure, undefined, sendFailure, previous),
+  });
+} catch (error) {
+  if (comment || later || !(error instanceof Error) || !error.message.startsWith("Ambiguous ledger write ")) throw error;
+  ambiguity = error.message;
+}
+const saved = comment || later ? await ledger.readDays() : [];
+const journal = comment
+  ? readFileSync(runReportPath(), "utf8").trimEnd().split("\\n").map(JSON.parse)
+  : [];
+console.log(JSON.stringify({ result, ambiguity, appendedWake, reads, records: saved, pending: [...pendingReports(saved)], journal }));
+`;
+
+interface CreateBody {
+  body?: string;
+  name?: string;
+  content?: string;
+  actor?: { kind: string; id: string };
+}
+
+interface ProbeResult {
+  result?: WakeResult;
+  ambiguity?: string;
+  appendedWake?: ProxyEntry;
+  reads: string[];
+  records: ProxyEntry[];
+  pending: unknown[];
+  journal: unknown[];
+}
 
 export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFault) {
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-create-matrix-"));
+  const cutPath = join(directory, "deadline");
   const docs = new DispatchDocuments();
-  const posts: { key: string; body: unknown }[] = [];
-  const commits: { id: string; body: unknown }[] = [];
+  const posts: { key: string | undefined; body: CreateBody; typed: boolean }[] = [];
+  const commits: { id: string; body: CreateBody }[] = [];
   const attempts = new Map<string, (typeof commits)[number]>();
+  const unexpected: string[] = [];
   const lateRequests: string[] = [];
-  let elapsed = 0;
+  const faultHits: string[] = [];
+  let historyReads = 0;
+  let edits = 0;
+  let cut = false;
+  let recovering = false;
   let visible = false;
-  const target = operation === "failure comment" ? reportPath : artifactPath;
-  const response = (body: unknown, status = 200) => Response.json(body, { status });
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      const { pathname, search } = new URL(request.url);
-      if (elapsed >= 240_000) lateRequests.push(`${request.method} ${pathname}`);
-      if (request.method === "POST" && pathname === target) {
-        const key = request.headers.get("Idempotency-Key") ?? "";
-        const body = await request.json();
-        posts.push({ key, body });
-        if (posts.length === 1 && fault === "503") {
-          return new Response("UNAVAILABLE: fixture rejected the first POST", { status: 503 });
-        }
-        const existing = key ? attempts.get(key) : undefined;
-        const receipt = existing ?? { id: `receipt-${posts.length}`, body };
-        if (!existing) {
-          commits.push(receipt);
-          if (key) attempts.set(key, receipt);
-          if (operation === "project ledger document" && commits.length === 1) {
-            const doc = body as { name: string; content: string };
-            docs.put("PROBE", doc.name, doc.content);
-          }
-        }
-        if (posts.length === 1 && fault === "at deadline") elapsed = 240_000;
-        if (posts.length === 1 && fault === "lost response") {
-          return new Response("Connection lost after commit", { status: 503 });
-        }
-        if (posts.length === 1 && fault === "malformed") return response({ id: null }, 201);
-        visible = true;
-        return request.headers.has("X-Fixture-Keyed-Outcome")
-          ? response({ status: existing ? "replayed" : "created", receipt: { id: receipt.id } })
-          : response({ id: receipt.id }, 201);
+  const comment = operation === "failure comment";
+  const target = comment ? reportPath : artifactPath;
+  const dayVersionPath = "/api/v1/artifacts/0193a000-0000-7000-8000-000000000001/versions/1";
+  const server = await matrixServer(async (request) => {
+    const { pathname, search } = new URL(request.url ?? "", "http://127.0.0.1");
+    const method = request.method;
+    if (cut && !recovering) lateRequests.push(`${method} ${pathname}`);
+    if (method === "POST" && pathname === target && !search) {
+      const key = request.headers["idempotency-key"]?.toString();
+      const body = JSON.parse(await readMatrixBody(request)) as CreateBody;
+      const typed = request.headers["x-fixture-keyed-outcome"] === "true";
+      posts.push({ key, body, typed });
+      const inject = posts.length === 1;
+      if (inject) faultHits.push(fault);
+      if (inject && fault === "503") {
+        return { status: 503, body: "UNAVAILABLE: fixture rejected the first POST" };
       }
-      if (request.method === "GET" && pathname === reportPath) {
-        return response(
-          visible ? [null, ...commits.map(({ id, body }) => ({ id, ...(body as object) }))] : []
-        );
+      const existing = key ? attempts.get(key) : undefined;
+      if (existing) expect(body).toEqual(existing.body);
+      const receipt = existing ?? { id: `receipt-${posts.length}`, body };
+      if (!existing) {
+        commits.push(receipt);
+        if (key) attempts.set(key, receipt);
+        if (!comment && commits.length === 1)
+          docs.put("PROBE", body.name ?? "", body.content ?? "");
       }
-      if (request.method === "GET" && pathname === artifactPath && search === "?unlinked=true") {
-        return response(visible ? [null, { kind: "doc", name: dayName }] : []);
+      if (inject && fault === "lost response") return null;
+      if (inject && fault === "malformed") {
+        return { status: 201, body: { status: "created", receipt: { id: null } } };
       }
-      if (request.method === "GET" && pathname === `${artifactPath}/${daySlug}` && !visible) {
-        return new Response(`ARTIFACT_NOT_FOUND: document ${daySlug} not found by slug`, {
-          status: 404,
-        });
+      visible = true;
+      if (inject && fault === "at deadline") {
+        await writeFile(cutPath, "source committed\n");
+        cut = true;
       }
-      if (request.method === "PUT" && pathname === "/fixture/document-edit") {
-        const { ops, match } = (await request.json()) as {
-          ops: { after: string; markdown: string }[];
-          match: { document: string };
-        };
-        const patch = ops[0];
-        if (!patch) return response({}, 422);
-        const edit = await docs.docEdit({
-          project: "PROBE",
-          slug: daySlug,
-          token: match.document,
-          ...patch,
-        });
-        return edit.ok ? response({ ok: true }) : new Response(edit.text, { status: 409 });
-      }
-      const read = docs.answer(`${pathname}${search}`);
-      return read ? response(read.body, read.status) : response({ path: pathname }, 404);
-    },
+      const wireReceipt = { id: receipt.id, ...receipt.body, ...(!comment && { kind: "doc" }) };
+      return {
+        body: typed
+          ? { status: existing ? "replayed" : "created", receipt: wireReceipt }
+          : wireReceipt,
+      };
+    }
+    if (comment && method === "GET" && pathname === reportPath && !search) {
+      historyReads++;
+      return {
+        body: [
+          {
+            id: "unrelated",
+            issue_key: "PROBE-1",
+            artifact_id: null,
+            author: { kind: "session", id: owner, proven: true },
+            body: `Owner proxy reported some other failure. ${failure.message}`,
+          },
+          ...(visible
+            ? commits.map(({ id, body }) => ({
+                id,
+                issue_key: "PROBE-1",
+                artifact_id: null,
+                author: { ...body.actor, proven: true },
+                body: body.body,
+              }))
+            : []),
+        ],
+      };
+    }
+    if (!comment && method === "GET" && pathname === artifactPath && search === "?unlinked=true") {
+      return { body: visible ? [{ kind: "doc", name: dayName }] : [] };
+    }
+    if (!comment && method === "GET" && pathname === `${artifactPath}/${daySlug}` && !visible) {
+      return { status: 404, body: `ARTIFACT_NOT_FOUND: document ${daySlug} not found by slug` };
+    }
+    if (!comment && method === "GET" && pathname === dayVersionPath && !search && visible) {
+      const original = commits[0]?.body;
+      return {
+        body: {
+          number: 1,
+          markdown: original?.content,
+          authors: [{ ...original?.actor, proven: true }],
+        },
+      };
+    }
+    if (!comment && method === "PUT" && pathname === "/fixture/document-edit") {
+      edits++;
+      const { ops, match } = JSON.parse(await readMatrixBody(request)) as {
+        ops: { after: string; markdown: string }[];
+        match: { document: string };
+      };
+      const patch = ops[0];
+      if (!patch || ops.length !== 1) return { status: 422, body: "Expected one document insert" };
+      const edit = await docs.docEdit({
+        project: "PROBE",
+        slug: daySlug,
+        token: match.document,
+        ...patch,
+      });
+      return edit.ok ? { body: { ok: true } } : { status: 409, body: edit.text };
+    }
+    const document = !comment && method === "GET" && docs.answer(`${pathname}${search}`);
+    if (document) return document;
+    unexpected.push(`${method} ${pathname}${search}`);
+    return { status: 404, body: "Unexpected create matrix request" };
   });
   const env = {
-    ...attestDispatchFixture(directory, server.url.origin),
+    ...process.env,
+    ...attestDispatchFixture(directory, server.origin),
+    FIXTURE_CREATE: operation,
+    FIXTURE_CUT_PATH: cutPath,
+    FIXTURE_LEDGER: join(directory, "ledger.md"),
     PATH: `${directory}:${process.env.PATH}`,
     XDG_STATE_HOME: directory,
-    OMP_SESSION_ID: owner,
   };
-  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
-  const entry = newEntry({ kind: "proxy", type: "wake", session: owner, actor: owner, at });
-  const ledger = openLedger("dispatch://PROBE");
-  const comment = {
-    channel: "comment" as const,
-    issue: "dispatch://PROBE-1",
-    key: "matrix:report:source",
-    body: "Owner proxy found an unreadable source for item PROBE-1.",
-  };
-  const operationUnderTest = () =>
-    operation === "failure comment" ? sendFailure(comment) : ledger.append(entry);
-  const wake = () => {
-    const runtime: WakeRuntime = {
-      ...{ deadlineMs: 240_000, monotonicNow: () => elapsed },
-      now: new Date(at),
-      records: [{ kind: "proxy", type: "start", id: "start", at }],
-      sources: [
-        {
-          kind: "questions",
-          mode: () => "shadow",
-          waiting: async () => ({ ok: true, count: 0, items: [] }),
-          full: async () => ({ ok: true, count: 0, items: [] }),
-        },
-      ],
-      append: async (fields) => ({ ...fields, id: "wake", at }),
-      alwaysAsk: [],
-      report: async () => ({ ownerDelivered: true, pending: [], errors: [] }),
-      beforeWork: async () => {
-        await operationUnderTest();
+  const probe = join(directory, "wake-probe.ts");
+  async function wake(later: boolean): Promise<ProbeResult> {
+    const processResult = Bun.spawn([process.execPath, probe], {
+      env: {
+        ...env,
+        FIXTURE_PHASE: later ? "later" : "first",
+        OMP_SESSION_ID: later ? replacement : owner,
       },
-    };
-    return runWake(runtime);
-  };
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [code, stdout, stderr] = await Promise.all([
+      processResult.exited,
+      new Response(processResult.stdout).text(),
+      new Response(processResult.stderr).text(),
+    ]);
+    expect(code, stderr).toBe(0);
+    return JSON.parse(stdout) as ProbeResult;
+  }
   try {
-    Object.assign(process.env, env);
     await writeFile(join(directory, "dispatch"), fakeDispatch, { mode: 0o700 });
-    const firstWake = await wake().catch((error: unknown) => error);
+    await writeFile(probe, wakeProbe);
+    const stopped = await wake(false);
     expect(posts).toHaveLength(1);
+    expect(faultHits).toEqual([fault]);
+    const post = posts[0];
+    expect(post?.key).toBeTruthy();
+    expect(post).toMatchObject({ typed: true, body: { actor: { kind: "session", id: owner } } });
+    expect(commits).toHaveLength(fault === "503" ? 0 : 1);
+    expect(visible).toBe(fault === "at deadline");
+    expect(edits).toBe(0);
+    expect(unexpected).toEqual([]);
+    expect(server.errors).toEqual([]);
+    const stoppedReports = stopped.records.filter(({ type }) => type === "report");
+    const [observation, delivery] = stoppedReports;
+    const committedWithoutReceipt = comment && fault === "malformed";
+    const commitFailureType = "dispatch_committed_unattributed";
+    const commitTarget = `dispatch://PROBE-1 for ${failure.item}`;
+    if (comment) {
+      expect(observation).toMatchObject({
+        state: "observed",
+        failure_type: failure.type,
+        failure_at: at,
+        failure_session: owner,
+        failure_item: failure.item,
+        failure_key: failure.key,
+        message: failure.message,
+        report_notice_key: post?.key,
+      });
+      expect(typeof observation?.report_occurrence).toBe("string");
+      expect(observation?.owner_receipt).toBeUndefined();
+    }
+    if (!comment) {
+      expect(post?.body).toMatchObject({ name: dayName, content: dayText });
+      expect(docs.markdown("PROBE", daySlug)).toBe(fault === "503" ? undefined : dayText);
+    }
     if (fault === "at deadline") {
-      expect(firstWake).toMatchObject({ deadline_exceeded: true, work: [] });
+      expect(stopped.result).toMatchObject({ deadline_exceeded: true, wake: null, work: [] });
+      expect(stoppedReports).toEqual(comment ? [observation] : []);
       expect(lateRequests).toEqual([]);
+      expect(historyReads).toBe(0);
+    } else if (comment) {
+      expect(stopped.result).toMatchObject({
+        sources: { questions: { ok: true } },
+        reports: [{ ...failure, at, session: owner }],
+      });
+      expect(stopped.pending).toHaveLength(1);
+      expect(stoppedReports).toHaveLength(2);
+      expect(delivery).toMatchObject({
+        owner_delivered: false,
+        delivery_key: post?.key,
+        report_batch_members: [observation?.report_occurrence],
+        delivery_pending: ["owner"],
+        failure_at: at,
+        failure_session: owner,
+        failure_item: failure.item,
+      });
+      expect(delivery?.owner_receipt).toBeUndefined();
+      if (committedWithoutReceipt) expect(delivery?.state).toBe("unknown");
+      expect(historyReads).toBe(1);
+    } else {
+      expect(stopped.result).toBeUndefined();
+      expect(stopped.ambiguity).toMatch(/^Ambiguous ledger write \S+: /);
     }
-    elapsed = 0;
-    process.env.OMP_SESSION_ID = replacement;
-    expect(await wake()).toMatchObject({ wake: "wake" });
-    const hasLedgerReceipt = operation === "project ledger document" && fault === "at deadline";
-    expect(posts).toHaveLength(hasLedgerReceipt ? 1 : 2);
-    expect(posts[0]?.key).toBeTruthy();
-    if (!hasLedgerReceipt) expect(posts[0]).toEqual(posts[1]);
-    expect(commits).toHaveLength(1);
-    if (operation === "project ledger document")
-      expect(await ledger.readDays(day, day)).toEqual([entry]);
+    if (comment) {
+      expect(post?.body.body).toContain(failure.item);
+      expect(post?.body.body).toContain(`<!-- owner-proxy-report:${post?.key} -->`);
+      expect(stopped.journal).toMatchObject([
+        {
+          type: "report",
+          delivery_key: observation?.report_occurrence,
+          failure: { ...failure, at, session: owner },
+        },
+        ...(committedWithoutReceipt
+          ? [
+              {
+                type: "report",
+                kind: "proxy",
+                state: "committed_unattributed",
+                failure_type: commitFailureType,
+                failure_key: post?.key,
+                failure_item: failure.item,
+                write_operation: "failure_comment",
+              },
+              {
+                type: "report",
+                destination: "dispatch://PROBE-1",
+                failure: { type: commitFailureType, item: commitTarget },
+              },
+            ]
+          : []),
+      ]);
+      if (committedWithoutReceipt) {
+        expect(typeof (stopped.journal[2] as { delivery_key?: unknown })?.delivery_key).toBe(
+          "string"
+        );
+      }
+    }
+
+    recovering = true;
+    if (committedWithoutReceipt) visible = true;
+    const resumed = await wake(true);
+    expect(typeof resumed.result?.wake).toBe("string");
+    expect(resumed.result).toMatchObject({
+      sources: { questions: { ok: true, count: 0, emptyConfirmed: true } },
+    });
+    expect(resumed.result?.deadline_exceeded).toBeUndefined();
+    expect(resumed.reads).toEqual(["empty waiting"]);
+    expect(unexpected).toEqual([]);
+    expect(server.errors).toEqual([]);
+    const expectedOriginal = { id: fault === "503" ? "receipt-2" : "receipt-1", body: post?.body };
+    if (committedWithoutReceipt) {
+      const [, notice] = posts;
+      expect(posts).toHaveLength(2);
+      expect(posts.filter(({ key }) => key === post?.key)).toEqual([post]);
+      expect(notice?.key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+      expect(notice?.typed).toBe(true);
+      expect(notice?.body.actor).toEqual({ kind: "session", id: replacement });
+      expect(notice?.body.body).toContain(`Dispatch committed the create for ${commitTarget}`);
+      expect(notice?.body.body).toContain(`<!-- owner-proxy-report:${notice?.key} -->`);
+      expect(commits).toEqual([expectedOriginal, { id: "receipt-2", body: notice?.body }]);
+      expect(historyReads).toBe(2);
+    } else {
+      expect(commits).toEqual([expectedOriginal]);
+      expect(posts).toEqual(fault === "at deadline" ? [post] : [post, post]);
+    }
+    if (comment) {
+      if (!committedWithoutReceipt) {
+        expect(historyReads).toBe(fault === "at deadline" ? 1 : 2);
+        expect(resumed.journal).toEqual(stopped.journal);
+        expect(resumed.result?.reports).toEqual([]);
+      } else {
+        expect(resumed.journal.slice(0, stopped.journal.length)).toEqual(stopped.journal);
+      }
+      expect(resumed.pending).toEqual([]);
+      const reports = resumed.records.filter(
+        ({ type, failure_type }) => type === "report" && failure_type === failure.type
+      );
+      expect(reports).toHaveLength(stoppedReports.length + 1);
+      expect(reports.slice(0, -1)).toEqual(stoppedReports);
+      expect(reports.at(-1)).toMatchObject({
+        failure_at: at,
+        failure_item: failure.item,
+        failure_session: owner,
+        session: replacement,
+        actor: replacement,
+        report_retry_of: post?.key,
+        report_batch_members: [observation?.report_occurrence],
+        delivery_destination: "dispatch://PROBE-1",
+        delivery_key: post?.key,
+        owner_delivered: true,
+        owner_receipt: commits[0]?.id,
+        delivery_pending: [],
+      });
+      if (committedWithoutReceipt) {
+        const after = await wake(true);
+        expect(after.pending).toEqual([]);
+        expect(posts).toHaveLength(2);
+        expect(commits).toHaveLength(2);
+        expect(historyReads).toBe(2);
+        expect(after.journal).toEqual(resumed.journal);
+      }
+    } else {
+      expect(edits).toBe(1);
+      expect(docs.version("PROBE", daySlug)).toBe(2);
+      if (!resumed.appendedWake) throw new Error("The resumed process did not append a wake row");
+      expect(resumed.records).toEqual([resumed.appendedWake]);
+      expect(resumed.appendedWake).toMatchObject({
+        id: resumed.result?.wake,
+        type: "wake",
+        kind: "proxy",
+        at: next,
+        session: replacement,
+        actor: replacement,
+        cursor: null,
+        sources: resumed.result?.sources,
+        work: [],
+        in_flight: [],
+        running: 0,
+        limit: 4,
+        full: true,
+        full_sources: ["questions"],
+      });
+      const checkpoints = resumed.appendedWake?.source_checkpoints;
+      expect(checkpoints).toHaveLength(4);
+      if (!Array.isArray(checkpoints)) throw new Error("Missing persisted source checkpoints");
+      expect(new Set(checkpoints).size).toBe(4);
+    }
   } finally {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-    server.stop(true);
+    await server.stop();
     await rm(directory, { recursive: true, force: true });
   }
 }

@@ -133,9 +133,19 @@ function reviewFixture(
     `${pullPath}/reviews`,
     `${pullPath}/comments`,
   ]) {
-    const first = { id: 1, user: { login: owner }, body: "Read the first page." };
-    const later = { id: 2, user: { login: owner }, body: "Read the second page." };
-    addPagePair(response, `${endpoint}?per_page=100`, [first], [later]);
+    const rows = [1, 2].map((id) => ({
+      id,
+      user: { login: owner },
+      body: `Read page ${id}.`,
+      state: "COMMENTED",
+      submitted_at: reviewArrival,
+      created_at: reviewArrival,
+      updated_at: reviewArrival,
+      path: "src/app.ts",
+      html_url: `${reviewItem(repository, number)}#fixture-comment-${id}`,
+      pull_request_review_id: id,
+    }));
+    addPagePair(response, `${endpoint}?per_page=100`, [rows[0]], [rows[1]]);
   }
   return response;
 }

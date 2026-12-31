@@ -1277,7 +1277,7 @@ export type DispatchKeyedCreateOutcome =
   | { readonly status: "refused"; readonly code: string };
 
 const API_PATH_RULE =
-  'path begins /api/v1, is /api/v2/session-moves or /api/v2/asks/<uuid>/approval-review-corrections with method POST, or names the GET route /auth/whoami, /api/v2/events/<id> or /api/v2/asks/<uuid>/my-answers. It names no scheme or host. Every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
+  'path begins /api/v1, is /api/v2/session-moves or /api/v2/asks/<uuid>/approval-review-corrections with method POST, or names the GET route /auth/whoami, /api/v2/events/<id> or /api/v2/asks/<uuid>/my-answers. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
@@ -1287,7 +1287,7 @@ const API_KEY_RULE =
 const API_KEYED_OUTCOME_RULE = "keyed_outcome requires a POST with an idempotency_key.";
 const API_CORRECTION_RULE = "An approval correction requires keyed_outcome and an idempotency_key.";
 
-const API_CALL_RULE = `${API_PATH_RULE}. ${API_BODY_RULE} ${API_OWNER_RULE} ${API_KEY_RULE} ${API_KEYED_OUTCOME_RULE} ${API_CORRECTION_RULE}`;
+const API_CALL_RULE = `${API_PATH_RULE}; ${API_BODY_RULE} ${API_OWNER_RULE} ${API_KEY_RULE} ${API_KEYED_OUTCOME_RULE} ${API_CORRECTION_RULE}`;
 
 function apiPathProblem(value: unknown): string | undefined {
   const { path, method } = value as { readonly path?: unknown; readonly method?: unknown };
@@ -1319,7 +1319,7 @@ function apiPathProblem(value: unknown): string | undefined {
   return undefined;
 }
 
-function apiCallProblem(value: unknown): string | undefined {
+export function dispatchApiCallProblem(value: unknown): string | undefined {
   const pathProblem = apiPathProblem(value);
   if (pathProblem !== undefined) return pathProblem;
   const { path, method, body, expect_owner, idempotency_key, keyed_outcome } = value as {
@@ -1628,7 +1628,6 @@ export {
   ASK_OPTIONS_CONTRACT,
   ASK_QUESTION_CONTRACT,
   answerValidation,
-  apiCallProblem,
   artifactProblem,
   askValidation,
   asOfArgument,

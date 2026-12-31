@@ -1,4 +1,4 @@
-import { remainingWakeMs, withReadBudget } from "../../lib/wake-deadline.ts";
+import { remainingWakeMs } from "../../lib/wake-deadline.ts";
 import type { SourceItem, SourceScope } from "../registry.ts";
 import { type GitHubRead, GitHubReadError } from "./transport.ts";
 
@@ -16,6 +16,22 @@ export function githubSourceObservedAt(path: string, header: string | null): str
 
 export function remainingGitHubSourceMs(): number {
   return remainingWakeMs() - persistenceAndNoticeMs;
+}
+
+export async function withGitHubReadBudget<T>(
+  remainingMs: number,
+  expired: () => Error,
+  read: (remainingMs: number) => Promise<T>
+): Promise<T> {
+  if (remainingMs <= 0) throw expired();
+  if (!Number.isFinite(remainingMs)) return read(remainingMs);
+  const timeout = Promise.withResolvers<never>();
+  const timer = setTimeout(() => timeout.reject(expired()), remainingMs);
+  try {
+    return await Promise.race([read(remainingMs), timeout.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export class GitHubSourceDeadline extends Error {
@@ -52,7 +68,7 @@ export function boundedGitHubSourceRead(read: GitHubRead, remainingMs: () => num
     if (!Number.isFinite(remaining))
       return read(config, repository, path, accept, transportMs, observe);
     let activePath: (() => string | undefined) | undefined;
-    return withReadBudget(
+    return withGitHubReadBudget(
       remaining,
       () => new GitHubSourceDeadline(activePath?.() ?? path),
       (budget) =>

@@ -97,6 +97,7 @@ async function withWake(run: (wake: ReviewWake) => Promise<void>) {
         owner: { github: "reviewer", email: "reviewer@example.com" },
         model: "fixture",
         ledger: join(directory, "ledger.md"),
+        report_to: "file:./reports.jsonl",
         kinds: {
           approvals: "off",
           questions: "off",

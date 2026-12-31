@@ -9,14 +9,16 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import type { ReportConfig } from "./failure-report.ts";
+import { acquireExclusiveFlock } from "./file-flock.ts";
 import { asObject, field } from "./json.ts";
-import { assertReportDestination } from "./report-destination.ts";
+import { assertFailureReportDestination } from "./report-destination.ts";
 import { appendRunReport } from "./run-report-file.ts";
+import { checkWakeDeadline, wakeDeadlineSignal } from "./wake-deadline.ts";
 
 function locationPath(configPath?: string): string {
   const config =
@@ -29,20 +31,15 @@ export function ledgerRef(ref: string): string {
   return ref.startsWith("dispatch://") ? ref : resolve(ref);
 }
 
-export async function requireReportDestination(
-  config: ProxyConfig,
-  { required = false }: { required?: boolean } = {}
-): Promise<void> {
+export async function requireReportDestination(config: ProxyConfig): Promise<void> {
+  const destination = config.report_to;
   try {
-    if (required && !/^dispatch:\/\/[A-Z][A-Z0-9]*-\d+$/.test(config.report_to ?? "")) {
-      throw new Error("Owner proxy startup requires report_to to name a Dispatch issue");
-    }
-    assertReportDestination(config);
+    assertFailureReportDestination(destination);
   } catch (error) {
     await appendRunReport({
       type: "destination_refused",
       owner: config.owner.github,
-      destination: config.report_to ?? config.report_project,
+      destination,
       at: new Date().toISOString(),
       error: String(error),
     });
@@ -105,10 +102,23 @@ export async function withLedgerLocationLock<T>(
 ): Promise<T> {
   const path = locationPath(configPath);
   if (!existsSync(dirname(path))) return action();
+  checkWakeDeadline();
+  if (exclusive) {
+    const lock = await open(`${path}.lock`, "a", 0o600);
+    try {
+      if (!(await acquireExclusiveFlock(lock.fd, 0)))
+        throw new Error("The ledger has an active writer or switch. Retry after it finishes");
+      return await action();
+    } finally {
+      await lock.close();
+    }
+  }
   const child = Bun.spawn(
     [
       "flock",
-      ...(exclusive ? ["--exclusive", "--nonblock"] : ["--shared", "--wait", "5"]),
+      "--shared",
+      "--wait",
+      "5",
       "--conflict-exit-code",
       "75",
       "--no-fork",
@@ -117,12 +127,14 @@ export async function withLedgerLocationLock<T>(
       "-c",
       "printf 'locked\\n' && exec cat >/dev/null",
     ],
-    { stdin: "pipe", stdout: "pipe", stderr: "pipe" }
+    { stdin: "pipe", stdout: "pipe", stderr: "pipe", signal: wakeDeadlineSignal() }
   );
   const ready = child.stdout.getReader();
   const error = new Response(child.stderr).text();
   try {
-    if ((await ready.read()).done) {
+    const marker = await ready.read();
+    checkWakeDeadline();
+    if (marker.done) {
       if ((await child.exited) === 75)
         throw new Error("The ledger has an active writer or switch. Retry after it finishes");
       throw new Error((await error).trim() || "Could not lock the owner proxy ledger location");
@@ -135,7 +147,10 @@ export async function withLedgerLocationLock<T>(
   }
 }
 
-export function savedReportRoute(ref: string, receipt: ProxyEntry | undefined): ReportConfig {
+export function savedReportRoute(
+  ref: string,
+  receipt: ProxyEntry | undefined
+): Pick<ProxyConfig, "ledger" | "owner"> & { report_to?: string } {
   const route = asObject(receipt?.report_route);
   const email = field(route?.owner, "email");
   const github = field(route?.owner, "github");
@@ -145,6 +160,5 @@ export function savedReportRoute(ref: string, receipt: ProxyEntry | undefined): 
     ledger: ref,
     owner: { email, github },
     report_to: typeof route?.report_to === "string" ? route.report_to : undefined,
-    report_project: typeof route?.report_project === "string" ? route.report_project : undefined,
   };
 }

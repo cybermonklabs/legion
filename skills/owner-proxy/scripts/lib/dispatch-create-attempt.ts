@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import {
   attemptsByKey,
   type CreateBody,
@@ -19,10 +20,19 @@ export function proxySession(): string {
   return id;
 }
 
-function replayable(firstPostAt: number | undefined): boolean {
+export function isDispatchCreateReplayable(firstPostAt: number | undefined): boolean {
   if (firstPostAt === undefined) return true;
   const age = Date.now() - firstPostAt;
   return age >= 0 && age < replayWindowMs;
+}
+
+export interface PendingDispatchCreate {
+  key: string;
+  body: Record<string, unknown>;
+  session: string;
+  firstPostAt: number;
+  replayable: boolean;
+  committed: boolean;
 }
 
 export function withDispatchCreateLock<T>(
@@ -33,6 +43,35 @@ export function withDispatchCreateLock<T>(
   const identity = JSON.stringify([process.env.DISPATCH_URL ?? "", path, key]);
   const digest = createHash("sha256").update(identity).digest("hex");
   return withRunReport(false, run, `${runReportPath()}.dispatch-create-locks/${digest}`);
+}
+
+export async function pendingDispatchCreates(path: string): Promise<PendingDispatchCreate[]> {
+  const origin = process.env.DISPATCH_URL ?? "";
+  const journal = `${runReportPath()}.dispatch-creates.jsonl`;
+  if (!existsSync(journal)) return [];
+  return withRunReport(
+    true,
+    async (file) => {
+      const pending: PendingDispatchCreate[] = [];
+      for (const [
+        key,
+        { request, firstPostAt, refusal, confirmed, committed },
+      ] of await attemptsByKey(file, origin, path)) {
+        if (request && firstPostAt !== undefined && !refusal && !confirmed) {
+          pending.push({
+            key,
+            body: request.body,
+            session: request.session,
+            firstPostAt,
+            replayable: isDispatchCreateReplayable(firstPostAt),
+            committed: committed ?? false,
+          });
+        }
+      }
+      return pending;
+    },
+    journal
+  );
 }
 
 export async function dispatchCreateAttempt(path: string, key: string, proposed: CreateBody) {
@@ -92,10 +131,14 @@ export async function dispatchCreateAttempt(path: string, key: string, proposed:
     key,
     body: saved.body,
     actor: { kind: "session" as const, id: saved.session },
-    replayable: replayable(saved.firstPostAt),
+    started: saved.firstPostAt !== undefined,
+    replayable: isDispatchCreateReplayable(saved.firstPostAt),
     refusal: saved.refusal,
     committed: saved.committed,
     confirmed: saved.confirmed,
+    async hasPost() {
+      return (await read()).firstPostAt !== undefined;
+    },
     async beforeSpawn() {
       await withRunReport(
         true,
@@ -107,7 +150,7 @@ export async function dispatchCreateAttempt(path: string, key: string, proposed:
           if (state?.refusal) throw new DispatchCreateRefused(state.refusal);
           if (!state?.request) throw new Error("Missing saved Dispatch create request");
           if (state.firstPostAt !== undefined) {
-            if (!replayable(state.firstPostAt)) {
+            if (!isDispatchCreateReplayable(state.firstPostAt)) {
               throw new Error("The Dispatch create replay window has expired");
             }
           } else {

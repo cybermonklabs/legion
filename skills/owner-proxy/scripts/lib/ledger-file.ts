@@ -3,7 +3,7 @@ import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { datedDays, insertInDay } from "./entry-format.ts";
 import { acquireExclusiveFlock } from "./file-flock.ts";
-import type { InsertResult, LedgerBackend } from "./ledger.ts";
+import type { InsertResult, LedgerBackend, LedgerInsert } from "./ledger.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 async function read(path: string): Promise<string> {
@@ -19,16 +19,18 @@ async function read(path: string): Promise<string> {
 async function insertFile(
   path: string,
   token: string,
-  day: string,
-  section: string,
-  rendered: string
+  inserts: readonly LedgerInsert[]
 ): Promise<InsertResult> {
   const current = await read(path);
   if (current !== token) return { status: "stale" };
   const temporary = `${path}.${randomUUID()}.new`;
   const file = await open(temporary, "wx", 0o600);
   try {
-    await file.writeFile(insertInDay(current, day, section, rendered));
+    const markdown = inserts.reduce(
+      (text, { day, section, rendered }) => insertInDay(text, day, section, rendered),
+      current
+    );
+    await file.writeFile(markdown);
     await file.sync();
     await file.close();
     checkWakeDeadline();
@@ -50,6 +52,21 @@ async function insertFile(
 
 export function fileBackend(ref: string): LedgerBackend {
   const path = resolve(ref);
+  const insertBatch: NonNullable<LedgerBackend["insertBatch"]> = async (snapshot, inserts) => {
+    checkWakeDeadline();
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    const lock = await open(`${path}.lock`, "a", 0o600);
+    try {
+      if (!(await acquireExclusiveFlock(lock.fd, 5_000)))
+        return { status: "rejected", reason: "The ledger file lock stayed busy" };
+      return await insertFile(path, snapshot.token, inserts);
+    } catch (error) {
+      if (error instanceof WakeDeadlineExceeded) throw error;
+      return { status: "ambiguous", reason: String(error) };
+    } finally {
+      await lock.close();
+    }
+  };
   return {
     dated: true,
     async days() {
@@ -59,20 +76,9 @@ export function fileBackend(ref: string): LedgerBackend {
       const markdown = await read(path);
       return { token: markdown, markdown };
     },
-    async insert(snapshot, day, section, rendered) {
-      checkWakeDeadline();
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      const lock = await open(`${path}.lock`, "a", 0o600);
-      try {
-        if (!(await acquireExclusiveFlock(lock.fd, 5_000)))
-          return { status: "rejected", reason: "The ledger file lock stayed busy" };
-        return await insertFile(path, snapshot.token, day, section, rendered);
-      } catch (error) {
-        if (error instanceof WakeDeadlineExceeded) throw error;
-        return { status: "ambiguous", reason: String(error) };
-      } finally {
-        await lock.close();
-      }
+    insert(snapshot, day, section, rendered) {
+      return insertBatch(snapshot, [{ day, section, rendered }]);
     },
+    insertBatch,
   };
 }

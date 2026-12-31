@@ -8,7 +8,6 @@ import { withGitHubPacketReads } from "../../../skills/owner-proxy/scripts/kinds
 import { PacketBindingChanged } from "../../../skills/owner-proxy/scripts/kinds/github/packet-snapshot.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
-import { runReportPath } from "../../../skills/owner-proxy/scripts/lib/run-report-file.ts";
 import {
   base,
   date,
@@ -43,6 +42,7 @@ async function fixture(
   const config = {
     path: join(directory, "proxy.yaml"),
     ledger: join(directory, "ledger.md"),
+    report_to: `file:${join(directory, "reports.jsonl")}`,
     changed_at: date,
     owner: { github: "owner", email: "owner@example.com" },
     github: { deploy_repositories: [{ repository: repo, preview_artifact: "release-diff" }] },
@@ -259,7 +259,7 @@ for (const fault of ["503", "malformed"] as const) {
         if (path === second && interrupted) {
           return fault === "503"
             ? new Response(null, { status: 503 })
-            : Response.json({ total_count: 1, artifacts: [null] });
+            : new Response('{"artifacts": [', { headers: { "content-type": "application/json" } });
         }
         if (!(path in table)) throw new Error(`Unexpected GitHub request ${path}`);
         const value = table[path];
@@ -275,13 +275,13 @@ for (const fault of ["503", "malformed"] as const) {
         }
       };
 
-      expect(await attempt()).toMatchObject({ verdict: "cannot_judge" });
+      await expect(attempt()).rejects.toThrow(second);
       expect(paths.indexOf(second)).toBeGreaterThan(paths.indexOf(first));
       const reports = (await openLedger(config.ledger).readDays()).filter(
         (row) => row.type === "report" && row.failure_item === item.item
       );
       expect(reports).toHaveLength(1);
-      const localReports = (await Bun.file(runReportPath()).text())
+      const localReports = (await Bun.file(config.report_to.slice("file:".length)).text())
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line));

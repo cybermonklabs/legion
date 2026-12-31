@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { ProxyConfig } from "../../lib/config.ts";
 import { utcTime } from "../../lib/entry.ts";
 import { field, stringField } from "../../lib/json.ts";
+import { decodeGitHubBody, githubAnsweredWithoutFact, githubJson } from "./request.ts";
 import { type GitHubRead, githubReadError, githubResponsePath } from "./transport.ts";
 
 export interface ArchitectureAtRevision {
@@ -44,7 +45,9 @@ export async function readGitHubArchitecture(
       throw githubReadError(actual, `architecture document returned HTTP ${response.status}`);
     let text: string;
     try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(await response.arrayBuffer());
+      text = await decodeGitHubBody(response, async () =>
+        new TextDecoder("utf-8", { fatal: true }).decode(await response.arrayBuffer())
+      );
     } catch (error) {
       throw githubReadError(actual, error);
     }
@@ -62,16 +65,14 @@ export async function readGitHubArchitecture(
   const actual = githubResponsePath(metadata) ?? route;
   if (!metadata.ok)
     throw githubReadError(actual, `architecture revision returned HTTP ${metadata.status}`);
-  const commit: unknown = await metadata.json().catch(() => {
-    throw githubReadError(actual, "architecture revision reply is not JSON");
-  });
+  const commit = await githubJson(metadata, actual, "architecture revision reply is not JSON");
   if (stringField(commit, "sha") !== revision)
-    throw githubReadError(actual, "returned a different architecture revision");
+    await githubAnsweredWithoutFact(metadata, actual, "returned a different architecture revision");
   let date: string;
   try {
     date = utcTime(field(field(commit, "committer"), "date"), "architecture revision date");
   } catch (error) {
-    throw githubReadError(actual, error);
+    return githubAnsweredWithoutFact(metadata, actual, error);
   }
   return fetched.map((document) => ({ ...document, date }));
 }

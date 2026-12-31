@@ -1,14 +1,12 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { utcTime } from "../../lib/entry.ts";
 import { asObject, field, stringField } from "../../lib/json.ts";
+import { timestampMicros } from "../../lib/timestamp.ts";
+import { githubSourceObservedAt, observeGitHubReadFailure } from "../github/source-deadline.ts";
+import { type GitHubRead, GitHubReadError, githubPage } from "../github/transport.ts";
+import type { SourceItem, SourceScope } from "../registry.ts";
 import {
-  type GitHubSourceItem,
-  githubSourceObservedAt,
-  observeGitHubReadFailure,
-} from "../github/source-deadline.ts";
-import { type GitHubRead, githubPage } from "../github/transport.ts";
-import type { SourceScope } from "../registry.ts";
-import {
+  activeReviewers,
   type PullTarget,
   pullBinding,
   pullPath,
@@ -21,30 +19,11 @@ export function reviewReadLabel(target: PullTarget, read: "arrival" | "verificat
   return `GitHub review ${read} for ${target.repository}#${target.number}`;
 }
 
-function reviewers(config: ProxyConfig, repository: string, pull: unknown): Set<string> {
-  const users = field(pull, "requested_reviewers");
-  const teams = field(pull, "requested_teams");
-  if (!Array.isArray(users) || !Array.isArray(teams))
-    throw new Error("GitHub did not return the requested reviewers");
-  const owner = config.owner.github.toLowerCase();
-  const active = new Set<string>();
-  for (const user of users) {
-    const login = stringField(user, "login").toLowerCase();
-    if (!login) throw new Error("GitHub returned a requested reviewer without a login");
-    if (login === owner) active.add(login);
-  }
-  for (const team of teams) {
-    const name = teamName(team, repository);
-    if (!name) throw new Error("GitHub returned a requested team without a slug");
-    if (config.github.teams.some((allowed) => allowed.toLowerCase() === name)) active.add(name);
-  }
-  return active;
-}
-
 export type ArrivalCursor = {
   binding: string;
   revision: string;
   page: number;
+  pull_observed_at?: string;
   latest: Record<string, { at: string; requested: boolean }>;
 };
 
@@ -72,7 +51,14 @@ function resumeArrival(
     if (active.has(name) && Number.isFinite(Date.parse(at)) && typeof requested === "boolean")
       latest[name] = { at, requested };
   }
-  return { page, binding, revision, latest };
+  const pullObservedAt = stringField(saved, "pull_observed_at");
+  return {
+    page,
+    binding,
+    revision,
+    latest,
+    ...(timestampMicros(pullObservedAt) !== undefined && { pull_observed_at: pullObservedAt }),
+  };
 }
 
 async function requestArrival(
@@ -143,7 +129,7 @@ async function requestArrival(
 }
 
 interface PendingReview {
-  item: GitHubSourceItem | null;
+  item: SourceItem | null;
   failure?: string;
   continuation?: ArrivalCursor;
 }
@@ -159,41 +145,54 @@ export async function readPending(
 ): Promise<PendingReview> {
   const path = pullPath(target);
   const requestedItem = `https://github.com/${target.repository}/pull/${target.number}`;
-  const { item, head, base, active, source_observed_at } = await readPullResponse(
+  function verificationFailed(error: unknown): never {
+    observeGitHubReadFailure(
+      observe,
+      path,
+      reviewReadLabel(target, "verification"),
+      error,
+      requestedItem
+    );
+    throw error;
+  }
+  const { item, head, base, active, date, responsePath } = await readPullResponse(
     read,
     config,
     target
   )
-    .then(({ body, date, path }) => {
-      const source_observed_at = listedAt ?? githubSourceObservedAt(path, date);
+    .then(({ body, date, path: responsePath }) => {
       const binding = pullBinding(body, target);
       const active =
-        binding.state === "open" ? reviewers(config, target.repository, body) : new Set<string>();
-      return { ...binding, active, source_observed_at };
+        binding.state === "open"
+          ? activeReviewers(config, target.repository, body)
+          : new Set<string>();
+      return { ...binding, active, date, responsePath };
     })
-    .catch((error) => {
-      observeGitHubReadFailure(
-        observe,
-        path,
-        reviewReadLabel(target, "verification"),
-        error,
-        requestedItem
-      );
-      throw error;
-    });
-  observe?.({ path, item: requestedItem });
-  if (!active.size) return { item: null };
-  const observedItem = { item, project, revision: head, source_observed_at };
-  const observedAt = new Date().toISOString();
+    .catch(verificationFailed);
   const cursor = resumeArrival(
     saved,
     JSON.stringify([item, head, base, [...active].sort()]),
     head,
     active
   );
+  let pullObservedAt: string | undefined;
+  let dateError: unknown;
   try {
-    const arrived = await requestArrival(read, config, target, active, cursor, observe);
-    return { item: { ...observedItem, arrived } };
+    pullObservedAt = githubSourceObservedAt(responsePath, date);
+  } catch (error) {
+    dateError = error;
+  }
+  const firstPullObservedAt = cursor.pull_observed_at ?? pullObservedAt;
+  if (firstPullObservedAt !== undefined) cursor.pull_observed_at = firstPullObservedAt;
+  else if (timestampMicros(listedAt) === undefined) return verificationFailed(dateError);
+
+  observe?.({ path, item: requestedItem });
+  if (!active.size) return { item: null };
+  const observedItem = { item, project, revision: head };
+  const observedAt = new Date().toISOString();
+  let arrived: string;
+  try {
+    arrived = await requestArrival(read, config, target, active, cursor, observe);
   } catch (error) {
     const failure = error instanceof Error ? error.message : String(error);
     if (error instanceof ReviewScanDeadline) {
@@ -210,4 +209,15 @@ export async function readPending(
       },
     };
   }
+  const arrivalTime = timestampMicros(arrived);
+  const sourceObservedAt = [listedAt, firstPullObservedAt, pullObservedAt].find((at) => {
+    const observedTime = timestampMicros(at);
+    return observedTime !== undefined && arrivalTime !== undefined && observedTime >= arrivalTime;
+  });
+  if (sourceObservedAt === undefined) {
+    return verificationFailed(
+      dateError ?? new GitHubReadError(responsePath, "Date header precedes the review request")
+    );
+  }
+  return { item: { ...observedItem, arrived, source_observed_at: sourceObservedAt } };
 }

@@ -1,5 +1,6 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { field, stringField } from "../../lib/json.ts";
+import { githubAnsweredWithoutFact, githubJson } from "../github/request.ts";
 import {
   type GitHubRead,
   githubPageResponses,
@@ -54,9 +55,7 @@ export async function readPullResponse(read: GitHubRead, config: ProxyConfig, ta
   const actual = githubResponsePath(response) ?? path;
   if (!response.ok)
     throw githubReadError(actual, `pull request read returned HTTP ${response.status}`);
-  const body: unknown = await response.json().catch(() => {
-    throw githubReadError(actual, "pull request reply is not JSON");
-  });
+  const body = await githubJson(response, actual, "pull request reply is not JSON");
   return { body, date: response.headers.get("date"), path: actual };
 }
 
@@ -74,13 +73,14 @@ export async function* reviewRows(
   ownerOrRepository: string,
   path: string
 ) {
-  for await (const { body, path: page } of githubPageResponses(
+  for await (const { body, path: page, response } of githubPageResponses(
     read,
     config,
     ownerOrRepository,
     path
   )) {
-    if (!Array.isArray(body)) throw githubReadError(page, "did not return a list");
+    if (!Array.isArray(body))
+      return githubAnsweredWithoutFact(response, page, "did not return a list");
     yield* body as unknown[];
   }
 }
@@ -95,4 +95,28 @@ export function teamName(team: unknown, repository: string): string {
     )?.[1] ||
     repository.split("/")[0];
   return `${organization}/${slug}`.toLowerCase();
+}
+
+export function activeReviewers(
+  config: ProxyConfig,
+  repository: string,
+  pull: unknown
+): Set<string> {
+  const users = field(pull, "requested_reviewers");
+  const teams = field(pull, "requested_teams");
+  if (!Array.isArray(users) || !Array.isArray(teams))
+    throw new Error("GitHub did not return the requested reviewers");
+  const owner = config.owner.github.toLowerCase();
+  const active = new Set<string>();
+  for (const user of users) {
+    const login = stringField(user, "login").toLowerCase();
+    if (!login) throw new Error("GitHub returned a requested reviewer without a login");
+    if (login === owner) active.add(login);
+  }
+  for (const team of teams) {
+    const name = teamName(team, repository);
+    if (!name) throw new Error("GitHub returned a requested team without a slug");
+    if (config.github.teams.some((allowed) => allowed.toLowerCase() === name)) active.add(name);
+  }
+  return active;
 }

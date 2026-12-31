@@ -4,13 +4,17 @@ import type { ProxyConfig } from "../../lib/config.ts";
 import type { ProxyEntry } from "../../lib/entry.ts";
 import {
   type ProxyFailure,
+  type ReportProgress,
   reportUsingLedger,
-  stageFailureReport,
 } from "../../lib/failure-report.ts";
+import { planDelivery } from "../../lib/failure-report-plan.ts";
 import { openLedger } from "../../lib/ledger.ts";
+import { reportFilePath } from "../../lib/report-destination.ts";
+import { writeFailureCheckpoint } from "../../lib/report-records.ts";
 import { appendRunReport } from "../../lib/run-report-file.ts";
 import { pendingReports } from "../../lib/wake-reports.ts";
 import type { WorkItem } from "../registry.ts";
+import type { PacketReadOutcome } from "./packet-read-outcomes.ts";
 
 interface Episode {
   read: string;
@@ -18,7 +22,13 @@ interface Episode {
   ended?: true;
 }
 
-export type ReadObservation = { read: string; path?: string; error?: string; at?: string };
+export interface ReadObservation {
+  read: string;
+  path?: string;
+  error?: string;
+  at?: string;
+  outcome?: PacketReadOutcome;
+}
 
 async function readEpisodes(path: string): Promise<Episode[]> {
   try {
@@ -49,12 +59,10 @@ function confirmedEpisodes(records: readonly ProxyEntry[]) {
   const keys = new Set<string>();
   const batched = new Set<string>();
   for (const record of records) {
-    if (
-      record.type !== "report" ||
-      typeof record.owner_receipt !== "string" ||
-      !record.owner_receipt
-    )
-      continue;
+    if (record.type !== "report") continue;
+    if (record.delivery_file_written === true && typeof record.attempted_key === "string")
+      keys.add(record.attempted_key);
+    if (typeof record.owner_receipt !== "string" || !record.owner_receipt) continue;
     if (typeof record.attempted_key === "string") keys.add(record.attempted_key);
     if (Array.isArray(record.report_batch_members)) {
       for (const member of record.report_batch_members)
@@ -194,10 +202,22 @@ async function reportPacketReads(
     [...pendingReports(records, true)].map((report) => [report.failure.key, report])
   );
   const unresolved = episodes.filter(({ failure }) => !confirmed.has(failure.key ?? ""));
+  const staged = new Map<string | undefined, ReportProgress>();
+  const file = reportFilePath(config.report_to);
   for (const { failure } of unresolved) {
     if (pending.has(failure.key)) continue;
-    const staged = await stageFailureReport(config, failure, ledger);
-    if (staged) pending.set(failure.key, { ...staged, failure, omitted: false });
+    const delivery = planDelivery(config, failure, config.report_to, undefined);
+    const deliveryKey = delivery?.key ?? (file ? failure.key : undefined);
+    if (!deliveryKey) continue;
+    if (delivery) await writeFailureCheckpoint(config, failure, config.report_to, delivery);
+    staged.set(failure.key, {
+      destination: config.report_to,
+      deliveryKey,
+      deliveryBody: delivery?.body,
+      locallyRecorded: delivery !== undefined,
+      ownerDelivered: false,
+      pending: ["owner"],
+    });
   }
   for (const { failure } of unresolved) {
     const saved = pending.get(failure.key);
@@ -207,10 +227,12 @@ async function reportPacketReads(
         failure,
         undefined,
         ledger,
-        saved?.previous,
+        saved?.previous ?? staged.get(failure.key),
         saved?.retryOf
       );
-      if (failure.key && attempt.ownerReceipt) confirmed.add(failure.key);
+      const fileWritten =
+        reportFilePath(attempt.destination) && attempt.locallyRecorded && !attempt.pending.length;
+      if (failure.key && (attempt.ownerReceipt || fileWritten)) confirmed.add(failure.key);
     } catch (error) {
       await appendRunReport({
         type: "packet_report_error",

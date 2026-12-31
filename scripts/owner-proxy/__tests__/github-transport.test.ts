@@ -1,4 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import {
   boundedPreviewArchive,
   decodePreviewArchive,
@@ -6,8 +10,10 @@ import {
 import { projectInScope } from "../../../skills/owner-proxy/scripts/kinds/github/projects.ts";
 import {
   type GitHubRead,
+  githubPage,
   githubPages,
   githubRequest,
+  readAsGitHubOwner,
 } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import {
@@ -24,6 +30,7 @@ afterEach(assertGitHubWireRequests);
 const repo = "example/managed";
 const path = `/repos/${repo}/pulls?state=open`;
 const config = {} as ProxyConfig;
+const transportDirectories = temporaryDirectories("github-transport");
 
 test("the owner identity check blocks an item request made under a different login", async () => {
   const paths: string[] = [];
@@ -85,6 +92,42 @@ test("the authenticated owner can list open pull requests", async () => {
     ["/user", "Bearer fixture"],
     [`/repos/${repo}/pulls`, "Bearer fixture"],
   ]);
+});
+
+test("the GitHub transport child preserves the target response Date", async () => {
+  const directory = transportDirectories();
+  writeFileSync(
+    join(directory, "agent-secrets"),
+    `#!/bin/sh
+[ "$1" = FIXTURE_GITHUB=OWNER_PROXY_GITHUB_READ_TOKEN ] || exit 91
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+[ "$#" -eq 6 ] || exit 92
+shift
+case "$2" in */kinds/github/transport.ts) ;; *) exit 93 ;; esac
+OWNER_PROXY_GITHUB_READ_TOKEN=fixture exec "$1" --preload "$GITHUB_DATE_FETCH_FIXTURE" "$2" "$3" "$4" "$5"
+`,
+    { mode: 0o700 }
+  );
+  const restore = captureEnvironment(["PATH", "GITHUB_DATE_FETCH_FIXTURE"]);
+  try {
+    process.env.PATH = directory;
+    process.env.GITHUB_DATE_FETCH_FIXTURE = join(import.meta.dir, "github-date-fetch.fixture.ts");
+    const page = await githubPage(
+      readAsGitHubOwner,
+      {
+        ...config,
+        owner: { email: "owner@example.com", github: "owner" },
+        credentials: { github: "FIXTURE_GITHUB", grant_ttl: 60_000 },
+      },
+      repo,
+      path
+    );
+    expect(page.body).toEqual([{ number: 23 }]);
+    expect(page.next).toBe("2");
+    expect(page.date).toBe("Wed, 07 Jan 2026 12:00:00 GMT");
+  } finally {
+    restore();
+  }
 });
 
 test("a signed Actions artifact download does not receive the GitHub bearer", async () => {

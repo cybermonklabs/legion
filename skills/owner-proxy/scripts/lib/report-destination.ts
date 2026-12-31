@@ -1,6 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import type { ProxyConfig } from "./config.ts";
 
 export const REPORT_ISSUE = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)$/;
 
@@ -51,14 +50,26 @@ export function isolatedReportOrigin(
 }
 
 export function assertReportDestination(
-  config: Pick<ProxyConfig, "report_to" | "report_project">,
+  { report_to: destination }: { report_to?: string },
   env: Readonly<Record<string, string | undefined>> = process.env
 ): void {
-  const destination =
-    config.report_to ?? (config.report_project && `dispatch://${config.report_project}`);
   if (!destination) return;
   if (isolatedReportOrigin(env)) return;
   throw new Error(
     `Report destination ${destination} requires the attested isolated Dispatch origin. Reports remain in the local file.`
   );
+}
+
+export function assertFailureReportDestination(destination: string): void {
+  if (reportFilePath(destination)) return;
+  if (!REPORT_ISSUE.test(destination)) {
+    throw new Error("report_to must name a Dispatch issue or use file:<path>");
+  }
+  assertReportDestination({ report_to: destination });
+}
+
+export function reportFilePath(destination: string | undefined): string | undefined {
+  if (destination?.startsWith("file:") && isAbsolute(destination.slice(5))) {
+    return destination.slice(5);
+  }
 }

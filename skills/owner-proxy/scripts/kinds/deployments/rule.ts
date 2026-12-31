@@ -53,6 +53,7 @@ export interface DeploymentFacts {
   preview: Preview;
   comparison: Comparison;
   order: Order;
+  unusedReads?: readonly string[];
 }
 
 type SupersessionEvidence = DeploymentRef & {
@@ -124,7 +125,11 @@ export function deploymentVerdict(facts: DeploymentFacts): DeploymentVerdict {
     };
   }
   const replacement = order.status === "newer" ? order.replacement : undefined;
-  const supersession = deploymentSupersession(order);
+  const unusedReads = replacement?.confirmation === "approved" ? facts.unusedReads : undefined;
+  const excludedReads = Boolean(unusedReads?.length);
+  const supersession = deploymentSupersession(order).filter(
+    (record) => !excludedReads || record.confirmation === "approved"
+  );
   const orderCitations = supersession.map(({ item, reason }) => ({ link: item, quote: reason }));
   if (
     replacement?.confirmation === "approved" ||
@@ -139,7 +144,10 @@ export function deploymentVerdict(facts: DeploymentFacts): DeploymentVerdict {
       ...job,
       action: "reject",
       act_text: `The owner's proxy rejects this deployment because ${item} replaces it. ${reason}.`,
-      evidence: [...evidence, ...replacementEvidence, ...orderCitations],
+      evidence: [...(excludedReads ? [] : evidence), ...replacementEvidence, ...orderCitations],
+      ...(unusedReads?.length && {
+        reason: `The replacement rejection did not use these failed reads.\n${unusedReads.join("\n")}`,
+      }),
       supersession,
       ...(replacement.confirmation === "waiting" && {
         depends_on: { item, revision: replacement.sourceRevision ?? revision },

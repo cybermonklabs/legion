@@ -2,9 +2,14 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkProcessCommand } from "../../../skills/owner-proxy/scripts/lib/dispatch-visible-write.ts";
 
 const transport = new URL(
   "../../../skills/owner-proxy/scripts/kinds/dispatch/transport.ts",
+  import.meta.url
+).pathname;
+const requiredRead = new URL(
+  "../../../skills/owner-proxy/scripts/lib/judge-read-failures.ts",
   import.meta.url
 ).pathname;
 const dispatch = new URL("../../../packages/envoy-client/bin/dispatch.ts", import.meta.url)
@@ -17,10 +22,11 @@ while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
 [ "$1" = -- ] && [ "$2" = dispatch ] || exit 92
 shift 2
 unset AGENT_SECRETS_MACHINE_IDENTITY
+if [ -n "$FIXTURE_CLI_WARNING" ]; then printf '%s\\n' "$FIXTURE_CLI_WARNING" >&2; fi
 DISPATCH_TOKEN="$FIXTURE_RELEASED_BEARER" exec "$FIXTURE_BUN" "$FIXTURE_DISPATCH" "$@"
 `;
 
-async function verifyOwnerRead(fileSelectors: boolean) {
+async function verifyOwnerRead(fileSelectors: boolean, unavailable?: number, warning?: string) {
   const directory = mkdtempSync(join(tmpdir(), "owner-proxy-dispatch-"));
   const verified: string[] = [];
   const server = Bun.serve({
@@ -34,7 +40,7 @@ async function verifyOwnerRead(fileSelectors: boolean) {
       verified.push(path);
       return path === "/auth/whoami"
         ? Response.json({ kind: "user", login: "owner@example.com", event_head: "42" })
-        : new Response(null, { status: 404 });
+        : new Response(null, { status: unavailable ?? 404 });
     },
   });
   try {
@@ -43,11 +49,17 @@ async function verifyOwnerRead(fileSelectors: boolean) {
     writeFileSync(
       driver,
       `import { readAsDispatchOwner } from ${JSON.stringify(transport)};
-const value = await readAsDispatchOwner({
+import { UnreadableJudgeFact } from ${JSON.stringify(requiredRead)};
+const config = {
   owner: { email: "owner@example.com", github: "example-owner" },
   credentials: { dispatch: { read: "READER" }, grant_ttl: 60000 },
-}, "/auth/whoami");
-console.log(JSON.stringify({ value, parentBroker: process.env.DISPATCH_TOKEN_BROKER }));
+};
+try {
+  const value = await readAsDispatchOwner(config, ${JSON.stringify(unavailable ? "/api/v1/whoami" : "/auth/whoami")});
+  console.log(JSON.stringify({ value, parentBroker: process.env.DISPATCH_TOKEN_BROKER }));
+} catch (error) {
+  console.log(JSON.stringify({ answeredWithoutFact: error instanceof UnreadableJudgeFact }));
+}
 `
     );
     const child = Bun.spawn([process.execPath, driver], {
@@ -58,6 +70,7 @@ console.log(JSON.stringify({ value, parentBroker: process.env.DISPATCH_TOKEN_BRO
         FIXTURE_RELEASED_BEARER: fixtureBearer,
         DISPATCH_URL: server.url.href,
         DISPATCH_TOKEN_BROKER: "1",
+        ...(warning && { FIXTURE_CLI_WARNING: warning }),
         ...(fileSelectors && {
           DISPATCH_TOKEN_BROKER_READ: "1",
           DISPATCH_TOKEN_BROKER_AS_OF: "2000-01-01T00:00:00Z",
@@ -78,11 +91,18 @@ console.log(JSON.stringify({ value, parentBroker: process.env.DISPATCH_TOKEN_BRO
       new Response(child.stderr).text(),
     ]);
     expect(code, stderr || stdout).toBe(0);
-    expect(JSON.parse(stdout)).toEqual({
-      value: { kind: "user", login: "owner@example.com", event_head: "42" },
-      parentBroker: "1",
-    });
-    expect(verified).toEqual(["/auth/whoami"]);
+    if (unavailable) {
+      expect(verified).toContain("/api/v1/whoami");
+      expect(JSON.parse(stdout)).toEqual({
+        answeredWithoutFact: unavailable === 404 || unavailable === 410,
+      });
+    } else {
+      expect(JSON.parse(stdout)).toEqual({
+        value: { kind: "user", login: "owner@example.com", event_head: "42" },
+        parentBroker: "1",
+      });
+      expect(verified).toEqual(["/auth/whoami"]);
+    }
   } finally {
     server.stop(true);
     rmSync(directory, { recursive: true });
@@ -100,3 +120,55 @@ test(
   () => verifyOwnerRead(true),
   25_000
 );
+
+test.each([{ status: 404 }, { status: 410 }, { status: 503 }])(
+  "the attested owner read preserves the outcome of HTTP $status",
+  ({ status }) => verifyOwnerRead(false, status),
+  25_000
+);
+
+test(
+  "the attested owner read preserves HTTP 410 after a CLI warning",
+  () => verifyOwnerRead(false, 410, "dispatch: warning: synthetic credential is near expiry"),
+  25_000
+);
+
+test("the daily learning worker uses the existing lock and its exact event-store query shape", () => {
+  const worker = new URL(
+    "../../../skills/owner-proxy/scripts/lib/learning-daily-command.ts",
+    import.meta.url
+  ).pathname;
+  const command = [
+    "flock",
+    "-n",
+    "-E",
+    "73",
+    "-F",
+    "/fixture/learning.lock",
+    process.execPath,
+    worker,
+    "/fixture/config.yaml",
+  ];
+  const query = [
+    "tq",
+    "sql",
+    "--format",
+    "JSONEachRow",
+    "--param",
+    "owner=owner@example.test",
+    "--param",
+    "from=2026-01-01 00:00:00.000",
+    "--param",
+    "to=2026-01-02 00:00:00.000",
+    "--param",
+    "after=0",
+    "--param",
+    "head=42",
+    "-",
+  ];
+  expect(() => checkProcessCommand(command.with(7, `${worker}.other`))).toThrow();
+  expect(() => checkProcessCommand(query.with(1, "run"))).toThrow();
+  expect(() => checkProcessCommand(query.with(14, "/fixture/query.sql"))).toThrow();
+  expect(() => checkProcessCommand(command)).not.toThrow();
+  expect(() => checkProcessCommand(query)).not.toThrow();
+});

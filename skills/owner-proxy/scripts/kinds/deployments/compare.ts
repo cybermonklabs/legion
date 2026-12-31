@@ -47,7 +47,8 @@ export async function readDeploymentComparison(
   run: Run,
   gate: { name: string; job?: GateJob },
   preview: Extract<Preview, { status: "readable" }>,
-  collectWords: boolean
+  collectWords: boolean,
+  rangeApi = api
 ) {
   const branch = await readDefaultBranch(api);
   if (!(await onDefaultBranch(api, run.head, branch.tip))) {
@@ -70,7 +71,7 @@ export async function readDeploymentComparison(
   const baseline = commit
     ? { commit, evidence: { link: preview.link, quote: `Explicit preview base ${commit}` } }
     : await readBaseline(api, run, gate, preview.created);
-  const range = await readRange(api, baseline.commit, run.head);
+  const range = await readRange(rangeApi, baseline.commit, run.head);
   const review = await readReviewedChanges(api, run.head, branch, collectWords, range);
   const deployed = traceNetChanges(range.files, review.landings);
   const evidence = [baseline.evidence, ...review.evidence];

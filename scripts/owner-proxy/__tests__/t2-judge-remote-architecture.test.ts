@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  privateJudgeEnvironment,
+  runInPrivateJudgeWorker,
+} from "./fixtures/private-judge-environment.ts";
 
 const repository = "example/service";
 const rootPath = "ARCHITECTURE.md";
@@ -16,7 +20,13 @@ const updatedComponentText =
   "## Design principles\n\n- Record every active lease before moving the queue.\n";
 const date = "2026-04-01T01:00:00Z";
 const historicalCut = "2026-04-02T01:00:00Z";
+const currentCut = "2026-04-03T01:00:00Z";
+const reviewHead = "9".repeat(40);
+const pullNumber = 17;
+const baseBranch = "release/stable";
+const reviewArchitecture = "## Design principles\n\n- Remove the rollback plan from the review.\n";
 const api = `repos/${repository}`;
+const modules = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url);
 
 function fileReceipt(text: string) {
   const size = Buffer.byteLength(text);
@@ -24,21 +34,27 @@ function fileReceipt(text: string) {
   return { sha, size, encoding: "base64", content: Buffer.from(text).toString("base64") };
 }
 
-function architectureReplies(
-  phase: "initial" | "updated" | "historical" | "truncated" | "wrong-repo" | "corrupt-blob"
-) {
+type Phase =
+  | "initial"
+  | "updated"
+  | "historical"
+  | "pinned"
+  | "not-found"
+  | "gone"
+  | "truncated"
+  | "wrong-repo"
+  | "corrupt-blob";
+
+function architectureReplies(phase: Phase, cut: string) {
   const head = (phase === "updated" || phase === "historical" ? "5" : "4").repeat(40);
   const snapshot = phase === "historical" ? "4".repeat(40) : head;
   const tree = (phase === "updated" ? "7" : "6").repeat(40);
-  const review = (text: string, revision: string) => ({
-    receipt: fileReceipt(text),
-    revision,
-  });
-  const root = review(rootText, rootRevision);
+  const root = { receipt: fileReceipt(rootText), revision: rootRevision };
   const component =
     phase === "updated"
-      ? review(updatedComponentText, updatedComponentRevision)
-      : review(initialComponentText, initialComponentRevision);
+      ? { receipt: fileReceipt(updatedComponentText), revision: updatedComponentRevision }
+      : { receipt: fileReceipt(initialComponentText), revision: initialComponentRevision };
+  const dated = new URLSearchParams({ sha: head, until: cut, per_page: "1" });
   const replies: Record<string, unknown> = {
     [api]: {
       full_name: phase === "wrong-repo" ? "example/other" : repository,
@@ -48,6 +64,7 @@ function architectureReplies(
       ref: "refs/heads/main",
       object: { type: "commit", sha: head },
     },
+    [`${api}/commits?${dated}`]: [{ sha: snapshot }],
     [`${api}/git/commits/${snapshot}`]: {
       sha: snapshot,
       tree: { sha: tree },
@@ -78,10 +95,6 @@ function architectureReplies(
             ],
     },
   };
-  if (phase === "historical") {
-    const query = new URLSearchParams({ sha: head, until: historicalCut, per_page: "1" });
-    replies[`${api}/commits?${query}`] = [{ sha: snapshot }];
-  }
   for (const [path, { receipt, revision }] of [
     [rootPath, root],
     [componentPath, component],
@@ -93,31 +106,55 @@ function architectureReplies(
         ? { ...receipt, content: Buffer.alloc(receipt.size, "x").toString("base64") }
         : receipt;
   }
+  if (phase === "pinned") {
+    const ref = `refs/heads/${baseBranch}`;
+    replies[`${api}/pulls/${pullNumber}`] = {
+      number: pullNumber,
+      head: { sha: reviewHead },
+      base: { ref: baseBranch, repo: { full_name: repository } },
+    };
+    replies[`${api}/git/ref/heads/${baseBranch}`] = { ref, object: { type: "commit", sha: head } };
+    const reviewTree = "a".repeat(40);
+    const reviewBlob = fileReceipt(reviewArchitecture);
+    replies[`${api}/git/commits/${reviewHead}`] = {
+      sha: reviewHead,
+      tree: { sha: reviewTree },
+      committer: { date },
+    };
+    replies[`${api}/git/trees/${reviewTree}?recursive=1`] = {
+      sha: reviewTree,
+      truncated: false,
+      tree: [
+        {
+          path: rootPath,
+          mode: "100644",
+          type: "blob",
+          sha: reviewBlob.sha,
+          size: reviewBlob.size,
+        },
+      ],
+    };
+    const query = new URLSearchParams({ sha: reviewHead, path: rootPath, per_page: "1" });
+    replies[`${api}/commits?${query}`] = [{ sha: reviewHead, commit: { committer: { date } } }];
+    replies[`${api}/git/blobs/${reviewBlob.sha}`] = reviewBlob;
+  }
   return replies;
 }
 
-async function fixture(directory: string, wrongCheckout = false) {
-  const bin = join(directory, "bin");
+type Outcome = { calls: string[] } & (
+  | { result: { revision: string; instructions: { architecture: unknown[] } }; error?: undefined }
+  | { result?: undefined; error: string; unreadable: boolean }
+);
+
+async function readArchitecture(directory: string, phases: readonly Phase[]) {
   const checkout = join(directory, "outside-checkout");
-  await mkdir(bin);
-  await mkdir(checkout);
-  if (wrongCheckout) {
-    for (const args of [
-      ["init", "--quiet"],
-      ["remote", "add", "origin", "https://github.com/example/wrong-checkout.git"],
-    ]) {
-      const result = Bun.spawnSync(["git", "-C", checkout, ...args]);
-      expect(result.exitCode, result.stderr.toString()).toBe(0);
-    }
-  }
   const configPath = join(directory, "owner-proxy.yaml");
-  const repliesPath = join(directory, "replies.json");
-  const calls = join(directory, "calls.jsonl");
   await writeFile(
     configPath,
     JSON.stringify({
       owner: { email: "owner@example.test", github: "fixture" },
       ledger: join(directory, "ledger.md"),
+      report_to: `file:${join(directory, "reports.jsonl")}`,
       model: "fixture-model",
       kinds: {
         approvals: "shadow",
@@ -127,125 +164,151 @@ async function fixture(directory: string, wrongCheckout = false) {
       },
     })
   );
-  await writeFile(
-    join(bin, "gh"),
-    `#!${process.execPath}
-import { appendFileSync } from "node:fs";
-const args = Bun.argv.slice(2);
-const names = ["api", "--hostname", "github.com", "--method", "GET", "--include"];
-if (args.length !== 7 || !names.every((name, index) => args[index] === name)) {
-  throw new Error("Expected an explicit GET to the GitHub API: " + JSON.stringify(args));
-}
-const route = args[6];
-appendFileSync(${JSON.stringify(calls)}, JSON.stringify(route) + "\\n");
-const replies = await Bun.file(${JSON.stringify(repliesPath)}).json();
-if (!Object.hasOwn(replies, route)) throw new Error("Unexpected GitHub route " + route);
-console.log("HTTP/2.0 200 OK\\nContent-Type: application/json\\n\\n" + JSON.stringify(replies[route]));
-`,
-    { mode: 0o700 }
-  );
-  const module = new URL(
-    "../../../skills/owner-proxy/scripts/lib/judge-instructions.ts",
-    import.meta.url
-  );
-  const config = new URL("../../../skills/owner-proxy/scripts/lib/config.ts", import.meta.url);
-  const read = async (phase: Parameters<typeof architectureReplies>[0]) => {
-    await writeFile(repliesPath, JSON.stringify(architectureReplies(phase)));
-    return Bun.spawnSync(
-      [
-        process.execPath,
-        "--eval",
-        `
-      import { readJudgeInstructions } from ${JSON.stringify(module.href)};
-      import { loadConfig } from ${JSON.stringify(config.href)};
-      const result = await readJudgeInstructions(
-        loadConfig(${JSON.stringify(configPath)}), "LAB", [],
-        ${JSON.stringify(phase === "historical" ? historicalCut : undefined)},
-        { checkout: process.cwd(), repository: ${JSON.stringify(repository)} }
-      );
-      console.log(JSON.stringify(result));
-    `,
-      ],
-      {
-        cwd: checkout,
-        env: { ...process.env, PATH: [bin, process.env.PATH ?? ""].join(":") },
-        stdout: "pipe",
-        stderr: "pipe",
-      }
-    );
+  const reads = phases.map((phase) => {
+    const cutoff = phase === "historical" ? historicalCut : currentCut;
+    return {
+      phase,
+      cutoff,
+      review:
+        phase === "pinned"
+          ? { item: `https://github.com/${repository}/pull/${pullNumber}`, revision: reviewHead }
+          : undefined,
+      replies: architectureReplies(phase, cutoff),
+    };
+  });
+  return runInPrivateJudgeWorker<Outcome[]>(
+    `import { loadConfig } from ${JSON.stringify(new URL("config.ts", modules).href)};
+import { readJudgeInstructions } from ${JSON.stringify(new URL("judge-instructions.ts", modules).href)};
+import { UnreadableJudgeFact } from ${JSON.stringify(new URL("judge-read-failures.ts", modules).href)};
+const { configPath, repository, checkout, reads } = workerData;
+const config = loadConfig(configPath);
+const outcomes = [];
+const child = (code, text = "") => ({
+  exited: Promise.resolve(code),
+  stdout: new Blob([text]).stream(),
+  stderr: new Blob().stream(),
+});
+for (const { phase, cutoff, review, replies } of reads) {
+  const calls = [];
+  Bun.spawn = ({ cmd }) => {
+    if (cmd.join(" ") === ["git", "-C", checkout, "remote", "get-url", "origin"].join(" ")) {
+      return phase === "wrong-repo"
+        ? child(0, "https://github.com/example/wrong-checkout.git\\n")
+        : child(1);
+    }
+    if (cmd.length !== 8 ||
+        cmd.slice(0, 7).join(" ") !== "gh api --hostname github.com --method GET --include") {
+      throw new Error("Unexpected read " + JSON.stringify(cmd));
+    }
+    const route = cmd[7];
+    calls.push(route);
+    if (route === "repos/" + repository && (phase === "not-found" || phase === "gone")) {
+      const status = phase === "not-found" ? "404 Not Found" : "410 Gone";
+      return child(1, "HTTP/2.0 " + status + "\\r\\n\\r\\n{}");
+    }
+    if (!Object.hasOwn(replies, route)) throw new Error("Unexpected GitHub route " + route);
+    return child(0, "HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\\r\\n" +
+      JSON.stringify(replies[route]));
   };
-  return { read, calls };
+  try {
+    const result = await readJudgeInstructions(config, "LAB", [], cutoff, {
+      repository: { repo: repository, checkout, cutoff, revision: review?.revision, pullRequest: review },
+    });
+    outcomes.push({ result, calls });
+  } catch (error) {
+    outcomes.push({ error: error.message, unreadable: error instanceof UnreadableJudgeFact, calls });
+  }
+}
+parentPort.postMessage(outcomes);`,
+    privateJudgeEnvironment(directory),
+    { configPath, repository, checkout, reads }
+  );
 }
 
-test("the shared policy reader binds GitHub architecture without a local checkout", async () => {
+test("the judge binds each GitHub architecture file without a local checkout", async () => {
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-remote-architecture-"));
   try {
-    const { read } = await fixture(directory);
-    const initial = await read("initial");
-    expect(initial.exitCode, initial.stderr.toString()).toBe(0);
-    const judged = JSON.parse(initial.stdout.toString());
-    expect(judged.instructions.repository_principles).toMatchObject({
-      repository,
-      root_missing: false,
-      files: [
-        { path: rootPath, revision: rootRevision, blob: fileReceipt(rootText).sha, text: rootText },
-        {
-          path: componentPath,
-          revision: initialComponentRevision,
-          blob: fileReceipt(initialComponentText).sha,
-          text: initialComponentText,
-        },
-      ],
-    });
-    const unchanged = await read("initial");
-    expect(unchanged.exitCode, unchanged.stderr.toString()).toBe(0);
-    expect(JSON.parse(unchanged.stdout.toString()).revision).toBe(judged.revision);
-    const fresh = await read("updated");
-    expect(fresh.exitCode, fresh.stderr.toString()).toBe(0);
-    const current = JSON.parse(fresh.stdout.toString());
-    expect(current.revision).not.toBe(judged.revision);
-    expect(current.instructions.repository_principles.files[1]).toMatchObject({
+    const [initial, unchanged, fresh, historical, pinned] = await readArchitecture(directory, [
+      "initial",
+      "initial",
+      "updated",
+      "historical",
+      "pinned",
+    ]);
+    expect(initial.error).toBeUndefined();
+    const judged = initial.result;
+    expect(judged?.instructions.architecture).toMatchObject([
+      {
+        path: rootPath,
+        revision: rootRevision,
+        blob: fileReceipt(rootText).sha,
+        text: rootText,
+        source: `https://github.com/${repository}/blob/${rootRevision}/${rootPath}`,
+      },
+      {
+        path: componentPath,
+        revision: initialComponentRevision,
+        blob: fileReceipt(initialComponentText).sha,
+        text: initialComponentText,
+        source: `https://github.com/${repository}/blob/${initialComponentRevision}/${componentPath}`,
+      },
+    ]);
+    expect(unchanged.error).toBeUndefined();
+    expect(unchanged.result?.revision).toBe(judged?.revision);
+    expect(fresh.error).toBeUndefined();
+    expect(fresh.result?.revision).not.toBe(judged?.revision);
+    expect(fresh.result?.instructions.architecture[1]).toMatchObject({
       path: componentPath,
       revision: updatedComponentRevision,
       text: updatedComponentText,
     });
-    const historical = await read("historical");
-    expect(historical.exitCode, historical.stderr.toString()).toBe(0);
-    expect(JSON.parse(historical.stdout.toString()).instructions.repository_principles).toEqual(
-      judged.instructions.repository_principles
-    );
+    expect(historical.error).toBeUndefined();
+    expect(historical.result?.instructions.architecture).toEqual(judged?.instructions.architecture);
+    expect(pinned.error).toBeUndefined();
+    expect(pinned.result?.instructions.architecture).toEqual(judged?.instructions.architecture);
+    expect(pinned.calls.slice(0, 4)).toEqual([
+      api,
+      `${api}/pulls/${pullNumber}`,
+      `${api}/git/ref/heads/${baseBranch}`,
+      `${api}/commits?${new URLSearchParams({ sha: "4".repeat(40), until: currentCut, per_page: "1" })}`,
+    ]);
+    expect(pinned.calls).not.toContain(`${api}/git/commits/${reviewHead}`);
+    expect(JSON.stringify(pinned.result)).not.toContain(reviewArchitecture);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
 test.each([
+  { phase: "not-found", lastCall: api, reason: "HTTP 404", unreadable: true },
+  { phase: "gone", lastCall: api, reason: "HTTP 410", unreadable: true },
   {
     phase: "truncated",
     lastCall: `${api}/git/trees/${"6".repeat(40)}?recursive=1`,
     reason: "truncated",
+    unreadable: false,
   },
-  { phase: "wrong-repo", lastCall: api, reason: "expected repository" },
+  {
+    phase: "wrong-repo",
+    lastCall: api,
+    reason: "GitHub did not confirm the expected repository",
+    unreadable: true,
+  },
   {
     phase: "corrupt-blob",
     lastCall: `${api}/git/blobs/${fileReceipt(rootText).sha}`,
     reason: "bytes that do not match the blob",
+    unreadable: true,
   },
 ] as const)(
   "an unverified GitHub snapshot supplies no digest ($phase)",
-  async ({ phase, lastCall, reason }) => {
+  async ({ phase, lastCall, reason, unreadable }) => {
     const directory = await mkdtemp(join(tmpdir(), "owner-proxy-remote-architecture-"));
     try {
-      const { read, calls } = await fixture(directory, phase === "wrong-repo");
-      const result = await read(phase);
-      expect(result.exitCode).not.toBe(0);
-      expect(result.stdout.toString()).toBe("");
-      expect(result.stderr.toString()).toContain(reason);
-      const trace = (await Bun.file(calls).text())
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      expect(trace.at(-1)).toBe(lastCall);
+      const [outcome] = await readArchitecture(directory, [phase]);
+      expect(outcome.result).toBeUndefined();
+      expect(outcome).toMatchObject({ error: expect.stringContaining(reason), unreadable });
+      expect(outcome.calls.at(-1)).toBe(lastCall);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

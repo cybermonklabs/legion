@@ -1,28 +1,34 @@
 import {
   API_CALL_RULE,
-  apiCallProblem,
   DISPATCH_API_METHODS,
   type DispatchToolSpec,
+  dispatchApiCallProblem,
 } from "./shared";
 
 export function dispatch_api() {
   return {
     name: "dispatch_api",
     order: 5900,
-    example: { path: "/api/v1/issues/DSP-1/events?limit=200", expect_owner: "owner@example.org" },
+    example: {
+      path: "/api/v1/issues/DSP-1/events?limit=200",
+      expect_owner: "owner@example.org",
+    },
     description:
       "Call a Dispatch HTTP API route under /api/v1 with this session's credential. " +
       "List the routes with `dispatch api --path /api/v1`. " +
       "Also reads /auth/whoami, /api/v2/events/<id>, and /api/v2/asks/<uuid>/my-answers. " +
       "POST /api/v2/session-moves reserves a session move and takes no query. " +
       "For writes with a named command, use that command. " +
+      "For an issue comment POST through a local socket, use dispatch proxy with an Idempotency-Key. " +
       "A POST under /api/v1 can send a caller-supplied Idempotency-Key. " +
       "POST /api/v2/asks/<uuid>/approval-review-corrections requires an Idempotency-Key and keyed_outcome. " +
       "Use the same key, method, path and body when retrying an uncertain write. This command follows no redirects. " +
       "With keyed_outcome, standard output reports created or replayed with a receipt, committed_no_receipt, in_flight, or refused with a code. " +
+      "Host warnings go to standard error in this mode. " +
       "A known refusal exits 1. An uncertain response can also exit 1 without a JSON outcome. Use the original key when checking again. " +
       "\n\nA complete HTTP 2xx response exits 0 unless the body echoes a credential. " +
-      "Dispatch JSON prints indented. Other bodies and attachments print byte for byte. CLI warnings go to standard error. " +
+      "Dispatch JSON prints indented. A host configuration warning can precede ordinary JSON on standard output. " +
+      "Other bodies and attachments print byte for byte. For raw bytes, CLI warnings go to standard error. " +
       "For a historical GET, set as_of in the path or use a credential with a past time. " +
       "The `Left out at` notice lists omitted fields on standard error. " +
       "The command never cuts a successful response. For a session move it prints the status and leaves out the body. " +
@@ -66,9 +72,9 @@ export function dispatch_api() {
         .optional(),
     }),
     validation: {
-      check: (value) => apiCallProblem(value) === undefined,
+      check: (value) => dispatchApiCallProblem(value) === undefined,
       message: API_CALL_RULE,
-      refusal: (value) => apiCallProblem(value) ?? API_CALL_RULE,
+      refusal: (value) => dispatchApiCallProblem(value) ?? API_CALL_RULE,
     },
     strict: true,
   } as const satisfies DispatchToolSpec;

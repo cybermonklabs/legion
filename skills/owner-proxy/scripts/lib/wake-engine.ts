@@ -1,69 +1,24 @@
-import type { ShadowDispatchFallback } from "../kinds/dispatch/shadow-compat.ts";
 import { GitHubSourceDeadline } from "../kinds/github/source-deadline.ts";
 import { observedGitHubFailure, reportGitHubRequests } from "../kinds/github/source-observation.ts";
-import {
-  type GitHubReadObservation,
-  type JsonValue,
-  registeredKind,
-  type Source,
-  sourceScopeForMode,
-  type WorkItem,
-} from "../kinds/registry.ts";
-import { effectiveMode, KINDS, type ProxyConfig } from "./config.ts";
-import type { ProxyEntry } from "./entry.ts";
+import type { GitHubReadObservation, JsonValue, WorkItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
-import { field } from "./json.ts";
+import { asObject, field } from "./json.ts";
+import { flushWakeReports } from "./report-planned-delivery.ts";
 import { discoverObservations, WakeSourceCheckpoints } from "./wake-checkpoint.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded, withWakeDeadline } from "./wake-deadline.ts";
 import { initializeDispatchCursor, prefetchEvents } from "./wake-event-start.ts";
 import { replayEvents } from "./wake-events.ts";
-import { reportDeadlines, reportJudgmentFailures } from "./wake-notices.ts";
+import { reportJudgmentFailures } from "./wake-judgment-failures.ts";
+import { reportDeadlines } from "./wake-notices.ts";
 import { administrativeAskFilter, applyOwnerHolds } from "./wake-owner-holds.ts";
-import { retryWakeReports } from "./wake-reports.ts";
+import { prepareWakeReports, retryWakeReports } from "./wake-reports.ts";
+import { sourceStatusHealthy } from "./wake-source-status.ts";
 import { type SourceStatus, startSourceReads } from "./wake-sources.ts";
-import { lastOf, type WakeRuntime, type WakeScope, WakeState } from "./wake-state.ts";
+import { lastOf, type WakeRuntime, WakeState } from "./wake-state.ts";
 import { listWork } from "./wake-work.ts";
 
+export { scopeSource } from "./wake-source-scope.ts";
 export type { WakeEntry, WakeRuntime, WakeScope } from "./wake-state.ts";
-
-export function scopeSource(
-  source: Source,
-  config: ProxyConfig,
-  records: () => readonly ProxyEntry[],
-  claimedGraphAsks: () => Promise<ReadonlySet<string>>,
-  dispatchFallback: ShadowDispatchFallback | undefined
-): WakeScope | undefined {
-  const kind = KINDS.find((candidate) => candidate === source.kind);
-  const registration = registeredKind(source.kind);
-  const mode: WakeScope["mode"] = kind
-    ? (project) => effectiveMode(config, records(), kind, project)
-    : () => (source.kind === "graph_items" ? config.graph.mode : "off");
-  const scope = sourceScopeForMode(config, mode);
-  if (source.kind === "approvals" || source.kind === "questions")
-    scope.dispatchFallback = dispatchFallback;
-  if (source.kind === "questions") scope.claimedGraphAsks = claimedGraphAsks;
-  if (scope.projects?.length === 0) return undefined;
-  const fromEvent = source.fromEvents;
-  const readGitHubEvent = source.readGitHubEvent;
-  const due = registration?.verdictDueMs;
-  return {
-    kind: source.kind,
-    mode,
-    cap: registration?.cap,
-    verdictDueMs: typeof due === "function" ? due(config) : due,
-    waiting: (continuation, observeGitHubRead) =>
-      source.readWaiting({ ...scope, observeGitHubRead }, continuation),
-    full: (continuation, observeGitHubRead) =>
-      source.readFull({ ...scope, observeGitHubRead }, continuation),
-    fullFromWaiting: source.fullFromWaiting,
-    fromEvent: fromEvent ? (event) => fromEvent(event, scope) : undefined,
-    readGitHubEvent: readGitHubEvent
-      ? (delivery, continuation, observeGitHubRead) =>
-          readGitHubEvent({ ...scope, observeGitHubRead }, delivery, continuation)
-      : undefined,
-    allowsWork: source.scopeWork?.(scope),
-  };
-}
 
 export interface WakeResult {
   wake: string | null;
@@ -95,9 +50,35 @@ export function expiredWake(state?: WakeState): WakeResult {
 export async function runWake(runtime: WakeRuntime): Promise<WakeResult> {
   let state: WakeState | undefined;
   try {
-    return await withWakeDeadline(runtime, () => {
-      state = new WakeState(runtime);
-      return runWakePhases(state);
+    return await withWakeDeadline(runtime, async () => {
+      const current = new WakeState(runtime);
+      state = current;
+      prepareWakeReports(current.at);
+      let result: WakeResult;
+      try {
+        result = await runWakePhases(current);
+      } catch (error) {
+        if (!(error instanceof WakeDeadlineExceeded)) {
+          await flushWakeReports(current).catch((failed: unknown) => console.error(String(failed)));
+        }
+        throw error;
+      }
+      const healthy = new Set<string>();
+      if (result.wake && !runtime.githubDelivery) {
+        for (const [kind, source] of Object.entries(result.sources)) {
+          if (
+            sourceStatusHealthy(source) &&
+            !Object.values(source).some((read) => {
+              const status = asObject(read);
+              return status && "ok" in status && !sourceStatusHealthy(status);
+            })
+          )
+            healthy.add(kind);
+        }
+        if (healthy.size === runtime.sources.length) healthy.add("proxy");
+      }
+      await flushWakeReports(current, healthy);
+      return result;
     });
   } catch (error) {
     if (error instanceof WakeDeadlineExceeded) return expiredWake(state);
@@ -147,15 +128,21 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
             async (result) => {
               checkWakeDeadline();
               const at = (runtime.clock?.() ?? runtime.now).toISOString();
-              if (result.item) await checkpoints.save(source, "event", at, [result.item]);
-              return { ...result, at };
+              const [item] = result.item
+                ? await checkpoints.save(source, "event", at, [result.item])
+                : [];
+              return { ...result, item, at };
             },
             (error: unknown) => ({ error, at: (runtime.clock?.() ?? runtime.now).toISOString() })
           )
       : undefined;
   if (review) void review.catch(() => {});
-  if (reads) await initializeDispatchCursor(state);
-  await retryWakeReports(state);
+  if (reads) {
+    await initializeDispatchCursor(state);
+    await reads.reportRecoveredFailures();
+  } else {
+    await retryWakeReports(state);
+  }
   checkWakeDeadline();
   await runtime.reportActiveGrants?.(state);
   checkWakeDeadline();
@@ -163,6 +150,7 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
   let cursor = typeof priorCursor === "number" ? priorCursor : null;
   let sources: WakeResult["sources"] = {};
   let fullSources: string[] = [];
+  let askRefs: readonly string[] = [];
   let eventProjectAmbiguities: Record<string, readonly string[]> | undefined;
   let eventHistory: { item: string; continuation: JsonValue } | undefined;
   if (delivery) {
@@ -223,15 +211,20 @@ async function runWakePhases(state: WakeState): Promise<WakeResult> {
       }
     }
     await discoverObservations(state, observations);
+    await checkpoints.reportIssues();
   } else if (reads) {
     reads.startDeferredReads();
     cursor = await replayEvents(state, reads.readGap, eventPage);
-    ({ sources, fullSources } = await reads.collect());
+    const collected = await reads.collect();
+    ({ sources, fullSources } = collected);
+    const emitted = new Set(state.reports.flatMap(({ key }) => (key ? [key] : [])));
+    await retryWakeReports(state, ({ key }) => !key || !emitted.has(key));
+    await discoverObservations(state, collected.observations);
     checkWakeDeadline();
-    await runtime.beforeWork?.(state);
+    askRefs = (await runtime.beforeWork?.(state)) ?? [];
     await reportJudgmentFailures(state);
   }
-  const remainsWithOwner = administrativeAskFilter(state.records);
+  const remainsWithOwner = administrativeAskFilter(state.records, askRefs);
   await applyOwnerHolds(state, remainsWithOwner);
   checkWakeDeadline();
   const eligibleOverdue = delivery ? new Set<string>() : await runtime.overdueWork?.(state);

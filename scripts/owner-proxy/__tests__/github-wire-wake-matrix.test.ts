@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { WorkItem } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import type { ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { startDispatchRelay } from "./github-wire-dispatch-relay.fixture.ts";
 import {
   assertGitHubWireRequests,
   canonicalGitHubWireRoute,
@@ -30,6 +31,15 @@ const transportOnly = [
 const namedArgs = ["--github-event-json", "-"];
 const bazelSmoke =
   process.env.LEGION_CASE_CAP_TARGET === "//scripts/owner-proxy:bun_test_github_wire";
+const inProcessGitHubBroker = !bazelSmoke;
+let dispatchRelay: Awaited<ReturnType<typeof startDispatchRelay>> | undefined;
+
+if (inProcessGitHubBroker) {
+  beforeAll(async () => {
+    dispatchRelay = await startDispatchRelay();
+  });
+  afterAll(() => dispatchRelay?.close());
+}
 
 function latestItem(rows: readonly ProxyEntry[], item: string) {
   return rows.findLast(
@@ -82,6 +92,8 @@ test("a genuine named review reads the named pull and never starts listing, sear
   const driver = await createGithubWireWakeDriver({
     ...deployment.options,
     inProcessGitHubRead: bazelSmoke,
+    inProcessGitHubBroker,
+    dispatchRelaySocket: dispatchRelay?.socket,
     kinds: { deployments: "shadow", code_owner_reviews: "shadow" },
     projects: review.options.projects,
     projectRepositories: {
@@ -97,6 +109,7 @@ test("a genuine named review reads the named pull and never starts listing, sear
     const actual = result.trace.map(({ url }) => canonicalGitHubWireRoute(url));
     expect(result.exitCode).toBe(0);
     expect(result.work.map(({ item }) => item)).toEqual([review.item]);
+    expect(result.work[0]?.source_observed_at).toBe("2026-12-31T12:00:00.000Z");
     expect(actual).toContain("/repos/{org}/{repo}/pulls/{number}");
     expect(actual).toContain("/repos/{org}/{repo}/issues/{number}/events?per_page=100");
     const prohibited = cases.filter(({ named }) => named !== true);
@@ -140,6 +153,9 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
     if (!good) throw new Error(`Missing clean response for ${scenario.url}`);
     const driver = await createGithubWireWakeDriver({
       ...profile.options,
+      inProcessGitHubBroker,
+      dispatchRelaySocket: dispatchRelay?.socket,
+      parallelJudges: scenario.stage === "packet",
       inProcessGitHubRead:
         bazelSmoke &&
         path === "periodic" &&
@@ -170,38 +186,50 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
       expect(initial.exitCode, initial.stdout + initial.stderr).toBe(0);
       if (!work || !healthyOrigin?.arrived)
         throw new Error(`Wake did not queue ${profile.item} and its healthy sibling`);
+      expect(work.source_observed_at).toBe("2026-12-31T12:00:00.000Z");
       if (path === "named")
         expect(initial.trace.some(({ url }) => url.includes("/search/"))).toBe(false);
     }
     const priorRows = new Set((await driver.ledger()).map(({ id }) => id));
     const cutoffMs = 200_000;
+    const malformed =
+      scenario.stage === "packet" && "json" in profile.malformed
+        ? { body: "{", headers: { "content-type": "application/json" } }
+        : profile.malformed;
     const response =
       fault === "503"
         ? { status: 503 }
         : fault === "malformed"
-          ? profile.malformed
+          ? malformed
           : { ...good, pauseMs: cutoffMs + 1 };
     const scripted = route(scenario.url, { ...response, fault });
     driver.setRoute(scripted);
     const priorSequence = driver.trace().at(-1)?.sequence ?? 0;
     const affected = work ? driver.judge(work) : firstWake();
-    let beganPending = false;
+    let pending: GithubWireTrace | undefined;
     if (fault === "cutoff") {
-      const started = await Promise.race([
-        driver.waitForRequest("GET", scripted.url, priorSequence),
-        affected.then(() => undefined),
-      ]);
-      beganPending = started?.outcome === "pending" && started.fault === "cutoff";
-      if (beganPending) driver.advance(cutoffMs);
+      const waiter = driver.waitForRequest("GET", scripted.url, priorSequence);
+      const started = await Promise.race([waiter.promise, affected.then(() => undefined)]).finally(
+        waiter.cancel
+      );
+      if (started?.outcome === "pending" && started.fault === "cutoff") pending = started;
     }
-    const first = await affected;
+    const beganPending = pending !== undefined;
+    const siblingJudge =
+      work && healthyOrigin && scenario.url !== "/user" ? driver.judge(healthyOrigin) : undefined;
+    if (pending) driver.advance(cutoffMs, pending.run);
+    const [firstResult, siblingResult] = await Promise.allSettled([affected, siblingJudge]);
+    if (firstResult.status === "rejected") throw firstResult.reason;
+    if (siblingResult.status === "rejected") throw siblingResult.reason;
+    const first = firstResult.value;
+    const unaffected = siblingResult.value;
     const target = first.trace.find(
       (row) =>
         row.method === "GET" &&
         row.url === scripted.url &&
         row.fault === fault &&
         (fault === "cutoff"
-          ? row.outcome === "cancelled"
+          ? row.outcome === "cancelled" && row.sequence === pending?.sequence
           : row.outcome === "responded" && row.status === (fault === "503" ? 503 : 200))
     );
     if (target && (fault !== "cutoff" || beganPending)) {
@@ -267,16 +295,11 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
     } else if (fault === "cutoff" && (first.exitCode === 0 || firstItem)) {
       problems.push("A packet deadline launched the judge instead of leaving work pending");
     } else if (
-      fault !== "cutoff" &&
-      first.exitCode === 0 &&
-      (firstItem?.type !== "retry" || firstItem.verdict !== "cannot_judge")
+      firstItem?.type === "verdict" ||
+      (first.exitCode === 0 && firstItem?.type !== "retry")
     ) {
-      problems.push("Unreadable packet evidence did not leave a retryable refusal");
+      problems.push("A failed packet read did not leave the item eligible without a final verdict");
     }
-    const unaffected =
-      work && healthyOrigin && scenario.url !== "/user"
-        ? await driver.judge(healthyOrigin)
-        : undefined;
     if (unaffected) {
       evidence.siblingVerdict = unaffected.terminal;
       const result = unaffected.terminal;
@@ -397,6 +420,8 @@ test("a failed deployment comparison never replays an independently proven rejec
   const profile = await definitiveDeploymentProfile();
   const driver = await createGithubWireWakeDriver({
     ...profile.options,
+    inProcessGitHubBroker,
+    dispatchRelaySocket: dispatchRelay?.socket,
     routes: [...profile.responses].map(([url, reply]) => route(url, reply)),
   });
   try {
@@ -421,13 +446,37 @@ test("a failed deployment comparison never replays an independently proven rejec
       type: "verdict",
       verdict: "act",
       action: "reject",
-      supersession: expect.arrayContaining([
-        expect.objectContaining({
-          item: "https://github.com/example/service/actions/runs/41#environment-5",
-          confirmation: "approved",
-        }),
-      ]),
     });
+    expect(verdict.reason).toBe(
+      `The replacement rejection did not use these failed reads.\n${profile.failedComparison} returned HTTP 503`
+    );
+    const replacement = Array.isArray(verdict.supersession)
+      ? verdict.supersession.find(
+          ({ item }) => item === "https://github.com/example/service/actions/runs/41#environment-5"
+        )
+      : undefined;
+    expect(replacement).toMatchObject({
+      confirmation: "approved",
+      revision: {
+        run_id: 41,
+        run_attempt: 1,
+        head: "c".repeat(40),
+        environment_id: 5,
+        environment: "sandbox",
+        workflow_file: ".github/workflows/deploy.yml",
+        job_id: 851,
+        job_name: "Deploy service",
+      },
+    });
+    expect(verdict.evidence).toContainEqual({
+      link: "https://api.github.com/repos/example/service/actions/runs/41/approvals?per_page=100",
+      quote:
+        "GitHub recorded approval by approver at 2026-12-01T00:21:00Z for run 41, attempt 1, environment 5.",
+    });
+    expect(
+      Array.isArray(verdict.evidence) &&
+        verdict.evidence.some(({ link }) => String(link).includes(profile.failedComparison))
+    ).toBe(false);
     const clean = profile.responses.get(profile.failedComparison);
     if (!clean) throw new Error("Missing clean deployment comparison fixture");
     driver.setRoute(route(profile.failedComparison, clean));

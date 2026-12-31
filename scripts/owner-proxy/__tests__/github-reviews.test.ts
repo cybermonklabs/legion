@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -28,29 +28,35 @@ const decisionId = "8416cb2d-428a-45a6-b588-d1ca72f5f1f3";
 const created = "2026-01-02T10:05:00Z";
 const requested = "2026-01-04T10:05:00Z";
 const updated = "2026-01-06T10:05:00Z";
+const reviewConfigDirectories: string[] = [];
+
+afterAll(() => {
+  for (const directory of reviewConfigDirectories) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 function reviewConfig() {
   const directory = mkdtempSync(join(tmpdir(), "review-config-"));
+  reviewConfigDirectories.push(directory);
   const configPath = join(directory, "owner-proxy.yaml");
-  try {
-    writeFileSync(
-      configPath,
-      JSON.stringify({
-        owner: { github: "reviewer", email: "reviewer@example.com" },
-        ledger: join(directory, "ledger.md"),
-        model: "fixture",
-        kinds: {
-          approvals: "off",
-          questions: "off",
-          code_owner_reviews: "shadow",
-          deployments: "off",
-        },
-        github: { orgs: ["example"], teams: ["example/storage"] },
-      })
-    );
-    return loadConfig(configPath);
-  } finally {
-    rmSync(directory, { recursive: true });
-  }
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      owner: { github: "reviewer", email: "reviewer@example.com" },
+      ledger: join(directory, "ledger.md"),
+      report_to: "file:./reports.jsonl",
+      model: "fixture",
+      kinds: {
+        approvals: "off",
+        questions: "off",
+        code_owner_reviews: "shadow",
+        deployments: "off",
+      },
+      github: { orgs: ["example"], teams: ["example/storage"] },
+    })
+  );
+  return loadConfig(configPath);
 }
 
 const config = reviewConfig();
@@ -754,17 +760,12 @@ test("the owner's selected option is evidence when the linked Dispatch answer ha
   expect(packet.argument).toContain("Hidden Dispatch recommendation");
 });
 
-test("an unreadable CODEOWNERS file still exposes the complete diff for mandatory holds", async () => {
-  const packet = await makePackets([owned, outside], pull, new Response(null, { status: 500 }));
-  const { facts } = JSON.parse(packet.facts);
-  expect(facts.cannotRead).toMatch(/CODEOWNERS/);
-  expect(facts.fullDiff).toContainEqual(
-    expect.objectContaining({
-      filename: "infra/credentials.ts",
-      patch: expect.stringContaining("+revokeCredential()"),
-    })
+test("a CODEOWNERS transport failure leaves the complete review eligible to retry", async () => {
+  await expect(
+    makePackets([owned, outside], pull, new Response(null, { status: 500 }))
+  ).rejects.toThrow(
+    `/repos/${repository}/contents/.github/CODEOWNERS?ref=${base} returned HTTP 500`
   );
-  expect(facts.ownerDiff).toBeUndefined();
 });
 
 test("a missing non-owner file makes the mandatory-hold diff unreadable", async () => {

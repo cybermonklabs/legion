@@ -50,7 +50,7 @@ async function runReport(destination?: string, existingFile = false) {
 await report({
   owner: { email: "owner@example.com", github: "example-owner" },
   ledger: ${JSON.stringify(ledgerPath)},
-  report_to: ${JSON.stringify(destination)},
+  report_to: ${JSON.stringify(destination ?? `file:${localPath}`)},
 }, ${JSON.stringify(failure)});
 `
     );
@@ -88,7 +88,7 @@ await report({
   }
 }
 
-test("a run with no destination reports to its private file without invoking a sender", async () => {
+test("an explicit file destination receives the report without invoking a sender", async () => {
   const rows = await runReport();
   expect(rows).toMatchObject([{ type: "report", failure }]);
 });

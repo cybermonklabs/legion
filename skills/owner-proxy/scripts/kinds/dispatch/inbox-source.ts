@@ -17,17 +17,22 @@ export async function readDispatchInbox(
   try {
     const fallback = scope.dispatchFallback;
     const route = `/api/v1/inbox?${query}`;
+    let sourceObservedAt: string | undefined;
+    const readWithTime: DispatchRead = (config, path, cut) =>
+      read(config, path, cut, (at) => {
+        sourceObservedAt = at;
+      });
     checkWakeDeadline();
     const rows = fallback
       ? await fallback.request(
-          read,
+          readWithTime,
           scope.config,
           route,
           shadowFilters(scope, kind),
           undefined,
           scope
         )
-      : await read(scope.config, route);
+      : await readWithTime(scope.config, route);
     checkWakeDeadline();
     if (object(rows)?.status === "none_waiting")
       return { ok: true, count: 0, items: [], emptyConfirmed: true };
@@ -42,6 +47,7 @@ export async function readDispatchInbox(
         if (fallback && (row?.kind === "approval" || row?.kind === "question") && row.kind !== kind)
           continue;
         const item = askItem(row, kind);
+        if (sourceObservedAt !== undefined) item.source_observed_at = sourceObservedAt;
         if (!inProjectScope(scope, item.project)) {
           throw new Error("Dispatch Inbox returned an item outside the project scope");
         }

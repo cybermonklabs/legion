@@ -1,12 +1,48 @@
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { packetArchitecture } from "../kinds/github/architecture.ts";
 import { captureCommand } from "./commands.ts";
+import {
+  decisionReadAnswer,
+  decisionReadHistoryKey,
+  decisionReadPath,
+  requiredDecisionRead,
+} from "./decision-read-answer.ts";
 import { withoutAskSearchSnippets, withoutCurrentAsk } from "./decision-read-evidence.ts";
+import { dispatchGet } from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
-import { type RepositoryPrinciples, readRepositoryPrinciples } from "./judge-architecture.ts";
 import { readDecisionDispatch } from "./judge-linked-reads.ts";
-import { dispatchGet } from "./judge-packet.ts";
+import {
+  JudgeReadHttpAnswer,
+  JudgeReadHttpFailure,
+  PersistentJudgeReadFailure,
+  UnreadableJudgeFact,
+  withJudgeRead,
+} from "./judge-read-failures.ts";
+import {
+  judgeDirectory,
+  loadActiveJudgeConfig,
+  loadJudgeJob,
+  RequiredReadFailed,
+} from "./judge-runtime.ts";
+
+export { decisionReadPath } from "./decision-read-answer.ts";
+export const DECISION_READ_FAILURE_FILE = "decision-read-failure.json";
+export const DECISION_READ_PHASE = "decision support ";
+
+const identityPath = "/api/v1/whoami";
+
+export function recordDecisionReadFailure(directory: string, error: unknown): boolean {
+  const unreadable =
+    error instanceof PersistentJudgeReadFailure || error instanceof UnreadableJudgeFact;
+  if (!unreadable && !(error instanceof RequiredReadFailed)) return false;
+  writeFileSync(
+    join(directory, DECISION_READ_FAILURE_FILE),
+    JSON.stringify({ reason: error.message, unreadable }),
+    { mode: 0o600 }
+  );
+  return true;
+}
 
 export interface DecisionEvidence {
   kind: "answer" | "review" | "principle";
@@ -43,25 +79,6 @@ interface ReaderHost {
 
 const skillPath =
   /^skill:\/\/((?:dispatch-decision-support|using-dispatch))(?:\/(SKILL\.md|references\/[a-z-]+\.md))?$/;
-const resource =
-  /^(?:\/me\/(?:answers|reviews)|\/search|\/issues(?:\/[A-Z][A-Z\d]*-\d+(?:\/(?:asks|comments|artifacts)(?:\/[a-zA-Z\d._-]+)?)?)?|\/(?:asks|comments|artifacts)\/[a-f\d-]{36}(?:\/(?:comments|versions)(?:\/\d+)?)?)$/;
-
-export function decisionReadPath(path: string, cut: string): string {
-  const url = new URL(path, "http://localhost");
-  if (
-    !path.startsWith("/api/v1/") ||
-    url.origin !== "http://localhost" ||
-    !resource.test(url.pathname.slice("/api/v1".length))
-  ) {
-    throw new Error(
-      "Use a Dispatch issue, ask, artifact, comment, search or decision history read"
-    );
-  }
-  url.searchParams.delete("as_of");
-  const history = url.pathname === "/api/v1/me/answers" || url.pathname === "/api/v1/me/reviews";
-  url.searchParams.set(history ? "until" : "as_of", cut);
-  return `${url.pathname}${url.search}`;
-}
 
 export function evidenceList(value: unknown): DecisionEvidence[] {
   if (!Array.isArray(value)) throw new Error("The decision support reader did not return a list");
@@ -95,10 +112,12 @@ export function evidenceList(value: unknown): DecisionEvidence[] {
 export default function readerTools(host: ReaderHost): void {
   const cut = process.env.OWNER_PROXY_READER_CUT ?? "";
   const checkout = process.env.OWNER_PROXY_READER_CHECKOUT;
-  const owner = process.env.OWNER_PROXY_READER_OWNER;
+  const owner = process.env.OWNER_PROXY_READER_OWNER ?? "";
   const askId = process.env.OWNER_PROXY_READER_ASK;
-  const instructions = process.env.OWNER_PROXY_READER_INSTRUCTIONS;
+  const packetRepository = process.env.OWNER_PROXY_READER_REPOSITORY;
+  const jobSession = process.env.OWNER_PROXY_READER_JOB_SESSION;
   const directory = process.env.OWNER_PROXY_JUDGE_DIRECTORY;
+  const required = new Set<string>(JSON.parse(process.env.OWNER_PROXY_READER_REQUIRED ?? "[]"));
   if (!directory) throw new Error("The reader needs its own directory");
   if (Number.isNaN(Date.parse(cut)) || !checkout || !owner)
     throw new Error("The reader needs a dated checkout and owner");
@@ -111,6 +130,78 @@ export default function readerTools(host: ReaderHost): void {
       ? undefined
       : { block: true, reason: "Use one of the decision reader's read-only tools." }
   );
+
+  let savedJob:
+    | Promise<{
+        job: Awaited<ReturnType<typeof loadJudgeJob>>;
+        config: ReturnType<typeof loadActiveJudgeConfig>;
+      }>
+    | undefined;
+  let dispatchFailure: unknown;
+  const pendingReads = new Map<string, Promise<unknown>>();
+  async function readAnswer(path: string, isRequired: boolean): Promise<unknown> {
+    try {
+      return await readDecisionDispatch(path, owner, async (requested) =>
+        decisionReadAnswer(requested, await dispatchGet(requested))
+      );
+    } catch (error) {
+      if (!isRequired && error instanceof JudgeReadHttpAnswer)
+        return { status: error.status, reason: "not found" };
+      if (
+        !isRequired &&
+        error instanceof JudgeReadHttpFailure &&
+        [400, 409, 422].includes(error.status)
+      )
+        return { status: error.status };
+      throw error;
+    }
+  }
+
+  async function trackedRead(path: string, isRequired: boolean): Promise<unknown> {
+    if (!jobSession) return readAnswer(path, isRequired);
+    savedJob ??= loadJudgeJob(jobSession)
+      .then((job) => ({ job, config: loadActiveJudgeConfig(job) }))
+      .catch((error: unknown) => {
+        throw new RequiredReadFailed("Could not read the saved judgement for decision support", {
+          cause: error,
+        });
+      });
+    const { job, config } = await savedJob;
+    return withJudgeRead(config, job.work, DECISION_READ_PHASE + decisionReadHistoryKey(path), () =>
+      readAnswer(path, isRequired)
+    );
+  }
+
+  async function readDispatch(path: string): Promise<unknown> {
+    if (dispatchFailure) throw dispatchFailure;
+    const pending = pendingReads.get(path);
+    if (pending) return pending;
+    const isRequired = requiredDecisionRead(path, required);
+    const reading = trackedRead(path, isRequired)
+      .catch((error: unknown) => {
+        const failure =
+          error instanceof UnreadableJudgeFact ||
+          error instanceof PersistentJudgeReadFailure ||
+          error instanceof RequiredReadFailed
+            ? error
+            : new RequiredReadFailed(
+                `Could not read ${path} with Dispatch${error instanceof JudgeReadHttpFailure ? ` (HTTP ${error.status})` : ""}`,
+                { cause: error }
+              );
+        if (
+          jobSession &&
+          (isRequired || !(failure instanceof UnreadableJudgeFact)) &&
+          !dispatchFailure &&
+          recordDecisionReadFailure(judgeDirectory(jobSession), failure)
+        ) {
+          dispatchFailure = failure;
+        }
+        throw failure;
+      })
+      .finally(() => pendingReads.delete(path));
+    pendingReads.set(path, reading);
+    return reading;
+  }
 
   function register(
     name: string,
@@ -164,10 +255,10 @@ export default function readerTools(host: ReaderHost): void {
     "Identify the Dispatch caller and configured owner for evidence provenance.",
     [],
     async () => {
-      const identity = await captureCommand(["dispatch", "whoami"], { timeoutMs: 30_000 });
+      const identity = await readDispatch(identityPath);
       return {
         owner,
-        caller: identity.code === 0 ? identity.stdout.trim() : "Identity unavailable",
+        caller: JSON.stringify(identity),
         as_of: cut,
       };
     }
@@ -179,47 +270,59 @@ export default function readerTools(host: ReaderHost): void {
     async ({ path }) => {
       if (!path) throw new Error("Name the Dispatch API path");
       const datedPath = decisionReadPath(path, cut);
-      const evidence = await readDecisionDispatch(datedPath, owner);
+      const evidence = await readDispatch(datedPath);
       if (!askId) return evidence;
       const visible = datedPath.startsWith("/api/v1/search?")
         ? await withoutAskSearchSnippets(evidence, askId, (id) =>
-            dispatchGet(`/api/v1/comments/${id}`, cut)
+            readDispatch(decisionReadPath(`/api/v1/comments/${id}`, cut))
           )
         : evidence;
+      if (dispatchFailure) throw dispatchFailure;
       return withoutCurrentAsk(visible, askId) ?? { withheld: true };
     }
   );
   register(
     "decision_architecture",
-    "Read a root or component ARCHITECTURE.md at the Git revision bound to this judgement. Supply the resolved owner/repository and a checkout-relative path.",
+    "Read a root or component ARCHITECTURE.md with git revision and date. Supply the issue's resolved owner/repository and a checkout-relative path.",
     ["repository", "path"],
     async ({ repository, path }) => {
-      const segments = path?.split("/");
-      if (
-        !repository ||
-        !segments ||
-        segments.at(-1) !== "ARCHITECTURE.md" ||
-        segments.some(
-          (segment) => !segment || segment === "." || segment === ".." || segment.includes("\0")
-        )
-      ) {
-        throw new Error("Name a checkout-relative ARCHITECTURE.md path");
-      }
-      const supplied = await packetArchitecture(directory, repository, path);
-      if (supplied) return supplied;
-      let snapshot: RepositoryPrinciples;
-      if (instructions) {
-        const recorded: { repository_principles?: RepositoryPrinciples } =
-          await Bun.file(instructions).json();
-        if (recorded.repository_principles?.repository !== repository.toLowerCase()) {
+      if (!repository || !path) throw new Error("Name a checkout-relative ARCHITECTURE.md path");
+      if (packetRepository) {
+        if (packetRepository.toLowerCase() !== repository.toLowerCase()) {
           throw new Error("The requested repository is not bound to this judgement");
         }
-        snapshot = recorded.repository_principles;
-      } else {
-        snapshot = await readRepositoryPrinciples({ checkout, repository }, cut);
+        const segments = path.split("/");
+        if (
+          segments.at(-1) !== "ARCHITECTURE.md" ||
+          segments.some((part) => !part || part === "." || part === ".." || part.includes("\0"))
+        ) {
+          throw new Error("Name a checkout-relative ARCHITECTURE.md path");
+        }
+        return (await packetArchitecture(directory, repository, path)) ?? { path, missing: true };
       }
-      const file = snapshot.files.find((candidate) => candidate.path === path);
-      return file ?? { path, missing: true };
+      if (!/^(?:[a-zA-Z\d_-][a-zA-Z\d._-]*\/)*ARCHITECTURE\.md$/.test(path)) {
+        throw new Error("Name a checkout-relative ARCHITECTURE.md path");
+      }
+      const git = async (...args: string[]) =>
+        captureCommand(["git", "-C", checkout, ...args], { timeoutMs: 10_000 });
+      const remote = await git("remote", "get-url", "origin");
+      if (
+        remote.code !== 0 ||
+        !remote.stdout
+          .trim()
+          .replace(/\.git$/, "")
+          .endsWith(`/${repository}`)
+      ) {
+        throw new Error("The requested repository is unavailable in the checkout");
+      }
+      const head = await git("log", "-1", "--format=%H %cI", `--before=${cut}`, "HEAD");
+      const [revision, date] = head.stdout.trim().split(" ");
+      if (head.code !== 0 || !revision || !date)
+        throw new Error("No checkout revision at the evidence cutoff");
+      const version = await git("show", `${revision}:${path}`);
+      return version.code === 0
+        ? { path, revision, date, text: version.stdout }
+        : { path, revision, missing: true };
     }
   );
 }

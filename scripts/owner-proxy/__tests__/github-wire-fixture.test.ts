@@ -281,6 +281,31 @@ test.each([
       read: enclosing,
       failureItem: item,
     });
+
+    const observation = {
+      ...row,
+      id: "observed-report",
+      state: "observed",
+      attempted_key: undefined,
+      failure_key: scoped.attempted_key,
+      report_occurrence: "failure-occurrence",
+      owner_delivered: undefined,
+      owner_receipt: undefined,
+      delivery_key: undefined,
+      message: wakeReceipt.body,
+    };
+    const delivery = { ...row, report_batch_members: ["failure-occurrence"] };
+    for (const unrelated of [
+      { ...observation, report_occurrence: "another-occurrence" },
+      { ...observation, failure_key: unscoped.attempted_key },
+    ]) {
+      expect(
+        confirmedGitHubWireFailure([wakeReceipt], wake, [unrelated, delivery], fixture)
+      ).toBeUndefined();
+    }
+    expect(
+      confirmedGitHubWireFailure([wakeReceipt], wake, [observation, delivery], fixture)
+    ).toMatchObject({ confirmation: delivery.id, failureRow: observation.id, read: enclosing });
   }
 );
 

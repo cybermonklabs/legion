@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { shadowDispatchFallback } from "../../../skills/owner-proxy/scripts/kinds/dispatch/shadow-compat.ts";
 import {
   createDispatchKindSources,
@@ -111,7 +112,7 @@ for (const { name, config, live } of legacyCases) {
   });
 }
 
-function replayFixture(read: DispatchRead) {
+function replayFixture(read: DispatchRead, mode: (project?: string) => Mode = () => "shadow") {
   const config = fixtureConfig("off", "shadow");
   const [, questions] = createDispatchKindSources(read);
   const scope = { config };
@@ -119,14 +120,15 @@ function replayFixture(read: DispatchRead) {
     { type: "start", kind: "proxy", id: "start", at, event_cursor: 10 },
     { type: "wake", kind: "proxy", id: "previous", at, full: true },
   ];
-  const execute = () => {
+  const execute = (deadlineMs?: number) => {
     const runtime: WakeRuntime = {
       now: new Date(at),
+      deadlineMs,
       records: [...records],
       sources: [
         {
           kind: "questions",
-          mode: () => "shadow",
+          mode,
           waiting: () => questions.readWaiting(scope),
           full: () => questions.readFull(scope),
           fromEvent: (row) => questions.fromEvents?.(row, scope) ?? Promise.resolve(null),
@@ -149,6 +151,91 @@ function replayFixture(read: DispatchRead) {
   };
   return { execute, records };
 }
+
+test.each([
+  { issue: "LIVE-2", document: null, item: `dispatch://LIVE-2/ask/${ask12}` },
+  { issue: null, document: artifact, item: `dispatch://LIVE/artifact/${artifact}/ask/${ask12}` },
+])(
+  "a quiet wake queues the same-version approval hand-back for $item from Inbox keys",
+  async ({ issue, document, item }) => {
+    const config = fixtureConfig("shadow", "off");
+    const original = "2026-12-29T09:45:00.000001Z";
+    const renewed = "2026-12-29T09:59:00.000042Z";
+    const completed = "2026-12-29T09:50:00.000Z";
+    const documents = [{ artifact_id: artifact, version: 2 }];
+    const inbox =
+      "/api/v1/inbox?assignee=me&kind=approval&waiting_on=human&view=keys&confirm_empty=true";
+    const requests: string[] = [];
+    const [approvals] = createDispatchKindSources(async (_config, path) => {
+      requests.push(path);
+      if (path !== inbox) throw new Error(`Unexpected request ${path}`);
+      return [
+        {
+          id: ask12,
+          kind: "approval",
+          project: "LIVE",
+          issue_key: issue,
+          artifact_id: document,
+          created_at: original,
+          edited_at: null,
+          revision: 0,
+          approval: { artifact_id: artifact, version: 2, documents },
+          approval_requested_at: renewed,
+          approval_request_seq: 42,
+        },
+      ];
+    });
+    const scope = { config };
+    const records: WakeEntry[] = [
+      { type: "start", kind: "proxy", id: "start", at: original, event_cursor: 220 },
+      { type: "wake", kind: "proxy", id: "previous", at: completed, full: true },
+      {
+        type: "verdict",
+        kind: "approvals",
+        id: "completed",
+        at: completed,
+        item,
+        project: "LIVE",
+        revision: { documents },
+        arrived: original,
+        revision_arrived: original,
+        request_seq: 41,
+      },
+    ];
+    const result = await runWake({
+      now: new Date(at),
+      records: [...records],
+      sources: [
+        {
+          kind: "approvals",
+          mode: () => "shadow",
+          waiting: () => approvals.readWaiting(scope),
+          full: () => approvals.readFull(scope),
+          fromEvent: (row) => approvals.fromEvents?.(row, scope) ?? Promise.resolve(null),
+        },
+      ],
+      dispatch: { pageSize: 2, head: async () => 220, events: async () => [] },
+      append: async (fields) => {
+        const entry = { ...fields, id: String(records.length), at };
+        records.push(entry);
+        return entry;
+      },
+      report: async () => ({ ownerDelivered: true, errors: [], pending: [] }),
+      alwaysAsk: [],
+    });
+    expect(requests).toEqual([inbox]);
+    expect(records.filter((entry) => entry.type === "found")).toHaveLength(1);
+    expect(result.work).toMatchObject([
+      {
+        item,
+        arrived: original,
+        revision: { documents },
+        revision_arrived: renewed,
+        request_seq: 42,
+      },
+    ]);
+  }
+);
 
 test("a malformed Inbox row is reported with its valid sibling still queued", async () => {
   const { execute } = replayFixture(async (_config, path) => {
@@ -243,6 +330,165 @@ for (const fault of ["HTTP 503", "malformed index row"] as const) {
   });
 }
 
+type RunWithClock = <T>(execute: () => Promise<T>) => Promise<T>;
+
+async function withReplayClock(check: (run: RunWithClock) => Promise<void>) {
+  let now = 0;
+  let timerId = 0;
+  const timers = new Map<number, { at: number; fire(): void }>();
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const schedule = spyOn(globalThis, "setTimeout").mockImplementation(
+    new Proxy(setTimeout, {
+      apply(_target, _receiver, [callback, delay = 0, ...args]) {
+        const id = ++timerId;
+        timers.set(id, { at: now + delay, fire: () => Reflect.apply(callback, undefined, args) });
+        return id;
+      },
+    })
+  );
+  const cancel = spyOn(globalThis, "clearTimeout").mockImplementation((id) => {
+    timers.delete(Number(id));
+  });
+  try {
+    await check(async (execute) => {
+      let finished = false;
+      const running = execute().finally(() => {
+        finished = true;
+      });
+      void running.catch(() => {});
+      while (!finished) {
+        await nextTurn();
+        if (finished) break;
+        const next = [...timers].sort(([, a], [, b]) => a.at - b.at)[0];
+        if (!next) throw new Error("The wake is still running without a scheduled timer");
+        const [id, timer] = next;
+        now = timer.at;
+        timers.delete(id);
+        timer.fire();
+      }
+      return await running;
+    });
+  } finally {
+    cancel.mockRestore();
+    schedule.mockRestore();
+    clock.mockRestore();
+  }
+}
+
+function slowReplayFixture(lastId: number, deadlineMs?: number) {
+  const rows = Array.from({ length: lastId - 10 }, (_, index) => ({
+    id: index + 11,
+    type: "ask.answered",
+    kind: "question",
+    project: "LIVE",
+  }));
+  const detailReads: number[] = [];
+  let recovered = false;
+  const { execute, records } = replayFixture(async (config, path) => {
+    const url = new URL(path, origin);
+    if (url.pathname === "/api/v1/inbox") return { status: "none_waiting" };
+    if (url.pathname === "/api/v1/events/log") {
+      return rows.filter(({ id }) => id > Number(url.searchParams.get("after"))).slice(0, 2);
+    }
+    const row = rows.find(({ id }) => path === `/api/v2/events/${id}?assignee=me&kind=ask`);
+    if (!row) throw new Error(`Unexpected request ${path}`);
+    const { id } = row;
+    detailReads.push(id);
+    const fails = id !== lastId && !recovered;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, fails ? 60_000 : 40_000);
+    await promise;
+    if (fails) throw new Error("Dispatch owner read timed out");
+    return {
+      ...row,
+      created_at: at,
+      actor: { kind: "user", id: config.owner.email },
+      payload: {
+        ...question,
+        id: id === lastId ? ask12 : ask11,
+        state: "answered",
+        answer: { user: config.owner.email, at, text: "The owner answered" },
+      },
+    };
+  });
+  records.push({ type: "cursor", kind: "proxy", id: "legacy", at, cursor: 10, verified: true });
+  return {
+    execute: () => execute(deadlineMs),
+    records,
+    detailReads,
+    recover: () => {
+      recovered = true;
+    },
+  };
+}
+
+test("slow Dispatch event replay records a closed answer beside a timed-out detail", async () => {
+  const { execute, records, detailReads, recover } = slowReplayFixture(12);
+  await withReplayClock(async (run) => {
+    const first = await run(execute);
+    expect(records.filter(({ type }) => type === "handled")).toMatchObject([
+      { event_id: 12, state: "closed", item: `dispatch://LIVE-2/ask/${ask12}` },
+    ]);
+    expect(records).toContainEqual(expect.objectContaining({ type: "owner_answer", event_id: 12 }));
+    expect(records).toContainEqual(expect.objectContaining({ type: "event_wait", event_id: 11 }));
+    expect(first.cursor).toBe(10);
+    expect(records.findLast(({ type }) => type === "cursor")).toMatchObject({
+      cursor: 10,
+      scan_after: 12,
+      pending_events: [11],
+    });
+    expect(first.sources.questions).toMatchObject({ ok: true, count: 0 });
+    expect(first.work).toEqual([]);
+    expect(first.reports).toContainEqual(
+      expect.objectContaining({
+        type: "source_unreadable",
+        message: expect.stringContaining("Dispatch event 11"),
+      })
+    );
+    expect(detailReads).toEqual([11, 12]);
+    recover();
+    expect((await run(execute)).cursor).toBe(12);
+    expect(records.findLast(({ type }) => type === "cursor")).not.toHaveProperty("pending_events");
+    expect(detailReads).toEqual([11, 12, 11]);
+    expect(
+      records.filter(({ type }) => type === "handled").map(({ event_id }) => event_id)
+    ).toEqual([12, 11]);
+  });
+});
+
+test("slow Dispatch event replay reaches a closure beyond multiple pages of timeouts", async () => {
+  const lastId = 29;
+  const { execute, records, detailReads } = slowReplayFixture(lastId);
+  const handled = () => records.filter(({ type }) => type === "handled");
+  await withReplayClock(async (run) => {
+    for (let wake = 0; wake < lastId - 10 && handled().length === 0; wake++) {
+      const result = await run(execute);
+      expect(result.cursor).toBe(10);
+      expect(result.sources.questions).toMatchObject({ ok: true, count: 0 });
+      expect(result.work).toEqual([]);
+    }
+  });
+  expect(handled()).toMatchObject([{ event_id: lastId, state: "closed" }]);
+  expect(detailReads.filter((id) => id === lastId)).toHaveLength(1);
+  expect(detailReads).toHaveLength(28);
+  expect(new Set(detailReads).size).toBe(lastId - 10);
+  expect(records.filter(({ type }) => type === "event_wait")).toHaveLength(lastId - 11);
+  expect(records.findLast(({ type }) => type === "cursor")).toMatchObject({
+    cursor: 10,
+    scan_after: lastId,
+    pending_events: Array.from({ length: lastId - 11 }, (_, index) => index + 11),
+  });
+});
+
+test("slow Dispatch event replay starts no later batch at the shared wake deadline", async () => {
+  const { execute, records, detailReads } = slowReplayFixture(15, 60_000);
+  await withReplayClock(async (run) => {
+    expect(await run(execute)).toMatchObject({ cursor: 10, deadline_exceeded: true });
+  });
+  expect(detailReads).toEqual([11, 12]);
+  expect(records.filter(({ type }) => type === "event_wait" || type === "handled")).toEqual([]);
+});
+
 for (const newerIsClosed of [true, false]) {
   const newerState = newerIsClosed ? "answered" : "open";
   test(`recovered older replay leaves the newer ${newerState} state of the same ask`, async () => {
@@ -300,4 +546,81 @@ test("an unorderable ID rejects the whole event page", async () => {
   await expect(readDispatchEventIndex(fixtureConfig("off", "shadow"), 10, read)).rejects.toThrow(
     "event ID"
   );
+});
+
+test("bad projected metadata only holds replay when event eligibility is undecidable", async () => {
+  const details: number[] = [];
+  const { execute, records } = replayFixture(
+    async (config, path) => {
+      const url = new URL(path, origin);
+      if (url.pathname === "/api/v1/inbox") return { status: "none_waiting" };
+      if (url.pathname === "/api/v1/events/log") {
+        const after = Number(url.searchParams.get("after"));
+        return [
+          { id: 11, type: null, kind: "approval", project: "LIVE" },
+          { id: 12, type: "ask.answered", kind: 2, project: "OFF" },
+          { id: 13, type: "ask.answered", kind: 2, project: "LIVE" },
+          { id: 14, type: "ask.answered", kind: "question", project: "LIVE" },
+        ]
+          .filter(({ id }) => id > after)
+          .slice(0, 2);
+      }
+      const id = Number(url.pathname.split("/").at(-1));
+      details.push(id);
+      if (id !== 14) throw new Error("The fixture read an ineligible event");
+      return {
+        id,
+        project: "LIVE",
+        type: "ask.answered",
+        created_at: at,
+        actor: { kind: "user", id: config.owner.email },
+        payload: {
+          ...question,
+          state: "answered",
+          answer: { user: config.owner.email, at, text: "The owner answered" },
+        },
+      };
+    },
+    (project) => (project === "OFF" ? "off" : "shadow")
+  );
+  expect((await execute()).cursor).toBe(12);
+  expect(details).toEqual([14]);
+  expect(
+    records.filter(({ type }) => type === "event_wait").map(({ event_id }) => event_id)
+  ).toEqual([13]);
+  expect(records.findLast(({ type }) => type === "cursor")).toMatchObject({
+    cursor: 12,
+    scan_after: 14,
+    pending_events: [13],
+  });
+  expect(records).toContainEqual(expect.objectContaining({ type: "handled", event_id: 14 }));
+});
+
+test("projected ask with an omitted kind stays pending after an ordinary event", async () => {
+  const details: string[] = [];
+  const { execute, records } = replayFixture(async (_config, path) => {
+    const url = new URL(path, origin);
+    if (url.pathname === "/api/v1/inbox") return { status: "none_waiting" };
+    if (url.pathname === "/api/v1/events/log") {
+      const after = Number(url.searchParams.get("after"));
+      return [
+        { id: 11, type: "issue.created" },
+        { id: 12, type: "ask.answered" },
+      ].filter(({ id }) => id > after);
+    }
+    details.push(path);
+    throw new Error(`Unexpected request ${path}`);
+  });
+
+  const result = await execute();
+  expect(
+    records.filter(({ type }) => type === "event_wait").map(({ event_id }) => event_id)
+  ).toEqual([12]);
+  expect(result.cursor).toBe(11);
+  expect(records.findLast(({ type }) => type === "cursor")).toMatchObject({
+    cursor: 11,
+    scan_after: 12,
+    pending_events: [12],
+  });
+  expect(details).toEqual([]);
 });

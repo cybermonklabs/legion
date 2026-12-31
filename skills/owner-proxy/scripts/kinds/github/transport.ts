@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { captureCommand } from "../../lib/commands.ts";
 import { credentialFor, type ProxyConfig } from "../../lib/config.ts";
-import { stringField } from "../../lib/json.ts";
+import { field, stringField } from "../../lib/json.ts";
 import {
   apiUrl,
   GitHubReadError,
   githubDefaultAccept,
+  githubJson,
   githubRequest,
   githubResponsePath,
   githubTimeoutMs,
@@ -120,14 +121,19 @@ export const readAsGitHubOwner: GitHubRead = async (
     if (result.code !== 0) {
       let detail = "";
       let observed: string | undefined;
+      let status: number | undefined;
       try {
         const failure: unknown = JSON.parse(result.stdout);
         detail = stringField(failure, "error");
         observed = stringField(failure, "path") || undefined;
+        const code = field(failure, "status");
+        if (typeof code === "number" && Number.isInteger(code) && code >= 400 && code <= 599)
+          status = code;
       } catch {}
       throw new GitHubReadError(
         observed ?? activePath() ?? path,
-        detail || `owner read failed (exit ${result.code})`
+        detail || `owner read failed (exit ${result.code})`,
+        { status }
       );
     }
     const { status, headers, data, path: observed } = JSON.parse(result.stdout);
@@ -148,22 +154,20 @@ export async function githubPage(
   config: ProxyConfig,
   ownerOrRepository: string,
   path: string
-): Promise<{ body: unknown; date: string | null; next?: string }> {
+): Promise<{ body: unknown; date: string | null; next?: string; response: Response }> {
   const page = apiUrl(path);
   const route = page.pathname + page.search;
   const response = await read(config, ownerOrRepository, route);
   if (!response.ok) throw new Error(`GitHub ${route} returned HTTP ${response.status}`);
-  const body: unknown = await response.json().catch(() => {
-    throw new Error(`GitHub ${route}: invalid JSON`);
-  });
+  const body = await githubJson(response, route);
   const date = response.headers.get("date");
   const link = /<([^>]+)>;\s*rel="next"/.exec(response.headers.get("link") ?? "")?.[1];
-  if (!link) return { body, date };
+  if (!link) return { body, date, response };
   const next = new URL(link, page.origin);
   const number = next.searchParams.get("page");
   if (next.origin !== page.origin || !number || !/^[1-9]\d*$/.test(number))
     throw new Error(`GitHub ${route}: invalid pagination link`);
-  return { body, date, next: number };
+  return { body, date, next: number, response };
 }
 
 export async function* githubPages(
@@ -188,40 +192,55 @@ export async function* githubPageResponses(
     const current = page.pathname + page.search;
     if (visited.has(current)) throw new Error(`GitHub ${current}: repeated pagination link`);
     visited.add(current);
-    const { body, next } = await githubPage(read, config, ownerOrRepository, current);
-    yield { body, path: current };
+    const { body, next, response } = await githubPage(read, config, ownerOrRepository, current);
+    yield { body, path: current, response };
     if (!next) return;
     page.searchParams.set("page", next);
   }
 }
 
-if (import.meta.main) {
-  const [owner, path, accept] = Bun.argv.slice(2);
+export async function runGitHubReadWorker(
+  [owner, path, accept]: string[],
+  env: NodeJS.ProcessEnv,
+  send: typeof fetch
+) {
   let active = path;
   try {
     if (!owner || !path) throw new Error("GitHub owner and API path are required");
     const response = await githubRequest(
       owner,
-      process.env[credentialEnv] ?? "",
+      env[credentialEnv] ?? "",
       path,
       accept,
-      fetch,
+      send,
       (route) => {
         active = route;
-        const progress = process.env[progressEnv];
+        const progress = env[progressEnv];
         if (progress) {
           writeFileSync(`${progress}.next`, route, { mode: 0o600 });
           renameSync(`${progress}.next`, progress);
         }
       }
     );
-    console.log(JSON.stringify(await snapshot(response)));
+    return { exitCode: 0, body: await snapshot(response) };
   } catch (error) {
     const message =
       error instanceof GitHubReadError
         ? error.message.slice(`GitHub ${error.path}: `.length)
         : "owner read failed before the response could be recorded";
-    console.log(JSON.stringify({ error: message, path: active }));
-    process.exitCode = 1;
+    return {
+      exitCode: 1,
+      body: {
+        error: message,
+        path: active,
+        ...(error instanceof GitHubReadError && { status: error.status }),
+      },
+    };
   }
+}
+
+if (import.meta.main) {
+  const { exitCode, body } = await runGitHubReadWorker(Bun.argv.slice(2), process.env, fetch);
+  console.log(JSON.stringify(body));
+  process.exitCode = exitCode;
 }

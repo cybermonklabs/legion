@@ -150,16 +150,21 @@ export function confirmedGitHubWireFailure(
     if (!confirmation) continue;
     const members = confirmation.report_batch_members;
     const candidates = Array.isArray(members)
-      ? rows.filter((row) => members.includes(row.id))
+      ? rows.filter(
+          (row) =>
+            members.includes(row.id) ||
+            (typeof row.report_occurrence === "string" && members.includes(row.report_occurrence))
+        )
       : [confirmation];
     for (const member of candidates) {
+      const episodeKey = member.state === "observed" ? member.failure_key : member.attempted_key;
       if (
         member.type !== "report" ||
         member.failure_type !== "source_unreadable" ||
         member.failure_kind !== kind ||
         member.failure_item !== item ||
         typeof member.failure_at !== "string" ||
-        typeof member.attempted_key !== "string"
+        typeof episodeKey !== "string"
       ) {
         continue;
       }
@@ -169,7 +174,7 @@ export function confirmedGitHubWireFailure(
         !message ||
         !receipt.body.includes(message) ||
         !namesGitHubFailureRead(message, target.url) ||
-        (target.command === "wake" && !member.attempted_key.startsWith(sourceKey)) ||
+        (target.command === "wake" && !episodeKey.startsWith(sourceKey)) ||
         (target.fault === "503" && !/\bHTTP 503\b/i.test(message)) ||
         (target.fault === "cutoff" && !/\b(?:deadline|budget)\b/i.test(message))
       ) {
@@ -182,7 +187,7 @@ export function confirmedGitHubWireFailure(
         command: receipt.command,
         confirmation: confirmation.id,
         failureRow: member.id,
-        episodeKey: member.attempted_key,
+        episodeKey,
         failureItem: member.failure_item,
         read: githubFailureRead(target.url),
       };

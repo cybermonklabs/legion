@@ -10,12 +10,13 @@ export interface FixtureClock {
 const path = process.env.GITHUB_WIRE_WAKE_CLOCK;
 if (!path) throw new Error("The GitHub wire child requires an isolated clock file");
 const readClockFile = (): FixtureClock => JSON.parse(readFileSync(path, "utf8"));
-const fixedClock = process.env.GITHUB_WIRE_WAKE_FIXED_CLOCK === "1" ? readClockFile() : undefined;
+const initialClock = readClockFile();
+const fixedClock = process.env.GITHUB_WIRE_WAKE_FIXED_CLOCK === "1" ? initialClock : undefined;
 const readClock = () => fixedClock ?? readClockFile();
 
 const WallDate = Date;
+const { wall, wallOrigin } = initialClock;
 function wallNow(): number {
-  const { wall, wallOrigin } = readClock();
   return wall + WallDate.now() - wallOrigin;
 }
 

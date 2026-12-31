@@ -51,6 +51,7 @@ function fixture(
     otherSources?: WakeScope[];
     sendReport?: WakeRuntime["report"];
     reportActiveGrants?: WakeRuntime["reportActiveGrants"];
+    beforeWork?: WakeRuntime["beforeWork"];
     githubDelivery?: WakeRuntime["githubDelivery"];
     overdueWork?: WakeRuntime["overdueWork"];
   } = {}
@@ -115,6 +116,7 @@ function fixture(
         );
       },
       alwaysAsk: options.alwaysAsk ?? [],
+      beforeWork: options.beforeWork,
       reportActiveGrants: options.reportActiveGrants,
       judgeRunning: options.judgeRunning,
       githubDelivery: options.githubDelivery,
@@ -154,6 +156,19 @@ test.each([
     item: first.item,
     event_id: 11,
   });
+});
+
+test("a beforeWork receipt excludes only its exact question reference", async () => {
+  const sameIdElsewhere = { ...first, item: "dispatch://SAMPLE-2/ask/first" };
+  const run = fixture({
+    waiting: [{ ok: true, count: 2, items: [first, sameIdElsewhere] }],
+    beforeWork: async ({ records }) => {
+      const found = records.filter(({ type }) => type === "found").map(({ item }) => item);
+      expect(found).toEqual([first.item, sameIdElsewhere.item]);
+      return [first.item];
+    },
+  });
+  expect((await run.execute()).work.map(({ item }) => item)).toEqual([sameIdElsewhere.item]);
 });
 
 describe("one owner-proxy wake", () => {
@@ -393,6 +408,100 @@ describe("one owner-proxy wake", () => {
       run.records.filter(({ type }) => type === "found").map(({ revision }) => revision)
     ).toEqual([1, 2]);
   });
+
+  test.each([
+    {
+      kind: "questions",
+      previous: { revision_arrived: "2026-12-29T09:59:00.000001Z" },
+      renewed: { revision_arrived: "2026-12-29T09:59:00.000002Z" },
+    },
+    {
+      kind: "approvals",
+      previous: { revision_arrived: "2026-12-29T09:59:00.000001Z", request_seq: 41 },
+      renewed: { revision_arrived: "2026-12-29T09:59:00.000001Z", request_seq: 42 },
+    },
+  ])(
+    "one normal wake queues a renewed $kind request without changing its native revision",
+    async ({ kind, previous, renewed }) => {
+      const original = { ...first, ...previous, kind };
+      const current = { ...first, ...renewed };
+      const run = fixture({
+        records: [
+          ...fakeRecords,
+          { ...original, type: "found", id: "found-previous-request", at },
+          { ...original, type: "verdict", id: "verdict-previous-request", at },
+        ],
+        source: { kind },
+        waiting: [{ ok: true, count: 1, items: [current] }],
+      });
+      expect((await run.execute()).work).toMatchObject([
+        {
+          ...renewed,
+          kind,
+          item: first.item,
+          arrived: first.arrived,
+          revision: first.revision,
+          reason: "changed",
+        },
+      ]);
+      expect(run.records.findLast(({ type }) => type === "found")).toMatchObject({
+        ...renewed,
+        kind,
+        arrived: first.arrived,
+        revision: first.revision,
+      });
+    }
+  );
+
+  test.each(["questions", "approvals"] as const)(
+    "queues the retained request binding when a $kind retry follows a legacy found row",
+    async (kind) => {
+      const request = {
+        revision_arrived: "2026-12-29T09:59:00.000001Z",
+        ...(kind === "approvals" && { request_seq: 42 }),
+      };
+      const run = fixture({
+        records: [
+          ...fakeRecords,
+          { ...first, type: "found", kind, id: "found-legacy", at },
+          { ...first, ...request, type: "retry", kind, id: "retry-bound", at },
+        ],
+        source: { kind },
+        waiting: [{ ok: true, count: 1, items: [{ ...first, ...request }] }],
+      });
+      expect((await run.execute()).work).toMatchObject([
+        { ...request, kind, item: first.item, arrived: first.arrived, reason: "resume" },
+      ]);
+      expect(run.records.filter(({ type }) => type === "found")).toHaveLength(1);
+    }
+  );
+
+  test.each(["found", "verdict"] as const)(
+    "binds an older %s approval only while it waits for a judge",
+    async (type) => {
+      const original = {
+        ...first,
+        revision: { documents: [{ artifact_id: "document", version: 1 }] },
+      };
+      const request = { revision_arrived: original.arrived, request_seq: 42 };
+      const current = { ...original, ...request };
+      const run = fixture({
+        records: [...fakeRecords, { ...original, type, kind: "approvals", id: "old-request", at }],
+        source: { kind: "approvals" },
+        waiting: [{ ok: true, count: 1, items: [current] }],
+      });
+      const result = await run.execute();
+      if (type === "verdict") {
+        expect(result.work).toEqual([]);
+        expect(run.records.filter(({ type }) => type === "found")).toEqual([]);
+        return;
+      }
+      expect(result.work).toMatchObject([
+        { ...request, item: original.item, arrived: original.arrived },
+      ]);
+      expect(run.records.findLast(({ type }) => type === "found")).toMatchObject(request);
+    }
+  );
 
   test("leaves durable administrative questions with the owner while judging other questions", async () => {
     const run = fixture({

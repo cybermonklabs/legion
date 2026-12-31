@@ -12,6 +12,7 @@ import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/l
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import type { WakeResult } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
+import { githubArchitectureFixture } from "./github-wire-architecture.fixture.ts";
 import { type GitHubWireFault, withGitHubFixtureDate } from "./github-wire-fixture.ts";
 import type { FixtureClock } from "./github-wire-wake-clock.fixture.ts";
 import type { RelayedGitHubRequest } from "./github-wire-wake-fetch.fixture.ts";
@@ -82,6 +83,9 @@ export interface GithubWireWakeOptions {
   dispatchReads?: Readonly<Record<string, unknown>>;
   modelResponses?: readonly unknown[];
   inProcessGitHubRead?: boolean;
+  inProcessGitHubBroker?: boolean;
+  dispatchRelaySocket?: string;
+  parallelJudges?: boolean;
 }
 
 interface CliResult<T> {
@@ -99,6 +103,14 @@ interface JudgeLaunch {
   pid: number;
 }
 
+interface ActiveInvocation {
+  command: Command;
+  pid: number;
+  clock: FixtureClock;
+  clockPath: string;
+  kill(): void;
+}
+
 export interface GithubWireWakeDriver {
   directory: string;
   ledgerPath: string;
@@ -110,8 +122,12 @@ export interface GithubWireWakeDriver {
   holdNextNotice(): HeldNotice;
   killJudge(pid: number): void;
   setRoute(route: GithubWireRoute): void;
-  waitForRequest(method: string, url: string, afterSequence?: number): Promise<GithubWireTrace>;
-  advance(ms: number): void;
+  waitForRequest(
+    method: string,
+    url: string,
+    afterSequence?: number
+  ): { promise: Promise<GithubWireTrace>; cancel(): void };
+  advance(ms: number, run: number): void;
   advanceWall(ms: number): void;
   trace(): GithubWireTrace[];
   receipts(): GithubWireReceipt[];
@@ -143,6 +159,9 @@ esac
 
 const flock = `#!/bin/sh
 if [ "$1" = -n ] && [ "$2" = -F ] && [ "$4" = "$GITHUB_WIRE_WAKE_BUN" ] && [ "$5" = "$GITHUB_WIRE_WAKE_JUDGE_WORKER" ]; then
+  if [ -n "$GITHUB_WIRE_WAKE_BROKER_PRELOAD" ]; then
+    exec /usr/bin/flock "$1" "$2" "$3" "$4" --preload "$GITHUB_WIRE_WAKE_CLOCK_PRELOAD" --preload "$GITHUB_WIRE_WAKE_BROKER_PRELOAD" "$5" "$6"
+  fi
   exec /usr/bin/flock "$1" "$2" "$3" "$4" --preload "$GITHUB_WIRE_WAKE_CLOCK_PRELOAD" "$5" "$6"
 fi
 exec /usr/bin/flock "$@"
@@ -190,7 +209,6 @@ export async function createGithubWireWakeDriver(
   const state = join(directory, "state");
   const bin = join(directory, "bin");
   const configPath = join(directory, "proxy.yaml");
-  const clockPath = join(directory, "clock.json");
   const session = crypto.randomUUID();
   const configGitHub = { orgs: ["example"], ...options.github };
   const ledger = openLedger(ledgerPath);
@@ -198,12 +216,11 @@ export async function createGithubWireWakeDriver(
   const notices: GithubWireReceipt[] = [];
   const savedNotices = new Map<string, { id: string; body: string }>();
   const legacyComments: { id: string; body: string }[] = [];
-  const waitingReads = new Map<number, { at: number; finish(): void }>();
+  const waitingReads = new Map<number, { run: number; at: number; finish(): void }>();
   const requestListeners = new Set<(entry: GithubWireTrace) => void>();
-  const commands = new Map<number, Command>();
   const problems: { run: number; message: string }[] = [];
   const reportPath = issue && `/api/v1/issues/${issue.slice("dispatch://".length)}/comments`;
-  let active: { run: number; command: Command; pid: number; kill(): void } | undefined;
+  const active = new Map<number, ActiveInvocation>();
   let holdNotice: ((attempt: NoticeAttempt) => Promise<void>) | undefined;
   let closed = false;
   let sequence = 0;
@@ -216,11 +233,11 @@ export async function createGithubWireWakeDriver(
 
   async function githubReply(request: Request) {
     const message: RelayedGitHubRequest = await request.json();
-    const command = commands.get(message.run);
-    if (!command) return unexpected(message.run, "GitHub request has no CLI invocation");
+    const invocation = active.get(message.run);
+    if (!invocation) return unexpected(message.run, "GitHub request has no active CLI invocation");
     const entry: GithubWireTrace = {
       ...message,
-      command,
+      command: invocation.command,
       sequence: ++sequence,
       outcome: "pending",
     };
@@ -245,7 +262,11 @@ export async function createGithubWireWakeDriver(
     if (response.pauseMs !== undefined) {
       const { promise, resolve } = Promise.withResolvers<void>();
       const abort = () => resolve();
-      waitingReads.set(entry.sequence, { at: clock.elapsed + response.pauseMs, finish: resolve });
+      waitingReads.set(entry.sequence, {
+        run: message.run,
+        at: invocation.clock.elapsed + response.pauseMs,
+        finish: resolve,
+      });
       request.signal.addEventListener("abort", abort, { once: true });
       try {
         if (!request.signal.aborted) await promise;
@@ -274,8 +295,14 @@ export async function createGithubWireWakeDriver(
 
   async function dispatchReply(request: Request) {
     const call: RelayedDispatchRequest = await request.json();
-    const command = commands.get(call.run);
-    if (!command) return unexpected(call.run, "Dispatch request has no CLI invocation");
+    const invocation = active.get(call.run);
+    if (!invocation) {
+      return unexpected(
+        active.keys().next().value ?? call.run,
+        "Dispatch request has no active CLI invocation"
+      );
+    }
+    const { command } = invocation;
     if (call.method === "GET") {
       const url = new URL(call.path, "http://127.0.0.1");
       if (Object.hasOwn(options.dispatchReads ?? {}, call.path)) {
@@ -314,10 +341,10 @@ export async function createGithubWireWakeDriver(
         return unexpected(call.run, "Dispatch report POST lacked its body, key or fixture actor");
       }
       if (holdNotice) {
+        if (!keyed) return unexpected(call.run, "The held Dispatch report must carry a valid key");
         const hold = holdNotice;
         holdNotice = undefined;
-        const judgePid =
-          active?.run === call.run && active.command === "judge" ? active.pid : undefined;
+        const judgePid = command === "judge" ? invocation.pid : undefined;
         await hold({ run: call.run, command, judgePid, key: call.key, body });
         return Response.json(
           { error: "Fixture discarded the unacknowledged notice" },
@@ -365,33 +392,40 @@ export async function createGithubWireWakeDriver(
     },
   });
 
-  function saveClock() {
-    const next = `${clockPath}.next`;
-    writeFileSync(next, JSON.stringify(clock), { mode: 0o600 });
-    renameSync(next, clockPath);
+  function saveClock(path: string, value: FixtureClock) {
+    const next = `${path}.next`;
+    writeFileSync(next, JSON.stringify(value), { mode: 0o600 });
+    renameSync(next, path);
   }
 
-  function advance(ms: number, field: keyof FixtureClock) {
-    if (!Number.isSafeInteger(ms) || ms < 0 || !Number.isSafeInteger(clock[field] + ms)) {
+  function advanceClock(value: FixtureClock, ms: number, field: "elapsed" | "wall") {
+    if (!Number.isSafeInteger(ms) || ms < 0 || !Number.isSafeInteger(value[field] + ms)) {
       throw new Error("Advance the fixture clock by a nonnegative integer in milliseconds");
     }
-    clock[field] += ms;
-    saveClock();
-    for (const pending of waitingReads.values()) {
-      if (pending.at <= clock.elapsed) pending.finish();
-    }
+    value[field] += ms;
   }
 
   let env: Record<string, string>;
   try {
     for (const path of [bin, state, join(directory, "tmp")]) mkdirSync(path, { mode: 0o700 });
-    saveClock();
     const processFixture = join(import.meta.dir, "github-wire-wake-process.fixture.ts");
+    const architecture = githubArchitectureFixture(options.routes);
+    const architecturePath = join(directory, "github-architecture.json");
+    if (options.inProcessGitHubBroker) {
+      writeFileSync(architecturePath, JSON.stringify(architecture.replies), { mode: 0o600 });
+    }
     for (const [name, contents] of Object.entries({
       "agent-secrets": broker,
       flock,
       dispatch: `#!/bin/sh\nexec "$GITHUB_WIRE_WAKE_BUN" "$GITHUB_WIRE_WAKE_PROCESS" dispatch "$@"\n`,
-      omp: `#!/bin/sh\nexec "$GITHUB_WIRE_WAKE_BUN" --preload "$GITHUB_WIRE_WAKE_CLOCK_PRELOAD" "$GITHUB_WIRE_WAKE_MODEL" "$@"\n`,
+      gh: architecture.executable,
+      omp: `#!/bin/sh
+set -- "$GITHUB_WIRE_WAKE_MODEL" "$@"
+if [ -n "$GITHUB_WIRE_WAKE_BROKER_PRELOAD" ]; then
+  set -- --preload "$GITHUB_WIRE_WAKE_BROKER_PRELOAD" "$@"
+fi
+exec "$GITHUB_WIRE_WAKE_BUN" --preload "$GITHUB_WIRE_WAKE_CLOCK_PRELOAD" "$@"
+`,
       envoy: `#!/bin/sh\ncase "$1" in role) exit 1 ;; send|notify|broadcast) cat >/dev/null ;; *) exit 77 ;; esac\n`,
     })) {
       writeFileSync(join(bin, name), contents, { mode: 0o700 });
@@ -403,7 +437,7 @@ export async function createGithubWireWakeDriver(
         model: "fixture",
         ledger: ledgerPath,
         github: configGitHub,
-        ...(issue && { report_to: issue }),
+        report_to: issue ?? `file:${join(directory, "reports.jsonl")}`,
         kinds: {
           approvals: "off",
           questions: "off",
@@ -449,13 +483,26 @@ export async function createGithubWireWakeDriver(
       GITHUB_WIRE_WAKE_ORIGIN: server.url.origin,
       GITHUB_WIRE_WAKE_BEARER: githubBearer,
       ...(options.inProcessGitHubRead && { GITHUB_WIRE_WAKE_FIXED_CLOCK: "1" }),
+      ...(options.inProcessGitHubRead &&
+        process.env.LEGION_CASE_CAP_TARGET === "//scripts/owner-proxy:bun_test_github_wire" && {
+          GITHUB_WIRE_WAKE_INLINE_DISPATCH: "1",
+        }),
       GITHUB_WIRE_WAKE_BUN: process.execPath,
       GITHUB_WIRE_WAKE_SCRIPT_ROOT: scriptRoot,
       GITHUB_WIRE_WAKE_TRANSPORT: join(scriptRoot, "kinds/github/transport.ts"),
       GITHUB_WIRE_WAKE_JUDGE_WORKER: join(scriptRoot, "lib/judge-run.ts"),
       GITHUB_WIRE_WAKE_FETCH: join(import.meta.dir, "github-wire-wake-fetch.fixture.ts"),
       GITHUB_WIRE_WAKE_CLOCK_PRELOAD: join(import.meta.dir, "github-wire-wake-clock.fixture.ts"),
-      GITHUB_WIRE_WAKE_CLOCK: clockPath,
+      ...(options.inProcessGitHubBroker && {
+        GITHUB_WIRE_WAKE_ARCHITECTURE: architecturePath,
+        GITHUB_WIRE_WAKE_BROKER_PRELOAD: join(
+          import.meta.dir,
+          "github-wire-wake-broker.fixture.ts"
+        ),
+      }),
+      ...(options.dispatchRelaySocket && {
+        GITHUB_WIRE_WAKE_DISPATCH_SOCKET: options.dispatchRelaySocket,
+      }),
       GITHUB_WIRE_WAKE_PROCESS: processFixture,
       GITHUB_WIRE_WAKE_MODEL: join(import.meta.dir, "github-wire-wake-model.fixture.ts"),
       GITHUB_WIRE_WAKE_MODEL_RESPONSES: JSON.stringify(options.modelResponses ?? []),
@@ -470,16 +517,27 @@ export async function createGithubWireWakeDriver(
     args: readonly string[],
     input?: unknown
   ): Promise<CliResult<T>> {
-    if (closed || active) throw new Error("The wire driver runs one CLI invocation at a time");
+    const parallelJudge =
+      options.parallelJudges &&
+      command === "judge" &&
+      [...active.values()].every((invocation) => invocation.command === "judge");
+    if (closed || (active.size > 0 && !parallelJudge)) {
+      throw new Error("The wire driver only overlaps independent judge invocations");
+    }
     const current = ++run;
-    commands.set(current, command);
     try {
-      advance(1, "wall");
+      advanceClock(clock, 1, "wall");
+      const invocationClock = { ...clock };
+      const clockPath = join(directory, `clock-${current}.json`);
+      saveClock(clockPath, invocationClock);
       const child = Bun.spawn(
         [
           process.execPath,
           "--preload",
           env.GITHUB_WIRE_WAKE_CLOCK_PRELOAD,
+          ...(env.GITHUB_WIRE_WAKE_BROKER_PRELOAD
+            ? ["--preload", env.GITHUB_WIRE_WAKE_BROKER_PRELOAD]
+            : []),
           command === "wake" && options.inProcessGitHubRead
             ? join(import.meta.dir, "github-wire-smoke-wake.fixture.ts")
             : join(scriptRoot, "owner-proxy.ts"),
@@ -490,20 +548,35 @@ export async function createGithubWireWakeDriver(
         ],
         {
           cwd: directory,
-          env: { ...env, GITHUB_WIRE_WAKE_RUN: String(current) },
+          env: {
+            ...env,
+            GITHUB_WIRE_WAKE_RUN: String(current),
+            GITHUB_WIRE_WAKE_CLOCK: clockPath,
+          },
           stdin: input === undefined ? "ignore" : new Blob([JSON.stringify(input)]),
           stdout: "pipe",
           stderr: "pipe",
         }
       );
-      active = { run: current, command, pid: child.pid, kill: () => child.kill("SIGKILL") };
+      active.set(current, {
+        command,
+        pid: child.pid,
+        clock: invocationClock,
+        clockPath,
+        kill: () => child.kill("SIGKILL"),
+      });
       const [exitCode, stdout, stderr] = await Promise.all([
         child.exited,
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
       ]);
       for (const entry of observations) {
-        if (entry.run === current && entry.outcome === "pending" && processExited(entry.pid)) {
+        if (
+          !options.inProcessGitHubBroker &&
+          entry.run === current &&
+          entry.outcome === "pending" &&
+          processExited(entry.pid)
+        ) {
           entry.outcome = "cancelled";
           waitingReads.get(entry.sequence)?.finish();
         }
@@ -523,7 +596,7 @@ export async function createGithubWireWakeDriver(
         trace: observations.filter((entry) => entry.run === current).map((entry) => ({ ...entry })),
       };
     } finally {
-      active = undefined;
+      active.delete(current);
     }
   }
 
@@ -592,17 +665,20 @@ export async function createGithubWireWakeDriver(
       };
     },
     killJudge(pid) {
-      if (active?.command !== "judge" || active.pid !== pid) {
+      const judge = [...active.values()].find(
+        (value) => value.command === "judge" && value.pid === pid
+      );
+      if (!judge) {
         throw new Error("Only the active fixture judge CLI may be killed");
       }
-      active.kill();
+      judge.kill();
     },
     setRoute,
     waitForRequest(method, url, afterSequence = 0) {
       const matches = (entry: GithubWireTrace) =>
         entry.sequence > afterSequence && entry.method === method && entry.url === url;
       const prior = observations.find(matches);
-      if (prior) return Promise.resolve({ ...prior });
+      if (prior) return { promise: Promise.resolve({ ...prior }), cancel() {} };
       const { promise, resolve, reject } = Promise.withResolvers<GithubWireTrace>();
       const timeout = setTimeout(() => {
         requestListeners.delete(onRequest);
@@ -610,20 +686,35 @@ export async function createGithubWireWakeDriver(
       }, 60_000);
       const onRequest = (entry: GithubWireTrace) => {
         if (!matches(entry)) return;
-        requestListeners.delete(onRequest);
-        clearTimeout(timeout);
+        cancel();
         resolve({ ...entry });
       };
+      const cancel = () => {
+        requestListeners.delete(onRequest);
+        clearTimeout(timeout);
+      };
       requestListeners.add(onRequest);
-      return promise;
+      return { promise, cancel };
     },
-    advance: (ms) => advance(ms, "elapsed"),
-    advanceWall: (ms) => advance(ms, "wall"),
+    advance(ms, run) {
+      const invocation = active.get(run);
+      if (!invocation) throw new Error("Advance the elapsed clock of an active CLI invocation");
+      advanceClock(invocation.clock, ms, "elapsed");
+      advanceClock(clock, ms, "elapsed");
+      saveClock(invocation.clockPath, invocation.clock);
+      for (const pending of waitingReads.values()) {
+        if (pending.run === run && pending.at <= invocation.clock.elapsed) pending.finish();
+      }
+    },
+    advanceWall(ms) {
+      if (active.size) throw new Error("Advance the fixture wall clock between CLI invocations");
+      advanceClock(clock, ms, "wall");
+    },
     trace: () => observations.map((entry) => ({ ...entry })),
     receipts: () => notices.map((notice) => ({ ...notice })),
     ledger: () => ledger.readDays(),
     async close() {
-      if (active) throw new Error("Wait for the fixture CLI before closing the driver");
+      if (active.size) throw new Error("Wait for the fixture CLIs before closing the driver");
       closed = true;
       for (const pending of waitingReads.values()) pending.finish();
       server.stop(true);

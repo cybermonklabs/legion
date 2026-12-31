@@ -14,10 +14,40 @@ import { insertInDay } from "../../../skills/owner-proxy/scripts/lib/entry-forma
 import { createLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { fileBackend } from "../../../skills/owner-proxy/scripts/lib/ledger-file.ts";
 import { wakeCommand } from "../../../skills/owner-proxy/scripts/lib/wake.ts";
-import "./github-wire-wake-fetch.fixture.ts";
+import { sendToWireFixture } from "./github-wire-wake-fetch.fixture.ts";
+import { relayDispatch, runFixtureProcess } from "./github-wire-wake-process.fixture.ts";
 
 const bearer = process.env.GITHUB_WIRE_WAKE_BEARER;
 if (!bearer) throw new Error("Missing GitHub wire fixture bearer");
+
+if (process.env.GITHUB_WIRE_WAKE_INLINE_DISPATCH === "1") {
+  const spawn = Bun.spawn;
+  Bun.spawn = ((...args: unknown[]) => {
+    const [options] = args;
+    if (
+      options === null ||
+      typeof options !== "object" ||
+      !("cmd" in options) ||
+      !Array.isArray(options.cmd) ||
+      options.cmd[0] !== "dispatch"
+    ) {
+      return Reflect.apply(spawn, Bun, args);
+    }
+    if (!("stdin" in options) || (options.stdin !== "ignore" && !(options.stdin instanceof Blob))) {
+      throw new Error("The smoke Dispatch relay requires a body blob or ignored stdin");
+    }
+    const stdin = options.stdin;
+    const command = options.cmd.slice(1);
+    return runFixtureProcess((signal) =>
+      relayDispatch(
+        command,
+        () => (stdin === "ignore" ? Promise.resolve("") : stdin.text()),
+        sendToWireFixture,
+        signal
+      )
+    );
+  }) as typeof Bun.spawn;
+}
 
 const read: GitHubRead = (config, _repository, path, accept, _remainingMs, observe) => {
   let active: string | undefined;

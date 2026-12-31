@@ -13,18 +13,24 @@ export function apiUrl(path: string): URL {
 }
 
 export class GitHubReadError extends Error {
+  readonly status?: number;
+
   constructor(
     readonly path: string,
     message: string,
-    options?: ErrorOptions
+    options?: ErrorOptions & { status?: number }
   ) {
     super(`GitHub ${path}: ${message}`, options);
+    this.status = options?.status;
   }
 }
 
 export function githubReadError(path: string, error: unknown): GitHubReadError {
   const message = error instanceof Error ? error.message : String(error);
-  return new GitHubReadError(path, message, { cause: error });
+  return new GitHubReadError(path, message, {
+    cause: error,
+    ...(error instanceof GitHubReadError && { status: error.status }),
+  });
 }
 
 const responsePaths = new WeakMap<Response, string>();
@@ -36,6 +42,50 @@ export function githubResponsePath(response: Response): string | undefined {
 export function withGitHubResponsePath(response: Response, path?: string): Response {
   if (path) responsePaths.set(response, path);
   return response;
+}
+
+type BodyFailureObserver = (reason: unknown, answeredWithoutFact?: true) => Promise<void>;
+const bodyFailures = new WeakMap<Response, BodyFailureObserver>();
+
+export function observeGitHubBodyFailure(
+  response: Response,
+  failed: BodyFailureObserver
+): Response {
+  bodyFailures.set(response, failed);
+  return response;
+}
+
+export async function decodeGitHubBody<T>(
+  response: Response,
+  decode: () => Promise<T>,
+  answeredWithoutFact?: (error: unknown) => boolean
+): Promise<T> {
+  try {
+    return await decode();
+  } catch (error) {
+    await bodyFailures.get(response)?.(error, answeredWithoutFact?.(error) || undefined);
+    throw error;
+  }
+}
+
+export async function githubJson(
+  response: Response,
+  path: string,
+  message = "invalid JSON"
+): Promise<unknown> {
+  return decodeGitHubBody(response, () => response.json()).catch((cause: unknown) => {
+    throw new GitHubReadError(path, message, { cause });
+  });
+}
+
+export async function githubAnsweredWithoutFact(
+  response: Response,
+  path: string,
+  reason: unknown
+): Promise<never> {
+  const error = githubReadError(path, reason);
+  await bodyFailures.get(response)?.(error, true);
+  throw error;
 }
 
 export async function githubRequest(
@@ -57,7 +107,10 @@ export async function githubRequest(
   const signal = AbortSignal.timeout(githubTimeoutMs);
   observe?.("/user");
   const user = await send(new URL("/user", origin), { headers, redirect: "manual", signal });
-  if (!user.ok) throw githubReadError("/user", `identity read returned HTTP ${user.status}`);
+  if (!user.ok)
+    throw new GitHubReadError("/user", `identity read returned HTTP ${user.status}`, {
+      status: user.status,
+    });
   const identity: unknown = await user.json().catch(() => {
     throw githubReadError("/user", "identity reply is not JSON");
   });

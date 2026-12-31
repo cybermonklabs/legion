@@ -19,7 +19,8 @@ export function retainSupersession(
   facts: DeploymentFacts | undefined,
   verdict: JudgeVerdict
 ): DeploymentVerdict {
-  const supersession = facts ? deploymentSupersession(facts.order) : [];
+  const supersession =
+    facts && !("supersession" in verdict) ? deploymentSupersession(facts.order) : [];
   return {
     ...verdict,
     ...(facts?.judgedJob && { judged_job: facts.judgedJob }),

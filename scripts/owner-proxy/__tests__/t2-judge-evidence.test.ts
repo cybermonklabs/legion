@@ -18,6 +18,7 @@ import {
 import { DISPATCH_QUESTION_SUBJECT } from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
 import { readWork } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 import { prepareDispatchPackets } from "../../../skills/owner-proxy/scripts/lib/prepare-dispatch-packets.ts";
+import { privateJudgeEnvironment } from "./fixtures/private-judge-environment.ts";
 
 const issue = "LAB-44";
 const askId = "12345678-1234-4234-8234-123456789abc";
@@ -40,6 +41,8 @@ function dispatchFixture(kind: "questions" | "approvals", repository: string | n
   const work: WorkItem = {
     kind,
     item: `dispatch://${issue}/ask/${askId}`,
+    revision_arrived: revisedAt,
+    ...(kind === "approvals" && { request_seq: 2 }),
     project: "LAB",
     mode: "shadow",
     revision,
@@ -142,7 +145,7 @@ test.each(["questions", "approvals"] as const)(
       expect(facts).toContain(betweenRevisions);
       expect(facts).not.toContain(afterRevision);
       expect(facts).not.toContain(lateArgument);
-      expect(JSON.parse(facts).item.evidence_at).toBe("2026-04-01T01:09:59.999Z");
+      expect(JSON.parse(facts).item.evidence_at).toBe("2026-04-01T01:09:59.999999Z");
       expect(argument).toContain(lateArgument);
       expect(JSON.parse(facts).facts.cannotRead).toBeUndefined();
       if (kind === "approvals") expect(facts).toContain("The v2 rollout plan.");
@@ -164,7 +167,7 @@ test("a sealed edited question packet and saved facts bind to the edit on resume
       id: askId,
       issue,
       documents: [],
-      evidence_at: "2026-04-01T01:09:59.999Z",
+      evidence_at: "2026-04-01T01:09:59.999999Z",
     };
     const facts = {
       subject: DISPATCH_QUESTION_SUBJECT,
@@ -182,8 +185,11 @@ test("a sealed edited question packet and saved facts bind to the edit on resume
     });
     const loggedFacts = (as_of: string) =>
       JSON.stringify({ name: "owner_proxy_facts", value: { ...packet.facts, as_of } });
-    expect(() => requireSavedQuestionFacts(loggedFacts(item.evidence_at), item)).not.toThrow();
-    expect(() => requireSavedQuestionFacts(loggedFacts("2026-04-01T00:59:59.999Z"), item)).toThrow(
+    expect(packet.item.evidence_at).toBe(item.evidence_at);
+    expect(() =>
+      requireSavedQuestionFacts(loggedFacts(item.evidence_at), item.arrived)
+    ).not.toThrow();
+    expect(() => requireSavedQuestionFacts(loggedFacts(revisedAt), item.arrived)).toThrow(
       "sealed question facts"
     );
   } finally {
@@ -207,17 +213,23 @@ function git(checkout: string, ...args: string[]): string {
   return result.stdout.toString().trim();
 }
 
+const architectureModules = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url);
+
 async function architectureFixture(directory: string) {
   const checkout = join(directory, "checkout");
   await mkdir(join(checkout, "worker"), { recursive: true });
   git(checkout, "init", "--quiet");
   git(checkout, "remote", "add", "origin", "https://github.com/example/service.git");
+  const remote = join(checkout, ".git", "refs", "remotes", "origin");
+  await mkdir(remote, { recursive: true });
+  await writeFile(join(remote, "HEAD"), "ref: refs/remotes/origin/main\n");
   const configPath = join(directory, "config.yaml");
   await writeFile(
     configPath,
     JSON.stringify({
       owner: { email: owner, github: "fixture" },
       ledger: join(directory, "ledger.md"),
+      report_to: `file:${join(directory, "reports.jsonl")}`,
       model: "test-model",
       kinds: {
         approvals: "shadow",
@@ -236,12 +248,16 @@ async function architectureFixture(directory: string) {
     await writeFile(join(checkout, path), `## Design principles\n\n- ${principle}\n`);
     git(checkout, "add", path);
     git(checkout, "commit", "--quiet", "-m", principle);
-    return git(checkout, "rev-parse", "HEAD");
+    const revision = git(checkout, "rev-parse", "HEAD");
+    await writeFile(join(remote, "main"), `${revision}\n`);
+    return revision;
   };
   return {
     change,
     config: loadConfig(configPath),
-    scope: { checkout, repository: "example/service" },
+    checkout,
+    repo: "example/service",
+    scope: { repository: { checkout, repo: "example/service", cutoff: revisedAt } },
   };
 }
 
@@ -250,17 +266,29 @@ test.each(["ARCHITECTURE.md", "worker/ARCHITECTURE.md"])(
   async (changedPath) => {
     const directory = await mkdtemp(join(tmpdir(), "owner-proxy-architecture-"));
     try {
-      const { change, config, scope } = await architectureFixture(directory);
+      const { change, config, scope, checkout, repo } = await architectureFixture(directory);
       const rootHead = await change("ARCHITECTURE.md", "Keep the rollback path readable.");
       const componentHead = await change(
         "worker/ARCHITECTURE.md",
         "Drain before replacing a worker."
       );
-      const judged = await writeJudgeInstructions(directory, config, "LAB", [], undefined, scope);
+      const { guidanceRevision: judged } = await writeJudgeInstructions(
+        directory,
+        config,
+        "LAB",
+        [],
+        undefined,
+        undefined,
+        undefined,
+        scope
+      );
       expect((await readJudgeInstructions(config, "LAB", [], undefined, scope)).revision).toBe(
         judged
       );
-      await change(changedPath, "Check for in-flight jobs before moving the queue.");
+      const newHead = await change(
+        changedPath,
+        "Check for in-flight jobs before moving the queue."
+      );
       const reader = new URL(
         "../../../skills/owner-proxy/scripts/lib/judge-reader-tools.ts",
         import.meta.url
@@ -274,7 +302,7 @@ test.each(["ARCHITECTURE.md", "worker/ARCHITECTURE.md"])(
           const tools = new Map();
           activate({ on() {}, registerTool(tool) { tools.set(tool.name, tool); } });
           const reply = await tools.get("decision_architecture").execute("fixture", {
-            repository: ${JSON.stringify(scope.repository)},
+            repository: ${JSON.stringify(repo)},
             path: ${JSON.stringify(changedPath)}
           });
           console.log(reply.content[0].text);
@@ -283,7 +311,7 @@ test.each(["ARCHITECTURE.md", "worker/ARCHITECTURE.md"])(
         {
           env: {
             ...process.env,
-            OWNER_PROXY_READER_CHECKOUT: scope.checkout,
+            OWNER_PROXY_READER_CHECKOUT: checkout,
             OWNER_PROXY_READER_CUT: revisedAt,
             OWNER_PROXY_READER_OWNER: owner,
             OWNER_PROXY_JUDGE_DIRECTORY: directory,
@@ -296,7 +324,8 @@ test.each(["ARCHITECTURE.md", "worker/ARCHITECTURE.md"])(
       expect(child.exitCode, child.stderr.toString()).toBe(0);
       expect(JSON.parse(child.stdout.toString())).toMatchObject({
         path: changedPath,
-        revision: changedPath === "ARCHITECTURE.md" ? rootHead : componentHead,
+        revision: newHead,
+        text: expect.stringContaining("Check for in-flight jobs before moving the queue."),
       });
       expect((await readJudgeInstructions(config, "LAB", [], undefined, scope)).revision).not.toBe(
         judged
@@ -317,47 +346,37 @@ test("an absent root architecture file preserves component policy but an unreada
   let packetDir: string | undefined;
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-architecture-"));
   try {
-    const { change, config, scope } = await architectureFixture(directory);
+    const { change, config, scope, checkout, repo } = await architectureFixture(directory);
     await change("worker/ARCHITECTURE.md", "Drain before replacing a worker.");
     const available = await readJudgeInstructions(config, "LAB", [], undefined, scope);
-    expect(available.instructions.repository_principles).toMatchObject({
-      root_missing: true,
-      files: [
-        {
-          path: "worker/ARCHITECTURE.md",
-          text: expect.stringContaining("Drain before replacing a worker."),
-        },
-      ],
-    });
-    await expect(
-      readJudgeInstructions(config, "LAB", [], undefined, { ...scope, repository: "example/other" })
-    ).rejects.toThrow("expected repository example/other");
-    const blob = git(scope.checkout, "rev-parse", "HEAD:worker/ARCHITECTURE.md");
-    await rm(join(scope.checkout, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
-    await expect(readJudgeInstructions(config, "LAB", [], undefined, scope)).rejects.toThrow(
-      "worker/ARCHITECTURE.md"
-    );
-    const { work, read } = dispatchFixture("questions", scope.repository);
-    packetDir = await prepareDispatchPackets(work, config, read);
-    const inputs = await prepareJudgeInputs(
-      directory,
+    expect(available.instructions.architecture).toMatchObject([
       {
-        work: readWork({ ...work, packetDir }),
-        session: "fixture",
-        configPath: config.path,
-        ledger: config.ledger,
-        checkout: scope.checkout,
-        started: revisedAt,
-        standalone: false,
+        path: "worker/ARCHITECTURE.md",
+        text: expect.stringContaining("Drain before replacing a worker."),
       },
-      config,
-      []
-    );
-    expect(inputs.instructionsRevision).toBeUndefined();
-    expect(inputs.facts.cannotRead).toContain("worker/ARCHITECTURE.md");
-    expect(await readFile(join(directory, "facts.json"), "utf8")).toContain(
-      "worker/ARCHITECTURE.md"
-    );
+    ]);
+    const blob = git(checkout, "rev-parse", "HEAD:worker/ARCHITECTURE.md");
+    await rm(join(checkout, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    const fault = `Git could not read cat-file blob ${blob} in ${repo}`;
+    await expect(readJudgeInstructions(config, "LAB", [], undefined, scope)).rejects.toThrow(fault);
+    const { work, read } = dispatchFixture("questions", repo);
+    packetDir = await prepareDispatchPackets(work, config, read);
+    await expect(
+      prepareJudgeInputs(
+        directory,
+        {
+          work: readWork({ ...work, packetDir }),
+          session: "fixture",
+          configPath: config.path,
+          ledger: config.ledger,
+          checkout,
+          started: revisedAt,
+          standalone: false,
+        },
+        config,
+        []
+      )
+    ).rejects.toThrow(fault);
   } finally {
     if (packetDir) await rm(packetDir, { recursive: true, force: true });
     await rm(directory, { recursive: true, force: true });
@@ -367,7 +386,7 @@ test("an absent root architecture file preserves component policy but an unreada
 test("live project-only judging reads the current mapping and historical judging requires a dated mapping", async () => {
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-project-principles-"));
   try {
-    const { change, config, scope } = await architectureFixture(directory);
+    const { change, config, scope, checkout, repo } = await architectureFixture(directory);
     const head = await change("ARCHITECTURE.md", "Keep the rollback path readable.");
     const { work } = dispatchFixture("questions");
     const item = {
@@ -393,44 +412,69 @@ test("live project-only judging reads the current mapping and historical judging
       session: "fixture",
       configPath: config.path,
       ledger: config.ledger,
-      checkout: scope.checkout,
+      checkout,
       started: revisedAt,
       standalone: false,
     };
-    let mapped: string | null = scope.repository;
-    const calls: string[] = [];
-    const read: DispatchRead = async (_config, path, cut) => {
-      calls.push(path);
-      expect(cut).toBeUndefined();
-      return [{ key: "LAB", default_repo: mapped }];
-    };
-    const live = await prepareJudgeInputs(directory, job, config, [], read);
+    const mappingPath = join(directory, "repository-mapping.json");
+    const callPath = join(directory, "repository-reads");
+    await writeFile(mappingPath, JSON.stringify([{ key: "LAB", default_repo: repo }]));
+    await writeFile(
+      join(directory, "dispatch"),
+      `#!/bin/sh
+[ "$*" = "api --path /api/v1/projects" ] || exit 88
+printf '%s\\n' "$*" >> "$FIXTURE_CALLS"
+cat "$FIXTURE_MAPPING"
+`,
+      { mode: 0o700 }
+    );
+    const child = Bun.spawnSync(
+      [
+        process.execPath,
+        "--eval",
+        `
+const { prepareJudgeInputs } = await import(${JSON.stringify(new URL("judge-files.ts", architectureModules).href)});
+const { loadConfig } = await import(${JSON.stringify(new URL("config.ts", architectureModules).href)});
+const directory = ${JSON.stringify(directory)};
+const job = ${JSON.stringify(job)};
+const config = loadConfig(job.configPath);
+const live = await prepareJudgeInputs(directory, job, config, []);
+const instructions = Bun.file(${JSON.stringify(join(directory, "instructions.json"))});
+const liveInstructions = await instructions.text();
+await Bun.write(process.env.FIXTURE_MAPPING, JSON.stringify([{ key: "LAB", default_repo: null }]));
+const noRepo = await prepareJudgeInputs(directory, job, config, []);
+await Bun.write(process.env.FIXTURE_MAPPING, JSON.stringify([{ key: "LAB", default_repo: ${JSON.stringify(repo)} }]));
+const replay = await prepareJudgeInputs(directory, { ...job, standalone: true, replayGuidance: {} }, config, []);
+console.log(JSON.stringify({ live, liveInstructions, noRepo, replay, replayInstructions: await instructions.json() }));
+`,
+      ],
+      {
+        env: privateJudgeEnvironment(directory, {
+          FIXTURE_CALLS: callPath,
+          FIXTURE_MAPPING: mappingPath,
+        }),
+      }
+    );
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    const { live, liveInstructions, noRepo, replay, replayInstructions } = JSON.parse(
+      child.stdout.toString()
+    );
     expect(live.facts.cannotRead).toBeUndefined();
-    expect(live.instructionsRevision).toBe(
+    expect(live.guidanceReceipt.guidanceRevision).toBe(
       (await readJudgeInstructions(config, "LAB", [], undefined, scope)).revision
     );
-    expect(await readFile(join(directory, "instructions.json"), "utf8")).toContain(head);
-
-    mapped = null;
-    const noRepo = await prepareJudgeInputs(directory, job, config, [], read);
+    expect(liveInstructions).toContain(head);
     expect(noRepo.facts.cannotRead).toBeUndefined();
-    expect(noRepo.instructionsRevision).toBe(
+    expect(noRepo.guidanceReceipt.guidanceRevision).toBe(
       (await readJudgeInstructions(config, "LAB", [])).revision
     );
-    expect(noRepo.instructionsRevision).not.toBe(live.instructionsRevision);
-
-    const historical = await prepareJudgeInputs(
-      directory,
-      { ...job, standalone: true },
-      config,
-      [],
-      read
-    );
-    expect(historical.instructionsRevision).toBeUndefined();
-    expect(historical.facts.cannotRead).toContain(
-      "No version-bound repository mapping for project LAB"
-    );
-    expect(calls).toEqual(["/api/v1/projects", "/api/v1/projects"]);
+    expect(replay.facts.cannotRead).toBeUndefined();
+    expect(replay.guidanceReceipt.guidanceRevision).toBe(noRepo.guidanceReceipt.guidanceRevision);
+    expect(replayInstructions.architecture).toBeUndefined();
+    expect((await readFile(callPath, "utf8")).trim().split("\n")).toEqual([
+      "api --path /api/v1/projects",
+      "api --path /api/v1/projects",
+    ]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

@@ -42,7 +42,10 @@ export interface SourceItem {
   project: string;
   revision: JsonValue;
   arrived: string | null;
+  revision_arrived?: string;
+  request_seq?: number;
   observed_at?: string;
+  source_observed_at?: string;
   observation_source?: string;
   keys?: readonly string[];
   ownerWait?: boolean;
@@ -71,7 +74,7 @@ export interface EventIndexRow {
   type: string;
   kind?: string;
   project?: string;
-  shadowDetail?: { row: Record<string, unknown>; pageUrl: string };
+  shadowDetail?: { row: Record<string, unknown>; pageUrl: string; sourceObservedAt?: string };
 }
 
 export interface SourceEvent {
@@ -127,7 +130,10 @@ export interface WorkItem {
   reason: WorkReason;
   revision: JsonValue;
   arrived: string | null;
+  revision_arrived?: string;
+  request_seq?: number;
   observed_at?: string;
+  source_observed_at?: string;
   observation_source?: string;
   free_at: string | null;
   project: string;

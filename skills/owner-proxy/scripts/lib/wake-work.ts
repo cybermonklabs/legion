@@ -1,8 +1,11 @@
 import type { JsonValue, WorkItem } from "../kinds/registry.ts";
+import { requestMicros } from "./judge-request.ts";
 import { isSendingFollowClaim } from "./lifecycle-state.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
-import { type JudgeActivity, planQueue, recordedJudgeLimits } from "./wake-queue.ts";
+import { judgeActivity, planQueue, recordedJudgeLimits } from "./wake-queue.ts";
 import { itemKey, stableRevision, type WakeEntry, type WakeState } from "./wake-state.ts";
+
+export { judgeActivity } from "./wake-queue.ts";
 
 function workReason(
   entry: WakeEntry,
@@ -17,6 +20,7 @@ function workReason(
       return "changed";
     case "retry":
     case "judging":
+    case "verdict_before":
       return "resume";
     case "sending":
     case "sent":
@@ -33,35 +37,14 @@ function workReason(
   }
 }
 
-export function judgeActivity(records: readonly WakeEntry[]): Map<string, JudgeActivity> {
-  const judges = new Map<string, JudgeActivity>();
-  const claimedByItem = new Map<string, string>();
-  for (const entry of records) {
-    if (typeof entry.item !== "string" || entry.revision === undefined) continue;
-    const key = itemKey(entry.kind, entry.item) + stableRevision(entry.revision as JsonValue);
-    const session =
-      typeof entry.judge_session === "string" ? entry.judge_session : claimedByItem.get(key);
-    if (!session) continue;
-    if (entry.type === "judging") {
-      const started = Date.parse(typeof entry.started === "string" ? entry.started : entry.at);
-      if (!Number.isFinite(started)) continue;
-      judges.set(session, {
-        kind: entry.kind,
-        started,
-        slot: typeof entry.slot === "number" ? entry.slot : undefined,
-      });
-      claimedByItem.set(key, session);
-    } else if (entry.type === "retry" || entry.type === "verdict" || entry.type === "cancelled") {
-      const judge = judges.get(session);
-      if (judge?.ended === undefined && judge)
-        judge.ended = Date.parse(typeof entry.finished === "string" ? entry.finished : entry.at);
-    }
-  }
-  return judges;
-}
-
 function keyForRevision(entry: WakeEntry): string {
-  return JSON.stringify([entry.kind, entry.item, stableRevision(entry.revision as JsonValue)]);
+  return JSON.stringify([
+    entry.kind,
+    entry.item,
+    stableRevision(entry.revision as JsonValue),
+    requestMicros(entry.revision_arrived)?.toString(),
+    entry.request_seq,
+  ]);
 }
 
 export async function listWork(
@@ -76,7 +59,8 @@ export async function listWork(
   if (state.runtime.judgeRunning) {
     for (const [session, judge] of judges) {
       checkWakeDeadline();
-      if (judge.ended === undefined && !state.runtime.judgeRunning(session)) judge.ended = now;
+      if (judge.ended === undefined && !(await state.runtime.judgeRunning(session)))
+        judge.ended = now;
     }
   }
   const recordedSlots = new Map<string, string>();
@@ -151,8 +135,10 @@ export async function listWork(
       }
     }
     const freeAt =
-      recordedSlots.get(keyForRevision(entry)) ??
+      recordedSlots.get(keyForRevision(found)) ??
       (typeof found.free_at === "string" ? found.free_at : null);
+    const revisionArrived = entry.revision_arrived ?? found.revision_arrived;
+    const requestSequence = entry.request_seq ?? found.request_seq;
     const item: WorkItem = {
       kind: entry.kind,
       item: entry.item,
@@ -160,7 +146,12 @@ export async function listWork(
       revision: entry.revision as JsonValue,
       mode,
       arrived,
+      ...(typeof revisionArrived === "string" && { revision_arrived: revisionArrived }),
+      ...(typeof requestSequence === "number" && { request_seq: requestSequence }),
       ...(observedAt && { observed_at: observedAt }),
+      ...(typeof found.source_observed_at === "string" && {
+        source_observed_at: found.source_observed_at,
+      }),
       ...(typeof found.observation_source === "string" && {
         observation_source: found.observation_source,
       }),
@@ -173,7 +164,11 @@ export async function listWork(
       followThrough.push(item);
       continue;
     }
-    if (entry.type === "judging" && judgeSession && judges.get(judgeSession)?.ended === undefined) {
+    if (
+      (entry.type === "judging" || entry.type === "verdict_before") &&
+      judgeSession &&
+      judges.get(judgeSession)?.ended === undefined
+    ) {
       inFlight.push(item);
       continue;
     }
@@ -202,6 +197,8 @@ export async function listWork(
       item: item.item,
       project: item.project,
       revision: item.revision,
+      revision_arrived: item.revision_arrived,
+      request_seq: item.request_seq,
       mode: item.mode,
       free_at: item.free_at,
       slot,

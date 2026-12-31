@@ -1,7 +1,5 @@
 import { basename } from "node:path";
-import type { CommandResult } from "./command-process.ts";
-import { assertReportDestination, isolatedReportOrigin } from "./report-destination.ts";
-import { claimReportPost } from "./report-post-budget.ts";
+import { assertReportDestination } from "./report-destination.ts";
 import { appendRunReport } from "./run-report-file.ts";
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -31,9 +29,12 @@ const brokerWorkers = [
   "./datadog-monitoring.ts",
   "../kinds/github/transport.ts",
 ].map((path) => new URL(path, import.meta.url).pathname);
-const lockedWorkers = ["./act.ts", "./learning-command.ts", "./learning-file.ts"].map(
-  (path) => new URL(path, import.meta.url).pathname
-);
+const lockedWorkers = [
+  "./act.ts",
+  "./learning-command.ts",
+  "./learning-daily-command.ts",
+  "./learning-file.ts",
+].map((path) => new URL(path, import.meta.url).pathname);
 
 function knownWorker(cmd: readonly string[], paths: readonly string[]): boolean {
   return cmd[0] === process.execPath && typeof cmd[1] === "string" && paths.includes(cmd[1]);
@@ -42,6 +43,19 @@ function knownWorker(cmd: readonly string[], paths: readonly string[]): boolean 
 export function checkProcessCommand(cmd: readonly string[]): void {
   const executable = basename(cmd[0] ?? "");
   if (directCommands.has(executable)) return;
+  if (
+    executable === "tq" &&
+    cmd.length === 15 &&
+    cmd[1] === "sql" &&
+    cmd[2] === "--format" &&
+    cmd[3] === "JSONEachRow" &&
+    cmd[14] === "-" &&
+    ["owner", "from", "to", "after", "head"].every(
+      (name, index) =>
+        cmd[4 + index * 2] === "--param" && cmd[5 + index * 2]?.startsWith(`${name}=`)
+    )
+  )
+    return;
   if (executable === "agent-secrets") {
     const separator = cmd.indexOf("--");
     if (separator < 0 && (cmd[1] === "self" || cmd[1] === "request")) return;
@@ -76,8 +90,19 @@ export function dispatchVisibleDestination(cmd: readonly string[]): string | und
   if (basename(command[0] ?? "") !== "dispatch") return;
   const [, subcommand, ...args] = command;
   if (subcommand && nonInboxCommands.has(subcommand)) return;
+  if (
+    subcommand === "api" &&
+    args.some((argument) => argument === "--method-file" || argument.startsWith("--method-file="))
+  )
+    throw new Error("Owner proxy Dispatch API calls require an explicit command-line method");
   const method = option(args, "--method")?.toUpperCase() ?? "GET";
   if (subcommand === "api" && (method === "GET" || method === "HEAD")) return;
+  if (
+    subcommand === "api" &&
+    method === "POST" &&
+    option(args, "--path") === "/api/v1/markdown/round-trip"
+  )
+    return;
   return (
     option(args, "--ref") ??
     option(args, "--issue") ??
@@ -91,13 +116,6 @@ export class DispatchDestinationRefused extends Error {
   constructor(readonly refusal: DispatchRefusal) {
     super(refusal.reason);
   }
-}
-export class DispatchPostOmitted extends Error {}
-
-export function requirePost(result: CommandResult): CommandResult {
-  if (result.dispatchPostOmitted)
-    throw new DispatchPostOmitted("Dispatch omitted a retry of the unconfirmed failure report");
-  return result;
 }
 
 export async function refuseDispatchDestination(
@@ -127,57 +145,4 @@ export async function withVisibleDispatchWrite<T>(
     );
   }
   return run();
-}
-
-export function withDispatchPostBudget<T>(
-  destination: string,
-  env: Environment,
-  body: string | undefined,
-  post: () => Promise<T>,
-  summarize: (issue: string, body: string) => Promise<{ code: number | null; stderr: string }>,
-  summarizeOmissions = true
-): Promise<T | undefined> {
-  return withVisibleDispatchWrite(
-    destination,
-    async () => {
-      const origin = isolatedReportOrigin(env);
-      const issue = /^(?:dispatch:\/\/|\/api\/v[12]\/issues\/)?([A-Z][A-Z0-9]*-\d+)(?:\/|$)/.exec(
-        destination
-      )?.[1];
-      const { sent, settled } = await claimReportPost(
-        { destination, body },
-        issue && origin ? { issue, origin } : undefined,
-        summarizeOmissions
-      );
-      if (!sent) return undefined;
-      return withVisibleDispatchWrite(
-        destination,
-        async () => {
-          const result = post();
-          if (settled?.target && settled.target.origin === isolatedReportOrigin(env)) {
-            const { target, count, window } = settled;
-            const record = { destination: `dispatch://${target.issue}`, count, window };
-            try {
-              const response = await summarize(
-                target.issue,
-                `${count} additional owner proxy Dispatch posts were omitted in the previous reporting window.`
-              );
-              if (response.code !== 0)
-                throw new Error(response.stderr || `Dispatch exited ${response.code}`);
-              await appendRunReport({ type: "report_omission_posted", ...record });
-            } catch (error) {
-              await appendRunReport({
-                type: "report_omission_post_failed",
-                ...record,
-                error: String(error),
-              }).catch((journalError: unknown) => console.error(String(journalError)));
-            }
-          }
-          return result;
-        },
-        env
-      );
-    },
-    env
-  );
 }

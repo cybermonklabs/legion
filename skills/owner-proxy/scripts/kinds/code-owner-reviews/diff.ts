@@ -1,5 +1,6 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { field, stringField } from "../../lib/json.ts";
+import { githubAnsweredWithoutFact, githubJson } from "../github/request.ts";
 import { type GitHubRead, githubReadError, githubResponsePath } from "../github/transport.ts";
 import { type PullTarget, pullPath } from "./review-api.ts";
 
@@ -64,13 +65,21 @@ export async function readFullDiff(
   const response = await read(config, repository, route);
   const actual = githubResponsePath(response) ?? route;
   if (!response.ok) throw githubReadError(actual, `comparison returned HTTP ${response.status}`);
-  const comparison: unknown = await response.json().catch(() => {
-    throw githubReadError(actual, "comparison reply is not JSON");
-  });
+  const comparison = await githubJson(response, actual, "comparison reply is not JSON");
   const rows = field(comparison, "files");
-  if (stringField(field(comparison, "base_commit"), "sha") !== base || !Array.isArray(rows)) {
-    throw githubReadError(actual, "did not return files for the bound comparison");
-  }
+  const actualBase = stringField(field(comparison, "base_commit"), "sha");
+  if (actualBase && actualBase !== base)
+    await githubAnsweredWithoutFact(
+      response,
+      actual,
+      "returned a different base for the pull request diff"
+    );
+  if (!actualBase || !Array.isArray(rows))
+    return githubAnsweredWithoutFact(
+      response,
+      actual,
+      "did not return files for the bound comparison"
+    );
   const names = new Set<string>();
   const files = [];
   let additions = 0;
@@ -90,7 +99,11 @@ export async function readFullDiff(
       diffCount(row, "changes", actual) !== added + removed ||
       !completePatch(patch, added, removed)
     ) {
-      throw githubReadError(actual, "pull request diff has a missing or incomplete file patch");
+      return githubAnsweredWithoutFact(
+        response,
+        actual,
+        "pull request diff has a missing or incomplete file patch"
+      );
     }
     names.add(filename);
     files.push({ filename, status, ...(previousFilename && { previousFilename }), patch });
@@ -102,7 +115,11 @@ export async function readFullDiff(
     additions !== expectedAdditions ||
     deletions !== expectedDeletions
   ) {
-    throw githubReadError(actual, "pull request diff does not cover all changed files and lines");
+    await githubAnsweredWithoutFact(
+      response,
+      actual,
+      "pull request diff does not cover all changed files and lines"
+    );
   }
   return files;
 }

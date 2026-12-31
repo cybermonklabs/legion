@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ProxyConfig } from "../../lib/config.ts";
+import { acquireExclusiveFlock } from "../../lib/file-flock.ts";
 import { stableRevision } from "../../lib/wake-state.ts";
 import type { WorkItem } from "../registry.ts";
 
@@ -35,22 +37,15 @@ export async function packetLocation(work: WorkItem, config: ProxyConfig, ledger
 }
 
 export async function withPacketLock<T>(path: string, prepare: () => Promise<T>): Promise<T> {
-  const lock = Bun.spawn(
-    ["flock", "--nonblock", "--no-fork", path, "sh", "-c", "printf locked && exec cat >/dev/null"],
-    {
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "inherit",
-    }
-  );
-  const ready = lock.stdout.getReader();
+  const lock = await open(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
   try {
-    if ((await ready.read()).done)
+    const stat = await lock.stat();
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || stat.nlink !== 1)
+      throw new Error("Unsafe owner proxy GitHub packet lock");
+    if (!(await acquireExclusiveFlock(lock.fd, 0)))
       throw new Error("Another process is preparing this GitHub packet");
     return await prepare();
   } finally {
-    lock.stdin.end();
-    ready.releaseLock();
-    await lock.exited;
+    await lock.close();
   }
 }

@@ -1,0 +1,1245 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ProxyFailure } from "../../../skills/owner-proxy/scripts/lib/failure-report.ts";
+import { type Ledger, openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import type { WakeResult } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
+
+const scripts = new URL("../../../skills/owner-proxy/scripts/", import.meta.url).pathname;
+const session = "00000000-0000-4000-8000-000000000011";
+const time = "2026-12-30T09:00:00.000Z";
+const commentPath = "/api/v1/issues/REPORTS-8/comments";
+const nextPath = "/api/v1/issues/REPORTS-9/comments";
+const artifactPath = "/api/v1/issues/REPORTS-8/artifacts";
+const versionPath = "/api/v1/artifacts/full-list/versions/1";
+const fixtureFile = "file:owner-reports.jsonl";
+const sourceFailure = "The Dispatch question grant could not read the source.";
+
+const transport = `#!${process.execPath}
+const args = Bun.argv.slice(2);
+const option = (name) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+const path = option("--path");
+if (!path) process.exit(86);
+const method = option("--method") ?? "GET";
+const key = option("--idempotency-key");
+const response = await fetch(process.env.DISPATCH_URL + path, {
+  method,
+  headers: { "Content-Type": "application/json", ...(key && { "Idempotency-Key": key }) },
+  body: method === "POST" ? await Bun.stdin.text() : undefined,
+});
+console.log(await response.text());
+if (!response.ok) process.exitCode = 1;
+`;
+
+const wake = `
+import { loadConfig } from ${JSON.stringify(`${scripts}lib/config.ts`)};
+import { newEntry } from ${JSON.stringify(`${scripts}lib/entry.ts`)};
+import { sendFailure } from ${JSON.stringify(`${scripts}lib/failure-delivery.ts`)};
+import { deliverFailure, reportUsingLedger } from ${JSON.stringify(`${scripts}lib/failure-report.ts`)};
+import { reportUnknownDispatchCreate } from ${JSON.stringify(`${scripts}lib/report-unknown-create.ts`)};
+import { withReportDocumentByteLimit, withReportNoticeItemLimit } from ${JSON.stringify(`${scripts}lib/report-notice.ts`)};
+import { openLedger } from ${JSON.stringify(`${scripts}lib/ledger.ts`)};
+import { checkWakeDeadline } from ${JSON.stringify(`${scripts}lib/wake-deadline.ts`)};
+import { runWake } from ${JSON.stringify(`${scripts}lib/wake-engine.ts`)};
+const config = loadConfig(process.env.FIXTURE_CONFIG);
+const now = new Date(process.env.FIXTURE_AT);
+Date.now = () => now.getTime();
+const session = process.env.OMP_SESSION_ID;
+const deadlineMs = 90_000;
+let deadline = 0;
+const ledger = openLedger(config.ledger);
+const append = (fields) => ledger.append(newEntry({ ...fields, at: now.toISOString(), session, actor: session }));
+const records = await ledger.readDays();
+if (!records.some(({ type }) => type === "start")) {
+  records.push(await append({ type: "start", kind: "proxy", state: "running", dispatch_events_off: true }));
+}
+const empty = { ok: true, items: [], count: 0, emptyConfirmed: true };
+async function reportDueCommit() {
+  return reportUnknownDispatchCreate(config, {
+    key: "unattributed-project-day",
+    target: "dispatch://LEDGER-19/artifact/unattributed-day",
+    committed: true,
+  });
+}
+if (process.env.FIXTURE_SEED_NOTICE) {
+  try {
+    await reportDueCommit();
+  } catch (error) {
+    console.log(String(error));
+    process.exit(0);
+  }
+  throw new Error("Expected the seeded notice to lose its response");
+}
+if (process.env.FIXTURE_SEED_MIGRATED) {
+  const failure = { ...JSON.parse(process.env.FIXTURE_SEED_MIGRATED), at: now.toISOString(), session };
+  const attempt = await reportUsingLedger(config, failure, undefined, ledger);
+  console.log(JSON.stringify(attempt.errors));
+  process.exit(0);
+}
+if (process.env.FIXTURE_STANDALONE_FAILURE) {
+  const { queueFailureForWake } = await import(${JSON.stringify(`${scripts}lib/report-wake-queue.ts`)});
+  const failure = { ...JSON.parse(process.env.FIXTURE_STANDALONE_FAILURE), at: now.toISOString(), session };
+  const queued = typeof queueFailureForWake === "function" &&
+    await queueFailureForWake(config, failure);
+  console.log(JSON.stringify(queued));
+  process.exit(0);
+}
+const run = () => runWake({
+  config, session, now, records, append, alwaysAsk: [],
+  deadlineMs, monotonicNow: () => deadline,
+  sources: [{ kind: "questions", mode: () => "shadow", waiting: async () => empty, full: async () => empty }],
+  beforeWork: async (state) => {
+    for (const failure of await Bun.file(process.env.FIXTURE_FAILURES).json()) await state.report(failure);
+    for (const { item, resolved } of JSON.parse(process.env.FIXTURE_JUDGMENTS)) {
+      await state.append({
+        type: "verdict", kind: "questions", item, project: "FIXTURE", revision: "fixture", mode: "shadow",
+        verdict: resolved ? "hold" : "cannot_judge",
+        cannot_judge_reason: resolved ? undefined : "The answer still requires an owner decision.",
+      });
+    }
+    if (process.env.FIXTURE_DUE_COMMIT) await reportDueCommit();
+    if (process.env.FIXTURE_CUT === "before-plan") deadline = deadlineMs;
+  },
+  report: (failure, previous) => {
+    if (process.env.FIXTURE_CUT === "before-first-post") {
+      deadline = deadlineMs;
+      checkWakeDeadline();
+    }
+    return deliverFailure(config, failure, undefined, sendFailure, previous);
+  },
+});
+const byteLimit = Number(process.env.FIXTURE_DOCUMENT_BYTES);
+const result = byteLimit
+  ? await withReportNoticeItemLimit(1, () => withReportDocumentByteLimit(byteLimit, run))
+  : await run();
+console.log(JSON.stringify(result));
+`;
+
+type Failure = Omit<ProxyFailure, "at">;
+interface Result {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+interface Call {
+  method: string;
+  path: string;
+  key: string | null;
+  body: Record<string, unknown>;
+}
+interface FixtureOptions {
+  ceiling?: number;
+  fault?:
+    | "known commit"
+    | "lost notice response"
+    | "document author"
+    | "document content"
+    | "persistent document content"
+    | "lost part response"
+    | "document refused";
+  ledger?: string;
+  dueCommit?: boolean;
+  documentByteLimit?: number;
+}
+interface Judgment {
+  item: string;
+  resolved?: boolean;
+}
+type Cut = boolean | "before-first-post";
+
+interface Fixture {
+  calls: Call[];
+  directory: string;
+  origin: string;
+  ledger: Ledger;
+  configureReportTo(destination?: string): Promise<void>;
+  journal(): Promise<unknown[]>;
+  stop(): void;
+  cli(action: "start" | "wake", attested?: boolean): Promise<Result>;
+  seedNotice(): Promise<Result>;
+  seedMigrated(failure: Failure): Promise<Result>;
+  stageStandalone(failure: Failure): Promise<Result>;
+  wake(
+    failures: readonly Failure[],
+    minute?: number,
+    cut?: Cut,
+    judgments?: readonly Judgment[]
+  ): Promise<WakeResult>;
+}
+
+async function withFixture(
+  reportTo: string | undefined,
+  exercise: (fixture: Fixture) => Promise<void>,
+  options: FixtureOptions = {}
+) {
+  const rig = await fixture(reportTo, options);
+  try {
+    await exercise(rig);
+  } finally {
+    rig.stop();
+  }
+}
+
+async function fixture(reportTo: string | undefined, options: FixtureOptions): Promise<Fixture> {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-r13-"));
+  const calls: Call[] = [];
+  const documents = new Map<string, { id: string; name: string; content: unknown }>();
+  const versions = new Map<string, { content: unknown }>();
+  let versionReads = 0;
+  let documentReads = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      const body =
+        request.method === "POST" ? ((await request.json()) as Record<string, unknown>) : {};
+      calls.push({
+        method: request.method,
+        path,
+        key: request.headers.get("Idempotency-Key"),
+        body,
+      });
+      const original = calls.find(({ method }) => method === "POST");
+      if (path === artifactPath && request.method === "POST") {
+        if (options.fault === "document refused") {
+          return Response.json({ status: "refused", code: "CAP_EXCEEDED" }, { status: 413 });
+        }
+        if (typeof body.content === "string" && body.content.includes("\0")) {
+          return Response.json({ status: "refused", code: "NUL_CHARACTER" }, { status: 400 });
+        }
+        if (typeof body.name !== "string") return Response.json({}, { status: 400 });
+        const slug = body.name.replace(/\.md$/, "-md");
+        const documentPath = `${artifactPath}/${slug}`;
+        const existing = documents.get(documentPath);
+        if (existing) return Response.json({ status: "replayed", receipt: { artifact: existing } });
+        const id = documents.size ? `full-list-${documents.size + 1}` : "full-list";
+        const document = { id, name: body.name, content: body.content };
+        documents.set(documentPath, document);
+        versions.set(`/api/v1/artifacts/${id}/versions/1`, document);
+        if (options.fault === "lost part response" && documents.size === 1) {
+          return Response.json({ error: "Lost response" }, { status: 502 });
+        }
+        return Response.json({ status: "created", receipt: { artifact: { id } } });
+      }
+      const version = versions.get(path);
+      if (request.method === "GET" && version) {
+        const first = ++versionReads === 1;
+        return Response.json({
+          number: 1,
+          markdown:
+            options.fault === "persistent document content" ||
+            (first && options.fault === "document content")
+              ? "A different list"
+              : version.content,
+          authors: [
+            {
+              id: session,
+              kind: "session",
+              proven: true,
+              ...(first &&
+                options.fault === "document author" && { act: { token_id: "other-token" } }),
+            },
+          ],
+        });
+      }
+      const document = documents.get(path);
+      if (request.method === "GET" && document) {
+        if (++documentReads === 1 && options.fault === "lost part response") {
+          return Response.json({ error: "Lost read", status: 502 }, { status: 502 });
+        }
+        const { id, name } = document;
+        return Response.json({
+          id,
+          issue_key: "REPORTS-8",
+          kind: "doc",
+          name,
+          slug: name.replace(/\.md$/, "-md"),
+        });
+      }
+      if (
+        options.fault === "known commit" &&
+        request.method === "GET" &&
+        path === commentPath &&
+        original
+      ) {
+        return Response.json([
+          {
+            id: "wrong-token-receipt",
+            issue_key: "REPORTS-8",
+            artifact_id: null,
+            body: original.body.body,
+            author: {
+              kind: "session",
+              id: session,
+              proven: true,
+              act: { token_id: "other-token" },
+            },
+          },
+        ]);
+      }
+      if (request.method === "POST" && [commentPath, nextPath].includes(path)) {
+        if (options.fault === "known commit" && original === calls.at(-1)) {
+          return Response.json({ status: "committed_no_receipt" });
+        }
+        if (options.fault === "lost notice response" && original === calls.at(-1)) {
+          return Response.json({ error: "Lost response" }, { status: 502 });
+        }
+        return Response.json({
+          status: "created",
+          receipt: { id: `receipt-${calls.length}`, body: body.body },
+        });
+      }
+      if (request.method === "GET" && path === commentPath) return Response.json([]);
+      return Response.json({ error: "Unexpected fixture route" }, { status: 404 });
+    },
+  });
+  const config = join(directory, "config.yaml");
+  const ledgerPath = options.ledger ?? join(directory, "ledger.md");
+  const state = join(directory, "state");
+  const probe = join(directory, "wake.ts");
+  const configuration = {
+    owner: { email: "owner@example.org", github: "example-owner" },
+    ledger: ledgerPath,
+    model: "fixture",
+    report_to: reportTo,
+    report_ceiling: options.ceiling,
+    kinds: { approvals: "off", questions: "off", code_owner_reviews: "off", deployments: "off" },
+    projects: { WRONG: { kinds: { questions: "off" } } },
+  };
+  await writeFile(config, JSON.stringify(configuration));
+  await writeFile(probe, wake);
+  await writeFile(join(directory, "dispatch"), transport, { mode: 0o700 });
+  const env = {
+    ...process.env,
+    PATH: `${directory}:${process.env.PATH}`,
+    XDG_STATE_HOME: state,
+    OMP_SESSION_ID: session,
+    FIXTURE_CONFIG: config,
+    ...attestDispatchFixture(directory, server.url.origin),
+  };
+  async function run(args: string[], extra: Record<string, string | undefined> = {}) {
+    const child = Bun.spawn([process.execPath, ...args], {
+      env: { ...env, ...extra },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    return { code, stdout, stderr };
+  }
+  return {
+    calls,
+    directory,
+    origin: server.url.origin,
+    ledger: openLedger(ledgerPath),
+    stop: () => server.stop(true),
+    async configureReportTo(destination) {
+      configuration.report_to = destination;
+      await writeFile(config, JSON.stringify(configuration));
+    },
+    async journal() {
+      const text = await readFile(join(state, "legion", "owner-proxy", "reports.jsonl"), "utf8");
+      return text
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+    },
+    cli: (action, attested = true) =>
+      run(
+        [`${scripts}owner-proxy.ts`, action, "--config", config],
+        attested
+          ? {}
+          : {
+              OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION: undefined,
+            }
+      ),
+    seedNotice: () => run([probe], { FIXTURE_AT: time, FIXTURE_SEED_NOTICE: "1" }),
+    seedMigrated: (failure) =>
+      run([probe], { FIXTURE_AT: time, FIXTURE_SEED_MIGRATED: JSON.stringify(failure) }),
+    stageStandalone: (failure) =>
+      run([probe], {
+        FIXTURE_AT: time,
+        FIXTURE_STANDALONE_FAILURE: JSON.stringify(failure),
+      }),
+    async wake(failures, minute = 0, cut = false, judgments = []) {
+      const at = new Date(Date.parse(time) + minute * 60_000).toISOString();
+      const inputs = join(directory, "wake-failures.json");
+      await writeFile(inputs, JSON.stringify(failures));
+      const result = await run([probe], {
+        FIXTURE_FAILURES: inputs,
+        FIXTURE_AT: at,
+        FIXTURE_CUT: cut === true ? "before-plan" : cut || undefined,
+        FIXTURE_JUDGMENTS: JSON.stringify(judgments),
+        FIXTURE_DUE_COMMIT: options.dueCommit ? "1" : undefined,
+        FIXTURE_DOCUMENT_BYTES: options.documentByteLimit?.toString(),
+      });
+      expect(result.code, result.stderr || result.stdout).toBe(0);
+      const wakeResult: WakeResult = JSON.parse(result.stdout);
+      if (!cut) expect(wakeResult.deadline_exceeded).toBeUndefined();
+      return wakeResult;
+    },
+  };
+}
+
+function incidents(count: number, distinct: boolean, start = 0): Failure[] {
+  const types = ["cannot_judge", "source_unreadable", "judge_failed", "queue_wait", "missed_event"];
+  return Array.from({ length: count }, (_, index) => {
+    const number = start + index;
+    const type = distinct ? types[index % types.length] : "missed_event";
+    if (!type) throw new Error("The incident fixture requires a failure type");
+    return {
+      type,
+      ...(distinct ? {} : { sourceFailure, recoveredFrom: "source_unreadable" as const }),
+      kind: "questions",
+      item: `dispatch://ITEM-${100 + number}/ask/fixture`,
+      key: `report-${number}`,
+      message: `Diagnostic for item ${number}.`,
+    };
+  });
+}
+
+test.each(["start", "wake"] as const)(
+  "R13 refuses missing report_to before %s creates any file or request",
+  async (action) => {
+    await withFixture(
+      undefined,
+      async (rig) => {
+        const before = (await readdir(rig.directory)).sort();
+        const result = await rig.cli(action);
+        expect(result.code).not.toBe(0);
+        expect(result.stdout + result.stderr).toContain("report_to");
+        expect(rig.calls).toEqual([]);
+        expect((await readdir(rig.directory)).sort()).toEqual(before);
+      },
+      { ledger: "dispatch://LEDGER-19/artifact/ledger" }
+    );
+  }
+);
+
+test("R13 writes to the named file without invoking a Dispatch sender", async () => {
+  await withFixture(fixtureFile, async (rig) => {
+    const result = await rig.cli("start", false);
+    expect(result.code, result.stdout + result.stderr).toBe(0);
+    await rig.wake(incidents(1, false));
+    expect(rig.calls).toEqual([]);
+    expect(await readFile(join(rig.directory, "owner-reports.jsonl"), "utf8")).toContain(
+      "Diagnostic for item 0."
+    );
+  });
+});
+
+test("a standalone failure joins the next cold wake only once under the named-file ceiling", async () => {
+  await withFixture(
+    fixtureFile,
+    async (rig) => {
+      const failure = {
+        type: "follow_failed",
+        kind: "questions",
+        key: "the worker's durable failure",
+        item: "dispatch://ITEM-100/ask/fixture",
+        message: "The standalone worker could not finish this act.",
+      };
+      const destination = join(rig.directory, "owner-reports.jsonl");
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const staged = await rig.stageStandalone(failure);
+        expect(staged.code, staged.stderr).toBe(0);
+        expect(JSON.parse(staged.stdout)).toBe(true);
+        expect(await Bun.file(destination).exists()).toBe(false);
+      }
+      await rig.wake(incidents(1, true, 1), 5);
+      await rig.wake([], 10);
+      const reports = (await readFile(destination, "utf8"))
+        .trim()
+        .split("\n")
+        .map((row) => JSON.parse(row));
+      expect(reports).toMatchObject([{ failure: { type: "failure_summary" } }]);
+      expect(reports[0].failure.message).toContain(failure.message);
+      expect(reports[0].failure.message).toContain("Diagnostic for item 1.");
+      const observations = (await rig.ledger.readDays()).filter(
+        ({ failure_type }) => failure_type === failure.type
+      );
+      expect(observations).toMatchObject([
+        {
+          failure_key: failure.key,
+          failure_item: failure.item,
+          failure_at: time,
+          report_notice_key: reports[0].notice_key,
+        },
+      ]);
+      expect(rig.calls).toEqual([]);
+    },
+    { ceiling: 1 }
+  );
+}, 90_000);
+
+test("R13 uses the same final summary ceiling at the named file", async () => {
+  await withFixture(
+    fixtureFile,
+    async (rig) => {
+      await rig.wake(incidents(3, true));
+      const output = await readFile(join(rig.directory, "owner-reports.jsonl"), "utf8");
+      expect(output.trimEnd().split("\n")).toHaveLength(1);
+      for (const { message } of incidents(3, true)) expect(output).toContain(message);
+      expect(rig.calls).toEqual([]);
+    },
+    { ceiling: 1 }
+  );
+}, 45_000);
+
+test.each([50, 51])(
+  "R13 uses the named file for the complete %i-item list",
+  async (count) => {
+    await withFixture(
+      fixtureFile,
+      async (rig) => {
+        const failures = incidents(count, true);
+        await rig.wake(failures);
+        await rig.wake([], 5);
+        const output = await readFile(join(rig.directory, "owner-reports.jsonl"), "utf8");
+        const rows = output
+          .trimEnd()
+          .split("\n")
+          .map((row) => JSON.parse(row));
+        expect(rows).toHaveLength(1);
+        const [row] = rows;
+        if (count === 51) {
+          expect(row.failure.message).toContain("51 causes, 51 items");
+          expect(row.failure.message).toContain(`owner-reports.jsonl#${row.notice_key}`);
+          expect(row.failure.message).not.toContain(failures[50]?.item);
+          expect(typeof row.full_list).toBe("string");
+        } else {
+          expect(row.full_list).toBeUndefined();
+        }
+        const list = row.full_list ?? row.failure.message;
+        for (const { item } of failures) expect(list.split(item).length - 1).toBe(1);
+        expect(rig.calls).toEqual([]);
+      },
+      { ceiling: 1 }
+    );
+  },
+  90_000
+);
+
+test.each([16_000, 16_001])(
+  "R13 applies the UTF-16 limit to %i astral characters",
+  async (count) => {
+    await withFixture(fixtureFile, async (rig) => {
+      const item = "dispatch://ITEM-100/ask/fixture";
+      const message = "🙂".repeat(count);
+      await rig.wake([
+        { type: "cannot_judge", key: "astral-diagnostic", kind: "questions", item, message },
+      ]);
+      const text = await readFile(join(rig.directory, "owner-reports.jsonl"), "utf8");
+      const row = JSON.parse(text);
+      if (count === 16_001) {
+        expect(row.failure.message).toContain("1 cause, 1 item.");
+        expect(row.failure.message).toContain(`owner-reports.jsonl#${row.notice_key}`);
+        expect(row.failure.message.length).toBeLessThanOrEqual(32_000);
+        expect(row.full_list.split(item)).toHaveLength(2);
+        expect(row.full_list.endsWith(message)).toBe(true);
+      } else {
+        expect(row.failure.message).toBe(message);
+        expect(row.full_list).toBeUndefined();
+      }
+      expect(rig.calls).toEqual([]);
+    });
+  },
+  45_000
+);
+
+test("R13 links a complete bounded Dispatch list from its one comment", async () => {
+  const documentByteLimit = 512;
+  const batch = incidents(3, true);
+  const first = batch[0];
+  if (!first) throw new Error("Expected the first diagnostic");
+  const diagnosticBody = `A diagnostic\n\`\`\`\n:::ask fixture\n${"🙂界".repeat(75)}\nEnd of diagnostic.`;
+  first.message = `NUL:\0\n${diagnosticBody}`;
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      await rig.wake(batch);
+      const sent = [...rig.calls];
+      const comments = sent.filter(
+        ({ method, path }) => method === "POST" && path.endsWith("/comments")
+      );
+      expect(comments).toHaveLength(1);
+      const [comment] = comments;
+      if (!comment) throw new Error("Expected one comment linking the full list");
+      expect(comment.path).toBe(commentPath);
+      expect(comment.body.body).toContain("3 causes, 3 items.");
+      const entry = String(comment.body.body).match(
+        /Full list: dispatch:\/\/REPORTS-8\/artifact\/([a-z0-9-]+)@v1/
+      )?.[1];
+      if (!entry) throw new Error("The notice did not link its entry document");
+      const entryPost = sent.findIndex(
+        ({ method, path, body }) =>
+          method === "POST" &&
+          path === artifactPath &&
+          String(body.name) === `${entry.slice(0, -3)}.md`
+      );
+      expect(entryPost).toBeGreaterThanOrEqual(0);
+      const commentPost = sent.indexOf(comment);
+
+      const seen = new Set<string>();
+      const pending = [entry];
+      let diagnostic = "";
+      while (pending.length) {
+        const slug = pending.shift();
+        if (!slug) throw new Error("Expected a linked document slug");
+        expect(seen.has(slug)).toBe(false);
+        seen.add(slug);
+        const artifact = await fetch(`${rig.origin}${artifactPath}/${slug}`);
+        expect(artifact.status).toBe(200);
+        const { id, issue_key } = (await artifact.json()) as { id: string; issue_key: string };
+        expect(typeof id).toBe("string");
+        expect(issue_key).toBe("REPORTS-8");
+        const path = `/api/v1/artifacts/${id}/versions/1`;
+        const version = await fetch(`${rig.origin}${path}`);
+        expect(version.status).toBe(200);
+        const { markdown, number, authors } = (await version.json()) as {
+          markdown: unknown;
+          number: unknown;
+          authors: unknown;
+        };
+        expect(number).toBe(1);
+        expect(authors).toMatchObject([{ id: session, kind: "session", proven: true }]);
+        if (typeof markdown !== "string") throw new Error("Expected first-version Markdown");
+        expect(Buffer.byteLength(markdown, "utf8")).toBeLessThanOrEqual(documentByteLimit);
+        const verified = sent.findIndex((call) => call.method === "GET" && call.path === path);
+        expect(verified).toBeGreaterThanOrEqual(0);
+        expect(verified).toBeLessThan(slug === entry ? commentPost : entryPost);
+
+        const outside = markdown.replace(
+          /^([`~]{3,})text\n([\s\S]*?)\n\1$/gm,
+          (_: string, _fence: string, text: string) => {
+            diagnostic += text;
+            return "";
+          }
+        );
+        for (const match of outside.matchAll(
+          /^\[(?:Part \d+ \(\d+ items?\)|More parts)\]\(dispatch:\/\/REPORTS-8\/artifact\/([a-z0-9-]+)@v1\)$/gm
+        )) {
+          if (match[1]) pending.push(match[1]);
+        }
+      }
+      expect(seen.size).toBeGreaterThan(2);
+      const documents = sent.filter(
+        ({ method, path }) => method === "POST" && path === artifactPath
+      );
+      expect(documents).toHaveLength(seen.size);
+      expect(new Set(documents.map(({ key }) => key)).size).toBe(seen.size);
+      for (const { key } of documents) expect(key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+      const references = Array.from(
+        diagnostic.matchAll(
+          /^- (\w+) at .* \(questions (dispatch:\/\/ITEM-\d+\/ask\/fixture)\)$/gm
+        ),
+        (match) => match.slice(1)
+      );
+      expect(references).toEqual(batch.map(({ type, item }) => [type, item ?? ""]));
+      expect(diagnostic).toContain(`NUL:\\u0000\n${diagnosticBody}`);
+      for (const { message } of batch.slice(1)) expect(diagnostic).toContain(message);
+    },
+    { ceiling: 1, documentByteLimit }
+  );
+}, 45_000);
+
+test("R13 recovers a begun part before its entry on the original issue after cutover", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const batch = incidents(3, true);
+      const first = batch[0];
+      if (!first) throw new Error("Expected the first diagnostic");
+      first.message = "🙂界".repeat(75);
+      await rig.wake(batch);
+      const [begun] = rig.calls;
+      expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([
+        ["POST", artifactPath],
+        ["GET", expect.stringContaining(`${artifactPath}/`)],
+      ]);
+      const failed = (await rig.ledger.readDays()).filter(
+        ({ state }) => state === "delivery_failed"
+      );
+      expect(failed).toMatchObject([{ owner_delivered: false, delivery_pending: ["owner"] }]);
+      expect(failed[0]?.delivery_key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+
+      const plan = await readFile(
+        join(rig.directory, "state", "legion", "owner-proxy", "reports.jsonl.failure-causes.jsonl"),
+        "utf8"
+      );
+      const [snapshot] = plan
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const [saved] = snapshot.notices;
+      expect(saved.key).toBe(failed[0]?.delivery_key);
+      expect(saved.destination).toBe("dispatch://REPORTS-8");
+      expect(saved.fullList.parts.length).toBeGreaterThan(1);
+      expect(saved.fullList.parts[0]).toMatchObject({
+        key: begun?.key,
+        name: begun?.body.name,
+        content: begun?.body.content,
+      });
+      expect(saved.fullList.key).not.toBe(begun?.key);
+
+      await rig.configureReportTo(fixtureFile);
+      await rig.wake([], 5);
+      expect(rig.calls).toHaveLength(2);
+
+      const [next] = incidents(1, true, 51);
+      if (!next) throw new Error("Expected a failure for the new issue");
+      await rig.configureReportTo("dispatch://REPORTS-9");
+      await rig.wake([next], 10);
+      const replay = rig.calls.slice(2);
+      const posts = replay.filter(({ method }) => method === "POST");
+      expect(replay.slice(0, 2)).toMatchObject([
+        { method: "GET", path: `${artifactPath}/${saved.fullList.parts[0].slug}` },
+        { method: "GET", path: "/api/v1/artifacts/full-list/versions/1" },
+      ]);
+      expect(posts.some(({ key }) => key === begun?.key)).toBe(false);
+      expect(posts.slice(0, -1)).toMatchObject(
+        [...saved.fullList.parts.slice(1), saved.fullList].map(({ key, name, content }) => ({
+          key,
+          path: artifactPath,
+          body: { name, content },
+        }))
+      );
+      const comment = posts.at(-1);
+      expect(comment).toMatchObject({ path: commentPath, key: saved.key });
+      const body = comment?.body.body;
+      expect(body).toContain(`dispatch://REPORTS-8/artifact/${saved.fullList.slug}@v1`);
+      expect(body).toBe(`${saved.body}\n\n<!-- owner-proxy-report:${saved.key} -->`);
+      expect(
+        replay.filter(({ method, path }) => method === "GET" && path.endsWith("/versions/1"))
+      ).toHaveLength(saved.fullList.parts.length + 1);
+      expect(
+        (await rig.ledger.readDays()).filter(({ owner_delivered }) => owner_delivered)
+      ).toMatchObject([{ delivery_key: saved.key, delivery_destination: "dispatch://REPORTS-8" }]);
+
+      await rig.wake([], 15);
+      const newest = rig.calls.filter(({ method }) => method === "POST").at(-1);
+      expect(newest).toMatchObject({
+        path: nextPath,
+        body: { body: expect.stringContaining(next.message) },
+      });
+    },
+    { ceiling: 1, documentByteLimit: 512, fault: "lost part response" }
+  );
+}, 90_000);
+
+test.each(["document author", "document content"] as const)(
+  "R13 holds the linked comment after wrong %s and counts its saved slot on recovery",
+  async (fault) => {
+    await withFixture(
+      "dispatch://REPORTS-8",
+      async (rig) => {
+        const [failure] = incidents(1, true);
+        if (!failure?.item) throw new Error("Expected one failure with an item");
+        const message = "🙂".repeat(16_001);
+        await rig.wake([{ ...failure, message }]);
+        expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([
+          ["POST", artifactPath],
+          ["GET", expect.stringContaining(`${artifactPath}/`)],
+          ["GET", versionPath],
+        ]);
+        const [document] = rig.calls;
+        expect(document?.key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+        expect(String(document?.body.content).match(/🙂/gu)).toHaveLength(16_001);
+        const records = await rig.ledger.readDays();
+        expect(records.filter(({ state }) => state === "delivery_failed")).toMatchObject([
+          {
+            owner_delivered: false,
+            delivery_pending: ["owner"],
+            delivery_errors: [expect.stringContaining("no matching first version")],
+          },
+        ]);
+        const failureKey = records.find(({ state }) => state === "delivery_failed")?.delivery_key;
+        if (typeof failureKey !== "string")
+          throw new Error("The failed document has no saved notice key");
+        expect(failureKey).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+
+        await rig.configureReportTo("dispatch://REPORTS-9");
+        const pending = incidents(1, true, 51);
+        await rig.wake(pending, 5);
+        const resumed = rig.calls.filter(({ method }) => method === "POST");
+        expect(resumed.map(({ path }) => path)).toEqual([artifactPath, commentPath]);
+        expect(resumed[1]?.key).toBe(failureKey);
+        const comment = String(resumed[1]?.body.body);
+        expect(comment).toMatch(/1 cause, 1 item/);
+        expect(comment).toContain(failure.item);
+        expect(comment).toContain("dispatch://REPORTS-8/artifact/");
+        expect(comment.length).toBeLessThanOrEqual(32_000);
+        expect(
+          (await rig.ledger.readDays()).filter(({ owner_delivered }) => owner_delivered)
+        ).toMatchObject([
+          { delivery_key: failureKey, delivery_destination: "dispatch://REPORTS-8" },
+        ]);
+        await rig.wake([], 10);
+        expect(rig.calls.filter(({ method }) => method === "POST").map(({ path }) => path)).toEqual(
+          [artifactPath, commentPath, nextPath]
+        );
+      },
+      { fault, ceiling: 1 }
+    );
+  },
+  90_000
+);
+
+test("R13 lets a healthy destination send while the old document stays unreadable", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const [first, next] = incidents(2, true);
+      if (!first || !next) throw new Error("Expected two distinct failures");
+      await rig.wake([{ ...first, message: "🙂".repeat(16_001) }]);
+      expect(rig.calls.filter(({ method }) => method === "POST").map(({ path }) => path)).toEqual([
+        artifactPath,
+      ]);
+      const failed = (await rig.ledger.readDays()).find(({ state }) => state === "delivery_failed");
+      expect(failed?.delivery_key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+
+      await rig.configureReportTo("dispatch://REPORTS-9");
+      await rig.wake([next], 5);
+      const writes = rig.calls.filter(({ method }) => method === "POST");
+      expect(writes.map(({ path }) => path)).toEqual([artifactPath, nextPath]);
+      expect(writes[1]?.body.body).toContain(next.message);
+      expect(rig.calls.filter(({ path }) => path === versionPath)).toHaveLength(2);
+      const records = await rig.ledger.readDays();
+      expect(records.filter(({ owner_delivered }) => owner_delivered)).toMatchObject([
+        { delivery_key: writes[1]?.key, delivery_destination: "dispatch://REPORTS-9" },
+      ]);
+      expect(
+        records.filter(({ delivery_key }) => delivery_key === failed?.delivery_key).at(-1)
+      ).toMatchObject({ owner_delivered: false, delivery_pending: ["owner"] });
+    },
+    { ceiling: 1, fault: "persistent document content" }
+  );
+}, 45_000);
+
+test("R13 records a refused full list and sends one bounded explanation on the next wake", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const [failure] = incidents(1, true);
+      if (!failure) throw new Error("Expected one failure");
+      const message = `Diagnostic kept in the report journal. ${"🙂".repeat(16_001)}`;
+      await rig.wake([{ ...failure, message }]);
+      expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([["POST", artifactPath]]);
+      const records = await rig.ledger.readDays();
+      const refused = records.filter(({ state }) => state === "refused");
+      expect(refused).toMatchObject([
+        {
+          owner_delivered: false,
+          delivery_refusal_code: "CAP_EXCEEDED",
+          delivery_destination: "dispatch://REPORTS-8",
+        },
+      ]);
+      const state = join(rig.directory, "state", "legion", "owner-proxy");
+      const plan = await readFile(join(state, "reports.jsonl.failure-causes.jsonl"), "utf8");
+      const [snapshot] = plan
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      const [saved] = snapshot.notices;
+      expect(saved.key).toBe(refused[0]?.delivery_key);
+      expect(saved.fullList).toMatchObject({
+        content: rig.calls[0]?.body.content,
+        key: rig.calls[0]?.key,
+      });
+      expect(snapshot.observations).toMatchObject([{ failure: { item: failure.item, message } }]);
+
+      await rig.wake([], 5);
+      await rig.wake([], 10);
+      expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([
+        ["POST", artifactPath],
+        ["POST", commentPath],
+      ]);
+      const diagnostic = String(rig.calls[1]?.body.body);
+      expect(diagnostic).toContain("CAP_EXCEEDED");
+      expect(diagnostic).toContain(saved.key);
+      expect(diagnostic).not.toContain("/artifact/");
+      expect(diagnostic.length).toBeLessThanOrEqual(32_000);
+    },
+    { fault: "document refused", ceiling: 1 }
+  );
+}, 90_000);
+
+function sourceIncidents(count: number, start = 0): Failure[] {
+  return incidents(count, false, start).map(({ kind, item, key, message }) => ({
+    type: "source_unreadable",
+    sourceFailure,
+    kind,
+    item,
+    key,
+    message,
+  }));
+}
+
+test("R13 groups 18 reports of one source and failure class under a ceiling of 19", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const batch = sourceIncidents(18);
+      await rig.wake(batch);
+      expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([["POST", commentPath]]);
+      for (const { item } of batch) expect(rig.calls[0]?.body.body).toContain(item);
+      expect(rig.calls[0]?.key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+    },
+    { ceiling: 19 }
+  );
+}, 120_000);
+
+test("R13 varies only the ceiling and includes every overflow cause before destination cutover", async () => {
+  const batch = incidents(5, true);
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      await rig.wake(batch);
+      expect(rig.calls.map(({ method, path }) => [method, path])).toEqual(
+        Array.from({ length: 5 }, () => ["POST", commentPath])
+      );
+      expect(rig.calls.map(({ body }) => body.body)).toEqual(
+        batch.map(({ message }) => expect.stringContaining(message))
+      );
+    },
+    { ceiling: 5 }
+  );
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      await rig.wake(batch);
+      expect(rig.calls.map(({ method, path }) => [method, path])).toEqual(
+        Array.from({ length: 3 }, () => ["POST", commentPath])
+      );
+      expect(rig.calls[0]?.body.body).toContain(batch[0]?.message);
+      expect(rig.calls[1]?.body.body).toContain(batch[1]?.message);
+      for (const { message } of batch.slice(2)) expect(rig.calls[2]?.body.body).toContain(message);
+      await rig.configureReportTo("dispatch://REPORTS-9");
+      await rig.wake([], 5);
+      expect(rig.calls).toHaveLength(3);
+    },
+    { ceiling: 3 }
+  );
+}, 120_000);
+
+test("R13 records continuing failure details, keeps an open cause over an incomplete wake, then reopens after clear", async () => {
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    await rig.wake(sourceIncidents(1));
+    await rig.wake(sourceIncidents(1, 1), 5);
+    expect(await rig.wake([], 10, true)).toHaveProperty("deadline_exceeded", true);
+    await rig.wake(sourceIncidents(1, 2), 15);
+    expect(rig.calls).toHaveLength(1);
+    expect(JSON.stringify(await rig.ledger.readDays())).toContain("Diagnostic for item 2.");
+    expect(await rig.wake([], 20)).toMatchObject({ sources: { questions: { ok: true } } });
+    expect(rig.calls).toHaveLength(2);
+    expect(rig.calls[1]?.method).toBe("POST");
+    expect(rig.calls[1]?.path).toBe(commentPath);
+    expect(rig.calls[1]?.body.body).toContain("The source recovered and found no missed events.");
+    await rig.wake(sourceIncidents(1, 3), 25);
+    const observed = (await rig.ledger.readDays()).filter(({ state }) => state === "observed");
+    expect(observed.map(({ report_cause }) => report_cause)).toEqual(
+      Array(4).fill(JSON.stringify(["source_unreadable", "source", "questions"]))
+    );
+    expect(rig.calls.map(({ body }) => body.body)).toEqual([
+      expect.stringContaining("Diagnostic for item 0."),
+      expect.stringContaining("The source recovered and found no missed events."),
+      expect.stringContaining("Diagnostic for item 3."),
+    ]);
+    expect(new Set(rig.calls.map(({ key }) => key)).size).toBe(3);
+  });
+}, 60_000);
+
+test("R13 records recovered items under the open source cause and clears it on the healthy wake", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const outage = {
+        type: "source_unreadable",
+        kind: "questions",
+        sourceFailure,
+        key: "source-outage",
+        message: "The source credential was refused.",
+      };
+      await rig.wake([outage]);
+      expect(rig.calls.map(({ method }) => method)).toEqual(["POST"]);
+      const original = rig.calls[0];
+      const missed = incidents(18, false, 100);
+      expect(await rig.wake(missed, 5, true)).toHaveProperty("deadline_exceeded", true);
+      expect(await rig.wake([], 10)).toMatchObject({ sources: { questions: { ok: true } } });
+      expect(rig.calls.map(({ method }) => method)).toEqual(["POST", "POST"]);
+      const closure = rig.calls[1];
+      expect(closure?.key).not.toBe(original?.key);
+      for (const { item } of missed) expect(closure?.body.body).toContain(item);
+      const recovered = (await rig.ledger.readDays()).filter(
+        (row) => row.failure_type === "missed_event"
+      );
+      expect(
+        recovered.map((row) => ({
+          item: row.failure_item,
+          cause: row.report_cause,
+          notice: row.report_notice_key,
+        }))
+      ).toEqual(
+        missed.map(({ item }) => ({
+          item,
+          cause: JSON.stringify(["source_unreadable", "source", "questions"]),
+          notice: original?.key,
+        }))
+      );
+      await rig.wake([], 12);
+      expect(rig.calls).toEqual([original, closure]);
+      await rig.wake([{ ...outage, key: "outage-again", message: "The source failed again." }], 15);
+      expect(rig.calls.map(({ method }) => method)).toEqual(["POST", "POST", "POST"]);
+      expect(rig.calls[2]?.body.body).toContain("The source failed again.");
+    },
+    { ceiling: 20 }
+  );
+}, 90_000);
+
+test("R13 reports a recovered source that found no missed events", async () => {
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    await rig.wake([
+      {
+        type: "source_unreadable",
+        kind: "questions",
+        sourceFailure,
+        key: "source-outage",
+        message: "The source credential was refused.",
+      },
+    ]);
+    expect(rig.calls.map(({ method }) => method)).toEqual(["POST"]);
+    expect(await rig.wake([], 5)).toMatchObject({ sources: { questions: { ok: true } } });
+    expect(rig.calls.map(({ body }) => body.body)).toEqual([
+      expect.stringContaining("The source credential was refused."),
+      expect.stringContaining("found no missed events"),
+    ]);
+    expect(rig.calls[1]?.key).not.toBe(rig.calls[0]?.key);
+    await rig.wake([], 10);
+    expect(rig.calls).toHaveLength(2);
+  });
+}, 60_000);
+
+test("R13 delivers a recovered item when no durable source failure is open", async () => {
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    const [missed] = incidents(1, false);
+    if (!missed?.item) throw new Error("The fixture requires a recovered item");
+    await rig.wake([missed]);
+    expect(rig.calls.map(({ method }) => method)).toEqual(["POST"]);
+    expect(rig.calls[0]?.body.body).toContain("reported missed_event");
+    expect(rig.calls[0]?.body.body).toContain(missed.item);
+  });
+});
+
+test("R13 keeps a persistent judgment failure open across a healthy source read", async () => {
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    const first = { item: "dispatch://FIXTURE-1/ask/first" };
+    await rig.wake([], 0, false, [first]);
+    expect(rig.calls.map(({ method }) => method)).toEqual(["POST"]);
+    expect(rig.calls[0]?.body.body).toContain(first.item);
+    expect(await rig.wake([], 5)).toMatchObject({ sources: { questions: { ok: true } } });
+    await rig.wake([], 10, false, [first]);
+    expect(rig.calls).toHaveLength(1);
+    const occurrences = (await rig.ledger.readDays()).filter((row) => row.state === "observed");
+    expect(occurrences.map(({ failure_item }) => failure_item)).toEqual([first.item, first.item]);
+    await rig.wake([], 15, false, [{ ...first, resolved: true }]);
+    await rig.wake([], 20, false, [first]);
+    expect(rig.calls.map(({ method }) => method)).toEqual(["POST", "POST"]);
+    expect(rig.calls[1]?.body.body).toContain(first.item);
+  });
+}, 90_000);
+
+test("R13 keeps different items and expiring grants in separate causes", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const items = incidents(2, true).map((failure) => ({ ...failure, type: "cannot_judge" }));
+      const grants = ["example-one", "example-two"].map((id) => ({
+        type: "grant_expiring",
+        key: `grant_expiring:${id}`,
+        message: `Grant ${id} is expiring.`,
+      }));
+      await rig.wake([...items, ...grants]);
+      expect(rig.calls.map(({ method, path }) => [method, path])).toEqual(
+        Array.from({ length: 4 }, () => ["POST", commentPath])
+      );
+      expect(rig.calls.map(({ body }) => body.body)).toEqual(
+        [...items, ...grants].map(({ message }) => expect.stringContaining(message))
+      );
+    },
+    { ceiling: 4 }
+  );
+}, 90_000);
+
+test("R13 recovers grouped failures saved before a wake expires without posting", async () => {
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    const batch = sourceIncidents(2);
+    expect(await rig.wake(batch, 0, true)).toHaveProperty("deadline_exceeded", true);
+    expect(rig.calls).toEqual([]);
+    await rig.wake([], 5);
+    expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([["POST", commentPath]]);
+    for (const { item } of batch) expect(rig.calls[0]?.body.body).toContain(item);
+  });
+}, 30_000);
+
+test("R13 shares the current ceiling between unstarted saved slots and new causes", async () => {
+  await withFixture("dispatch://REPORTS-8", async (rig) => {
+    const batch = incidents(5, true);
+    expect(await rig.wake(batch.slice(0, 3), 0, "before-first-post")).toHaveProperty(
+      "deadline_exceeded",
+      true
+    );
+    expect(rig.calls).toEqual([]);
+    const state = join(rig.directory, "state", "legion", "owner-proxy");
+    const saved = (await readFile(join(state, "reports.jsonl.failure-causes.jsonl"), "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(saved.flatMap(({ notices }) => notices)).toHaveLength(3);
+    await rig.wake(batch.slice(3), 1);
+    expect(rig.calls.map(({ method, path }) => [method, path])).toEqual(
+      Array.from({ length: 3 }, () => ["POST", commentPath])
+    );
+    expect(new Set(rig.calls.map(({ key }) => key)).size).toBe(3);
+    expect(rig.calls[0]?.body.body).toContain(batch[0]?.message);
+    expect(rig.calls[1]?.body.body).toContain(batch[1]?.message);
+    for (const { message } of batch.slice(2)) expect(rig.calls[2]?.body.body).toContain(message);
+  });
+}, 60_000);
+
+test.each(["planned", "migrated"] as const)(
+  "R13 counts an uncertain comment replay against the new wake ceiling (%s)",
+  async (kind) => {
+    await withFixture(
+      "dispatch://REPORTS-8",
+      async (rig) => {
+        const [first, next] = incidents(2, true);
+        if (!first || !next) throw new Error("Expected two distinct failures");
+
+        if (kind === "planned") {
+          await rig.wake([first]);
+        } else {
+          const seeded = await rig.seedMigrated(first);
+          expect(seeded.code, seeded.stderr).toBe(0);
+          expect(seeded.stdout).toContain("no confirmed receipt");
+        }
+        expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([
+          ["POST", commentPath],
+          ["GET", commentPath],
+        ]);
+        const [saved] = rig.calls;
+        expect(saved?.key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+        expect(saved?.body.body).toContain(first.message);
+        expect(
+          (await rig.ledger.readDays()).filter(({ owner_delivered }) => owner_delivered)
+        ).toEqual([]);
+
+        await rig.configureReportTo(fixtureFile);
+        await rig.wake([], 2);
+        expect(rig.calls).toHaveLength(2);
+
+        await rig.configureReportTo("dispatch://REPORTS-9");
+        const before = rig.calls.length;
+        await rig.wake([next], 5);
+        expect(rig.calls.slice(before).filter(({ method }) => method === "POST")).toEqual([saved]);
+        const recovered = (await rig.ledger.readDays()).filter(
+          ({ owner_delivered }) => owner_delivered
+        );
+        expect(recovered).toMatchObject([
+          { delivery_destination: "dispatch://REPORTS-8", delivery_key: saved?.key },
+        ]);
+
+        const after = rig.calls.length;
+        await rig.wake([], 10);
+        const later = rig.calls.slice(after).filter(({ method }) => method === "POST");
+        expect(later.map(({ path }) => path)).toEqual([nextPath]);
+        expect(later[0]?.body.body).toContain(next.message);
+        expect(later[0]?.key).not.toBe(saved?.key);
+      },
+      { ceiling: 1, fault: "lost notice response" }
+    );
+  },
+  45_000
+);
+
+test("R13 uses one summary for an ordinary failure and a known commit already due at ceiling one", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      await rig.wake(incidents(1, false));
+      expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([["POST", commentPath]]);
+      expect(rig.calls[0]?.body.body).toContain("Diagnostic for item 0.");
+      expect(rig.calls[0]?.body.body).toContain("Dispatch committed");
+      expect(rig.calls[0]?.body.body).toContain("dispatch://LEDGER-19/artifact/unattributed-day");
+    },
+    { ceiling: 1, dueCommit: true }
+  );
+}, 30_000);
+
+test("R13 queues a known commit found during delivery for the next wake", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      await rig.wake(incidents(1, false));
+      expect(rig.calls.filter(({ method }) => method === "POST")).toHaveLength(1);
+      await rig.wake([], 5);
+      const writes = rig.calls.filter(({ method }) => method === "POST");
+      expect(writes).toHaveLength(2);
+      expect(writes[1]?.key).not.toBe(writes[0]?.key);
+      expect(writes[1]?.body.body).toContain("Dispatch committed");
+      await rig.wake([], 10);
+      expect(rig.calls.filter(({ method }) => method === "POST")).toEqual(writes);
+      expect(
+        (await rig.journal()).filter(
+          (row) =>
+            typeof row === "object" &&
+            row !== null &&
+            "state" in row &&
+            row.state === "committed_unattributed"
+        )
+      ).toMatchObject([
+        {
+          type: "report",
+          kind: "proxy",
+          state: "committed_unattributed",
+          failure_type: "dispatch_committed_unattributed",
+          failure_key: writes[0]?.key,
+          failure_item: "dispatch://ITEM-100/ask/fixture",
+          write_operation: "failure_comment",
+        },
+      ]);
+      const records = await rig.ledger.readDays();
+      expect(records.some(({ owner_receipt }) => owner_receipt === "wrong-token-receipt")).toBe(
+        false
+      );
+    },
+    { ceiling: 1, fault: "known commit" }
+  );
+}, 60_000);
+
+test("R13 resumes an already started uncertainty notice under its saved key", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const seeded = await rig.seedNotice();
+      expect(seeded.code, seeded.stderr).toBe(0);
+      expect(seeded.stdout).toContain("no confirmed receipt");
+      expect(rig.calls.map(({ method }) => method)).toEqual(["POST", "GET"]);
+      const [saved] = rig.calls;
+      await rig.configureReportTo("dispatch://REPORTS-9");
+      await rig.wake([], 1);
+      expect(rig.calls).toEqual([
+        saved,
+        { method: "GET", path: commentPath, key: null, body: {} },
+        { method: "GET", path: commentPath, key: null, body: {} },
+        saved,
+      ]);
+    },
+    { dueCommit: true, fault: "lost notice response" }
+  );
+}, 60_000);

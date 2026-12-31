@@ -344,7 +344,7 @@ for (const reconcile of [false, true]) {
       const changed = routedRead({ [later]: changedPage });
       const second = await wake(reviews(changed.read), secondWake, reconcile);
       expect(changed.calls).toEqual([later]);
-      expect(field(second.sources[kind]?.partial?.continuation, "cursors")).toEqual({});
+      expect(field(field(second.sources[kind]?.partial, "continuation"), "cursors")).toEqual({});
       expect(second.sources[kind]).toMatchObject({
         ok: true,
         count: 0,

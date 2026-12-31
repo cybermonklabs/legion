@@ -9,7 +9,7 @@ import { attestDispatchFixture } from "./fixtures/dispatch-attestation.ts";
 const cli = new URL("../../../skills/owner-proxy/scripts/owner-proxy.ts", import.meta.url).pathname;
 const session = "00000000-0000-0000-0000-000000000001";
 
-test("a wake caps attempted Dispatch report posts across retries and new failures", async () => {
+test("a wake counts historical failures in its final summary and retries only the started notice", async () => {
   const dir = mkdtempSync(join(tmpdir(), "owner-proxy-report-limit-"));
   const config = join(dir, "owner-proxy.yaml");
   const ledgerPath = join(dir, "ledger.md");
@@ -151,7 +151,8 @@ if [[ "$first" == 1 && "$body" == *"first post will be rejected"* ]]; then exit 
     const posts = () => readFileSync(postsPath, "utf8").split("\0").filter(Boolean);
 
     expect(wake()).toMatchObject({ sources: { questions: { ok: true, count: 5 } } });
-    expect(posts()).toEqual([
+    const written = posts();
+    expect(written).toEqual([
       expect.stringContaining("first post will be rejected"),
       expect.stringContaining("first unknown type"),
       expect.stringContaining("earlier missed event"),
@@ -161,28 +162,27 @@ if [[ "$first" == 1 && "$body" == *"first post will be rejected"* ]]; then exit 
       records.filter((entry) => entry.type === "report" && typeof entry.failure_item === "string")
     ).toHaveLength(5);
     const unknown = records.findLast((entry) => entry.failure_type === "another_unrecognized_type");
-    expect(unknown?.delivery_pending).toEqual(["owner"]);
-    expect(unknown?.delivery_omitted).toBe(true);
+    expect(unknown?.state).toBe("observed");
+    expect(written[2]).toContain("second unknown type");
+    for (const { failure_item } of records.filter(
+      (entry) => typeof entry.failure_item === "string"
+    )) {
+      expect(written[2]).toContain(failure_item as string);
+    }
     const journalPath = join(dir, "legion", "owner-proxy", "reports.jsonl");
     const receipts = () =>
       readFileSync(journalPath, "utf8")
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
-    expect(receipts().filter((row) => row.type === "report_post_refused")).toHaveLength(6);
+    expect(receipts().filter((row) => row.type === "report_post_refused")).toEqual([]);
 
     expect(wake(now + 5 * 60_000)).toMatchObject({
       sources: { questions: { ok: true, count: 5 } },
     });
-    const nextPost = posts()[3];
-    expect(nextPost).toContain("second unknown type");
-    for (const { failure_item } of records.filter(
-      (entry) => typeof entry.failure_item === "string"
-    )) {
-      expect(nextPost).toContain(failure_item as string);
-    }
+    expect(posts()).toEqual([...written, written[0]]);
     const batch = (await ledger.readDays()).findLast(
-      (entry) => entry.failure_type === "deferred_failures"
+      (entry) => entry.failure_type === "failure_summary"
     );
     expect(batch).toMatchObject({
       owner_delivered: true,

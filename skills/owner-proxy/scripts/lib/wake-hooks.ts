@@ -14,7 +14,7 @@ interface ActiveWake {
 interface WakeHooks {
   onPeriodicWake?(input: ActiveWake): Promise<void>;
   beforeModes?(input: ActiveWake): Promise<void>;
-  beforeWork?(input: ActiveWake): Promise<void>;
+  beforeWork?(input: ActiveWake): Promise<void> | Promise<readonly string[]>;
   scheduledWork?(input: {
     config: ProxyConfig;
     records: readonly ProxyEntry[];

@@ -39,20 +39,43 @@ func (answer Answer) Named(origins text.Origins) threads.Parties {
 	return named
 }
 
+// ApprovalCorrection checks and reviews the exact documents of an answered approval.
+type ApprovalCorrection struct {
+	Check  func(context.Context, store.Tx, asks.Ask) error
+	Review func(context.Context, store.Tx, *docs.Ledger, asks.Ask) ([]*model.Event, error)
+}
+
+// CorrectApproval replaces an approval answer and its reviews in the same transaction.
+func (a *Asks) CorrectApproval(ctx context.Context, askID string, answer Answer, who model.Actor, correction ApprovalCorrection) (Written, error) {
+	return a.answer(ctx, askID, answer, who, nil, &correction)
+}
+
 // Answer answers an open ask, or replaces the person's own answer. The answer to an approval
 // request is also a review of each document that the request names.
 func (a *Asks) Answer(ctx context.Context, askID string, answer Answer, who model.Actor, read ReadBack) (Written, error) {
+	return a.answer(ctx, askID, answer, who, read, nil)
+}
+
+func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who model.Actor, read ReadBack, correction *ApprovalCorrection) (Written, error) {
 	var written Written
 	var appended []*model.Event
-	named := answer.Named(a.Origins)
+	var named threads.Parties
+	if correction == nil {
+		named = answer.Named(a.Origins)
+	}
 	var lock store.OwnerLock
 	if err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
 		}
-		if err := RefuseAnswer(current.Ask, answer, who); err != nil {
+		if err := refuseAnswer(current.Ask, answer, who, correction != nil); err != nil {
 			return err
+		}
+		if correction != nil {
+			if err := correction.Check(joined, tx, current.Ask); err != nil {
+				return err
+			}
 		}
 		given, err := answerNow(joined, ledger, answer.Selected, answer.Text, who)
 		if err != nil {
@@ -68,6 +91,9 @@ func (a *Asks) Answer(ctx context.Context, askID string, answer Answer, who mode
 			ending = asks.NowReanswered(given, who, named.Targets, asks.Given{User: current.Ask.Answer.User, At: *answer.Replaces})
 		}
 		ask, event, err := a.settle(joined, ledger, lock, current.Ask.ID, ending, who, func(ask asks.Ask) error {
+			if correction != nil {
+				return nil
+			}
 			return a.Server.Mention(joined, tx, ledger, threads.Write{
 				ThreadID: ask.ID, Kind: "ask", ItemKind: "ask", IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
 				ID: ask.ID, At: given.At, Author: who,
@@ -80,53 +106,13 @@ func (a *Asks) Answer(ctx context.Context, askID string, answer Answer, who mode
 		if ask.Kind != "approval" {
 			return nil
 		}
+		if correction != nil {
+			reviews, err := correction.Review(joined, tx, ledger, ask)
+			appended = append(appended, reviews...)
+			return err
+		}
 		reviews, err := a.Server.ReviewRequested(joined, tx, ledger, ask, given, who)
 		appended = append(appended, reviews...)
-		return err
-	}); err != nil {
-		return Written{}, err
-	}
-	written.Events = stored(appended)
-	return written, nil
-}
-
-// CorrectApproval replaces the answer and records replacement reviews in one transaction.
-// check locks the reviewed versions and verifies their current reviews before any replacement is queued.
-func (a *Asks) CorrectApproval(
-	ctx context.Context, askID string, answer Answer, who model.Actor,
-	check func(context.Context, store.Tx, asks.Ask) error,
-	review func(context.Context, store.Tx, *docs.Ledger, asks.Ask) ([]*model.Event, error),
-) (Written, error) {
-	var written Written
-	var appended []*model.Event
-	var lock store.OwnerLock
-	if err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), nil, func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
-		current, err := a.heldAsk(joined, ledger, lock, askID)
-		if err != nil {
-			return err
-		}
-		ask := current.Ask
-		if err := refuseAnswer(ask, answer, who, true); err != nil {
-			return err
-		}
-		if ask.Kind != "approval" || ask.State != asks.StateAnswered {
-			return apicode.Refuse(apicode.AskApprovalReview, "only an answered approval request can be corrected")
-		}
-		if err := check(joined, tx, ask); err != nil {
-			return err
-		}
-		given, err := answerNow(joined, ledger, answer.Selected, answer.Text, who)
-		if err != nil {
-			return err
-		}
-		ending := asks.NowReanswered(given, who, nil, asks.Given{User: ask.Answer.User, At: *answer.Replaces})
-		settled, event, err := a.settle(joined, ledger, lock, ask.ID, ending, who, nil)
-		if err != nil {
-			return err
-		}
-		written.Ask = settled
-		reviews, err := review(joined, tx, ledger, settled)
-		appended = append([]*model.Event{event}, reviews...)
 		return err
 	}); err != nil {
 		return Written{}, err
@@ -339,6 +325,9 @@ func refuseAnswer(ask asks.Ask, answer Answer, who model.Actor, correctingApprov
 	}
 	if !sameText(answer.EditedAt, ask.EditedAt) {
 		return apicode.Refuse(apicode.AskEdited, "the question changed after you reviewed it; review the latest version and confirm your answer")
+	}
+	if correctingApproval && (ask.State != asks.StateAnswered || ask.Kind != "approval") {
+		return apicode.Refuse(apicode.AskApprovalReview, "only an answered approval request can be corrected")
 	}
 	if ask.State == asks.StateAnswered {
 		switch {

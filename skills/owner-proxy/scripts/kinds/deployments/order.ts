@@ -14,7 +14,8 @@ export async function readOrder(
   api: DeploymentReads,
   run: Run,
   gate: { id: number; name: string; job?: GateJob },
-  artifact: string
+  artifact: string,
+  listingApi = api
 ): Promise<Order> {
   if (!gate.job)
     return {
@@ -41,7 +42,7 @@ export async function readOrder(
       unread.push(reason);
       uncertainty ??= reason;
     };
-    const sorted = await listNewerRuns(api, run, gate, unknownPage, recordUnknown);
+    const sorted = await listNewerRuns(listingApi, run, gate, unknownPage, recordUnknown);
     let latest: { run: Run; job: GateJob; sourceJob?: GateJob; eligible: boolean } | undefined;
     for (const candidate of sorted) {
       const decision = await candidateGate(api, candidate, gate);

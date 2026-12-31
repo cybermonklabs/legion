@@ -1,12 +1,15 @@
+import { constants } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
-import { dispatchAskTarget } from "./dispatch-ask.ts";
-import { field } from "./json.ts";
-import { describeDispatchItem } from "./judge-packet.ts";
+import { asObject, field, stringField } from "./json.ts";
+import { DispatchRevisionMoved } from "./judge-files.ts";
+import { describeDispatchItem, dispatchAskTarget } from "./judge-packet.ts";
 import { resumeJudge, startJudge } from "./judge-runtime.ts";
-import { matchesWork, readWork } from "./judge-work.ts";
+import type { JudgeReplayGuidance, JudgeSpecReplayPin } from "./judge-spec-guidance.ts";
+import { type JudgeWork, matchesWork, readWork } from "./judge-work.ts";
 import { openLedger } from "./ledger.ts";
-import { requireCurrentLedger } from "./lifecycle-location.ts";
+import { timestampMicros } from "./timestamp.ts";
 
 export { resumeJudge, startJudge } from "./judge-runtime.ts";
 
@@ -17,6 +20,81 @@ interface JudgeCommandDependencies<WorkItem> {
   ) =>
     | ((work: WorkItem, config: ProxyConfig) => Promise<{ session: string; pid: number }>)
     | undefined;
+}
+
+function replaySpecPin(value: unknown): JudgeSpecReplayPin {
+  const ref = stringField(value, "ref");
+  const artifact = stringField(value, "artifact");
+  const { nativeVersion, version, approvedAt } = asObject(value) ?? {};
+  if (
+    !ref ||
+    !artifact ||
+    typeof nativeVersion !== "number" ||
+    !Number.isSafeInteger(nativeVersion) ||
+    nativeVersion < 1 ||
+    typeof version !== "number" ||
+    !Number.isSafeInteger(version) ||
+    version < nativeVersion ||
+    typeof approvedAt !== "string" ||
+    timestampMicros(approvedAt) === undefined
+  )
+    throw new Error("A replay Spec pin needs an exact reference, version and approval time");
+  return { ref, artifact, nativeVersion, version, approvedAt };
+}
+
+async function readReplayGuidance(
+  work: JudgeWork,
+  config: ProxyConfig
+): Promise<JudgeReplayGuidance | undefined> {
+  const guidanceAt = process.env.OWNER_PROXY_REPLAY_GUIDANCE_AT;
+  const socket = process.env.OWNER_PROXY_REPLAY_SOCKET;
+  if (
+    !socket ||
+    work.mode !== "shadow" ||
+    work.entry_id !== null ||
+    !work.packetDir ||
+    config.ledger.startsWith("dispatch://")
+  )
+    return;
+  if (!(await lstat(socket)).isSocket()) throw new Error("Shadow replay needs a private socket");
+
+  const path = process.env.OWNER_PROXY_REPLAY_SPEC_PINS;
+  if (guidanceAt !== undefined && timestampMicros(guidanceAt) === undefined)
+    throw new Error("Shadow replay needs a valid guidance cutoff");
+  if (!path) return guidanceAt ? { guidanceAt } : {};
+  if (!guidanceAt) throw new Error("Replay Spec pins need a guidance cutoff");
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || (info.mode & 0o777) !== 0o600 || info.uid !== process.getuid?.())
+      throw new Error("The replay Spec pins must be a private file owned by the judge user");
+    const manifest = asObject(JSON.parse(await file.readFile("utf8")));
+    if (manifest?.project !== work.project || manifest.at !== guidanceAt)
+      throw new Error("The replay pin project or cutoff does not match the work");
+    if (!Array.isArray(manifest.documents))
+      throw new Error("The replay Spec pins need a document list");
+    return { guidanceAt, replayPins: manifest.documents.map(replaySpecPin) };
+  } finally {
+    await file.close();
+  }
+}
+
+async function startStandaloneJudge(ref: string, config: ProxyConfig, ledger: string) {
+  const started = new Date().toISOString();
+  for (let attempt = 1; ; attempt++) {
+    const item = await describeDispatchItem(ref);
+    try {
+      return await startJudge(
+        { ...item, entry_id: null, free_at: null, mode: "shadow" },
+        config,
+        undefined,
+        ledger,
+        started
+      );
+    } catch (error) {
+      if (!(error instanceof DispatchRevisionMoved) || attempt === 3) throw error;
+    }
+  }
 }
 
 export async function judgeCommand<WorkItem>(
@@ -40,7 +118,6 @@ export async function judgeCommand<WorkItem>(
   }
   const config = loadConfig(configPath);
   if (values["work-json"] === "-") {
-    const ref = requireCurrentLedger(config);
     const raw: unknown = JSON.parse(await Bun.stdin.text());
     const kind = field(raw, "kind");
     const registeredJudge = typeof kind === "string" ? deps.registeredJudge?.(kind) : undefined;
@@ -49,7 +126,7 @@ export async function judgeCommand<WorkItem>(
     const prepare = () =>
       deps.preparePackets?.(raw as WorkItem, config) ?? Promise.resolve(undefined);
     if (field(raw, "reason") === "resume") {
-      const latest = (await openLedger(ref).readDays()).findLast((entry) =>
+      const latest = (await openLedger(config.ledger).readDays()).findLast((entry) =>
         matchesWork(entry, work)
       );
       if (
@@ -61,7 +138,16 @@ export async function judgeCommand<WorkItem>(
         return { session, pid };
       }
     }
-    const { session, pid } = await startJudge(work, config, prepare);
+    const replayGuidance =
+      field(raw, "reason") === "resume" ? undefined : await readReplayGuidance(work, config);
+    const { session, pid } = await startJudge(
+      work,
+      config,
+      prepare,
+      undefined,
+      undefined,
+      replayGuidance
+    );
     return { session, pid };
   }
   if (!values.item || !values.ledger) throw new Error("Use --work-json - or --item with --ledger");
@@ -72,14 +158,8 @@ export async function judgeCommand<WorkItem>(
   ) {
     throw new Error("This project has no live Dispatch kind");
   }
-  const item = await describeDispatchItem(values.item);
   const ref = values.ledger;
-  const result = await startJudge(
-    { ...item, entry_id: null, free_at: null, mode: "shadow" },
-    config,
-    undefined,
-    ref
-  );
+  const result = await startStandaloneJudge(values.item, config, ref);
   await result.completion;
   const entry = (await openLedger(ref).readDays()).findLast(
     (record) => record.judge_session === result.session

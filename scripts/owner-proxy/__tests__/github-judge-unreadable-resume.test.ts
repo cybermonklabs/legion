@@ -6,6 +6,7 @@ import { hashVerdict, newEntry } from "../../../skills/owner-proxy/scripts/lib/e
 import type { JudgeVerdict } from "../../../skills/owner-proxy/scripts/lib/judge-stages.ts";
 import type { JudgeJob } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { requestBinding } from "../../../skills/owner-proxy/scripts/lib/request-binding.ts";
 
 const lib = join(import.meta.dir, "../../../skills/owner-proxy/scripts/lib");
 const repository = "example/service";
@@ -76,19 +77,16 @@ test.each(["facts.json", "argument.json"] as const)(
         verdict_before_hash: hash,
         verdict_before_at: started,
       });
+      const binding = requestBinding(work);
       const facts = JSON.stringify({
         item: {
-          kind: work.kind,
-          item,
-          project: work.project,
+          ...binding,
           repository,
-          revision: work.revision,
-          arrived: work.arrived,
         },
         facts: { subject: "Deployment preview", evidence: approval.evidence },
         withheld: [],
       });
-      const argument = JSON.stringify({ argument: "", entries: [] });
+      const argument = JSON.stringify({ binding, argument: "", entries: [] });
       const ledger = openLedger(ledgerPath);
       await Promise.all([mkdir(packetDir, { recursive: true }), mkdir(replacement)]);
       await Promise.all([
@@ -107,6 +105,7 @@ test.each(["facts.json", "argument.json"] as const)(
             owner: { email: "owner@example.org", github: "example-owner" },
             model: "fixture/model",
             ledger: ledgerPath,
+            report_to: "file:./notices.jsonl",
             github: { deploy_repositories: [repository] },
             kinds: {
               approvals: "off",

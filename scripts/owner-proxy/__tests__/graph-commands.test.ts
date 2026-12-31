@@ -30,6 +30,25 @@ test("dispatch api answers 200 with its body, and its error code names the statu
   expect(dispatchApiAnswer(1, "", "connection refused").status).toBe(500);
 });
 
+test("dispatch preserves a native status after a warning on stderr", () => {
+  const body = "ARTIFACT_NOT_FOUND: document not found";
+  expect(dispatchApiAnswer(1, body, "warning: settings changed\ndispatch: status: 404\n")).toEqual({
+    status: 404,
+    body: { error: body },
+  });
+  expect(dispatchApiAnswer(137, body, "dispatch: status: 404\n").status).toBe(500);
+});
+
+test("dispatch doc-read exposes a deleted document after its stdout warning", () => {
+  expect(
+    dispatchApiAnswer(
+      1,
+      "warning: settings changed\nARTIFACT_DELETED: document deleted\n",
+      "warning: token expiring\n"
+    ).status
+  ).toBe(410);
+});
+
 test("dispatch api output that is not JSON is a failure, never a crash", () => {
   expect(dispatchApiAnswer(0, "<html>", "").status).toBe(500);
 });
@@ -72,11 +91,10 @@ test("a read times out while an acknowledged descendant still holds its output o
     12_000
   );
   try {
-    const bin = join(dir, "dispatch");
+    const bin = join(dir, "git");
     writeFileSync(
       bin,
       `#!/bin/sh
-shift
 "$1" -e "$2" &
 printf 'partial output\\n'
 wait
@@ -92,7 +110,7 @@ wait
       });
       await closed.promise;
     `;
-    const capture = captureCommand([bin, "api", process.execPath, holder], { timeoutMs: 3_000 });
+    const capture = captureCommand([bin, process.execPath, holder], { timeoutMs: 3_000 });
     const [result] = await Promise.race([
       Promise.all([capture, connected.promise]),
       stalled.promise,
@@ -105,16 +123,15 @@ wait
 }, 15_000);
 
 test("a command that is not installed is a failed read, never a crash", async () => {
-  const result = await captureCommand([join(dir, "missing", "dispatch"), "api"], {
-    timeoutMs: 5_000,
-  });
+  const result = await captureCommand([join(dir, "missing", "git")], { timeoutMs: 5_000 });
   expect(result).toMatchObject({ code: 127, timedOut: false });
   expect(result.stderr).toContain("could not start");
 });
 
 function dispatchThat(name: string, out: string, err: string, code: number): string {
-  mkdirSync(join(dir, name));
-  const bin = join(dir, name, "dispatch");
+  const folder = join(dir, name);
+  mkdirSync(folder);
+  const bin = join(folder, "dispatch");
   writeFileSync(
     bin,
     `#!/bin/sh\ncat > "${bin}.stdin"\nprintf '%s\\n' "$*" > "${bin}.args"\nprintf '${out}'\nprintf '${err}' >&2\nexit ${code}\n`

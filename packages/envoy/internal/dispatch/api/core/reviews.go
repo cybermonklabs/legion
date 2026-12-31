@@ -219,6 +219,12 @@ func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, review
 	return facts
 }
 
+type ApprovalReviews struct {
+	Primary *model.ArtifactReview
+	All     []*model.ArtifactReview
+	Events  []*model.Event
+}
+
 func (s *Server) QueueApprovalReviews(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -230,26 +236,29 @@ func (s *Server) QueueApprovalReviews(
 	actor model.Actor,
 	reason *string,
 	askID *string,
-) (*model.ArtifactReview, []*model.Event, error) {
+) (ApprovalReviews, error) {
 	documents, err := docs.UnderWriteSchema(ctx, func() ([]model.AskApprovalDocument, error) {
 		return s.Deps.SpecForm.ApprovalDocuments(ctx, tx, HoldTerms(tx), request, document, state)
 	})
 	if err != nil {
-		return nil, nil, err
+		return ApprovalReviews{}, err
 	}
-	named := new(model.ArtifactReview)
-	appended := make([]*model.Event, 0, len(documents))
+	reviews := ApprovalReviews{
+		Primary: new(model.ArtifactReview),
+		All:     make([]*model.ArtifactReview, 0, len(documents)),
+		Events:  make([]*model.Event, 0, len(documents)),
+	}
 	for _, document := range documents {
-		reviewed, review := artifact, named
+		reviewed, review := artifact, reviews.Primary
 		if document.ArtifactID != artifact.ID {
 			var err error
 			if reviewed, err = ArtifactMetadata(ctx, tx, document.ArtifactID); err != nil {
-				return nil, nil, err
+				return ApprovalReviews{}, err
 			}
 			review = new(model.ArtifactReview)
 		}
 		if err := TaskApprovalReviewChanged(ctx, tx, reviewed.ID, document.Version, state, askID != nil && document.RequestedVersion == document.Version); err != nil {
-			return nil, nil, err
+			return ApprovalReviews{}, err
 		}
 		reviewEvent := new(model.Event)
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
@@ -258,11 +267,12 @@ func (s *Server) QueueApprovalReviews(
 					*review, *reviewEvent = written, event
 				})
 		}); err != nil {
-			return nil, nil, err
+			return ApprovalReviews{}, err
 		}
-		appended = append(appended, reviewEvent)
+		reviews.All = append(reviews.All, review)
+		reviews.Events = append(reviews.Events, reviewEvent)
 	}
-	return named, appended, nil
+	return reviews, nil
 }
 
 func ArtifactMetadata(ctx context.Context, q Queryer, id string) (model.Artifact, error) {

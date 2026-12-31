@@ -1,5 +1,8 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { join } from "node:path";
 import type { ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import type { ProxyFailure } from "../../../skills/owner-proxy/scripts/lib/failure-report.ts";
+import { startDispatchRelay } from "./github-wire-dispatch-relay.fixture.ts";
 import {
   createGithubWireWakeDriver,
   type GithubWireResponse,
@@ -27,6 +30,12 @@ const pull: GithubWireResponse = {
   },
 };
 
+let dispatchRelay: Awaited<ReturnType<typeof startDispatchRelay>>;
+beforeAll(async () => {
+  dispatchRelay = await startDispatchRelay();
+});
+afterAll(() => dispatchRelay?.close());
+
 function route(url: string, response: GithubWireResponse) {
   return { method: "GET", url, responses: [response] };
 }
@@ -34,6 +43,8 @@ function route(url: string, response: GithubWireResponse) {
 function fixture() {
   return createGithubWireWakeDriver({
     now: "2026-12-01T00:25:00Z",
+    inProcessGitHubBroker: true,
+    dispatchRelaySocket: dispatchRelay.socket,
     routes: [
       route(pullUrl, pull),
       route(historyUrl, {
@@ -101,7 +112,7 @@ test("a named review's failed packet read creates a confirmed receipt before jud
   } finally {
     await driver.close();
   }
-}, 45_000);
+});
 
 test("the next periodic wake delivers the original report after SIGKILL interrupts judge delivery", async () => {
   const driver = await fixture();
@@ -111,7 +122,9 @@ test("the next periodic wake delivers the original report after SIGKILL interrup
     driver.setRoute(route(pullUrl, { status: 503 }));
     const held = driver.holdNextNotice();
     const judging = driver.judge(work);
-    let pending: ProxyEntry | undefined;
+    let pending:
+      | { type: string; delivery_key: string; delivery_body: string; failure: ProxyFailure }
+      | undefined;
     let heldBody: string | undefined;
     try {
       const attempt = await Promise.race([
@@ -125,19 +138,36 @@ test("the next periodic wake delivers the original report after SIGKILL interrup
       expect(attempt.body).toContain(item);
       expect(typeof attempt.key).toBe("string");
       heldBody = attempt.body;
-      const reports = packetReports(await driver.ledger());
-      pending = reports.find((entry) => entry.delivery_key === attempt.key);
+      const journal = join(driver.directory, "state", "legion", "owner-proxy", "reports.jsonl");
+      const rows: (typeof pending)[] = (await Bun.file(journal).text())
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      pending = rows.find((entry) => entry?.delivery_key === attempt.key);
+      expect(typeof pending?.delivery_body).toBe("string");
+      expect(typeof pending?.failure.key).toBe("string");
       expect(pending).toMatchObject({
-        attempted_key: expect.any(String),
-        delivery_key: expect.any(String),
-        delivery_pending: expect.arrayContaining(["owner"]),
+        type: "report",
+        delivery_key: attempt.key,
+        failure: {
+          type: "source_unreadable",
+          kind: "code_owner_reviews",
+          item,
+        },
       });
-      expect(pending?.owner_receipt).toBeUndefined();
+      expect(attempt.body).toBe(
+        `${pending?.delivery_body.trimEnd()}\n\n<!-- owner-proxy-report:${attempt.key} -->`
+      );
+      const reports = packetReports(await driver.ledger());
+      const confirmation = reports.find(
+        ({ delivery_key, owner_receipt }) =>
+          delivery_key === attempt.key && owner_receipt !== undefined
+      );
+      expect(confirmation).toBeUndefined();
       expect(driver.receipts()).toEqual(earlierReceipts);
       expect(attempt.judgePid).toEqual(expect.any(Number));
       if (attempt.judgePid === undefined) throw new Error("The active judge PID is missing");
       driver.killJudge(attempt.judgePid);
-      held.discard();
       const killed = await judging;
       expect(killed.signal).toBe("SIGKILL");
       expect(killed.run).toBe(attempt.run);
@@ -165,7 +195,7 @@ test("the next periodic wake delivers the original report after SIGKILL interrup
     const reports = packetReports(await driver.ledger());
     expect(reports).toContainEqual(
       expect.objectContaining({
-        attempted_key: pending?.attempted_key,
+        attempted_key: pending?.failure.key,
         delivery_key: receipt.key,
         owner_receipt: receipt.id,
       })
@@ -173,7 +203,7 @@ test("the next periodic wake delivers the original report after SIGKILL interrup
   } finally {
     await driver.close();
   }
-}, 45_000);
+});
 
 test("a named review wake reads an admitted repository and skips one outside scope", async () => {
   const driver = await fixture();
@@ -189,4 +219,4 @@ test("a named review wake reads an admitted repository and skips one outside sco
   } finally {
     await driver.close();
   }
-}, 45_000);
+});

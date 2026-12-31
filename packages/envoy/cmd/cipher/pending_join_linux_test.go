@@ -115,6 +115,15 @@ func TestExplicitGrantExec(t *testing.T) {
 		if code != 0 || stdout != "ran" || strings.Contains(stderr, renewalSecretValue) {
 			t.Fatalf("live grant: exit %d, stdout %q, stderr %q; want only the child marker", code, redactSecrets(stdout), redactSecrets(stderr))
 		}
+		binding, _ := rig.machine.requireBindingReport(rig.broker.URL, "sign-in", rig.enrollmentID)
+		code, stdout, stderr = rig.as("session-a", "--grant", grant, "--identity-binding", binding, "TEST_SECRET=PROBE_VALUE",
+			"--", "sh", "-c", `test -n "$PROBE_VALUE" && printf ran`)
+		if code != exitUsageError || stdout != "" || !strings.Contains(stderr, "--grant cannot be combined with --identity-binding") {
+			t.Errorf("bound existing grant: exit %d, stdout %q, stderr %q; want a usage error and no child", code, redactSecrets(stdout), redactSecrets(stderr))
+		}
+		if got := rig.releasedGrants(); !slices.Equal(got, []string{grant}) {
+			t.Errorf("values POSTs = %q, want only the initial unbound release", got)
+		}
 		if code, _, stderr := rig.as("session-a", "revoke", grant); code != 0 {
 			t.Fatalf("revoke fixture grant: exit %d: %s", code, stderr)
 		}

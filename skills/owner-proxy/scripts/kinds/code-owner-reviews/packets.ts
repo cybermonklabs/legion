@@ -43,7 +43,7 @@ async function prepare(
   config: ProxyConfig,
   reads: PacketReads,
   dispatch: DispatchRead
-): Promise<string> {
+): Promise<() => Promise<string>> {
   const { read, live, failures, check } = reads;
   const target = pullTarget(work.item);
   if (
@@ -56,8 +56,19 @@ async function prepare(
   ) {
     throw new Error("Review packet work must bind a live GitHub pull request to a head commit");
   }
-  const pull = await readPull(live, config, target);
-  const { item, head, base, state } = pullBinding(pull, target);
+  const readBoundPull = async () => {
+    const pull = await readPull(live, config, target);
+    try {
+      return { pull, binding: pullBinding(pull, target) };
+    } catch (error) {
+      if (error instanceof GitHubReadError) await reads.invalidate(error.path, error.message, true);
+      throw error;
+    }
+  };
+  const {
+    pull,
+    binding: { item, head, base, state },
+  } = await readBoundPull();
   if (!commitSha.test(base) || head !== work.revision || state !== "open") {
     throw new PacketBindingChanged("GitHub pull request moved before review packet preparation");
   }
@@ -114,7 +125,12 @@ async function prepare(
     );
     unavailable = "the owner's words and the pull request discussion";
     const author = stringField(field(pull, "user"), "login").toLowerCase();
-    if (!author) throw githubReadError(pullPath(target), "did not return the pull request author");
+    if (!author) {
+      const path = pullPath(target);
+      const error = githubReadError(path, "did not return the pull request author");
+      await reads.invalidate(path, error.message, true);
+      throw error;
+    }
     const discussionFailures = await readDiscussion(
       read,
       config,
@@ -150,11 +166,11 @@ async function prepare(
   if (limits.length) facts.cannotRead = limits.join("\n");
 
   check();
-  const current = pullBinding(await readPull(live, config, target), target);
+  const { binding: current } = await readBoundPull();
   if (current.head !== head || current.base !== base || current.state !== "open") {
     throw new PacketBindingChanged("GitHub pull request moved while preparing the review packet");
   }
   check();
   if (failures.length) facts.readErrors = failures;
-  return await writeGitHubPackets(work, facts, argument, decisionIssue);
+  return () => writeGitHubPackets(work, facts, argument, decisionIssue);
 }

@@ -5,6 +5,7 @@ package testserver
 import (
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -96,6 +97,24 @@ func askFlowTourSteps() []TourStep {
 				issue := tour.Issue(t)
 				tour.ApprovalRequest(t, issue)
 				return TourRequest{Path: map[string]string{"id": issue.Document}, Body: map[string]any{"state": "approved"}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/events/{id}", Status: http.StatusOK,
+			Missing: []TourMissing{{Param: "id", Value: "9223372036854775807", Code: apicode.NotFound}},
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				ask := tour.approvalRequest(t, issue)
+				if ask.OpenedEventID <= 0 {
+					t.Fatalf("approval ask %s has no opening event ID", ask.ID)
+				}
+				SettleServed(t, tour.Served)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				return TourRequest{
+					Path:  map[string]string{"id": strconv.FormatInt(ask.OpenedEventID, 10)},
+					Query: url.Values{"assignee": {"me"}, "kind": {"approval"}, "project": {project}},
+					As:    alice,
+				}
 			},
 		},
 		{
@@ -210,6 +229,15 @@ func (tour *RouteTour) QuestionBlock(t *testing.T, issue apitest.TourIssue) stri
 
 func (tour *RouteTour) ApprovalRequest(t *testing.T, issue apitest.TourIssue) string {
 	t.Helper()
-	return apitest.DecodeBody[apitest.OutsideApprovalAnswer](t, apitest.OutsideSession(apitest.TourSession).Must(t, tour.Handler, http.MethodPost,
-		apitest.ApprovalRequestsAt("v2", issue.Document), map[string]any{"summary": "The tour's spec as it stands."}, http.StatusCreated)).Ask.ID
+	return tour.approvalRequest(t, issue).ID
+}
+
+func (tour *RouteTour) approvalRequest(t *testing.T, issue apitest.TourIssue) *apitest.OutsideAsk {
+	t.Helper()
+	answer := apitest.DecodeBody[apitest.OutsideApprovalAnswer](t, apitest.OutsideSession(apitest.TourSession).Must(t, tour.Handler, http.MethodPost,
+		apitest.ApprovalRequestsAt("v2", issue.Document), map[string]any{"summary": "The tour's spec as it stands."}, http.StatusCreated))
+	if answer.Ask == nil {
+		t.Fatalf("the approval request for %s returned no ask", issue.Document)
+	}
+	return answer.Ask
 }
