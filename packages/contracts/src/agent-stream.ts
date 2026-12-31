@@ -306,6 +306,7 @@ export type AgentStreamTurnFrame = {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly kind: "turn";
   readonly seq: number;
+  readonly silent?: true;
   readonly transcriptSources?: TranscriptSources;
 } & (
   | { readonly running: true; readonly turnId: string; readonly idle?: never }
@@ -517,6 +518,7 @@ export function isAgentStreamTurnFrame(value: unknown): value is AgentStreamTurn
       ? isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
       : !("turnId" in value)) &&
     (!("idle" in value) || (!value["running"] && value["idle"] === true)) &&
+    (!("silent" in value) || value["silent"] === true) &&
     (value["stoppable"]
       ? !("reason" in value)
       : isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars))

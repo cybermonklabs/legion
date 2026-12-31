@@ -92,12 +92,54 @@ func TestALongTurnIsReadFromItsStart(t *testing.T) {
 	}
 }
 
+func TestALoadedConversationIsReadFromItsNewestMessages(t *testing.T) {
+	t.Parallel()
+	for name, live := range map[string]func(l *launcher){
+		"and nobody wrote since": func(*launcher) {},
+		"and a turn ran since": func(l *launcher) {
+			l.say(programSession, turnStarted("t1"), person("now", "Go on."), said("now", "I go on."), turnEnded("t1", "end_turn"))
+		},
+		"and a turn runs": func(l *launcher) { l.say(programSession, turnStarted("t1"), said("now", "I go on.")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := startLauncher(t)
+			l.partBytes = 1500
+			for i := range 50 {
+				message, call := fmt.Sprint("m", i), fmt.Sprint("c", i)
+				l.load(text("user_message_chunk", fmt.Sprint("u", i), fmt.Sprintf("Question %d, ", i)), text("user_message_chunk", fmt.Sprint("u", i), "please."),
+					said(message, "I look."), asked(call), fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed","rawOutput":"ok"}`, call),
+					said(message+"b", fmt.Sprintf("Answer %d.", i)))
+			}
+			live(l)
+			source := newSource(t, l, agentstream.NewMemory())
+			source.rows = 8
+			replay := watch(t, source).replay()
+			opening, _ := l.counted()
+			if text := newScreen(t).apply(replay.Frames).text(); !strings.Contains(text, "Answer 49.") || strings.Contains(text, "Answer 40.") {
+				t.Errorf("the page shows\n%s", text)
+			}
+			if replay.Earlier == nil {
+				t.Fatal("the page does not say that earlier messages are there")
+			}
+			if _, before := page(t, source, *replay.Earlier); before == "" {
+				t.Error("the first page of earlier rows is the last one")
+			}
+			all, _ := l.counted()
+			if opening > 6 || all-opening > 6 {
+				t.Errorf("the page took %d parts of 80, and the rows before it %d", opening, all-opening)
+			}
+			source.rows = 7
+			partsOfSizesGiveTheWhole(t, l, partSize{7, 900}, partSize{40, 3000})
+		})
+	}
+}
+
 func TestAPageDoesNotDependOnWhereItsReadingBegan(t *testing.T) {
 	t.Parallel()
 	answers := func(partBytes, rows int) (all []string) {
 		l := startLauncher(t)
 		l.partBytes = partBytes
-		l.say(programSession, longConversation(6)...)
+		l.say(programSession, longConversation(4)...)
 		l.say(programSession, turnStarted("many"))
 		for i := range 9 {
 			l.say(programSession, asked(fmt.Sprint("many", i)))
@@ -322,30 +364,19 @@ func TestTheLastPageThatLeavesEndsTheJoin(t *testing.T) {
 	testwait.Receive(t, "the end of the dial after the page left", ended)
 }
 
-func TestAtMostTwoLongTurnsAreReadAtOnce(t *testing.T) {
+func TestAgentsThatDoNotAnswerHoldUpNoOther(t *testing.T) {
 	t.Parallel()
-	const agents = 4
-	launchers := map[string]*launcher{"short": startLauncher(t)}
-	launchers["short"].say(programSession, person("d1", "A short conversation."))
-	var mu sync.Mutex
-	inside, most := 0, 0
+	const silent = 4
+	launchers := map[string]*launcher{"answers": longTurn(t)}
 	release := make(chan struct{})
-	for i := range agents {
+	for i := range silent {
 		l := longTurn(t)
 		l.onRead(func(read int) {
-			if read != 8 {
-				return
+			if read == 8 {
+				<-release
 			}
-			mu.Lock()
-			inside++
-			most = max(most, inside)
-			mu.Unlock()
-			<-release
-			mu.Lock()
-			inside--
-			mu.Unlock()
 		})
-		launchers[fmt.Sprint("long", i)] = l
+		launchers[fmt.Sprint("silent", i)] = l
 	}
 	source := New(func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
 		return launchers[sessionID].dial(ctx, dispatchSession)
@@ -361,31 +392,26 @@ func TestAtMostTwoLongTurnsAreReadAtOnce(t *testing.T) {
 		frame, err := source.Replay(context.Background(), sessionID)
 		return fmt.Sprint(string(frame), err)
 	}
-	answers := make(chan string, agents)
-	for i := range agents {
-		go func() { answers <- open(fmt.Sprint("long", i)) }()
+	answers := make(chan string, silent)
+	for i := range silent {
+		go func() { answers <- open(fmt.Sprint("silent", i)) }()
 	}
-	testwait.Eventually(t, "two agents are read, and the others have come to the limit", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		for i := range agents {
-			if reads, _ := launchers[fmt.Sprint("long", i)].counted(); reads < 4 {
+	testwait.Eventually(t, "each silent agent is asked for a part of its long turn", func() bool {
+		for i := range silent {
+			if reads, _ := launchers[fmt.Sprint("silent", i)].counted(); reads < 8 {
 				return false
 			}
 		}
-		return inside >= 2
+		return true
 	})
-	if answer := open("short"); !strings.Contains(answer, "A short conversation.") {
-		t.Errorf("beside the long readings a short conversation gives %.300s", answer)
+	if answer := open("answers"); !strings.Contains(answer, "I run it.") {
+		t.Errorf("beside the silent agents a long turn gives %.300s", answer)
 	}
 	close(release)
-	for range agents {
+	for range silent {
 		if answer := testwait.Receive(t, "each long turn", answers); !strings.Contains(answer, "I run it.") {
 			t.Errorf("a long turn gives %.300s", answer)
 		}
-	}
-	if most != 2 {
-		t.Errorf("%d long turns were read at once, want 2", most)
 	}
 }
 
@@ -623,7 +649,7 @@ func TestCallsBeforeOnesThatGotShorterAreNotMissing(t *testing.T) {
 	ends := func(call int, output string) string {
 		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"c%d","status":"completed","rawOutput":%q}`, call, output)
 	}
-	l.load(turnStarted("t0"), person("d0", "Before."), turnEnded("t0", "end_turn"), turnStarted("t1"))
+	l.load(person("d0", "Before."), person("d1", "Run them."))
 	for i := range 60 {
 		l.load(asked(fmt.Sprint("c", i)), ends(i, strings.Repeat("界", 7900)))
 	}
@@ -683,16 +709,19 @@ func TestAPageThatLeavesEndsItsReading(t *testing.T) {
 	t.Parallel()
 	l := longTurn(t)
 	source := shortSource(t, l)
-	for range longReads {
-		source.long <- struct{}{}
-	}
+	release := make(chan struct{})
+	l.onRead(func(read int) {
+		if read == 4 {
+			<-release
+		}
+	})
 	viewer := watch(t, source)
 	answer := make(chan error, 1)
 	go func() {
 		_, err := source.Replay(context.Background(), dispatchSession)
 		answer <- err
 	}()
-	testwait.Eventually(t, "the opening waits for a place", func() bool { reads, _ := l.counted(); return reads == 4 })
+	testwait.Eventually(t, "the opening waits for the agent", func() bool { reads, _ := l.counted(); return reads == 4 })
 	viewer.stop()
 	if err := testwait.Receive(t, "the end of the opening", answer); err == nil {
 		t.Error("an opening whose page left succeeded")
@@ -702,7 +731,7 @@ func TestAPageThatLeavesEndsItsReading(t *testing.T) {
 		defer source.mu.Unlock()
 		return len(source.reads) == 0
 	})
-	<-source.long
+	close(release)
 	newScreen(t).apply(watch(t, source).replay().Frames)
 }
 

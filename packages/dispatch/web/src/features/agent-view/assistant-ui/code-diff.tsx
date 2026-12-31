@@ -133,6 +133,7 @@ function Hunk({
   let oldLine = hunk.oldStart;
   let newLine = hunk.newStart;
   let offset = 0;
+  const placed = oldLine > 0 || newLine > 0;
   const lines = hunk.lines.map((line) => {
     const numbered = { ...line, from: offset, number: line.kind === "removed" ? oldLine : newLine };
     if (line.kind !== "added") oldLine += 1;
@@ -152,7 +153,7 @@ function Hunk({
         <span
           className={`w-10 shrink-0 pr-2 text-right select-none ${line.kind === "context" ? textMutedOnCanvas : ""}`}
         >
-          {line.number}
+          {placed ? line.number : null}
         </span>
         <span className="w-4 shrink-0 select-none" aria-hidden="true">
           {GUTTER[line.kind]}
