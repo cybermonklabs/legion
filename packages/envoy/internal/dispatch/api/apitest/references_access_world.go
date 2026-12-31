@@ -1015,7 +1015,7 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 			send([]string{"v2"}, ReferencesAccessRead{
 				Name: "block-links from=" + pair.from + " to=" + pair.to, Of: "links of " + pair.from + " to " + pair.to,
 				Path:     "block-links?" + url.Values{"from": {w.address(pair.from)}, "to": {w.address(pair.to)}}.Encode(),
-				Readable: pair.readable, FirstReaderStatus: http.StatusOK,
+				Readable: pair.readable, FirstReaderStatus: http.StatusOK, FirstReaderTagged: true,
 			}, true, true)
 		}
 		for offset := 0; offset <= w.full.windows; offset++ {
