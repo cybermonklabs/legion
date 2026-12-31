@@ -155,7 +155,7 @@ func TestLegionDispatchReaderReadsTheTwoExperimentViewsAloneOnceGranted(t *testi
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
 	schema := store.Client(telemetrytest.Schema)
-	applied, err := telemetry.MigrateBefore(ctx, schema, experimentViewsGrantVersion)
+	applied, err := telemetrytest.MigrateBefore(ctx, schema, experimentViewsGrantVersion)
 	if err != nil {
 		t.Fatalf("apply the migrations before %d: %v", experimentViewsGrantVersion, err)
 	}
@@ -421,7 +421,7 @@ func TestLegionDispatchReaderReadsTheTwoExperimentViewsAloneOnceGranted(t *testi
 	if views := viewsHeld(); views != "0" {
 		t.Fatalf("the store holds %s of the three views before the grant applies, want none", views)
 	}
-	applied, err = telemetry.MigrateBefore(ctx, schema, experimentViewsGrantVersion+1)
+	applied, err = telemetrytest.MigrateBefore(ctx, schema, experimentViewsGrantVersion+1)
 	if err != nil || !slices.Equal(applied, []int{experimentViewsGrantVersion}) {
 		t.Fatalf("the grant's run applied %v (%v), want %d alone", applied, err, experimentViewsGrantVersion)
 	}
