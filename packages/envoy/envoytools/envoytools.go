@@ -250,7 +250,15 @@ func (c *caller) handler(s spec) mcp.ToolHandler {
 	}
 }
 
+const uncertainPublish = "Check whether the message arrived before publishing again: a new publish uses a new key."
+
 func (c *caller) problemResult(s spec, a arguments, p problem.Problem) *mcp.CallToolResult {
+	if s.name == "envoy_publish" && p.Applied == problem.AppliedUnknown {
+		p.Hint = uncertainPublish
+		if c.choices.TodaysErrorTexts {
+			p.Hint = ""
+		}
+	}
 	if c.choices.TodaysErrorTexts {
 		return failure(messageText(s.name, a, p))
 	}
@@ -297,7 +305,7 @@ func checkSend(a arguments) []string {
 	key := a.text("idempotency_key")
 	if a.has("idempotency_key") && !sendKey.MatchString(key) && !grantKey.MatchString(key) {
 		value, _ := json.Marshal(key)
-		return []string{"idempotency_key must be the key an unconfirmed send named: a lower-case UUID, or the 32 lower-case hexadecimal digits of a Go harness reply grant's key; got " + string(value)}
+		return []string{"idempotency_key must be a key Envoy recognises as a repeat: a lower-case UUID, or 32 lower-case hexadecimal digits (the form of a Go harness reply grant's key); got " + string(value)}
 	}
 	return nil
 }
@@ -420,7 +428,7 @@ func callSend(ctx context.Context, c *caller, a arguments) (any, error) {
 		case "KEY_TAKEN":
 			return keyTakenOf(result.Raw, "envoy_send"), nil
 		case "KEPT":
-			if refusal.Kept == nil {
+			if refusal.Kept == nil || refusal.Kept.EventID == "" {
 				return nil, &listenerclient.Error{Code: "INVALID_ANSWER", Detail: "the listener kept the message, and its receipt could not be read", Status: refusal.Status, Applied: listenerclient.AppliedYes, IdempotencyKey: refusal.IdempotencyKey}
 			}
 			if c.choices.SendKeptAsSent {

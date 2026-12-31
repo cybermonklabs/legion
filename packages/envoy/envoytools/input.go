@@ -317,6 +317,8 @@ func schema(fields []field) json.RawMessage {
 			p["items"] = map[string]any{"type": "string"}
 		case integer:
 			p["type"] = "integer"
+			p["minimum"] = -(1<<53 - 1)
+			p["maximum"] = 1<<53 - 1
 		case boolean:
 			p["type"] = "boolean"
 		case choice:
