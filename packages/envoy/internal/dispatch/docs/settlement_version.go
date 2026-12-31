@@ -35,7 +35,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		staged, err = st.stageVersionReadAgain(ctx)
 	}
 	if errors.Is(err, ErrSchemaChangedDuringWrite) && !st.repaired {
-		return settleDone, st.storeWithoutRepairs(ctx, st.overtaken(schemaInstall))
+		return settleDone, st.storeWithoutRepairs(ctx, st.overtaken(err))
 	}
 	if err != nil {
 		if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {

@@ -97,7 +97,7 @@ type decidedContent struct {
 	source       *pmdoc.Node
 	lineHeldAs   map[string]int
 	standing     []standingOption
-	items        []plannedItem
+	plannedOn    []plannedBlock
 	written      *pmdoc.Node
 	behind       []*pmdoc.Node
 	version      int
@@ -110,17 +110,8 @@ func (c *decidedContent) blocks() []*pmdoc.Node {
 
 func (c *decidedContent) copied() *decidedContent {
 	copied := *c
-	copied.source = copyOfNode(c.source)
+	copied.source = c.source.Clone()
 	return &copied
-}
-
-func copyOfNode(node *pmdoc.Node) *pmdoc.Node {
-	copied := attributesOf(node)
-	copied.Text, copied.Marks = node.Text, slices.Clone(node.Marks)
-	for _, child := range node.Children {
-		copied.Children = append(copied.Children, copyOfNode(child))
-	}
-	return copied
 }
 
 type wordingRepair struct {
@@ -229,8 +220,11 @@ func (s *Service) putDecidedWordingBack(ctx context.Context, tx pgx.Tx, tree *pm
 			return nil, errPlanOvertaken
 		}
 		behind, changed, err := live.writeInto(node, ask)
-		if err != nil || !changed {
-			return nil, fmt.Errorf("%w: the write of its decided words: %v", errPlanOvertaken, err)
+		if err != nil {
+			return nil, fmt.Errorf("%w, whose decided words it cannot take: %v", errPlanOvertaken, err)
+		}
+		if !changed {
+			return nil, errPlanOvertaken
 		}
 		return behind, nil
 	}}, behind, nil
@@ -262,21 +256,36 @@ func wholeDecidedAsk(ctx context.Context, tx pgx.Tx, read *versionsRead, searche
 	return whole, nil
 }
 
-type plannedItem struct {
-	id     string
-	option model.AskOption
+type plannedBlock struct {
+	kind, id, content string
 }
 
-func plannedItems(node *pmdoc.Node) []plannedItem {
-	items := []plannedItem{}
-	for _, item := range listItems(askBlockLists(node)) {
-		items = append(items, plannedItem{id: item.ID(), option: optionOfItem(item)})
+func plannedBlocks(node *pmdoc.Node) (blocks []plannedBlock, err error) {
+	add := func(block *pmdoc.Node, content *pmdoc.Node) {
+		planned := plannedBlock{kind: block.Type, id: block.ID()}
+		if content != nil && err == nil {
+			planned.content, err = nodeToken(content)
+		}
+		blocks = append(blocks, planned)
 	}
-	return items
+	content, readings := pmdoc.TypedContent(node)
+	for _, paragraph := range askBlockParagraphs(content) {
+		add(paragraph, paragraph)
+	}
+	for _, item := range listItems(askBlockLists(node)) {
+		add(item, nil)
+		add(item.Children[0], item.Children[0])
+	}
+	for _, reading := range readings {
+		add(reading, nil)
+	}
+	return blocks, err
 }
 
 func (c *decidedContent) planFor(tree, node *pmdoc.Node) (err error) {
-	c.items = plannedItems(node)
+	if c.plannedOn, err = plannedBlocks(node); err != nil {
+		return err
+	}
 	c.standing, _ = c.standingOptions(listItems(askBlockLists(node)), listItems(askBlockLists(c.source)))
 	if err := c.keepOnlyWhatIsGone(tree); err != nil {
 		return err
@@ -286,7 +295,7 @@ func (c *decidedContent) planFor(tree, node *pmdoc.Node) (err error) {
 }
 
 func (c *decidedContent) stillFits(tree, node *pmdoc.Node) bool {
-	if !slices.Equal(plannedItems(node), c.items) {
+	if stands, err := plannedBlocks(node); err != nil || !slices.Equal(stands, c.plannedOn) {
 		return false
 	}
 	back := map[string]bool{}
@@ -375,9 +384,10 @@ func (c *decidedContent) in(node *pmdoc.Node) (written *pmdoc.Node, behind []*pm
 }
 
 type standingOption struct {
-	item    *pmdoc.Node
-	certain bool
-	beside  []*pmdoc.Node
+	item        *pmdoc.Node
+	certain     bool
+	certainLine bool
+	beside      []*pmdoc.Node
 }
 
 func (c *decidedContent) standingOptions(live, decided []*pmdoc.Node) (standing []standingOption, behind []*pmdoc.Node) {
@@ -404,14 +414,15 @@ func (c *decidedContent) standingOptions(live, decided []*pmdoc.Node) (standing 
 	}
 	ofLabel := func(item *pmdoc.Node) (int, bool) { at, found := labels[optionOfItem(item).Label]; return at, found }
 	ofWordsAndBlockID := func(item *pmdoc.Node) (int, bool) {
-		at, found := ofWords(item)
-		held, same := ofBlockID(item)
-		return at, found && same && at == held
+		at, found := ofBlockID(item)
+		return at, found && optionOfItem(item) == optionOfItem(decided[at])
 	}
 	for _, find := range []func(item *pmdoc.Node) (int, bool){ofWordsAndBlockID, ofWords, ofBlockID, ofLabel} {
 		for index, item := range live {
 			if at, found := find(item); found && optionOf[index] < 0 && standing[at].item == nil {
-				standing[at], optionOf[index] = standingOption{item: item, certain: true}, at
+				is, was := optionOfItem(item), optionOfItem(decided[at])
+				same := is.Label == was.Label || is.Description == was.Description && was.Description != ""
+				standing[at], optionOf[index] = standingOption{item: item, certain: same, certainLine: true}, at
 			}
 		}
 	}
@@ -428,7 +439,7 @@ func (c *decidedContent) standingOptions(live, decided []*pmdoc.Node) (standing 
 	}
 	for description, options := range optionsDescribed {
 		if items := itemsDescribed[description]; len(options) == 1 && len(items) == 1 {
-			standing[options[0]], optionOf[items[0]] = standingOption{item: live[items[0]], certain: true}, options[0]
+			standing[options[0]], optionOf[items[0]] = standingOption{item: live[items[0]], certain: true, certainLine: true}, options[0]
 		}
 	}
 	before := -1
@@ -705,7 +716,6 @@ func blockIDsAtVersion(ctx context.Context, tx pgx.Tx, artifactID string, versio
 			offset 0
 		) held
 		where stood.present and held.text_sha256 = any($3)
-		  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = $2)
 		order by stood.block_id
 	`, artifactID, version, sums)
 	if err != nil {

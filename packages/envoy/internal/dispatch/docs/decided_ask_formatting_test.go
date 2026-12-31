@@ -762,7 +762,20 @@ func TestAnEditBetweenASettlementsReadAndItsWriteLosesAndDoublesNothing(t *testi
 		before, between func(tree *pmdoc.Node)
 		evening         []string
 		reads           string
+		comment         string
 	}{
+		"the paragraph beside the changed one, on which a comment stands, gets a word": {
+			before: func(tree *pmdoc.Node) {
+				question := firstAsk(tree).Children[0].Children
+				last := question[len(question)-1]
+				last.Text = strings.Replace(last.Text, "which train", "which cart", 1)
+			},
+			between: func(tree *pmdoc.Node) {
+				second := firstAsk(tree).Children[1].Children
+				second[len(second)-1].Text = " today."
+			},
+			evening: []string{"plan_task load", "ask crew"}, reads: "which train carries the parcels?", comment: "before you answer",
+		},
 		"the option whose line changed is deleted": {
 			before:  changeTheLine,
 			between: func(tree *pmdoc.Node) { optionsOf(tree).Children = optionsOf(tree).Children[:1] },
@@ -788,6 +801,10 @@ func TestAnEditBetweenASettlementsReadAndItsWriteLosesAndDoublesNothing(t *testi
 			t.Parallel()
 			service, document, _ := answeredParcelsIn(t, parcelsWithUnderEvening(taskUnderIt+openAskUnderIt))
 			requireUnderEvening(t, service, document, "plan_task load", "ask crew")
+			blockID := ""
+			if test.comment != "" {
+				blockID = anchorOn(t, service, document, MarkComment, test.comment, 0)
+			}
 			service.settle = time.Hour
 			typedInto(test.before)(t, service, document)
 			settleOnceWithAnEditBeforeItsWrite(t, service, document, test.between)
@@ -802,6 +819,36 @@ func TestAnEditBetweenASettlementsReadAndItsWriteLosesAndDoublesNothing(t *testi
 					slices.Equal(under, test.evening) && strings.Contains(markdown, test.reads) && slices.Equal(open, []string{"crew"})
 				return fmt.Sprintf("open asks on %q, under the second option %q, and the text\n%s", open, under, markdown), settled
 			})
+			if test.comment != "" {
+				requireAnchorRow(t, service, MarkComment, test.comment, blockID, false)
+			}
+		})
+	}
+}
+
+func TestAnOptionThatOnlyItsBlockIDTellsKeepsNothingFromComingBack(t *testing.T) {
+	t.Parallel()
+	const red, ladder = "- Red\n", "\n  Bring the long ladder.\n"
+	enterAndDelete := func(tree *pmdoc.Node) {
+		optionsOf(tree).Children[1].Children = []*pmdoc.Node{withChildren(optionsOf(tree).Children[1].Children[0], plainParagraph("Noon: Leaves at noon.").Children)}
+	}
+	rename := func(tree *pmdoc.Node) {
+		optionsOf(tree).Children[1].Children[0].Children = plainParagraph("Rot").Children
+	}
+	for name, change := range map[string]func(tree *pmdoc.Node){
+		"Enter at its start, words typed there, and the option deleted": enterAndDelete,
+		"another label, and all under it as it was":                     rename,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, document, _ := answeredParcelsIn(t, strings.Replace(parcelsWithUnderEvening(ladder+taskUnderIt), eveningOption, red, 1))
+			requireUnderEvening(t, service, document, "plan_task load")
+			typedInto(change)(t, service, document)
+			settleCurrentGeneration(t, service, document)
+			markdown := storedMarkdown(t, service.store, document)
+			if !strings.Contains(markdown, red+ladder+taskUnderIt) || strings.Count(markdown, "ladder") != 1 || strings.Count(markdown, "#load") != 1 {
+				t.Errorf("the settled document reads\n%s\nwant in it, once\n%s", markdown, red+ladder+taskUnderIt)
+			}
 		})
 	}
 }

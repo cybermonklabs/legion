@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -336,6 +337,41 @@ func TestACommentOnADeletedOptionStandsAgainOnceTheAskReadsAgain(t *testing.T) {
 		t.Errorf("the comment stands on %q, want it on its words", found.Quote)
 	}
 	requireAnchorRow(t, service, MarkComment, "Leaves at eight", blockID, false)
+}
+
+func TestADecidedLineIsKnownByItsIDFromAVersionThatIsNotIndexedYet(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(tree *pmdoc.Node){
+		"the option is deleted": func(tree *pmdoc.Node) { optionsOf(tree).Children = optionsOf(tree).Children[1:] },
+		"the labels are swapped": func(tree *pmdoc.Node) {
+			optionsOf(tree).Children[0].Children[0].Children[0].Text = "Evening: Leaves at eight from "
+			optionsOf(tree).Children[1].Children[0].Children[0].Text = "Morning: Leaves at six."
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service, document, _ := answeredParcelsIn(t, parcelsWithUnderEvening(taskUnderIt))
+			blockID := anchorOn(t, service, document, MarkComment, "platform two", 0)
+			service.settle, service.blockIndexBound = time.Hour, 2
+			uploadVersion(t, service, document, replacing("Closing words.", "Closing lines."))
+			var indexed bool
+			if err := service.store.Pool.QueryRow(context.Background(),
+				`select exists (select 1 from document_indexed_versions where artifact_id = $1 and version = $2)`,
+				document, latestVersionNumber(t, service, document)).Scan(&indexed); err != nil || indexed {
+				t.Fatalf("the upload's version is indexed: %t (%v), want one that is not", indexed, err)
+			}
+			typedInto(change)(t, service, document)
+			settleCurrentGeneration(t, service, document)
+			items := optionsOf(persistedProofTree(t, service.store, document)).Children
+			if line := items[0].Children[0]; pmdoc.TextContent(line) != "Morning: Leaves at eight from platform two." || line.ID() != blockID {
+				t.Errorf("the first option reads %q in block %s, want its decided line in block %s", pmdoc.TextContent(line), line.ID(), blockID)
+			}
+			if under := typedBlocksIn(items[1]); !slices.Equal(under, []string{"plan_task load"}) {
+				t.Errorf("under the second option stand %q, want its task", under)
+			}
+			requireAnchorRow(t, service, MarkComment, "platform two", blockID, false)
+		})
+	}
 }
 
 func TestACommentDoesNotFollowAnOptionThatOnlyItsPlaceTells(t *testing.T) {

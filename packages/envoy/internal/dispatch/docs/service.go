@@ -1430,10 +1430,9 @@ const (
 )
 
 type settleOutcome struct {
-	next        settleNext
-	err         error
-	generation  uint64
-	overtakenBy string
+	next       settleNext
+	err        error
+	generation uint64
 }
 
 func (s *Service) settleRoom(room string, generation uint64) {
@@ -1449,7 +1448,7 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 	case settleRefusedInShutdown:
 		s.log().Warn("dispatch: skip shutdown document settlement that has to write into its room", "room", room, "error", outcome.err)
 	case settleOvertaken:
-		s.log().Info("dispatch: "+outcome.overtakenBy+" overtook a document settlement, which stored no version; its next pass settles the document as it is then", "room", room)
+		s.log().Info("dispatch: a document settlement was overtaken and stored no version; its next pass settles the document as it is then", "room", room, "error", outcome.err)
 		s.settleAgain(room, outcome.generation)
 	case settleEnded, settleRoomFailed, settleReloaded:
 	}

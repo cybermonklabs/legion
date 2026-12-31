@@ -239,7 +239,7 @@ func textblocksReplacedInPlace(replaced *pmdoc.Node, whole *decidedContent) map[
 	inPlaceOf := replacedInPlace(askBlockParagraphs(content), askBlockParagraphs(wholeContent))
 	written := listItems(askBlockLists(whole.written))
 	for at, option := range whole.standing {
-		if option.certain && option.item.Children[0] != written[at].Children[0] {
+		if option.certainLine && option.item.Children[0] != written[at].Children[0] {
 			inPlaceOf[option.item.Children[0]] = written[at].Children[0]
 		}
 	}

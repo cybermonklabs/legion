@@ -457,13 +457,12 @@ func underNewIDs(node *pmdoc.Node) *pmdoc.Node {
 	return copied
 }
 
-// optionsLeft follows the options of the decided asks through the changes: which decided option each item of the lists
-// is still, and what makes that uncertain.
 type optionsLeft struct {
 	run       int
 	origins   [][]madeRef
 	relabeled map[madeRef]bool
 	deleted   map[string]bool
+	brought   map[string]bool
 	swapped   bool
 }
 
@@ -473,7 +472,7 @@ func (o *optionsLeft) copied() *optionsLeft {
 	for ask := range copied.origins {
 		copied.origins[ask] = slices.Clone(copied.origins[ask])
 	}
-	copied.relabeled, copied.deleted = maps.Clone(o.relabeled), maps.Clone(o.deleted)
+	copied.relabeled, copied.deleted, copied.brought = maps.Clone(o.relabeled), maps.Clone(o.deleted), maps.Clone(o.brought)
 	return &copied
 }
 
@@ -481,7 +480,6 @@ func (o *optionsLeft) stands(option madeRef) bool {
 	return option != neverDecided && option.ask < len(o.origins) && slices.Contains(o.origins[option.ask], option)
 }
 
-// beside is the decided option that takes what stands under an item that is none: the one before it, else the one after.
 func (o *optionsLeft) beside(item madeRef) madeRef {
 	origins := o.origins[item.ask]
 	for index := item.option; index >= 0; index-- {
@@ -514,7 +512,6 @@ func (o *optionsLeft) insert(ask *pmdoc.Node, at madeRef, item *pmdoc.Node, orig
 	o.origins[at.ask] = slices.Insert(o.origins[at.ask], at.option, origin)
 }
 
-// An ask whose block id stands in another document of the database reads as a copy of that ask, so each run has its own.
 func idsOfRun(run int, markdown string) string {
 	return madeID.ReplaceAllString(markdown, fmt.Sprintf("${0}-r%d", run))
 }
@@ -613,7 +610,6 @@ func (c madeChange) onWord(tree *pmdoc.Node) (ops []model.EditOp, done bool) {
 	return nil, false
 }
 
-// enter cuts the option's line as the Enter key does: what stands under the option goes with the second half.
 func (c madeChange) enter(t *testing.T, ask, item *pmdoc.Node, at madeRef, options *optionsLeft) bool {
 	line := item.Children[0]
 	var typed, second []*pmdoc.Node
@@ -732,6 +728,7 @@ func (c madeChange) onOption(t *testing.T, tree *pmdoc.Node, options *optionsLef
 		switch {
 		case to.ask != at.ask:
 			origin = neverDecided
+			options.brought[madeNames[to.ask]+": "+strippedMarkdown(item.Children[0])] = true
 			to.option++
 		case to.option < at.option:
 			op.After, op.Before = "", "block:"+other.ID()
@@ -864,7 +861,7 @@ func (r *changedAskRig) play(t *testing.T, made *madeDocument) (faults []string)
 	decided := liveTree(t, r.service, document)
 
 	options := &optionsLeft{
-		run: r.runs, relabeled: map[madeRef]bool{}, deleted: map[string]bool{},
+		run: r.runs, relabeled: map[madeRef]bool{}, deleted: map[string]bool{}, brought: map[string]bool{},
 	}
 	for ask := range made.asks {
 		options.origins = append(options.origins, nil)
@@ -944,8 +941,6 @@ func (p commentSpot) String() string {
 	return fmt.Sprintf("day %d of %s in %s%s", p.slot+1, p.tag, p.line, p.block)
 }
 
-// changedDocument is a document as the test reads it: the lines of its decided asks, each by its place in its ask, and
-// every other block by its id.
 type changedDocument struct {
 	lines    map[string]decidedLine
 	order    map[string][]string
@@ -964,8 +959,6 @@ func strippedMarkdown(node *pmdoc.Node) string {
 	return strings.TrimSpace(markdown)
 }
 
-// readChanged reads tree. options names the decided option of each item where the changes may have moved it; without
-// options each item is the option of its place.
 func readChanged(tree *pmdoc.Node, answered map[string]asks.Ask, options *optionsLeft) *changedDocument {
 	d := &changedDocument{
 		lines: map[string]decidedLine{}, order: map[string][]string{}, unread: map[string]bool{}, blocks: map[string]standingBlock{},
@@ -1081,8 +1074,6 @@ func (j *judgedChange) fault(format string, args ...any) {
 	j.faults = append(j.faults, fmt.Sprintf(format, args...))
 }
 
-// certain tells whether anything but its place says which item an option still is. An upload gives a changed line a new
-// id, so with another label its description has to say it, and where an upload swaps two labels, each goes by its label.
 func (j *judgedChange) certain(option madeRef) bool {
 	_, was, _ := strings.Cut(j.decided.lines[option.String()].text, ": ")
 	_, now, _ := strings.Cut(j.left.lines[option.String()].text, ": ")
@@ -1104,8 +1095,6 @@ func (j *judgedChange) askOf(option madeRef) string {
 	return fmt.Sprintf("%s-r%d", madeNames[option.ask], j.options.run)
 }
 
-// stoodBefore finds block in the document as it was decided and after each change: whether the block of its id stood
-// there, and whether one of its text stood under an option that has gone since, or that is not certain to stand.
 func (j *judgedChange) stoodBefore(id string, block standingBlock) (itself, wentWithAnOption bool) {
 	for _, state := range j.states {
 		_, stood := state.blocks[id]
@@ -1179,6 +1168,10 @@ func (j *judgedChange) judgeWhatCameBack() {
 			continue
 		}
 		if tag := tagIn(was.node); j.settled.copies[tag] == 0 && !j.options.deleted[tag] {
+			if j.options.brought[madeNames[was.option.ask]+": "+j.decided.lines[was.option.String()].text] {
+				j.limits["an option of another ask with the same words takes the place of a deleted one, and what stood under that one is gone"] = was.String()
+				continue
+			}
 			j.fault("lost: %s, which went with %s", was, was.option)
 		}
 	}

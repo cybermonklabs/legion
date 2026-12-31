@@ -443,10 +443,8 @@ func (st *settlement) stampRead(ctx context.Context, read settlementRead, render
 	return nil
 }
 
-const schemaInstall = "a block schema install"
-
-func (st *settlement) overtaken(by string) settleOutcome {
-	return settleOutcome{next: settleOvertaken, generation: st.generation, overtakenBy: by}
+func (st *settlement) overtaken(by error) settleOutcome {
+	return settleOutcome{next: settleOvertaken, generation: st.generation, err: by}
 }
 
 func (st *settlement) storeStamp(ctx context.Context) (settleStep, settleOutcome) {
@@ -555,10 +553,10 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		st.repaired = slot != nil
 		if err != nil {
 			if errors.Is(err, errPlanOvertaken) {
-				return settleDone, st.storeWithoutRepairs(ctx, st.overtaken("an edit of a decided ask"))
+				return settleDone, st.storeWithoutRepairs(ctx, st.overtaken(err))
 			}
 			if refusedByItemCount(err) && schemaMovedFrom(ledger.schema) != nil {
-				return settleDone, st.storeWithoutRepairs(ctx, st.overtaken(schemaInstall))
+				return settleDone, st.storeWithoutRepairs(ctx, st.overtaken(errSchemaMoved))
 			}
 			return settleDone, st.refuseWrite(ctx, fmt.Errorf("write reconciled typed blocks: %w", err))
 		}
