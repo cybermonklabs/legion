@@ -504,8 +504,8 @@ func TestOutboxKeepsAPersonsHandoverRowWhoseLandingTheDatabaseRefused(t *testing
 // writes nothing, and lands the record from the answer the key's replay reads. When Dispatch
 // committed the write and lost its answer, the retry lands the record at the daemon's own event of
 // the write past the reading, and keeps the row while Dispatch shows no event past that reading.
-// A record keyed with its reading as well, as the release after this one keys a write after an
-// edit, is found and replayed under its own key, so a rollback to this release lands it too.
+// A record keyed with its reading as well, as this release keys a write after an edit, is found and
+// replayed under its own key.
 func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *testing.T) {
 	t.Parallel()
 	const key, spec, person = "LEGION-208", "the-spec", "smoke"
@@ -532,7 +532,7 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 		{name: "Dispatch committed the write and lost its answer", took: true, committed: true, statuses: []string{"todo"}, landed: 4, sends: 2},
 		{name: "Dispatch committed the write and shows no event past the reading yet", took: true, committed: true, eventLate: true, statuses: []string{"todo"}, landed: 4, sends: 3},
 		{name: "Dispatch committed the write, and an event Dispatch holds past the write's own cannot be decoded", took: true, committed: true, malformed: true, statuses: []string{"todo"}, landed: 4, sends: 2},
-		{name: "Dispatch took the write, whose record the release after this one keyed with its reading", took: true, readingKey: true, statuses: []string{"todo"}, landed: 4, sends: 2},
+		{name: "Dispatch took the write, whose record is keyed with its reading", took: true, readingKey: true, statuses: []string{"todo"}, landed: 4, sends: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -565,7 +565,7 @@ func TestOutboxRecoversTheAnswerOfAPersonsApprovedHandoverWhoseReplyWasLost(t *t
 			if tc.readingKey {
 				keyed := operation + ":3"
 				if _, err := pool.Exec(ctx, `update own_write_askers set operation = $2 where issue = $1 and reading_seq = 3`, key, keyed); err != nil {
-					t.Fatalf("key the own write of %s with its reading, as the release after this one does: %v", key, err)
+					t.Fatalf("key the own write of %s with its reading, as this release keys a write after an edit: %v", key, err)
 				}
 				client.answers[keyed] = client.answers[operation]
 				delete(client.answers, operation)
