@@ -55,6 +55,22 @@ func AdmitsChild(parent, child string) bool {
 	}
 }
 
+// ChildError is why parent never admits child, or nil where it does. It is an ErrUnknownElement
+// where this build knows no element of one of the two names.
+func ChildError(parent, child string) error {
+	if AdmitsChild(parent, child) {
+		return nil
+	}
+	err := fmt.Errorf("%w: node %q never admits child %q", ErrSchema, parent, child)
+	manifest := active.Load()
+	for _, name := range []string{child, parent} {
+		if _, typed := manifest.types[name]; name != "" && !typed && !manifest.nodes[name] {
+			return unknownElement(err, name)
+		}
+	}
+	return err
+}
+
 var ErrAttributeValue = errors.New("typed block attribute value outside Proof schema")
 
 type attributeValueError struct {
